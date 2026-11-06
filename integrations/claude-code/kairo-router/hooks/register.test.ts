@@ -2387,3 +2387,55 @@ for (const trace of ['fail', 'pending', 'throw'] as const) test(`C3 a trace that
   expect(await $.tool.call(input)).toMatchObject({ result })
   expect(w.calls).toEqual([input])
 })
+
+// ---- S100 C4: the main session never changes the admission contract ----
+const admissionDeny = 'The orchestrator does not change the admission contract. Ask the user to run kairo team admission enable or disable in their own terminal.'
+for (const command of [
+  'kairo team admission enable',
+  'kairo team admission enable --yes --cwd /repo',
+  'kairo team admission disable',
+  '/Users/me/.local/bin/kairo team admission enable --yes',
+  'node /repo/bin/kairo.js team admission enable --yes',
+  'node bin/kairo.js team admission disable --cwd /p',
+  'rtk kairo team admission enable --yes',
+  "sh -c 'kairo team admission enable --yes'",
+  'bash -lc "node bin/kairo.js team admission disable"',
+  'env HARNESS_HOME=/tmp/h kairo team admission enable --yes',
+  'HARNESS_HOME=/tmp/h kairo team admission disable',
+  'sudo kairo team admission disable',
+  'cd /repo && kairo team admission enable --yes',
+  "echo y | kairo team admission 'enable' --yes",
+  'kairo team admission "disable"',
+  "sh -c \"sh -c 'kairo team admission enable --yes'\"",
+]) test(`main Bash admission ownership: ${command}`, async ($, on) => {
+  const w = hookWorld(on, {})
+  const result = await $.tool.call({ tool: 'Bash', command } as never)
+  expect(result.deny).toBe(admissionDeny)
+  expect(w.calls).toHaveLength(0)
+  expect(w.processes).toHaveLength(0)
+})
+
+for (const command of [
+  'kairo team admission status',
+  'kairo team admission status --json --cwd /repo',
+  'node bin/kairo.js team admission status',
+  'echo "kairo team admission enable --yes"',
+  "cat <<'EOF'\nkairo team admission enable --yes\nEOF",
+  "sh -c 'kairo team admission status'",
+  'git log --grep admission',
+  'kairo team route --role Reviewer --task-id t --admission-contract 1',
+  'kairo team task-state --task-id admission',
+  'kairo team verdict --agent enable --result pass',
+]) test(`main Bash admission non-change passes: ${command}`, async ($, on) => {
+  const w = hookWorld(on, {})
+  const input = { tool: 'Bash', command }
+  expect((await $.tool.call(input as never)).deny).toBeUndefined()
+  expect(w.calls).toEqual([input])
+})
+
+test('subagent Bash admission commands pass through unchanged', async ($, on) => {
+  const w = hookWorld(on, {})
+  const input = { tool: 'Bash', command: 'kairo team admission disable', agentId: 'devops-1' }
+  expect((await $.tool.call(input as never)).deny).toBeUndefined()
+  expect(w.calls).toEqual([input])
+})

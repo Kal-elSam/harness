@@ -418,7 +418,12 @@ never merged: absent (inactive, earlier behavior), valid with `enabled` not true
 with an explicit error and no acceptance credit through that route; `team route`
 prints the error on stderr so stdout stays byte-identical). `team admission
 enable` previews without `--yes` and records `coreCommit`, `pluginVersion` and
-`activatedAt`; `team admission disable` is the rollback.
+`activatedAt`; applying needs `--yes` and an interactive terminal on both stdin
+and stdout, and otherwise refuses with a message to run it in your own terminal,
+writing nothing. That check prevents accidents and is not a barrier against
+processes under the same user. `team admission disable` is the rollback and needs
+no terminal. The kairo-router hook denies both `enable` and `disable` from the
+main session, including through `node` or `sh -c`.
 
 When active, for a role with `independentReview` and a linked Architect task,
 `team route` excludes every provider that wrote for the task (declared

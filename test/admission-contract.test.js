@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import {
-  admissionContractPath, readAdmissionContract, resolveAdmissionState,
+  admissionContractPath, readAdmissionContract, resolveAdmissionState, runAdmissionCli,
 } from '../src/global/team/admission-contract.js';
 
 async function fixture(t) {
@@ -22,7 +22,16 @@ async function fixture(t) {
     activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0', ...extra });
   const cli = (...args) => spawnSync(process.execPath, [resolve('bin/kairo.js'), 'team', 'admission', ...args, '--cwd', root],
     { encoding: 'utf8', env: { ...process.env, HARNESS_HOME: home } });
-  return { base, root, home, path, write, valid, cli };
+  // In-process run with an injectable terminal check: spawned children have no TTY, so this is the only way to apply enable.
+  const run = async (options, { tty = true, stdinTty = tty, stdoutTty = tty } = {}) => {
+    const out = [], errors = [];
+    const saved = process.exitCode; process.exitCode = undefined;
+    const result = await runAdmissionCli({ cwd: root, ...options }, { homeDir: home, resolveRoot: async () => root, log: line => out.push(line), error: line => errors.push(line),
+      isInteractive: () => stdinTty && stdoutTty });
+    const exitCode = process.exitCode ?? 0; process.exitCode = saved;
+    return { result, out, errors, exitCode };
+  };
+  return { base, root, home, path, write, valid, cli, run };
 }
 
 test('the file sits beside the launch ledger and an absent file is inactive', async t => {
@@ -77,14 +86,14 @@ test('an environment variable never activates the contract', async t => {
   assert.equal((await resolveAdmissionState(f.home, f.root, { declared: true })).state, 'inactive');
 });
 
-test('admission enable previews without --yes, then records provenance with --yes', async t => {
+test('admission enable previews without --yes, then records provenance with --yes in an interactive terminal', async t => {
   const f = await fixture(t);
   const preview = f.cli('enable', '--json');
   assert.equal(preview.status, 0, preview.stderr);
   assert.equal(JSON.parse(preview.stdout).applied, false);
   await assert.rejects(readFile(f.path), { code: 'ENOENT' });
-  const applied = f.cli('enable', '--yes', '--json');
-  assert.equal(applied.status, 0, applied.stderr);
+  const applied = await f.run({ admissionAction: 'enable', yes: true, json: true });
+  assert.deepEqual([applied.exitCode, applied.errors], [0, []]);
   const file = JSON.parse(await readFile(f.path, 'utf8'));
   assert.equal(file.schema, 'kairo.admission-contract/v1'); assert.equal(file.contract, 1); assert.equal(file.enabled, true);
   assert.ok(Number.isFinite(Date.parse(file.activatedAt))); assert.match(file.coreCommit, /^[0-9a-f]{40}$|^unknown$/);
@@ -92,18 +101,56 @@ test('admission enable previews without --yes, then records provenance with --ye
   assert.equal((await readAdmissionContract(f.home, f.root)).state, 'active');
 });
 
-test('admission disable is the rollback and status reports every state', async t => {
+test('admission disable is the rollback without a terminal and status reports every state', async t => {
   const f = await fixture(t);
   const status = () => JSON.parse(f.cli('status', '--json').stdout);
   assert.deepEqual([status().state, status().reason], ['inactive', 'absent']);
-  assert.equal(f.cli('enable', '--yes').status, 0);
+  assert.equal((await f.run({ admissionAction: 'enable', yes: true })).exitCode, 0);
   assert.deepEqual([status().state, status().reason], ['active', 'enabled']);
+  // The spawned child has no TTY on stdin or stdout, and rollback still works.
   assert.equal(f.cli('disable').status, 0);
   assert.deepEqual([status().state, status().reason], ['inactive', 'disabled']);
   await f.write('{broken');
   const broken = f.cli('status', '--json');
   assert.deepEqual([JSON.parse(broken.stdout).state, JSON.parse(broken.stdout).reason], ['invalid', 'corrupt']);
   assert.match(broken.stderr, /invalid/i);
+});
+
+test('admission enable --yes needs an interactive terminal on stdin and stdout and writes nothing otherwise', async t => {
+  const f = await fixture(t);
+  // The real CLI as a spawned child (no TTY): refused with an explicit message, nothing written, nothing on stdout.
+  const refused = f.cli('enable', '--yes', '--json');
+  assert.notEqual(refused.status, 0);
+  assert.equal(refused.stdout, '');
+  assert.match(refused.stderr, /own terminal/i);
+  assert.match(refused.stderr, /prevents accidents/i);
+  await assert.rejects(readFile(f.path), { code: 'ENOENT' });
+  // Each stream is required on its own.
+  for (const flags of [{ stdinTty: false, stdoutTty: true }, { stdinTty: true, stdoutTty: false }, { tty: false }]) {
+    const ran = await f.run({ admissionAction: 'enable', yes: true }, flags);
+    assert.equal(ran.exitCode, 1, JSON.stringify(flags)); assert.equal(ran.result, null);
+    assert.deepEqual(ran.out, []);
+    assert.match(ran.errors.join('\n'), /own terminal/i);
+    await assert.rejects(readFile(f.path), { code: 'ENOENT' });
+  }
+  // The preview never needs a terminal, so it stays available to any caller.
+  const preview = await f.run({ admissionAction: 'enable', json: true }, { tty: false });
+  assert.deepEqual([preview.exitCode, JSON.parse(preview.out[0]).applied], [0, false]);
+  // A refusal over an existing active file leaves it untouched.
+  await f.write(f.valid());
+  const before = await readFile(f.path, 'utf8');
+  assert.equal((await f.run({ admissionAction: 'enable', yes: true }, { tty: false })).exitCode, 1);
+  assert.equal(await readFile(f.path, 'utf8'), before);
+});
+
+test('the TTY check is stated as accident prevention, not a barrier, in help and docs', async () => {
+  const help = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'help'], { encoding: 'utf8' }).stdout;
+  assert.match(help, /enable needs --yes and an interactive terminal/);
+  assert.match(help, /prevents accidents/);
+  assert.match(help, /not a barrier against processes under the same user/);
+  const docs = (await readFile(resolve('docs/cli-reference.md'), 'utf8')).replace(/\s+/g, ' ');
+  assert.match(docs, /prevents accidents/);
+  assert.match(docs, /not a barrier against processes under the same user/);
 });
 
 test('admission rejects an unknown action', async t => {

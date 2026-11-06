@@ -55,7 +55,14 @@ async function pluginVersion() {
   catch { return 'unknown'; }
 }
 
-/** kairo team admission enable|disable|status. Enable previews without --yes; disable is the rollback. */
+/** Both streams must be a terminal. Injectable so tests need no pseudo-terminal. */
+const bothAreTerminals = () => process.stdin.isTTY === true && process.stdout.isTTY === true;
+
+/**
+ * kairo team admission enable|disable|status. Enable previews without --yes and applies only with --yes in an interactive
+ * terminal (S100): that check prevents accidents and is not a barrier against processes under the same user. Disable is the
+ * rollback and never needs a terminal.
+ */
 export async function runAdmissionCli(options, deps = {}) {
   const log = deps.log ?? console.log, error = deps.error ?? console.error;
   const action = options.admissionAction;
@@ -77,6 +84,9 @@ export async function runAdmissionCli(options, deps = {}) {
       if (options.yes !== true) {
         return show({ action, applied: false, previous: current, record, path },
           `Preview only. This would activate task admission for this project (currently ${current.state}, ${current.reason}).\nRun kairo team admission enable --yes to apply.`);
+      }
+      if (!(deps.isInteractive ?? bothAreTerminals)()) {
+        throw new Error('Refusing to enable admission here: applying needs --yes and an interactive terminal on stdin and stdout. Run kairo team admission enable --yes in your own terminal. This check prevents accidents; it is not a barrier against processes under the same user.');
       }
       await mkdir(dirname(path), { recursive: true });
       await writeAtomicJson(path, record);

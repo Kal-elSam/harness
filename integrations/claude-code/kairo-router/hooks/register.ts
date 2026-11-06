@@ -88,8 +88,15 @@ const orchestratorWriteDeny = 'The orchestrator does not write files. Delegate t
 
 const orchestratorDeliveryDeny = 'The orchestrator does not deliver. Delegate push, PR and release work to the Deliverer role with the Agent tool.'
 
+const orchestratorAdmissionDeny = 'The orchestrator does not change the admission contract. Ask the user to run kairo team admission enable or disable in their own terminal.'
+
+/** `team admission enable|disable`, wherever the kairo binary lives or whichever interpreter runs it. */
+function changesAdmission(words: string[]): boolean {
+  return words.some((word, n) => word === 'admission' && words.slice(0, n).includes('team') && ['enable', 'disable'].includes(words[n + 1] ?? ''))
+}
+
 /** Recognize common shell writes and delivery commands, not arbitrary program side effects or a shell sandbox. */
-function bashMatchesGuard(command: string, guard: 'write' | 'delivery'): boolean {
+function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admission'): boolean {
   // Keep quoted operators inside words; only unquoted operators are shell syntax.
   // Heredoc bodies are data: drop them (and their terminator) so their text is never scanned as shell syntax.
   const lines = command.replace(/\\\r?\n/g, '').split('\n')
@@ -133,6 +140,7 @@ function bashMatchesGuard(command: string, guard: 'write' | 'delivery'): boolean
   }
   for (const segment of segments) {
     const words = segment.map(word)
+    if (guard === 'admission' && changesAdmission(words)) return true
     // Also recognizes executable paths and common wrappers such as env or sudo.
     for (let i = 0; i < words.length; i++) {
       const executable = words[i].split('/').pop()
@@ -145,6 +153,7 @@ function bashMatchesGuard(command: string, guard: 'write' | 'delivery'): boolean
       const args = words.slice(i + 1)
       const flagC = args.findIndex(arg => /^-[A-Za-z]*c$/.test(arg))
       if (/^(?:sh|bash|zsh)$/.test(executable ?? '') && flagC >= 0 && args[flagC + 1] !== undefined && bashMatchesGuard(args[flagC + 1], guard)) return true
+      if (guard === 'admission') break
       if (guard === 'delivery') {
         if (executable === 'git' || executable === 'gh') {
           // Skip global options, including those whose values are separate argv words.
@@ -564,6 +573,7 @@ export const register: Register = (on, options = {}) => {
     if (e.agentId === undefined) {
       if (bashMatchesGuard(e.command, 'delivery')) return { deny: orchestratorDeliveryDeny }
       if (bashMatchesGuard(e.command, 'write')) return { deny: orchestratorWriteDeny }
+      if (bashMatchesGuard(e.command, 'admission')) return { deny: orchestratorAdmissionDeny }
     }
     return next(e)
   })
