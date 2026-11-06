@@ -1,0 +1,96 @@
+// Per-project activation of task admission (S98). Two independent conditions are
+// both required: a hook declares the capability (--admission-contract 1, which
+// authorizes nothing) and a human activated this project through the file below.
+// The file lives beside the launch ledger under the harness home, outside the
+// repository, and its location comes only from the resolved project root: never
+// from a prompt, an Agent input or an environment variable.
+import { mkdir, readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { launchLedgerPath } from './launch-ledger.js';
+import { resolveHomeDir } from '../paths.js';
+import { resolveProjectRoot } from '../architect/architect-store.js';
+import { writeAtomicJson } from '../runtime/write-atomic-json.js';
+
+export const ADMISSION_CONTRACT_SCHEMA = 'kairo.admission-contract/v1';
+const CORE_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+
+export const admissionContractPath = (homeDir, projectRoot) =>
+  join(dirname(launchLedgerPath(homeDir, projectRoot)), 'admission-contract.json');
+
+/** Never throws. Absent and valid-disabled are distinct inactive reasons; anything unparseable is invalid. */
+export async function readAdmissionContract(homeDir, projectRoot) {
+  let text;
+  try { text = await readFile(admissionContractPath(homeDir, projectRoot), 'utf8'); }
+  catch (error) { return error?.code === 'ENOENT' ? { state: 'inactive', reason: 'absent' } : { state: 'invalid', reason: 'unreadable' }; }
+  let file;
+  try { file = JSON.parse(text); } catch { return { state: 'invalid', reason: 'corrupt' }; }
+  if (!file || typeof file !== 'object' || Array.isArray(file)) return { state: 'invalid', reason: 'corrupt' };
+  if (file.schema !== ADMISSION_CONTRACT_SCHEMA) return { state: 'invalid', reason: 'unknown_schema' };
+  if (file.contract !== 1) return { state: 'invalid', reason: 'unknown_contract' };
+  if (typeof file.enabled !== 'boolean') return { state: 'invalid', reason: 'corrupt' };
+  if (file.enabled !== true) return { state: 'inactive', reason: 'disabled' };
+  const field = value => typeof value === 'string' ? value : null;
+  return { state: 'active', reason: 'enabled', activatedAt: field(file.activatedAt), coreCommit: field(file.coreCommit), pluginVersion: field(file.pluginVersion) };
+}
+
+/** The contract is active on a route only when the file is enabled and the caller declared the capability. */
+export async function resolveAdmissionState(homeDir, projectRoot, { declared = false } = {}) {
+  const read = await readAdmissionContract(homeDir, projectRoot);
+  if (read.state === 'active' && declared !== true) return { state: 'inactive', reason: 'capability_not_declared' };
+  return read;
+}
+
+/** The CLI passes the flag value as text; only the exact value 1 declares the capability. */
+export const declaresAdmission = value => value === 1 || value === '1';
+
+function coreCommit() {
+  try { return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: CORE_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || 'unknown'; }
+  catch { return 'unknown'; }
+}
+
+async function pluginVersion() {
+  try { return JSON.parse(await readFile(join(CORE_ROOT, 'integrations', 'claude-code', 'kairo-router', '.claude-plugin', 'plugin.json'), 'utf8')).version ?? 'unknown'; }
+  catch { return 'unknown'; }
+}
+
+/** kairo team admission enable|disable|status. Enable previews without --yes; disable is the rollback. */
+export async function runAdmissionCli(options, deps = {}) {
+  const log = deps.log ?? console.log, error = deps.error ?? console.error;
+  const action = options.admissionAction;
+  try {
+    if (!['enable', 'disable', 'status'].includes(action)) throw new Error('Use kairo team admission enable [--yes], disable or status [--json] [--cwd PATH].');
+    const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
+    const homeDir = deps.homeDir ?? resolveHomeDir();
+    const path = admissionContractPath(homeDir, projectRoot);
+    const current = await readAdmissionContract(homeDir, projectRoot);
+    const show = (result, text) => { log(options.json ? JSON.stringify(result) : text); return result; };
+    if (current.state === 'invalid') error(`Admission contract configuration is invalid (${current.reason}); admission stays inactive and earns no credit through this route.`);
+    if (action === 'status') {
+      if (current.state === 'invalid') process.exitCode = 1;
+      return show({ action, ...current, path }, `Admission contract: ${current.state} (${current.reason}).`);
+    }
+    if (action === 'enable') {
+      const record = { schema: ADMISSION_CONTRACT_SCHEMA, contract: 1, enabled: true, activatedAt: (deps.now ?? (() => new Date()))().toISOString(),
+        coreCommit: deps.coreCommit ?? coreCommit(), pluginVersion: deps.pluginVersion ?? await pluginVersion() };
+      if (options.yes !== true) {
+        return show({ action, applied: false, previous: current, record, path },
+          `Preview only. This would activate task admission for this project (currently ${current.state}, ${current.reason}).\nRun kairo team admission enable --yes to apply.`);
+      }
+      await mkdir(dirname(path), { recursive: true });
+      await writeAtomicJson(path, record);
+      return show({ action, applied: true, state: 'active', record, path }, `Admission contract enabled for this project (core ${record.coreCommit}, plugin ${record.pluginVersion}).`);
+    }
+    if (current.reason === 'absent') return show({ action, applied: false, state: 'inactive', reason: 'absent', path }, 'Admission contract is already inactive (no file).');
+    const previous = current.state === 'active' ? { coreCommit: current.coreCommit, pluginVersion: current.pluginVersion } : {};
+    const record = { schema: ADMISSION_CONTRACT_SCHEMA, contract: 1, enabled: false, disabledAt: (deps.now ?? (() => new Date()))().toISOString(), ...previous };
+    await mkdir(dirname(path), { recursive: true });
+    await writeAtomicJson(path, record);
+    return show({ action, applied: true, state: 'inactive', reason: 'disabled', path }, 'Admission contract disabled for this project.');
+  } catch (failure) {
+    error(failure.message);
+    process.exitCode = 1;
+    return null;
+  }
+}

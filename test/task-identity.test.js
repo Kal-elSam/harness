@@ -9,7 +9,11 @@ test('C1 resolves only existing Architect tasks and never throws', async () => {
     ['task-1', () => null, 'not_found'],
     ['task-1', () => { throw Error('unreadable'); }, 'unreadable'],
     ['task-1', () => ({}), 'linked'],
-  ]) assert.deepEqual(await resolveTaskIdentity('/repo', raw, { readTaskRecord }), { taskId: status === 'linked' ? raw : null, taskIdStatus: status });
+  ]) {
+    // claimedTaskId carries the validated id only for not_found and unreadable; never for absent, invalid or linked.
+    const claimed = ['not_found', 'unreadable'].includes(status) ? { claimedTaskId: raw } : {};
+    assert.deepEqual(await resolveTaskIdentity('/repo', raw, { readTaskRecord }), { taskId: status === 'linked' ? raw : null, taskIdStatus: status, ...claimed });
+  }
   assert.equal(extractTaskMarker('prefix Kairo-Task-Id: task-1\nKairo-Task-Id: task-1 extra'), null);
   assert.equal(extractTaskMarker('Kairo-Task-Id: task-1\r\nKairo-Task-Id: task-1'), 'task-1');
   assert.equal(extractTaskMarker('nothing'), null);

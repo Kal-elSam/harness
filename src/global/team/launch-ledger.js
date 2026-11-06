@@ -100,7 +100,9 @@ async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = 
       ...identityColumns(record), ...task,
       ...(source === 'launch' && record.switchedFrom ? { switchedFrom: record.switchedFrom, reason: record.reason } : {}),
       ...(source === 'verdict' ? { outcomeKey: record.outcomeKey, result: record.result,
-        ...(record.retry === true ? { retry: true } : {}) } : {}),
+        ...(record.retry === true ? { retry: true } : {}),
+        // Additive and only when the verdict is bound by --execution-id (S98): the admission is recomputed at verdict time.
+        ...(record.executionId ? { executionId: record.executionId, taskId: record.taskId ?? null, admission: record.admission } : {}) } : {}),
       ...(source === 'outcome' ? { status: record.status, ...(record.reason ? { reason: record.reason } : {}),
         ...(record.result != null ? { result: record.result } : {}),
         ...(record.retry === true ? { retry: true } : {}),
@@ -215,21 +217,23 @@ export async function runRecordOutcomeCli(options, deps = {}) {
 }
 
 // New observability columns must not change attribution keys or reader projections.
-function withoutTaskIdentity({ taskId, taskIdStatus, executionId, ...row }) { return row; }
+// claimedTaskId (S98 R2) is such a column: it may deny credit later and must never move an outcome key.
+function withoutTaskIdentity({ taskId, taskIdStatus, executionId, claimedTaskId, ...row }) { return row; }
 
-/** Stable references also cover legacy outcomes with no identifier. */
-function attributedOutcomes(text) {
+/** Stable references also cover legacy outcomes with no identifier. `raw`, when given, maps each outcome key to the row's own executionId, taskId and launch fields. */
+function attributedOutcomes(text, raw = null) {
   const occurrences = new Map();
   const outcomes = new Map();
   for (const line of text.split('\n').filter(Boolean)) {
     const row = parseLine(line);
     if (row?.source === 'outcome' && Number.isFinite(Date.parse(row.at))) {
       const legacy = withoutTaskIdentity(row);
-      const keyLine = ['taskId', 'taskIdStatus', 'executionId'].some(key => key in row) ? JSON.stringify(legacy) : line;
+      const keyLine = ['taskId', 'taskIdStatus', 'executionId', 'claimedTaskId'].some(key => key in row) ? JSON.stringify(legacy) : line;
       const hash = createHash('sha256').update(keyLine).digest('hex');
       const ordinal = occurrences.get(hash) ?? 0;
       occurrences.set(hash, ordinal + 1);
       outcomes.set(`${hash}:${ordinal}`, legacy);
+      raw?.set(`${hash}:${ordinal}`, { executionId: validExecutionId(row.executionId), taskId: typeof row.taskId === 'string' ? row.taskId : null });
     } else if (row?.source === 'verdict' && ['pass', 'fail'].includes(row.result)) {
       const outcome = outcomes.get(row.outcomeKey);
       if (outcome && outcome.result == null && outcome.agent === row.agent) {
@@ -250,9 +254,10 @@ export async function runVerdictCli(options, deps = {}) {
   const log = deps.log ?? console.log;
   try {
     if (!options.pending && !['pass', 'fail'].includes(options.result)) throw new Error('Invalid --result. Use pass|fail.');
-    if (options.pending && (options.agent != null || options.result != null || options.retry)) {
-      throw new Error('Use --pending without --agent, --result or --retry.');
+    if (options.pending && (options.agent != null || options.result != null || options.retry || options.executionId !== undefined)) {
+      throw new Error('Use --pending without --agent, --result, --retry or --execution-id.');
     }
+    if (options.executionId !== undefined && !validExecutionId(options.executionId)) throw new Error('Invalid --execution-id.');
     const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     const homeDir = deps.homeDir ?? resolveHomeDir();
     if (options.pending) {
@@ -272,13 +277,32 @@ export async function runVerdictCli(options, deps = {}) {
     if (!hasPending && !agentNameToRole(loadProjectRoleCatalog({ projectRoot })).byAgent.has(options.agent)) {
       throw new Error(`Unknown agent "${options.agent}" in the project role catalog.`);
     }
+    // The agent name alone never correlates credit: --execution-id selects the pending outcome by its raw row executionId.
+    const bound = options.executionId;
+    const selectPending = text => {
+      const raw = new Map();
+      const outcomes = [...attributedOutcomes(text, raw)];
+      if (bound !== undefined && !outcomes.some(([key]) => raw.get(key).executionId === bound)) throw new Error(`Unknown execution id "${bound}".`);
+      const pending = outcomes.filter(([key, row]) => row.agent === options.agent && row.result == null && row.status !== 'exhausted'
+        && (bound === undefined || raw.get(key).executionId === bound));
+      const latest = pending.at(-1);
+      if (!latest) throw new Error(bound === undefined ? `No pending outcome for agent "${options.agent}".` : `No pending outcome for agent "${options.agent}" with execution id "${bound}".`);
+      return { latest, task: raw.get(latest[0]) };
+    };
+    // Admission is recomputed now, through the same predicate, and stored without ever refusing the verdict.
+    // Verdict is a core command, so the file alone decides here.
+    let admission;
+    if (bound !== undefined) {
+      const { latest: [, outcome], task } = selectPending(await readText(launchLedgerPath(homeDir, projectRoot)));
+      const governance = await import('./task-governance.js');
+      admission = governance.admissionRecord(await governance.evaluateReviewAdmission({ homeDir, projectRoot, taskId: task.taskId ?? undefined,
+        role: outcome.role, provider: outcome.adapterId, declared: true }));
+    }
     // Select and append inside the same lock: simultaneous verdicts cannot claim one outcome.
     const row = await appendLedgerRecord(homeDir, projectRoot, text => {
-      const pending = [...attributedOutcomes(text)].filter(([, row]) => row.agent === options.agent && row.result == null && row.status !== 'exhausted');
-      const latest = pending.at(-1);
-      if (!latest) throw new Error(`No pending outcome for agent "${options.agent}".`);
-      const [outcomeKey, outcome] = latest;
-      return { ...outcome, outcomeKey, result: options.result, retry: options.retry === true || outcome.retry === true };
+      const { latest: [outcomeKey, outcome], task } = selectPending(text);
+      return { ...outcome, outcomeKey, result: options.result, retry: options.retry === true || outcome.retry === true,
+        ...(bound !== undefined ? { executionId: bound, taskId: task.taskId, admission } : {}) };
     }, 'verdict', deps);
     log(options.json ? JSON.stringify(row) : `Verdict ${row.result}: ${row.agent} (${identityLabel(row)}).`);
     return row;

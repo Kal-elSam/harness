@@ -26,6 +26,8 @@ import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { builderQuotaPool } from '../intelligence/price-tier.js';
 import { withRoleCatalog, currentRegistry } from '../intelligence/role-registry.js';
 import { providersWithUnusedQuota } from '../intelligence/quota-pacing.js';
+import { evaluateReviewAdmission } from './task-governance.js';
+import { declaresAdmission, readAdmissionContract } from './admission-contract.js';
 
 export const ROUTING_INPUT_CACHE_SCHEMA = 'kairo.routing-input-cache/v2';
 export const ROUTING_INPUT_CACHE_TTL_MS = 30 * 60_000;
@@ -128,7 +130,7 @@ function hostTargetAgent(name, host, { homeDir, projectRoot }) {
   return [join(projectRoot, '.claude', 'agents', file), join(homeDir, '.claude', 'agents', file)].some(existsSync) ? name : null;
 }
 
-export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir() }, deps = {}) {
+export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract }, deps = {}) {
   role = roleIdsOnRead(role)[0];
   // Return before reading strategy/cache: even unconfigured projects must leave
   // provider-bound review actors unchanged.
@@ -155,7 +157,19 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     };
     role = resolvedRole;
   }
+  // Per-task admission (S98) applies only to a linked task, an independentReview role and an active contract: the
+  // project file enabled AND this caller declaring --admission-contract 1. In every other case none of this runs
+  // and the route is exactly today's. Any provider that wrote for the task can only be excluded, never credited.
+  let gate = null;
+  if (taskId !== undefined || admissionContract !== undefined) {
+    const evaluated = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId, role, declared: declaresAdmission(admissionContract), catalog });
+    if (evaluated.applicable) gate = evaluated;
+  }
+  const excludedProviders = gate?.excludedProviders ?? [];
   const strategy = snapshot ? snapshot.strategy : await (deps.readProjectStrategy ?? readProjectStrategy)(homeDir, projectRoot);
+  const waitForReview = fingerprint => ({ decision: 'WAIT_FOR_INDEPENDENT_REVIEW', role, provider: null, model: null, assignmentSource: null,
+    strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
+    why: `Independent review of task ${taskId} has no eligible provider: ${excludedProviders.join(', ')} wrote for it.` });
   // Work aliases follow their base when only that base was approved. A split
   // builder team supplies the generic Builder launch from its first approved
   // implementation role; exact approved assignments always take precedence.
@@ -192,6 +206,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
       assignmentSource: entry.assignmentSource ?? null, strategyFingerprint: strategy.profileFingerprint ?? null,
       blockedAssignment: null, suggestedAlternative: null,
       why: 'Routing inputs are missing, stale, or from a different approval. Run kairo team route --refresh.' };
+    if (excludedProviders.includes(route.provider)) route = waitForReview(strategy.profileFingerprint);
   } else {
     const records = snapshot ? snapshot.records : await (deps.listRunRecords ?? listRunRecords)(homeDir);
     // Cached qualification is never expanded from catalog price peers. The
@@ -234,19 +249,26 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     const manualPick = picked && (!provider || picked.adapterId === provider) ? picked : null;
     const launches = snapshot ? snapshot.launches : await readRoutingLaunchLedger(homeDir, projectRoot);
     const admission = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...deps, projectRoot, providerCapacity: cache.providerCapacity });
-    route = resolveProjectRoute({ ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
+    const routeArgs = { ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
       modelEntitlement: cache.modelEntitlement, providerCapacity: cache.providerCapacity,
       models: provider ? pool : configuredModels, priceCatalog: configuredModels, registry, ...(manualPick ? { manualPick } : {}),
-      ...((provider || pool.length || admission.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...admission } : {}) });
+      ...((provider || pool.length || admission.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...admission } : {}) };
+    route = resolveProjectRoute(excludedProviders.length ? { ...routeArgs, excludedProviders } : routeArgs);
+    // No candidate remains because of the exclusion (and only because of it): WAIT_FOR_INDEPENDENT_REVIEW. A route
+    // that was already unroutable without the exclusion keeps today's decision.
+    if (excludedProviders.length && !['ROUTED', 'MANUAL_HANDOFF'].includes(route.decision)
+        && ['ROUTED', 'MANUAL_HANDOFF'].includes(resolveProjectRoute(routeArgs).decision)) route = waitForReview(route.strategyFingerprint);
   }
+  // A constraint on a provider that wrote for the task has no candidate: wait instead of reporting an unavailable route.
+  if (provider && excludedProviders.includes(provider) && route.provider !== provider) route = waitForReview(route.strategyFingerprint);
   if (bandNote) route = { ...route, why: `${route.why} ${bandNote}` };
   if (disabledNote) route = { ...route, why: `${route.why} ${disabledNote}` };
-  if (provider && route.provider !== provider) throw routeError('provider_unavailable', `No launchable ${provider} route for ${role}.`);
+  if (provider && route.provider !== provider && route.decision !== 'WAIT_FOR_INDEPENDENT_REVIEW') throw routeError('provider_unavailable', `No launchable ${provider} route for ${role}.`);
   // S16: effort rides with every routed role; routes without role or capacity data simply carry none.
   const tier = withRoleCatalog(catalog, () => currentRegistry()[role]?.tier);
   const picked = route.decision === 'ROUTED' ? chooseEffort({ role, tier, provider: route.provider, risk: deps.risk,
     quotaRemainingPercent: cache?.providerCapacity?.[route.provider]?.quotaRemainingPercent }) : null;
-  return { ...route, ...(picked ? { effort: picked.effort, effortReason: picked.reason } : {}), ...(host.id ? { host } : {}), ...(requestedRole !== role ? { requestedRole } : {}), agentName: route.provider ? `team-${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${route.provider}` : null,
+  return { ...route, ...(gate ? { excludedProviders, taskId } : {}), ...(picked ? { effort: picked.effort, effortReason: picked.reason } : {}), ...(host.id ? { host } : {}), ...(requestedRole !== role ? { requestedRole } : {}), agentName: route.provider ? `team-${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${route.provider}` : null,
     ...(names ? { targetAgent: hostTargetAgent(names.byRole.get(role)?.get(route.provider), host, { homeDir, projectRoot }), targetModel: route.model?.modelId ?? null } : {}) };
 }
 
@@ -285,7 +307,15 @@ export async function runTeamRouteCli(options, deps = {}) {
     } else {
       if (!options.role && !options.agent) throw routeError('missing_role', 'Missing --role or --agent. Use kairo team route --role ROLE_ID, --agent NAME, or --refresh.');
       const host = resolveActiveHost({ host: options.roleHost, env: deps.env ?? process.env });
-      result = await readTeamRoute({ role: options.role, agent: options.agent, provider: options.provider, cwd: options.cwd, homeDir, activeHost: host.id ? host : undefined });
+      result = await readTeamRoute({ role: options.role, agent: options.agent, provider: options.provider, cwd: options.cwd, homeDir, activeHost: host.id ? host : undefined,
+        taskId: options.taskId ?? undefined, admissionContract: options.admissionContract });
+      // An invalid configuration is an explicit error on stderr, so stdout stays byte-identical to the inactive route.
+      if (options.admissionContract !== undefined || options.taskId != null) {
+        try {
+          const contract = await readAdmissionContract(homeDir, await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd));
+          if (contract.state === 'invalid') (deps.error ?? console.error)(`Admission contract configuration is invalid (${contract.reason}); admission is inactive for this route and earns no credit through it.`);
+        } catch { /* the notice is informational */ }
+      }
     }
     // One line when the team re-formed since anyone was told. JSON stays machine
     // readable (a `reform` field) and never marks the notice as announced.

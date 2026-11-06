@@ -1,0 +1,146 @@
+// Per-task admission and provisional states (S96 U3/U4, S98 slice B). Everything here
+// can only deny. It reads authorship through readTaskAuthorship and never re-implements
+// it, grants no acceptance (ACCEPTED is unreachable) and writes nothing.
+import { launchLedgerPath } from './launch-ledger.js';
+import { routingTracePath } from './routing-trace.js';
+import { readTaskAuthorship, readJsonlRows } from './task-authorship.js';
+import { readAdmissionContract, resolveAdmissionState } from './admission-contract.js';
+import { validExecutionId } from './task-identity.js';
+import { resolveHomeDir } from '../paths.js';
+import { resolveProjectRoot } from '../architect/architect-store.js';
+import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
+import { roleIdsOnRead } from '../intelligence/role-registry.js';
+
+/** The whole vocabulary of this cut. Acceptance stays an explicit human act outside this command. */
+export const TASK_STATES = Object.freeze(['WAIT_FOR_TASK_IDENTITY', 'WAIT_FOR_INDEPENDENT_REVIEW', 'REVIEWED_PENDING_PROVENANCE']);
+export const ADMISSION_DECISIONS = Object.freeze({ ADMITTED: 'ADMITTED', WAIT: 'WAIT_FOR_INDEPENDENT_REVIEW', NOT_APPLICABLE: 'NOT_APPLICABLE' });
+
+const str = value => typeof value === 'string' && value.trim() ? value : null;
+const ms = value => Date.parse(value);
+
+function loadCatalog(projectRoot, given) {
+  if (given) return { catalog: given, byAgent: agentNameToRole(given).byAgent };
+  try { const catalog = loadProjectRoleCatalog({ projectRoot }); return { catalog, byAgent: agentNameToRole(catalog).byAgent }; }
+  catch { return { catalog: null, byAgent: null }; }
+}
+
+const hasIndependentReview = (catalog, role) =>
+  typeof role === 'string' && roleIdsOnRead(role).some(id => catalog?.registry?.[id]?.independentReview === true);
+
+/** A row's own role, or its agent's role when the row only says "task" or an unknown name. */
+function rowIsReviewer(row, catalog, byAgent) {
+  const known = role => typeof role === 'string' && roleIdsOnRead(role).some(id => Object.hasOwn(catalog?.registry ?? {}, id));
+  const role = known(row.role) && row.role !== 'task' ? row.role : byAgent?.get(row.agent);
+  return hasIndependentReview(catalog, role);
+}
+
+/**
+ * U3 predicate. It applies only when the contract is active, the role has independentReview and the task is
+ * linked. `declared` is the caller's capability declaration; core-owned callers (exec, verdict) pass true because
+ * the file alone authorizes there. It can only deny: with a provider it refuses an excluded one.
+ */
+export async function evaluateReviewAdmission({ homeDir, projectRoot, taskId, role, provider, declared = false, catalog } = {}, deps = {}) {
+  const contract = await resolveAdmissionState(homeDir, projectRoot, { declared });
+  const out = (reason, extra = {}) => ({ applicable: false, decision: ADMISSION_DECISIONS.NOT_APPLICABLE, taskId: taskId ?? null, contract, excludedProviders: [], reason, ...extra });
+  if (contract.state !== 'active') return out(contract.reason);
+  const loaded = loadCatalog(projectRoot, catalog ?? deps.catalog);
+  if (!hasIndependentReview(loaded.catalog, role)) return out('role_not_independent_review');
+  if (typeof taskId !== 'string' || !taskId) return out('task_absent');
+  const authorship = await readTaskAuthorship(homeDir, projectRoot, taskId, { ...deps, catalog: loaded.catalog ?? undefined });
+  if (authorship.taskIdStatus !== 'linked') return out(`task_${authorship.taskIdStatus}`);
+  const excludedProviders = authorship.excludedProviders;
+  const refused = typeof provider === 'string' && excludedProviders.includes(provider);
+  return { applicable: true, decision: refused ? ADMISSION_DECISIONS.WAIT : ADMISSION_DECISIONS.ADMITTED, taskId, contract, excludedProviders,
+    unknownProviderWriters: authorship.unknownProviderWriters,
+    reason: refused ? `${provider} wrote for this task, so it cannot review it independently.` : 'admitted' };
+}
+
+// The admission block stored on a verdict row: the decision recomputed at verdict time. Declaration is never evidence.
+export const admissionRecord = gate => ({ state: gate.contract.state, decision: gate.decision, reason: gate.reason, excludedProviders: gate.excludedProviders });
+
+/** U4 states, computed and never stored. Nothing consumes them for delivery. */
+export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) {
+  const now = (deps.now ?? Date.now)();
+  const authorship = await readTaskAuthorship(homeDir, projectRoot, taskId, deps);
+  const contract = await readAdmissionContract(homeDir, projectRoot);
+  const summary = { taskIdStatus: authorship.taskIdStatus, writers: authorship.writers.length, unknownProviderWriters: authorship.unknownProviderWriters,
+    excludedProviders: authorship.excludedProviders, coverage: authorship.coverage, relatedAnomalies: authorship.relatedAnomalies.length,
+    anomaliesInInterval: authorship.anomaliesInInterval, unlinkedInInterval: authorship.unlinkedInInterval };
+  const finish = (state, reasons, extra = {}) => ({ taskId, state, reasons, admissionContract: contract, authorship: summary, review: null, overlappingUnattributed: [], ...extra });
+
+  const holds = [];
+  if (authorship.taskIdStatus !== 'linked') holds.push('task_not_linked');
+  else {
+    if (!authorship.writers.length) holds.push('no_writers');
+    if (authorship.unknownProviderWriters > 0) holds.push('unknown_provider_writer');
+    if (authorship.coverage !== 'window') holds.push(`coverage_${authorship.coverage}`);
+    if (authorship.relatedAnomalies.length) holds.push('related_anomaly');
+  }
+  if (holds.length) return finish('WAIT_FOR_TASK_IDENTITY', holds);
+
+  const [ledger, trace] = await Promise.all([readJsonlRows(launchLedgerPath(homeDir, projectRoot)), readJsonlRows(routingTracePath(homeDir, projectRoot))]);
+  const { catalog, byAgent } = loadCatalog(projectRoot, deps.catalog);
+  const linkedHere = row => row.taskIdStatus === 'linked' && row.taskId === taskId && validExecutionId(row.executionId);
+
+  const reviews = new Map();
+  const note = (row, provider) => {
+    const at = ms(row.at), id = row.executionId;
+    const known = reviews.get(id) ?? { executionId: id, provider: null, startedAt: Infinity };
+    known.provider ??= str(provider);
+    if (Number.isFinite(at) && at < known.startedAt) known.startedAt = at;
+    reviews.set(id, known);
+  };
+  for (const row of ledger.rows) if (row.source === 'launch' && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.adapterId);
+  for (const row of trace.rows) {
+    if (['hook', 'exec', 'architect'].includes(row.source) && row.routingDecision?.kind !== 'denied' && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.effectiveLaunch?.provider);
+  }
+  const writerStarts = authorship.writers.map(writer => ms(writer.at)).filter(Number.isFinite);
+  const firstWriterStart = Math.min(...writerStarts);
+  const latest = [...reviews.values()].filter(review => Number.isFinite(review.startedAt)).sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
+  const intervalEnd = latest ? latest.startedAt : now;
+  // Relation O: reported as ambiguity evidence for a future acceptance slice. It holds nothing in this cut.
+  const overlappingUnattributed = authorship.unattributedWrites.filter(write => {
+    const start = ms(write.at), end = write.endedAt ? ms(write.endedAt) : Infinity;
+    return Number.isFinite(start) && start <= intervalEnd && end >= firstWriterStart;
+  });
+  if (!latest) return finish('WAIT_FOR_INDEPENDENT_REVIEW', ['no_review'], { overlappingUnattributed });
+
+  const lastOf = rows => rows.at(-1) ?? null;
+  const outcome = lastOf(ledger.rows.filter(row => row.source === 'outcome' && row.executionId === latest.executionId));
+  const verdict = lastOf(ledger.rows.filter(row => row.source === 'verdict' && row.executionId === latest.executionId && row.taskId === taskId));
+  const stamps = new Set(trace.rows.filter(row => ['hook', 'exec', 'architect'].includes(row.source) && row.executionId === latest.executionId).map(row => row.admissionContract));
+  const stamp = ['active', 'invalid', 'inactive'].find(value => stamps.has(value)) ?? 'not_recorded';
+
+  const reasons = [];
+  if (authorship.writers.some(writer => ms(writer.at) > latest.startedAt)) reasons.push('writer_after_review_start');
+  if (authorship.writers.some(writer => ms(writer.at) <= latest.startedAt && (!writer.endedAt || ms(writer.endedAt) > latest.startedAt))) reasons.push('review_before_writer_end');
+  if (!latest.provider || authorship.excludedProviders.includes(latest.provider)) reasons.push('review_provider_excluded');
+  if (outcome?.status !== 'completed') reasons.push('review_not_completed');
+  if (!verdict) reasons.push('no_bound_verdict');
+  else if (verdict.result !== 'pass') reasons.push('verdict_failed');
+  else if (verdict.admission?.state !== 'active' || verdict.admission?.decision !== ADMISSION_DECISIONS.ADMITTED) reasons.push('verdict_admission_failed');
+  // A declaration or a stamp is never evidence of provider or authorship; it can only withhold credit.
+  if (stamp !== 'active') reasons.push(`review_admission_${stamp}`);
+  const review = { executionId: latest.executionId, provider: latest.provider, startedAt: new Date(latest.startedAt).toISOString(),
+    outcome: outcome?.status ?? null, verdict: verdict?.result ?? null, admissionAtLaunch: stamp };
+  if (reasons.length) return finish('WAIT_FOR_INDEPENDENT_REVIEW', reasons, { review, overlappingUnattributed });
+  return finish('REVIEWED_PENDING_PROVENANCE', ['provisional_not_acceptance'], { review, overlappingUnattributed });
+}
+
+/** kairo team task-state --task-id ID [--json]: read-only. */
+export async function runTaskStateCli(options, deps = {}) {
+  const log = deps.log ?? console.log;
+  try {
+    if (typeof options.taskId !== 'string' || !options.taskId.trim()) throw new Error('Missing --task-id. Use kairo team task-state --task-id ID [--json].');
+    const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
+    const result = await computeTaskState(deps.homeDir ?? resolveHomeDir(), projectRoot, options.taskId, deps);
+    if (result.admissionContract.state === 'invalid') (deps.error ?? console.error)(`Admission contract configuration is invalid (${result.admissionContract.reason}); admission is inactive and earns no credit through this route.`);
+    log(options.json ? JSON.stringify(result) : [`${result.taskId}: ${result.state}`, `Reasons: ${result.reasons.join(', ')}`,
+      'Provisional only: this is not acceptance and authorizes no delivery.'].join('\n'));
+    return result;
+  } catch (error) {
+    log(options.json ? JSON.stringify({ decision: 'ERROR', message: error.message }) : error.message);
+    process.exitCode = 1;
+    return null;
+  }
+}

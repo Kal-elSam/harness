@@ -396,6 +396,51 @@ agents hardcode no model or effort; they follow this route, and the host default
 model applies only when no route exists. Role IDs are case-sensitive. `--cwd PATH` defaults to the
 current directory; `--json` emits machine-readable output. No model is launched.
 
+### Per-task admission (inactive by default)
+
+```bash
+kairo team route --role Reviewer --task-id TASK_ID --admission-contract 1 --cwd /path/to/project --json
+kairo team task open --title "Fix the login flow" --cwd /path/to/project --json
+kairo team task-state --task-id TASK_ID --cwd /path/to/project --json
+kairo team admission enable --yes --cwd /path/to/project
+kairo team admission status --cwd /path/to/project --json
+kairo team admission disable --cwd /path/to/project
+```
+
+Admission is **inactive** unless two independent conditions hold: the project's
+`admission-contract.json` (beside the launch ledger under the harness home,
+resolved from the project root, never from a prompt, an Agent input or an
+environment variable) is enabled, and the caller passes `--admission-contract 1`.
+The flag only declares that the caller can honor admission; the file alone or the
+flag alone leaves routing exactly as before. The file has three states that are
+never merged: absent (inactive, earlier behavior), valid with `enabled` not true
+(inactive), and corrupt, unreadable or of an unknown schema or contract (inactive
+with an explicit error and no acceptance credit through that route; `team route`
+prints the error on stderr so stdout stays byte-identical). `team admission
+enable` previews without `--yes` and records `coreCommit`, `pluginVersion` and
+`activatedAt`; `team admission disable` is the rollback.
+
+When active, for a role with `independentReview` and a linked Architect task,
+`team route` excludes every provider that wrote for the task (declared
+authorship from the launch ledger and routing trace; a writing anomaly related to
+the task by an execution link or a claimed task id also excludes its provider)
+on top of today's filters. The response lists `excludedProviders`; with no
+candidate left the decision is `WAIT_FOR_INDEPENDENT_REVIEW`. Builder launches
+are never denied. `team exec` applies the same predicate before spawn when
+`--role` names such a role and the task is linked; `team exec` is core, so the
+project file alone decides there. Routing-trace rows record `admissionContract`
+as `active`, `inactive` or `invalid` from core's own read: the stamp can only
+withhold credit and is never evidence of provider or authorship.
+
+`team task open --title TEXT` registers a task in the Architect store (state
+`draft`, no plan) with the same id generation as a planning request. It adds no
+state, creates nothing automatically, and registering a task never grants
+retroactive authorship. `team task-state --task-id ID` is read-only and
+returns only `WAIT_FOR_TASK_IDENTITY`, `WAIT_FOR_INDEPENDENT_REVIEW` or
+`REVIEWED_PENDING_PROVENANCE`, with fixed reason codes; the last also requires
+the review launch to have run with admission active, a completed outcome and a
+pass verdict bound by `--execution-id`. No path returns an accepted state.
+
 The role lookup reads only local approved strategy, routing inputs, run
 history, local account usage samples, and the project launch ledger. It never recovers runs, probes providers, calls the network, or writes
 files. Normal model-intelligence refreshes maintain one routing-input cache per
@@ -549,7 +594,17 @@ column only when a pending row carries identity.
 `--pending` is read-only and lists unresolved outcomes with agent, model, and
 finished time (`at`). With `--json`, it returns an array of outcome records,
 including `agent`, `modelId`, and `at`; an empty list is `[]`. Do not combine
-`--pending` with `--agent`, `--result`, or `--retry`. Both forms accept `--cwd PATH`.
+`--pending` with `--agent`, `--result`, `--retry`, or `--execution-id`. Both forms accept `--cwd PATH`.
+
+`--execution-id ID` (optional) selects the pending outcome whose own row carries
+that execution id, instead of the latest pending outcome of the agent. An unknown
+id, or one with no pending outcome for that agent, is an error and writes
+nothing. The verdict row then also stores `executionId`, `taskId` and an
+`admission` block (`state`, `decision`, `reason`, `excludedProviders`)
+recomputed at verdict time by the same predicate `team route` uses. A verdict is
+never refused and `result` never changes. Attribution keys are untouched. A
+verdict without `--execution-id` behaves as before and earns no task credit: an
+agent name alone is never a correlation key.
 
 Verdicts append references to existing outcomes without rewriting their lines.
 Telemetry applies each verdict once to its original outcome, not as a second

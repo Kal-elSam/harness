@@ -1,7 +1,8 @@
-// Read-only authorship evidence for one Architect task (S96 U2).
+// Read-only authorship evidence for one Architect task (S96 U2, S98 slice B).
 // It correlates existing ledger and trace rows. It can only deny: an empty
 // writers list means authorship unknown, never "no author". It takes no lock,
-// writes nothing and never reads providerEvidence.
+// writes nothing and never reads providerEvidence. A missing row never proves
+// that an execution did not happen.
 import { readFile } from 'node:fs/promises';
 import { launchLedgerPath } from './launch-ledger.js';
 import { routingTracePath } from './routing-trace.js';
@@ -15,14 +16,15 @@ const RETENTION_MS = 8 * 86400000;
 export const WRITING_ROLES = Object.freeze(['Documenter', 'DevOps', 'Test Designer']);
 const TRACE_LAUNCH_SOURCES = new Set(['hook', 'exec', 'architect']);
 const ANOMALY_STATUSES = new Set(['invalid', 'not_found', 'unreadable']);
+const ENDED_OUTCOMES = new Set(['completed', 'failed', 'exhausted', 'stopped']);
 
 const empty = (taskId, taskIdStatus, coverage) => ({
   taskId, taskIdStatus, writers: [], unknownProviderWriters: 0, excludedProviders: [],
-  coverage, anomaliesInInterval: 0, unlinkedInInterval: 0,
+  coverage, anomaliesInInterval: 0, unlinkedInInterval: 0, relatedAnomalies: [], unattributedWrites: [],
 });
 
 // Never throws: a failed read or an unparseable line marks the source unreadable.
-async function readRows(path) {
+export async function readJsonlRows(path) {
   let text;
   try { text = await readFile(path, 'utf8'); } catch (error) {
     return error?.code === 'ENOENT' ? { rows: [], unreadable: false } : { rows: [], unreadable: true };
@@ -83,7 +85,7 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
   try { catalog ??= loadProjectRoleCatalog({ projectRoot }); byAgent = agentNameToRole(catalog).byAgent; } catch { /* unresolved agents count as writing */ }
 
   const [ledger, trace] = await Promise.all([
-    readRows(launchLedgerPath(homeDir, projectRoot)), readRows(routingTracePath(homeDir, projectRoot)),
+    readJsonlRows(launchLedgerPath(homeDir, projectRoot)), readJsonlRows(routingTracePath(homeDir, projectRoot)),
   ]);
   const created = Date.parse(record.status?.createdAt);
   const coverage = ledger.unreadable || trace.unreadable ? 'unreadable'
@@ -97,7 +99,18 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
   ];
 
   const verdicts = writingVerdicts(launches.map(entry => entry.row), catalog, byAgent);
-  const pairs = new Map(), unknown = new Map(), seen = new Set();
+  // Execution end time: the latest outcome-like row per executionId. No row means still open, never "never ran".
+  const ended = new Map();
+  for (const row of [...ledger.rows.filter(row => row.source === 'outcome'),
+    ...trace.rows.filter(row => row.source === 'outcome' || (row.source === 'exec' && ENDED_OUTCOMES.has(row.outcome)))]) {
+    const id = str(row.executionId), at = Date.parse(row.at);
+    if (id && Number.isFinite(at) && at > (ended.get(id) ?? -Infinity)) ended.set(id, at);
+  }
+  const endedAt = id => ended.has(id) ? new Date(ended.get(id)).toISOString() : null;
+  const linkedHere = row => row.taskIdStatus === 'linked' && row.taskId === taskId;
+  const linkedExecutions = new Set(launches.filter(({ row }) => linkedHere(row) && str(row.executionId)).map(({ row }) => row.executionId));
+
+  const pairs = new Map(), unknown = new Map(), seen = new Set(), related = new Map(), unattributed = new Map();
   let anomaliesInInterval = 0, unlinkedInInterval = 0, anonymous = 0;
   for (const { row, source, provider } of launches) {
     const executionId = str(row.executionId);
@@ -108,7 +121,30 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
       if (row.taskIdStatus === 'absent') unlinkedInInterval++;
       else if (ANOMALY_STATUSES.has(row.taskIdStatus)) anomaliesInInterval++;
     }
-    if (row.taskIdStatus !== 'linked' || row.taskId !== taskId || !verdicts.get(row)) continue;
+    const writing = verdicts.get(row);
+    if (!linkedHere(row)) {
+      const status = row.taskIdStatus;
+      if (status === 'linked' || (status !== 'absent' && !ANOMALY_STATUSES.has(status))) continue;
+      // S98 relations. R1: the row shares or descends from an execution linked to this task. R2: it claimed this task.
+      const parent = str(row.parentExecutionId);
+      const relation = (executionId && linkedExecutions.has(executionId)) || (parent && linkedExecutions.has(parent)) ? 'R1'
+        : ANOMALY_STATUSES.has(status) && row.claimedTaskId === taskId ? 'R2' : null;
+      if (relation) {
+        const known = related.get(identity);
+        if (!known) related.set(identity, { executionId, relation, taskIdStatus: status, provider, writing, at: row.at });
+        else {
+          if (relation === 'R1') known.relation = 'R1';
+          known.provider ??= provider; known.writing ||= writing;
+          if (Date.parse(row.at) < Date.parse(known.at)) known.at = row.at;
+        }
+      } else if (writing) {
+        const known = unattributed.get(identity);
+        if (!known) unattributed.set(identity, { executionId, kind: status === 'absent' ? 'UNLINKED' : 'ANOMALY', provider, at: row.at, endedAt: executionId ? endedAt(executionId) : null });
+        else { known.provider ??= provider; if (Date.parse(row.at) < Date.parse(known.at)) known.at = row.at; }
+      }
+      continue;
+    }
+    if (!writing) continue;
     if (!provider) { unknown.set(identity, true); continue; }
     const key = `${identity}\0${provider}`;
     const entry = pairs.get(key) ?? { provider, executionId, source: [], level: 'DECLARED', at: row.at, observedEvidence: executionId ? observed.has(executionId) : false };
@@ -116,12 +152,17 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
     if (Date.parse(row.at) < Date.parse(entry.at)) entry.at = row.at;
     pairs.set(key, entry);
   }
-  const writers = [...pairs.values()].map(entry => ({ ...entry, source: [...entry.source].sort() }));
+  const writers = [...pairs.values()].map(entry => ({ ...entry, source: [...entry.source].sort(), endedAt: entry.executionId ? endedAt(entry.executionId) : null }));
+  const relatedAnomalies = [...related.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  for (const row of relatedAnomalies) if (row.writing && !row.provider) unknown.set(row.executionId ?? `related-${row.at}`, true);
   const withProvider = new Set(writers.map(entry => entry.executionId).filter(Boolean));
   const unknownProviderWriters = [...unknown.keys()].filter(key => !withProvider.has(key)).length;
+  // A related writing anomaly can only deny: its provider joins the exclusions, nothing else changes.
+  const excluded = new Set([...writers.map(entry => entry.provider), ...relatedAnomalies.filter(row => row.writing && row.provider).map(row => row.provider)]);
   return {
     taskId, taskIdStatus: 'linked', writers, unknownProviderWriters,
-    excludedProviders: [...new Set(writers.map(entry => entry.provider))].sort(),
-    coverage, anomaliesInInterval, unlinkedInInterval,
+    excludedProviders: [...excluded].sort(),
+    coverage, anomaliesInInterval, unlinkedInInterval, relatedAnomalies,
+    unattributedWrites: [...unattributed.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
   };
 }

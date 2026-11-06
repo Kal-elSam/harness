@@ -14,6 +14,7 @@ import { assessModelIdentity, compareLaunchModel, inferProvider, isClaudeAlias }
 import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
 
 import { resolveTaskIdentity, isResolvedTaskIdentity, validExecutionId, bindTaskExecution } from './task-identity.js';
+import { readAdmissionContract, declaresAdmission } from './admission-contract.js';
 
 const RETENTION_MS = 8 * 86400000;
 const STALE_LOCK_MS = 30000;
@@ -46,7 +47,7 @@ function providerEvidence(input) {
   };
 }
 
-export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog = null) {
+export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog = null, admissionContract = null) {
   const decision = input.routingDecision ?? {};
   const effective = input.effectiveLaunch ?? {};
   const selectedProvider = text(input.selectedProvider), selectedModel = text(input.selectedModel);
@@ -92,6 +93,8 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
     schema: 'kairo.routing-trace/v2', at: new Date(now).toISOString(), traceId,
     executionId: null, parentExecutionId: validExecutionId(input.parentExecutionId), governance,
     ...(isResolvedTaskIdentity(taskIdentity) ? taskIdentity : { taskId: null, taskIdStatus: 'absent' }),
+    // Core's own read of the project file (S98). Never evidence of provider or authorship; it can only withhold credit.
+    ...(['active', 'inactive', 'invalid'].includes(admissionContract) ? { admissionContract } : {}),
     role: text(input.role)?.trim() ? text(input.role) : 'unknown', agent: text(input.agent), cell: text(input.cell), source: ['exec', 'observation', 'architect', 'outcome'].includes(input.source) ? input.source : 'hook',
     candidates: Array.isArray(input.candidates) ? input.candidates.filter(c => c != null).map(c => ({ provider: text(c.provider), model: modelText(c.model) })) : [],
     selectedProvider, selectedModel,
@@ -132,7 +135,11 @@ export async function appendRoutingTrace(home, root, input, deps = {}) {
     const taskIdentity = 'executionId' in identity ? identity : bindTaskExecution(identity, validExecutionId(input.executionId));
     let catalog = null;
     try { catalog = loadProjectRoleCatalog({ projectRoot: root }); } catch { /* Unreadable governance stays unknown. */ }
-    const row = buildRoutingTrace(input, timestamp, taskIdentity, catalog);
+    // exec is core-owned, so the file alone decides there; every other source also needs the hook's capability declaration.
+    const contract = await readAdmissionContract(home, root);
+    const admissionContract = contract.state === 'invalid' ? 'invalid'
+      : contract.state === 'active' && (input.source === 'exec' || declaresAdmission(input.admissionContract)) ? 'active' : 'inactive';
+    const row = buildRoutingTrace(input, timestamp, taskIdentity, catalog, admissionContract);
     const handle = await open(path, 'a');
     try { await handle.write(JSON.stringify(row) + '\n'); } finally { await handle.close(); }
     return row;

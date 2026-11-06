@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from '../src/cli.js';
+import { readOutcomeRecords } from '../src/global/team/launch-ledger.js';
 import { fixture, tree } from './team-route-fixture.test.js';
 
 const ledgerPath = f => join(dirname(f.path), 'launch-ledger.jsonl');
@@ -208,7 +209,7 @@ test('C2/C3 task columns are additive, CLI failures stay non-blocking, and outco
   const distribution = await readModelDistribution(f.home, f.cwd);
   const now = Date.now();
   const running = await readRunningLaunches(f.home, f.cwd, { now: () => now });
-  const strip = ({ taskId, taskIdStatus, executionId, ...rest }) => rest;
+  const strip = ({ taskId, taskIdStatus, executionId, claimedTaskId, ...rest }) => rest;
   await writeFile(ledgerPath(f), rows.map(r => JSON.stringify(strip(r))).join('\n') + '\n');
   assert.deepEqual(await readLaunchLedger(f.home, f.cwd, 'Builder'), before);
   assert.deepEqual(await readModelDistribution(f.home, f.cwd), distribution);
@@ -244,4 +245,53 @@ test('record-launch treats a double-dash task marker as an invalid value with eq
   const row = await lastRow(f);
   assert.equal(row.taskId, null);
   assert.equal(row.taskIdStatus, 'invalid');
+});
+
+// S98 R2: claimedTaskId can only deny credit later. It is written only when the id passed assertTaskId and the task was not found or unreadable.
+const rawRows = async f => (await readFile(ledgerPath(f), 'utf8')).trim().split('\n').map(JSON.parse);
+const launchWith = (f, ...flags) => cliTeam(f, 'record-launch', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-a', ...flags);
+
+test('claimedTaskId is written only for not_found and unreadable, never for invalid, absent or linked', async t => {
+  const f = await setup(t);
+  await mkdir(join(f.cwd, '.ai', 'tasks', 'broken'), { recursive: true });
+  const okDir = join(f.cwd, '.ai', 'tasks', 'task-ok');
+  await mkdir(okDir, { recursive: true });
+  await writeFile(join(okDir, 'task.md'), '# Task\n\nTask\n');
+  await writeFile(join(okDir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: 'task-ok', projectRoot: await realpath(f.cwd), baseHead: 'a'.repeat(40), state: 'draft', artifacts: { task: '.ai/tasks/task-ok/task.md', plan: '.ai/tasks/task-ok/plan.md' } }));
+  for (const flags of [['--task-id', 'task-missing'], ['--task-id', 'broken'], ['--task-id', 'bad id/..'], [], ['--task-id', 'task-ok']]) {
+    const ran = launchWith(f, ...flags);
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  }
+  const rows = await rawRows(f);
+  assert.deepEqual(rows.map(r => r.taskIdStatus), ['not_found', 'unreadable', 'invalid', 'absent', 'linked']);
+  assert.deepEqual(rows.map(r => r.claimedTaskId), ['task-missing', 'broken', undefined, undefined, undefined]);
+  assert.ok(rows.every(r => !('claimedTaskId' in r) || r.taskId === null));
+  assert.ok(!JSON.stringify(rows).includes('bad id'));
+});
+
+test('withoutTaskIdentity strips claimedTaskId so outcome keys and verdict attribution do not change', async t => {
+  const f = await setup(t);
+  const { createHash } = await import('node:crypto');
+  const outcome = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'team', 'record-outcome', '--agent', 'team-builder-codex',
+    '--adapter', 'codex', '--model', 'gpt-a', '--status', 'completed', '--task-id', 'task-missing', '--cwd', f.cwd], { env: { ...process.env, HARNESS_HOME: f.home }, encoding: 'utf8' });
+  assert.equal(outcome.status, 0, outcome.stdout + outcome.stderr);
+  const [row] = await rawRows(f);
+  assert.equal(row.claimedTaskId, 'task-missing');
+  const { taskId, taskIdStatus, executionId, claimedTaskId, ...legacy } = row;
+  const verdict = cliTeam(f, 'verdict', '--agent', 'team-builder-codex', '--result', 'pass', '--json');
+  assert.equal(verdict.status, 0, verdict.stdout + verdict.stderr);
+  assert.equal(JSON.parse(verdict.stdout).outcomeKey, createHash('sha256').update(JSON.stringify(legacy)).digest('hex') + ':0');
+  const records = await readOutcomeRecords(f.home, f.cwd);
+  assert.deepEqual(records.map(r => [r.result, 'claimedTaskId' in r]), [['pass', false]]);
+});
+
+test('legacy ledger rows without any task columns still parse, pair and attribute', async t => {
+  const f = await setup(t);
+  const at = new Date(Date.now() - 1000).toISOString();
+  const base = { role: 'Builder', agent: 'team-builder-codex', adapterId: 'codex', modelId: 'gpt-a' };
+  await writeFile(ledgerPath(f), [{ at, ...base, source: 'launch' }, { at, ...base, source: 'outcome', status: 'completed' }].map(JSON.stringify).join('\n') + '\n');
+  const { readRunningLaunches } = await import('../src/global/team/launch-ledger.js');
+  assert.deepEqual((await readRunningLaunches(f.home, f.cwd)).running, []);
+  assert.equal(cliTeam(f, 'verdict', '--agent', 'team-builder-codex', '--result', 'fail').status, 0);
+  assert.deepEqual((await readOutcomeRecords(f.home, f.cwd)).map(r => r.result), ['fail']);
 });

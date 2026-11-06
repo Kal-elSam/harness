@@ -454,3 +454,53 @@ test('R1 a genuine classifier result survives the append spread into the row', a
   assert.equal(row.providerEvidence.status, 'untrusted');
   assert.equal(row.providerEvidence.executionId, 'execution-1234');
 });
+
+// S98: core stamps every row it builds with the admission state from its own read of the project file.
+// The hook's declaration is only a capability. Nothing reads the stamp as evidence of provider or authorship.
+test('trace rows are stamped active, inactive or invalid from the core read; the declaration is only capability', async () => {
+  const { mkdtemp, mkdir, writeFile, rm, readFile, realpath } = await import('node:fs/promises');
+  const { appendRoutingTrace, buildRoutingTrace, routingTracePath } = await import('../src/global/team/routing-trace.js');
+  const { admissionContractPath } = await import('../src/global/team/admission-contract.js');
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'routing-trace-admission-')));
+  try {
+    const root = join(base, 'project'), home = join(base, 'home');
+    await mkdir(root, { recursive: true });
+    const append = async (extra = {}) => {
+      await appendRoutingTrace(home, root, { source: 'hook', role: 'Builder', agent: 'Builder', routingDecision: { kind: 'valid' }, effectiveLaunch: { provider: 'codex', model: 'm' }, ...extra });
+      return (await readFile(routingTracePath(home, root), 'utf8')).trim().split('\n').map(JSON.parse).at(-1);
+    };
+    const write = async value => { await mkdir(join(admissionContractPath(home, root), '..'), { recursive: true }); await writeFile(admissionContractPath(home, root), value); };
+    // Absent file: inactive, with or without a declaration.
+    assert.equal((await append()).admissionContract, 'inactive');
+    assert.equal((await append({ admissionContract: 1 })).admissionContract, 'inactive');
+    // Active file: the hook row is active only with the declaration; core-owned exec rows follow the file alone.
+    await write(JSON.stringify({ schema: 'kairo.admission-contract/v1', contract: 1, enabled: true }));
+    assert.equal((await append()).admissionContract, 'inactive');
+    assert.equal((await append({ admissionContract: 1 })).admissionContract, 'active');
+    assert.equal((await append({ source: 'exec' })).admissionContract, 'active');
+    // The declaration is never persisted raw.
+    assert.equal('declared' in (await append({ admissionContract: 1 })), false);
+    // Invalid configuration is recorded as invalid whatever is declared.
+    await write('{broken');
+    assert.equal((await append({ admissionContract: 1 })).admissionContract, 'invalid');
+    // buildRoutingTrace without a stamp leaves the row shape of earlier callers untouched.
+    assert.equal('admissionContract' in buildRoutingTrace({ source: 'hook' }, Date.now(), undefined, null), false);
+  } finally { await rm(base, { recursive: true, force: true }); }
+});
+
+test('trace rows carry claimedTaskId only for not_found and unreadable task markers', async () => {
+  const { mkdtemp, mkdir, rm, readFile, realpath } = await import('node:fs/promises');
+  const { appendRoutingTrace, routingTracePath } = await import('../src/global/team/routing-trace.js');
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'routing-trace-claimed-')));
+  try {
+    const root = join(base, 'project'), home = join(base, 'home');
+    await mkdir(join(root, '.ai', 'tasks', 'broken'), { recursive: true });
+    for (const taskId of ['task-missing', 'broken', 'bad id', undefined]) {
+      await appendRoutingTrace(home, root, { source: 'hook', role: 'Builder', routingDecision: { kind: 'valid' }, effectiveLaunch: { provider: 'codex', model: 'm' }, taskId });
+    }
+    const rows = (await readFile(routingTracePath(home, root), 'utf8')).trim().split('\n').map(JSON.parse);
+    assert.deepEqual(rows.map(row => row.taskIdStatus), ['not_found', 'unreadable', 'invalid', 'absent']);
+    assert.deepEqual(rows.map(row => row.claimedTaskId), ['task-missing', 'broken', undefined, undefined]);
+    assert.ok(!JSON.stringify(rows).includes('bad id'));
+  } finally { await rm(base, { recursive: true, force: true }); }
+});

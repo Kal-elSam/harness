@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, realpath, rm, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendLaunchRecord, launchLedgerPath } from '../src/global/team/launch-ledger.js';
+import { appendLaunchRecord, appendOutcomeRecord, launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import { appendRoutingTrace, routingTracePath } from '../src/global/team/routing-trace.js';
 import { readTaskAuthorship, WRITING_ROLES } from '../src/global/team/task-authorship.js';
 
@@ -51,7 +51,7 @@ test('a linked Codex launch present only in the trace excludes codex', withFixtu
 
 test('a linked task with no rows gives empty writers and coverage window', withFixture({}, async f => {
   assert.deepEqual(await f.read(), { taskId: 'task-1', taskIdStatus: 'linked', writers: [], unknownProviderWriters: 0,
-    excludedProviders: [], coverage: 'window', anomaliesInInterval: 0, unlinkedInInterval: 0 });
+    excludedProviders: [], coverage: 'window', anomaliesInInterval: 0, unlinkedInInterval: 0, relatedAnomalies: [], unattributedWrites: [] });
 }));
 
 test('a task older than 8 days reports truncated', withFixture({ createdAt: new Date(Date.now() - 9 * DAY).toISOString() }, async f => {
@@ -153,7 +153,7 @@ test('a source failing with a non-ENOENT error is unreadable', withFixture({}, a
 test('a not_found task gives empty writers and unreadable', withFixture({}, async f => {
   await f.launch({ executionId: EXEC(17) });
   assert.deepEqual(await f.read('task-nope'), { taskId: 'task-nope', taskIdStatus: 'not_found', writers: [], unknownProviderWriters: 0,
-    excludedProviders: [], coverage: 'unreadable', anomaliesInInterval: 0, unlinkedInInterval: 0 });
+    excludedProviders: [], coverage: 'unreadable', anomaliesInInterval: 0, unlinkedInInterval: 0, relatedAnomalies: [], unattributedWrites: [] });
 }));
 
 test('invalid and unreadable task lookups never throw', withFixture({}, async f => {
@@ -208,4 +208,79 @@ test('a writing role on any correlated row wins over a non-writing one', withFix
   await f.launch({ role: 'Builder', agent: 'Builder', executionId: EXEC(25) });
   await execRow(f, { executionId: EXEC(25) });
   assert.deepEqual((await f.read()).excludedProviders, ['codex']);
+}));
+
+// Slice B: related anomalies (R1 execution link, R2 claimed task), provider exclusion that can only deny, and unattributed writes.
+async function secondTask(f, id) {
+  const dir = join(f.root, '.ai', 'tasks', id);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'task.md'), '# Task\n\nTask\n');
+  await writeFile(join(dir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: id, projectRoot: f.root,
+    baseHead: 'a'.repeat(40), state: 'draft', createdAt: new Date(Date.now() - 60000).toISOString(),
+    artifacts: { task: `.ai/tasks/${id}/task.md`, plan: `.ai/tasks/${id}/plan.md` } }));
+}
+
+test('R1: an anomalous row sharing an execution with a linked launch is related and its writing provider is excluded', withFixture({}, async f => {
+  await f.launch({ executionId: EXEC(30) });
+  await f.trace({ executionId: EXEC(30), taskId: 'ghost-task', effectiveLaunch: { provider: 'claude', model: 'm' } });
+  const result = await f.read();
+  assert.equal(result.relatedAnomalies.length, 1);
+  assert.deepEqual([result.relatedAnomalies[0].relation, result.relatedAnomalies[0].executionId, result.relatedAnomalies[0].taskIdStatus, result.relatedAnomalies[0].provider, result.relatedAnomalies[0].writing],
+    ['R1', EXEC(30), 'not_found', 'claude', true]);
+  assert.deepEqual(result.excludedProviders, ['claude', 'codex']);
+  assert.equal(result.writers.length, 1);
+}));
+
+test('R1: an unlinked retry whose parent execution is linked to the task is related', withFixture({}, async f => {
+  await f.launch({ executionId: EXEC(31) });
+  await execRow(f, { executionId: EXEC(32), parentExecutionId: EXEC(31), taskId: undefined, role: 'Builder', effectiveLaunch: { provider: 'claude', model: 'm' } });
+  const result = await f.read();
+  assert.deepEqual(result.relatedAnomalies.map(row => [row.relation, row.executionId, row.taskIdStatus]), [['R1', EXEC(32), 'absent']]);
+  assert.deepEqual(result.excludedProviders, ['claude', 'codex']);
+}));
+
+test('R2: a row that claimed this task before it existed is related', withFixture({}, async f => {
+  await f.launch({ taskId: 'task-2', executionId: EXEC(33), adapterId: 'claude' });
+  await secondTask(f, 'task-2');
+  const result = await f.read('task-2');
+  assert.deepEqual(result.relatedAnomalies.map(row => [row.relation, row.executionId, row.taskIdStatus, row.provider]), [['R2', EXEC(33), 'not_found', 'claude']]);
+  assert.deepEqual(result.excludedProviders, ['claude']);
+}));
+
+test('a related anomaly from a non-writing role is reported but excludes no provider', withFixture({}, async f => {
+  await f.launch({ executionId: EXEC(34) });
+  await f.launch({ role: 'Reviewer', agent: 'Reviewer', adapterId: 'claude', taskId: 'ghost-task', executionId: EXEC(34) });
+  const result = await f.read();
+  assert.equal(result.relatedAnomalies.length, 1); assert.equal(result.relatedAnomalies[0].writing, false);
+  assert.deepEqual(result.excludedProviders, ['codex']);
+}));
+
+test('an unrelated anomaly is counted in the interval only and never related to another task', withFixture({}, async f => {
+  await f.launch({ executionId: EXEC(35) });
+  await f.launch({ taskId: 'ghost-task', executionId: EXEC(36), adapterId: 'claude' });
+  await f.launch({ taskId: 'bad id', executionId: EXEC(37), adapterId: 'claude' });
+  const result = await f.read();
+  assert.equal(result.anomaliesInInterval, 2);
+  assert.deepEqual(result.relatedAnomalies, []);
+  assert.deepEqual(result.excludedProviders, ['codex']);
+}));
+
+test('unrelated writing launches are exposed with their interval for overlap checks and attribute nothing', withFixture({}, async f => {
+  await f.launch({ taskId: undefined, executionId: EXEC(38), adapterId: 'claude' });
+  await f.launch({ taskId: undefined, role: 'Reviewer', agent: 'Reviewer', executionId: EXEC(39) });
+  await appendOutcomeRecord(f.home, f.root, { role: 'Builder', agent: 'Builder', adapterId: 'claude', modelId: 'm', status: 'completed', executionId: EXEC(38) });
+  const result = await f.read();
+  assert.deepEqual(result.writers, []);
+  assert.equal(result.unattributedWrites.length, 1);
+  const [write] = result.unattributedWrites;
+  assert.deepEqual([write.executionId, write.kind, write.provider], [EXEC(38), 'UNLINKED', 'claude']);
+  assert.ok(Number.isFinite(Date.parse(write.at)) && Number.isFinite(Date.parse(write.endedAt)));
+}));
+
+test('a writer carries endedAt from its outcome row and null while it has none', withFixture({}, async f => {
+  await f.launch({ executionId: EXEC(40) });
+  await f.launch({ executionId: EXEC(41), adapterId: 'claude' });
+  await appendOutcomeRecord(f.home, f.root, { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: 'm', status: 'failed', taskId: f.taskId, executionId: EXEC(40) });
+  const byExec = Object.fromEntries((await f.read()).writers.map(writer => [writer.executionId, writer]));
+  assert.ok(Number.isFinite(Date.parse(byExec[EXEC(40)].endedAt))); assert.equal(byExec[EXEC(41)].endedAt, null);
 }));

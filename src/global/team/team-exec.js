@@ -10,6 +10,7 @@ import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readRoutingInputCache, readRoutingLaunchLedger, readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA, ROUTING_INPUT_CACHE_TTL_MS } from './routing-input-cache.js';
 import { appendLaunchRecord, appendOutcomeRecord } from './launch-ledger.js';
 import { appendRoutingTrace } from './routing-trace.js';
+import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
 import { classifyCodexExecution, prepareVerifiedCodexLaunch } from './codex-provider-evidence.js';
 import { detectExhaustion } from './exhaustion.js';
 import { codexAgentMessageText } from '../runtime/codex-agent-message.js';
@@ -105,7 +106,7 @@ function capacityFailure(result, provider) {
 }
 
 /** Reuse team route with a request-local rejection; never mutate approval or cached entitlement. */
-async function nextExecRoute({ homeDir, projectRoot, role, provider, model, env }) {
+async function nextExecRoute({ homeDir, projectRoot, role, provider, model, env, taskId }) {
   if (!role) return null;
   const [cache, strategy, teamProviders, records, launches] = await Promise.all([
     readRoutingInputCache(homeDir, projectRoot), readProjectStrategy(homeDir, projectRoot),
@@ -119,7 +120,9 @@ async function nextExecRoute({ homeDir, projectRoot, role, provider, model, env 
   const host = resolveActiveHost({ env });
   for (const constraint of [provider, undefined]) {
     try {
-      const route = await readTeamRoute({ role, provider: constraint, cwd: projectRoot, homeDir, activeHost: host.id ? host : undefined }, { snapshot });
+      // exec is core: for a linked task the project file alone decides, so a switch never lands on an excluded provider.
+      const route = await readTeamRoute({ role, provider: constraint, cwd: projectRoot, homeDir, activeHost: host.id ? host : undefined,
+        ...(taskId ? { taskId, admissionContract: 1 } : {}) }, { snapshot });
       if (route.decision === 'ROUTED' && route.model?.modelId
           && ['codex', 'claude'].includes(route.provider)
           && (route.provider !== provider || route.model.modelId !== model)) return route;
@@ -173,9 +176,22 @@ export async function runTeamExecCli(options, deps = {}) {
     const task = Buffer.concat(chunks).toString('utf8');
     const taskIdentity = await resolveTaskIdentity(projectRoot, options.taskId ?? extractTaskMarker(task));
     const firstExecutionId = extractTaskMarker(task, 'execution') ?? randomUUID();
+    // The same predicate as `team route`, applied to the provider about to be spawned, including after a capacity switch.
+    // exec is core, so the project file alone decides here; inactive or invalid configuration changes nothing, with an explicit error when invalid.
+    let reportedInvalid = false;
+    const admit = async () => {
+      if (!options.role || taskIdentity.taskIdStatus !== 'linked') return;
+      const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: taskIdentity.taskId, role: options.role, provider: options.provider, declared: true });
+      if (gate.contract.state === 'invalid' && !reportedInvalid) {
+        reportedInvalid = true;
+        stderr.write(`Admission contract configuration is invalid (${gate.contract.reason}); admission is inactive and earns no credit through this route.\n`);
+      }
+      if (gate.applicable && gate.decision === ADMISSION_DECISIONS.WAIT) throw new Error(`Admission refused (WAIT_FOR_INDEPENDENT_REVIEW): ${gate.reason}`);
+    };
     let switchedFrom = null, switchReason = null, verifiedCodex = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       const executionId = attempt === 0 ? firstExecutionId : randomUUID();
+      await admit();
       const launch = adapter.buildLaunch({ task, cwd: projectRoot, model: options.model, env: deps.env ?? process.env });
       // Keep effort translation at this CLI boundary; ordinary adapter callers and
       // launches without an explicit effort retain their existing argv unchanged.
@@ -241,7 +257,7 @@ export async function runTeamExecCli(options, deps = {}) {
       let next = null;
       try {
         next = await (deps.nextExecRoute ?? nextExecRoute)({ homeDir, projectRoot, role: options.role,
-          provider: options.provider, model: options.model, env: deps.env ?? process.env });
+          provider: options.provider, model: options.model, env: deps.env ?? process.env, taskId: taskIdentity.taskId ?? undefined });
       } catch { /* Routing is unavailable: preserve the original failure. */ }
       if (!next) {
         stderr.write('No in-band alternative is available; failing with the original provider error.\n');

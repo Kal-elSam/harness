@@ -156,3 +156,65 @@ test('legacy outcome rows keep the old verdict message, pending table and teleme
   const rows = await f.rows();
   assert.deepEqual(creditedOutcomes(rows), rows);
 });
+
+// S98: --execution-id selects the pending outcome by its raw row executionId and never changes attribution keys.
+const idOf = n => `exec-0000-${String(n).padStart(4, '0')}`;
+const keyOf = async path => {
+  const { createHash } = await import('node:crypto');
+  const rows = (await readFile(path, 'utf8')).trim().split('\n').map(JSON.parse).filter(row => row.source === 'outcome');
+  return rows.map(({ taskId, taskIdStatus, executionId, claimedTaskId, ...legacy }) => createHash('sha256').update(JSON.stringify(legacy)).digest('hex'));
+};
+
+test('verdict --execution-id closes the outcome with that raw executionId, not the latest, and stores binding fields', async t => {
+  const f = await fixture(t);
+  await f.outcome('older', { executionId: idOf(1) }); await f.outcome('newer', { executionId: idOf(2) });
+  const ran = f.verdict('--result', 'pass', '--execution-id', idOf(1), '--json');
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  const row = JSON.parse(ran.stdout);
+  assert.deepEqual([row.result, row.executionId, row.taskId], ['pass', idOf(1), null]);
+  assert.deepEqual([row.admission.state, row.admission.decision], ['inactive', 'NOT_APPLICABLE']);
+  const [older, newer] = await keyOf(f.path);
+  assert.equal(row.outcomeKey, `${older}:0`);
+  assert.deepEqual((await f.rows()).map(r => [r.modelId, r.result]), [['older', 'pass'], ['newer', undefined]]);
+  assert.notEqual(older, newer);
+});
+
+test('verdict --execution-id with an unknown id is an error and writes nothing', async t => {
+  const f = await fixture(t);
+  await f.outcome('only', { executionId: idOf(1) });
+  const before = await readFile(f.path, 'utf8');
+  const ran = f.verdict('--result', 'pass', '--execution-id', idOf(9), '--json');
+  assert.notEqual(ran.status, 0);
+  assert.match(JSON.parse(ran.stdout).message, /Unknown execution id/);
+  assert.equal(await readFile(f.path, 'utf8'), before);
+  const malformed = f.verdict('--result', 'pass', '--execution-id', 'bad/id', '--json');
+  assert.notEqual(malformed.status, 0); assert.match(JSON.parse(malformed.stdout).message, /Invalid --execution-id/);
+  const pending = f.cli('verdict', '--pending', '--execution-id', idOf(1));
+  assert.notEqual(pending.status, 0);
+});
+
+test('verdict --execution-id never closes a known id twice or another agent outcome', async t => {
+  const f = await fixture(t);
+  await f.outcome('only', { executionId: idOf(1) });
+  assert.equal(f.verdict('--result', 'pass', '--execution-id', idOf(1)).status, 0);
+  const again = f.verdict('--result', 'fail', '--execution-id', idOf(1), '--json');
+  assert.notEqual(again.status, 0); assert.match(JSON.parse(again.stdout).message, /No pending outcome/);
+});
+
+test('verdict without --execution-id behaves as before: no binding fields, no task credit', async t => {
+  const f = await fixture(t);
+  await f.outcome('only', { executionId: idOf(1) });
+  const ran = f.verdict('--result', 'pass', '--json');
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  const row = JSON.parse(ran.stdout);
+  assert.deepEqual(Object.keys(row).sort(), ['adapterId', 'agent', 'at', 'modelId', 'outcomeKey', 'reason', 'result', 'retry', 'role', 'source', 'status'].filter(key => key in row).sort());
+  assert.equal('executionId' in row, false); assert.equal('admission' in row, false); assert.equal('taskId' in row, false);
+});
+
+test('a verdict is never refused by admission and the result never changes', async t => {
+  const f = await fixture(t);
+  await f.outcome('only', { executionId: idOf(1), taskId: 'task-ghost' });
+  const ran = f.verdict('--result', 'fail', '--execution-id', idOf(1), '--json');
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.equal(JSON.parse(ran.stdout).result, 'fail');
+});

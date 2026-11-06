@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
-import { mkdtemp, readFile, rm, mkdir, writeFile, chmod } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, mkdir, writeFile, chmod, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -528,4 +528,79 @@ test('R2b a verified launch starts with exec with and without effort, and a laun
   const plainEffort = await evidenceWorld(t);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', effort: 'low', noRecord: true }, plainEffort.deps), 0);
   assert.deepEqual(plainEffort.calls[0].args, ['-c', 'model_reasoning_effort="low"', '--model', 'gpt-test', 'exec', '--json', '--approve-for-me', prompt]);
+});
+
+// S98: team exec applies the same admission predicate. exec is core, so the project file alone decides here.
+import { appendLaunchRecord } from '../src/global/team/launch-ledger.js';
+import { admissionContractPath } from '../src/global/team/admission-contract.js';
+
+async function admissionSetup(t, { contract = true } = {}) {
+  const f = await setup(t);
+  const dir = join(f.home, '.ai', 'tasks', 'task-1');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'task.md'), '# Task\n\nTask\n');
+  await writeFile(join(dir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: 'task-1', projectRoot: await realpath(f.home),
+    baseHead: 'a'.repeat(40), state: 'draft', createdAt: new Date(Date.now() - 60000).toISOString(),
+    artifacts: { task: '.ai/tasks/task-1/task.md', plan: '.ai/tasks/task-1/plan.md' } }));
+  const path = admissionContractPath(f.home, f.home);
+  await mkdir(join(path, '..'), { recursive: true });
+  if (contract) await writeFile(path, typeof contract === 'string' ? contract : JSON.stringify({ schema: 'kairo.admission-contract/v1', contract: 1, enabled: true }));
+  // A linked Codex Builder wrote for the task.
+  await appendLaunchRecord(f.home, f.home, { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: 'm', taskId: 'task-1', executionId: 'exec-0000-0001' });
+  const ledger = async () => (await readFile(launchLedgerPath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
+  return { ...f, ledger, run: async (options, extra = {}) => {
+    const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+    return runTeamExecCli({ taskId: 'task-1', role: 'Reviewer', ...options }, { ...f.deps, stdin: Readable.from([prompt]), ...extra });
+  } };
+}
+
+test('exec refuses an excluded provider for a linked independentReview launch before spawn and writes nothing', async t => {
+  const f = await admissionSetup(t);
+  const code = await f.run({ provider: 'codex', model: 'gpt-test' });
+  assert.notEqual(code, 0);
+  assert.equal(f.calls.length, 0);
+  assert.match(f.errors.join(''), /wrote for this task, so it cannot review it independently/);
+  assert.equal((await f.ledger()).length, 1);
+});
+
+test('exec admits the other provider and stamps the trace row active from the file alone', async t => {
+  const f = await admissionSetup(t);
+  assert.equal(await f.run({ provider: 'claude', model: 'sonnet-test' }), 0);
+  assert.equal(f.calls.length, 1);
+  const { routingTracePath } = await import('../src/global/team/routing-trace.js');
+  const traces = (await readFile(routingTracePath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(traces.at(-1).admissionContract, 'active');
+});
+
+test('exec is unchanged when inactive: no file, a Builder role, an unlinked or absent task', async t => {
+  const absent = await admissionSetup(t, { contract: false });
+  assert.equal(await absent.run({ provider: 'codex', model: 'gpt-test' }), 0);
+  assert.equal(absent.calls.length, 1); assert.equal(absent.errors.join(''), '');
+  const builder = await admissionSetup(t);
+  assert.equal(await builder.run({ provider: 'codex', model: 'gpt-test', role: 'Builder' }), 0);
+  const unlinked = await admissionSetup(t);
+  assert.equal(await unlinked.run({ provider: 'codex', model: 'gpt-test', taskId: 'task-missing' }), 0);
+  const none = await admissionSetup(t);
+  assert.equal(await none.run({ provider: 'codex', model: 'gpt-test', taskId: undefined }), 0);
+});
+
+test('exec with a corrupt configuration runs as inactive and reports an explicit error', async t => {
+  const f = await admissionSetup(t, { contract: '{broken' });
+  assert.equal(await f.run({ provider: 'codex', model: 'gpt-test' }), 0);
+  assert.equal(f.calls.length, 1);
+  assert.match(f.errors.join(''), /Admission contract configuration is invalid \(corrupt\)/);
+});
+
+test('exec refuses an excluded provider chosen by a capacity switch before the second spawn', async t => {
+  const f = await admissionSetup(t);
+  const failed = await admissionSetup(t);
+  const code = await failed.run({ provider: 'claude', model: 'sonnet-test' }, {
+    spawn: (command, args, options) => { failed.calls.push({ command, args, options }); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+      queueMicrotask(() => { child.stdout.end(''); child.stderr.end('Error: rate_limit_error'); child.emit('close', 17, null); }); return child; },
+    nextExecRoute: async () => ({ provider: 'codex', model: { modelId: 'gpt-test' } }),
+  });
+  assert.equal(failed.calls.length, 1);
+  assert.notEqual(code, 0);
+  assert.match(failed.errors.join(''), /cannot review it independently/);
+  assert.equal(f.calls.length, 0);
 });

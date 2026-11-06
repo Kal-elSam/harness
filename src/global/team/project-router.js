@@ -261,7 +261,7 @@ export function resolveProjectRoute({ contextRemainingPercent, activeHost, ...ar
   return hintLast(route);
 }
 
-function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null }, trace) {
+function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [] }, trace) {
   const strategyFingerprint = strategy?.profileFingerprint ?? null;
 
   if (!strategy) {
@@ -302,15 +302,20 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
     trace.tierMigration = reapprovalSeats(migrated).find(seat => seat.role === role);
   }
   let builderProvider = null;
+  // Per-task admission (S98): providers that wrote for a linked task cannot review it. This only ever adds a
+  // filter on top of today's gates, so an empty set leaves every existing decision untouched.
+  const excluded = new Set(excludedProviders ?? []);
   const bandAllowed = candidate => {
     const evidenceModel = catalog.find(row => row.adapterId === candidate?.adapterId && row.modelId === candidate?.modelId && row.evidenceStatus) ?? candidate;
     return (!builderProvider || candidate?.adapterId === builderProvider)
+      && !excluded.has(candidate?.adapterId)
       && (isModelCompatibleWithRole(candidate, role, compatibilityCatalog) || tierGrandfathered(candidate))
       && isRoleCapabilityVerified(evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence });
   };
   trace.priceBandExclusions = [...new Map(catalog.filter(candidate => !bandAllowed(candidate))
     .map(candidate => [modelKey(candidate), { provider: candidate.adapterId, modelId: candidate.modelId }])).values()];
   const compatibilityReason = candidate => {
+    if (excluded.has(candidate?.adapterId)) return `${candidate.adapterId} wrote for this task, so it cannot review it independently.`;
     if (builderProvider && candidate?.adapterId !== builderProvider) return `All Builders must use ${builderProvider}; the other provider is reserved for independent review.`;
     const evidenceModel = catalog.find(row => row.adapterId === candidate?.adapterId && row.modelId === candidate?.modelId && row.evidenceStatus) ?? candidate;
     return !isRoleCapabilityVerified(evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
