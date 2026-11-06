@@ -580,3 +580,18 @@ test('C2 route: an unroutable role that exhaustion does not explain keeps today\
   // Slice D removes the team-wide Builder veto; until then the Builder has no alternative to the exhausted codex.
   assert.equal(w.gated('Builder').json.decision, 'WAIT_FOR_AVAILABLE_PROVIDER');
 });
+
+// ---- C3: a gentle-ai name claim counts as a writer, never as a Reviewer, and earns no credit ----
+test('C3 a name-claim trace row for a linked task is a writer that can only deny, never a review', async t => {
+  const w = await world(t);
+  await w.write({ exec: EXEC(1), by: 'codex' });
+  await appendRoutingTrace(w.home, w.root, { source: 'hook', agent: 'review-risk', nameClaim: true, taskId: w.taskId,
+    routingDecision: { kind: 'caller_selected', code: 'GENTLE_NAME_CLAIM' }, effectiveLaunch: { agent: 'review-risk', provider: 'claude', evidence: 'unknown' } }, w.tick());
+  const authorship = await readTaskAuthorship(w.home, w.root, w.taskId);
+  assert.deepEqual(authorship.excludedProviders, ['claude', 'codex']);
+  const state = await w.state();
+  assert.deepEqual([state.state, state.reasons], ['WAIT_FOR_INDEPENDENT_REVIEW', ['no_review']]);
+  assert.equal(state.review, null);
+  const gate = await evaluateReviewAdmission({ homeDir: w.home, projectRoot: w.root, taskId: w.taskId, role: 'Reviewer', provider: 'claude', declared: true });
+  assert.deepEqual([gate.decision, gate.excludedProviders], ['WAIT_FOR_INDEPENDENT_REVIEW', ['claude', 'codex']]);
+});

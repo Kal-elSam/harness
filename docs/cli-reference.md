@@ -455,6 +455,12 @@ records `exhaustedProviderRisk` (provider and expiry only) when core's own read
 finds a current marker for the provider of a hook or exec launch, whatever the
 contract state.
 
+A gentle-ai actor name launched through the hook keeps its unchanged pass-through
+and writes one trace row with `nameClaim: unauthenticated` and governance
+`observable` (provider from the name's vendor, no execution id, no ledger row). A
+linked launch under such a name counts as a writer and can only deny; it is never
+a Reviewer for admission or task state and earns no credit.
+
 `team task open --title TEXT` registers a task in the Architect store (state
 `draft`, no plan) with the same id generation as a planning request. It adds no
 state, creates nothing automatically, and registering a task never grants

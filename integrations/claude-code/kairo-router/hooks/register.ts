@@ -18,6 +18,11 @@ export function modelFromAgentDefinition(text: string, codexBacked: boolean): st
   return head ? /^model:[ \t]*(\S+)[ \t]*$/m.exec(head)?.[1] : undefined
 }
 const vendor = (name: string) => name.endsWith('-codex') ? 'codex' : 'claude'
+/** The task id an exact `Kairo-Task-Id: ID` prompt line carries; distinct markers are one invalid id. The core validates it. */
+function taskMarker(prompt: string | undefined): string | undefined {
+  const markers = new Set([...(prompt ?? '').matchAll(/^Kairo-Task-Id: ([^\s]+)\r?$/gm)].map(match => match[1]))
+  return markers.size > 1 ? 'invalid:multiple-task-markers' : markers.values().next().value
+}
 /** The provider an agent launch reaches when nothing rewrites it: a transport wrapper names its own provider, any other agent its vendor. */
 const agentProvider = (name: string | undefined) => /^kairo-(codex|opencode|opencode-go|opencode-zen|cursor|gemini)$/.exec(name ?? '')?.[1] ?? vendor(name ?? '')
 /**
@@ -684,7 +689,6 @@ export const register: Register = (on, options = {}) => {
   })
 
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    if (gentleActors.has(e.subagent_type ?? '')) return next(e)
     const trace = (build: () => Record<string, unknown>) => {
       const failed = () => {
         traceFailures++
@@ -696,6 +700,14 @@ export const register: Register = (on, options = {}) => {
         void bounded(() => $.process.run(['kairo', 'team', 'record-trace', '--payload', JSON.stringify(build()), ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
           .then(result => { if (result.timedOut || result.exitCode !== 0) failed() }).catch(failed)
       } catch { failed() }
+    }
+    // A gentle-ai name keeps its unchanged pass-through (S97 OD-U-4): no routing, no rewrite, no accounting. The name is an
+    // unauthenticated claim, so the one fire-and-forget trace row says so: governance observable, no credit, no Reviewer status.
+    if (gentleActors.has(e.subagent_type ?? '')) {
+      trace(() => ({ source: 'hook', agent: e.subagent_type, taskId: taskMarker(e.prompt), nameClaim: true,
+        routingDecision: { kind: 'caller_selected', code: 'GENTLE_NAME_CLAIM', reason: 'unauthenticated gentle-ai name claim; launched unchanged, not routed, no credit' },
+        effectiveLaunch: { agent: e.subagent_type, provider: vendor(e.subagent_type ?? ''), evidence: 'unknown' } }))
+      return next(e)
     }
     if (options.enforceAgents !== false) {
       const denial = await agentDenial($, e.subagent_type, cwd)
@@ -723,8 +735,7 @@ export const register: Register = (on, options = {}) => {
     const toast = (text: string) => {
       try { $.ui.toast(`kairo-router: ${text}`) } catch { /* Notifications must not block work. */ }
     }
-    const taskMarkers = new Set([...(e.prompt ?? '').matchAll(/^Kairo-Task-Id: ([^\s]+)\r?$/gm)].map(match => match[1]))
-    const taskId = taskMarkers.size > 1 ? 'invalid:multiple-task-markers' : taskMarkers.values().next().value
+    const taskId = taskMarker(e.prompt)
     const taskArgs = taskId === undefined ? [] : [`--task-id=${taskId}`]
     // Hook-held admission memory (S100). Keyed by task and agent; filled only from an active-contract route response that
     // names a linked Reviewer, so nothing from the prompt or the model can create it.

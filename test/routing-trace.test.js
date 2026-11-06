@@ -546,3 +546,20 @@ test('C2 trace: exhaustedProviderRisk comes only from the core\'s own read of a 
     assert.equal('exhaustedProviderRisk' in await append({ effectiveLaunch: { provider: 'claude', model: 'm' }, exhaustedProviderRisk: { provider: 'codex' } }), false);
   } finally { await rm(base, { recursive: true, force: true }); }
 });
+
+// ---- C3: an unauthenticated gentle-ai name claim ----
+test('C3 trace: a name claim is labelled, governance is observable and the provider comes from the name\'s vendor', async () => {
+  const { buildRoutingTrace } = await import('../src/global/team/routing-trace.js');
+  const { loadProjectRoleCatalog } = await import('../src/global/intelligence/role-catalog.js');
+  const catalog = loadProjectRoleCatalog({ projectRoot: process.cwd() });
+  assert.deepEqual(catalog.warnings, []);
+  const input = { source: 'hook', agent: 'review-risk', nameClaim: true, routingDecision: { kind: 'caller_selected', code: 'GENTLE_NAME_CLAIM', reason: 'unauthenticated gentle-ai name claim' },
+    effectiveLaunch: { agent: 'review-risk', provider: 'claude', evidence: 'unknown' } };
+  const claim = buildRoutingTrace(input, Date.now(), undefined, catalog);
+  assert.deepEqual([claim.governance, claim.nameClaim, claim.effectiveLaunch.provider, claim.fallbackDetected, claim.routingDecision.code], ['observable', 'unauthenticated', 'claude', null, 'GENTLE_NAME_CLAIM']);
+  // Only the core-recognized flag labels a row; the same agent without it keeps its ordinary governance and shape.
+  const plain = buildRoutingTrace({ ...input, nameClaim: undefined }, Date.now(), undefined, catalog);
+  assert.equal('nameClaim' in plain, false);
+  assert.notEqual(plain.governance, 'observable');
+  assert.equal('nameClaim' in buildRoutingTrace({ ...input, nameClaim: 'unauthenticated' }, Date.now(), undefined, catalog), false);
+});

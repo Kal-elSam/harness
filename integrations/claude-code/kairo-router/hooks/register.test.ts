@@ -2124,7 +2124,7 @@ const claudeReviewerRoute = { decision: 'ROUTED', role: 'Reviewer', provider: 'c
 
 type Scripted = Record<string, unknown> | 'timeout' | 'exit' | 'invalid'
 /** A hook world whose route replies are scripted in call order; forced-provider reads are scripted by provider. */
-function admissionWorld(on: On, script: { routes?: Scripted[], forced?: Record<string, Scripted>, results?: unknown[], exhaust?: boolean[] } = {}) {
+function admissionWorld(on: On, script: { routes?: Scripted[], forced?: Record<string, Scripted>, results?: unknown[], exhaust?: boolean[], trace?: 'fail' | 'pending' | 'throw' } = {}) {
   const calls: Array<Record<string, unknown>> = [], processes: string[][] = [], traces: any[] = [], toasts: string[] = []
   const clock = mock.clock(on, { now: 1_700_000_000_000 })
   let routeCalls = 0, detections = 0
@@ -2134,7 +2134,12 @@ function admissionWorld(on: On, script: { routes?: Scripted[], forced?: Record<s
     : { exitCode: 0, stdout: JSON.stringify(item ?? { decision: 'ERROR' }), stderr: '', timedOut: false }
   on('process.run', (_, e) => {
     const argv = e.argv as string[]
-    if (argv[2] === 'record-trace') { traces.push(JSON.parse(argv[4])); return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } } }
+    if (argv[2] === 'record-trace') {
+      traces.push(JSON.parse(argv[4]))
+      if (script.trace === 'throw') throw new Error('trace unavailable')
+      if (script.trace === 'pending') return new Promise(() => {})
+      return { value: { exitCode: script.trace === 'fail' ? 1 : 0, stdout: '', stderr: '', timedOut: false } }
+    }
     processes.push(argv)
     if (argv[2] === 'check-agent') return { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } }
     if (argv[2] === 'detect-exhaustion') return { value: { exitCode: 0, stdout: script.exhaust?.[detections++] ? JSON.stringify({ provider: argv[argv.indexOf('--adapter') + 1], reason: 'usage limit' }) : 'null', stderr: '', timedOut: false } }
@@ -2346,4 +2351,39 @@ test('C2 a handover replacement is never a provider either route confirms exhaus
   const result = await $.tool.call(linkedReviewer())
   expect(result.result).toEqual(limitResult)
   expect(w.calls).toHaveLength(1)
+})
+
+// ---- S100 C3: a gentle-ai name keeps its pass-through and leaves one unauthenticated name-claim trace row ----
+const gentleNames = ['review-risk', 'review-resilience', 'review-readability', 'review-reliability', 'review-refuter', 'jd-judge-a', 'jd-judge-b', 'jd-fix-agent']
+for (const name of gentleNames) test(`C3 ${name}: input untouched, one name-claim trace row, no routing, no accounting`, async ($, on) => {
+  const w = admissionWorld(on)
+  await start($)
+  const input = { ...linkedReviewer(), subagent_type: name }
+  const result = await $.tool.call(input)
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toEqual([input])
+  expect(w.processes).toEqual([])
+  expect(w.traces).toHaveLength(1)
+  expect(w.traces[0]).toMatchObject({ source: 'hook', agent: name, taskId: 'task-1', nameClaim: true,
+    routingDecision: { kind: 'caller_selected', code: 'GENTLE_NAME_CLAIM' }, effectiveLaunch: { agent: name, provider: 'claude', evidence: 'unknown' } })
+  expect(w.traces[0].routingDecision.reason).toMatch(/unauthenticated/)
+  // Never a route, an execution or a launch row: nothing here can become credit.
+  expect(w.traces[0].executionId).toBeUndefined()
+})
+
+test('C3 the claim row parses the task marker like any launch: absent, single, repeated and conflicting', async ($, on) => {
+  const w = admissionWorld(on)
+  await start($)
+  const base = { tool: 'Agent', subagent_type: 'review-risk', description: 'review' } as const
+  for (const prompt of ['review', 'review\nKairo-Task-Id: task-1', 'review\nKairo-Task-Id: task-1\nKairo-Task-Id: task-1', 'review\nKairo-Task-Id: task-1\nKairo-Task-Id: task-2']) await $.tool.call({ ...base, prompt })
+  expect(w.traces.map(t => t.taskId)).toEqual([undefined, 'task-1', 'task-1', 'invalid:multiple-task-markers'])
+})
+
+for (const trace of ['fail', 'pending', 'throw'] as const) test(`C3 a trace that ${trace}s never changes the launch or its result`, async ($, on) => {
+  const result = { content: [{ type: 'text', text: 'review done' }] }
+  const w = admissionWorld(on, { trace, results: [result] })
+  await start($)
+  const input = { ...linkedReviewer(), subagent_type: 'review-risk' }
+  expect(await $.tool.call(input)).toMatchObject({ result })
+  expect(w.calls).toEqual([input])
 })

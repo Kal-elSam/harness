@@ -53,11 +53,13 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
   const selectedProvider = text(input.selectedProvider), selectedModel = text(input.selectedModel);
   const kind = ['valid', 'invalid', 'absent', 'denied', 'caller_selected'].includes(decision.kind) ? decision.kind : 'absent';
   const denied = kind === 'denied';
+  const claim = input.nameClaim === true;
   // Catalog warnings mean the project catalog was unreadable or invalid; do not
   // mistake the loader's built-in fallback for confirmed project governance.
   let governance = null;
   if (catalog && !catalog.warnings.length) {
-    governance = denied ? 'denied' : ['exec', 'architect'].includes(input.source) ? 'governed'
+    // A gentle-ai name claim (S97 OD-U-4) is never governed: nothing authenticated it and nothing was routed.
+    governance = claim ? 'observable' : denied ? 'denied' : ['exec', 'architect'].includes(input.source) ? 'governed'
       : !agentNameToRole(catalog).byAgent.has(input.agent) ? 'observable'
       : input.override === true ? 'override' : ['invalid', 'absent'].includes(kind) ? 'degraded' : 'governed';
   }
@@ -99,6 +101,7 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
     // Core's own read of the project file (S98). Never evidence of provider or authorship; it can only withhold credit.
     ...(['active', 'inactive', 'invalid'].includes(admissionContract) ? { admissionContract } : {}),
     ...(enforcement ? { enforcement } : {}),
+    ...(claim ? { nameClaim: 'unauthenticated' } : {}),
     // Core's own read of a current exhaustion marker for the launched provider; evidence of a risk, never of credit.
     ...(exhaustedMarker && !denied ? { exhaustedProviderRisk: { provider: text(exhaustedMarker.provider), expiresAt: new Date(exhaustedMarker.expiresAt).toISOString() } } : {}),
     role: text(input.role)?.trim() ? text(input.role) : 'unknown', agent: text(input.agent), cell: text(input.cell), source: ['exec', 'observation', 'architect', 'outcome'].includes(input.source) ? input.source : 'hook',
