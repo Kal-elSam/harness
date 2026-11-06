@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { decidePacingRewrite, pacingContext } from './register'
+import { decidePacingRewrite, pacingContext, explicitModelVerdict } from './register'
 
 // Pacing controls display and Claude effort, never delegated provider selection.
 const status = (tier: string, dead: number) => ({ tier, expectedDeadTimeMs: dead, windows: [] })
@@ -53,4 +53,15 @@ for (const [i, f] of writerChoiceFixtures.entries()) test(`pacing writer recomme
   expect(pacingContext(pacing)).toContain(`next writer ${f.writer}`)
   const input = { subagent_type: 'team-builder', model: 'sonnet' }
   expect(decidePacingRewrite(input, pacing)).toEqual({})
+})
+
+// An explicit model never overrides a per-task exclusion (S100), whatever pacing or quota says.
+const exclusionFixtures = [
+  { route: { provider: 'claude', targetModel: 'claude-opus-5-5', excludedProviders: ['claude'] }, model: 'opus', keep: false },
+  { route: { provider: 'codex', targetModel: 'gpt-a', excludedProviders: ['claude'] }, model: 'sonnet', keep: false },
+  { route: { provider: 'claude', targetModel: 'claude-opus-5-5', excludedProviders: ['codex'] }, model: 'opus', keep: true },
+  { route: { provider: 'claude', targetModel: 'claude-opus-5-5', excludedProviders: [] }, model: 'opus', keep: true },
+] as const
+for (const [i, f] of exclusionFixtures.entries()) test(`explicit model respects the exclusion list ${i}`, () => {
+  expect(explicitModelVerdict(f.model, { decision: 'ROUTED', ...f.route, excludedProviders: [...f.route.excludedProviders] })?.keep).toBe(f.keep)
 })

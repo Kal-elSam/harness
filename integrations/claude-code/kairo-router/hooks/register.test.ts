@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { pacingContext, pacingBand, claudeModelAlias } from './register'
+import { pacingContext, pacingBand, claudeModelAlias, explicitModelVerdict } from './register'
 
 const renderPane = async ($: any) => JSON.stringify(await $.ui.render({ component: 'Pane', requestId: 'kairo', surface: 'desktop', props: { title: 'Kairo', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} } }))
 
@@ -49,7 +49,7 @@ test('routes to the Codex agent without setting a non-Claude model', async ($, o
   expect(result.deny).toBeUndefined()
   expect(w.calls).toEqual([{ ...agent(), subagent_type: 'team-builder-codex' }])
   expect(w.processes).toHaveLength(4)
-  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'route', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json', '--host', 'claude-code'], init: { timeoutMs: 2000 } })
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'route', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json', '--host', 'claude-code', '--admission-contract', '1'], init: { timeoutMs: 2000 } })
 })
 
 test('sets routed Claude model even when the agent name stays the same', async ($, on) => {
@@ -279,7 +279,7 @@ test('hands exhausted work to another provider once using the original role and 
   expect(w.calls[1].prompt).toContain('build it')
   const routes = w.processes.filter(p => (p.argv as string[])[2] === 'route')
   expect(routes).toHaveLength(2)
-  expect(routes[1]).toMatchObject({ argv: ['kairo', 'team', 'route', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json', '--host', 'claude-code'] })
+  expect(routes[1]).toMatchObject({ argv: ['kairo', 'team', 'route', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json', '--host', 'claude-code', '--admission-contract', '1'] })
   const outcomes = w.processes.filter(p => (p.argv as string[])[2] === 'record-outcome')
   expect(outcomes).toHaveLength(2)
   expect(outcomes[0].argv).toContain('exhausted')
@@ -540,7 +540,7 @@ for (const name of ['review-risk', 'review-resilience', 'review-readability', 'r
 for (const name of ['Review-Risk', 'review-risk-2', 'review-risk ', ' review-risk', 'plugin:review-risk', 'kairo:jd-judge-a', 'JD-JUDGE-A']) test(`near-miss actor name is routed like any other agent: ${JSON.stringify(name)}`, async ($, on) => {
   const w = pacingWorld(on)
   await $.tool.call({ ...agent(), subagent_type: name })
-  expect(w.processes.filter(argv => argv[2] === 'route')).toEqual([['kairo', 'team', 'route', '--agent', name, '--json', '--host', 'claude-code']])
+  expect(w.processes.filter(argv => argv[2] === 'route')).toEqual([['kairo', 'team', 'route', '--agent', name, '--json', '--host', 'claude-code', '--admission-contract', '1']])
 })
 for (const field of ['prompt', 'description']) test(`a ${field} that only mentions a gentle actor name does not skip routing`, async ($, on) => {
   const w = pacingWorld(on)
@@ -2115,4 +2115,100 @@ for (const background of [false, true]) test(`R2a a marker without subagent type
   expect(launches.every(t => t.override === false && t.effectiveLaunch.evidence === 'unknown')).toBe(true)
   const shape = (t: any) => ({ ...t, traceId: undefined, executionId: undefined })
   expect(shape(launches[1])).toEqual(shape(launches[0]))
+})
+
+// ---- S100 C1: the admission capability and the task ride on every route read ----
+const linkedReviewer = (marker = 'task-1') => ({ tool: 'Agent', subagent_type: 'team-reviewer', description: 'review', prompt: `review it\nKairo-Task-Id: ${marker}` }) as const
+const reviewerRoute = { decision: 'ROUTED', role: 'Reviewer', provider: 'codex', targetAgent: 'team-reviewer-codex', targetModel: 'gpt-a', excludedProviders: ['claude'], taskId: 'task-1' }
+const claudeReviewerRoute = { decision: 'ROUTED', role: 'Reviewer', provider: 'claude', targetAgent: 'team-reviewer', targetModel: 'sonnet', excludedProviders: ['codex'], taskId: 'task-1' }
+
+type Scripted = Record<string, unknown> | 'timeout' | 'exit' | 'invalid'
+/** A hook world whose route replies are scripted in call order; forced-provider reads are scripted by provider. */
+function admissionWorld(on: On, script: { routes?: Scripted[], forced?: Record<string, Scripted>, results?: unknown[], exhaust?: boolean[] } = {}) {
+  const calls: Array<Record<string, unknown>> = [], processes: string[][] = [], traces: any[] = [], toasts: string[] = []
+  const clock = mock.clock(on, { now: 1_700_000_000_000 })
+  let routeCalls = 0, detections = 0
+  const reply = (item: Scripted | undefined) => item === 'timeout' ? { exitCode: null, stdout: '', stderr: '', timedOut: true }
+    : item === 'exit' ? { exitCode: 1, stdout: '', stderr: 'boom', timedOut: false }
+    : item === 'invalid' ? { exitCode: 0, stdout: 'not json', stderr: '', timedOut: false }
+    : { exitCode: 0, stdout: JSON.stringify(item ?? { decision: 'ERROR' }), stderr: '', timedOut: false }
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (argv[2] === 'record-trace') { traces.push(JSON.parse(argv[4])); return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } } }
+    processes.push(argv)
+    if (argv[2] === 'check-agent') return { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } }
+    if (argv[2] === 'detect-exhaustion') return { value: { exitCode: 0, stdout: script.exhaust?.[detections++] ? JSON.stringify({ provider: argv[argv.indexOf('--adapter') + 1], reason: 'usage limit' }) : 'null', stderr: '', timedOut: false } }
+    if (argv[2] === 'route') {
+      const at = argv.indexOf('--provider')
+      const item = at >= 0 ? script.forced?.[argv[at + 1]] : script.routes?.[Math.min(routeCalls++, (script.routes?.length ?? 1) - 1)]
+      return { value: reply(item) }
+    }
+    return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } }
+  })
+  on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: script.results?.[calls.length - 1] ?? { content: [{ type: 'text', text: 'done' }] } } })
+  const routeArgv = () => processes.filter(argv => argv[2] === 'route')
+  return { calls, processes, traces, toasts, clock, routeArgv }
+}
+const start = ($: any) => $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+
+test('C1 every route read declares the admission capability and carries the task only when a marker exists', async ($, on) => {
+  const w = admissionWorld(on, { routes: [reviewerRoute] })
+  await start($)
+  await $.tool.call(linkedReviewer())
+  await $.tool.call({ ...linkedReviewer(), prompt: 'review it' })
+  expect(w.routeArgv()).toEqual([
+    ['kairo', 'team', 'route', '--agent', 'team-reviewer', '--cwd', '/tmp/project', '--json', '--host', 'claude-code', '--task-id=task-1', '--admission-contract', '1'],
+    ['kairo', 'team', 'route', '--agent', 'team-reviewer', '--cwd', '/tmp/project', '--json', '--host', 'claude-code', '--admission-contract', '1'],
+  ])
+})
+
+test('C1 provider-forced handover reads keep the task and the capability', async ($, on) => {
+  // A provider error (not quota) takes the provider-forced handover path.
+  const failure = { isError: true, content: [{ type: 'text', text: '{"type":"error","error":{"name":"UnknownError","data":{"message":"Unexpected server error"}}}' }] }
+  const w = admissionWorld(on, { routes: [{ ...reviewerRoute, excludedProviders: [], distribution: { targets: { 'codex/gpt-a': 0.5, 'claude/sonnet': 0.5 } } }], forced: { claude: { ...claudeReviewerRoute, excludedProviders: [] } }, results: [failure] })
+  await start($)
+  await $.tool.call(linkedReviewer())
+  const forced = w.routeArgv().filter(argv => argv.includes('--provider'))
+  expect(forced).toHaveLength(1)
+  expect(w.calls).toHaveLength(2)
+  for (const argv of w.routeArgv()) expect(argv.slice(-2)).toEqual(['--admission-contract', '1'])
+  for (const argv of w.routeArgv()) expect(argv).toContain('--task-id=task-1')
+})
+
+test('C1 a linked Reviewer cannot reach an excluded Claude through an explicit model', async ($, on) => {
+  const w = admissionWorld(on, { routes: [reviewerRoute] })
+  await start($)
+  await $.tool.call({ ...linkedReviewer(), model: 'opus' })
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0].subagent_type).toBe('team-reviewer-codex')
+  expect(w.processes.find(argv => argv[2] === 'record-launch')!.slice(4, 8)).toEqual(['team-reviewer-codex', '--adapter', 'codex', '--model'])
+})
+
+test('C1 explicitModelVerdict never keeps a model whose provider the route excludes', () => {
+  const route = { decision: 'ROUTED', provider: 'claude', targetModel: 'claude-opus-5-5', excludedProviders: ['claude'] }
+  expect(explicitModelVerdict('opus', route)).toMatchObject({ keep: false })
+  expect(explicitModelVerdict('opus', { ...route, provider: 'codex', targetModel: 'gpt-a' })).toMatchObject({ keep: false })
+  // An exclusion of the other provider changes nothing for a Claude model.
+  expect(explicitModelVerdict('opus', { ...route, excludedProviders: ['codex'] })).toEqual({ keep: true })
+  expect(explicitModelVerdict('opus', { ...route, excludedProviders: undefined })).toEqual({ keep: true })
+})
+
+const limitResult = { content: [{ type: 'text', text: 'You have hit your usage limit.' }], exitCode: 1 }
+for (const [label, replacement] of [['excluded', { ...claudeReviewerRoute, excludedProviders: ['claude'] }], ['absent', 'exit']] as const) test(`C1 the handover keeps the original result and launches once when the replacement is ${label}`, async ($, on) => {
+  const w = admissionWorld(on, { routes: [{ ...reviewerRoute, excludedProviders: [] }, replacement], results: [limitResult], exhaust: [true] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.result).toEqual(limitResult)
+  expect(w.calls).toHaveLength(1)
+})
+
+test('C1 a forced handover never reaches a provider the original route excluded, even when the replacement does not repeat the exclusion', async ($, on) => {
+  const failure = { isError: true, content: [{ type: 'text', text: '{"type":"error","error":{"name":"UnknownError","data":{"message":"Unexpected server error"}}}' }] }
+  const w = admissionWorld(on, { routes: [{ ...reviewerRoute, distribution: { targets: { 'codex/gpt-a': 0.5, 'claude/sonnet': 0.5 } } }, { ...reviewerRoute, provider: 'codex', targetModel: 'gpt-a' }], forced: { claude: { ...claudeReviewerRoute, excludedProviders: [] } }, results: [failure] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.result).toEqual(failure)
+  expect(w.calls).toHaveLength(1)
 })

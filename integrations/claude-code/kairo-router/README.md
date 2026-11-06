@@ -23,6 +23,10 @@ The main session delegates delivery to the **Deliverer** role with the Agent too
 
 `git commit`, read-only GitHub commands (`gh pr view`, `list`, `checks`, and `gh api` GET), and subagent delivery calls remain allowed. This is a command-pattern guard, not a shell sandbox or remote-operation authorization.
 
+## Per-task admission (0.9.0)
+
+Every route read sends `--admission-contract 1`, which only declares that this hook can honor admission, and `--task-id=ID` when the prompt carries a `Kairo-Task-Id` marker, including the provider-forced reads of an exhaustion or provider-error handover. The Kairo core decides from its own per-project activation file; with no active contract the route answer is the same as before. An explicit Claude model is never kept when the route lists `claude` in `excludedProviders`, and a handover never launches a provider that either route excludes. The handover keeps the original result when no replacement exists and launches at most once. Install this plugin only after the matching core is merged: an older core rejects the new option and the launch then proceeds unchanged.
+
 ## Task correlation
 
 An exact prompt line `Kairo-Task-Id: <id>` carries an existing Architect task identity into launch, outcome, and routing trace rows without changing the prompt or routing decision. Repeated identical markers are accepted; distinct markers are recorded as invalid. The core, not the hook or trace payload, validates the task using the Architect store.

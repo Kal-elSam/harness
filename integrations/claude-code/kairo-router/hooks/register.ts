@@ -1,7 +1,7 @@
 import type { Register, EngineInterface } from 'claude-code'
 import { PANE, registerPane, setPane } from './pane'
 
-type Route = { priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
+type Route = { excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
 
 type ProviderPacing = { tier: string | null, expectedDeadTimeMs: number | null, windows: Array<{ name?: string, remainingPercent?: number, resetsAt?: string | null, tier?: string, expectedDeadTimeMs?: number }> }
 type Pacing = { stale?: boolean, generatedAt?: string, providers: Record<string, ProviderPacing>, preferredProvider?: string | null, nextWriter: string | null, writerCounts?: { claude: number, codex: number } }
@@ -38,9 +38,14 @@ export function claudeModelAlias(modelId: string): 'sonnet' | 'opus' | 'haiku' |
 }
 
 /** Whether the orchestrator's explicit Claude model is qualified for the role per the route's own candidate pool. undefined means the route gives no proof either way. */
-export function explicitModelVerdict(model: string, route: Route): { keep: true } | { keep: false, why: string, reason?: 'price-band' } | undefined {
+export function explicitModelVerdict(model: string, route: Route): { keep: true } | { keep: false, why: string, reason?: 'price-band' | 'excluded-provider' } | undefined {
   const wanted = model.toLowerCase()
   const matches = (id: string) => id.toLowerCase().includes(wanted) || wanted.includes(id.toLowerCase())
+  // Per-task admission (S100): a model of an excluded provider is never kept, so an explicit model cannot skip an exclusion
+  // that applies to this launch. Only Claude models reach this guard, so only a Claude exclusion matters.
+  if (route.excludedProviders?.includes('claude')) {
+    return { keep: false, reason: 'excluded-provider', why: `explicit model ${model} is not eligible for this task: claude wrote for it and cannot review it independently; using the routed model ${route.targetModel}` }
+  }
   // Kairo classifies these against the full catalog with roleAllowsPriceBand.
   // A manual launch override cannot undo that role policy, even with quota left.
   if (route.priceBandExclusions?.some(row => row.provider === 'claude' && matches(row.modelId))) {
@@ -706,12 +711,17 @@ export const register: Register = (on, options = {}) => {
     const toast = (text: string) => {
       try { $.ui.toast(`kairo-router: ${text}`) } catch { /* Notifications must not block work. */ }
     }
+    const taskMarkers = new Set([...(e.prompt ?? '').matchAll(/^Kairo-Task-Id: ([^\s]+)\r?$/gm)].map(match => match[1]))
+    const taskId = taskMarkers.size > 1 ? 'invalid:multiple-task-markers' : taskMarkers.values().next().value
+    const taskArgs = taskId === undefined ? [] : [`--task-id=${taskId}`]
     let rawRoute: any
     let routeError: string | undefined
     const readRoute = async (provider?: string): Promise<Route> => {
       if (!e.subagent_type) throw new Error('Agent has no subagent_type')
       const ran = await bounded(() => $.process.run([
         'kairo', 'team', 'route', '--agent', e.subagent_type, ...location, '--json', '--host', 'claude-code', ...(provider ? ['--provider', provider] : []),
+        // The capability only declares that this hook can honor admission; the core decides from its own project file.
+        ...taskArgs, '--admission-contract', '1',
       ], { timeoutMs: 2000 }))
       if (ran.timedOut) throw new Error('route timed out')
       if (ran.exitCode !== 0) throw new Error(`route exited ${ran.exitCode}: ${ran.stdout || ran.stderr}`)
@@ -754,9 +764,6 @@ export const register: Register = (on, options = {}) => {
       launchedName.startsWith('kairo-') ? e.subagent_type : launchedName
     // The alias the Agent tool received; it never proves a version.
     const aliasOf = (route: Route, launched: { model?: unknown }) => route.provider === 'claude' && typeof launched.model === 'string' && launched.model ? launched.model : undefined
-    const taskMarkers = new Set([...(e.prompt ?? '').matchAll(/^Kairo-Task-Id: ([^\s]+)\r?$/gm)].map(match => match[1]))
-    const taskId = taskMarkers.size > 1 ? 'invalid:multiple-task-markers' : taskMarkers.values().next().value
-    const taskArgs = taskId === undefined ? [] : [`--task-id=${taskId}`]
     const recordLaunch = (route: Route, name: string, executionId: string, alias?: string) => {
       // Launch accounting must never delay or deny an Agent launch.
       try {
@@ -805,7 +812,7 @@ export const register: Register = (on, options = {}) => {
           selected = { ...first, provider: 'claude', targetAgent: undefined, targetModel: e.model }
         } else {
           selected = first
-          if (verdict && !verdict.keep && verdict.reason === 'price-band') toast(verdict.why)
+          if (verdict && !verdict.keep && (verdict.reason === 'price-band' || verdict.reason === 'excluded-provider')) toast(verdict.why)
         }
       }
       if (!selected) selected = await readRoute()
@@ -960,17 +967,19 @@ export const register: Register = (on, options = {}) => {
     // Quota exhaustion and provider errors share one bounded handover; a task failure never reaches it.
     const stopped = exhausted ?? { provider: route.provider, reason: providerFailure! }
     const verb = exhausted ? 'stopped on quota' : 'failed with a provider error'
+    // A replacement never reaches a provider that either route excludes for this task (S100).
+    const forbidden = (candidate: Route) => [...(route!.excludedProviders ?? []), ...(candidate.excludedProviders ?? [])].includes(candidate.provider)
     // Different provider first, then a different model on the same provider.
     const nextCandidate = async (): Promise<Route> => {
       const deficits = route!.distribution?.deficits ?? {}
       const providers = [...new Set(Object.keys(route!.distribution?.targets ?? {}).sort((a, b) => (deficits[b] ?? 0) - (deficits[a] ?? 0)).map(key => key.split('/')[0]))]
         .filter(provider => provider !== route!.provider)
       for (const provider of providers) {
-        try { const found = await readRoute(provider); if (canLaunch(found)) return found } catch { /* try the next provider */ }
+        try { const found = await readRoute(provider); if (canLaunch(found) && !forbidden(found)) return found } catch { /* try the next provider */ }
       }
       const same = await readRoute()
-      if (canLaunch(same) && same.provider === route!.provider && same.targetModel !== route!.targetModel) return same
-      if (canLaunch(same) && same.provider !== route!.provider) return same
+      if (canLaunch(same) && !forbidden(same) && same.provider === route!.provider && same.targetModel !== route!.targetModel) return same
+      if (canLaunch(same) && !forbidden(same) && same.provider !== route!.provider) return same
       throw new Error('no other qualified candidate')
     }
 
@@ -980,7 +989,7 @@ export const register: Register = (on, options = {}) => {
       await traceOutcome(launchTraceId, exhausted ? 'exhausted' : 'failed', () => recordOutcome(route!, input.subagent_type, launchTraceId, exhausted ? 'exhausted' : 'failed', stopped.reason))
       if (exhausted) {
         replacement = await readRoute()
-        if (!canLaunch(replacement) || replacement.provider === exhausted.provider || replacement.provider === route.provider) {
+        if (!canLaunch(replacement) || forbidden(replacement) || replacement.provider === exhausted.provider || replacement.provider === route.provider) {
           throw new Error('no different launchable provider available')
         }
       } else replacement = await nextCandidate()
