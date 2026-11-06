@@ -8,7 +8,7 @@ import { launchLedgerPath } from './launch-ledger.js';
 import { routingTracePath } from './routing-trace.js';
 import { readTaskRecord } from '../architect/architect-store.js';
 import { assertTaskId } from '../architect/architect-types.js';
-import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
+import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
 
 const RETENTION_MS = 8 * 86400000;
@@ -45,6 +45,8 @@ const str = value => typeof value === 'string' && value.trim() ? value : null;
 
 // Resolved writing verdict for a row's own role or agent, or null when unresolved.
 function ownVerdict(row, catalog, byAgent) {
+  // A bypass-eligible name never counts as a Reviewer (S97): a linked launch under it is a writer, which can only deny.
+  if (isGentleOwnedActor(row.role) || isGentleOwnedActor(row.agent)) return true;
   const registry = catalog?.registry ?? {};
   const known = role => typeof role === 'string' && roleIdsOnRead(role).some(id => Object.hasOwn(registry, id));
   let role = row.role;
@@ -131,10 +133,10 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
         : ANOMALY_STATUSES.has(status) && row.claimedTaskId === taskId ? 'R2' : null;
       if (relation) {
         const known = related.get(identity);
-        if (!known) related.set(identity, { executionId, relation, taskIdStatus: status, provider, writing, at: row.at });
+        if (!known) related.set(identity, { executionId, relation, taskIdStatus: status, provider, providers: new Set(provider ? [provider] : []), writing, at: row.at });
         else {
           if (relation === 'R1') known.relation = 'R1';
-          known.provider ??= provider; known.writing ||= writing;
+          known.provider ??= provider; if (provider) known.providers.add(provider); known.writing ||= writing;
           if (Date.parse(row.at) < Date.parse(known.at)) known.at = row.at;
         }
       } else if (writing) {
@@ -153,12 +155,12 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
     pairs.set(key, entry);
   }
   const writers = [...pairs.values()].map(entry => ({ ...entry, source: [...entry.source].sort(), endedAt: entry.executionId ? endedAt(entry.executionId) : null }));
-  const relatedAnomalies = [...related.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  for (const row of relatedAnomalies) if (row.writing && !row.provider) unknown.set(row.executionId ?? `related-${row.at}`, true);
+  const relatedAnomalies = [...related.values()].map(row => ({ ...row, providers: [...row.providers].sort() })).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  for (const row of relatedAnomalies) if (row.writing && !row.providers.length) unknown.set(row.executionId ?? `related-${row.at}`, true);
   const withProvider = new Set(writers.map(entry => entry.executionId).filter(Boolean));
   const unknownProviderWriters = [...unknown.keys()].filter(key => !withProvider.has(key)).length;
   // A related writing anomaly can only deny: its provider joins the exclusions, nothing else changes.
-  const excluded = new Set([...writers.map(entry => entry.provider), ...relatedAnomalies.filter(row => row.writing && row.provider).map(row => row.provider)]);
+  const excluded = new Set([...writers.map(entry => entry.provider), ...relatedAnomalies.filter(row => row.writing).flatMap(row => row.providers)]);
   return {
     taskId, taskIdStatus: 'linked', writers, unknownProviderWriters,
     excludedProviders: [...excluded].sort(),

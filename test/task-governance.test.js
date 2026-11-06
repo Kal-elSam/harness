@@ -53,15 +53,15 @@ async function world(t, { contract = CONTRACT, taskId = 'task-1' } = {}) {
       if (end) await appendOutcomeRecord(home, root, { role, agent: role, adapterId: provider[by], modelId: 'm', status: 'completed', taskId: id, executionId: exec }, tick());
     },
     // A Reviewer execution: launch, hook trace row, outcome, then an optional verdict bound to the execution.
-    review: async ({ exec, by = 'claude', declared = true, outcome = 'completed', result = 'pass', bind = true, verdict = true, id = taskId } = {}) => {
-      await appendLaunchRecord(home, root, { role: 'Reviewer', agent: 'Reviewer', adapterId: provider[by], modelId: 'm', taskId: id, executionId: exec }, tick());
-      await appendRoutingTrace(home, root, { source: 'hook', role: 'Reviewer', agent: 'Reviewer', routingDecision: { kind: 'valid' },
+    review: async ({ exec, by = 'claude', role = 'Reviewer', agent = role, declared = true, outcome = 'completed', result = 'pass', bind = true, verdict = true, id = taskId, verdictDeps = {} } = {}) => {
+      await appendLaunchRecord(home, root, { role, agent, adapterId: provider[by], modelId: 'm', taskId: id, executionId: exec }, tick());
+      await appendRoutingTrace(home, root, { source: 'hook', role, agent, routingDecision: { kind: 'valid' },
         effectiveLaunch: { provider: provider[by], model: 'm' }, taskId: id, executionId: exec, ...(declared ? { admissionContract: 1 } : {}) }, tick());
-      await appendOutcomeRecord(home, root, { role: 'Reviewer', agent: 'Reviewer', adapterId: provider[by], modelId: 'm', status: outcome, taskId: id, executionId: exec }, tick());
+      await appendOutcomeRecord(home, root, { role, agent, adapterId: provider[by], modelId: 'm', status: outcome, taskId: id, executionId: exec }, tick());
       if (!verdict) return null;
       const logs = [];
-      await runVerdictCli({ agent: 'Reviewer', result, ...(bind ? { executionId: exec } : {}), cwd: root, json: true },
-        { homeDir: home, resolveRoot: async () => root, log: line => logs.push(line), ...tick() });
+      await runVerdictCli({ agent, result, ...(bind ? { executionId: exec } : {}), cwd: root, json: true },
+        { homeDir: home, resolveRoot: async () => root, log: line => logs.push(line), ...tick(), ...verdictDeps });
       return logs;
     },
   };
@@ -479,4 +479,34 @@ test('task open through the CLI registers a linked task, prints its id and grant
   assert.ok(listed.stdout.includes(taskId));
   const approve = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'plans', 'approve', taskId, '--cwd', root], { env, encoding: 'utf8' });
   assert.notEqual(approve.status, 0);
+});
+
+// Correction batch. The production catalog is used (no roles.json), where review-resilience inherits independentReview.
+test('a gentle-owned name never counts as a Reviewer in U4, by role or by agent, and its linked launch denies as a writer', async t => {
+  for (const names of [{ role: 'review-resilience' }, { role: 'task', agent: 'review-risk' }, { role: 'jd-judge-a' }]) {
+    const w = await world(t);
+    await w.write({ exec: EXEC(1), by: 'codex' });
+    await w.review({ exec: EXEC(2), by: 'claude', ...names });
+    const result = await w.state();
+    assert.equal(result.state, 'WAIT_FOR_INDEPENDENT_REVIEW', JSON.stringify(names));
+    assert.deepEqual(result.reasons, ['no_review']);
+    assert.deepEqual(result.authorship.excludedProviders, ['claude', 'codex']);
+  }
+});
+
+test('admission does not apply to a gentle-owned role and a real Reviewer is still admitted', async t => {
+  const w = await world(t);
+  await w.write({ exec: EXEC(1), by: 'codex' });
+  const gate = role => evaluateReviewAdmission({ homeDir: w.home, projectRoot: w.root, taskId: w.taskId, role, declared: true });
+  for (const role of ['review-resilience', 'review-risk', 'jd-judge-b']) assert.equal((await gate(role)).applicable, false, role);
+  assert.equal((await gate('Reviewer')).applicable, true);
+});
+
+test('a verdict whose governance evaluation failed earns no task credit', async t => {
+  const w = await world(t);
+  await w.write({ exec: EXEC(1) });
+  const logs = await w.review({ exec: EXEC(2), verdictDeps: { loadGovernance: async () => { throw new Error('import failed'); } } });
+  assert.equal(JSON.parse(logs.at(-1)).result, 'pass');
+  const result = await w.state();
+  assert.equal(result.state, 'WAIT_FOR_INDEPENDENT_REVIEW'); assert.ok(result.reasons.includes('verdict_admission_failed'));
 });

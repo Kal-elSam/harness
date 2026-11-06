@@ -8,7 +8,7 @@ import { readAdmissionContract, resolveAdmissionState } from './admission-contra
 import { validExecutionId } from './task-identity.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
-import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
+import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
 
 /** The whole vocabulary of this cut. Acceptance stays an explicit human act outside this command. */
@@ -24,11 +24,13 @@ function loadCatalog(projectRoot, given) {
   catch { return { catalog: null, byAgent: null }; }
 }
 
+// A bypass-eligible (gentle-owned) name never counts as a Reviewer for U3 or U4 (S97), even though its role inherits independentReview.
 const hasIndependentReview = (catalog, role) =>
-  typeof role === 'string' && roleIdsOnRead(role).some(id => catalog?.registry?.[id]?.independentReview === true);
+  typeof role === 'string' && !isGentleOwnedActor(role) && roleIdsOnRead(role).some(id => catalog?.registry?.[id]?.independentReview === true);
 
 /** A row's own role, or its agent's role when the row only says "task" or an unknown name. */
 function rowIsReviewer(row, catalog, byAgent) {
+  if (isGentleOwnedActor(row.role) || isGentleOwnedActor(row.agent)) return false;
   const known = role => typeof role === 'string' && roleIdsOnRead(role).some(id => Object.hasOwn(catalog?.registry ?? {}, id));
   const role = known(row.role) && row.role !== 'task' ? row.role : byAgent?.get(row.agent);
   return hasIndependentReview(catalog, role);

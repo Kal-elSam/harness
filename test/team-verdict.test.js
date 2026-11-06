@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { appendOutcomeRecord, launchLedgerPath, readOutcomeRecords } from '../src/global/team/launch-ledger.js';
+import { appendOutcomeRecord, launchLedgerPath, readOutcomeRecords, runVerdictCli } from '../src/global/team/launch-ledger.js';
 import { buildRoleTelemetry } from '../src/global/intelligence/role-telemetry.js';
 
 async function fixture(t) {
@@ -217,4 +217,49 @@ test('a verdict is never refused by admission and the result never changes', asy
   const ran = f.verdict('--result', 'fail', '--execution-id', idOf(1), '--json');
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.equal(JSON.parse(ran.stdout).result, 'fail');
+});
+
+// Correction batch: a verdict is never refused by governance trouble, and an invalid configuration is explicit.
+async function inProcess(t, deps) {
+  const f = await fixture(t);
+  await f.outcome('only', { executionId: idOf(1) });
+  const logs = [];
+  const before = process.exitCode;
+  const row = await runVerdictCli({ agent: 'task-builder', result: 'pass', executionId: idOf(1), cwd: f.cwd, json: true },
+    { homeDir: f.home, resolveRoot: async () => f.cwd, log: line => logs.push(line), ...deps });
+  const exit = process.exitCode; process.exitCode = before;
+  return { f, row, logs, exit };
+}
+
+test('a governance import failure still records the verdict unchanged with fixed no-credit admission metadata', async t => {
+  const { row, logs, exit } = await inProcess(t, { loadGovernance: async () => { throw new Error('boom'); } });
+  assert.notEqual(exit, 1);
+  assert.equal(row.result, 'pass'); assert.equal(row.executionId, idOf(1));
+  assert.deepEqual([row.admission.state, row.admission.decision, row.admission.reason], ['unavailable', 'ADMISSION_UNAVAILABLE', 'admission_unavailable']);
+  assert.equal(JSON.parse(logs.at(-1)).result, 'pass');
+});
+
+test('a governance evaluation failure still records the verdict unchanged with fixed no-credit admission metadata', async t => {
+  const { row, exit } = await inProcess(t, { evaluateReviewAdmission: async () => { throw new Error('boom'); } });
+  assert.notEqual(exit, 1);
+  assert.equal(row.result, 'pass');
+  assert.deepEqual([row.admission.state, row.admission.decision, row.admission.reason], ['unavailable', 'ADMISSION_UNAVAILABLE', 'admission_unavailable']);
+});
+
+test('an invalid admission configuration is reported on stderr for plain and json output without changing the verdict', async t => {
+  const f = await fixture(t);
+  const { admissionContractPath } = await import('../src/global/team/admission-contract.js');
+  await mkdir(join(admissionContractPath(f.home, f.cwd), '..'), { recursive: true });
+  await writeFile(admissionContractPath(f.home, f.cwd), '{broken');
+  await f.outcome('one', { executionId: idOf(1) }); await f.outcome('two', { executionId: idOf(2) });
+  const plain = f.verdict('--result', 'pass', '--execution-id', idOf(1));
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, /^Verdict pass: task-builder/);
+  assert.match(plain.stderr, /Admission contract configuration is invalid \(corrupt\)/);
+  const json = f.verdict('--result', 'fail', '--execution-id', idOf(2), '--json');
+  assert.equal(json.status, 0, json.stderr);
+  const row = JSON.parse(json.stdout);
+  assert.deepEqual([row.result, row.admission.state], ['fail', 'invalid']);
+  assert.match(json.stderr, /invalid/);
+  const unbound = (await f.rows()).length; assert.equal(unbound, 2);
 });

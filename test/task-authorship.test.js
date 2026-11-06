@@ -284,3 +284,32 @@ test('a writer carries endedAt from its outcome row and null while it has none',
   const byExec = Object.fromEntries((await f.read()).writers.map(writer => [writer.executionId, writer]));
   assert.ok(Number.isFinite(Date.parse(byExec[EXEC(40)].endedAt))); assert.equal(byExec[EXEC(41)].endedAt, null);
 }));
+
+// Correction batch: conflicting providers for one related execution are all excluded (deny only).
+test('R2: a not_found ledger launch as Codex and a Claude trace row for the same execution exclude both providers', withFixture({}, async f => {
+  await f.launch({ taskId: 'task-2', executionId: EXEC(50), adapterId: 'codex' });
+  await f.trace({ taskId: 'task-2', executionId: EXEC(50), effectiveLaunch: { provider: 'claude', model: 'm' } });
+  await secondTask(f, 'task-2');
+  const result = await f.read('task-2');
+  assert.equal(result.relatedAnomalies.length, 1);
+  assert.deepEqual([...result.relatedAnomalies[0].providers].sort(), ['claude', 'codex']);
+  assert.deepEqual(result.excludedProviders, ['claude', 'codex']);
+}));
+
+test('R1: conflicting providers across anomalous ledger and trace rows of a linked execution are all excluded', withFixture({}, async f => {
+  await f.trace({ executionId: EXEC(51) });
+  await f.launch({ taskId: 'ghost-task', executionId: EXEC(51), adapterId: 'codex' });
+  await f.trace({ taskId: 'ghost-task', executionId: EXEC(51), effectiveLaunch: { provider: 'claude', model: 'm' } });
+  const result = await f.read();
+  assert.deepEqual(result.relatedAnomalies.map(row => row.relation), ['R1']);
+  assert.deepEqual(result.excludedProviders, ['claude', 'codex']);
+}));
+
+// S97: a bypass-eligible (gentle-owned) name never counts as a Reviewer; a linked launch under such a name is a writer.
+test('a linked gentle-owned launch counts as a writer by role and by agent', withFixture({}, async f => {
+  await f.launch({ role: 'review-resilience', agent: 'review-resilience', adapterId: 'claude', executionId: EXEC(52) });
+  await f.launch({ role: 'task', agent: 'review-risk', adapterId: 'codex', executionId: EXEC(53) });
+  const result = await f.read();
+  assert.deepEqual(result.writers.map(writer => writer.provider).sort(), ['claude', 'codex']);
+  assert.deepEqual(result.excludedProviders, ['claude', 'codex']);
+}));

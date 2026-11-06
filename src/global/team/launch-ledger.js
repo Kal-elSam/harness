@@ -294,9 +294,16 @@ export async function runVerdictCli(options, deps = {}) {
     let admission;
     if (bound !== undefined) {
       const { latest: [, outcome], task } = selectPending(await readText(launchLedgerPath(homeDir, projectRoot)));
-      const governance = await import('./task-governance.js');
-      admission = governance.admissionRecord(await governance.evaluateReviewAdmission({ homeDir, projectRoot, taskId: task.taskId ?? undefined,
-        role: outcome.role, provider: outcome.adapterId, declared: true }));
+      // Governance trouble never refuses a verdict (S96): the result is recorded unchanged with fixed no-credit metadata.
+      try {
+        const governance = await (deps.loadGovernance ?? (() => import('./task-governance.js')))();
+        const gate = await (deps.evaluateReviewAdmission ?? governance.evaluateReviewAdmission)({ homeDir, projectRoot, taskId: task.taskId ?? undefined,
+          role: outcome.role, provider: outcome.adapterId, declared: true });
+        admission = governance.admissionRecord(gate);
+        if (gate.contract.state === 'invalid') (deps.error ?? console.error)(`Admission contract configuration is invalid (${gate.contract.reason}); admission is inactive and earns no credit through this route.`);
+      } catch {
+        admission = { state: 'unavailable', decision: 'ADMISSION_UNAVAILABLE', reason: 'admission_unavailable', excludedProviders: [] };
+      }
     }
     // Select and append inside the same lock: simultaneous verdicts cannot claim one outcome.
     const row = await appendLedgerRecord(homeDir, projectRoot, text => {
