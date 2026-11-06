@@ -11,6 +11,10 @@ import { fileURLToPath } from 'node:url';
 import { launchLedgerPath } from './launch-ledger.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
+import { readProjectStrategy } from './project-strategy-store.js';
+import { loadProjectRoleCatalog } from '../intelligence/role-catalog.js';
+import { normalizeRoleDocument } from '../intelligence/role-registry.js';
+import { resolveTeamProviders } from '../profile.js';
 import { writeAtomicJson } from '../runtime/write-atomic-json.js';
 
 export const ADMISSION_CONTRACT_SCHEMA = 'kairo.admission-contract/v1';
@@ -64,6 +68,23 @@ async function pluginVersion() {
   catch { return 'unknown'; }
 }
 
+/**
+ * The approved team when its Builder roles sit on more than one provider and two providers are configured: the one team
+ * shape only an active contract can route (S101). Read-only and never throws; any read failure means "not known to be split".
+ */
+async function splitBuilderTeam(homeDir, projectRoot, deps) {
+  try {
+    const strategy = normalizeRoleDocument(await (deps.readProjectStrategy ?? readProjectStrategy)(homeDir, projectRoot));
+    if (strategy?.status !== 'active' || !Array.isArray(strategy.projectTeam)) return null;
+    const teamProviders = deps.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: projectRoot });
+    if (new Set(teamProviders).size !== 2) return null;
+    const { registry } = loadProjectRoleCatalog({ projectRoot });
+    const builders = strategy.projectTeam.filter(row => registry[row.role]?.builder && row.model?.adapterId);
+    const providers = [...new Set(builders.map(row => row.model.adapterId))].sort();
+    return providers.length > 1 ? { roles: builders.map(row => row.role), providers } : null;
+  } catch { return null; }
+}
+
 /** Both streams must be a terminal. Injectable so tests need no pseudo-terminal. */
 const bothAreTerminals = () => process.stdin.isTTY === true && process.stdout.isTTY === true;
 
@@ -101,12 +122,19 @@ export async function runAdmissionCli(options, deps = {}) {
       await writeAtomicJson(path, record);
       return show({ action, applied: true, state: 'active', record, path }, `Admission contract enabled for this project (core ${record.coreCommit}, plugin ${record.pluginVersion}).`);
     }
-    if (current.reason === 'absent') return show({ action, applied: false, state: 'inactive', reason: 'absent', path }, 'Admission contract is already inactive (no file).');
+    // Disable restores today's routes and never touches the approved team; when that team is split across providers it says
+    // what the rollback changes for it (S101), without writing, deleting or rebuilding anything.
+    const split = await splitBuilderTeam(homeDir, projectRoot, deps);
+    if (split) error(`Warning: this project's approved team is split across providers (Builder roles ${split.roles.join(', ')} use ${split.providers.join(', ')}). `
+      + 'The team is still registered and has not been modified, but with admission inactive its Builder routes are blocked under the earlier rules '
+      + '(All Builders must use one provider so review can use the other). Run kairo team rebuild and approve a team with one Builder provider to restore routing.');
+    const splitField = split ? { splitTeam: split } : {};
+    if (current.reason === 'absent') return show({ action, applied: false, state: 'inactive', reason: 'absent', path, ...splitField }, 'Admission contract is already inactive (no file).');
     const previous = current.state === 'active' ? { coreCommit: current.coreCommit, pluginVersion: current.pluginVersion } : {};
     const record = { schema: ADMISSION_CONTRACT_SCHEMA, contract: 1, enabled: false, disabledAt: (deps.now ?? (() => new Date()))().toISOString(), ...previous };
     await mkdir(dirname(path), { recursive: true });
     await writeAtomicJson(path, record);
-    return show({ action, applied: true, state: 'inactive', reason: 'disabled', path }, 'Admission contract disabled for this project.');
+    return show({ action, applied: true, state: 'inactive', reason: 'disabled', path, ...splitField }, 'Admission contract disabled for this project.');
   } catch (failure) {
     error(failure.message);
     process.exitCode = 1;

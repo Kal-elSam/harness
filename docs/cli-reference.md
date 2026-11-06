@@ -423,7 +423,16 @@ and stdout, and otherwise refuses with a message to run it in your own terminal,
 writing nothing. That check prevents accidents and is not a barrier against
 processes under the same user. `team admission disable` is the rollback and needs
 no terminal. The kairo-router hook denies both `enable` and `disable` from the
-main session, including through `node` or `sh -c`.
+main session, including through `node` or `sh -c`; it can also be invoked indirectly
+by a process the hook does not inspect, so the file records an operational
+declaration of the project's intent and not proof of who wrote it.
+
+Active admission also changes which teams can be approved and routed (see
+*Team independence and the contract* below): the file alone, read by approval,
+retires the approval refusals of a split-provider Builder team and of a Reviewer on
+a Builder provider; the router stops pinning Builders to one provider only where
+the file is enabled and the caller can honor admission. Approving a team under the
+file is never evidence that admission was applied to a launch.
 
 When active, for a role with `independentReview` and a linked Architect task,
 `team route` excludes every provider that wrote for the task (declared
@@ -1527,7 +1536,49 @@ review must use the other. There is no same-provider degradation, even
 when quota is scarce. Formation fails with `reviewer_independence` and its reason
 when no compatible cross-provider model is available; approval and automatic
 reform cannot activate a same-provider review. Runtime waits rather than bypassing
-this restriction. Rebuild a migrated legacy team to re-evaluate inherited test-role
+this restriction.
+
+#### Team independence and the contract
+
+With the contract inactive (the default: no file, a disabled file, a corrupt file,
+or an enabled file read by a caller that does not declare `--admission-contract 1`)
+every rule above holds exactly as written: Builders share one provider, approval
+refuses a split-provider team and a Reviewer on a Builder provider, and routes of
+Reviewers stay on the other provider.
+
+With the contract active, those team-wide vetoes become per-task decisions and
+nothing else moves. Formation still seats no split team and suggested teams do not
+change; entitlement, capability, band and price gates and the formation errors
+keep applying. Approval (`approve`, a pending proposal, and an automatic re-form
+carrying an earlier override) reads the project file alone, because approval has
+no hook caller, and no longer refuses a split-provider Builder team or a Reviewer
+on a Builder provider. Routing reads the file together with the caller's
+capability: the hook route (`team route --admission-contract 1`) needs both,
+while `team exec`, the conversation service routes and the read-only `team routes`
+and status views are core-owned and use the file alone, so one contract state gives
+the same answer on every path. An enabled file with a hook that has not declared
+the capability keeps the earlier routes and earns no admission credit. A Builder
+then routes to the provider of its role; a confirmed-exhausted provider is
+redirected, or the decision is `WAIT_FOR_AVAILABLE_PROVIDER` when none is left.
+A linked Reviewer excludes only the providers that wrote for its task, so a Claude
+Reviewer can review a Codex-written task of a Claude Builder team when one
+qualifies under the shared scorer; no score is relaxed, and when none qualifies
+the decision is `WAIT_FOR_INDEPENDENT_REVIEW`. An unlinked Reviewer prefers a
+provider outside the Builder providers while a candidate remains, otherwise its pool
+stays open; it is neither denied nor credited, and its route carries no
+`independence` field. The router's `admissionActive` input is supplied only by those
+core callers from the one admission reader, never by a prompt, option or Agent input.
+
+A split team approved under an active contract stays registered after `team
+admission disable`. Disabling restores today's rules and never deletes or edits the
+approval, so its Builder routes are blocked again under the earlier rules (All
+Builders must use one provider so review can use the other; rebuild and approve the
+team). `team admission disable` names that case on stderr (and adds a `splitTeam`
+field to `--json`) and advises `kairo team rebuild`; no migration is needed. The
+admission guard on `enable` and `disable`, the `enforcement: prevented` stamp and the
+`--admission-contract 1` declaration are operational declarations, not proof: they
+describe what the Router and the hook did, and none of them certifies who wrote a
+file or that a host stopped a launch. Rebuild a migrated legacy team to re-evaluate inherited test-role
 assignments; reading alone never rewrites the saved team.
 
 ## Test economy
