@@ -559,15 +559,21 @@ function roleShape(role, { models, eligibility, registry, roleCapabilities, role
  *   the `structure` it was formed for (automatic re-forming baseline). Off by default so direct callers keep the legacy shape.
  * @returns {object} ProjectStrategy (status: "suggested")
  */
-/** Validate the final operational assignments, including carried human overrides. */
-export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default", teamProviders = TEAM_PROVIDERS) {
+/**
+ * Validate the final operational assignments, including carried human overrides.
+ * `options.admissionActive` (S101) is true only when the caller read an enabled admission contract file; then a split-provider
+ * Builder team and a Reviewer on a Builder provider are no longer refused here, because independence is decided per task. Formation
+ * never passes it, so a suggested team is formed exactly as before. Any value other than the literal true keeps the refusals.
+ */
+export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default", teamProviders = TEAM_PROVIDERS, { admissionActive = false } = {}) {
+  const contractActive = admissionActive === true;
   return withRoleCatalog(roleCatalog, () => {
     const independenceRequired = new Set(teamProviders).size > 1;
     const team = strategy.projectTeam ?? [];
     const tiers = models;
     const builders = new Set(team.filter(entry => currentRegistry()[entry.role]?.builder)
       .map(entry => entry.model?.adapterId).filter(Boolean));
-    if (new Set(teamProviders).size === 2 && builders.size > 1) {
+    if (!contractActive && new Set(teamProviders).size === 2 && builders.size > 1) {
       throw Object.assign(new Error("All Builders must use one provider so review can use the other; no split-provider team can be approved."), { code: "reviewer_independence" });
     }
     for (const entry of team) {
@@ -584,7 +590,7 @@ export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null
         code = "capability_unverified";
         reason = `${entry.role}: capability_unverified; a validated local role probe is required before approving this AA-unmatched model.`;
       }
-      if (independenceRequired && currentRegistry()[entry.role]?.independentReview && builders.has(entry.model.adapterId)) {
+      if (!contractActive && independenceRequired && currentRegistry()[entry.role]?.independentReview && builders.has(entry.model.adapterId)) {
         code = 'reviewer_independence';
         reason = `${entry.role} needs a different provider than every Builder; no same-provider review can be activated.`;
       }

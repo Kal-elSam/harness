@@ -1608,7 +1608,8 @@ export function createConversationService(deps = {}) {
           });
         },
         form: ({ strategy }) => formFromStored(this, projectRoot, strategy, providerStates).then(({ rebuilt }) => rebuilt),
-        validate: async (strategy) => assertCompatibleProjectTeam(strategy, modelEvidenceCatalogFor(intelligence), loadProjectRoleCatalogImpl({ projectRoot }), ownedEvidenceStore, ownedEvidenceAccountKey, await teamProvidersFor(projectRoot)),
+        validate: async (strategy) => assertCompatibleProjectTeam(strategy, modelEvidenceCatalogFor(intelligence), loadProjectRoleCatalogImpl({ projectRoot }), ownedEvidenceStore, ownedEvidenceAccountKey, await teamProvidersFor(projectRoot),
+          { admissionActive: await resolveAdmissionActive(homeDir, projectRoot, { declared: true }) }),
         now
       });
     },
@@ -2388,7 +2389,10 @@ export function createConversationService(deps = {}) {
       const teamProviders = await teamProvidersFor(projectRoot);
       const builderProviders = new Set(team.filter(entry => roleCatalog.registry[entry.role]?.builder)
         .map(entry => entry.model?.adapterId).filter(Boolean));
-      if (new Set(teamProviders).size === 2 && builderProviders.size > 1) {
+      // S101: approval has no hook caller, so the project file alone decides whether provider independence is left to the
+      // per-task predicate. This approves a team; it never records or implies that admission was applied to any launch.
+      const admissionEnabled = await resolveAdmissionActive(homeDir, projectRoot, { declared: true });
+      if (!admissionEnabled && new Set(teamProviders).size === 2 && builderProviders.size > 1) {
         reasons.push("All Builders must use one provider so review can use the other.");
       }
       const availabilityOpts = {
@@ -2414,7 +2418,7 @@ export function createConversationService(deps = {}) {
           evidence: entry.decisionEvidence?.ownedEvidence })) {
           reasons.push(`${role}: capability_unverified; a validated local role probe is required before approving this AA-unmatched model.`);
         }
-        if (new Set(teamProviders).size > 1 && roleCatalog.registry[role]?.independentReview && builderProviders.has(entry.model.adapterId)) {
+        if (!admissionEnabled && new Set(teamProviders).size > 1 && roleCatalog.registry[role]?.independentReview && builderProviders.has(entry.model.adapterId)) {
           reasons.push(`${role}: needs a different provider than every Builder; no same-provider review can be approved.`);
         }
         const availability = resolveAssignmentAvailability(entry.model, availabilityOpts);
