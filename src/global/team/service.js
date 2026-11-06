@@ -6,6 +6,7 @@ import { readOutcomeRecords } from './launch-ledger.js';
 import { creditedOutcomes } from './model-identity.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { buildManualAnalystCatalog } from './bootstrap-analyst-profile.js';
+import { resolveAdmissionActive } from "./admission-contract.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
 import { createRoleAptitudeEvidenceStore } from "../intelligence/role-aptitude-evidence.js";
 import { createProviderConnections } from "../provider-connections/service.js";
@@ -1643,7 +1644,7 @@ export function createConversationService(deps = {}) {
         if (!activeHost.id) return teamRole(role, model, providers, intelligence);
         let route = null;
         if (strategy.projectTeam?.some(entry => entry.role === role)) {
-          try { route = await readTeamRoute({ role, cwd: snap.projectRoot, homeDir, activeHost }); }
+          try { route = await readTeamRoute({ role, cwd: snap.projectRoot, homeDir, activeHost, admissionContract: 1 }); }
           catch (error) { route = { model: null, why: error.message }; }
         }
         const compatible = model && hostAllowsProvider(activeHost, model.adapterId);
@@ -2640,7 +2641,9 @@ export function createConversationService(deps = {}) {
       let manualPick = null;
       try { manualPick = manualPickForRole(await readManualPicks({ homeDir, persist: true, catalog: loadProjectRoleCatalogImpl({ projectRoot }) }), role, resolveActiveHost({ host: context.activeHost ?? activeHost, env: deps.env ?? {} }).id); } catch { /* picks are optional inputs */ }
       const roleCatalog = loadProjectRoleCatalogImpl({ projectRoot });
-      const args = { role, roleCatalog, strategy, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders: await teamProvidersFor(projectRoot), eligibility, modelEntitlement, models, registry, providerCapacity, ...(host ? { activeHost: host } : {}), ...(manualPick ? { manualPick } : {}) };
+      // Core-owned route: the project file alone decides (S101). Read from the one admission reader, never from `context`.
+      const admissionActive = await resolveAdmissionActive(homeDir, projectRoot, { declared: true });
+      const args = { ...(admissionActive ? { admissionActive: true } : {}), role, roleCatalog, strategy, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders: await teamProvidersFor(projectRoot), eligibility, modelEntitlement, models, registry, providerCapacity, ...(host ? { activeHost: host } : {}), ...(manualPick ? { manualPick } : {}) };
       // Per-task distribution: recompute the qualified pool from the live
       // snapshot (a new key, subscription or model joins automatically) and
       // read this project+role's run history. Any failure keeps today's

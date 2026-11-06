@@ -42,6 +42,15 @@ export async function resolveAdmissionState(homeDir, projectRoot, { declared = f
   return read;
 }
 
+/**
+ * The only source of the router's admissionActive input (S101). Callers pass `declared: true` only where the project file
+ * alone authorizes (core-owned paths: exec, service routes, read-only team routes); the hook's route passes its own
+ * capability declaration. Never a model, prompt or option value, and never throws.
+ */
+export async function resolveAdmissionActive(homeDir, projectRoot, { declared = false } = {}) {
+  return (await resolveAdmissionState(homeDir, projectRoot, { declared })).state === 'active';
+}
+
 /** The CLI passes the flag value as text; only the exact value 1 declares the capability. */
 export const declaresAdmission = value => value === 1 || value === '1';
 

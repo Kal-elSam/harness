@@ -120,9 +120,10 @@ async function nextExecRoute({ homeDir, projectRoot, role, provider, model, env,
   const host = resolveActiveHost({ env });
   for (const constraint of [provider, undefined]) {
     try {
-      // exec is core: for a linked task the project file alone decides, so a switch never lands on an excluded provider.
+      // exec is core: the project file alone decides, so a switch never lands on an excluded provider and a retry sees
+      // the same split-team and Reviewer rules as the first route.
       const route = await readTeamRoute({ role, provider: constraint, cwd: projectRoot, homeDir, activeHost: host.id ? host : undefined,
-        ...(taskId ? { taskId, admissionContract: 1 } : {}) }, { snapshot });
+        admissionContract: 1, ...(taskId ? { taskId } : {}) }, { snapshot });
       if (route.decision === 'ROUTED' && route.model?.modelId
           && ['codex', 'claude'].includes(route.provider)
           && (route.provider !== provider || route.model.modelId !== model)) return route;

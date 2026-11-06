@@ -416,7 +416,7 @@ export async function runTeamCli(options, deps = {}) {
         if (row.role === 'Project Analyst') return hostAllowsProvider(host, row.provider) ? row
           : { ...row, provider: '-', model: '-', status: 'host-incompatible' };
         try {
-          const route = await readTeamRoute({ role: row.role, cwd, homeDir, activeHost: host });
+          const route = await readTeamRoute({ role: row.role, cwd, homeDir, activeHost: host, admissionContract: 1 });
           return { ...row, provider: route.decision === 'ROUTED' ? route.provider : '-',
             model: route.decision === 'ROUTED' ? route.model.displayName ?? route.model.modelId : '-',
             status: route.decision === 'ROUTED' ? row.status : route.decision.toLowerCase(),

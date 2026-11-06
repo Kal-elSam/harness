@@ -258,7 +258,9 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     const manualPick = picked && (!provider || picked.adapterId === provider) ? picked : null;
     const launches = snapshot ? snapshot.launches : await readRoutingLaunchLedger(homeDir, projectRoot);
     const admission = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...deps, projectRoot, providerCapacity: cache.providerCapacity });
-    const argsFor = inputs => ({ ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
+    // contractActive comes from the one admission reader above (file enabled and capability declared); it is the only
+    // source of the router's admissionActive, so a caller option or a prompt can never switch the contract on.
+    const argsFor = inputs => ({ ...(contractActive ? { admissionActive: true } : {}), ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
       modelEntitlement: cache.modelEntitlement, providerCapacity: cache.providerCapacity,
       models: provider ? pool : configuredModels, priceCatalog: configuredModels, registry, ...(manualPick ? { manualPick } : {}),
       ...((provider || pool.length || inputs.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...inputs } : {}) });
@@ -311,7 +313,8 @@ export async function readTeamRoutes({ cwd, homeDir = resolveHomeDir() }, deps =
   const roles = [...new Set(strategy.projectTeam.filter(entry => entry.model).map(entry => entry.role))];
   const routes = [];
   for (const role of roles) {
-    try { routes.push(await readTeamRoute({ role, cwd, homeDir }, { ...deps, snapshot })); }
+    // Read-only team routes are core-owned: the project file alone decides, like exec and the service routes.
+    try { routes.push(await readTeamRoute({ role, cwd, homeDir, admissionContract: 1 }, { ...deps, snapshot })); }
     catch (error) { routes.push({ ...routeErrorJson(error), role, provider: null, model: null }); }
   }
   const catalog = loadProjectRoleCatalog({ projectRoot });

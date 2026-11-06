@@ -226,6 +226,7 @@ function underQuotaPressure(capacity) {
  * @param {object[]} [args.ledger] - Optional run history ({adapterId, modelId, status, at}) feeding the distribution.
  * @param {object} [args.capacity] - Optional capacity override for distribution (defaults to providerCapacity).
  * @param {number} [args.now] - Clock input for the distribution window.
+ * @param {boolean} [args.admissionActive] - Default false. True only when the per-project admission contract is active; supplied by core callers from the one admission reader, never from a prompt or option. Active, the one-provider Builder pin and the team-wide Reviewer filter become per-task decisions; any other value keeps every route unchanged.
  * @param {number} [args.contextRemainingPercent] - Optional authoritative session context, informational only.
  * @returns {{decision: "ROUTED"|"MANUAL_HANDOFF"|"WAIT_FOR_PROJECT_TEAM", role: string, provider: string|null, model: object|null, assignmentSource: string|null, strategyFingerprint: string|null, blockedAssignment: {provider: string, model: object, assignmentSource: string}|null, suggestedAlternative: {provider: string, model: object}|null, why: string}}
  */
@@ -263,7 +264,7 @@ export function resolveProjectRoute({ contextRemainingPercent, activeHost, ...ar
   return hintLast(route);
 }
 
-function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [] }, trace) {
+function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], admissionActive = false }, trace) {
   const strategyFingerprint = strategy?.profileFingerprint ?? null;
 
   if (!strategy) {
@@ -307,6 +308,9 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
   // Per-task admission (S98): providers that wrote for a linked task cannot review it. This only ever adds a
   // filter on top of today's gates, so an empty set leaves every existing decision untouched.
   const excluded = new Set(excludedProviders ?? []);
+  // S101: with an active contract (supplied only by core callers from the one admission reader, never from a prompt or an
+  // option) the two team-wide vetoes below become per-task decisions. Anything but the literal true keeps today's routes.
+  const contractActive = admissionActive === true;
   const bandAllowed = candidate => {
     const evidenceModel = catalog.find(row => row.adapterId === candidate?.adapterId && row.modelId === candidate?.modelId && row.evidenceStatus) ?? candidate;
     return (!builderProvider || candidate?.adapterId === builderProvider)
@@ -330,7 +334,7 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
 
   const builderProviders = new Set(strategy.projectTeam
     .filter(row => currentRegistry()[row.role]?.builder).map(row => row.model?.adapterId).filter(Boolean));
-  if (currentRegistry()[role]?.builder && new Set(teamProviders).size === 2
+  if (!contractActive && currentRegistry()[role]?.builder && new Set(teamProviders).size === 2
       && (strategy.projectTeam.filter(row => currentRegistry()[row.role]?.builder).length > 1
         || strategy.projectTeam.some(row => currentRegistry()[row.role]?.independentReview))) {
     if (builderProviders.size > 1) return blocked(role, strategyFingerprint,
@@ -342,12 +346,25 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
     if (Array.isArray(pool)) pool = pool.filter(bandAllowed);
     if (!bandAllowed(fallback)) fallback = null;
   }
-  const independent = new Set(teamProviders).size > 1 && currentRegistry()[role]?.independentReview === true && builderProviders.size > 0;
+  const reviewsBuilders = new Set(teamProviders).size > 1 && currentRegistry()[role]?.independentReview === true && builderProviders.size > 0;
+  // Hard gate only while the contract is inactive. Active, a linked Reviewer is limited by excludedProviders alone and an
+  // unlinked one only prefers providers outside the Builder providers: no denial and no independence credit.
+  const independent = reviewsBuilders && !contractActive;
+  const preferOutside = reviewsBuilders && contractActive;
   const independentAllowed = candidate => candidate && !builderProviders.has(candidate.adapterId);
+  const outsideFirst = (rows, of = row => row) => { const outside = rows.filter(row => independentAllowed(of(row))); return outside.length ? outside : rows; };
   if (independent) trace.independence = { builderProviders, waitUntil: null };
   // Every later path (admission, manual, phase, distribution and fallback) sees
   // only compatible independent candidates. Quota cannot reopen this gate.
   models = models.filter(candidate => bandAllowed(candidate) && (!independent || independentAllowed(candidate)));
+  if (preferOutside) {
+    models = outsideFirst(models);
+    if (Array.isArray(pool)) pool = outsideFirst(pool);
+    if (Array.isArray(pool) && pool.some(independentAllowed) && model && !independentAllowed(model)) {
+      model = pool.find(candidate => routableAlternative(candidate, eligibility, modelEntitlement) && independentAllowed(candidate)) ?? model;
+      if (independentAllowed(model)) assignmentSource = 'independent-review';
+    }
+  }
   if (independent) {
     pool = (Array.isArray(pool) ? pool : [model, fallback].filter(Boolean)).filter(independentAllowed);
     if (!independentAllowed(fallback)) fallback = null;
@@ -463,7 +480,7 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
     }
     const admitted = assessments.filter(row => row.admitted);
     const score = row => Number.isFinite(row.model.utility) ? row.model.utility : 0;
-    const independentAdmitted = independent ? admitted.filter(row => independentAllowed(row.model)) : admitted;
+    const independentAdmitted = independent ? admitted.filter(row => independentAllowed(row.model)) : preferOutside ? outsideFirst(admitted, row => row.model) : admitted;
     const selected = independentAdmitted;
     if (independent) {
       const resets = assessments.filter(row => independentAllowed(row.model) && !row.admitted && Number.isFinite(row.waitUntil)).map(row => row.waitUntil);

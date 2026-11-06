@@ -383,11 +383,13 @@ test('route: a provider constraint on an excluded provider waits instead of erro
   assert.equal(ran.json.decision, 'WAIT_FOR_INDEPENDENT_REVIEW', ran.stdout);
 });
 
-test('route: the team-wide veto still applies on top, so a task written by the non-Builder provider waits (slice D removes the veto)', async t => {
+// Slice D removed the team-wide veto: an active contract leaves only the per-task exclusion, so a Claude Reviewer that
+// qualifies reviews the Codex-written task of a Claude Builder team. The route carries no independence credit.
+test('route: with the veto retired, a task written by the non-Builder provider is reviewed by the other provider when one qualifies', async t => {
   const w = await routeWorld(t, { builder: CLAUDE, reviewer: CODEX });
   await w.wrote('codex');
   const ran = w.gated();
-  assert.equal(ran.json.decision, 'WAIT_FOR_INDEPENDENT_REVIEW'); assert.deepEqual(ran.json.excludedProviders, ['codex']);
+  assert.deepEqual([ran.json.decision, ran.json.provider, ran.json.excludedProviders, ran.json.independence], ['ROUTED', 'claude', ['codex'], undefined]);
 });
 
 test('route: a Builder launch is never admission-gated', async t => {
@@ -395,10 +397,21 @@ test('route: a Builder launch is never admission-gated', async t => {
   await w.wrote('codex');
   const base = w.route('--role', 'Builder');
   const gated = w.gated('Builder');
-  // An active contract only adds its own two keys (C2); no task exclusion and no WAIT reaches a Builder.
-  const { admissionContract, exhaustedProviders, ...rest } = gated.json;
+  // An active contract adds its own two keys (C2) and, since slice D, the Builder pool is no longer pinned to one provider,
+  // so the distribution trace appears. No task exclusion and no WAIT reaches a Builder.
+  // The legacy route also carried the pin's rejection of the other provider and the pin's sentence in `why`; both go away.
+  const { admissionContract, exhaustedProviders, distribution, ...rest } = gated.json;
   assert.deepEqual([admissionContract, exhaustedProviders], ['active', []]);
-  assert.deepEqual(rest, base.json);
+  assert.equal(base.json.distribution, undefined);
+  assert.equal(distribution.applied, true);
+  assert.match(base.json.why, /All Builders must use codex; the other provider is reserved for independent review/);
+  assert.doesNotMatch(rest.why, /All Builders must use/);
+  assert.deepEqual(base.json.rejections, [{ provider: 'claude', model: 'son-a', reason: 'unqualified' }]);
+  assert.equal(rest.rejections, undefined);
+  const { why: _activeWhy, rejections: _activeRejections, ...restSame } = rest;
+  const { why: _baseWhy, rejections: _baseRejections, ...baseSame } = base.json;
+  assert.deepEqual(restSame, baseSame);
+  assert.equal(gated.json.excludedProviders, undefined);
 });
 
 test('route: inactive, byte-identical to the plain route across the whole role catalog (absent file, flag and task passed)', async t => {
@@ -419,7 +432,17 @@ test('route: valid-disabled, flag alone, file alone and an unlinked task all sta
       // With the file enabled and the capability declared, the contract is active even for a task that is not linked:
       // only its two confirmed-exhaustion keys are added (C2), nothing else moves.
       const body = Object.fromEntries(Object.entries(other.json ?? {}).filter(([key]) => !['admissionContract', 'exhaustedProviders'].includes(key)));
-      if (['unlinked task', 'invalid task'].includes(label)) assert.deepEqual([other.status, body, other.stderr], [base.status, base.json, base.stderr], `${label} ${role}`);
+      // Slice D additive differences of an active route, listed explicitly: a Builder pool is no longer pinned to one
+      // provider (a distribution trace appears) and a Reviewer carries no `independence` credit (the veto is soft).
+      const active = ['unlinked task', 'invalid task'].includes(label);
+      const expected = { ...(base.json ?? {}) };
+      if (active && role === 'Reviewer') delete expected.independence;
+      if (active && role === 'Builder') {
+        assert.equal(body.distribution?.applied, true, `${label} ${role} distribution`);
+        assert.doesNotMatch(body.why, /All Builders must use/);
+        for (const key of ['distribution', 'why', 'rejections']) { delete body[key]; delete expected[key]; }
+      }
+      if (['unlinked task', 'invalid task'].includes(label)) assert.deepEqual([other.status, body, other.stderr], [base.status, expected, base.stderr], `${label} ${role}`);
       else assert.deepEqual([other.status, other.stdout, other.stderr], [base.status, base.stdout, base.stderr], `${label} ${role}`);
     }
   };
@@ -577,8 +600,9 @@ test('C2 route: an unroutable role that exhaustion does not explain keeps today\
   const plain = w.route('--role', 'Test Runner'), gated = w.gated('Test Runner');
   assert.deepEqual([gated.status, strip(gated.json)], [plain.status, strip(plain.json)]);
   assert.equal(w.gated('Reviewer').json.decision, 'ROUTED');
-  // Slice D removes the team-wide Builder veto; until then the Builder has no alternative to the exhausted codex.
-  assert.equal(w.gated('Builder').json.decision, 'WAIT_FOR_AVAILABLE_PROVIDER');
+  // Slice D removed the team-wide Builder veto, so the Builder is redirected to the provider that is not exhausted.
+  const builder = w.gated('Builder').json;
+  assert.deepEqual([builder.decision, builder.provider, builder.exhaustedProviders], ['ROUTED', 'claude', ['codex']]);
 });
 
 // ---- C3: a gentle-ai name claim counts as a writer, never as a Reviewer, and earns no credit ----
