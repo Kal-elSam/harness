@@ -87,8 +87,10 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
   const reviews = new Map();
   const note = (row, provider) => {
     const at = ms(row.at), id = row.executionId;
-    const known = reviews.get(id) ?? { executionId: id, provider: null, startedAt: Infinity };
+    const known = reviews.get(id) ?? { executionId: id, provider: null, providers: new Set(), startedAt: Infinity };
+    // Every provider any row of the execution names is kept: the first row never settles it (conflicts deny credit).
     known.provider ??= str(provider);
+    if (str(provider)) known.providers.add(str(provider));
     if (Number.isFinite(at) && at < known.startedAt) known.startedAt = at;
     reviews.set(id, known);
   };
@@ -110,13 +112,21 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
   const lastOf = rows => rows.at(-1) ?? null;
   const outcome = lastOf(ledger.rows.filter(row => row.source === 'outcome' && row.executionId === latest.executionId));
   const verdict = lastOf(ledger.rows.filter(row => row.source === 'verdict' && row.executionId === latest.executionId && row.taskId === taskId));
-  const stamps = new Set(trace.rows.filter(row => ['hook', 'exec', 'architect'].includes(row.source) && row.executionId === latest.executionId).map(row => row.admissionContract));
-  const stamp = ['active', 'invalid', 'inactive'].find(value => stamps.has(value)) ?? 'not_recorded';
+  const launchRows = trace.rows.filter(row => ['hook', 'exec', 'architect'].includes(row.source) && row.routingDecision?.kind !== 'denied' && row.executionId === latest.executionId);
+  // Every launch row of the execution must be active: an invalid or inactive row is never upgraded by another row.
+  const stamps = new Set(launchRows.map(row => row.admissionContract));
+  const stamp = stamps.has('invalid') ? 'invalid' : stamps.has('inactive') ? 'inactive' : !stamps.size || [...stamps].some(value => value !== 'active') ? 'not_recorded' : 'active';
+  // Credit needs a valid routing decision and an enforced launch. caller_selected counts only on a direct team exec row,
+  // which passed its own predicate before spawn; on a hook row it is no routing decision.
+  const unenforced = launchRows.some(row => row.enforcement === 'not_prevented' || ['invalid', 'absent'].includes(row.routingDecision?.kind));
+  const routed = launchRows.some(row => row.routingDecision?.kind === 'valid' || (row.source === 'exec' && row.routingDecision?.kind === 'caller_selected'));
 
   const reasons = [];
   if (authorship.writers.some(writer => ms(writer.at) > latest.startedAt)) reasons.push('writer_after_review_start');
   if (authorship.writers.some(writer => ms(writer.at) <= latest.startedAt && (!writer.endedAt || ms(writer.endedAt) > latest.startedAt))) reasons.push('review_before_writer_end');
-  if (!latest.provider || authorship.excludedProviders.includes(latest.provider)) reasons.push('review_provider_excluded');
+  if (!latest.providers.size || [...latest.providers].some(name => authorship.excludedProviders.includes(name))) reasons.push('review_provider_excluded');
+  if (latest.providers.size > 1) reasons.push('review_provider_conflict');
+  if (unenforced || !routed) reasons.push('review_launch_not_enforced');
   if (outcome?.status !== 'completed') reasons.push('review_not_completed');
   if (!verdict) reasons.push('no_bound_verdict');
   else if (verdict.result !== 'pass') reasons.push('verdict_failed');

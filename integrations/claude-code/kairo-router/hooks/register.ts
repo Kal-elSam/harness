@@ -90,10 +90,12 @@ const orchestratorDeliveryDeny = 'The orchestrator does not deliver. Delegate pu
 
 const orchestratorAdmissionDeny = 'The orchestrator does not change the admission contract. Ask the user to run kairo team admission enable or disable in their own terminal.'
 
-/** `team admission enable|disable`, wherever the kairo binary lives or whichever interpreter runs it. */
-function changesAdmission(words: string[]): boolean {
-  return words.some((word, n) => word === 'admission' && words.slice(0, n).includes('team') && ['enable', 'disable'].includes(words[n + 1] ?? ''))
-}
+/**
+ * The admission guard reads the command text (heredoc bodies removed), never the wrapper chain: options such as `env -u X` or
+ * `nice -n 5` cannot hide the tokens, which are also found inside quotes passed to a shell. A commit message or an echo that
+ * quotes `team admission enable|disable` is denied too; that is accepted. `status` is not matched.
+ */
+const admissionTokens = /\bteam['"]?\s+['"]?admission['"]?\s+['"]?(?:enable|disable)\b/
 
 /** Recognize common shell writes and delivery commands, not arbitrary program side effects or a shell sandbox. */
 function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admission'): boolean {
@@ -114,6 +116,7 @@ function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admiss
       } else n = lines.length
     }
   }
+  if (guard === 'admission') return admissionTokens.test(kept.join('\n'))
   const tokens = kept.join('\n').match(/(?:[^\s"'<>|;&()]+|'[^']*'|"(?:\\.|[^"\\])*"|\\.)+|&?>>?|<>|<<-?|[|;&()\n]/g) ?? []
   const word = (token: string) => token.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g, (_, single, double) => single ?? double)
   const scratch = (path: string) => {
@@ -140,7 +143,6 @@ function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admiss
   }
   for (const segment of segments) {
     const words = segment.map(word)
-    if (guard === 'admission' && changesAdmission(words)) return true
     // Also recognizes executable paths and common wrappers such as env or sudo.
     for (let i = 0; i < words.length; i++) {
       const executable = words[i].split('/').pop()
@@ -153,7 +155,6 @@ function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admiss
       const args = words.slice(i + 1)
       const flagC = args.findIndex(arg => /^-[A-Za-z]*c$/.test(arg))
       if (/^(?:sh|bash|zsh)$/.test(executable ?? '') && flagC >= 0 && args[flagC + 1] !== undefined && bashMatchesGuard(args[flagC + 1], guard)) return true
-      if (guard === 'admission') break
       if (guard === 'delivery') {
         if (executable === 'git' || executable === 'gh') {
           // Skip global options, including those whose values are separate argv words.

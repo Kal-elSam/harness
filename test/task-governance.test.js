@@ -53,10 +53,10 @@ async function world(t, { contract = CONTRACT, taskId = 'task-1' } = {}) {
       if (end) await appendOutcomeRecord(home, root, { role, agent: role, adapterId: provider[by], modelId: 'm', status: 'completed', taskId: id, executionId: exec }, tick());
     },
     // A Reviewer execution: launch, hook trace row, outcome, then an optional verdict bound to the execution.
-    review: async ({ exec, by = 'claude', role = 'Reviewer', agent = role, declared = true, outcome = 'completed', result = 'pass', bind = true, verdict = true, id = taskId, verdictDeps = {} } = {}) => {
-      await appendLaunchRecord(home, root, { role, agent, adapterId: provider[by], modelId: 'm', taskId: id, executionId: exec }, tick());
+    review: async ({ exec, by = 'claude', traceBy = by, role = 'Reviewer', agent = role, declared = true, outcome = 'completed', result = 'pass', bind = true, verdict = true, id = taskId, verdictDeps = {}, ledger = true, traceExtra = {} } = {}) => {
+      if (ledger) await appendLaunchRecord(home, root, { role, agent, adapterId: provider[by], modelId: 'm', taskId: id, executionId: exec }, tick());
       await appendRoutingTrace(home, root, { source: 'hook', role, agent, routingDecision: { kind: 'valid' },
-        effectiveLaunch: { provider: provider[by], model: 'm' }, taskId: id, executionId: exec, ...(declared ? { admissionContract: 1 } : {}) }, tick());
+        effectiveLaunch: { provider: provider[traceBy], model: 'm' }, taskId: id, executionId: exec, ...(declared ? { admissionContract: 1 } : {}), ...traceExtra }, tick());
       await appendOutcomeRecord(home, root, { role, agent, adapterId: provider[by], modelId: 'm', status: outcome, taskId: id, executionId: exec }, tick());
       if (!verdict) return null;
       const logs = [];
@@ -594,4 +594,66 @@ test('C3 a name-claim trace row for a linked task is a writer that can only deny
   assert.equal(state.review, null);
   const gate = await evaluateReviewAdmission({ homeDir: w.home, projectRoot: w.root, taskId: w.taskId, role: 'Reviewer', provider: 'claude', declared: true });
   assert.deepEqual([gate.decision, gate.excludedProviders], ['WAIT_FOR_INDEPENDENT_REVIEW', ['claude', 'codex']]);
+});
+
+// ---- Correction batch: conflicting or unenforced review evidence earns no credit ----
+const reviewState = async (w, options) => { await w.write({ exec: EXEC(1), by: 'codex' }); await w.review({ exec: EXEC(2), ...options }); return w.state(); };
+
+test('a Reviewer execution whose rows name different providers, or an excluded one, never reaches REVIEWED_PENDING_PROVENANCE', async t => {
+  // Ledger says Claude, hook trace says Codex (which wrote): conflict, in both directions.
+  for (const options of [{ by: 'claude', traceBy: 'codex' }, { by: 'codex', traceBy: 'claude' }]) {
+    const state = await reviewState(await world(t), options);
+    assert.equal(state.state, 'WAIT_FOR_INDEPENDENT_REVIEW', JSON.stringify(options));
+    assert.ok(state.reasons.includes('review_provider_conflict'), state.reasons.join());
+  }
+  // The first row alone looking fine is not enough: an excluded provider anywhere in the execution is refused.
+  const excluded = await reviewState(await world(t), { by: 'claude', traceBy: 'codex' });
+  assert.ok(excluded.reasons.includes('review_provider_excluded'));
+  // Consistent rows still pass.
+  assert.equal((await reviewState(await world(t), { by: 'claude' })).state, 'REVIEWED_PENDING_PROVENANCE');
+});
+
+test('a Reviewer launch the host did not enforce or that had no valid route earns no credit, with or without a ledger launch', async t => {
+  for (const traceExtra of [
+    { routingDecision: { kind: 'absent' }, enforcement: 'not_prevented' },
+    { routingDecision: { kind: 'invalid' } },
+    { routingDecision: { kind: 'valid' }, enforcement: 'not_prevented' },
+  ]) for (const ledger of [true, false]) {
+    const state = await reviewState(await world(t), { traceExtra, ledger });
+    assert.equal(state.state, 'WAIT_FOR_INDEPENDENT_REVIEW', JSON.stringify({ traceExtra, ledger }));
+    assert.ok(state.reasons.includes('review_launch_not_enforced'), state.reasons.join());
+  }
+});
+
+test('a direct team exec launch with a caller_selected decision is a valid routing decision; a hook row of that kind is not', async t => {
+  const w = await world(t);
+  await w.write({ exec: EXEC(1), by: 'codex' });
+  await appendLaunchRecord(w.home, w.root, { role: 'Reviewer', agent: 'Reviewer', adapterId: 'claude', modelId: 'm', taskId: w.taskId, executionId: EXEC(2) }, w.tick());
+  await appendRoutingTrace(w.home, w.root, { source: 'exec', role: 'Reviewer', agent: 'Reviewer', routingDecision: { kind: 'caller_selected' }, effectiveLaunch: { provider: 'claude', model: 'm' }, taskId: w.taskId, executionId: EXEC(2) }, w.tick());
+  await appendOutcomeRecord(w.home, w.root, { role: 'Reviewer', agent: 'Reviewer', adapterId: 'claude', modelId: 'm', status: 'completed', taskId: w.taskId, executionId: EXEC(2) }, w.tick());
+  await runVerdictCli({ agent: 'Reviewer', result: 'pass', executionId: EXEC(2), cwd: w.root, json: true }, { homeDir: w.home, resolveRoot: async () => w.root, log: () => {}, ...w.tick() });
+  assert.equal((await w.state()).state, 'REVIEWED_PENDING_PROVENANCE');
+  const hook = await reviewState(await world(t), { traceExtra: { routingDecision: { kind: 'caller_selected' } } });
+  assert.equal(hook.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
+});
+
+test('every launch row of the Reviewer execution must be active: an inactive or invalid row wins in either order', async t => {
+  for (const negative of ['inactive', 'invalid']) for (const order of ['negative-first', 'active-first']) {
+    const w = await world(t);
+    await w.write({ exec: EXEC(1), by: 'codex' });
+    const row = async (source, stamp) => {
+      await w.setContract(stamp === 'invalid' ? '{broken' : stamp === 'inactive' ? { ...CONTRACT, enabled: false } : CONTRACT);
+      await appendRoutingTrace(w.home, w.root, { source, role: 'Reviewer', agent: 'Reviewer', routingDecision: { kind: source === 'exec' ? 'caller_selected' : 'valid' },
+        effectiveLaunch: { provider: 'claude', model: 'm' }, taskId: w.taskId, executionId: EXEC(2), ...(source === 'hook' ? { admissionContract: 1 } : {}) }, w.tick());
+    };
+    // exec rows follow the file alone; hook rows also need the declaration, so a disabled file gives inactive for both.
+    if (order === 'negative-first') { await row('hook', negative); await row('exec', 'active'); } else { await row('exec', 'active'); await row('hook', negative); }
+    await w.setContract(CONTRACT);
+    await appendLaunchRecord(w.home, w.root, { role: 'Reviewer', agent: 'Reviewer', adapterId: 'claude', modelId: 'm', taskId: w.taskId, executionId: EXEC(2) }, w.tick());
+    await appendOutcomeRecord(w.home, w.root, { role: 'Reviewer', agent: 'Reviewer', adapterId: 'claude', modelId: 'm', status: 'completed', taskId: w.taskId, executionId: EXEC(2) }, w.tick());
+    await runVerdictCli({ agent: 'Reviewer', result: 'pass', executionId: EXEC(2), cwd: w.root, json: true }, { homeDir: w.home, resolveRoot: async () => w.root, log: () => {}, ...w.tick() });
+    const state = await w.state();
+    assert.equal(state.state, 'WAIT_FOR_INDEPENDENT_REVIEW', `${negative} ${order}`);
+    assert.ok(state.reasons.includes(`review_admission_${negative}`), `${negative} ${order}: ${state.reasons.join()}`);
+  }
 });

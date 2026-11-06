@@ -2407,6 +2407,12 @@ for (const command of [
   "echo y | kairo team admission 'enable' --yes",
   'kairo team admission "disable"',
   "sh -c \"sh -c 'kairo team admission enable --yes'\"",
+  "env -u KAIRO_HOST sh -c 'kairo team admission disable'",
+  "env -i -u A -C /tmp bash -c 'node bin/kairo.js team admission enable --yes'",
+  "nice -n 5 sh -c 'kairo team admission disable'",
+  'timeout 5 kairo team admission enable --yes',
+  'echo "kairo team admission enable --yes"',
+  'git commit -m "docs: mention kairo team admission disable"',
 ]) test(`main Bash admission ownership: ${command}`, async ($, on) => {
   const w = hookWorld(on, {})
   const result = await $.tool.call({ tool: 'Bash', command } as never)
@@ -2419,7 +2425,6 @@ for (const command of [
   'kairo team admission status',
   'kairo team admission status --json --cwd /repo',
   'node bin/kairo.js team admission status',
-  'echo "kairo team admission enable --yes"',
   "cat <<'EOF'\nkairo team admission enable --yes\nEOF",
   "sh -c 'kairo team admission status'",
   'git log --grep admission',
@@ -2436,6 +2441,14 @@ for (const command of [
 test('subagent Bash admission commands pass through unchanged', async ($, on) => {
   const w = hookWorld(on, {})
   const input = { tool: 'Bash', command: 'kairo team admission disable', agentId: 'devops-1' }
+  expect((await $.tool.call(input as never)).deny).toBeUndefined()
+  expect(w.calls).toEqual([input])
+})
+
+// The admission guard scans the command text, so wrapper options cannot hide the tokens. The write and delivery guards still walk wrappers.
+for (const command of ['env -u KAIRO_HOST git push', "env -u KAIRO_HOST sh -c 'git push'", 'env -u X sh -c "echo x > /repo/file"']) test(`write and delivery guards are unchanged by the admission scan: ${command}`, async ($, on) => {
+  const w = hookWorld(on, {})
+  const input = { tool: 'Bash', command }
   expect((await $.tool.call(input as never)).deny).toBeUndefined()
   expect(w.calls).toEqual([input])
 })
