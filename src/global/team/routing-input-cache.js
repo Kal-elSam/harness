@@ -20,7 +20,7 @@ import { resolveProjectRoot } from '../architect/architect-store.js';
 import { resolveTeamProviders } from '../profile.js';
 import { createCapabilityRegistry } from '../intelligence/model-capability-registry.js';
 import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
-import { resolveProjectRoute } from './project-router.js';
+import { resolveProjectRoute, PROJECT_ROUTE_DECISION } from './project-router.js';
 import { qualifiedRolePool } from './project-strategy.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { builderQuotaPool } from '../intelligence/price-tier.js';
@@ -161,8 +161,12 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   // project file enabled AND this caller declaring --admission-contract 1. In every other case none of this runs
   // and the route is exactly today's. Any provider that wrote for the task can only be excluded, never credited.
   let gate = null;
+  // Active means the project file is enabled AND this caller declared the capability; it is also what unlocks the
+  // confirmed-exhaustion fields (S100), for every role and with or without a task.
+  let contractActive = false;
   if (taskId !== undefined || admissionContract !== undefined) {
     const evaluated = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId, role, declared: declaresAdmission(admissionContract), catalog });
+    contractActive = evaluated.contract?.state === 'active';
     if (evaluated.applicable) gate = evaluated;
   }
   const excludedProviders = gate?.excludedProviders ?? [];
@@ -185,6 +189,11 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   const entry = approvedRole(strategy, role);
   const cache = snapshot ? snapshot.cache : await readRoutingInputCache(homeDir, projectRoot);
   const now = (deps.now ?? Date.now)();
+  // Confirmed exhaustion is a current Router marker and nothing else: never pacing, quota readings or a prompt.
+  const exhaustedProviders = contractActive ? Object.keys(await readExhaustionMarkers(homeDir, projectRoot, { now: () => now })).sort() : [];
+  const waitForProvider = fingerprint => ({ decision: PROJECT_ROUTE_DECISION.WAIT_FOR_AVAILABLE_PROVIDER, role, provider: null, model: null, assignmentSource: null,
+    strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
+    why: `No eligible provider is available for ${role} right now: ${exhaustedProviders.join(', ')} confirmed exhausted by the Router. An exhausted provider is never launched automatically.` });
   // Providers the user disabled never receive routed work, even under an approved team.
   const teamProviders = deps.teamProviders ?? snapshot?.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: projectRoot });
   const isConfigured = row => teamProviders.includes(row?.adapterId);
@@ -249,26 +258,38 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     const manualPick = picked && (!provider || picked.adapterId === provider) ? picked : null;
     const launches = snapshot ? snapshot.launches : await readRoutingLaunchLedger(homeDir, projectRoot);
     const admission = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...deps, projectRoot, providerCapacity: cache.providerCapacity });
-    const routeArgs = { ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
+    const argsFor = inputs => ({ ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
       modelEntitlement: cache.modelEntitlement, providerCapacity: cache.providerCapacity,
       models: provider ? pool : configuredModels, priceCatalog: configuredModels, registry, ...(manualPick ? { manualPick } : {}),
-      ...((provider || pool.length || admission.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...admission } : {}) };
+      ...((provider || pool.length || inputs.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...inputs } : {}) });
+    const routeArgs = argsFor(admission);
     route = resolveProjectRoute(excludedProviders.length ? { ...routeArgs, excludedProviders } : routeArgs);
     // No candidate remains because of the exclusion (and only because of it): WAIT_FOR_INDEPENDENT_REVIEW. A route
     // that was already unroutable without the exclusion keeps today's decision.
     if (excludedProviders.length && !['ROUTED', 'MANUAL_HANDOFF'].includes(route.decision)
         && ['ROUTED', 'MANUAL_HANDOFF'].includes(resolveProjectRoute(routeArgs).decision)) route = waitForReview(route.strategyFingerprint);
+    // S100: a route that would launch a confirmed-exhausted provider, or has no candidate only because of the markers,
+    // waits for an available provider. Reading the inputs without markers shows whether exhaustion is the cause.
+    if (exhaustedProviders.length) {
+      if (route.decision === PROJECT_ROUTE_DECISION.ROUTED && exhaustedProviders.includes(route.provider)) route = waitForProvider(route.strategyFingerprint);
+      else if (route.decision === PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM) {
+        const unmarked = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...deps, projectRoot: undefined, providerCapacity: cache.providerCapacity });
+        const without = argsFor(unmarked);
+        if (['ROUTED', 'MANUAL_HANDOFF'].includes(resolveProjectRoute(excludedProviders.length ? { ...without, excludedProviders } : without).decision)) route = waitForProvider(route.strategyFingerprint);
+      }
+    }
   }
   // A constraint on a provider that wrote for the task has no candidate: wait instead of reporting an unavailable route.
   if (provider && excludedProviders.includes(provider) && route.provider !== provider) route = waitForReview(route.strategyFingerprint);
+  if (provider && exhaustedProviders.includes(provider) && route.provider !== provider && route.decision !== 'WAIT_FOR_INDEPENDENT_REVIEW') route = waitForProvider(route.strategyFingerprint);
   if (bandNote) route = { ...route, why: `${route.why} ${bandNote}` };
   if (disabledNote) route = { ...route, why: `${route.why} ${disabledNote}` };
-  if (provider && route.provider !== provider && route.decision !== 'WAIT_FOR_INDEPENDENT_REVIEW') throw routeError('provider_unavailable', `No launchable ${provider} route for ${role}.`);
+  if (provider && route.provider !== provider && !['WAIT_FOR_INDEPENDENT_REVIEW', PROJECT_ROUTE_DECISION.WAIT_FOR_AVAILABLE_PROVIDER].includes(route.decision)) throw routeError('provider_unavailable', `No launchable ${provider} route for ${role}.`);
   // S16: effort rides with every routed role; routes without role or capacity data simply carry none.
   const tier = withRoleCatalog(catalog, () => currentRegistry()[role]?.tier);
   const picked = route.decision === 'ROUTED' ? chooseEffort({ role, tier, provider: route.provider, risk: deps.risk,
     quotaRemainingPercent: cache?.providerCapacity?.[route.provider]?.quotaRemainingPercent }) : null;
-  return { ...route, ...(gate ? { excludedProviders, taskId } : {}), ...(picked ? { effort: picked.effort, effortReason: picked.reason } : {}), ...(host.id ? { host } : {}), ...(requestedRole !== role ? { requestedRole } : {}), agentName: route.provider ? `team-${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${route.provider}` : null,
+  return { ...route, ...(gate ? { excludedProviders, taskId } : {}), ...(contractActive ? { admissionContract: 'active', exhaustedProviders } : {}), ...(picked ? { effort: picked.effort, effortReason: picked.reason } : {}), ...(host.id ? { host } : {}), ...(requestedRole !== role ? { requestedRole } : {}), agentName: route.provider ? `team-${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${route.provider}` : null,
     ...(names ? { targetAgent: hostTargetAgent(names.byRole.get(role)?.get(route.provider), host, { homeDir, projectRoot }), targetModel: route.model?.modelId ?? null } : {}) };
 }
 

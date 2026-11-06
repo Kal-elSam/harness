@@ -49,7 +49,9 @@ function isAutomatic(model) {
 export const PROJECT_ROUTE_DECISION = {
   ROUTED: "ROUTED",
   MANUAL_HANDOFF: "MANUAL_HANDOFF",
-  WAIT_FOR_PROJECT_TEAM: "WAIT_FOR_PROJECT_TEAM"
+  WAIT_FOR_PROJECT_TEAM: "WAIT_FOR_PROJECT_TEAM",
+  // Returned only by the route command under an active admission contract (S100): every eligible provider is confirmed exhausted.
+  WAIT_FOR_AVAILABLE_PROVIDER: "WAIT_FOR_AVAILABLE_PROVIDER"
 };
 
 const ROUTABLE_ENTITLEMENTS = new Set([ENTITLEMENT.ALLOWED, ENTITLEMENT.NOT_APPLICABLE]);

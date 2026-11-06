@@ -18,6 +18,13 @@ export function modelFromAgentDefinition(text: string, codexBacked: boolean): st
   return head ? /^model:[ \t]*(\S+)[ \t]*$/m.exec(head)?.[1] : undefined
 }
 const vendor = (name: string) => name.endsWith('-codex') ? 'codex' : 'claude'
+/** The provider an agent launch reaches when nothing rewrites it: a transport wrapper names its own provider, any other agent its vendor. */
+const agentProvider = (name: string | undefined) => /^kairo-(codex|opencode|opencode-go|opencode-zen|cursor|gemini)$/.exec(name ?? '')?.[1] ?? vendor(name ?? '')
+/**
+ * How long a route response keeps a linked Reviewer's admission state usable when a later route read fails (S100).
+ * Short on purpose: the state is hook memory of one response, never authority beyond a retry of the same launch.
+ */
+export const ADMISSION_STATE_TTL_MS = 120_000
 
 // A provider failure that says nothing about the task itself: server, connection or gateway errors.
 const providerErrorPattern = /UnknownError|Unexpected server error|Internal server error|overloaded_error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|connection (?:error|refused|reset|closed)|service unavailable|bad gateway|gateway timeout/i
@@ -45,6 +52,10 @@ export function explicitModelVerdict(model: string, route: Route): { keep: true 
   // that applies to this launch. Only Claude models reach this guard, so only a Claude exclusion matters.
   if (route.excludedProviders?.includes('claude')) {
     return { keep: false, reason: 'excluded-provider', why: `explicit model ${model} is not eligible for this task: claude wrote for it and cannot review it independently; using the routed model ${route.targetModel}` }
+  }
+  // A provider the Router confirmed exhausted (only listed under an active contract) is not an explicit model's to take either.
+  if (route.exhaustedProviders?.includes('claude')) {
+    return { keep: false, reason: 'excluded-provider', why: `explicit model ${model} is not eligible now: the Router confirmed claude exhausted; using the routed model ${route.targetModel}` }
   }
   // Kairo classifies these against the full catalog with roleAllowsPriceBand.
   // A manual launch override cannot undo that role policy, even with quota left.
@@ -489,6 +500,8 @@ export const register: Register = (on, options = {}) => {
   const background = new Map<string, (transcript?: string) => Promise<void>>()
   // agent_id -> transcript path from SubagentStop, so a finished foreground launch can find its own transcript.
   const finishedTranscripts = new Map<string, string>()
+  // task+agent -> expiry of the hook's memory of an active-contract route response for a linked Reviewer (S100).
+  const admissionState = new Map<string, number>()
   const runningText = () => {
     const items = [...running.values()]
     return items.length ? items.slice(0, 3).join(' | ') + (items.length > 3 ? ` | +${items.length - 3} more` : '') : undefined
@@ -570,6 +583,7 @@ export const register: Register = (on, options = {}) => {
     running.clear()
     spinning.clear()
     background.clear()
+    admissionState.clear()
     shownFingerprint = undefined
     planRows = []
     return next(e)
@@ -687,8 +701,6 @@ export const register: Register = (on, options = {}) => {
       const denial = await agentDenial($, e.subagent_type, cwd)
       if (denial) { trace(() => ({ source: 'hook', agent: e.subagent_type, routingDecision: { kind: 'denied', reason: denial }, effectiveLaunch: { evidence: 'unknown' } })); return { deny: denial } }
     }
-    // Only a launch that passed the deny checks is a delegation worth a checkpoint.
-    checkpoint($, checkpointGate, 'delegate', cwd)
     const newTraceId = () => globalThis.crypto?.randomUUID?.() ?? `trace-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     // Allocate before constructing a wrapper so hook and executor share identity.
     const launchTraceId = newTraceId()
@@ -714,6 +726,22 @@ export const register: Register = (on, options = {}) => {
     const taskMarkers = new Set([...(e.prompt ?? '').matchAll(/^Kairo-Task-Id: ([^\s]+)\r?$/gm)].map(match => match[1]))
     const taskId = taskMarkers.size > 1 ? 'invalid:multiple-task-markers' : taskMarkers.values().next().value
     const taskArgs = taskId === undefined ? [] : [`--task-id=${taskId}`]
+    // Hook-held admission memory (S100). Keyed by task and agent; filled only from an active-contract route response that
+    // names a linked Reviewer, so nothing from the prompt or the model can create it.
+    const stateKey = taskId === undefined || !e.subagent_type ? undefined : `${taskId}\u0000${e.subagent_type}`
+    const clockNow = async (): Promise<number> => {
+      try { const at = await $.clock.now(); if (typeof at === 'number' && Number.isFinite(at)) return at } catch { /* fall back to the process clock */ }
+      return Date.now()
+    }
+    const noteAdmission = async (body: any) => {
+      if (!stateKey) return
+      const linkedReviewer = body.admissionContract === 'active' && body.taskId === taskId && Array.isArray(body.excludedProviders)
+      if (!linkedReviewer) { admissionState.delete(stateKey); return }
+      admissionState.set(stateKey, (await clockNow()) + ADMISSION_STATE_TTL_MS)
+      if (admissionState.size > 64) admissionState.delete(admissionState.keys().next().value as string)
+    }
+    // The last route answer that parsed as an object; empty when the read failed, timed out or was invalid.
+    let reply: { body?: any } = {}
     let rawRoute: any
     let routeError: string | undefined
     const readRoute = async (provider?: string): Promise<Route> => {
@@ -723,9 +751,11 @@ export const register: Register = (on, options = {}) => {
         // The capability only declares that this hook can honor admission; the core decides from its own project file.
         ...taskArgs, '--admission-contract', '1',
       ], { timeoutMs: 2000 }))
+      reply = {}
       if (ran.timedOut) throw new Error('route timed out')
       if (ran.exitCode !== 0) throw new Error(`route exited ${ran.exitCode}: ${ran.stdout || ran.stderr}`)
       const route = JSON.parse(ran.stdout)
+      if (route && typeof route === 'object' && !Array.isArray(route)) { reply = { body: route }; await noteAdmission(route) }
       rawRoute = route
       if (route?.decision !== 'ROUTED') throw new Error(route?.why ?? route?.message ?? 'route unavailable')
       if (provider && route.provider !== provider) throw new Error('forced provider unavailable')
@@ -800,8 +830,36 @@ export const register: Register = (on, options = {}) => {
     // Refresh only after a prompt established pacing; an unavailable command
     // leaves the existing project route and launch path intact.
     if (pacing) pacing = await readPacing($, cwd)
+    /**
+     * A denial needs evidence (S100): an active-contract Router answer, or fresh hook-held state when the read failed.
+     * Everything else, including an inactive, stale or missing answer and a prompt statement, leaves the legacy launch.
+     */
+    const admissionRefusal = async (reaching?: string): Promise<{ code: string, text: string } | undefined> => {
+      const deny = (code: string, detail: string) => ({ code, text: `Kairo admission denied this launch (${code}): ${detail}` })
+      const body = reply.body
+      if (body) {
+        if (body.admissionContract !== 'active') return undefined
+        const decision = typeof body.decision === 'string' ? body.decision : 'unknown'
+        const linkedReviewer = taskId !== undefined && body.taskId === taskId && Array.isArray(body.excludedProviders)
+        if (linkedReviewer || decision === 'WAIT_FOR_AVAILABLE_PROVIDER') {
+          return deny(decision, typeof body.why === 'string' && body.why ? body.why : 'the Router found no eligible provider')
+        }
+        const provider = reaching ?? agentProvider(e.subagent_type)
+        if (Array.isArray(body.exhaustedProviders) && body.exhaustedProviders.includes(provider)) {
+          return deny('EXHAUSTED_PROVIDER', `the Router confirmed ${provider} exhausted and routed no eligible alternative`)
+        }
+        return undefined
+      }
+      const until = stateKey ? admissionState.get(stateKey) : undefined
+      if (until !== undefined && until > await clockNow()) {
+        return deny('ADMISSION_UNAVAILABLE', 'the Router could not be read now, and this Reviewer cannot be admitted for its task without a current decision; retry shortly')
+      }
+      return undefined
+    }
     let route: Route | undefined
     let input = e
+    // The provider the launch would reach when the route attempt fails after naming one.
+    let intended: string | undefined
     try {
       let selected: Route | undefined
       // The orchestrator's explicit Claude model wins while the route's pool shows it is qualified and eligible.
@@ -818,6 +876,9 @@ export const register: Register = (on, options = {}) => {
       if (!selected) selected = await readRoute()
       if (!canLaunch(selected)) throw new Error('route has no launchable provider model')
       if (gentleActors.has(selected.targetAgent ?? '')) throw new Error('gentle-ai actor is not a work route')
+      // A route that lists its own provider as excluded or confirmed exhausted is inconsistent: never launch it (S100).
+      intended = selected.provider
+      if (selected.excludedProviders?.includes(selected.provider) || selected.exhaustedProviders?.includes(selected.provider)) throw new Error(`route selected ${selected.provider}, which the Router lists as unavailable for this launch`)
       const kept = keepsAgent(selected, e.subagent_type)
       input = routedInput(selected, launchTraceId)
       const downgrade = !e.model && selected.provider === 'claude' && constrained(pacing?.providers.claude) && /opus/i.test(input.model ?? '') ? 'sonnet' : undefined
@@ -826,11 +887,19 @@ export const register: Register = (on, options = {}) => {
       route = { ...selected, ...(downgrade ? { targetModel: downgrade } : kept ? { targetModel: ownModels.get(e.subagent_type!) ?? 'agent-own' } : {}) }
     } catch (error) {
       routeError = error instanceof Error ? error.message : String(error)
+      const refusal = await admissionRefusal(intended)
+      if (refusal) {
+        trace(() => ({ source: 'hook', role: reply.body?.role, agent: e.subagent_type, taskId, admissionContract: 1, routingDecision: { kind: 'denied', code: refusal.code, reason: refusal.text },
+          effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
+        return { deny: refusal.text }
+      }
       if (!warned) {
         warned = true
         toast(`${error instanceof Error ? error.message : String(error)}; launching unchanged`)
       }
     }
+    // Only a launch that passed every deny check is a delegation worth a checkpoint.
+    checkpoint($, checkpointGate, 'delegate', cwd)
     const launchVisible = async (selected: Route | undefined, launched: typeof e, launchTraceId: string) => {
       const label = selected
         ? `${selected.role ?? e.subagent_type ?? 'Agent'} | ${selected.displayName ?? planRows.find(row => row.role === selected.role && row.provider === selected.provider && row.modelId === selected.targetModel)?.displayName ?? selected.targetModel} (${selected.provider})`
@@ -887,7 +956,10 @@ export const register: Register = (on, options = {}) => {
       const knownModel = actual?.model === 'Model unconfirmed' ? undefined : actual?.model
       const actualModel = provider === 'claude' ? launched.model ?? (name ? ownModels.get(name) : undefined) : knownModel ?? (name ? ownModels.get(name) : undefined)
       // `override` stays in the persisted row for schema stability; no launch input can set it any more.
-      return { source: 'hook', traceId, taskId, executionId: traceId, role: decision?.role, agent: e.subagent_type, override: false,
+      // admissionContract only declares the capability; the core stamps the row from its own read of the project file.
+      return { source: 'hook', traceId, taskId, executionId: traceId, role: decision?.role, agent: e.subagent_type, override: false, admissionContract: 1,
+        // A launch that ran without a valid route is a Router decision (or silence) the host did not enforce.
+        ...(error ? { enforcement: 'not_prevented' } : {}),
         candidates: Array.isArray(decision?.admission?.candidates) ? decision.admission.candidates.filter((c: any) => c != null).map((c: any) => ({ provider: c.provider, model: c.modelId })) : [],
         selectedProvider: decision?.provider, selectedModel: decision?.targetModel,
         rejectionReasons: Array.isArray(decision?.rejections) ? decision.rejections : [], selectionReason: decision?.why, strategyFingerprint: decision?.strategyFingerprint, cell: decision?.cell?.id,
@@ -968,7 +1040,7 @@ export const register: Register = (on, options = {}) => {
     const stopped = exhausted ?? { provider: route.provider, reason: providerFailure! }
     const verb = exhausted ? 'stopped on quota' : 'failed with a provider error'
     // A replacement never reaches a provider that either route excludes for this task (S100).
-    const forbidden = (candidate: Route) => [...(route!.excludedProviders ?? []), ...(candidate.excludedProviders ?? [])].includes(candidate.provider)
+    const forbidden = (candidate: Route) => [...(route!.excludedProviders ?? []), ...(candidate.excludedProviders ?? []), ...(route!.exhaustedProviders ?? []), ...(candidate.exhaustedProviders ?? [])].includes(candidate.provider)
     // Different provider first, then a different model on the same provider.
     const nextCandidate = async (): Promise<Route> => {
       const deficits = route!.distribution?.deficits ?? {}

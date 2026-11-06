@@ -395,7 +395,10 @@ test('route: a Builder launch is never admission-gated', async t => {
   await w.wrote('codex');
   const base = w.route('--role', 'Builder');
   const gated = w.gated('Builder');
-  assert.equal(gated.stdout, base.stdout);
+  // An active contract only adds its own two keys (C2); no task exclusion and no WAIT reaches a Builder.
+  const { admissionContract, exhaustedProviders, ...rest } = gated.json;
+  assert.deepEqual([admissionContract, exhaustedProviders], ['active', []]);
+  assert.deepEqual(rest, base.json);
 });
 
 test('route: inactive, byte-identical to the plain route across the whole role catalog (absent file, flag and task passed)', async t => {
@@ -413,7 +416,11 @@ test('route: valid-disabled, flag alone, file alone and an unlinked task all sta
   const same = (extra, label) => {
     for (const role of ['Reviewer', 'Builder', 'Test Runner']) {
       const base = w.route('--role', role), other = w.route('--role', role, ...extra);
-      assert.deepEqual([other.status, other.stdout, other.stderr], [base.status, base.stdout, base.stderr], `${label} ${role}`);
+      // With the file enabled and the capability declared, the contract is active even for a task that is not linked:
+      // only its two confirmed-exhaustion keys are added (C2), nothing else moves.
+      const body = Object.fromEntries(Object.entries(other.json ?? {}).filter(([key]) => !['admissionContract', 'exhaustedProviders'].includes(key)));
+      if (['unlinked task', 'invalid task'].includes(label)) assert.deepEqual([other.status, body, other.stderr], [base.status, base.json, base.stderr], `${label} ${role}`);
+      else assert.deepEqual([other.status, other.stdout, other.stderr], [base.status, base.stdout, base.stderr], `${label} ${role}`);
     }
   };
   same(['--task-id', w.taskId, '--admission-contract', '1'], 'disabled');
@@ -509,4 +516,67 @@ test('a verdict whose governance evaluation failed earns no task credit', async 
   assert.equal(JSON.parse(logs.at(-1)).result, 'pass');
   const result = await w.state();
   assert.equal(result.state, 'WAIT_FOR_INDEPENDENT_REVIEW'); assert.ok(result.reasons.includes('verdict_admission_failed'));
+});
+
+// ---- C2: confirmed exhaustion under an active contract ----
+const exhaust = (w, provider, deps) => appendOutcomeRecord(w.home, w.cwd, { role: 'Builder', agent: 'Builder', adapterId: provider, modelId: 'm', status: 'exhausted', reason: `${provider} usage limit` }, deps);
+const NEW_KEYS = ['admissionContract', 'exhaustedProviders'];
+const strip = json => Object.fromEntries(Object.entries(json).filter(([key]) => !NEW_KEYS.includes(key)));
+
+test('C2 route: an active contract exposes only current Router markers as exhaustedProviders', async t => {
+  const w = await routeWorld(t);
+  await exhaust(w, 'codex');
+  const ran = w.gated('Reviewer');
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.deepEqual([ran.json.admissionContract, ran.json.exhaustedProviders, ran.json.decision, ran.json.provider], ['active', ['codex'], 'ROUTED', 'claude']);
+  // The flag alone or the file alone do not activate it.
+  assert.equal('exhaustedProviders' in w.route('--role', 'Reviewer', '--task-id', w.taskId).json, false);
+  await w.setContract(null);
+  assert.equal('exhaustedProviders' in w.gated('Reviewer').json, false);
+});
+
+test('C2 route: an expired marker, quota data and a cache reading never count as confirmed exhaustion', async t => {
+  const w = await routeWorld(t);
+  await exhaust(w, 'codex', { now: () => Date.now() - 6 * 3600000 });
+  assert.deepEqual(w.gated('Reviewer').json.exhaustedProviders, []);
+  // Zero quota in the routing cache is pacing data, not a Router marker.
+  await w.cache({ approvedAt: w.strategy.approvedAt, roles: { Builder: { pool: [CODEX, CLAUDE] }, Reviewer: { pool: [CLAUDE, CODEX] } },
+    providerCapacity: { codex: { quotaRemainingPercent: 0 }, claude: { quotaRemainingPercent: 50 } } });
+  assert.deepEqual(w.gated('Reviewer').json.exhaustedProviders, []);
+});
+
+test('C2 route: inactive contract keeps every byte even with a current marker', async t => {
+  for (const contract of [null, { ...CONTRACT, enabled: false }, '{broken']) {
+    const w = await routeWorld(t, { contract });
+    await exhaust(w, 'codex'); await exhaust(w, 'claude');
+    for (const role of ['Reviewer', 'Builder', 'Test Runner']) {
+      const base = w.route('--role', role), gated = w.gated(role);
+      assert.deepEqual([gated.status, gated.stdout], [base.status, base.stdout], `${role} ${JSON.stringify(contract)}`);
+    }
+  }
+});
+
+test('C2 route: no eligible alternative because of exhaustion gives WAIT_FOR_AVAILABLE_PROVIDER and names no provider to launch', async t => {
+  const w = await routeWorld(t);
+  await exhaust(w, 'codex'); await exhaust(w, 'claude');
+  for (const role of ['Reviewer', 'Builder']) {
+    const ran = w.gated(role);
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    assert.deepEqual([ran.json.decision, ran.json.provider, ran.json.model, ran.json.agentName, ran.json.exhaustedProviders], ['WAIT_FOR_AVAILABLE_PROVIDER', null, null, null, ['claude', 'codex']], role);
+    assert.match(ran.json.why, /exhausted/);
+  }
+  // A provider constraint on an exhausted provider waits too, it never launches it.
+  await w.setContract(CONTRACT);
+  const forced = w.route('--role', 'Builder', '--task-id', w.taskId, '--admission-contract', '1', '--provider', 'codex');
+  assert.equal(forced.json.decision, 'WAIT_FOR_AVAILABLE_PROVIDER', forced.stdout);
+});
+
+test('C2 route: an unroutable role that exhaustion does not explain keeps today\'s decision, and one eligible provider still routes', async t => {
+  const w = await routeWorld(t);
+  await exhaust(w, 'codex');
+  const plain = w.route('--role', 'Test Runner'), gated = w.gated('Test Runner');
+  assert.deepEqual([gated.status, strip(gated.json)], [plain.status, strip(plain.json)]);
+  assert.equal(w.gated('Reviewer').json.decision, 'ROUTED');
+  // Slice D removes the team-wide Builder veto; until then the Builder has no alternative to the exhausted codex.
+  assert.equal(w.gated('Builder').json.decision, 'WAIT_FOR_AVAILABLE_PROVIDER');
 });

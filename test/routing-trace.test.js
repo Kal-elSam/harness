@@ -504,3 +504,45 @@ test('trace rows carry claimedTaskId only for not_found and unreadable task mark
     assert.ok(!JSON.stringify(rows).includes('bad id'));
   } finally { await rm(base, { recursive: true, force: true }); }
 });
+
+// ---- C2: enforcement and exhausted-provider risk ----
+test('C2 trace: enforcement tells a denial applied to the launch from a Router decision the host did not enforce', async () => {
+  const { buildRoutingTrace } = await import('../src/global/team/routing-trace.js');
+  const build = input => buildRoutingTrace({ source: 'hook', role: 'Builder', ...input }, Date.now(), undefined, null);
+  assert.equal(build({ routingDecision: { kind: 'denied', reason: 'no' } }).enforcement, 'prevented');
+  // The core derives it from the decision kind: a payload cannot claim prevention for a launch that ran.
+  assert.equal('enforcement' in build({ routingDecision: { kind: 'valid' }, enforcement: 'prevented' }), false);
+  assert.equal(build({ routingDecision: { kind: 'absent' }, enforcement: 'not_prevented' }).enforcement, 'not_prevented');
+  assert.equal(build({ routingDecision: { kind: 'denied' }, enforcement: 'not_prevented' }).enforcement, 'prevented');
+  // Earlier callers keep their row shape.
+  assert.equal('enforcement' in build({ routingDecision: { kind: 'valid' } }), false);
+});
+
+test('C2 trace: exhaustedProviderRisk comes only from the core\'s own read of a current marker, for the launched provider', async () => {
+  const { mkdtemp, mkdir, writeFile, rm, readFile, realpath } = await import('node:fs/promises');
+  const { appendRoutingTrace, routingTracePath } = await import('../src/global/team/routing-trace.js');
+  const { appendOutcomeRecord } = await import('../src/global/team/launch-ledger.js');
+  const { admissionContractPath } = await import('../src/global/team/admission-contract.js');
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'routing-trace-risk-')));
+  try {
+    const root = join(base, 'project'), home = join(base, 'home');
+    await mkdir(root, { recursive: true });
+    const append = async (extra = {}) => {
+      await appendRoutingTrace(home, root, { source: 'hook', role: 'Builder', agent: 'Builder', routingDecision: { kind: 'valid' }, effectiveLaunch: { provider: 'codex', model: 'm' }, ...extra });
+      return (await readFile(routingTracePath(home, root), 'utf8')).trim().split('\n').map(JSON.parse).at(-1);
+    };
+    assert.equal('exhaustedProviderRisk' in await append(), false);
+    await appendOutcomeRecord(home, root, { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: 'm', status: 'exhausted', reason: 'codex usage limit' });
+    for (const contract of [null, JSON.stringify({ schema: 'kairo.admission-contract/v1', contract: 1, enabled: true }), '{broken']) {
+      if (contract !== null) { await mkdir(join(admissionContractPath(home, root), '..'), { recursive: true }); await writeFile(admissionContractPath(home, root), contract); }
+      const risky = await append();
+      assert.equal(risky.exhaustedProviderRisk.provider, 'codex');
+      assert.ok(Number.isFinite(Date.parse(risky.exhaustedProviderRisk.expiresAt)));
+      assert.ok(!JSON.stringify(risky.exhaustedProviderRisk).includes('usage limit'));
+    }
+    assert.equal('exhaustedProviderRisk' in await append({ effectiveLaunch: { provider: 'claude', model: 'm' } }), false);
+    assert.equal('exhaustedProviderRisk' in await append({ routingDecision: { kind: 'denied' } }), false);
+    assert.equal('exhaustedProviderRisk' in await append({ source: 'outcome', outcome: 'exhausted' }), false);
+    assert.equal('exhaustedProviderRisk' in await append({ effectiveLaunch: { provider: 'claude', model: 'm' }, exhaustedProviderRisk: { provider: 'codex' } }), false);
+  } finally { await rm(base, { recursive: true, force: true }); }
+});

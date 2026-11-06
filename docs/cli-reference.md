@@ -432,6 +432,29 @@ project file alone decides there. Routing-trace rows record `admissionContract`
 as `active`, `inactive` or `invalid` from core's own read: the stamp can only
 withhold credit and is never evidence of provider or authorship.
 
+With the contract active, every role (with or without a task) also gets
+`admissionContract: "active"` and `exhaustedProviders`: the providers with a
+current Router exhaustion marker, read by core from the launch ledger with its
+expiry applied. Stale quota data, pacing, a missing answer and prompt text are
+never exhaustion. When the only reason no candidate remains is those markers, or
+the route would pick a marked provider, the decision is
+`WAIT_FOR_AVAILABLE_PROVIDER` and no provider is named; an exhausted provider is
+never launched automatically. Inactive routes carry none of these keys.
+
+The kairo-router hook (0.9.0) denies a launch only on evidence: an active-contract
+answer that names a linked Reviewer with no route, a `WAIT_FOR_AVAILABLE_PROVIDER`
+answer, or an unchanged launch that would reach a provider listed in
+`exhaustedProviders`. When the route read fails, times out or is invalid, it
+denies with `ADMISSION_UNAVAILABLE` only if it holds a fresh (two minute) memory of
+an active-contract answer for the same Reviewer agent and task; otherwise the
+launch proceeds unchanged and earns no credit. Routing-trace rows record
+`enforcement`: `prevented` for a denial applied to the launch, `not_prevented`
+when a Router decision (or its absence) did not stop a launch the host ran, so a
+Router decision is never reported as a block the host did not apply. A row also
+records `exhaustedProviderRisk` (provider and expiry only) when core's own read
+finds a current marker for the provider of a hook or exec launch, whatever the
+contract state.
+
 `team task open --title TEXT` registers a task in the Architect store (state
 `draft`, no plan) with the same id generation as a planning request. It adds no
 state, creates nothing automatically, and registering a task never grants

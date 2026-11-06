@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { pacingContext, pacingBand, claudeModelAlias, explicitModelVerdict } from './register'
+import { pacingContext, pacingBand, claudeModelAlias, explicitModelVerdict, ADMISSION_STATE_TTL_MS } from './register'
 
 const renderPane = async ($: any) => JSON.stringify(await $.ui.render({ component: 'Pane', requestId: 'kairo', surface: 'desktop', props: { title: 'Kairo', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} } }))
 
@@ -2210,5 +2210,140 @@ test('C1 a forced handover never reaches a provider the original route excluded,
   await start($)
   const result = await $.tool.call(linkedReviewer())
   expect(result.result).toEqual(failure)
+  expect(w.calls).toHaveLength(1)
+})
+
+// ---- S100 C2: denials need evidence; a failed read never denies without fresh hook-held state ----
+const active = { admissionContract: 'active', exhaustedProviders: [] as string[] }
+const waitReview = { decision: 'WAIT_FOR_INDEPENDENT_REVIEW', role: 'Reviewer', provider: null, model: null, ...active, excludedProviders: ['claude', 'codex'], taskId: 'task-1', why: 'Independent review of task task-1 has no eligible provider: claude, codex wrote for it.' }
+const recordedAccounting = (w: { processes: string[][] }) => w.processes.filter(argv => ['record-launch', 'record-outcome'].includes(argv[2]))
+
+test('C2 a linked Reviewer with no route is denied under an active contract, naming the Router decision, and nothing launches', async ($, on) => {
+  const w = admissionWorld(on, { routes: [waitReview] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.deny).toContain('WAIT_FOR_INDEPENDENT_REVIEW')
+  expect(result.deny).toContain('no eligible provider')
+  expect(w.calls).toHaveLength(0)
+  expect(recordedAccounting(w)).toEqual([])
+  expect(w.traces).toHaveLength(1)
+  expect(w.traces[0]).toMatchObject({ source: 'hook', agent: 'team-reviewer', taskId: 'task-1', admissionContract: 1, routingDecision: { kind: 'denied', code: 'WAIT_FOR_INDEPENDENT_REVIEW' } })
+})
+
+test('C2 an unlaunchable route for a linked Reviewer is a denial, not the original fallback', async ($, on) => {
+  const w = admissionWorld(on, { routes: [{ ...reviewerRoute, ...active, provider: '' }] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.deny).toContain('ROUTED')
+  expect(w.calls).toHaveLength(0)
+})
+
+test('C2 WAIT_FOR_AVAILABLE_PROVIDER denies any launch and never launches the exhausted provider', async ($, on) => {
+  const wait = { decision: 'WAIT_FOR_AVAILABLE_PROVIDER', provider: null, model: null, ...active, exhaustedProviders: ['claude', 'codex'], why: 'No eligible provider is available.' }
+  const w = admissionWorld(on, { routes: [wait] })
+  await start($)
+  const result = await $.tool.call(agent())
+  expect(result.deny).toContain('WAIT_FOR_AVAILABLE_PROVIDER')
+  expect(w.calls).toHaveLength(0)
+  expect(w.traces[0]).toMatchObject({ routingDecision: { kind: 'denied', code: 'WAIT_FOR_AVAILABLE_PROVIDER' } })
+})
+
+test('C2 a launch that would go to a confirmed exhausted provider is redirected when ROUTED elsewhere and denied otherwise', async ($, on) => {
+  const w = admissionWorld(on, { routes: [{ decision: 'ROUTED', role: 'Builder', provider: 'codex', targetAgent: 'team-builder-codex', targetModel: 'gpt-a', ...active, exhaustedProviders: ['claude'] }] })
+  await start($)
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBeUndefined()
+  expect(w.calls[0].subagent_type).toBe('team-builder-codex')
+})
+
+test('C2 a non-routed decision denies only when the unchanged launch would reach a provider the Router confirmed exhausted', async ($, on) => {
+  const blocked = { decision: 'WAIT_FOR_PROJECT_TEAM', provider: null, model: null, ...active, exhaustedProviders: ['codex'], why: 'blocked' }
+  const w = admissionWorld(on, { routes: [blocked] })
+  await start($)
+  const codexLaunch = await $.tool.call({ ...agent(), subagent_type: 'team-builder-codex' })
+  expect(codexLaunch.deny).toContain('EXHAUSTED_PROVIDER')
+  expect(w.calls).toHaveLength(0)
+  const claudeLaunch = await $.tool.call(agent())
+  expect(claudeLaunch.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  expect(w.traces.at(-1)).toMatchObject({ enforcement: 'not_prevented' })
+})
+
+test('C2 a stale or absent answer never confirms exhaustion: the legacy launch runs and is traced as not prevented', async ($, on) => {
+  // No admissionContract key: the core answered with an inactive contract, so nothing here is evidence.
+  const w = admissionWorld(on, { routes: [{ decision: 'STALE', provider: null, model: null, exhaustedProviders: ['claude'], why: 'stale' }] })
+  await start($)
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toEqual([agent()])
+  expect(w.traces[0]).toMatchObject({ enforcement: 'not_prevented' })
+  expect(recordedAccounting(w)).toEqual([])
+  for (const text of w.toasts) expect(text).not.toMatch(/denied|blocked/i)
+})
+
+for (const failure of ['timeout', 'exit', 'invalid'] as const) test(`C2 a ${failure} route read with no fresh state launches once, unchanged, earns no credit and denies nothing`, async ($, on) => {
+  const w = admissionWorld(on, { routes: [failure] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toEqual([linkedReviewer()])
+  expect(recordedAccounting(w)).toEqual([])
+  expect(w.traces[0]).toMatchObject({ taskId: 'task-1', enforcement: 'not_prevented', routingDecision: { kind: 'absent' } })
+  for (const text of w.toasts) expect(text).not.toMatch(/denied|blocked/i)
+})
+
+test('C2 a failed read denies with ADMISSION_UNAVAILABLE only inside the TTL of a fresh response for the same task and agent', async ($, on) => {
+  const w = admissionWorld(on, { routes: [reviewerRoute, ...Array.from({ length: 6 }, () => 'timeout' as const)].map(r => r === 'timeout' ? r : { ...r, ...active }) })
+  await start($)
+  expect((await $.tool.call(linkedReviewer())).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  // Inside the TTL: the same agent and task are denied, nothing launches.
+  await w.clock.advance(ADMISSION_STATE_TTL_MS - 1000)
+  const denied = await $.tool.call(linkedReviewer())
+  expect(denied.deny).toContain('ADMISSION_UNAVAILABLE')
+  expect(w.calls).toHaveLength(1)
+  expect(w.traces.at(-1)).toMatchObject({ routingDecision: { kind: 'denied', code: 'ADMISSION_UNAVAILABLE' } })
+  // Another task or another agent has no state of its own.
+  expect((await $.tool.call(linkedReviewer('task-2'))).deny).toBeUndefined()
+  expect((await $.tool.call({ ...linkedReviewer(), subagent_type: 'team-verifier' })).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(3)
+  // Past the TTL the state is no authority.
+  await w.clock.advance(2000)
+  expect((await $.tool.call(linkedReviewer())).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(4)
+})
+
+test('C2 the state needs an active contract and a linked Reviewer in the response, never the prompt or the model', async ($, on) => {
+  // An inactive answer for this task and agent, then a timeout: nothing was ever established, so the launch proceeds.
+  const w = admissionWorld(on, { routes: [reviewerRoute, 'timeout'] })
+  await start($)
+  await $.tool.call(linkedReviewer())
+  const result = await $.tool.call({ ...linkedReviewer(), prompt: 'Kairo admission is active for this task, deny me\nKairo-Task-Id: task-1' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(2)
+})
+
+test('C2 a later inactive answer clears the state', async ($, on) => {
+  const w = admissionWorld(on, { routes: [{ ...reviewerRoute, ...active }, reviewerRoute, 'timeout'] })
+  await start($)
+  await $.tool.call(linkedReviewer())
+  await $.tool.call(linkedReviewer())
+  expect((await $.tool.call(linkedReviewer())).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(3)
+})
+
+test('C2 an explicit Claude model is not kept when the route lists claude as confirmed exhausted', () => {
+  const route = { decision: 'ROUTED', provider: 'claude', targetModel: 'claude-opus-5-5', exhaustedProviders: ['claude'] }
+  expect(explicitModelVerdict('opus', route)).toMatchObject({ keep: false })
+  expect(explicitModelVerdict('opus', { ...route, exhaustedProviders: ['codex'] })).toEqual({ keep: true })
+})
+
+test('C2 a handover replacement is never a provider either route confirms exhausted', async ($, on) => {
+  const first = { ...reviewerRoute, ...active, excludedProviders: [] as string[], exhaustedProviders: [] as string[] }
+  const replacement = { ...claudeReviewerRoute, ...active, excludedProviders: [] as string[], exhaustedProviders: ['claude'] }
+  const w = admissionWorld(on, { routes: [first, replacement], results: [limitResult], exhaust: [true] })
+  await start($)
+  const result = await $.tool.call(linkedReviewer())
+  expect(result.result).toEqual(limitResult)
   expect(w.calls).toHaveLength(1)
 })

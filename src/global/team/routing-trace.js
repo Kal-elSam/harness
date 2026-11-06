@@ -2,7 +2,7 @@ import { mkdir, open, readFile, rmdir, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { launchLedgerPath } from './launch-ledger.js';
+import { launchLedgerPath, readExhaustionMarkers } from './launch-ledger.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
@@ -47,7 +47,7 @@ function providerEvidence(input) {
   };
 }
 
-export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog = null, admissionContract = null) {
+export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog = null, admissionContract = null, exhaustedMarker = null) {
   const decision = input.routingDecision ?? {};
   const effective = input.effectiveLaunch ?? {};
   const selectedProvider = text(input.selectedProvider), selectedModel = text(input.selectedModel);
@@ -86,6 +86,9 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
       effectiveModel = identity.observedModelId; effectiveProvider = inferProvider(identity.observedModelId) ?? text(input.observedProvider) ?? provider; evidence = 'confirmed';
     }
   }
+  // The core derives enforcement from what happened to the launch (S100): a denial the hook returned is prevented; a
+  // payload can only report that a non-routed decision was not enforced, never claim prevention for a launch that ran.
+  const enforcement = denied ? 'prevented' : input.enforcement === 'not_prevented' ? 'not_prevented' : null;
   const traceId = typeof input.traceId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(input.traceId) ? input.traceId : randomUUID();
   // Fixed vocabulary only: raw error text or paths are never persisted.
   const reason = input.identityReason === undefined ? {} : { identityReason: ['unreadable', 'no-model'].includes(input.identityReason) ? input.identityReason : null };
@@ -95,6 +98,9 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
     ...(isResolvedTaskIdentity(taskIdentity) ? taskIdentity : { taskId: null, taskIdStatus: 'absent' }),
     // Core's own read of the project file (S98). Never evidence of provider or authorship; it can only withhold credit.
     ...(['active', 'inactive', 'invalid'].includes(admissionContract) ? { admissionContract } : {}),
+    ...(enforcement ? { enforcement } : {}),
+    // Core's own read of a current exhaustion marker for the launched provider; evidence of a risk, never of credit.
+    ...(exhaustedMarker && !denied ? { exhaustedProviderRisk: { provider: text(exhaustedMarker.provider), expiresAt: new Date(exhaustedMarker.expiresAt).toISOString() } } : {}),
     role: text(input.role)?.trim() ? text(input.role) : 'unknown', agent: text(input.agent), cell: text(input.cell), source: ['exec', 'observation', 'architect', 'outcome'].includes(input.source) ? input.source : 'hook',
     candidates: Array.isArray(input.candidates) ? input.candidates.filter(c => c != null).map(c => ({ provider: text(c.provider), model: modelText(c.model) })) : [],
     selectedProvider, selectedModel,
@@ -139,7 +145,17 @@ export async function appendRoutingTrace(home, root, input, deps = {}) {
     const contract = await readAdmissionContract(home, root);
     const admissionContract = contract.state === 'invalid' ? 'invalid'
       : contract.state === 'active' && (input.source === 'exec' || declaresAdmission(input.admissionContract)) ? 'active' : 'inactive';
-    const row = buildRoutingTrace(input, timestamp, taskIdentity, catalog, admissionContract);
+    // Only a launch decision (hook or exec row) can run into an exhausted provider; the read is the core's own, never the payload's.
+    let exhaustedMarker = null;
+    const launched = ['exec', 'observation', 'architect', 'outcome'].includes(input.source) ? input.source : 'hook';
+    const launchProvider = text(input.effectiveLaunch?.provider);
+    if (['hook', 'exec'].includes(launched) && launchProvider && input.routingDecision?.kind !== 'denied') {
+      try {
+        const marker = (await readExhaustionMarkers(home, root, { now: () => timestamp }))[launchProvider];
+        if (marker) exhaustedMarker = { provider: launchProvider, expiresAt: marker.expiresAt };
+      } catch { /* A failed read leaves the risk unrecorded; the row is still written. */ }
+    }
+    const row = buildRoutingTrace(input, timestamp, taskIdentity, catalog, admissionContract, exhaustedMarker);
     const handle = await open(path, 'a');
     try { await handle.write(JSON.stringify(row) + '\n'); } finally { await handle.close(); }
     return row;
