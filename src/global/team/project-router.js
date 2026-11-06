@@ -358,12 +358,18 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
   // only compatible independent candidates. Quota cannot reopen this gate.
   models = models.filter(candidate => bandAllowed(candidate) && (!independent || independentAllowed(candidate)));
   if (preferOutside) {
+    // The preference covers the whole qualified set, not only the pool: the approved model and fallback count too, so a pool
+    // that holds only Builder-provider models cannot displace an eligible approved candidate outside them. Soft: with nothing
+    // usable outside, every list stays as it is (no denial), and nothing here ever records independence.
+    const keyed = rows => [...new Map(rows.filter(Boolean).map(row => [modelKey(row), row])).values()];
+    const outside = keyed([...(Array.isArray(pool) ? pool : []), model, fallback])
+      .filter(candidate => independentAllowed(candidate) && bandAllowed(candidate) && routableAlternative(candidate, eligibility, modelEntitlement));
     models = outsideFirst(models);
-    if (Array.isArray(pool)) pool = outsideFirst(pool);
-    if (Array.isArray(pool) && pool.some(independentAllowed) && model && !independentAllowed(model)) {
-      model = pool.find(candidate => routableAlternative(candidate, eligibility, modelEntitlement) && independentAllowed(candidate)) ?? model;
-      if (independentAllowed(model)) assignmentSource = 'independent-review';
-    }
+    if (outside.length) {
+      if (Array.isArray(pool)) pool = keyed([...pool.filter(independentAllowed), ...outside]);
+      if (model && !independentAllowed(model)) { model = outside[0]; assignmentSource = 'independent-review'; }
+      if (fallback && !independentAllowed(fallback)) fallback = outside.find(candidate => modelKey(candidate) !== modelKey(model)) ?? null;
+    } else if (Array.isArray(pool)) pool = outsideFirst(pool);
   }
   if (independent) {
     pool = (Array.isArray(pool) ? pool : [model, fallback].filter(Boolean)).filter(independentAllowed);

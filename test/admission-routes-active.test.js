@@ -150,10 +150,9 @@ const wrote = async (w, id, adapterId, role = 'Builder') => {
   await appendLaunchRecord(w.home, w.cwd, rec, { now: () => at });
   await appendOutcomeRecord(w.home, w.cwd, { ...rec, status: 'completed' }, { now: () => at + 500 });
 };
-async function reviewWorld(t, { pools = { Builder: [sonnet], Reviewer: [sol] }, models } = {}) {
-  const w = await world(t, { team: REVIEW_TEAM, pools, contract: CONTRACT });
-  if (models) await w.cache({ models, roles: Object.fromEntries(REVIEW_TEAM.map(([role]) => [role, { pool: pools[role] }])), eligibility: { codex: { ok: true }, claude: { ok: true } },
-    providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } } });
+async function reviewWorld(t, { pools = { Builder: [sonnet], Reviewer: [sol] }, models, team = REVIEW_TEAM, eligibility = { codex: { ok: true }, claude: { ok: true } }, providerCapacity = { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } }, modelEntitlement = {} } = {}) {
+  const w = await world(t, { team, pools, contract: CONTRACT });
+  if (models || Object.keys(modelEntitlement).length || eligibility.codex.ok === false || providerCapacity.claude.quotaRemainingPercent !== 60) await w.cache({ models: models ?? FLEET, roles: Object.fromEntries(team.map(([role]) => [role, { pool: pools[role] }])), eligibility, providerCapacity, modelEntitlement });
   return w;
 }
 
@@ -186,8 +185,8 @@ test('Independence: both providers wrote, or no candidate qualifies, gives WAIT_
 });
 
 test('Independence: an UNLINKED Reviewer continues without credit while a linked Reviewer with no valid candidate keeps waiting', async t => {
-  // Builder and Reviewer pools both sit on Claude: the legacy rule would exclude it, the active rule leaves the pool open.
-  const w = await reviewWorld(t, { pools: { Builder: [sonnet], Reviewer: [sonnet] } });
+  // Every candidate is Claude: the legacy rule would exclude them all, the active rule leaves the pool open.
+  const w = await reviewWorld(t, { team: [['Builder', sonnet], ['Reviewer', sonnet]], models: [haiku, sonnet], pools: { Builder: [sonnet], Reviewer: [sonnet] } });
   const open = await w.route('Reviewer');
   assert.equal(open.decision, 'ROUTED'); assert.equal(open.provider, 'claude');
   assert.equal(open.independence, undefined, 'no independence credit');
@@ -209,4 +208,69 @@ test('Independence: with the contract inactive the Reviewer stays hard-bound to 
   await w.setContract({ ...CONTRACT, enabled: false });
   const route = await w.route('Reviewer');
   assert.notEqual(route.provider, 'claude');
+});
+
+test('F2 an UNLINKED Reviewer keeps an eligible approved model outside the Builder providers over a Claude-only pool', async t => {
+  const w = await reviewWorld(t, { pools: { Builder: [sonnet], Reviewer: [sonnet] } });
+  const route = await w.route('Reviewer');
+  assert.equal(route.decision, 'ROUTED'); assert.equal(route.provider, 'codex'); assert.equal(route.model.modelId, 'sol');
+  assert.equal(route.independence, undefined, 'preference only, never credit');
+  assert.equal(route.excludedProviders, undefined);
+});
+
+test('F2 the preference holds through the exhausted-provider and entitlement replacement paths and never relaxes the pool when nothing is outside', async t => {
+  // Approved Claude Reviewer, Claude exhausted: the replacement is the candidate outside the Builder providers even though Claude peers sort first.
+  const models = [haiku, sonnet, luna, sol];
+  const w = await reviewWorld(t, { team: [['Builder', sonnet], ['Reviewer', sonnet]], models, pools: { Builder: [sonnet], Reviewer: [sonnet] },
+    providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 0 } } });
+  const replaced = await w.route('Reviewer');
+  assert.equal(replaced.decision, 'ROUTED'); assert.equal(replaced.provider, 'codex');
+  assert.equal(replaced.independence, undefined);
+  // Codex gone entirely: the open pool still routes Claude, with no denial and no credit.
+  const open = await reviewWorld(t, { team: [['Builder', sonnet], ['Reviewer', sonnet]], models: [haiku, sonnet], pools: { Builder: [sonnet], Reviewer: [sonnet] } });
+  const stays = await open.route('Reviewer');
+  assert.equal(stays.decision, 'ROUTED'); assert.equal(stays.provider, 'claude'); assert.equal(stays.independence, undefined);
+});
+
+test('F2 the eligibility fallback prefers a candidate outside the Builder providers', async t => {
+  // Approved Claude Reviewer is ineligible; the persisted fallback and the catalog both offer Claude peers first, but Codex qualifies.
+  const team = [['Builder', sonnet], ['Reviewer', sonnet]];
+  const w = await reviewWorld(t, { team, models: [haiku, sonnet, luna, sol], pools: { Builder: [sonnet], Reviewer: [sonnet] },
+    eligibility: { codex: { ok: true }, claude: { ok: false, reason: 'logged out' } } });
+  const route = await w.route('Reviewer');
+  assert.equal(route.decision, 'ROUTED'); assert.equal(route.provider, 'codex');
+});
+
+test('F2 an entitlement-denied approved model is replaced by a candidate outside the Builder providers before a cheaper Claude peer', async t => {
+  const w = await reviewWorld(t, { team: [['Builder', sonnet], ['Reviewer', sonnet]], models: [haiku, sonnet, luna, sol], pools: { Builder: [sonnet], Reviewer: [sonnet] },
+    modelEntitlement: { claude: { sonnet: { status: 'denied', reason: 'plan' } } } });
+  const route = await w.route('Reviewer');
+  assert.equal(route.decision, 'ROUTED'); assert.equal(route.provider, 'codex'); assert.equal(route.independence, undefined);
+});
+
+// G4: nextExecRoute is internal; its behavior is observable through `team exec` switching after a provider capacity failure.
+test('G4 team exec switches providers after a capacity failure for a split team only when the contract is enabled', async t => {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough, Readable } = await import('node:stream');
+  const attempt = async contract => {
+    const w = await world(t, { team: [['Builder', sol], ['Data Builder', sonnet]], pools: { Builder: [sol, sonnet], 'Data Builder': [sonnet] }, contract });
+    // Only one model per provider, so the only alternative to codex/sol is the other provider.
+    await w.cache({ models: [sol, sonnet], roles: { Builder: { pool: [sol, sonnet] }, 'Data Builder': { pool: [sonnet] } }, eligibility: { codex: { ok: true }, claude: { ok: true } }, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } } });
+    const spawned = [], errors = [];
+    const code = await runTeamExecCli({ provider: 'codex', model: 'sol', cwd: w.cwd, role: 'Builder' }, { homeDir: w.home, resolveRoot: async () => w.cwd,
+      stdin: Readable.from(['do it\n']), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) }, isModelExecutable: async () => true, readCatalogs: async () => [],
+      spawn: (command) => { spawned.push(command); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+        const limited = spawned.length === 1 && command === 'codex';
+        queueMicrotask(() => { child.stdout.end(limited ? '' : 'done\n'); child.stderr.end(limited ? 'rate limit exceeded\n' : ''); child.emit('close', limited ? 1 : 0, null); }); return child; } });
+    return { code, spawned, errors: errors.join('') };
+  };
+  const inactive = await attempt(null);
+  assert.deepEqual(inactive.spawned, ['codex'], inactive.errors);
+  assert.notEqual(inactive.code, 0);
+  assert.match(inactive.errors, /No in-band alternative is available/);
+  const enabled = await attempt(CONTRACT);
+  assert.deepEqual(enabled.spawned, ['codex', 'claude'], enabled.errors);
+  assert.equal(enabled.code, 0);
+  assert.match(enabled.errors, /Switched codex\/sol -> claude\/sonnet/);
 });

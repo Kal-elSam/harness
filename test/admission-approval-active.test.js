@@ -143,3 +143,37 @@ test('reform carry-over: an old same-provider review override stays refused unle
   assert.equal(result.outcome, 'reformed');
   assert.equal(on.counts.strategyWrites, 1);
 });
+
+test('G4 reform carry-over: a split-Builder override stays refused when inactive and is carried when the contract is enabled', async t => {
+  const build = async contract => {
+    const strategy = { ...active([
+      { role: 'Builder', model: models[0], assignmentSource: 'override', overrideEvidence: models[0] },
+      { role: 'Data Builder', model: models[3], assignmentSource: 'override', overrideEvidence: models[3] }
+    ]), approvedAt: '2026-10-29T12:00:00.000Z', roleCapabilities: requirements(['Builder', 'Data Builder']),
+      bootstrapAnalyst: models[2], profileFingerprint: 'fp-1',
+      structure: structuralSnapshot({ roles: ['Builder', 'Data Builder'], teamProviders: ['codex'], eligibility, models: models.slice(0, 3) }) };
+    const h = await harness({ strategy, serviceDeps: { teamProviders: BOTH } });
+    t.after(() => Promise.all([rm(h.root, { recursive: true, force: true }), rm(h.home, { recursive: true, force: true })]));
+    await mkdir(join(h.root, '.kairo'));
+    await writeFile(join(h.root, '.kairo', 'roles.json'), JSON.stringify({ roles: [{ id: 'Data Builder', description: 'Builds data pipelines', extends: 'Builder' }] }));
+    Object.assign(h.modelIntelligence, { scoredAll: models, manualSelectionScoredPool: models, eligibility });
+    if (contract) {
+      const path = admissionContractPath(h.home, h.root);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify(contract));
+    }
+    return h;
+  };
+  const off = await build(null);
+  const before = JSON.stringify(off.store.strategy);
+  await assert.rejects(() => off.service.reformTeamOnStructuralChange({ projectRoot: off.root }),
+    error => error.code === 'reviewer_independence' && /no split-provider team can be approved/.test(error.message));
+  assert.equal(JSON.stringify(off.store.strategy), before, 'inactive: nothing written');
+  assert.equal(off.counts.strategyWrites, 0);
+  const on = await build(CONTRACT);
+  const result = await on.service.reformTeamOnStructuralChange({ projectRoot: on.root });
+  assert.equal(result.outcome, 'reformed');
+  assert.equal(on.counts.strategyWrites, 1);
+  const carried = on.store.strategy.projectTeam.filter(row => ['Builder', 'Data Builder'].includes(row.role)).map(row => [row.role, row.model.adapterId, row.assignmentSource]);
+  assert.deepEqual(carried, [['Builder', 'codex', 'override'], ['Data Builder', 'claude', 'override']]);
+});

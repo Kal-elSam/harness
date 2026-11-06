@@ -7,6 +7,7 @@ import { creditedOutcomes } from './model-identity.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { buildManualAnalystCatalog } from './bootstrap-analyst-profile.js';
 import { resolveAdmissionActive } from "./admission-contract.js";
+import { evaluateReviewAdmission } from "./task-governance.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
 import { createRoleAptitudeEvidenceStore } from "../intelligence/role-aptitude-evidence.js";
 import { createProviderConnections } from "../provider-connections/service.js";
@@ -2647,6 +2648,26 @@ export function createConversationService(deps = {}) {
       const roleCatalog = loadProjectRoleCatalogImpl({ projectRoot });
       // Core-owned route: the project file alone decides (S101). Read from the one admission reader, never from `context`.
       const admissionActive = await resolveAdmissionActive(homeDir, projectRoot, { declared: true });
+      // A linked Architect task excludes the providers that wrote for it, exactly as team route and team exec do: the same
+      // predicate and identity reader, read-only, and only for an independentReview role under the active contract.
+      let excludedProviders = [];
+      if (admissionActive && typeof context.taskId === "string" && context.taskId) {
+        try {
+          const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: context.taskId, role, declared: true, catalog: loadProjectRoleCatalogImpl({ projectRoot }) });
+          if (gate.applicable) excludedProviders = gate.excludedProviders;
+        } catch { /* an unreadable task identity leaves today's route; it can never grant anything */ }
+      }
+      const resolveRoute = routeArgs => resolveProjectRoute(excludedProviders.length ? { ...routeArgs, excludedProviders } : routeArgs);
+      const waitForReview = fingerprint => ({ decision: "WAIT_FOR_INDEPENDENT_REVIEW", role, provider: null, model: null, assignmentSource: null,
+        strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
+        why: `Independent review of task ${context.taskId} has no eligible provider: ${excludedProviders.join(", ")} wrote for it.` });
+      // No candidate remains because of the exclusion (and only because of it): wait. An earlier unroutable route keeps its decision.
+      const guard = (route, without) => {
+        if (!excludedProviders.length) return route;
+        if (route.provider && excludedProviders.includes(route.provider)) return waitForReview(route.strategyFingerprint);
+        if (!["ROUTED", "MANUAL_HANDOFF"].includes(route.decision) && ["ROUTED", "MANUAL_HANDOFF"].includes(without().decision)) return waitForReview(route.strategyFingerprint);
+        return route;
+      };
       const args = { ...(admissionActive ? { admissionActive: true } : {}), role, roleCatalog, strategy, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders: await teamProvidersFor(projectRoot), eligibility, modelEntitlement, models, registry, providerCapacity, ...(host ? { activeHost: host } : {}), ...(manualPick ? { manualPick } : {}) };
       // Per-task distribution: recompute the qualified pool from the live
       // snapshot (a new key, subscription or model joins automatically) and
@@ -2671,14 +2692,15 @@ export function createConversationService(deps = {}) {
           }
           if (pool.length || admission.samples.length) {
             const ledger = [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)];
-            const route = resolveProjectRoute({ ...args, pool, ledger, capacity: providerCapacity, now: at, ...admission });
+            const routeInputs = { ...args, pool, ledger, capacity: providerCapacity, now: at, ...admission };
+            const route = guard(resolveRoute(routeInputs), () => resolveProjectRoute(routeInputs));
             return bandNote ? { ...route, why: `${route.why} ${bandNote}` } : route;
           }
         } catch (error) {
           distributionFailure = `Distribution skipped: ${error?.message ?? error}.`;
         }
       }
-      const route = resolveProjectRoute(args);
+      const route = guard(resolveRoute(args), () => resolveProjectRoute(args));
       return distributionFailure ? { ...route, distribution: { applied: false, reason: distributionFailure } } : route;
     },
     /**
@@ -2703,7 +2725,7 @@ export function createConversationService(deps = {}) {
       const projectRoot = await root(cwd);
       const record = await readPlan(projectRoot, taskId);
       if (!record) throw new Error(`Plan "${taskId}" not found.`);
-      const route = await this.routeProjectExecution(role, projectRoot, { activeHost });
+      const route = await this.routeProjectExecution(role, projectRoot, { activeHost, taskId });
       return { ...toExecutionPreview(route, record, planMode), ...(route.host ? { host: route.host } : {}), projectRoot, taskId };
     },
     /**
@@ -2742,7 +2764,7 @@ export function createConversationService(deps = {}) {
         return { ...publicPlan(record, existing), projectRoot, reused: true };
       }
 
-      const route = await this.routeProjectExecution(confirmationTarget.role, projectRoot, { activeHost });
+      const route = await this.routeProjectExecution(confirmationTarget.role, projectRoot, { activeHost, taskId });
       const resolvedCandidate = confirmationTarget.selection === "assigned"
         ? (route.decision === "ROUTED" ? route.model : null)
         : (route.decision === "WAIT_FOR_PROJECT_TEAM" ? route.suggestedAlternative?.model ?? null : null);
