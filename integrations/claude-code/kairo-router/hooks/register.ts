@@ -95,7 +95,7 @@ const orchestratorAdmissionDeny = 'The orchestrator does not change the admissio
  * `nice -n 5` cannot hide the tokens, which are also found inside quotes passed to a shell. A commit message or an echo that
  * quotes `team admission enable|disable` is denied too; that is accepted. `status` is not matched.
  */
-const admissionTokens = /\bteam['"]?\s+['"]?admission['"]?\s+['"]?(?:enable|disable)\b/
+const admissionTokens = /\bteam\s+admission\s+(?:enable|disable)\b/
 
 /** Recognize common shell writes and delivery commands, not arbitrary program side effects or a shell sandbox. */
 function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admission'): boolean {
@@ -116,7 +116,9 @@ function bashMatchesGuard(command: string, guard: 'write' | 'delivery' | 'admiss
       } else n = lines.length
     }
   }
-  if (guard === 'admission') return admissionTokens.test(kept.join('\n'))
+  // Quote characters and backslashes are deleted so concatenations such as te'am' or dis"able" still read as the tokens.
+  // Variable expansion and encoded commands are deliberately not parsed: this is an operational control (S100).
+  if (guard === 'admission') return admissionTokens.test(kept.join('\n').replace(/['"\\]/g, '').replace(/\s+/g, ' '))
   const tokens = kept.join('\n').match(/(?:[^\s"'<>|;&()]+|'[^']*'|"(?:\\.|[^"\\])*"|\\.)+|&?>>?|<>|<<-?|[|;&()\n]/g) ?? []
   const word = (token: string) => token.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g, (_, single, double) => single ?? double)
   const scratch = (path: string) => {

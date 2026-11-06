@@ -2452,3 +2452,25 @@ for (const command of ['env -u KAIRO_HOST git push', "env -u KAIRO_HOST sh -c 'g
   expect((await $.tool.call(input as never)).deny).toBeUndefined()
   expect(w.calls).toEqual([input])
 })
+
+// Quote concatenation and backslashes are normalized away. Variable expansion, encoded commands and similar indirection stay
+// outside this guard on purpose: S100 treats it as an operational control, not a barrier against the same user.
+for (const command of [
+  `sh -c 'kairo team admission "dis"able'`,
+  "kairo team admission dis'able'",
+  "kairo te'am' admission enable --yes",
+  'kairo team admission en\\able --yes',
+  `kairo "team" 'admission' "enable"`,
+  "bash -c 'kairo  team   admission\tdisable'",
+]) test(`main Bash admission guard normalizes quotes (variable expansion and encoded commands stay out of scope): ${command}`, async ($, on) => {
+  const w = hookWorld(on, {})
+  expect((await $.tool.call({ tool: 'Bash', command } as never)).deny).toBe(admissionDeny)
+  expect(w.calls).toHaveLength(0)
+})
+
+for (const command of ["kairo team admission 'sta'tus", 'kairo team admission "status" --json', "kairo team 'admission' status"]) test(`main Bash admission status stays allowed after normalization: ${command}`, async ($, on) => {
+  const w = hookWorld(on, {})
+  const input = { tool: 'Bash', command }
+  expect((await $.tool.call(input as never)).deny).toBeUndefined()
+  expect(w.calls).toEqual([input])
+})
