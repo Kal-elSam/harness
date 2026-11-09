@@ -14,7 +14,7 @@ const hour = () => new Date(Date.now() + 3600_000).toISOString();
 
 const REVIEWER = 'team-reviewer-codex'; // catalog agent of the Reviewer role (independentReview)
 const task = { id: 'task-1' };
-const cachedCodex = () => ({ provider: 'codex', state: 'confirmed', kind: 'exhaustion', expiresAt: hour() });
+const cachedCodex = w => ({ provider: 'codex', state: 'confirmed', kind: 'exhaustion', origin: 'directive-1', projectKey: w.projectKey, sessionId: 's-1', expiresAt: hour() });
 
 // One data table. `world` is the project the real core reads; `setup` writes real evidence with the product writers.
 const ROWS = [
@@ -54,7 +54,7 @@ const ROWS = [
   { row: 'P13', name: 'non-linked, exhaustion source unreadable: keep, no redirect', world: { team: BUILDER_TEAM }, agent: 'team-builder', facts: { originalProvider: 'codex' },
     setup: w => w.breakLedger(), expect: { row: 'P13', action: 'keep', reasonCode: 'EXHAUSTION_UNKNOWN', ledger: 'continuity' } },
   { row: 'P13a', name: 'non-linked, source unreadable, known restriction on the original: deny', world: { team: BUILDER_TEAM }, agent: 'team-builder',
-    facts: { originalProvider: 'codex', cachedRestrictions: [cachedCodex()] }, setup: w => w.breakLedger(), expect: { row: 'P13a', action: 'deny', reasonCode: 'WAIT_FOR_AVAILABLE_PROVIDER' } },
+    facts: w => ({ originalProvider: 'codex', sessionId: 's-1', cachedRestrictions: [cachedCodex(w)] }), setup: w => w.breakLedger(), expect: { row: 'P13a', action: 'deny', reasonCode: 'WAIT_FOR_AVAILABLE_PROVIDER' } },
   { row: 'P14', name: 'non-linked Builder routed operationally, no credit', world: { team: BUILDER_TEAM }, agent: 'team-builder', facts: { originalProvider: 'codex' },
     expect: { row: 'P14', action: 'redirect', reasonCode: 'ROUTED_OPERATIONAL', credit: 'none', traceClass: 'operational', ledger: 'operational' } },
   { row: 'P14', name: 'non-linked Builder whose original provider is exhausted is redirected', world: { team: BUILDER_TEAM }, agent: 'team-builder', facts: { originalProvider: 'codex' },
@@ -69,7 +69,7 @@ for (const c of ROWS) {
   test(`${c.row}: ${c.name}`, async () => {
     const w = await matrixWorld(`mx-${c.row}`, c.world);
     if (c.setup) await c.setup(w);
-    const run = w.directive(c.agent, c.facts);
+    const run = w.directive(c.agent, typeof c.facts === 'function' ? c.facts(w) : c.facts);
     assert.equal(run.status, 0, run.stdout + run.stderr);
     const d = run.json;
     assert.equal(d.schema, 'kairo.launch-directive/v1');
@@ -170,9 +170,8 @@ test('a declared cached restriction can only restrict: expired, other-project an
   const past = w.directive('team-builder', { originalProvider: 'claude', cachedRestrictions: [{ provider: 'claude', state: 'confirmed', expiresAt: new Date(Date.now() - 1000).toISOString() }] }).json;
   assert.ok(!past.restrictions.confirmed.some(r => r.provider === 'claude'), 'an expired restriction does not apply');
   const real = w.directive('team-builder', { originalProvider: 'claude', cachedRestrictions: [{ provider: 'claude', state: 'confirmed', expiresAt: hour() }] }).json;
-  const entry = real.restrictions.confirmed.find(r => r.provider === 'claude');
-  assert.equal(entry.source, 'cached');
-  assert.equal(entry.verified, false, 'no core marker backs it: it restricts this decision only');
+  assert.ok(!real.restrictions.confirmed.some(r => r.provider === 'claude'), 'an unbound, unverifiable declaration is ignored');
+  assert.equal(real.restrictions.ignored[0].reason, 'not_bound_to_this_project_and_session');
 });
 
 // ---- Channel rows: explicit envelopes, never a directive and never inferred.
@@ -218,5 +217,5 @@ test('the real bin/kairo.js parses the negotiation flags, and team exec denies b
   const ran = spawnSync(process.execPath, [KAIRO_BIN, 'team', 'exec', '--provider', 'codex', '--model', 'sol', '--role', 'Builder', '--cwd', w.dirs.project, '--no-record', '--launch-protocol', V1],
     { cwd: w.dirs.project, env: coreEnv(w.dirs), input: 'work', encoding: 'utf8', timeout: 60000 });
   assert.notEqual(ran.status, 0);
-  assert.match(ran.stderr, /Launch denied|not executable/);
+  assert.match(ran.stderr, /^Launch denied \(WAIT_FOR_AVAILABLE_PROVIDER, P16\): nothing was launched\.$/m);
 });

@@ -32,14 +32,15 @@ test('service V1: a linked Reviewer that cannot be admitted waits for independen
   assert.equal(route.launchDirective.row, 'P10');
 });
 
-test('service V1: a candidate that matches the directive target is returned with the directive attached', async () => {
+test('service V1: a candidate on the right provider but another model than the directive target waits', async () => {
   const w = await matrixWorld('svc-match', { team: BUILDER_TEAM });
   await w.exhaust('codex', 'sol');
   const v1 = await serviceFor(w).routeProjectExecution('Builder', w.dirs.project, { launchProtocol: V1, originalProvider: 'codex' });
-  assert.equal(v1.decision, 'ROUTED');
-  assert.equal(v1.provider, 'claude');
   assert.equal(v1.launchDirective.action, 'redirect');
   assert.equal(v1.launchDirective.target.provider, 'claude');
+  // The service picked claude/haiku, the core scorer claude/sonnet: the pair must match exactly, so the service waits.
+  assert.equal(v1.decision, 'WAIT_FOR_AVAILABLE_PROVIDER');
+  assert.match(v1.why, /differs from the directive/);
 });
 
 test('service V1: a candidate that differs from the directive target waits instead of launching', async () => {
@@ -73,4 +74,15 @@ test('service without negotiation never reaches the directive path', async () =>
   service.snapshot = async () => ({ modelIntelligence: { scoredAll: [SOL], eligibility: { codex: { ok: true } }, providerCapacity: {}, modelEntitlement: {}, models: [SOL] } });
   const route = await service.routeProjectExecution('Builder', w.dirs.project, { taskId: 'task-1' });
   assert.ok(route.decision);
+});
+
+test('service V1: a candidate equal to the directive target (provider and model) is returned with the directive attached', async () => {
+  const w = await matrixWorld('svc-exact', { team: BUILDER_TEAM });
+  const service = serviceFor(w);
+  // The service's live catalog agrees with the core scorer on the pair: only sol on codex is available to it.
+  service.snapshot = async () => ({ modelIntelligence: { scoredAll: [SOL], eligibility: { codex: { ok: true } }, providerCapacity: {}, modelEntitlement: {}, models: [SOL] } });
+  const v1 = await service.routeProjectExecution('Builder', w.dirs.project, { launchProtocol: V1, originalProvider: 'codex' });
+  assert.equal(v1.launchDirective.target.model, v1.model?.modelId, JSON.stringify([v1.decision, v1.why]));
+  assert.equal(v1.decision, 'ROUTED');
+  assert.equal(v1.provider, v1.launchDirective.target.provider);
 });

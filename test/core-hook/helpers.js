@@ -72,5 +72,6 @@ export async function matrixWorld(label, { team, pools } = {}) {
     try { json = JSON.parse(ran.stdout.trim().split('\n').at(-1)); } catch { /* not JSON */ }
     return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr, json };
   };
-  return { dirs, sessions, cachePath, writeCache, registerTask, setContract, contractPath, writer, exhaust, breakLedger, breakTask, ledgerPath, directive };
+  const projectKey = projectKeyForPath(dirs.project);
+  return { projectKey, dirs, sessions, cachePath, writeCache, registerTask, setContract, contractPath, writer, exhaust, breakLedger, breakTask, ledgerPath, directive };
 }

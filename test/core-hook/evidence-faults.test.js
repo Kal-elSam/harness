@@ -13,6 +13,7 @@ const { validateLaunchDirective, decideLaunchDirective, MATRIX } = await import(
 const boom = () => { throw Object.assign(new Error('injected read failure'), { code: 'EIO' }); };
 const task = { id: 'task-1' };
 const hour = () => new Date(Date.now() + 3600_000).toISOString();
+const bound = (w, provider) => ({ provider, state: 'confirmed', origin: 'directive-1', projectKey: w.projectKey, sessionId: 's-1', expiresAt: hour() });
 
 async function ask(w, agent, facts, deps = {}) {
   return readTeamRoute({ agent, cwd: w.dirs.project, homeDir: w.dirs.harness, activeHost: { id: 'claude-code' }, launchProtocol: V1, launchFacts: JSON.stringify(facts) }, { teamProviders: ['codex', 'claude'], ...deps });
@@ -40,7 +41,9 @@ for (const scenario of SCENARIOS) {
     for (const restricted of [false, true]) {
       test(`fault ${fault} for ${scenario.role}${restricted ? ' with a known restriction' : ''}: no permission and no credit`, async () => {
         const w = await matrixWorld(`flt-${fault}`, scenario.world);
-        const facts = { ...scenario.facts, ...(restricted ? { cachedRestrictions: [{ provider: scenario.facts.originalProvider, state: 'confirmed', expiresAt: hour() }] } : {}) };
+        // A known restriction the core can verify: a real marker for the original provider, and the bound declaration the hook would send back (it is what carries the restriction while the marker source cannot be read).
+        if (restricted) await w.exhaust(scenario.facts.originalProvider, scenario.facts.originalProvider === 'codex' ? 'sol' : 'sonnet');
+        const facts = { ...scenario.facts, ...(restricted ? { sessionId: 's-1', cachedRestrictions: [bound(w, scenario.facts.originalProvider)] } : {}) };
         const answer = await ask(w, scenario.agent, facts, deps);
         if (fault === 'contract') {
           assert.equal(answer.schema, 'kairo.launch-envelope/v1');
@@ -84,7 +87,7 @@ test('P8: linked Reviewer, exhaustion source unreadable, required set not empty:
 
 test('P8 per required provider (V2.1 hole 1): a cached restriction on codex never shows claude available while the source is unreadable', async () => {
   const w = await matrixWorld('p8-cached');
-  const d = await ask(w, 'team-reviewer-codex', { originalProvider: 'claude', task, cachedRestrictions: [{ provider: 'codex', state: 'confirmed', expiresAt: hour() }] }, FAULTS.exhaustion);
+  const d = await ask(w, 'team-reviewer-codex', { originalProvider: 'claude', task, sessionId: 's-1', cachedRestrictions: [bound(w, 'codex')] }, FAULTS.exhaustion);
   assert.equal(d.row, 'P8', JSON.stringify(d));
   assert.equal(d.action, 'deny');
   assert.equal(d.credit.selection, 'none');

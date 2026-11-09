@@ -17,7 +17,7 @@ import { readCursorAccountIdentifier } from "../provider-connections/readers.js"
 import { isDeepStrictEqual } from "node:util";
 import { createArchitecturePlan } from "../architect/architect-manager.js";
 import {
-  listTaskRecords, readExecutionLink, readTaskRecord, resolveProjectRoot, transitionTask,
+  listTaskRecords, readExecutionLink, readCanonicalTaskRecord, readTaskRecord, resolveProjectRoot, transitionTask,
   updateExecutionLink, verifyPlanForExecution, writeExecutionLink
 } from "../architect/architect-store.js";
 import { PLAN_STATES } from "../architect/architect-types.js";
@@ -588,7 +588,7 @@ export function createConversationService(deps = {}) {
   const resolveRoot = deps.resolveRoot ?? resolveProjectRoot;
   const createPlan = deps.createPlan ?? createArchitecturePlan;
   const listPlans = deps.listPlans ?? listTaskRecords;
-  const readPlan = deps.readPlan ?? readTaskRecord;
+  const readPlan = deps.readPlan ?? readCanonicalTaskRecord;
   const transition = deps.transition ?? transitionTask;
   const homeDir = deps.homeDir ?? resolveHomeDir();
   // Providers allowed to hold team roles: injected, else the user profile, else the default.
@@ -2650,8 +2650,12 @@ export function createConversationService(deps = {}) {
           return wait(answer.reasonCode === "WAIT_FOR_INDEPENDENT_REVIEW" ? "WAIT_FOR_INDEPENDENT_REVIEW" : "WAIT_FOR_AVAILABLE_PROVIDER", `Launch denied (${answer.reasonCode}, ${answer.row}).`);
         }
         const candidate = await this.routeProjectExecution(role, projectRoot, legacyContext);
-        const allowed = answer.action === "redirect" ? answer.target?.provider : (context.originalProvider ?? candidate.provider);
-        if (!candidate.provider || candidate.provider !== allowed) return wait("WAIT_FOR_AVAILABLE_PROVIDER", `The service candidate (${candidate.provider ?? "none"}) differs from the directive (${answer.action} ${allowed ?? "none"}).`);
+        // Execute exactly what the directive allows (provider and model), or wait. The service route has no agent concept, so the agent is not compared.
+        const candidateModel = candidate.model?.modelId ?? null;
+        const matches = answer.action === "redirect"
+          ? candidate.provider === answer.target?.provider && candidateModel === answer.target?.model
+          : candidate.provider === (context.originalProvider ?? candidate.provider) && (!context.model || candidateModel === context.model);
+        if (!candidate.provider || !matches) return wait("WAIT_FOR_AVAILABLE_PROVIDER", `The service candidate (${candidate.provider ?? "none"}/${candidateModel ?? "none"}) differs from the directive (${answer.action} ${answer.target ? `${answer.target.provider}/${answer.target.model}` : (context.originalProvider ?? "original")}).`);
         return { ...candidate, launchDirective: answer };
       }
       const strategy = await readProjectStrategyImpl(homeDir, projectRoot);

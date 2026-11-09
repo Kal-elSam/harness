@@ -206,7 +206,7 @@ function extractTaskText(taskMarkdown) {
   return String(taskMarkdown ?? "").replace(/^#\s*Task\s*\n+/, "").trim();
 }
 
-export async function listTaskRecords(projectRoot) {
+async function listRootRecords(projectRoot) {
   const tasksRoot = join(projectRoot, TASKS_RELATIVE_DIR);
   const stat = await statOrNull(tasksRoot);
   if (!stat) return [];
@@ -220,6 +220,26 @@ export async function listTaskRecords(projectRoot) {
       if (record) rows.push({ ...record.status, taskText: extractTaskText(record.taskMarkdown) });
     } catch { /* malformed task is not advertised */ }
   }
+  return rows;
+}
+
+/**
+ * Lists the canonical task root (S112 2B: the same project identity as task resolution). For a linked worktree, records an
+ * older release wrote under the worktree's own `.ai/tasks` are listed after the canonical ones, never overriding a task id
+ * the canonical root already has. A single checkout lists exactly its own records, as before.
+ */
+export async function listTaskRecords(projectRoot) {
+  let canonical = projectRoot;
+  try { canonical = await canonicalTaskRoot(projectRoot); } catch { /* a missing root lists nothing below */ }
+  const rows = await listRootRecords(canonical);
+  if (canonical !== projectRoot) {
+    let own = projectRoot;
+    try { own = await realpath(resolve(projectRoot)); } catch { /* keep as given */ }
+    if (own !== canonical) {
+      const seen = new Set(rows.map(row => row.taskId));
+      for (const row of await listRootRecords(own)) if (!seen.has(row.taskId)) rows.push(row);
+    }
+  }
   return rows.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 
@@ -229,7 +249,7 @@ export async function findReusableRequest(projectRoot, requestKey, {
   const records = await listTaskRecords(projectRoot);
   const status = records.find((row) => row.requestKey === requestKey
     && states.includes(row.state));
-  return status ? readTaskRecord(projectRoot, status.taskId) : null;
+  return status ? readCanonicalTaskRecord(projectRoot, status.taskId) : null;
 }
 
 function assertRequestKey(requestKey) {
