@@ -4,7 +4,7 @@
 import { mkdir, writeFile, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { scratch, initRepo, coreEnv, WORKTREE } from '../core-hook-t0/harness.js';
+import { scratch, initRepo, coreEnv, KAIRO_BIN } from '../core-hook-t0/harness.js';
 export * from '../core-hook-t0/harness.js';
 
 const src = path => import(new URL(`../../src/global/${path}`, import.meta.url).href);
@@ -63,9 +63,9 @@ export async function matrixWorld(label, { team, pools } = {}) {
   /** A directory where the ledger file belongs: every read of it fails with a real EISDIR. */
   const breakLedger = async () => { await rm(ledgerPath, { force: true }); await mkdir(ledgerPath, { recursive: true }); };
   const breakTask = (id = 'task-1') => writeFile(join(taskDir(id), 'status.json'), '{not json');
-  /** The real core entry in a child process under the scratch environment. */
+  /** The real bin/kairo.js in a child process under the scratch environment. */
   const directive = (agent, facts, { offered = V1, host = 'claude-code', args = [] } = {}) => {
-    const ran = spawnSync(process.execPath, [join(WORKTREE, 'test', 'core-hook', 'directive-runner.mjs'), '--agent', agent, '--cwd', dirs.project, '--host', host,
+    const ran = spawnSync(process.execPath, [KAIRO_BIN, 'team', 'route', '--agent', agent, '--cwd', dirs.project, '--json', '--host', host,
       ...(offered === null ? [] : ['--launch-protocol', offered]), '--launch-facts', typeof facts === 'string' ? facts : JSON.stringify(facts), ...args],
     { cwd: dirs.project, env: coreEnv(dirs), encoding: 'utf8', timeout: 60000 });
     let json = null;

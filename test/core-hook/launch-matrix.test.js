@@ -208,3 +208,15 @@ test('an invalid request is a typed error with a non-zero exit, never a directiv
     assert.equal(run.json.state, undefined);
   }
 });
+
+test('the real bin/kairo.js parses the negotiation flags, and team exec denies before any spawn', async () => {
+  const w = await matrixWorld('mx-bin-exec', { team: BUILDER_TEAM });
+  await w.exhaust('codex', 'sol'); await w.exhaust('claude', 'sonnet');
+  assert.equal(w.directive('team-builder', { originalProvider: 'codex' }).json.row, 'P16');
+  const { spawnSync } = await import('node:child_process');
+  const { KAIRO_BIN, coreEnv } = await import('./helpers.js');
+  const ran = spawnSync(process.execPath, [KAIRO_BIN, 'team', 'exec', '--provider', 'codex', '--model', 'sol', '--role', 'Builder', '--cwd', w.dirs.project, '--no-record', '--launch-protocol', V1],
+    { cwd: w.dirs.project, env: coreEnv(w.dirs), input: 'work', encoding: 'utf8', timeout: 60000 });
+  assert.notEqual(ran.status, 0);
+  assert.match(ran.stderr, /Launch denied|not executable/);
+});
