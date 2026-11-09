@@ -404,6 +404,7 @@ kairo team task open --title "Fix the login flow" --cwd /path/to/project --json
 kairo team task-state --task-id TASK_ID --cwd /path/to/project --json
 kairo team admission enable --yes --cwd /path/to/project
 kairo team admission status --cwd /path/to/project --json
+kairo team admission activate --hook-protocol kairo.launch-directive/v1 --cwd /path/to/project --json
 kairo team admission disable --cwd /path/to/project
 ```
 
@@ -427,6 +428,19 @@ main session, including through `node` or `sh -c`; it can also be invoked indire
 by a process the hook does not inspect, so the file records an operational
 declaration of the project's intent and not proof of who wrote it.
 
+`team admission activate [--hook-protocol V]` is the coordinated activation of the
+core-hook launch protocol. The enabled file alone is only configuration: the core
+writes an `activation` record into the same contract file (additive, the version 1
+fields are untouched and the plain `status` never shows it) only when every
+relevant consumer reports `kairo.launch-directive/v1`: `team exec` and the service
+route report what this core supports, and the hook's report is `--hook-protocol`.
+Without it, with an unsupported value, or when the contract is not enabled, nothing
+becomes effective, any earlier record is removed, the pending consumers are named
+and the exit code is 1. `team admission disable` writes a file without the record,
+so the protocol returns to the legacy behavior and the ledger and routing trace
+history stays. Until the record exists every path stays legacy; the hook's
+`launchProtocol` option, off by default, only matters once it exists.
+
 Active admission also changes which teams can be approved and routed (see
 *Team independence and the contract* below): the file alone, read by approval,
 retires the approval refusals of a split-provider Builder team and of a Reviewer on
@@ -444,7 +458,9 @@ are never denied. `team exec` applies the same predicate before spawn when
 `--role` names such a role and the task is linked; `team exec` is core, so the
 project file alone decides there. Routing-trace rows record `admissionContract`
 as `active`, `inactive` or `invalid` from core's own read: the stamp can only
-withhold credit and is never evidence of provider or authorship.
+withhold credit and is never evidence of provider or authorship, and it is not
+evidence that a hook enforced or even saw the launch: on a `team exec` row it only
+records core's own pre-spawn check.
 
 With the contract active, every role (with or without a task) also gets
 `admissionContract: "active"` and `exhaustedProviders`: the providers with a

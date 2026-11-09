@@ -66,7 +66,7 @@ scope. Trace failures never alter accounting, quota, Pacing, or route selection.
 
 ## Core launch protocol (kairo.launch-directive/v1, off by default)
 
-The hook can ask the core for one decision per launch instead of interpreting a route answer itself. It is inactive until the coordinated activation: `register(on, { launchProtocol: true })` turns it on, and the shipped plugin does not. With it off the hook behaves exactly as described above and never sends a negotiation flag.
+The hook can ask the core for one decision per launch instead of interpreting a route answer itself. It is inactive until the coordinated activation: `register(on, { launchProtocol: true })` turns it on, and the shipped plugin does not. With it off the hook behaves exactly as described above and never sends a negotiation flag. The core side is activated with `kairo team admission activate --hook-protocol kairo.launch-directive/v1` on an enabled contract (it writes the activation record only when every consumer reports the protocol, and `team admission disable` removes it and restores the legacy behavior); the tests drive the unmodified hook with `register(on, { launchProtocol: true })` against a core they activated that way, in a scratch HOME. Nothing in this plugin activates it.
 
 When on, each Agent launch runs `kairo team route --agent NAME --json --host claude-code --launch-protocol kairo.launch-directive/v1 --launch-facts JSON`. The facts are declarations only: agent, original provider, explicit model, the session id, a fresh attempt id, the task marker, the attempt kind (`initial` or `handover`, with the handover facts) and the cached restrictions. The hook never recalculates scores, independence, exhaustion or provider selection.
 
