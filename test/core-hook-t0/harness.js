@@ -1,8 +1,10 @@
 // T0 experimental harness (S111 section 4). It spawns the REAL core (bin/kairo.js of this worktree) as a child process,
 // always under a fresh scratch HOME, HARNESS_HOME and TMPDIR outside the worktree, and captures stdout, stderr and the
-// exit code. It never calls a model and never touches an active checkout. Scratch directories are never deleted here:
-// their paths are collected so the report can list them.
+// exit code. It never calls a model and never touches an active checkout. Every scratch directory it creates is removed
+// again: by cleanupScratch() (called from the guard's after hook) and, as the failure-proof net, by a process exit hook, so
+// a failing or crashing test case leaves nothing behind. The paths stay listed in scratchPaths for the report.
 import { mkdtemp, mkdir, writeFile, realpath, symlink } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -19,9 +21,19 @@ export const ACTIVE_CHECKOUTS = (process.env.T0_ACTIVE_CHECKOUTS?.split(':').fil
 
 export const scratchPaths = [];
 
-/** A fresh scratch root outside the worktree. Never deleted by the harness. */
+const liveScratch = new Set();
+/** Remove every scratch root created so far that still exists. Safe to call twice. Never throws. */
+export function cleanupScratch() {
+  for (const root of liveScratch) { try { rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ } }
+  liveScratch.clear();
+}
+// The net for a failing case: node:test runs every file in its own process and that process always reaches 'exit'.
+process.on('exit', cleanupScratch);
+
+/** A fresh scratch root outside the worktree. Removed by cleanupScratch() and at process exit. */
 export async function scratch(label) {
   const root = await realpath(await mkdtemp(join(tmpdir(), `core-hook-t0-${label}-`)));
+  liveScratch.add(root);
   scratchPaths.push(root);
   if (root.startsWith(WORKTREE)) throw new Error(`scratch must live outside the worktree: ${root}`);
   const dirs = { root, home: join(root, 'home'), harness: join(root, 'harness-home'), tmp: join(root, 'tmp'), project: join(root, 'project') };
