@@ -103,7 +103,7 @@ const outcomes = [];
 for (const [i, event] of scenario.events.entries()) {
   // Operations between launches: change the canonical state the way a person or another process would.
   if (event.op) {
-    if (event.op === 'rm') rmSync(event.path, { force: true });
+    if (event.op === 'rm') rmSync(event.path, { force: true, recursive: true });
     if (event.op === 'write') writeFileSync(event.path, typeof event.content === 'string' ? event.content : JSON.stringify(event.content));
     if (event.op === 'clock') clockOffset = event.offsetMs;
     if (event.op === 'session') await chain('session.start', {}, { cwd: scenario.project }, async e => e);
