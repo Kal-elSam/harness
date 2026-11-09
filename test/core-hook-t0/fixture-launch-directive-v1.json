@@ -1,0 +1,14 @@
+{
+  "_fixture": "FIXTURE ONLY. Hand-written by the T0 harness. The core does not produce kairo.launch-directive/v1 (decideLaunch is not implemented). This is not evidence of real enforcement.",
+  "schema": "kairo.launch-directive/v1",
+  "protocolVersion": 1,
+  "stamps": {
+    "projectKey": "0123456789abcdef",
+    "sessionId": "fixture-session-0001",
+    "issuedAt": "2026-11-09T12:00:00.000Z",
+    "expiresAt": "2026-11-09T12:02:00.000Z"
+  },
+  "activation": { "state": "active", "reason": "enabled" },
+  "decision": "deny",
+  "reasonCode": "WAIT_FOR_INDEPENDENT_REVIEW"
+}
