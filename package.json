@@ -36,8 +36,9 @@
     ]
   },
   "scripts": {
-    "test": "node --test 'test/**/*.js' 'test/**/*.mjs' 'test/**/*.cjs'",
-    "test:cool": "node --test --test-concurrency=1 'test/**/*.js' 'test/**/*.mjs' 'test/**/*.cjs'",
+    "test": "node --test 'test/*.js' 'test/*.mjs' 'test/*.cjs' 'test/helpers/**/*.js' 'test/core-hook/**/*.js'",
+    "test:cool": "node --test --test-concurrency=1 'test/*.js' 'test/*.mjs' 'test/*.cjs' 'test/helpers/**/*.js' 'test/core-hook/**/*.js'",
+    "test:core-hook": "node --test test/core-hook-t0/index.js",
     "doctor": "node ./bin/kairo.js doctor",
     "smoke": "bash scripts/smoke-test.sh",
     "ux:smoke": "bash scripts/ux-smoke-test.sh",
