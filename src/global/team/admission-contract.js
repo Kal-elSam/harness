@@ -26,7 +26,7 @@ export const admissionContractPath = (homeDir, projectRoot) =>
 // Activation record (core-hook protocol, V2.2 "Effective activation"): written beside the v1 fields by the core after the
 // coordinated activation gate. Additive: the v1 reader never surfaces it, so legacy outputs stay byte-identical.
 const FIELD_ACTIVATION = 'activation';
-const KNOWN_CONSUMERS = Object.freeze(['hook', 'team-exec', 'service-route']);
+export const KNOWN_CONSUMERS = Object.freeze(['hook', 'team-exec', 'service-route']);
 
 function parseActivation(file) {
   const record = file?.[FIELD_ACTIVATION];
@@ -55,6 +55,38 @@ export async function readAdmissionContractWithActivation(homeDir, projectRoot) 
 
 /** Consumers named by the protocol that the activation record does not (yet) list. */
 export const pendingConsumers = activation => KNOWN_CONSUMERS.filter(name => !activation?.consumers?.includes(name));
+
+/**
+ * The coordinated activation gate (V2.2 "Coordinated activation"). `reports` maps each relevant consumer to the protocol versions it
+ * reports. The gate passes only when EVERY known consumer reports kairo.launch-directive/v1; anything less is the inactive state, and the
+ * pending consumers are named. Pure: it grants nothing by itself (only the writer below, on an enabled contract, records the result).
+ */
+export function evaluateActivationGate(reports, protocol = 'kairo.launch-directive/v1') {
+  const pending = KNOWN_CONSUMERS.filter(name => !(Array.isArray(reports?.[name]) && reports[name].includes(protocol)));
+  return { pass: pending.length === 0, pending };
+}
+
+/**
+ * Write or clear the activation record, from ONE read of the canonical contract file. Only an enabled, valid contract can carry a
+ * record; the gate result decides whether it is written (passes) or removed (does not pass), and every other field is kept as it was.
+ * team-exec and service-route report what this core build supports (both honor a negotiated directive); the hook's report is the caller's
+ * input and a missing or unsupported one leaves the contract configured but not effective. Never touches `enabled`.
+ */
+export async function setActivationRecord(homeDir, projectRoot, { hookProtocols = [], now = () => new Date() } = {}) {
+  const { contract } = await readAdmissionContractWithActivation(homeDir, projectRoot);
+  if (contract.state !== 'active') return { applied: false, effective: false, reason: `contract_${contract.reason}`, pendingConsumers: [...KNOWN_CONSUMERS] };
+  const { SUPPORTED_PROTOCOLS } = await import('./launch-decision.js');
+  const path = admissionContractPath(homeDir, projectRoot);
+  const file = JSON.parse(await readFile(path, 'utf8'));
+  const gate = evaluateActivationGate({ hook: hookProtocols, 'team-exec': [...SUPPORTED_PROTOCOLS], 'service-route': [...SUPPORTED_PROTOCOLS] });
+  const { [FIELD_ACTIVATION]: previous, ...rest } = file;
+  const next = gate.pass
+    ? { ...rest, [FIELD_ACTIVATION]: { protocolVersions: [...SUPPORTED_PROTOCOLS], consumers: [...KNOWN_CONSUMERS], activatedAt: now().toISOString() } }
+    : rest;
+  const changed = gate.pass ? !previous || JSON.stringify(previous.protocolVersions) !== JSON.stringify(next[FIELD_ACTIVATION].protocolVersions) || JSON.stringify(previous.consumers) !== JSON.stringify(next[FIELD_ACTIVATION].consumers) : previous !== undefined;
+  if (changed) await writeAtomicJson(path, next);
+  return { applied: changed, effective: gate.pass, pendingConsumers: gate.pending, ...(gate.pass ? {} : { reason: 'consumers_pending' }), path };
+}
 
 /** Never throws. Absent and valid-disabled are distinct inactive reasons; anything unparseable is invalid. */
 export async function readAdmissionContract(homeDir, projectRoot) {
@@ -148,7 +180,7 @@ export async function runAdmissionCli(options, deps = {}) {
   const log = deps.log ?? console.log, error = deps.error ?? console.error;
   const action = options.admissionAction;
   try {
-    if (!['enable', 'disable', 'status'].includes(action)) throw new Error('Use kairo team admission enable [--yes], disable or status [--json] [--cwd PATH].');
+    if (!['enable', 'disable', 'status', 'activate'].includes(action)) throw new Error('Use kairo team admission enable [--yes], disable, activate [--hook-protocol V] or status [--json] [--cwd PATH].');
     const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     const homeDir = deps.homeDir ?? resolveHomeDir();
     const path = admissionContractPath(homeDir, projectRoot);
@@ -158,6 +190,21 @@ export async function runAdmissionCli(options, deps = {}) {
     if (action === 'status') {
       if (current.state === 'invalid') process.exitCode = 1;
       return show({ action, ...current, path }, `Admission contract: ${current.state} (${current.reason}).`);
+    }
+    if (action === 'activate') {
+      // The coordinated gate, then the record. It is never an authority by itself: it needs the enabled file, and a gate that does not pass
+      // clears any earlier record. Exit 1 whenever the contract did not become effective, so automation notices.
+      const hookProtocols = String(options.hookProtocol ?? '').split(',').map(v => v.trim()).filter(Boolean);
+      const result = await setActivationRecord(homeDir, projectRoot, { hookProtocols, now: deps.now });
+      const snapshot = result.reason?.startsWith('contract_') ? { invalidated: true } : await refreshSnapshot(homeDir, projectRoot, 'activate', deps.snapshotOptions);
+      reportSnapshot(snapshot, action, error);
+      if (!result.effective) {
+        error(result.reason?.startsWith('contract_')
+          ? `Cannot activate: the admission contract is not enabled (${result.reason.slice('contract_'.length)}). Run kairo team admission enable --yes first.`
+          : `Not effective: consumers reporting no kairo.launch-directive/v1 support: ${result.pendingConsumers.join(', ')}. The contract stays configured and every path stays legacy.`);
+        process.exitCode = 1;
+      }
+      return show({ action, ...result, ...snapshotField(snapshot) }, result.effective ? 'Admission activation recorded: the launch directive protocol is effective for this project.' : 'Admission activation is not effective.');
     }
     if (action === 'enable') {
       const record = { schema: ADMISSION_CONTRACT_SCHEMA, contract: 1, enabled: true, activatedAt: (deps.now ?? (() => new Date()))().toISOString(),

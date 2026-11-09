@@ -786,7 +786,7 @@ export function parseArgs(argv) {
     } else if (teamAction === "admission") {
       options.teamAction = "admission";
       options.admissionAction = args.shift();
-      if (!["enable", "disable", "status"].includes(options.admissionAction)) throw new Error("Use kairo team admission enable [--yes], kairo team admission disable or kairo team admission status [--json] [--cwd PATH].");
+      if (!["enable", "disable", "status", "activate"].includes(options.admissionAction)) throw new Error("Use kairo team admission enable [--yes], kairo team admission disable, kairo team admission activate [--hook-protocol V] or kairo team admission status [--json] [--cwd PATH].");
     } else if (teamAction === "task") {
       options.teamAction = "task";
       options.taskAction = args.shift();
@@ -1053,6 +1053,9 @@ export function parseArgs(argv) {
     }
     else if (command === "team" && ([undefined, "route", "exec"].includes(options.teamAction) || (options.teamAction === "admission" && options.admissionAction === "status")) && (arg === "--launch-protocol" || arg.startsWith("--launch-protocol="))) {
       options.launchProtocol = arg === "--launch-protocol" ? (args[index + 1] && !args[index + 1].startsWith("--") ? args[++index] : "") : arg.slice("--launch-protocol=".length);
+    }
+    else if (command === "team" && options.teamAction === "admission" && options.admissionAction === "activate" && (arg === "--hook-protocol" || arg.startsWith("--hook-protocol="))) {
+      options.hookProtocol = arg === "--hook-protocol" ? (args[index + 1] && !args[index + 1].startsWith("--") ? args[++index] : "") : arg.slice("--hook-protocol=".length);
     }
     else if (command === "team" && [undefined, "route"].includes(options.teamAction) && (arg === "--launch-facts" || arg.startsWith("--launch-facts="))) {
       options.launchFacts = arg === "--launch-facts" ? args[++index] : arg.slice("--launch-facts=".length);
