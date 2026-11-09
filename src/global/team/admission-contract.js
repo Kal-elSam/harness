@@ -107,9 +107,31 @@ async function splitBuilderTeam(homeDir, projectRoot, deps) {
   } catch { return null; }
 }
 
-/** Known-reviewer snapshot (S114): refreshed after the contract changes. Best effort and loaded lazily; it never changes the CLI outcome. */
-async function refreshSnapshot(homeDir, projectRoot, trigger) {
-  try { await (await import('./reviewer-snapshot.js')).refreshReviewerSnapshot(homeDir, projectRoot, { trigger }); } catch { /* an aid, never part of the contract change */ }
+/**
+ * Known-reviewer snapshot (S114, S116): refreshed as part of the enable and disable operation itself, never through a later
+ * query. It never throws, so a snapshot problem cannot undo the contract change; the caller reports the outcome instead.
+ * `invalidated` is true only when the entry now matches the contract (written, unchanged, or nothing was ever written).
+ */
+async function refreshSnapshot(homeDir, projectRoot, trigger, options = {}) {
+  let outcome;
+  try { outcome = await (await import('./reviewer-snapshot.js')).refreshReviewerSnapshot(homeDir, projectRoot, { trigger, ...options }); }
+  catch (error) { outcome = { action: 'failed', trigger, error: error?.message ?? String(error) }; }
+  const { action, reason, error } = outcome;
+  return { action, ...(reason ? { reason } : {}), ...(error ? { error } : {}), invalidated: ['written', 'unchanged', 'skipped'].includes(action) };
+}
+
+/**
+ * S116: a failed snapshot update is never a plain success and never extends the previous validity. The contract change stays applied
+ * (disable is the rollback), the failure is structured in the result and on stderr, and the exit status is 1. The previous entry
+ * keeps only its own expiry (at most 24 hours from when the core wrote it) and can only restrict a known Reviewer; running the same
+ * command again retries the update.
+ */
+function reportSnapshot(snapshot, action, error) {
+  if (snapshot.invalidated) return;
+  error(`Admission contract ${action === 'enable' ? 'enabled' : 'disabled'}, but the reviewer snapshot was not updated (${snapshot.action}${snapshot.reason ? `: ${snapshot.reason}` : ''}${snapshot.error ? `: ${snapshot.error}` : ''}). `
+    + 'The previous entry keeps only its own expiry (at most 24 hours) and can only restrict a known Reviewer; it is not extended. '
+    + `Run kairo team admission ${action}${action === 'enable' ? ' --yes' : ''} again to retry.`);
+  process.exitCode = 1;
 }
 
 /** Both streams must be a terminal. Injectable so tests need no pseudo-terminal. */
@@ -147,8 +169,9 @@ export async function runAdmissionCli(options, deps = {}) {
       }
       await mkdir(dirname(path), { recursive: true });
       await writeAtomicJson(path, record);
-      await refreshSnapshot(homeDir, projectRoot, 'enable');
-      return show({ action, applied: true, state: 'active', record, path }, `Admission contract enabled for this project (core ${record.coreCommit}, plugin ${record.pluginVersion}).`);
+      const snapshot = await refreshSnapshot(homeDir, projectRoot, 'enable', deps.snapshotOptions);
+      reportSnapshot(snapshot, action, error);
+      return show({ action, applied: true, state: 'active', record, path, snapshot }, `Admission contract enabled for this project (core ${record.coreCommit}, plugin ${record.pluginVersion}).`);
     }
     // Disable restores today's routes and never touches the approved team; when that team is split across providers it says
     // what the rollback changes for it (S101), without writing, deleting or rebuilding anything.
@@ -157,13 +180,19 @@ export async function runAdmissionCli(options, deps = {}) {
       + 'The team is still registered and has not been modified, but with admission inactive its Builder routes are blocked under the earlier rules '
       + '(All Builders must use one provider so review can use the other). Run kairo team rebuild and approve a team with one Builder provider to restore routing.');
     const splitField = split ? { splitTeam: split } : {};
-    if (current.reason === 'absent') return show({ action, applied: false, state: 'inactive', reason: 'absent', path, ...splitField }, 'Admission contract is already inactive (no file).');
+    if (current.reason === 'absent') {
+      // A contract file that disappeared leaves any existing entry effective until it expires: invalidate it here too (S116).
+      const snapshot = await refreshSnapshot(homeDir, projectRoot, 'disable', deps.snapshotOptions);
+      reportSnapshot(snapshot, action, error);
+      return show({ action, applied: false, state: 'inactive', reason: 'absent', path, snapshot, ...splitField }, 'Admission contract is already inactive (no file).');
+    }
     const previous = current.state === 'active' ? { coreCommit: current.coreCommit, pluginVersion: current.pluginVersion } : {};
     const record = { schema: ADMISSION_CONTRACT_SCHEMA, contract: 1, enabled: false, disabledAt: (deps.now ?? (() => new Date()))().toISOString(), ...previous };
     await mkdir(dirname(path), { recursive: true });
     await writeAtomicJson(path, record);
-    await refreshSnapshot(homeDir, projectRoot, 'disable');
-    return show({ action, applied: true, state: 'inactive', reason: 'disabled', path, ...splitField }, 'Admission contract disabled for this project.');
+    const snapshot = await refreshSnapshot(homeDir, projectRoot, 'disable', deps.snapshotOptions);
+    reportSnapshot(snapshot, action, error);
+    return show({ action, applied: true, state: 'inactive', reason: 'disabled', path, snapshot, ...splitField }, 'Admission contract disabled for this project.');
   } catch (failure) {
     error(failure.message);
     process.exitCode = 1;
