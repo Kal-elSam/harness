@@ -11,6 +11,7 @@ import { readRoutingInputCache, readRoutingLaunchLedger, readTeamRoute, routingI
 import { appendLaunchRecord, appendOutcomeRecord } from './launch-ledger.js';
 import { appendRoutingTrace } from './routing-trace.js';
 import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
+import { LAUNCH_ENVELOPE_SCHEMA, validateLaunchDirective } from './launch-decision.js';
 import { classifyCodexExecution, prepareVerifiedCodexLaunch } from './codex-provider-evidence.js';
 import { detectExhaustion } from './exhaustion.js';
 import { codexAgentMessageText } from '../runtime/codex-agent-message.js';
@@ -132,6 +133,30 @@ async function nextExecRoute({ homeDir, projectRoot, role, provider, model, env,
   return null;
 }
 
+/**
+ * kairo.launch-directive/v1 for exec (reached only when options.launchProtocol is set): the same decideLaunch the route
+ * command uses, over the facts exec declares. Returns { kind, ... } and applies nothing itself.
+ *   legacy   - an explicit contract_inactive envelope: the caller keeps its legacy admission
+ *   refuse   - a denial, a corrupt or unsupported answer for a task-marked launch, or an invalid directive
+ *   proceed  - keep, optionally with a target when the directive redirects
+ */
+async function decideExecV1({ options, rawTaskId, attemptKind, handover, homeDir, projectRoot, deps }) {
+  const facts = { role: options.role ?? 'task', originalProvider: options.provider, model: options.model, attemptKind,
+    ...(rawTaskId ? { task: { id: rawTaskId } } : {}), ...(handover ? { handover } : {}) };
+  const answer = await (deps.readTeamRoute ?? readTeamRoute)({ role: facts.role, cwd: projectRoot, homeDir, launchProtocol: options.launchProtocol, launchFacts: JSON.stringify(facts) },
+    { ...(deps.routeDeps ?? {}) });
+  if (answer?.schema === LAUNCH_ENVELOPE_SCHEMA) {
+    if (answer.state === 'contract_inactive') return { kind: 'legacy', answer };
+    return rawTaskId ? { kind: 'refuse', answer, reason: `Launch refused (${answer.state}): no admissible launch directive for a task-marked launch.` } : { kind: 'legacy', answer };
+  }
+  const check = validateLaunchDirective(answer);
+  if (!check.valid) return { kind: 'refuse', answer, reason: 'Launch refused (invalid launch directive): nothing was launched.' };
+  if (answer.action === 'deny') return { kind: 'refuse', answer, reason: `Launch denied (${answer.reasonCode}, ${answer.row}): nothing was launched.` };
+  const target = answer.action === 'redirect' && answer.target?.provider && answer.target.model ? answer.target : null;
+  if (answer.action === 'redirect' && !target) return { kind: 'refuse', answer, reason: 'Launch refused (redirect without a launchable target).' };
+  return { kind: 'proceed', answer, target };
+}
+
 /** Execute one routed task, preserving argv, output bytes, and the child's exit code. */
 export async function runTeamExecCli(options, deps = {}) {
   const stderr = deps.stderr ?? process.stderr;
@@ -180,7 +205,21 @@ export async function runTeamExecCli(options, deps = {}) {
     // The same predicate as `team route`, applied to the provider about to be spawned, including after a capacity switch.
     // exec is core, so the project file alone decides here; inactive or invalid configuration changes nothing, with an explicit error when invalid.
     let reportedInvalid = false;
-    const admit = async () => {
+    const rawTaskId = options.taskId ?? extractTaskMarker(task);
+    let handoverFacts = null;
+    const admit = async attemptKind => {
+      if (options.launchProtocol !== undefined) {
+        // Negotiated V1: the directive is the only decision. An explicit contract_inactive envelope falls through to the legacy gate below.
+        const decided = await decideExecV1({ options, rawTaskId, attemptKind, handover: handoverFacts, homeDir, projectRoot, deps });
+        if (decided.kind === 'refuse') throw new Error(decided.reason);
+        if (decided.kind === 'proceed') {
+          if (decided.target && (decided.target.provider !== options.provider || decided.target.model !== options.model)) {
+            options = { ...options, provider: decided.target.provider, model: decided.target.model, effort: decided.target.effort ?? undefined };
+            adapter = resolveExecutionAdapter(options.provider);
+          }
+          return;
+        }
+      }
       if (!options.role || taskIdentity.taskIdStatus !== 'linked') return;
       const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: taskIdentity.taskId, role: options.role, provider: options.provider, declared: true });
       if (gate.contract.state === 'invalid' && !reportedInvalid) {
@@ -192,7 +231,7 @@ export async function runTeamExecCli(options, deps = {}) {
     let switchedFrom = null, switchReason = null, verifiedCodex = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       const executionId = attempt === 0 ? firstExecutionId : randomUUID();
-      await admit();
+      await admit(attempt === 0 ? 'initial' : 'handover');
       const launch = adapter.buildLaunch({ task, cwd: projectRoot, model: options.model, env: deps.env ?? process.env });
       // Keep effort translation at this CLI boundary; ordinary adapter callers and
       // launches without an explicit effort retain their existing argv unchanged.
@@ -256,7 +295,17 @@ export async function runTeamExecCli(options, deps = {}) {
       const capacityReason = capacityFailure(childResult, options.provider);
       if (!capacityReason || attempt === 1) break;
       let next = null;
-      try {
+      if (options.launchProtocol !== undefined) {
+        // V1: a replacement is a new decision with attempt kind handover. Keep or a non-replaceable attempt means no replacement launch.
+        try {
+          handoverFacts = { priorProvider: options.provider, priorModel: options.model, failureCategory: 'capacity', attempt: attempt + 1, budget: 1 };
+          const decided = await decideExecV1({ options, rawTaskId, attemptKind: 'handover', handover: handoverFacts, homeDir, projectRoot, deps });
+          if (decided.kind === 'proceed' && decided.answer.attempt?.replacementAllowed !== false && decided.target
+              && ['codex', 'claude'].includes(decided.target.provider) && (decided.target.provider !== options.provider || decided.target.model !== options.model)) {
+            next = { provider: decided.target.provider, model: { modelId: decided.target.model }, effort: decided.target.effort ?? undefined };
+          }
+        } catch { /* No decision: preserve the original failure. */ }
+      } else try {
         next = await (deps.nextExecRoute ?? nextExecRoute)({ homeDir, projectRoot, role: options.role,
           provider: options.provider, model: options.model, env: deps.env ?? process.env, taskId: taskIdentity.taskId ?? undefined });
       } catch { /* Routing is unavailable: preserve the original failure. */ }

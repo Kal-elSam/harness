@@ -8,6 +8,7 @@ import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { buildManualAnalystCatalog } from './bootstrap-analyst-profile.js';
 import { resolveAdmissionActive } from "./admission-contract.js";
 import { evaluateReviewAdmission } from "./task-governance.js";
+import { validateLaunchDirective } from "./launch-decision.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
 import { createRoleAptitudeEvidenceStore } from "../intelligence/role-aptitude-evidence.js";
 import { createProviderConnections } from "../provider-connections/service.js";
@@ -2630,6 +2631,29 @@ export function createConversationService(deps = {}) {
      * @param {string} projectRoot
      */
     async routeProjectExecution(role, projectRoot, context = {}) {
+      // kairo.launch-directive/v1 (reached only when the caller negotiated it): the directive from the core decideLaunch is the
+      // decision. The service's own candidate (the legacy route below) can be used only when it equals what the directive
+      // allows; any mismatch waits, which can only restrict. An explicit contract_inactive envelope keeps the legacy route.
+      if (context.launchProtocol !== undefined) {
+        const { launchProtocol, ...legacyContext } = context;
+        const facts = { role, originalProvider: context.originalProvider, model: context.model, attemptKind: context.attemptKind ?? "initial",
+          ...(context.taskId ? { task: { id: context.taskId } } : {}), ...(context.handover ? { handover: context.handover } : {}) };
+        const answer = await (deps.readTeamRoute ?? readTeamRoute)({ role, cwd: projectRoot, homeDir, activeHost: context.activeHost,
+          launchProtocol, launchFacts: JSON.stringify(facts) }, deps.routeDeps ?? {});
+        const wait = (decision, why) => ({ decision, role, provider: null, model: null, assignmentSource: null, strategyFingerprint: null, blockedAssignment: null, suggestedAlternative: null, why, launchDirective: answer });
+        if (answer?.schema === "kairo.launch-envelope/v1") {
+          if (answer.state === "contract_inactive" || !context.taskId) return this.routeProjectExecution(role, projectRoot, legacyContext);
+          return wait("WAIT_FOR_AVAILABLE_PROVIDER", `Launch refused (${answer.state}): no admissible launch directive for a task-marked launch.`);
+        }
+        if (!validateLaunchDirective(answer).valid) return wait("WAIT_FOR_AVAILABLE_PROVIDER", "Launch refused (invalid launch directive).");
+        if (answer.action === "deny") {
+          return wait(answer.reasonCode === "WAIT_FOR_INDEPENDENT_REVIEW" ? "WAIT_FOR_INDEPENDENT_REVIEW" : "WAIT_FOR_AVAILABLE_PROVIDER", `Launch denied (${answer.reasonCode}, ${answer.row}).`);
+        }
+        const candidate = await this.routeProjectExecution(role, projectRoot, legacyContext);
+        const allowed = answer.action === "redirect" ? answer.target?.provider : (context.originalProvider ?? candidate.provider);
+        if (!candidate.provider || candidate.provider !== allowed) return wait("WAIT_FOR_AVAILABLE_PROVIDER", `The service candidate (${candidate.provider ?? "none"}) differs from the directive (${answer.action} ${allowed ?? "none"}).`);
+        return { ...candidate, launchDirective: answer };
+      }
       const strategy = await readProjectStrategyImpl(homeDir, projectRoot);
       const snap = await this.snapshot({ cwd: projectRoot });
       const eligibility = snap.modelIntelligence?.eligibility ?? {};
