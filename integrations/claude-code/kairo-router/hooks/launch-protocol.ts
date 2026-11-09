@@ -1,0 +1,310 @@
+// Hook side of the core-hook decision protocol (V2.2, S106 to S113): kairo.launch-directive/v1.
+//
+// The core decides; this module only (1) classifies one reply from `kairo team route --launch-protocol`, (2) checks that a
+// directive is bound to THIS project, session and attempt and is current, (3) applies it through the single applyDirective(),
+// and (4) when no valid directive exists, derives the transport rows S1 to S7 and X1 to X7 from facts the hook itself has.
+// It holds no provider, score, independence, exhaustion or selection logic. Relative imports only: the plugin sandbox allows
+// nothing else, so the schema check below mirrors the core's validator and a Node parity test pins the two together.
+
+export const LAUNCH_DIRECTIVE_V1 = 'kairo.launch-directive/v1'
+export const LAUNCH_ENVELOPE_V1 = 'kairo.launch-envelope/v1'
+export const ADMISSION_STATE_V1 = 'kairo.admission-state/v1'
+/** The longest window between issuedAt and expiresAt the hook accepts: the core stamps exactly five minutes. */
+export const MAX_DIRECTIVE_WINDOW_MS = 5 * 60_000
+/** Clock skew tolerated for a directive that claims to be issued slightly in the future. */
+export const CLOCK_SKEW_MS = 60_000
+/** The longest window a core exhaustion marker can have; a cached restriction never lives longer than this from now. */
+export const MAX_RESTRICTION_WINDOW_MS = 5 * 3600_000
+
+export type Target = { provider: string, model?: string | null, agent?: string | null, effort?: string | null }
+export type Directive = {
+  schema: string, row: string, action: 'redirect' | 'keep' | 'deny', target?: Target, reasonCode: string, id: string,
+  identity: { state: string, taskId: string | null, admissionBound: boolean },
+  qualification: { state: string, qualified: string[], s5Excluded: string[], eligible: string[] },
+  restrictions: { exhaustionRead: string, ignored: Array<{ provider: string, reason: string }>, confirmed: Array<{ provider: string, source: string, verified: boolean, expiresAt: string | null }> },
+  credit: { selection: string, independence: string }, routing: { ledger: string, trace: string }, traceClass: string,
+  attempt: { kind: string, replacementAllowed: boolean }, activation: { state: string, protocolVersions: string[], consumers: string[] },
+  stamps: { projectKey: string, sessionId: string | null, attemptId: string | null, protocolVersion: string, issuedAt: string, expiresAt: string },
+}
+
+// ---- The closed matrix (mirror of the core's MATRIX; parity-tested) ----------------------------------------------------
+
+const row = (action: string, reasonCode: string, ledger: string, trace: string, credit = 'none') => ({ action, reasonCode, ledger, trace, credit })
+export const MATRIX: Record<string, { action: string, reasonCode: string, ledger: string, trace: string, credit: string }> = {
+  P3: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
+  P4: row('keep', 'GENTLE_NAME_CLAIM', 'none', 'legacy'),
+  P5: row('deny', 'ADMISSION_UNAVAILABLE', 'none', 'denied'),
+  P6: row('deny', 'MODEL_UNREPRESENTABLE', 'none', 'denied'),
+  P7: row('keep', 'MODEL_UNREPRESENTABLE', 'continuity', 'continuity'),
+  P8: row('deny', 'ADMISSION_UNAVAILABLE', 'none', 'denied'),
+  P9: row('deny', 'ELIGIBILITY_FAILURE', 'none', 'denied'),
+  P10: row('deny', 'WAIT_FOR_INDEPENDENT_REVIEW', 'none', 'denied'),
+  P11: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
+  P12g: row('keep', 'ROUTED_LINKED', 'linked', 'governed-provisional'),
+  P12: row('redirect', 'ROUTED_LINKED', 'linked', 'governed-provisional', 'provisional'),
+  P13a: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
+  P13: row('keep', 'EXHAUSTION_UNKNOWN', 'continuity', 'continuity'),
+  P14: row('redirect', 'ROUTED_OPERATIONAL', 'operational', 'operational'),
+  P15: row('keep', 'CONTINUITY_KEEP', 'continuity', 'continuity'),
+  P16: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
+}
+const REASON_CODES = ['CONTRACT_INACTIVE', 'ENVELOPE_NO_DIRECTIVE', 'WAIT_FOR_AVAILABLE_PROVIDER', 'GENTLE_NAME_CLAIM', 'ADMISSION_UNAVAILABLE', 'MODEL_UNREPRESENTABLE',
+  'ELIGIBILITY_FAILURE', 'WAIT_FOR_INDEPENDENT_REVIEW', 'ROUTED_LINKED', 'EXHAUSTION_UNKNOWN', 'ROUTED_OPERATIONAL', 'CONTINUITY_KEEP']
+const ATTEMPT_KINDS = ['initial', 'handover', 'fallback', 'retry']
+const TOP_KEYS = ['schema', 'row', 'action', 'target', 'reasonCode', 'identity', 'qualification', 'restrictions', 'credit', 'routing', 'traceClass', 'attempt', 'activation', 'id', 'stamps']
+
+const token = (value: unknown, max = 80): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\u0000-\u001f]/.test(value)
+const isObject = (value: unknown): value is Record<string, any> => !!value && typeof value === 'object' && !Array.isArray(value)
+const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string')
+const subset = (a: string[], b: string[]) => a.every(item => b.includes(item))
+
+const ROW_RULES: Record<string, (d: any) => boolean> = {
+  P3: d => d.restrictions.confirmed.length > 0,
+  P5: d => d.identity.state === 'task_unreadable' && d.identity.admissionBound,
+  P6: d => d.identity.state === 'linked' && d.qualification.state === 'ok',
+  P7: d => d.identity.state !== 'task_unreadable' && d.qualification.state === 'ok',
+  P8: d => d.identity.state === 'linked' && d.restrictions.exhaustionRead === 'unreadable' && d.qualification.state === 'ok',
+  P9: d => d.identity.state === 'linked' && d.qualification.state === 'scorer_failed',
+  P10: d => d.identity.state === 'linked' && d.qualification.state === 'ok',
+  P11: d => d.identity.state === 'linked' && d.qualification.state === 'ok',
+  P12g: d => d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.length > 0,
+  P12: d => d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
+  P13a: d => d.restrictions.exhaustionRead === 'unreadable' && d.restrictions.confirmed.length > 0,
+  P13: d => d.restrictions.exhaustionRead === 'unreadable',
+  P14: d => d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
+}
+
+/** Deep schema check, the closed combination list and the per-row invariants. A failure is an invalid directive, never permission. */
+export function validateDirective(value: unknown): { valid: boolean, errors: string[] } {
+  const errors: string[] = []
+  const fail = (message: string) => { errors.push(message) }
+  if (!isObject(value)) return { valid: false, errors: ['not an object'] }
+  for (const key of Object.keys(value)) if (!TOP_KEYS.includes(key)) fail(`unknown key ${key}`)
+  if (value.schema !== LAUNCH_DIRECTIVE_V1) fail('schema')
+  const rule = MATRIX[value.row]
+  if (!rule) fail('row')
+  if (!['redirect', 'keep', 'deny'].includes(value.action)) fail('action')
+  if (!REASON_CODES.includes(value.reasonCode)) fail('reasonCode')
+  if (rule) {
+    if (value.action !== rule.action) fail('action does not match row')
+    if (value.reasonCode !== rule.reasonCode) fail('reasonCode does not match row')
+    if (value.routing?.ledger !== rule.ledger || value.routing?.trace !== rule.trace || value.traceClass !== rule.trace) fail('routing class does not match row')
+    if (value.credit?.selection !== rule.credit || value.credit?.independence !== rule.credit) fail('credit does not match row')
+  }
+  const hasTarget = value.target !== undefined
+  if (hasTarget !== (value.action === 'redirect')) fail('target only on redirect')
+  if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160))) fail('target shape')
+  for (const key of ['identity', 'qualification', 'restrictions', 'credit', 'routing', 'attempt', 'activation', 'stamps']) if (!isObject(value[key])) fail(key)
+  if (errors.length) return { valid: false, errors }
+  const { identity, qualification, restrictions, attempt, activation } = value
+  if (!['linked', 'task_unreadable', 'unlinked', 'none'].includes(identity.state) || !(identity.taskId === null || token(identity.taskId, 128)) || typeof identity.admissionBound !== 'boolean') fail('identity')
+  if (identity.state !== 'linked' && identity.taskId !== null) fail('identity task id without a linked identity')
+  if (!['ok', 'scorer_failed'].includes(qualification.state) || !strings(qualification.qualified) || !strings(qualification.s5Excluded) || !strings(qualification.eligible)) fail('qualification')
+  else {
+    if (!subset(qualification.s5Excluded, qualification.qualified) || !subset(qualification.eligible, qualification.qualified)) fail('qualification sets are not subsets of qualified')
+    if (qualification.eligible.some((p: string) => qualification.s5Excluded.includes(p))) fail('eligible overlaps S5-excluded')
+    if (qualification.state === 'scorer_failed' && (qualification.qualified.length || qualification.eligible.length)) fail('scorer_failed with candidates')
+  }
+  if (!['ok', 'unreadable'].includes(restrictions.exhaustionRead) || !Array.isArray(restrictions.confirmed) || !Array.isArray(restrictions.ignored)
+    || !restrictions.confirmed.every((r: any) => isObject(r) && token(r.provider, 40) && ['marker', 'cached', 'attempt'].includes(r.source) && typeof r.verified === 'boolean')
+    || !restrictions.ignored.every((r: any) => isObject(r) && token(r.provider, 40) && token(r.reason))) fail('restrictions')
+  else if (qualification.eligible && restrictions.confirmed.some((r: any) => qualification.eligible.includes(r.provider))) fail('eligible contains a confirmed-exhausted provider')
+  if (!(isObject(value.credit) && ['none', 'provisional'].includes(value.credit.selection) && ['none', 'provisional'].includes(value.credit.independence))) fail('credit values')
+  if (!(isObject(value.routing) && token(value.routing.ledger, 32) && token(value.routing.trace, 32))) fail('routing')
+  if (!ATTEMPT_KINDS.includes(attempt.kind) || typeof attempt.replacementAllowed !== 'boolean') fail('attempt')
+  if (activation.state !== 'effective' || !strings(activation.protocolVersions) || !activation.protocolVersions.includes(LAUNCH_DIRECTIVE_V1) || !strings(activation.consumers) || !activation.consumers.includes('hook')) fail('activation')
+  const s = value.stamps
+  if (s.protocolVersion !== LAUNCH_DIRECTIVE_V1 || !token(s.projectKey, 64) || !Number.isFinite(Date.parse(s.issuedAt)) || !Number.isFinite(Date.parse(s.expiresAt))
+    || !(Date.parse(s.expiresAt) > Date.parse(s.issuedAt)) || !(s.sessionId === null || token(s.sessionId)) || !(s.attemptId === null || token(s.attemptId, 64))) fail('stamps')
+  if (!token(value.id, 64)) fail('id')
+  if (!errors.length && ROW_RULES[value.row] && !ROW_RULES[value.row](value)) fail(`row ${value.row} invariant does not hold`)
+  return { valid: errors.length === 0, errors }
+}
+
+// ---- Per-session state: binding, single use, cached restrictions -------------------------------------------------------
+
+export type CachedRestriction = { origin: string, projectKey: string, sessionId: string, provider: string, kind: string, confirmedAt: string, expiresAt: string, state: 'confirmed' }
+export type SessionState = {
+  sessionId: string
+  /** The project key the core stamped in the first valid directive of this session; the hook cannot derive it itself. */
+  projectKey?: string
+  /** The last valid directive: only its id and the expiry the core stamped, never extended by the hook. */
+  last?: { id: string, expiresAt: number }
+  restrictions: CachedRestriction[]
+  /** Attempt ids whose directive was already applied: a directive is used exactly once. */
+  used: Set<string>
+}
+export const newSessionState = (sessionId: string): SessionState => ({ sessionId, restrictions: [], used: new Set() })
+
+export type Binding = { sessionId: string, attemptId: string, now: number }
+
+/**
+ * Why this directive (or envelope stamp) does not belong to this launch, or undefined when it does. The directive must name the
+ * project of this session, this session and this attempt, must not be expired or issued in the future, must not carry a window
+ * longer than the core's, and must not have been applied before.
+ */
+export function bindingError(state: SessionState, stamps: { projectKey?: unknown, sessionId?: unknown, attemptId?: unknown, issuedAt?: unknown, expiresAt?: unknown }, binding: Binding): string | undefined {
+  if (stamps.sessionId !== binding.sessionId) return 'directive is for another session'
+  if (stamps.attemptId !== binding.attemptId) return 'directive is for another attempt'
+  if (state.used.has(binding.attemptId)) return 'directive was already applied'
+  if (state.projectKey !== undefined && stamps.projectKey !== state.projectKey) return 'directive is for another project'
+  const issued = Date.parse(String(stamps.issuedAt)), expires = Date.parse(String(stamps.expiresAt))
+  if (!Number.isFinite(issued) || !Number.isFinite(expires)) return 'directive has no usable stamps'
+  if (expires - issued > MAX_DIRECTIVE_WINDOW_MS) return 'directive window is longer than the protocol allows'
+  if (issued > binding.now + CLOCK_SKEW_MS) return 'directive is issued in the future'
+  if (expires <= binding.now) return 'directive expired'
+  return undefined
+}
+
+/** Remember a directive that passed validation and binding. The restrictions it lists are the only ones the hook may carry. */
+export function learnDirective(state: SessionState, directive: Directive, now: number): void {
+  state.projectKey ??= directive.stamps.projectKey
+  state.last = { id: directive.id, expiresAt: Date.parse(directive.stamps.expiresAt) }
+  const fresh: CachedRestriction[] = []
+  for (const r of directive.restrictions.confirmed) {
+    const expires = r.expiresAt ? Date.parse(r.expiresAt) : NaN
+    // Only a restriction the core itself read from a marker, with the core's own expiry, is worth carrying. The hook never sets or extends it.
+    if (r.source !== 'marker' || !r.verified || !Number.isFinite(expires) || expires <= now || expires > now + MAX_RESTRICTION_WINDOW_MS) continue
+    fresh.push({ origin: directive.id, projectKey: directive.stamps.projectKey, sessionId: String(directive.stamps.sessionId), provider: r.provider, kind: 'confirmed_exhaustion', confirmedAt: directive.stamps.issuedAt, expiresAt: r.expiresAt as string, state: 'confirmed' })
+  }
+  // A readable source replaces the cache; an unreadable one keeps what is still current and adds nothing it cannot see.
+  state.restrictions = directive.restrictions.exhaustionRead === 'ok' ? fresh : [...pruneRestrictions(state, now), ...fresh.filter(f => !state.restrictions.some(old => old.provider === f.provider && old.expiresAt === f.expiresAt))]
+}
+
+const pruneRestrictions = (state: SessionState, now: number) => state.restrictions.filter(r => Date.parse(r.expiresAt) > now)
+
+/** The cached restrictions still current for this project and session. A re-read never renews them: expiresAt stays the core's value. */
+export function cachedRestrictions(state: SessionState, now: number): CachedRestriction[] {
+  return pruneRestrictions(state, now).filter(r => r.sessionId === state.sessionId && r.projectKey === state.projectKey).slice(0, 16)
+}
+/** K of stage 2: the original provider has a known confirmed restriction, from the cache of this project and session. */
+export const restrictionKnown = (state: SessionState, provider: string | undefined, now: number) => !!provider && cachedRestrictions(state, now).some(r => r.provider === provider)
+/** The cached last valid directive is valid and current: bound to this session and project, before the expiresAt the core stamped. */
+export const cachedDirectiveCurrent = (state: SessionState, now: number) => !!state.last && !!state.projectKey && state.last.expiresAt > now
+
+// ---- Channel states H1 to H7 --------------------------------------------------------------------------------------------
+
+export type ChannelState = 'transport_error' | 'malformed' | 'protocol_unsupported' | 'negotiation_incomplete' | 'envelope_corrupt' | 'envelope_inactive' | 'valid_directive'
+export type Reply = { exitCode?: number, stdout?: string, stderr?: string, timedOut?: boolean }
+export type Classified = { state: Exclude<ChannelState, 'valid_directive'>, detail: string } | { state: 'valid_directive', directive: Directive }
+
+/**
+ * Classify one reply once, first match wins (H1 to H7). `reply` is undefined when the process could not be run at all.
+ * A directive that fails the schema, the matrix, or its binding is `malformed`: treated exactly as no directive.
+ */
+export function classifyReply(reply: Reply | undefined, state: SessionState, binding: Binding, offered: string[], gentleActor = false): Classified {
+  if (!reply || reply.timedOut) return { state: 'transport_error', detail: reply?.timedOut ? 'route timed out' : 'route could not be run' }
+  const text = `${reply.stdout ?? ''}\n${reply.stderr ?? ''}`
+  if (reply.exitCode !== 0 && /Unknown option/.test(text)) return { state: 'protocol_unsupported', detail: 'the core does not know the negotiation flags' }
+  if (reply.exitCode !== 0) return { state: 'transport_error', detail: `route exited ${reply.exitCode}` }
+  if (!(reply.stdout ?? '').trim()) return { state: 'transport_error', detail: 'route printed nothing' }
+  let value: any
+  try { value = JSON.parse(String(reply.stdout).trim()) } catch { return { state: 'malformed', detail: 'route output is not JSON' } }
+  if (!isObject(value)) return { state: 'malformed', detail: 'route output is not an object' }
+  if (value.schema === LAUNCH_ENVELOPE_V1) {
+    if (value.state === 'protocol_unsupported') return { state: 'protocol_unsupported', detail: 'the core does not support the offered protocol' }
+    if (!['contract_inactive', 'contract_corrupt'].includes(value.state)) return { state: 'malformed', detail: 'unknown envelope state' }
+    if (value.protocolVersion !== LAUNCH_DIRECTIVE_V1 || !offered.includes(value.protocolVersion)) return { state: 'negotiation_incomplete', detail: 'the envelope names no negotiated protocol version' }
+    // An envelope answering another session or attempt authorizes nothing, not even a return to legacy.
+    if (value.sessionId !== binding.sessionId || value.attemptId !== binding.attemptId) return { state: 'malformed', detail: 'envelope is for another session or attempt' }
+    return value.state === 'contract_corrupt' ? { state: 'envelope_corrupt', detail: 'the core reports a corrupt contract' } : { state: 'envelope_inactive', detail: 'the core reports the contract inactive' }
+  }
+  if (value.schema !== LAUNCH_DIRECTIVE_V1) return { state: 'malformed', detail: 'route output has no negotiated schema' }
+  const checked = validateDirective(value)
+  if (!checked.valid) return { state: 'malformed', detail: `invalid directive: ${checked.errors[0]}` }
+  const directive = value as Directive
+  const unbound = bindingError(state, directive.stamps, binding)
+  if (unbound) return { state: 'malformed', detail: unbound }
+  // Rule A: a gentle-ai actor is never rewritten, so a redirect for one is not a combination the hook can apply.
+  if (gentleActor && directive.action === 'redirect') return { state: 'malformed', detail: 'a redirect for a gentle-ai actor is not applicable' }
+  return { state: 'valid_directive', directive }
+}
+
+// ---- Stage 1 (local effective state) and stage 2 (transport rows) -------------------------------------------------------
+
+export type FileState = 'absent' | 'corrupt' | 'disabled' | 'enabled_effective' | 'enabled_not_effective'
+export type Stage1 = 'S1' | 'S2' | 'S3' | 'S4' | 'S5' | 'S6' | 'S7'
+
+/** First match wins. Corrupt is never disabled: S2 precedes S3 and a disabled file with an envelope_corrupt channel is S2. */
+export function stage1(channel: ChannelState, file: FileState, cachedCurrent: boolean): Stage1 {
+  if (file === 'disabled' && channel !== 'envelope_corrupt') return 'S1'
+  if (channel === 'envelope_corrupt' || file === 'corrupt') return 'S2'
+  if (file === 'enabled_effective') return 'S3'
+  if (file === 'enabled_not_effective') return cachedCurrent ? 'S4' : 'S5'
+  return cachedCurrent ? 'S6' : 'S7'
+}
+
+export type Transport = { row: 'X1' | 'X2' | 'X3' | 'X4' | 'X5' | 'X6' | 'X7', action: 'keep' | 'deny', code?: string, detail: string }
+
+/** TR is a task-marked reviewer by the facts the hook has; K is a known confirmed restriction on the original provider. First match wins. */
+export function stage2(state: Stage1, tr: boolean, k: boolean): Transport {
+  if (state === 'S1') return { row: 'X1', action: 'keep', detail: 'the contract is disabled: legacy launch' }
+  if (tr && state === 'S3') return { row: 'X2', action: 'deny', code: 'ADMISSION_UNAVAILABLE', detail: 'admission is active but the Router gave no decision for this launch; it was not evaluated' }
+  if (tr && state === 'S2') return { row: 'X3', action: 'deny', code: 'ADMISSION_STATE_UNKNOWN', detail: 'the admission contract is corrupt or unreadable; this launch was not evaluated' }
+  if (tr && state === 'S6') return { row: 'X4', action: 'deny', code: 'ADMISSION_STATE_UNKNOWN', detail: 'admission was active recently but its state cannot be read now; this launch was not evaluated' }
+  if (tr && state === 'S4') return { row: 'X5', action: 'deny', code: 'ADMISSION_STATE_UNKNOWN', detail: 'admission evidence conflicts (recent active directive, contract not effective); this launch was not evaluated' }
+  if (k) return { row: 'X6', action: 'deny', code: 'WAIT_FOR_AVAILABLE_PROVIDER', detail: 'the original provider has a confirmed restriction and the Router gave no decision; waiting' }
+  return { row: 'X7', action: 'keep', detail: 'no valid directive and nothing restricts this launch: launched unchanged, no credit' }
+}
+
+/** Map `kairo team admission status --json [--launch-protocol V]` to a file state. A failed query is corrupt: never disabled, never absent. */
+export function fileStateFromStatus(reply: Reply | undefined, negotiatedStatus: boolean): FileState {
+  if (!reply || reply.timedOut || reply.exitCode !== 0) return 'corrupt'
+  let value: any
+  try { value = JSON.parse(String(reply.stdout).trim()) } catch { return 'corrupt' }
+  if (!isObject(value) || value.action !== 'status') return 'corrupt'
+  if (value.state === 'invalid') return 'corrupt'
+  if (value.state === 'inactive') return value.reason === 'absent' ? 'absent' : value.reason === 'disabled' ? 'disabled' : 'corrupt'
+  if (value.state !== 'active') return 'corrupt'
+  // The plain status (an older core) never shows an activation record, so an enabled file there is configured, not effective.
+  if (!negotiatedStatus || value.schema !== ADMISSION_STATE_V1) return 'enabled_not_effective'
+  return value.effective === true && isObject(value.activation) && strings(value.activation.protocolVersions) && value.activation.protocolVersions.includes(LAUNCH_DIRECTIVE_V1)
+    && strings(value.activation.consumers) && value.activation.consumers.includes('hook') ? 'enabled_effective' : 'enabled_not_effective'
+}
+
+// ---- The single applicator ----------------------------------------------------------------------------------------------
+
+export type Applied<I> =
+  | { action: 'deny', code: string, text: string }
+  | { action: 'keep', input: I }
+  | { action: 'redirect', input: I, target: Target }
+
+const denyWords: Record<string, string> = {
+  WAIT_FOR_AVAILABLE_PROVIDER: 'no eligible provider is available now; the launch waits',
+  WAIT_FOR_INDEPENDENT_REVIEW: 'no provider is independent of the task\'s authors; the review waits',
+  ADMISSION_UNAVAILABLE: 'this launch cannot be admitted for its task without a current decision',
+  MODEL_UNREPRESENTABLE: 'the requested model cannot be mapped to a qualified candidate',
+  ELIGIBILITY_FAILURE: 'eligibility could not be evaluated',
+}
+
+/**
+ * The only function that changes a launch from a directive, for every attempt kind. deny denies; keep returns the input
+ * unchanged; redirect rewrites it through `rewrite`, which must realize EXACTLY the target provider and model or return
+ * undefined, in which case the launch waits (denied with the reason) and no other model runs for convenience.
+ * It holds no provider, score, exclusion or exhaustion logic.
+ */
+export function applyDirective<I>(directive: Directive, launchInput: I, rewrite: (target: Target) => I | undefined): Applied<I> {
+  if (directive.action === 'deny') {
+    return { action: 'deny', code: directive.reasonCode, text: `Kairo admission denied this launch (${directive.reasonCode}, ${directive.row}): ${denyWords[directive.reasonCode] ?? 'denied by the Router'}` }
+  }
+  if (directive.action === 'keep') return { action: 'keep', input: launchInput }
+  const target = directive.target as Target
+  const rewritten = rewrite(target)
+  if (rewritten === undefined) {
+    return { action: 'deny', code: 'TARGET_UNREPRESENTABLE', text: `Kairo could not launch the routed target ${target.provider}/${target.model ?? 'unknown'} exactly (${directive.row}); it waits and no other model was substituted` }
+  }
+  return { action: 'redirect', input: rewritten, target }
+}
+
+/** The text of a transport-row denial. It never claims the core evaluated the task. */
+export const transportDenial = (t: Transport) => `Kairo admission denied this launch (${t.code}, ${t.row}): ${t.detail}`
+
+/** Facts the hook declares to the core. It declares facts and never conclusions. */
+export function launchFacts(input: { agent: string, originalProvider: string, model?: string, sessionId: string, attemptId: string, taskId?: string,
+  attemptKind: 'initial' | 'handover' | 'fallback' | 'retry', handover?: { priorProvider: string, priorModel?: string, failureCategory: string, attempt: number, budget: number }, cached: CachedRestriction[] }) {
+  return {
+    agent: input.agent, originalProvider: input.originalProvider, ...(input.model ? { model: input.model } : {}), sessionId: input.sessionId, attemptId: input.attemptId,
+    ...(input.taskId !== undefined ? { task: { id: input.taskId } } : {}), attemptKind: input.attemptKind,
+    ...(input.handover ? { handover: input.handover } : {}), ...(input.cached.length ? { cachedRestrictions: input.cached } : {}),
+  }
+}

@@ -1,0 +1,157 @@
+import { expect, test } from 'claude-code/testing'
+import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, applyDirective, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, newSessionState, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
+import type { ChannelState, Directive, FileState } from './launch-protocol'
+
+const NOW = Date.parse('2026-11-09T12:00:00.000Z')
+const iso = (offset: number) => new Date(NOW + offset).toISOString()
+const binding = { sessionId: 'sess-1', attemptId: 'attempt-1', now: NOW }
+const stamps = (extra = {}) => ({ projectKey: 'abcd1234abcd1234', sessionId: 'sess-1', attemptId: 'attempt-1', protocolVersion: LAUNCH_DIRECTIVE_V1, issuedAt: iso(-1000), expiresAt: iso(299_000), ...extra })
+const p14 = (extra: Record<string, unknown> = {}): Directive => ({
+  schema: LAUNCH_DIRECTIVE_V1, row: 'P14', action: 'redirect', target: { provider: 'codex', model: 'sol', agent: null, effort: null }, reasonCode: 'ROUTED_OPERATIONAL', id: 'dir-p14',
+  identity: { state: 'unlinked', taskId: null, admissionBound: false }, qualification: { state: 'ok', qualified: ['codex', 'claude'], s5Excluded: [], eligible: ['codex', 'claude'] },
+  restrictions: { exhaustionRead: 'ok', ignored: [], confirmed: [] }, credit: { selection: 'none', independence: 'none' }, routing: { ledger: 'operational', trace: 'operational' }, traceClass: 'operational',
+  attempt: { kind: 'initial', replacementAllowed: true }, activation: { state: 'effective', protocolVersions: [LAUNCH_DIRECTIVE_V1], consumers: ['hook', 'team-exec', 'service-route'] }, stamps: stamps(), ...extra,
+}) as Directive
+const keep = (): Directive => ({ ...p14(), row: 'P15', action: 'keep', reasonCode: 'CONTINUITY_KEEP', routing: { ledger: 'continuity', trace: 'continuity' }, traceClass: 'continuity', target: undefined }) as Directive
+const stdout = (value: unknown) => ({ exitCode: 0, stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '', timedOut: false })
+const classify = (reply: any, state = newSessionState('sess-1')) => classifyReply(reply, state, binding, [LAUNCH_DIRECTIVE_V1])
+const envelope = (state: string, extra = {}) => ({ schema: LAUNCH_ENVELOPE_V1, state, protocolVersion: LAUNCH_DIRECTIVE_V1, sessionId: 'sess-1', attemptId: 'attempt-1', ...extra })
+
+test('a well-formed bound directive is valid; the closed matrix and per-row invariants reject every tamper', () => {
+  expect(validateDirective(p14()).valid).toBe(true)
+  expect(validateDirective(keep()).valid).toBe(true)
+  const tampers: Array<[string, Record<string, unknown>]> = [
+    ['credit on an operational row', { credit: { selection: 'provisional', independence: 'provisional' } }], ['row lie', { row: 'P12' }], ['unknown row', { row: 'P99' }],
+    ['reason does not match', { reasonCode: 'CONTINUITY_KEEP' }], ['target missing on redirect', { target: undefined }], ['target outside eligible', { target: { provider: 'opencode', model: 'x' } }],
+    ['attempt stamp is a number', { stamps: stamps({ attemptId: 5 }) }], ['window inverted', { stamps: stamps({ expiresAt: iso(-5000) }) }], ['extra key', { extra: true }],
+    ['activation pending', { activation: { state: 'pending', protocolVersions: [], consumers: [] } }], ['eligible lists a restricted provider', { restrictions: { exhaustionRead: 'ok', ignored: [], confirmed: [{ provider: 'codex', source: 'marker', verified: true, expiresAt: iso(1000) }] } }],
+  ]
+  for (const [name, change] of tampers) expect(validateDirective({ ...p14(), ...change }).valid).toBe(false)
+})
+
+test('classification: every reply lands in exactly one channel state', () => {
+  expect(classify(undefined).state).toBe('transport_error')
+  expect(classify({ exitCode: 0, stdout: '', stderr: '', timedOut: true }).state).toBe('transport_error')
+  expect(classify({ exitCode: 137, stdout: '', stderr: 'killed', timedOut: false }).state).toBe('transport_error')
+  expect(classify(stdout('')).state).toBe('transport_error')
+  expect(classify({ exitCode: 1, stdout: 'Unknown option "--launch-protocol"', stderr: '', timedOut: false }).state).toBe('protocol_unsupported')
+  expect(classify(stdout('not json')).state).toBe('malformed')
+  expect(classify(stdout('[]')).state).toBe('malformed')
+  expect(classify(stdout({ schema: 'kairo.launch-directive/v9' })).state).toBe('malformed')
+  expect(classify(stdout(envelope('protocol_unsupported'))).state).toBe('protocol_unsupported')
+  expect(classify(stdout(envelope('contract_inactive', { protocolVersion: null }))).state).toBe('negotiation_incomplete')
+  expect(classify(stdout(envelope('contract_corrupt'))).state).toBe('envelope_corrupt')
+  expect(classify(stdout(envelope('contract_inactive'))).state).toBe('envelope_inactive')
+  expect(classify(stdout(envelope('something_else'))).state).toBe('malformed')
+  expect(classify(stdout(p14())).state).toBe('valid_directive')
+})
+
+test('binding: another session, attempt, project, an expired, future or too long window and a reuse are rejected', () => {
+  const state = newSessionState('sess-1')
+  expect(bindingError(state, stamps(), binding)).toBeUndefined()
+  expect(bindingError(state, stamps({ sessionId: 'sess-2' }), binding)).toMatch(/another session/)
+  expect(bindingError(state, stamps({ attemptId: 'attempt-2' }), binding)).toMatch(/another attempt/)
+  expect(bindingError(state, stamps({ attemptId: null }), binding)).toMatch(/another attempt/)
+  expect(bindingError(state, stamps({ expiresAt: iso(-1) }), binding)).toMatch(/expired/)
+  expect(bindingError(state, stamps({ issuedAt: iso(600_000), expiresAt: iso(900_000) }), binding)).toMatch(/future/)
+  expect(bindingError(state, stamps({ expiresAt: iso(86_400_000) }), binding)).toMatch(/window/)
+  state.projectKey = 'abcd1234abcd1234'
+  expect(bindingError(state, stamps({ projectKey: 'ffffffffffffffff' }), binding)).toMatch(/another project/)
+  state.used.add('attempt-1')
+  expect(bindingError(state, stamps(), binding)).toMatch(/already applied/)
+  expect(classify(stdout(p14()), state).state).toBe('malformed')
+})
+
+test('a redirect for a gentle-ai actor is not applicable', () => {
+  expect(classifyReply(stdout(p14()), newSessionState('sess-1'), binding, [LAUNCH_DIRECTIVE_V1], true).state).toBe('malformed')
+  expect(classifyReply(stdout(keep()), newSessionState('sess-1'), binding, [LAUNCH_DIRECTIVE_V1], true).state).toBe('valid_directive')
+})
+
+test('stage 1 and stage 2: every input reaches exactly one state and one row, and only X1 can drop a known restriction', () => {
+  const channels: ChannelState[] = ['transport_error', 'malformed', 'protocol_unsupported', 'negotiation_incomplete', 'envelope_corrupt']
+  const files: FileState[] = ['absent', 'corrupt', 'disabled', 'enabled_effective', 'enabled_not_effective']
+  let combinations = 0
+  for (const channel of channels) for (const file of files) for (const cached of [false, true]) for (const tr of [false, true]) for (const k of [false, true]) {
+    combinations++
+    const state = stage1(channel, file, cached)
+    expect(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7']).toContain(state)
+    const row = stage2(state, tr, k)
+    if (k && row.row !== 'X1') expect(row.action).toBe('deny')
+    if (state === 'S1') expect(row.row).toBe('X1')
+    if (row.row === 'X7') expect(k && state !== 'S1').toBe(false)
+    if (row.action === 'deny' && !tr) expect(row.row).toBe('X6')
+    expect(stage2(state, tr, k)).toEqual(row)
+  }
+  expect(combinations).toBe(5 * 5 * 2 * 2 * 2)
+})
+
+test('stage tables: the exact S1 to S7 and X1 to X7 cells', () => {
+  expect(stage1('transport_error', 'disabled', false)).toBe('S1')
+  expect(stage1('envelope_corrupt', 'disabled', false)).toBe('S2')
+  expect(stage1('transport_error', 'corrupt', true)).toBe('S2')
+  expect(stage1('malformed', 'enabled_effective', true)).toBe('S3')
+  expect(stage1('malformed', 'enabled_not_effective', true)).toBe('S4')
+  expect(stage1('malformed', 'enabled_not_effective', false)).toBe('S5')
+  expect(stage1('malformed', 'absent', true)).toBe('S6')
+  expect(stage1('malformed', 'absent', false)).toBe('S7')
+  expect(stage2('S1', true, true).row).toBe('X1')
+  expect(stage2('S3', true, false)).toMatchObject({ row: 'X2', action: 'deny', code: 'ADMISSION_UNAVAILABLE' })
+  expect(stage2('S2', true, false)).toMatchObject({ row: 'X3', code: 'ADMISSION_STATE_UNKNOWN' })
+  expect(stage2('S6', true, false)).toMatchObject({ row: 'X4', code: 'ADMISSION_STATE_UNKNOWN' })
+  expect(stage2('S4', true, false)).toMatchObject({ row: 'X5', code: 'ADMISSION_STATE_UNKNOWN' })
+  expect(stage2('S3', true, true).row).toBe('X2')
+  expect(stage2('S3', false, true)).toMatchObject({ row: 'X6', code: 'WAIT_FOR_AVAILABLE_PROVIDER' })
+  for (const s of ['S5', 'S7'] as const) expect(stage2(s, true, false)).toMatchObject({ row: 'X7', action: 'keep' })
+  expect(stage2('S3', false, false).row).toBe('X7')
+})
+
+test('the file state comes from the core status: a failed query is corrupt, never disabled or absent', () => {
+  const status = (value: unknown) => stdout(value)
+  expect(fileStateFromStatus(undefined, true)).toBe('corrupt')
+  expect(fileStateFromStatus({ exitCode: 1, stdout: '', stderr: '', timedOut: false }, true)).toBe('corrupt')
+  expect(fileStateFromStatus(status('nope'), true)).toBe('corrupt')
+  expect(fileStateFromStatus(status({ action: 'status', state: 'invalid', reason: 'corrupt' }), true)).toBe('corrupt')
+  expect(fileStateFromStatus(status({ action: 'status', state: 'inactive', reason: 'absent' }), true)).toBe('absent')
+  expect(fileStateFromStatus(status({ action: 'status', state: 'inactive', reason: 'disabled' }), true)).toBe('disabled')
+  const effective = { schema: 'kairo.admission-state/v1', action: 'status', state: 'active', effective: true, activation: { protocolVersions: [LAUNCH_DIRECTIVE_V1], consumers: ['hook'] } }
+  expect(fileStateFromStatus(status(effective), true)).toBe('enabled_effective')
+  expect(fileStateFromStatus(status({ ...effective, effective: false }), true)).toBe('enabled_not_effective')
+  expect(fileStateFromStatus(status({ ...effective, activation: { protocolVersions: [], consumers: ['hook'] } }), true)).toBe('enabled_not_effective')
+  expect(fileStateFromStatus(status({ action: 'status', state: 'active', reason: 'enabled' }), false)).toBe('enabled_not_effective')
+})
+
+test('learning a directive: bound project, cached restrictions only from verified core markers, expiry never extended', () => {
+  const state = newSessionState('sess-1')
+  const withMarker = (expiresAt: string, exhaustionRead = 'ok') => p14({ restrictions: { exhaustionRead, ignored: [], confirmed: [{ provider: 'codex', source: 'marker', verified: true, expiresAt }] }, qualification: { state: 'ok', qualified: ['codex', 'claude'], s5Excluded: [], eligible: ['claude'] }, target: { provider: 'claude', model: 'sonnet', agent: null, effort: null } })
+  learnDirective(state, withMarker(iso(1_800_000)), NOW)
+  expect(state.projectKey).toBe('abcd1234abcd1234')
+  expect(cachedDirectiveCurrent(state, NOW)).toBe(true)
+  expect(cachedDirectiveCurrent(state, NOW + 400_000)).toBe(false)
+  expect(restrictionKnown(state, 'codex', NOW)).toBe(true)
+  expect(restrictionKnown(state, 'claude', NOW)).toBe(false)
+  expect(cachedRestrictions(state, NOW)[0].expiresAt).toBe(iso(1_800_000))
+  // Re-reading never renews: later the same record still carries the core's expiry, and past it, nothing is declared.
+  expect(cachedRestrictions(state, NOW + 900_000)[0].expiresAt).toBe(iso(1_800_000))
+  expect(cachedRestrictions(state, NOW + 1_900_000)).toEqual([])
+  // A readable source that lists nothing replaces the cache; an unreadable one keeps what is still current.
+  learnDirective(state, p14({ restrictions: { exhaustionRead: 'unreadable', ignored: [], confirmed: [] } , row: 'P13', action: 'keep', reasonCode: 'EXHAUSTION_UNKNOWN', routing: { ledger: 'continuity', trace: 'continuity' }, traceClass: 'continuity', target: undefined }), NOW + 1000)
+  expect(restrictionKnown(state, 'codex', NOW + 1000)).toBe(true)
+  learnDirective(state, p14(), NOW + 2000)
+  expect(restrictionKnown(state, 'codex', NOW + 2000)).toBe(false)
+  // A marker beyond the five hour core window, or from an unverified source, is never carried.
+  const far = newSessionState('sess-1')
+  learnDirective(far, withMarker(iso(6 * 3600_000)), NOW)
+  expect(cachedRestrictions(far, NOW)).toEqual([])
+})
+
+test('applyDirective: deny denies, keep returns the input, redirect rewrites exactly the target or waits', () => {
+  const input = { subagent_type: 'team-builder' }
+  const denied = applyDirective({ ...p14(), row: 'P16', action: 'deny', reasonCode: 'WAIT_FOR_AVAILABLE_PROVIDER', routing: { ledger: 'none', trace: 'denied' }, traceClass: 'denied', target: undefined } as Directive, input, () => { throw new Error('no rewrite on deny') })
+  expect(denied).toMatchObject({ action: 'deny', code: 'WAIT_FOR_AVAILABLE_PROVIDER' })
+  expect(applyDirective(keep(), input, () => { throw new Error('no rewrite on keep') })).toEqual({ action: 'keep', input })
+  const redirected = applyDirective(p14(), input, target => ({ subagent_type: `kairo-${target.provider}` }))
+  expect(redirected).toMatchObject({ action: 'redirect', input: { subagent_type: 'kairo-codex' } })
+  const unrepresentable = applyDirective(p14(), input, () => undefined)
+  expect(unrepresentable).toMatchObject({ action: 'deny', code: 'TARGET_UNREPRESENTABLE' })
+  expect((unrepresentable as { text: string }).text).toContain('no other model was substituted')
+})

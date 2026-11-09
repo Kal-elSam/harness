@@ -1,5 +1,7 @@
 import type { Register, EngineInterface } from 'claude-code'
 import { PANE, registerPane, setPane } from './pane'
+import { LAUNCH_DIRECTIVE_V1, applyDirective, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, transportDenial } from './launch-protocol'
+import type { Classified, Directive, Reply, SessionState, Target } from './launch-protocol'
 
 type Route = { excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
 
@@ -503,7 +505,18 @@ function launchLabel(route: Route, launched: { subagent_type?: string, prompt?: 
 /** Engine modes the spinner knows; with nothing real to name it shows no word, only time and tokens. */
 const spinnerModes = new Set(['thinking', 'requesting', 'responding', 'tool-input', 'tool-use'])
 
-/** Claude Code is one routing host; provider selection belongs to Kairo. */
+const newRandomId = () => globalThis.crypto?.randomUUID?.() ?? `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+
+/**
+ * Claude Code is one routing host; provider selection belongs to Kairo.
+ *
+ * Core-hook protocol (options.launchProtocol === true, off by default until the coordinated activation): the launch asks the
+ * core with --launch-protocol and applies the returned directive through applyDirective(), the only place that changes a launch
+ * from a decision. Every legacy decision site below (explicitModelVerdict, admissionRefusal, the excluded/exhausted rejection,
+ * nextCandidate, the pacing downgrade, the model alias fallback and the gentle-owned bypass) stays byte-identical and runs ONLY
+ * on the legacy path: protocol off, a contract_inactive envelope, a disabled contract (X1) or an older core. With a valid
+ * directive none of them runs.
+ */
 export const register: Register = (on, options = {}) => {
   let pacing: Pacing | undefined
   const checkpointGate = { busy: false }
@@ -519,6 +532,9 @@ export const register: Register = (on, options = {}) => {
   const finishedTranscripts = new Map<string, string>()
   // task+agent -> expiry of the hook's memory of an active-contract route response for a linked Reviewer (S100).
   const admissionState = new Map<string, number>()
+  // Core-hook protocol state (kairo.launch-directive/v1): session id, bound project key, single-use attempts, cached restrictions.
+  // Only used when the hook negotiates (options.launchProtocol === true); reset with the session.
+  let protocol: SessionState = newSessionState(newRandomId())
   const runningText = () => {
     const items = [...running.values()]
     return items.length ? items.slice(0, 3).join(' | ') + (items.length > 3 ? ` | +${items.length - 3} more` : '') : undefined
@@ -602,6 +618,7 @@ export const register: Register = (on, options = {}) => {
     spinning.clear()
     background.clear()
     admissionState.clear()
+    protocol = newSessionState(newRandomId())
     shownFingerprint = undefined
     planRows = []
     return next(e)
@@ -714,11 +731,67 @@ export const register: Register = (on, options = {}) => {
           .then(result => { if (result.timedOut || result.exitCode !== 0) failed() }).catch(failed)
       } catch { failed() }
     }
+    const newTraceId = newRandomId
+    // Allocate before constructing a wrapper so hook and executor share identity. It is also this launch's attempt id.
+    const launchTraceId = newTraceId()
+    const location = cwd ? ['--cwd', cwd] : []
+    const taskId = taskMarker(e.prompt)
+    const clockNow = async (): Promise<number> => {
+      try { const at = await $.clock.now(); if (typeof at === 'number' && Number.isFinite(at)) return at } catch { /* fall back to the process clock */ }
+      return Date.now()
+    }
+    const gentleName = gentleActors.has(e.subagent_type ?? '')
+    // ---- Negotiated path (core-hook protocol). Declares facts, receives one directive, classifies, binds, never decides. ----
+    type Negotiated = { kind: 'legacy' } | { kind: 'directive', directive: Directive } | { kind: 'deny', code: string, text: string, row: string } | { kind: 'unchanged', row: string, detail: string }
+    const askCore = async (attemptKind: 'initial' | 'handover', attemptId: string, extra: { model?: string, handover?: { priorProvider: string, priorModel?: string, failureCategory: string, attempt: number, budget: number } } = {}): Promise<{ classified: Classified, now: number }> => {
+      const now = await clockNow()
+      const facts = launchFacts({ agent: e.subagent_type as string, originalProvider: agentProvider(e.subagent_type), model: extra.model, sessionId: protocol.sessionId, attemptId, taskId, attemptKind,
+        handover: extra.handover, cached: cachedRestrictions(protocol, now) })
+      let reply: Reply | undefined
+      try {
+        reply = await bounded(() => $.process.run(['kairo', 'team', 'route', '--agent', e.subagent_type as string, ...location, '--json', '--host', 'claude-code',
+          '--launch-protocol', LAUNCH_DIRECTIVE_V1, '--launch-facts', JSON.stringify(facts)], { timeoutMs: 2000 }))
+      } catch { reply = undefined }
+      return { classified: classifyReply(reply, protocol, { sessionId: protocol.sessionId, attemptId, now }, [LAUNCH_DIRECTIVE_V1], gentleName), now }
+    }
+    // No valid directive: stage 1 (local state S1 to S7) then stage 2 (rows X1 to X7), from facts this hook has. The file state comes
+    // from the core's own read of the canonical contract (the hook cannot derive the project key), never from a path in the prompt.
+    const resolveNegotiation = async (classified: Classified, now: number): Promise<Negotiated> => {
+      if (classified.state === 'valid_directive') return { kind: 'directive', directive: classified.directive }
+      if (classified.state === 'envelope_inactive') return { kind: 'legacy' }
+      const olderCore = classified.state === 'protocol_unsupported'
+      let status: Reply | undefined
+      try { status = await bounded(() => $.process.run(['kairo', 'team', 'admission', 'status', '--json', ...location, ...(olderCore ? [] : ['--launch-protocol', LAUNCH_DIRECTIVE_V1])], { timeoutMs: 2000 })) } catch { status = undefined }
+      const state = stage1(classified.state, fileStateFromStatus(status, !olderCore), cachedDirectiveCurrent(protocol, now))
+      const reviewer = taskId !== undefined && (e.subagent_type ?? '').startsWith('review-')
+      const row = stage2(state, reviewer, restrictionKnown(protocol, agentProvider(e.subagent_type), now))
+      if (row.action === 'deny') return { kind: 'deny', code: row.code as string, text: transportDenial(row), row: row.row }
+      if (row.row === 'X1' || olderCore) return { kind: 'legacy' }
+      return { kind: 'unchanged', row: row.row, detail: `${classified.state} (${classified.detail}); ${row.detail}` }
+    }
+    const consume = (directive: Directive, attemptId: string, now: number) => { protocol.used.add(attemptId); learnDirective(protocol, directive, now) }
+    let proto: Negotiated | undefined
+    if (options.launchProtocol === true && typeof e.subagent_type === 'string' && e.subagent_type) {
+      const explicit = typeof e.model === 'string' && e.model && vendor(e.subagent_type) === 'claude' ? e.model : undefined
+      const { classified, now } = await askCore('initial', launchTraceId, { model: explicit })
+      proto = await resolveNegotiation(classified, now)
+      if (proto.kind === 'directive') consume(proto.directive, launchTraceId, now)
+    }
+    const directed = proto?.kind === 'directive' || proto?.kind === 'unchanged'
+    const denyTrace = (code: string, text: string) => trace(() => ({ source: 'hook', agent: e.subagent_type, taskId, admissionContract: 1, routingDecision: { kind: 'denied', code, reason: text },
+      effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
+    if (proto?.kind === 'deny') { denyTrace(proto.code, proto.text); return { deny: proto.text } }
+    if (proto?.kind === 'directive' && proto.directive.action === 'deny') {
+      const applied = applyDirective(proto.directive, e, () => undefined)
+      if (applied.action === 'deny') { denyTrace(applied.code, applied.text); return { deny: applied.text } }
+    }
     // A gentle-ai name keeps its unchanged pass-through (S97 OD-U-4): no routing, no rewrite, no accounting. The name is an
     // unauthenticated claim, so the one fire-and-forget trace row says so: governance observable, no credit, no Reviewer status.
-    if (gentleActors.has(e.subagent_type ?? '')) {
+    // With a directive the core already applied P3 to P12g (never a redirect); the launch is still the unchanged input.
+    if (gentleName) {
       trace(() => ({ source: 'hook', agent: e.subagent_type, taskId: taskMarker(e.prompt), nameClaim: true,
-        routingDecision: { kind: 'caller_selected', code: 'GENTLE_NAME_CLAIM', reason: 'unauthenticated gentle-ai name claim; launched unchanged, not routed, no credit' },
+        routingDecision: { kind: 'caller_selected', code: proto?.kind === 'directive' ? proto.directive.reasonCode : 'GENTLE_NAME_CLAIM',
+          reason: proto?.kind === 'directive' ? `directive ${proto.directive.row}: launched unchanged, no credit` : 'unauthenticated gentle-ai name claim; launched unchanged, not routed, no credit' },
         effectiveLaunch: { agent: e.subagent_type, provider: vendor(e.subagent_type ?? ''), evidence: 'unknown' } }))
       return next(e)
     }
@@ -726,10 +799,6 @@ export const register: Register = (on, options = {}) => {
       const denial = await agentDenial($, e.subagent_type, cwd)
       if (denial) { trace(() => ({ source: 'hook', agent: e.subagent_type, routingDecision: { kind: 'denied', reason: denial }, effectiveLaunch: { evidence: 'unknown' } })); return { deny: denial } }
     }
-    const newTraceId = () => globalThis.crypto?.randomUUID?.() ?? `trace-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-    // Allocate before constructing a wrapper so hook and executor share identity.
-    const launchTraceId = newTraceId()
-    const location = cwd ? ['--cwd', cwd] : []
     if (e.subagent_type) {
       ownModels.delete(e.subagent_type)
       try {
@@ -748,15 +817,10 @@ export const register: Register = (on, options = {}) => {
     const toast = (text: string) => {
       try { $.ui.toast(`kairo-router: ${text}`) } catch { /* Notifications must not block work. */ }
     }
-    const taskId = taskMarker(e.prompt)
     const taskArgs = taskId === undefined ? [] : [`--task-id=${taskId}`]
     // Hook-held admission memory (S100). Keyed by task and agent; filled only from an active-contract route response that
     // names a linked Reviewer, so nothing from the prompt or the model can create it.
     const stateKey = taskId === undefined || !e.subagent_type ? undefined : `${taskId}\u0000${e.subagent_type}`
-    const clockNow = async (): Promise<number> => {
-      try { const at = await $.clock.now(); if (typeof at === 'number' && Number.isFinite(at)) return at } catch { /* fall back to the process clock */ }
-      return Date.now()
-    }
     const noteAdmission = async (body: any) => {
       if (!stateKey) return
       const linkedReviewer = body.admissionContract === 'active' && body.taskId === taskId && Array.isArray(body.excludedProviders)
@@ -884,7 +948,27 @@ export const register: Register = (on, options = {}) => {
     let input = e
     // The provider the launch would reach when the route attempt fails after naming one.
     let intended: string | undefined
-    try {
+    // A launch target from a directive. The route-shaped record only feeds the shared launch plumbing (wrapper, alias, accounting).
+    const routeOf = (target: Target): Route => ({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent ?? undefined, targetModel: target.model ?? '' })
+    // The launch that realizes EXACTLY the target provider and model, or undefined: no other model runs for convenience.
+    const directiveInput = (target: Target, executionId: string, prompt = e.prompt) => {
+      const wanted = routeOf(target)
+      if (!canLaunch(wanted) || (wanted.provider === 'claude' && !claudeModelAlias(wanted.targetModel))) return undefined
+      return routedInput(wanted, executionId, prompt)
+    }
+    if (proto?.kind === 'directive') {
+      const applied = applyDirective(proto.directive, e, target => directiveInput(target, launchTraceId))
+      if (applied.action === 'deny') { denyTrace(applied.code, applied.text); return { deny: applied.text } }
+      if (applied.action === 'redirect') {
+        route = routeOf(applied.target); input = applied.input
+        rawRoute = { decision: proto.directive.reasonCode, provider: route.provider, targetModel: route.targetModel, why: `directive ${proto.directive.row}` }
+      }
+      else routeError = `directive ${proto.directive.row} ${proto.directive.reasonCode}: launched unchanged, no credit`
+    } else if (proto?.kind === 'unchanged') {
+      routeError = `${proto.row}: ${proto.detail}`
+      if (!warned) { warned = true; toast(routeError) }
+    }
+    if (!directed) try {
       let selected: Route | undefined
       // The orchestrator's explicit Claude model wins while the route's pool shows it is qualified and eligible.
       if (typeof e.model === 'string' && e.model && vendor(e.subagent_type!) === 'claude') {
@@ -1079,11 +1163,31 @@ export const register: Register = (on, options = {}) => {
       throw new Error('no other qualified candidate')
     }
 
+    // The handover attempt has its own id before it asks, because a directive is bound to one attempt.
+    const resumedTraceId = newTraceId()
+    const retryPrompt = `Previous ${stopped.provider} provider ${verb}. Continue from the current working tree state; do not redo finished work.\n\n${e.prompt ?? ''}`
+    // Under a directive a replacement is a NEW decision (attempt kind handover). keep or deny, or a contract that allows no
+    // replacement (an independent review), means no replacement launch: a finished attempt is never re-run.
+    const directiveReplacement = async (): Promise<Route> => {
+      const handover = { priorProvider: route!.provider, priorModel: route!.targetModel, failureCategory: exhausted ? 'capacity' : 'provider_error', attempt: 1, budget: 1 }
+      const { classified, now } = await askCore('handover', resumedTraceId, { handover })
+      const decided = await resolveNegotiation(classified, now)
+      if (decided.kind !== 'directive') throw new Error(decided.kind === 'deny' ? decided.text : 'no valid directive for the handover')
+      consume(decided.directive, resumedTraceId, now)
+      if (!decided.directive.attempt.replacementAllowed) throw new Error('the admission contract allows no automatic replacement for this launch')
+      const applied = applyDirective(decided.directive, e, target => directiveInput(target, resumedTraceId, retryPrompt))
+      if (applied.action === 'deny') throw new Error(applied.text)
+      if (applied.action === 'keep') throw new Error(`the Router kept the launch (${decided.directive.row}); no replacement`)
+      const replacementRoute = routeOf(applied.target)
+      if (replacementRoute.provider === route!.provider && replacementRoute.targetModel === route!.targetModel) throw new Error('the Router offered no different launch target')
+      return replacementRoute
+    }
     let replacement: Route
     try {
       // This marker must be durable before routing, unlike ordinary accounting.
       await traceOutcome(launchTraceId, exhausted ? 'exhausted' : 'failed', () => recordOutcome(route!, input.subagent_type, launchTraceId, exhausted ? 'exhausted' : 'failed', stopped.reason))
-      if (exhausted) {
+      if (proto?.kind === 'directive') replacement = await directiveReplacement()
+      else if (exhausted) {
         replacement = await readRoute()
         if (!canLaunch(replacement) || forbidden(replacement) || replacement.provider === exhausted.provider || replacement.provider === route.provider) {
           throw new Error('no different launchable provider available')
@@ -1093,9 +1197,7 @@ export const register: Register = (on, options = {}) => {
       toast(`${stopped.provider} ${verb}; handover unavailable (${error instanceof Error ? error.message : String(error)}); keeping original result`)
       return original
     }
-    const resumedTraceId = newTraceId()
-    const retry = routedInput(replacement, resumedTraceId,
-      `Previous ${stopped.provider} provider ${verb}. Continue from the current working tree state; do not redo finished work.\n\n${e.prompt ?? ''}`)
+    const retry = routedInput(replacement, resumedTraceId, retryPrompt)
     traceLaunch(resumedTraceId, { ...rawRoute, ...route, why: 'provider handover' }, replacement, retry, undefined, launchTraceId)
     recordLaunch(replacement, retry.subagent_type, resumedTraceId, aliasOf(replacement, retry))
     let resumed: Awaited<ReturnType<typeof launchVisible>>
