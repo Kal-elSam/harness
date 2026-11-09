@@ -57,7 +57,7 @@ function identityColumns(record) {
 // modelId, as always) and what was observed. The directive's provider is never recorded as the provider that ran, and an observed
 // provider exists only on an outcome row that carries observed-model evidence. launchClass says which consumers may read the row:
 // operational and continuity rows feed distribution and telemetry only (never authorship, review or independence); evidence is a
-// governed-provisional launch; a row without the field is a legacy row and keeps its old meaning.
+// launch of an admission-bound task; a row without the field is a legacy row and keeps its old meaning.
 export const LAUNCH_CLASSES = Object.freeze(['evidence', 'operational', 'continuity']);
 export const isOperationalLedgerRow = row => row?.launchClass === 'operational' || row?.launchClass === 'continuity';
 const providerToken = value => typeof value === 'string' && /^[a-z][a-z0-9._-]{0,31}$/.test(value) ? value : null;

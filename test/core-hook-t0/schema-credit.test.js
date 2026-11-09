@@ -99,9 +99,11 @@ test('P12g: ROUTED_LINKED and governed-provisional exist only in the decision mo
   const find = pattern => productFiles.filter(path => pattern.test(readFileSync(path, 'utf8'))).map(path => relative(WORKTREE, path));
   // T1 introduced the vocabulary in the decision module; T2 mirrors the closed matrix in the hook's schema check (data to validate
   // against, never read to grant anything: the parity test pins the copy). register.ts, the consumer, must not mention it.
+  // T3 adds the trace builder: it maps a matrix row to a row class (evidence, operational, legacy) so consumers can WITHHOLD credit
+  // from rows whose cell is not provisional. The name is a table key there, never a grant (tested in t3-core.test.js).
   const VOCABULARY = ['src/global/team/launch-decision.js', 'integrations/claude-code/kairo-router/hooks/launch-protocol.ts'];
   assert.deepEqual(find(/ROUTED_LINKED/), VOCABULARY);
-  assert.deepEqual(find(/governed-provisional|governed_provisional/), VOCABULARY);
+  assert.deepEqual(find(/governed-provisional|governed_provisional/), ['src/global/team/launch-decision.js', 'src/global/team/routing-trace.js', 'integrations/claude-code/kairo-router/hooks/launch-protocol.ts']);
   // The only place the trace field `governance` is produced; nothing else reads a row's `.governance`.
   assert.deepEqual(find(/\bgovernance\s*=\s*claim/), ['src/global/team/routing-trace.js']);
   const readers = find(/\b(row|trace|entry|r)\??\.governance\b|\[['"]governance['"]\]|governance\s*===?\s*['"](governed|observable|override|degraded|denied)['"]/);
