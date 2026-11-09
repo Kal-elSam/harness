@@ -26,7 +26,7 @@ test('disable invalidates the entry inside the same successful operation: no lat
   process.exitCode = 0;
   const { result } = await cli(w, 'disable');
   assert.equal(result.applied, true);
-  assert.equal(result.snapshot?.action, 'written', 'the CLI result states what happened to the snapshot');
+  assert.ok(!('snapshot' in result), 'a successful operation keeps its result exactly as before');
   assert.equal(process.exitCode ?? 0, 0);
   const entry = await entryOf(w);
   assert.equal(entry.admissionEffective, false);
@@ -75,6 +75,6 @@ test('disable on a project whose contract file vanished still invalidates an exi
   process.exitCode = 0;
   const { result } = await cli(w, 'disable');
   assert.equal(result.applied, false);
-  assert.equal(result.snapshot.action, 'written');
+  assert.ok(!('snapshot' in result));
   assert.equal((await entryOf(w)).admissionEffective, false);
 });

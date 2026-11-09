@@ -126,6 +126,8 @@ async function refreshSnapshot(homeDir, projectRoot, trigger, options = {}) {
  * keeps only its own expiry (at most 24 hours from when the core wrote it) and can only restrict a known Reviewer; running the same
  * command again retries the update.
  */
+// The result of a successful operation stays exactly what it was before T3; the block appears only when the update failed.
+const snapshotField = snapshot => snapshot.invalidated ? {} : { snapshot };
 function reportSnapshot(snapshot, action, error) {
   if (snapshot.invalidated) return;
   error(`Admission contract ${action === 'enable' ? 'enabled' : 'disabled'}, but the reviewer snapshot was not updated (${snapshot.action}${snapshot.reason ? `: ${snapshot.reason}` : ''}${snapshot.error ? `: ${snapshot.error}` : ''}). `
@@ -171,7 +173,7 @@ export async function runAdmissionCli(options, deps = {}) {
       await writeAtomicJson(path, record);
       const snapshot = await refreshSnapshot(homeDir, projectRoot, 'enable', deps.snapshotOptions);
       reportSnapshot(snapshot, action, error);
-      return show({ action, applied: true, state: 'active', record, path, snapshot }, `Admission contract enabled for this project (core ${record.coreCommit}, plugin ${record.pluginVersion}).`);
+      return show({ action, applied: true, state: 'active', record, path, ...snapshotField(snapshot) }, `Admission contract enabled for this project (core ${record.coreCommit}, plugin ${record.pluginVersion}).`);
     }
     // Disable restores today's routes and never touches the approved team; when that team is split across providers it says
     // what the rollback changes for it (S101), without writing, deleting or rebuilding anything.
@@ -184,7 +186,7 @@ export async function runAdmissionCli(options, deps = {}) {
       // A contract file that disappeared leaves any existing entry effective until it expires: invalidate it here too (S116).
       const snapshot = await refreshSnapshot(homeDir, projectRoot, 'disable', deps.snapshotOptions);
       reportSnapshot(snapshot, action, error);
-      return show({ action, applied: false, state: 'inactive', reason: 'absent', path, snapshot, ...splitField }, 'Admission contract is already inactive (no file).');
+      return show({ action, applied: false, state: 'inactive', reason: 'absent', path, ...snapshotField(snapshot), ...splitField }, 'Admission contract is already inactive (no file).');
     }
     const previous = current.state === 'active' ? { coreCommit: current.coreCommit, pluginVersion: current.pluginVersion } : {};
     const record = { schema: ADMISSION_CONTRACT_SCHEMA, contract: 1, enabled: false, disabledAt: (deps.now ?? (() => new Date()))().toISOString(), ...previous };
@@ -192,7 +194,7 @@ export async function runAdmissionCli(options, deps = {}) {
     await writeAtomicJson(path, record);
     const snapshot = await refreshSnapshot(homeDir, projectRoot, 'disable', deps.snapshotOptions);
     reportSnapshot(snapshot, action, error);
-    return show({ action, applied: true, state: 'inactive', reason: 'disabled', path, snapshot, ...splitField }, 'Admission contract disabled for this project.');
+    return show({ action, applied: true, state: 'inactive', reason: 'disabled', path, ...snapshotField(snapshot), ...splitField }, 'Admission contract disabled for this project.');
   } catch (failure) {
     error(failure.message);
     process.exitCode = 1;
