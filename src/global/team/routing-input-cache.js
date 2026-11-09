@@ -29,6 +29,7 @@ import { providersWithUnusedQuota } from '../intelligence/quota-pacing.js';
 import { evaluateReviewAdmission } from './task-governance.js';
 import { declaresAdmission, readAdmissionContract } from './admission-contract.js';
 import { decideLaunchDirective } from './launch-decision.js';
+import { refreshReviewerSnapshot } from './reviewer-snapshot.js';
 
 export const ROUTING_INPUT_CACHE_SCHEMA = 'kairo.routing-input-cache/v2';
 export const ROUTING_INPUT_CACHE_TTL_MS = 30 * 60_000;
@@ -154,9 +155,15 @@ export async function readLaunchDirective({ role, agent, cwd, activeHost, homeDi
   if (typeof launchFacts === 'string') {
     try { const parsed = JSON.parse(launchFacts); rawFacts = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...(agent ? { agent } : {}), ...(role ? { role } : {}), ...parsed } : parsed; } catch { /* decideLaunchDirective reports the invalid request */ }
   } else if (launchFacts && typeof launchFacts === 'object') rawFacts = { ...(agent ? { agent } : {}), ...(role ? { role } : {}), ...launchFacts };
-  return (deps.decideLaunchDirective ?? decideLaunchDirective)({ offered: launchProtocol, rawFacts, cwd, homeDir, projectRoot, now: deps.now, activeHost, readers: deps.launchReaders,
+  const answer = await (deps.decideLaunchDirective ?? decideLaunchDirective)({ offered: launchProtocol, rawFacts, cwd, homeDir, projectRoot, now: deps.now, activeHost, readers: deps.launchReaders,
     scorer: (target, scorerDeps) => readTeamRoute({ ...target }, { ...deps, ...scorerDeps }),
     snapshotReader: input => readRoutingSnapshot(input, { ...deps, resolveRoot: async () => projectRoot }) });
+  // A successful negotiated answer is fresh core evidence: bring the known-reviewer snapshot (S114) in line when its content would
+  // change. Short lock wait (the hook gives the route two seconds) and never an effect on the answer. Not for an unsupported protocol.
+  if (answer?.state !== 'protocol_unsupported') {
+    try { await refreshReviewerSnapshot(homeDir, projectRoot, { trigger: 'route', lockWaitMs: 300 }); } catch { /* the answer stands */ }
+  }
+  return answer;
 }
 
 export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts }, deps = {}) {

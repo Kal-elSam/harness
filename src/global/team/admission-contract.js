@@ -107,6 +107,11 @@ async function splitBuilderTeam(homeDir, projectRoot, deps) {
   } catch { return null; }
 }
 
+/** Known-reviewer snapshot (S114): refreshed after the contract changes. Best effort and loaded lazily; it never changes the CLI outcome. */
+async function refreshSnapshot(homeDir, projectRoot, trigger) {
+  try { await (await import('./reviewer-snapshot.js')).refreshReviewerSnapshot(homeDir, projectRoot, { trigger }); } catch { /* an aid, never part of the contract change */ }
+}
+
 /** Both streams must be a terminal. Injectable so tests need no pseudo-terminal. */
 const bothAreTerminals = () => process.stdin.isTTY === true && process.stdout.isTTY === true;
 
@@ -142,6 +147,7 @@ export async function runAdmissionCli(options, deps = {}) {
       }
       await mkdir(dirname(path), { recursive: true });
       await writeAtomicJson(path, record);
+      await refreshSnapshot(homeDir, projectRoot, 'enable');
       return show({ action, applied: true, state: 'active', record, path }, `Admission contract enabled for this project (core ${record.coreCommit}, plugin ${record.pluginVersion}).`);
     }
     // Disable restores today's routes and never touches the approved team; when that team is split across providers it says
@@ -156,6 +162,7 @@ export async function runAdmissionCli(options, deps = {}) {
     const record = { schema: ADMISSION_CONTRACT_SCHEMA, contract: 1, enabled: false, disabledAt: (deps.now ?? (() => new Date()))().toISOString(), ...previous };
     await mkdir(dirname(path), { recursive: true });
     await writeAtomicJson(path, record);
+    await refreshSnapshot(homeDir, projectRoot, 'disable');
     return show({ action, applied: true, state: 'inactive', reason: 'disabled', path, ...splitField }, 'Admission contract disabled for this project.');
   } catch (failure) {
     error(failure.message);
