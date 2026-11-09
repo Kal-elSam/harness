@@ -136,7 +136,7 @@ async function readQualification({ scoringTarget, cwd, homeDir, activeHost, snap
     for (const provider of providers.filter(p => p !== base.provider)) {
       try { const r = await call(provider); if (r?.decision === 'ROUTED' && r.provider === provider) qualified.push({ provider, route: r }); } catch { /* not qualified */ }
     }
-    return { state: 'ok', role, qualified: qualified.map(q => ({ provider: q.provider, modelId: q.route.model?.modelId ?? null, agent: q.route.targetAgent ?? q.route.agentName ?? null,
+    return { state: 'ok', role, qualified: qualified.map(q => ({ provider: q.provider, modelId: q.route.model?.modelId ?? null, agent: q.route.targetAgent ?? null,
       targetModel: q.route.targetModel ?? q.route.model?.modelId ?? null, effort: q.route.effort ?? null })),
       poolModels: pool.map(r => r.modelId).filter(Boolean), rerank: async excluded => {
         const r = await scorer({ ...scoringTarget, cwd, homeDir, activeHost }, { snapshot, readExhaustionMarkers: async () => ({}),
