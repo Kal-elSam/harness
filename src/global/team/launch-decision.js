@@ -12,7 +12,9 @@ import { createHash } from 'node:crypto';
 import { projectKeyForPath } from '../next/project-key.js';
 import { isGentleOwnedActor, loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
-import { readAdmissionContractWithActivation, pendingConsumers } from './admission-contract.js';
+import { readAdmissionContractWithActivation, pendingConsumers, admissionContractPath } from './admission-contract.js';
+import { resolveHomeDir } from '../paths.js';
+import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readExhaustionMarkers } from './launch-ledger.js';
 import { readTaskAuthorship } from './task-authorship.js';
 
@@ -71,6 +73,7 @@ export function parseLaunchFacts(raw) {
   if (!optional(f.originalProvider, v => token(v, 40) && /^[a-z0-9._-]+$/.test(v))) return bad('originalProvider');
   if (!optional(f.model, v => token(v, 160))) return bad('model');
   if (!optional(f.sessionId, token)) return bad('sessionId');
+  if (!optional(f.attemptId, v => token(v, 64))) return bad('attemptId');
   if (!f.role && !f.agent) return { ok: false, error: 'invalid fact: role or agent is required' };
   const attemptKind = f.attemptKind ?? 'initial';
   if (!ATTEMPT_KINDS.includes(attemptKind)) return bad('attemptKind');
@@ -97,7 +100,7 @@ export function parseLaunchFacts(raw) {
     }
   }
   return { ok: true, facts: Object.freeze({ role: f.role ?? null, agent: f.agent ?? null, originalProvider: f.originalProvider ?? null, model: f.model ?? null,
-    sessionId: f.sessionId ?? null, task, attemptKind, handover, cachedRestrictions: cached }) };
+    sessionId: f.sessionId ?? null, attemptId: f.attemptId ?? null, task, attemptKind, handover, cachedRestrictions: cached }) };
 }
 
 // ---- Evidence snapshot ------------------------------------------------------------------------------------------------
@@ -301,7 +304,11 @@ export function decideLaunch(facts, evidence) {
 
 const iso = ms => new Date(ms).toISOString();
 
-/** A closed kairo.launch-directive/v1 object. The stamps are set here, by the core, and by nothing else. */
+/**
+ * A closed kairo.launch-directive/v1 object. The stamps are set here, by the core, and by nothing else: projectKey (from the
+ * resolved project root), sessionId and attemptId (echoed from the declared facts), protocolVersion, issuedAt and expiresAt.
+ * A directive therefore names the one project, session and attempt it was issued for; the caller rejects any other.
+ */
 export function buildDirective(facts, evidence, decision) {
   const { cls, sets } = decision;
   const redirect = decision.action === 'redirect';
@@ -323,7 +330,7 @@ export function buildDirective(facts, evidence, decision) {
     activation: { state: 'effective', protocolVersions: [...evidence.contract.activation.protocolVersions], consumers: [...evidence.contract.activation.consumers] },
   };
   const issuedAt = evidence.at;
-  const stamps = { projectKey: evidence.projectKey, sessionId: facts.sessionId, protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, issuedAt: iso(issuedAt), expiresAt: iso(issuedAt + DIRECTIVE_TTL_MS) };
+  const stamps = { projectKey: evidence.projectKey, sessionId: facts.sessionId, attemptId: facts.attemptId, protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, issuedAt: iso(issuedAt), expiresAt: iso(issuedAt + DIRECTIVE_TTL_MS) };
   const id = createHash('sha256').update(JSON.stringify({ body, stamps })).digest('hex').slice(0, 24);
   return { ...body, id, stamps };
 }
@@ -395,7 +402,7 @@ export function validateLaunchDirective(value) {
   if (activation.state !== 'effective' || !strings(activation.protocolVersions) || !activation.protocolVersions.includes(LAUNCH_DIRECTIVE_SCHEMA) || !strings(activation.consumers) || !activation.consumers.includes('hook')) fail('activation');
   const s = value.stamps;
   if (s.protocolVersion !== LAUNCH_DIRECTIVE_SCHEMA || !token(s.projectKey, 64) || !Number.isFinite(Date.parse(s.issuedAt)) || !Number.isFinite(Date.parse(s.expiresAt))
-    || !(Date.parse(s.expiresAt) > Date.parse(s.issuedAt)) || !(s.sessionId === null || token(s.sessionId))) fail('stamps');
+    || !(Date.parse(s.expiresAt) > Date.parse(s.issuedAt)) || !(s.sessionId === null || token(s.sessionId)) || !(s.attemptId === null || token(s.attemptId, 64))) fail('stamps');
   if (!token(value.id, 64)) fail('id');
   if (!errors.length && ROW_RULES[value.row] && !ROW_RULES[value.row](value)) fail(`row ${value.row} invariant does not hold`);
   return { valid: errors.length === 0, errors };
@@ -420,14 +427,46 @@ export async function decideLaunchDirective({ offered, rawFacts, cwd, homeDir, p
   if (!parsed.ok) throw Object.assign(new Error(parsed.error), { code: 'invalid_launch_facts' });
   const evidence = await collectLaunchEvidence({ facts: parsed.facts, cwd, homeDir, projectRoot, now, activeHost, scorer, snapshotReader, readers });
   const contract = evidence.contract, activation = evidence.contract.activation;
-  if (contract.state === 'invalid') return envelope('contract_corrupt', { protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, detail: contract.reason });
-  if (contract.state !== 'active') return envelope('contract_inactive', { protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, detail: contract.reason });
+  // Envelopes echo the declared session and attempt, so an envelope answering another execution is recognizable too.
+  const bound = { sessionId: parsed.facts.sessionId, attemptId: parsed.facts.attemptId };
+  if (contract.state === 'invalid') return envelope('contract_corrupt', { protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, detail: contract.reason, ...bound });
+  if (contract.state !== 'active') return envelope('contract_inactive', { protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, detail: contract.reason, ...bound });
   if (!activation?.protocolVersions?.includes(LAUNCH_DIRECTIVE_SCHEMA) || !activation.consumers?.includes('hook')) {
-    return envelope('contract_inactive', { protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, detail: 'configured_not_effective', pendingConsumers: pendingConsumers(activation) });
+    return envelope('contract_inactive', { protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, detail: 'configured_not_effective', pendingConsumers: pendingConsumers(activation), ...bound });
   }
   const directive = buildDirective(parsed.facts, evidence, decideLaunch(parsed.facts, evidence));
   const check = validateLaunchDirective(directive);
   // A directive that fails the core's own schema is never sent: the caller sees a typed error and treats it as no directive.
   if (!check.valid) throw Object.assign(new Error(`internal directive invalid: ${check.errors.join(', ')}`), { code: 'directive_invalid' });
   return directive;
+}
+
+// ---- Negotiated admission status ---------------------------------------------------------------------------------------
+
+export const ADMISSION_STATE_SCHEMA = 'kairo.admission-state/v1';
+
+/**
+ * kairo team admission status --json --launch-protocol V: the same single contract read as the decision, reported with the
+ * activation record, so a launch point can tell an effective contract from a configured one without reading the file itself
+ * (it cannot derive the project key). Read-only. The plain `team admission status` output is unchanged and never shows the record.
+ * effective is true only for a valid enabled file whose record lists the offered protocol and the hook.
+ */
+export async function runLaunchAdmissionStatusCli(options, deps = {}) {
+  const log = deps.log ?? console.log, error = deps.error ?? console.error;
+  try {
+    const versions = parseOfferedProtocols(options.launchProtocol);
+    if (!versions.includes(LAUNCH_DIRECTIVE_SCHEMA)) throw new Error(`Unsupported launch protocol. Supported: ${SUPPORTED_PROTOCOLS.join(', ')}.`);
+    const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
+    const homeDir = deps.homeDir ?? resolveHomeDir();
+    const { contract, activation } = await readAdmissionContractWithActivation(homeDir, projectRoot);
+    const effective = contract.state === 'active' && Boolean(activation?.protocolVersions?.includes(LAUNCH_DIRECTIVE_SCHEMA) && activation.consumers?.includes('hook'));
+    const answer = { schema: ADMISSION_STATE_SCHEMA, action: 'status', state: contract.state, reason: contract.reason, effective, protocolVersion: LAUNCH_DIRECTIVE_SCHEMA,
+      activation: activation ? { protocolVersions: [...activation.protocolVersions], consumers: [...activation.consumers] } : null, path: admissionContractPath(homeDir, projectRoot) };
+    log(JSON.stringify(answer));
+    return answer;
+  } catch (failure) {
+    error(failure.message);
+    process.exitCode = 1;
+    return null;
+  }
 }
