@@ -9,7 +9,7 @@ import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
 import { readUsageSamples } from '../observability/usage-samples.js';
-import { hasIdentity, identityFields, identityLabel } from './model-identity.js';
+import { hasIdentity, identityFields, identityLabel, inferProvider } from './model-identity.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
 import { classifyCursorPool } from '../observability/cursor-entitlement.js';
 import { invalidateCursorPoolAccess, readCursorAccessCache, writeCursorAccessCache } from '../observability/cursor-entitlement-store.js';
@@ -48,7 +48,23 @@ function identityColumns(record) {
   return { ...(record.requestedModelId ? { requestedModelId: record.requestedModelId } : {}),
     ...(record.dispatchedModelAlias ? { dispatchedModelAlias: record.dispatchedModelAlias } : {}),
     ...(record.observedModelId ? { observedModelId: record.observedModelId } : {}),
-    identityStatus: record.identityStatus };
+    identityStatus: record.identityStatus,
+    // Only observed-model evidence names an observed provider; the requested or dispatched model never does.
+    ...(record.observedModelId && inferProvider(record.observedModelId) ? { observedProvider: inferProvider(record.observedModelId) } : {}) };
+}
+
+// T3.2 (S116): a launch row separates what was requested, what the Router operationally selected, what was attempted (adapterId and
+// modelId, as always) and what was observed. The directive's provider is never recorded as the provider that ran, and an observed
+// provider exists only on an outcome row that carries observed-model evidence. launchClass says which consumers may read the row:
+// operational and continuity rows feed distribution and telemetry only (never authorship, review or independence); evidence is a
+// governed-provisional launch; a row without the field is a legacy row and keeps its old meaning.
+export const LAUNCH_CLASSES = Object.freeze(['evidence', 'operational', 'continuity']);
+export const isOperationalLedgerRow = row => row?.launchClass === 'operational' || row?.launchClass === 'continuity';
+const providerToken = value => typeof value === 'string' && /^[a-z][a-z0-9._-]{0,31}$/.test(value) ? value : null;
+function launchFacts(record) {
+  const requestedProvider = providerToken(record.requestedProvider), selectedProvider = providerToken(record.selectedProvider);
+  return { ...(LAUNCH_CLASSES.includes(record.launchClass) ? { launchClass: record.launchClass } : {}),
+    ...(requestedProvider ? { requestedProvider } : {}), ...(selectedProvider ? { selectedProvider } : {}) };
 }
 
 /** Identity options map to ledger fields only when a caller asks for tracking; the core decides the status. */
@@ -98,6 +114,7 @@ async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = 
     const row = { at: new Date(at).toISOString(), role: record.role, agent: record.agent,
       adapterId: record.adapterId, modelId: record.modelId, source,
       ...identityColumns(record), ...task,
+      ...(source === 'launch' ? launchFacts(record) : {}),
       ...(source === 'launch' && record.switchedFrom ? { switchedFrom: record.switchedFrom, reason: record.reason } : {}),
       ...(source === 'verdict' ? { outcomeKey: record.outcomeKey, result: record.result,
         ...(record.retry === true ? { retry: true } : {}),
@@ -128,9 +145,12 @@ export async function runRecordLaunchCli(options, deps = {}) {
     return await appendLaunchRecord(deps.homeDir ?? resolveHomeDir(), projectRoot, {
       role, agent: options.agent, adapterId: options.adapter, modelId: options.model, ...identityFromOptions(options),
       taskId: options.taskId, executionId: options.executionId,
+      launchClass: options.launchClass, requestedProvider: options.requestedProvider, selectedProvider: options.selectedProvider,
     });
   } catch (error) {
     log(error.message);
+    // Invariant D: a failed append is a structured, bounded marker beside the message, never silence.
+    if (/busy|EISDIR|EACCES|EPERM|EIO|ENOSPC|EROFS/.test(`${error.message} ${error.code ?? ''}`)) (deps.error ?? console.error)(JSON.stringify({ schema: 'kairo.persistence-failure/v1', surface: 'launch-ledger', reason: /busy/i.test(error.message) ? 'lock_timeout' : 'io_error', code: error.code ?? null, recorded: false }));
     process.exitCode = 1;
     return null;
   }

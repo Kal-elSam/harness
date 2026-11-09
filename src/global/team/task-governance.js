@@ -1,8 +1,8 @@
 // Per-task admission and provisional states (S96 U3/U4, S98 slice B). Everything here
 // can only deny. It reads authorship through readTaskAuthorship and never re-implements
 // it, grants no acceptance (ACCEPTED is unreachable) and writes nothing.
-import { launchLedgerPath } from './launch-ledger.js';
-import { routingTracePath } from './routing-trace.js';
+import { launchLedgerPath, isOperationalLedgerRow } from './launch-ledger.js';
+import { routingTracePath, traceRowClass, traceRowDeclaresCredit } from './routing-trace.js';
 import { readTaskAuthorship, readJsonlRows } from './task-authorship.js';
 import { readAdmissionContract, resolveAdmissionState } from './admission-contract.js';
 import { validExecutionId } from './task-identity.js';
@@ -94,9 +94,10 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
     if (Number.isFinite(at) && at < known.startedAt) known.startedAt = at;
     reviews.set(id, known);
   };
-  for (const row of ledger.rows) if (row.source === 'launch' && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.adapterId);
+  // Only evidence rows can be a review (T3.3): an operational or continuity row feeds distribution and telemetry, nothing else.
+  for (const row of ledger.rows) if (row.source === 'launch' && !isOperationalLedgerRow(row) && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.adapterId);
   for (const row of trace.rows) {
-    if (['hook', 'exec', 'architect'].includes(row.source) && row.routingDecision?.kind !== 'denied' && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.effectiveLaunch?.provider);
+    if (['hook', 'exec', 'architect'].includes(row.source) && row.routingDecision?.kind !== 'denied' && traceRowClass(row) !== 'operational' && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.effectiveLaunch?.provider);
   }
   const writerStarts = authorship.writers.map(writer => ms(writer.at)).filter(Number.isFinite);
   const firstWriterStart = Math.min(...writerStarts);
@@ -119,7 +120,14 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
   // Credit needs a valid routing decision and an enforced launch. caller_selected counts only on a direct team exec row,
   // which passed its own predicate before spawn; on a hook row it is no routing decision.
   const unenforced = launchRows.some(row => row.enforcement === 'not_prevented' || ['invalid', 'absent'].includes(row.routingDecision?.kind));
-  const routed = launchRows.some(row => row.routingDecision?.kind === 'valid' || (row.source === 'exec' && row.routingDecision?.kind === 'caller_selected'));
+  // Credit comes from one consistent trace for the attempt (B7) and from the core's own matrix cell, never from the kind or the
+  // governance field alone. The hook's rows must all share one class (a core-owned exec row is class neutral), and each must be a
+  // legacy row read as before or an evidence row whose matrix cell is provisional. Anything else withholds credit.
+  const hookRows = launchRows.filter(row => row.source !== 'exec');
+  const classes = new Set(hookRows.map(traceRowClass));
+  const mixedTrace = classes.size > 1 || classes.has('mixed') || classes.has('operational');
+  const creditDeclared = hookRows.every(traceRowDeclaresCredit);
+  const routed = !mixedTrace && creditDeclared && launchRows.some(row => row.routingDecision?.kind === 'valid' || (row.source === 'exec' && row.routingDecision?.kind === 'caller_selected'));
 
   const reasons = [];
   if (authorship.writers.some(writer => ms(writer.at) > latest.startedAt)) reasons.push('writer_after_review_start');
@@ -127,6 +135,8 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
   if (!latest.providers.size || [...latest.providers].some(name => authorship.excludedProviders.includes(name))) reasons.push('review_provider_excluded');
   if (latest.providers.size > 1) reasons.push('review_provider_conflict');
   if (unenforced || !routed) reasons.push('review_launch_not_enforced');
+  if (mixedTrace) reasons.push('review_trace_mixed');
+  else if (!creditDeclared) reasons.push('review_credit_not_declared');
   if (outcome?.status !== 'completed') reasons.push('review_not_completed');
   if (!verdict) reasons.push('no_bound_verdict');
   else if (verdict.result !== 'pass') reasons.push('verdict_failed');

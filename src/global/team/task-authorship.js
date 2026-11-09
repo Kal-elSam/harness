@@ -4,8 +4,8 @@
 // writes nothing and never reads providerEvidence. A missing row never proves
 // that an execution did not happen.
 import { readFile } from 'node:fs/promises';
-import { launchLedgerPath } from './launch-ledger.js';
-import { routingTracePath } from './routing-trace.js';
+import { launchLedgerPath, isOperationalLedgerRow } from './launch-ledger.js';
+import { routingTracePath, isOperationalTraceRow } from './routing-trace.js';
 import { readCanonicalTaskRecord } from '../architect/architect-store.js';
 import { assertTaskId } from '../architect/architect-types.js';
 import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
@@ -90,14 +90,17 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
     readJsonlRows(launchLedgerPath(homeDir, projectRoot)), readJsonlRows(routingTracePath(homeDir, projectRoot)),
   ]);
   const created = Date.parse(record.status?.createdAt);
+  // A caller that lost trace rows says so on its next successful write (persistence.priorFailures). A lost row may have been a
+  // launch, so from the task's creation on the window is incomplete: it holds the task and never clears an exclusion or grants credit.
+  const persistenceLoss = trace.rows.some(row => Number.isInteger(row.persistence?.priorFailures) && row.persistence.priorFailures > 0 && Date.parse(row.at) >= created);
   const coverage = ledger.unreadable || trace.unreadable ? 'unreadable'
-    : !Number.isFinite(created) || now - created > RETENTION_MS ? 'truncated' : 'window';
+    : !Number.isFinite(created) || now - created > RETENTION_MS ? 'truncated' : persistenceLoss ? 'persistence_loss' : 'window';
 
   const observed = new Set(trace.rows.filter(row => row.source === 'observation' && str(row.executionId)).map(row => row.executionId));
   const launches = [
-    ...ledger.rows.filter(row => row.source === 'launch').map(row => ({ row, source: 'ledger', provider: str(row.adapterId) })),
+    ...ledger.rows.filter(row => row.source === 'launch').map(row => ({ row, source: 'ledger', provider: str(row.adapterId), operational: isOperationalLedgerRow(row) })),
     ...trace.rows.filter(row => TRACE_LAUNCH_SOURCES.has(row.source) && row.routingDecision?.kind !== 'denied')
-      .map(row => ({ row, source: 'trace', provider: str(row.effectiveLaunch?.provider) })),
+      .map(row => ({ row, source: 'trace', provider: str(row.effectiveLaunch?.provider), operational: isOperationalTraceRow(row) })),
   ];
 
   const verdicts = writingVerdicts(launches.map(entry => entry.row), catalog, byAgent);
@@ -114,7 +117,7 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
 
   const pairs = new Map(), unknown = new Map(), seen = new Set(), related = new Map(), unattributed = new Map();
   let anomaliesInInterval = 0, unlinkedInInterval = 0, anonymous = 0;
-  for (const { row, source, provider } of launches) {
+  for (const { row, source, provider, operational } of launches) {
     const executionId = str(row.executionId);
     const identity = executionId ?? `anon-${anonymous++}`;
     const at = Date.parse(row.at);
@@ -123,6 +126,10 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
       if (row.taskIdStatus === 'absent') unlinkedInInterval++;
       else if (ANOMALY_STATUSES.has(row.taskIdStatus)) anomaliesInInterval++;
     }
+    // T3.3: an operational or continuity row feeds distribution and telemetry only. Unlinked, it is never authorship, never a
+    // related anomaly and never an exclusion (a bookkeeping row cannot exclude a provider from S5). A row that is linked to this
+    // task yet labelled operational contradicts itself: it still counts as a writer, which can only deny.
+    if (operational && !linkedHere(row)) continue;
     const writing = verdicts.get(row);
     if (!linkedHere(row)) {
       const status = row.taskIdStatus;
