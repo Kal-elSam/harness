@@ -115,6 +115,11 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
   const linkedHere = row => row.taskIdStatus === 'linked' && row.taskId === taskId;
   const linkedExecutions = new Set(launches.filter(({ row }) => linkedHere(row) && str(row.executionId)).map(({ row }) => row.executionId));
 
+  const relatedToTask = (row, executionId) => {
+    const status = row.taskIdStatus, parent = str(row.parentExecutionId);
+    return (executionId && linkedExecutions.has(executionId)) || (parent && linkedExecutions.has(parent))
+      || (ANOMALY_STATUSES.has(status) && row.claimedTaskId === taskId);
+  };
   const pairs = new Map(), unknown = new Map(), seen = new Set(), related = new Map(), unattributed = new Map();
   let anomaliesInInterval = 0, unlinkedInInterval = 0, anonymous = 0;
   for (const { row, source, provider, operational } of launches) {
@@ -129,7 +134,9 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
     // T3.3: an operational or continuity row feeds distribution and telemetry only. Unlinked, it is never authorship, never a
     // related anomaly and never an exclusion (a bookkeeping row cannot exclude a provider from S5). A row that is linked to this
     // task yet labelled operational contradicts itself: it still counts as a writer, which can only deny.
-    if (operational && !linkedHere(row)) continue;
+    // S117 F1: unless a concrete R1/R2 relation to this task holds. A related operational row can only restrict (anomaly hold and
+    // exclusion, as any related row); it still never becomes authorship or a review.
+    if (operational && !linkedHere(row) && !relatedToTask(row, executionId)) continue;
     const writing = verdicts.get(row);
     if (!linkedHere(row)) {
       const status = row.taskIdStatus;

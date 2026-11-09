@@ -932,11 +932,20 @@ export const register: Register = (on, options = {}) => {
     const recordLaunch = (route: Route, name: string, executionId: string, alias?: string, classArgs: string[] = []) => {
       // Launch accounting must never delay or deny an Agent launch.
       try {
-        void $.process.run([
+        // S117 F2: the launch is attempted either way; the ledger write is judged by its exit code. A failed one is counted into the same
+        // persisted loss marker as a failed trace write (reported on the next row) and communicated; it never stops the launch, is never
+        // treated as a persisted row and never earns credit.
+        const lost = () => {
+          traceFailures++
+          if ([1, 5, 25, 125].includes(traceFailures)) {
+            try { $.ui.toast(`kairo-router: ledger recording failed (${traceFailures} recording failures this session)`) } catch {}
+          }
+        }
+        void bounded(() => $.process.run([
           'kairo', 'team', 'record-launch', '--agent', accountingAgent(route, name),
           '--adapter', route.provider, '--model', route.targetModel, '--track-identity',
           ...(alias ? ['--dispatched-alias', alias] : []), ...classArgs, ...taskArgs, '--execution-id', executionId, ...location,
-        ], { timeoutMs: 2000 }).catch(() => {})
+        ], { timeoutMs: 2000 })).then(result => { if (result.timedOut || result.exitCode !== 0) lost() }).catch(lost)
       } catch { /* Synchronous process failures must also stay silent. */ }
     }
     const recordOutcome = async (route: Route, name: string, executionId: string, status: string, reason?: string, identity?: { alias?: string, observed?: string[] }) => {

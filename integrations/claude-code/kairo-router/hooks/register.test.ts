@@ -157,7 +157,12 @@ for (const failure of [undefined, 'record-exit', 'record-throw', 'record-pending
   expect((await $.tool.call(agent())).deny).toBeUndefined()
   expect(w.calls).toEqual([{ ...agent(), subagent_type: 'team-builder-codex' }])
   expect(w.processes[1]).toMatchObject({ argv: ['kairo', 'team', 'record-launch', '--agent', 'team-builder-codex', '--adapter', 'codex', '--model', 'gpt-a', '--track-identity', '--execution-id', expect.any(String), '--cwd', '/tmp/project'] })
-  expect(w.toasts).toHaveLength(0)
+  // S117 F2: a failed ledger write is communicated (once, on the existing cadence) and never denies or delays the launch.
+  await new Promise(resolve => setTimeout(resolve, 5))
+  if (failure === 'record-exit' || failure === 'record-throw') {
+    expect(w.toasts).toHaveLength(1)
+    expect(JSON.stringify(w.toasts[0])).toMatch(/ledger recording failed/)
+  } else expect(w.toasts).toHaveLength(0)
 })
 
 test('records confirmed original agent and final Claude model', async ($, on) => {

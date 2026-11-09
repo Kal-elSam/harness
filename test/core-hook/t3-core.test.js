@@ -178,8 +178,6 @@ test('T3.3 an UNLINKED operational launch is distribution only: it never exclude
   // An unlinked codex launch recorded as operational in both stores.
   await appendLaunchRecord(w.home, w.root, { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: 'm', launchClass: 'operational', executionId: EXEC(2) }, w.tick());
   await appendRoutingTrace(w.home, w.root, { source: 'hook', role: 'Builder', agent: 'Builder', routingDecision: { kind: 'operational', code: 'ROUTED_OPERATIONAL' }, effectiveLaunch: { provider: 'codex', model: 'm' }, executionId: EXEC(2), directive: directiveOf('P14') }, w.tick());
-  // Even one that shares an execution with the linked write (relation R1) must not become an exclusion.
-  await appendRoutingTrace(w.home, w.root, { source: 'hook', role: 'Builder', agent: 'Builder', routingDecision: { kind: 'continuity' }, effectiveLaunch: { provider: 'codex', model: 'm' }, executionId: EXEC(1) }, w.tick());
   const after = await w.authorship();
   assert.deepEqual(after.excludedProviders, ['claude'], 'operational rows exclude nothing');
   assert.deepEqual(after.writers.map(x => x.provider), ['claude'], 'and never count as authorship');
@@ -375,4 +373,35 @@ test('invariant D: a busy launch ledger fails record-launch with a structured ma
   assert.ok(projectKeyForPath(d.project));
   const marker = errors.map(line => { try { return JSON.parse(line); } catch { return null; } }).find(Boolean);
   assert.deepEqual(marker, { schema: 'kairo.persistence-failure/v1', surface: 'launch-ledger', reason: 'lock_timeout', code: null, recorded: false });
+});
+
+// ---------------- S117 F1: a related operational row restores the restriction ----------------
+
+test('F1 an operational or continuity row with a concrete R1 relation to a linked execution restores the restriction and is still never authorship', async t => {
+  for (const kind of ['operational', 'continuity']) {
+    const w = await world(t);
+    await w.write({ exec: EXEC(1), by: 'claude' });
+    await appendRoutingTrace(w.home, w.root, { source: 'hook', role: 'Builder', agent: 'Builder', routingDecision: { kind }, effectiveLaunch: { provider: 'codex', model: 'm' },
+      executionId: EXEC(2), parentExecutionId: EXEC(1) }, w.tick());
+    const authorship = await w.authorship();
+    assert.deepEqual(authorship.excludedProviders, ['claude', 'codex'], `${kind}: the related row restricts`);
+    assert.equal(authorship.relatedAnomalies.length, 1);
+    assert.deepEqual(authorship.writers.map(x => x.provider), ['claude'], `${kind}: and never counts as authorship`);
+    const state = await w.state();
+    assert.equal(state.state, 'WAIT_FOR_TASK_IDENTITY');
+    assert.ok(state.reasons.includes('related_anomaly'));
+  }
+});
+
+test('F1 a related operational ledger row restores it too, and an unrelated one (no relation, or another task) adds no exclusion', async t => {
+  const w = await world(t);
+  await w.addTask('task-2');
+  await w.write({ exec: EXEC(1), by: 'claude' });
+  await appendLaunchRecord(w.home, w.root, { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: 'm', launchClass: 'operational', executionId: EXEC(3) }, w.tick());
+  await appendLaunchRecord(w.home, w.root, { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: 'm', launchClass: 'continuity', taskId: 'task-2', executionId: EXEC(4) }, w.tick());
+  assert.deepEqual((await w.authorship()).excludedProviders, ['claude'], 'unrelated operational rows exclude nothing');
+  await appendLaunchRecord(w.home, w.root, { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: 'm', launchClass: 'operational', executionId: EXEC(1) }, w.tick());
+  const related = await w.authorship();
+  assert.deepEqual(related.excludedProviders, ['claude', 'codex']);
+  assert.deepEqual(related.writers.map(x => x.provider), ['claude']);
 });

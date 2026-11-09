@@ -127,3 +127,28 @@ test('invariant D: after a trace write fails the hook reports the loss on the ne
   assert.ok(!('persistence' in hookRows[0]), 'nothing was lost before the first write');
   assert.ok(hookRows[1].persistence.priorFailures >= 1, 'the second row says how many writes the first attempts lost');
 });
+
+// ---------------- S117 F2: a failed record-launch is counted, never hidden, never a reason to stop or to credit ----------------
+
+for (const mode of ['crash', 'timeout']) test(`F2 record-launch ${mode}: the launch still happens, the loss is reported on the next trace row, nothing claims the ledger row exists, no credit`, async () => {
+  const w = await matrixWorld(`t3h-ledger-${mode}`);
+  const events = [agentEvent('team-builder'), agentEvent('team-builder')];
+  const out = drive(w, { events, faults: [{ sub: 'record-launch', mode }] });
+  assert.equal(out.launches.length, 2, 'a ledger failure never stops a legitimate launch');
+  assert.equal(ran(out, 'record-launch').length, 2, 'the hook attempted the ledger write each time');
+  const hookRows = out.traces.filter(t => t.source === 'hook');
+  assert.equal(hookRows.length, 2);
+  assert.ok(!('persistence' in hookRows[0]), 'nothing was known to be lost at the first row');
+  assert.ok(hookRows[1].persistence.priorFailures >= 1, 'the failed ledger write is counted into the next row');
+  for (const row of hookRows) {
+    assert.equal(row.directive.credit.independence, 'none');
+    assert.ok(!JSON.stringify(row).includes('ledgerWritten') && !JSON.stringify(row).includes('persisted'), 'no row claims the ledger row exists');
+  }
+  assert.ok(out.toasts.some(text => /ledger/.test(text)), `the failure is communicated: ${out.toasts}`);
+});
+
+test('F2 a successful record-launch adds no failure marker', async () => {
+  const w = await matrixWorld('t3h-ledger-ok');
+  const out = drive(w, { events: [agentEvent('team-builder'), agentEvent('team-builder')] });
+  assert.ok(out.traces.filter(t => t.source === 'hook').every(t => !('persistence' in t)));
+});
