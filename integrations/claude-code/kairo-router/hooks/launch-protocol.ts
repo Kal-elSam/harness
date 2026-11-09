@@ -260,7 +260,8 @@ export function stage1(channel: ChannelState, file: FileState, cachedCurrent: bo
   return cachedCurrent ? 'S6' : 'S7'
 }
 
-export type Transport = { row: 'X1' | 'X2' | 'X3' | 'X4' | 'X5' | 'X6' | 'X7', action: 'keep' | 'deny', code?: string, detail: string }
+// 'XS' is the one row added by the known-reviewer snapshot (S114): a conservative denial of a known Reviewer, only while the core is unreachable.
+export type Transport = { row: 'X1' | 'X2' | 'X3' | 'X4' | 'X5' | 'X6' | 'X7' | 'XS', action: 'keep' | 'deny', code?: string, detail: string }
 
 /** TR is a task-marked reviewer by the facts the hook has; K is a known confirmed restriction on the original provider. First match wins. */
 export function stage2(state: Stage1, tr: boolean, k: boolean): Transport {
@@ -271,6 +272,12 @@ export function stage2(state: Stage1, tr: boolean, k: boolean): Transport {
   if (tr && state === 'S4') return { row: 'X5', action: 'deny', code: 'ADMISSION_STATE_UNKNOWN', detail: 'admission evidence conflicts (recent active directive, contract not effective); this launch was not evaluated' }
   if (k) return { row: 'X6', action: 'deny', code: 'WAIT_FOR_AVAILABLE_PROVIDER', detail: 'the original provider has a confirmed restriction and the Router gave no decision; waiting' }
   return { row: 'X7', action: 'keep', detail: 'no valid directive and nothing restricts this launch: launched unchanged, no credit' }
+}
+
+/** True when the core answered the status query at all (a well-formed status object), whatever state it reported. False means unreachable. */
+export function statusAnswered(reply: Reply | undefined): boolean {
+  if (!reply || reply.timedOut || reply.exitCode !== 0) return false
+  try { const value = JSON.parse(String(reply.stdout).trim()); return isObject(value) && value.action === 'status' } catch { return false }
 }
 
 /** Map `kairo team admission status --json [--launch-protocol V]` to a file state. A failed query is corrupt: never disabled, never absent. */

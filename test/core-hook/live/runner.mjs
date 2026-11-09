@@ -65,8 +65,13 @@ function faulty(argv, answer) {
 const handlers = [];
 register((name, opts, fn) => { if (typeof opts === 'function') { fn = opts; opts = {}; } handlers.push({ name, opts: opts ?? {}, fn }); }, scenario.options ?? {});
 const $ = {
-  env: { get: async name => (name === 'HOME' ? scenario.coreEnv.HOME : undefined) },
-  fs: { read: async path => { if (scenario.files?.[path] !== undefined) return scenario.files[path]; throw new Error('ENOENT'); } },
+  env: { get: async name => (scenario.hookEnv ?? { HOME: scenario.coreEnv.HOME, HARNESS_HOME: scenario.coreEnv.HARNESS_HOME })[name] },
+  fs: { read: async path => {
+    if (scenario.files?.[path] !== undefined) return scenario.files[path];
+    // Real files only inside the scratch root: the hook reads the core-written snapshot, nothing else of the machine.
+    if (typeof path === 'string' && path.startsWith(`${scenario.readRoot}/`)) return readFileSync(path, 'utf8');
+    throw new Error('ENOENT');
+  } },
   clock: { now: async () => Date.now() + clockOffset },
   plugin: { root: '/nonexistent' },
   process: { run: async (argv, options) => {
@@ -74,6 +79,13 @@ const $ = {
     if (argv[0] !== 'kairo') return { exitCode: 127, stdout: '', stderr: 'not kairo', timedOut: false };
     if (argv[2] === 'record-trace') { try { traces.push(JSON.parse(argv[argv.indexOf('--payload') + 1])); } catch { /* not json */ } }
     if (argv[2] === 'pacing' || argv[2] === 'routes' || argv[2] === 'dispatch') return { exitCode: 1, stdout: '', stderr: 'not served', timedOut: false };
+    // Mode 'down': the core is genuinely unreachable for this subcommand. The real core is NOT run at all (a timeout fault runs it
+    // first and only discards the answer, so the core's own side effects, such as the snapshot refresh, would still happen).
+    const sub = argv[2] === 'admission' ? 'status' : argv[2];
+    if ((scenario.faults ?? []).some(f => f.mode === 'down' && f.sub === sub)) {
+      if (sub === 'route' && argv.includes('--launch-protocol')) { routeCount++; routeCalls.push(''); }
+      return { exitCode: 0, stdout: '', stderr: '', timedOut: true };
+    }
     const answer = runKairo(argv);
     return faulty(argv, answer);
   }, spawn: async () => ({ [Symbol.asyncIterator]: async function* () {} }) },

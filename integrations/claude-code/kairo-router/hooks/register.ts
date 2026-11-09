@@ -1,6 +1,7 @@
 import type { Register, EngineInterface } from 'claude-code'
 import { PANE, registerPane, setPane } from './pane'
-import { LAUNCH_DIRECTIVE_V1, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, transportDenial } from './launch-protocol'
+import { COVERAGE_INCOMPLETE, judgeSnapshot, snapshotPath } from './reviewer-snapshot'
+import { LAUNCH_DIRECTIVE_V1, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, statusAnswered, transportDenial } from './launch-protocol'
 import type { Classified, Directive, Reply, SessionState, Target } from './launch-protocol'
 
 type Route = { excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
@@ -763,6 +764,15 @@ export const register: Register = (on, options = {}) => {
     }
     // No valid directive: stage 1 (local state S1 to S7) then stage 2 (rows X1 to X7), from facts this hook has. The file state comes
     // from the core's own read of the canonical contract (the hook cannot derive the project key), never from a path in the prompt.
+    const snapshotVerdict = async (now: number) => {
+      // Same precedence as the core's resolveHomeDir: HARNESS_HOME first, else HOME. An unresolvable base or an unreadable file is a doubt.
+      let text: unknown
+      try {
+        const path = snapshotPath(await $.env.get('HARNESS_HOME'), await $.env.get('HOME'))
+        if (path) text = await bounded(() => $.fs.read(path) as Promise<string>)
+      } catch { text = undefined }
+      return judgeSnapshot(text, { cwd, agent: e.subagent_type as string, now })
+    }
     const resolveNegotiation = async (classified: Classified, now: number): Promise<Negotiated> => {
       if (classified.state === 'valid_directive') return { kind: 'directive', directive: classified.directive }
       if (classified.state === 'envelope_inactive') return { kind: 'legacy' }
@@ -775,7 +785,18 @@ export const register: Register = (on, options = {}) => {
       const row = stage2(state, reviewer, restrictionKnown(protocol, agentProvider(e.subagent_type), now))
       if (row.action === 'deny') return { kind: 'deny', code: row.code as string, text: transportDenial(row), row: row.row }
       if (row.row === 'X1' || olderCore) return { kind: 'legacy' }
-      return { kind: 'unchanged', row: row.row, detail: `${classified.state} (${classified.detail}); ${row.detail}` }
+      // Known-reviewer snapshot (S114): consulted only when nothing else decided, a task marker is present and the core could not even
+      // answer the status query. It can only deny a known Reviewer; any doubt is X7, recorded as incomplete coverage and never as a denial.
+      let incomplete = ''
+      if (row.row === 'X7' && taskId !== undefined && e.subagent_type && !statusAnswered(status) && classified.state !== 'envelope_corrupt') {
+        const verdict = await snapshotVerdict(now)
+        if (verdict.kind === 'deny') {
+          const snap = { row: 'XS' as const, action: 'deny' as const, code: 'ADMISSION_STATE_UNKNOWN', detail: verdict.detail }
+          return { kind: 'deny', code: snap.code, text: transportDenial(snap), row: snap.row }
+        }
+        if (verdict.kind === 'incomplete') incomplete = `${COVERAGE_INCOMPLETE} (${verdict.why}): `
+      }
+      return { kind: 'unchanged', row: row.row, detail: `${incomplete}${classified.state} (${classified.detail}); ${row.detail}` }
     }
     const consume = (directive: Directive, attemptId: string, now: number) => {
       protocol.used.add(attemptId)
