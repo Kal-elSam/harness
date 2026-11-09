@@ -769,7 +769,12 @@ export const register: Register = (on, options = {}) => {
       if (row.row === 'X1' || olderCore) return { kind: 'legacy' }
       return { kind: 'unchanged', row: row.row, detail: `${classified.state} (${classified.detail}); ${row.detail}` }
     }
-    const consume = (directive: Directive, attemptId: string, now: number) => { protocol.used.add(attemptId); learnDirective(protocol, directive, now) }
+    const consume = (directive: Directive, attemptId: string, now: number) => {
+      protocol.used.add(attemptId)
+      // Attempt ids are fresh random values, so forgetting the oldest ones after a long session cannot make an old directive reusable: its window has long expired.
+      if (protocol.used.size > 512) protocol.used.delete(protocol.used.values().next().value as string)
+      learnDirective(protocol, directive, now)
+    }
     let proto: Negotiated | undefined
     if (options.launchProtocol === true && typeof e.subagent_type === 'string' && e.subagent_type) {
       const explicit = typeof e.model === 'string' && e.model && vendor(e.subagent_type) === 'claude' ? e.model : undefined

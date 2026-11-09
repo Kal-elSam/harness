@@ -63,3 +63,17 @@ observation, and outcome rows, `observable` outside the catalog, then `override`
 `degraded` for invalid/absent decisions, or `governed`. An unreadable catalog gives
 null. `team-verifier` remains trace-only; SendMessage correlation remains out of
 scope. Trace failures never alter accounting, quota, Pacing, or route selection.
+
+## Core launch protocol (kairo.launch-directive/v1, off by default)
+
+The hook can ask the core for one decision per launch instead of interpreting a route answer itself. It is inactive until the coordinated activation: `register(on, { launchProtocol: true })` turns it on, and the shipped plugin does not. With it off the hook behaves exactly as described above and never sends a negotiation flag.
+
+When on, each Agent launch runs `kairo team route --agent NAME --json --host claude-code --launch-protocol kairo.launch-directive/v1 --launch-facts JSON`. The facts are declarations only: agent, original provider, explicit model, the session id, a fresh attempt id, the task marker, the attempt kind (`initial` or `handover`, with the handover facts) and the cached restrictions. The hook never recalculates scores, independence, exhaustion or provider selection.
+
+The reply is classified once: a valid directive, a `contract_inactive` envelope (legacy launch), or no directive (transport error, malformed, protocol unsupported, negotiation incomplete, corrupt contract). A directive counts only when it passes the closed schema and is bound to this project, this session and this attempt, is not expired or longer than five minutes, and has not been applied before. Anything else is no directive and never permission.
+
+One function, `applyDirective`, changes a launch: `deny` denies, `keep` launches the input unchanged, `redirect` realizes exactly the target provider and model or waits with the reason (no other model runs for convenience). A Gentle AI actor is never redirected and no directive grants credit by itself. A handover is a new decision with attempt kind `handover`; a Reviewer under an active contract gets no automatic replacement.
+
+With no valid directive the hook reads the contract state through `kairo team admission status --json --launch-protocol` and applies the transport rows: a disabled contract keeps the legacy launch; a task-marked reviewer (a `review-*` name with a task marker) is denied when the contract is effective, corrupt, or only remembered; a confirmed restriction cached from a valid core marker (same project and session, the core's own expiry, never renewed) denies and never redirects; everything else launches unchanged and earns no credit. An older core that rejects the flags, and a contract that is inactive, keep the legacy launch.
+
+The legacy decision code (explicit model verdict, admission refusal, excluded or exhausted rejection, replacement ordering, the pacing downgrade, the alias fallback and the gentle-owned bypass) remains in `register.ts` unchanged and runs only on the legacy path: protocol off, an inactive or disabled contract, or an older core. With a valid directive none of it runs.

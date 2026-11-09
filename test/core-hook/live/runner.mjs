@@ -1,0 +1,109 @@
+// Integrated core -> hook -> simulated launch (T2, U4). Child-process runner: it loads the UNMODIFIED
+// integrations/claude-code/kairo-router/hooks/register.ts through the T0 resolver and stub, drives Agent launches through the
+// registered handlers, and answers every `kairo ...` process the hook runs by spawning the REAL bin/kairo.js (or the scenario's
+// alternative core) under a scratch HOME, HARNESS_HOME and TMPDIR. The host launch (the last `next`) is a recorder: no model runs.
+// Fault injection mutates or replaces the REAL core answer of one numbered route call, so a tampered directive still carries the
+// attempt id the hook generated. Output: one JSON line with what reached the host launch, what was denied and what the hook ran.
+import { readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+
+const scenario = JSON.parse(readFileSync(process.env.T2_SCENARIO, 'utf8'));
+const { register } = await import(scenario.registerTs);
+
+const MUTATIONS = {
+  expired: d => ({ ...d, stamps: { ...d.stamps, issuedAt: new Date(Date.now() - 600_000).toISOString(), expiresAt: new Date(Date.now() - 300_000).toISOString() } }),
+  'other-attempt': d => ({ ...d, stamps: { ...d.stamps, attemptId: 'attempt-of-another-launch' } }),
+  'other-session': d => ({ ...d, stamps: { ...d.stamps, sessionId: 'another-session' } }),
+  'other-project': d => ({ ...d, stamps: { ...d.stamps, projectKey: 'f'.repeat(64) } }),
+  'long-window': d => ({ ...d, stamps: { ...d.stamps, expiresAt: new Date(Date.now() + 86_400_000).toISOString() } }),
+  'no-attempt': d => ({ ...d, stamps: { ...d.stamps, attemptId: null } }),
+  'credit-on-keep': d => ({ ...d, credit: { selection: 'provisional', independence: 'provisional' } }),
+  'row-lie': d => ({ ...d, row: 'P12' }),
+  'unlisted-combination': d => ({ ...d, reasonCode: 'CONTINUITY_KEEP' }),
+  'unmappable-target': d => ({ ...d, target: { ...d.target, provider: 'claude', model: 'zzz-unmappable-9' }, qualification: { ...d.qualification, eligible: [...new Set([...d.qualification.eligible, 'claude'])], qualified: [...new Set([...d.qualification.qualified, 'claude'])] } }),
+  'gentle-redirect': d => ({ ...d, row: 'P12', action: 'redirect', target: { provider: 'codex', model: 'sol', agent: null, effort: null }, credit: { selection: 'provisional', independence: 'provisional' } }),
+  'envelope-inactive-other-attempt': d => ({ ...d, attemptId: 'attempt-of-another-launch' }),
+  'envelope-no-version': d => ({ ...d, protocolVersion: null }),
+};
+const raw = {
+  truncate: out => out.slice(0, Math.floor(out.length / 2)),
+  garbage: () => 'this is not json',
+  empty: () => '',
+  array: () => '[]',
+  'unknown-schema': () => JSON.stringify({ schema: 'kairo.launch-directive/v9' }),
+  'unsupported-envelope': () => JSON.stringify({ schema: 'kairo.launch-envelope/v1', state: 'protocol_unsupported', protocolVersion: null }),
+};
+
+const runs = [], toasts = [], launches = [], traces = [];
+let clockOffset = 0; // the hook's clock only; the core always uses the real one
+const routeCalls = []; // the real stdout of each negotiated route call, in order
+let routeCount = 0;
+
+function runKairo(argv) {
+  const bin = scenario.kairoBin;
+  const ran = spawnSync(process.execPath, [bin, ...argv.slice(1)], { cwd: scenario.project, env: scenario.coreEnv, encoding: 'utf8', timeout: 60000 });
+  return { exitCode: ran.status ?? 1, stdout: ran.stdout ?? '', stderr: ran.stderr ?? '', timedOut: false };
+}
+
+function faulty(argv, answer) {
+  const sub = argv[2] === 'admission' ? 'status' : argv[2];
+  const index = sub === 'route' && argv.includes('--launch-protocol') ? ++routeCount : undefined;
+  const fault = (scenario.faults ?? []).find(f => f.sub === sub && (f.nth === undefined || f.nth === index));
+  if (index !== undefined) routeCalls.push(answer.stdout);
+  if (!fault) return answer;
+  if (fault.mode === 'timeout') return { exitCode: 0, stdout: '', stderr: '', timedOut: true };
+  if (fault.mode === 'crash') return { exitCode: 137, stdout: '', stderr: 'killed', timedOut: false };
+  if (fault.mode === 'replay') return { ...answer, stdout: routeCalls[fault.of - 1] ?? answer.stdout };
+  if (fault.mode === 'status-enabled-no-record') return { ...answer, stdout: JSON.stringify({ action: 'status', state: 'active', reason: 'enabled' }) };
+  if (fault.mode === 'raw') return { ...answer, stdout: raw[fault.name](answer.stdout) };
+  if (fault.mode === 'mutate') { const body = JSON.parse(answer.stdout); return { ...answer, stdout: JSON.stringify(MUTATIONS[fault.name](body)) }; }
+  return answer;
+}
+
+const handlers = [];
+register((name, opts, fn) => { if (typeof opts === 'function') { fn = opts; opts = {}; } handlers.push({ name, opts: opts ?? {}, fn }); }, scenario.options ?? {});
+const $ = {
+  env: { get: async name => (name === 'HOME' ? scenario.coreEnv.HOME : undefined) },
+  fs: { read: async path => { if (scenario.files?.[path] !== undefined) return scenario.files[path]; throw new Error('ENOENT'); } },
+  clock: { now: async () => Date.now() + clockOffset },
+  plugin: { root: '/nonexistent' },
+  process: { run: async (argv, options) => {
+    runs.push(argv);
+    if (argv[0] !== 'kairo') return { exitCode: 127, stdout: '', stderr: 'not kairo', timedOut: false };
+    if (argv[2] === 'record-trace') { try { traces.push(JSON.parse(argv[argv.indexOf('--payload') + 1])); } catch { /* not json */ } }
+    if (argv[2] === 'pacing' || argv[2] === 'routes' || argv[2] === 'dispatch') return { exitCode: 1, stdout: '', stderr: 'not served', timedOut: false };
+    const answer = runKairo(argv);
+    return faulty(argv, answer);
+  }, spawn: async () => ({ [Symbol.asyncIterator]: async function* () {} }) },
+  session: { model: async () => undefined, usage: async () => undefined, append: async () => ({}) },
+  ui: { toast: text => { toasts.push(text); }, open: async () => undefined, close: async () => undefined, panes: async () => [] },
+  command: { register: async () => undefined },
+};
+const chain = (name, matcher, event, last) => {
+  const hs = handlers.filter(h => h.name === name && Object.entries(h.opts).every(([k, v]) => matcher[k] === v));
+  const run = index => e => index < hs.length ? hs[index].fn($, e, run(index + 1)) : last(e);
+  return run(0)(event);
+};
+await chain('session.start', {}, { cwd: scenario.project }, async e => e);
+const outcomes = [];
+for (const [i, event] of scenario.events.entries()) {
+  // Operations between launches: change the canonical state the way a person or another process would.
+  if (event.op) {
+    if (event.op === 'rm') rmSync(event.path, { force: true });
+    if (event.op === 'write') writeFileSync(event.path, typeof event.content === 'string' ? event.content : JSON.stringify(event.content));
+    if (event.op === 'clock') clockOffset = event.offsetMs;
+    if (event.op === 'session') await chain('session.start', {}, { cwd: scenario.project }, async e => e);
+    outcomes.push({ index: i, op: event.op });
+    continue;
+  }
+  let launched = 0;
+  const result = await chain('tool.call', { tool: 'Agent' }, event, async e => {
+    launches.push(structuredClone(e));
+    const reply = scenario.results?.[launches.length - 1];
+    launched++;
+    return reply ?? { result: { status: 'completed', exitCode: 0, content: 'done' } };
+  });
+  await new Promise(resolve => setTimeout(resolve, 150)); // fire-and-forget traces and accounting settle
+  outcomes.push({ index: i, denied: result?.deny ?? null, launchedOnHost: launched });
+}
+console.log(JSON.stringify({ outcomes, launches, runs, toasts, traces, answers: routeCalls }));
