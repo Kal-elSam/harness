@@ -95,10 +95,11 @@ const walk = dir => readdirSync(dir).flatMap(name => {
 const productFiles = [...walk(join(WORKTREE, 'src')), ...walk(join(WORKTREE, 'integrations', 'claude-code', 'kairo-router', 'hooks')), ...walk(join(WORKTREE, 'bin'))]
   .filter(path => /\.(js|ts|mjs)$/.test(path) && !/\.test\./.test(path));
 
-test('P12g: ROUTED_LINKED and governed-provisional do not exist in the product code yet; no code beyond the trace builder touches the trace governance field', () => {
+test('P12g: ROUTED_LINKED and governed-provisional exist only in the T1 decision module (a vocabulary, not a consumer); no code beyond the trace builder touches the trace governance field', () => {
   const find = pattern => productFiles.filter(path => pattern.test(readFileSync(path, 'utf8'))).map(path => relative(WORKTREE, path));
-  assert.deepEqual(find(/ROUTED_LINKED/), []);
-  assert.deepEqual(find(/governed-provisional|governed_provisional/), []);
+  // T1 introduced the vocabulary in the decision module only; no other product file may read or emit it.
+  assert.deepEqual(find(/ROUTED_LINKED/), ['src/global/team/launch-decision.js']);
+  assert.deepEqual(find(/governed-provisional|governed_provisional/), ['src/global/team/launch-decision.js']);
   // The only place the trace field `governance` is produced; nothing else reads a row's `.governance`.
   assert.deepEqual(find(/\bgovernance\s*=\s*claim/), ['src/global/team/routing-trace.js']);
   const readers = find(/\b(row|trace|entry|r)\??\.governance\b|\[['"]governance['"]\]|governance\s*===?\s*['"](governed|observable|override|degraded|denied)['"]/);

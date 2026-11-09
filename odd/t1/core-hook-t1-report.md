@@ -11,7 +11,7 @@ Commits (each its own unit): U1 harness separation, U2 task identity via commond
 3. Which exact integration does T2 need? See "T2 integration contract" below.
 
 ## U1 harness separation (S112 2C)
-`npm test` and `npm run test:cool` now list explicit globs (`test/*.js`, `test/*.mjs`, `test/*.cjs`, `test/helpers/**/*.js`, `test/core-hook/**/*.js`). Resolved by `fs.globSync`: 445 files, versus 456 under the old glob; the 11 missing files are exactly `test/core-hook-t0/**`. `npm run test:core-hook` runs the T0 harness (19 of 19). test/core-hook/test-separation.test.js pins both facts. T0 tests were kept. One T0 test that recorded the pre-U2 gap (task not_found from a linked worktree) was updated to the new behavior.
+`npm test` and `npm run test:cool` now list explicit globs (`test/*.js`, `test/*.mjs`, `test/*.cjs`, `test/helpers/**/*.js`, `test/core-hook/**/*.js`). Resolved by `fs.globSync`: 445 files, versus 456 under the old glob; the 11 missing files are exactly `test/core-hook-t0/**`. `npm run test:core-hook` runs the T0 harness (19 of 19). test/core-hook/test-separation.test.js pins both facts. T0 tests were kept. Two T0 tests that recorded pre-T1 observations were updated: the pre-U2 gap (task not_found from a linked worktree) and the P12g scan, which now allows the new vocabulary (ROUTED_LINKED, governed-provisional) only inside src/global/team/launch-decision.js and still forbids any other consumer.
 
 ## U2 task identity via commondir (S112 2B)
 Cause: Architect records live in `<git toplevel>/.ai/tasks`, so a task opened in the main checkout was `not_found` from a linked worktree, while the ledger and the admission contract already shared the commondir key. RED observed first: 5 of 7 new tests failed before the change.
