@@ -1,0 +1,374 @@
+// Core-hook decision protocol V2.2 (S106, S112): ONE decision function for every launch point.
+//
+// decideLaunch(facts, evidence) is the only authority. It is a pure function over a single evidence snapshot that
+// collectLaunchEvidence reads once, each source with a typed state. The matrix rows P3 to P16 below are the ordered
+// predicate matrix of the spec (first match wins). The hook declares FACTS only (parseLaunchFacts keeps exactly the
+// declared fields and ignores everything else); credit is never derived from a declared field: it is a property of the
+// matrix row, which is decided from core-owned evidence. A declared cached restriction can only add a restriction.
+//
+// Callers reach this module only when the caller negotiated kairo.launch-directive/v1. Without negotiation no code in
+// this file runs, so legacy output is unchanged.
+import { createHash } from 'node:crypto';
+import { projectKeyForPath } from '../next/project-key.js';
+import { isGentleOwnedActor, loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
+import { roleIdsOnRead } from '../intelligence/role-registry.js';
+import { readAdmissionContractWithActivation, pendingConsumers } from './admission-contract.js';
+import { readExhaustionMarkers } from './launch-ledger.js';
+import { readTaskAuthorship } from './task-authorship.js';
+
+export const LAUNCH_DIRECTIVE_SCHEMA = 'kairo.launch-directive/v1';
+export const LAUNCH_ENVELOPE_SCHEMA = 'kairo.launch-envelope/v1';
+export const SUPPORTED_PROTOCOLS = Object.freeze([LAUNCH_DIRECTIVE_SCHEMA]);
+export const DIRECTIVE_TTL_MS = 5 * 60_000;
+export const ATTEMPT_KINDS = Object.freeze(['initial', 'handover', 'fallback', 'retry']);
+const CAPACITY_FAILURES = new Set(['capacity', 'rate_limit', 'quota', 'exhausted']);
+
+/** The closed reason list. */
+export const REASON_CODES = Object.freeze(['CONTRACT_INACTIVE', 'ENVELOPE_NO_DIRECTIVE', 'WAIT_FOR_AVAILABLE_PROVIDER', 'GENTLE_NAME_CLAIM',
+  'ADMISSION_UNAVAILABLE', 'MODEL_UNREPRESENTABLE', 'ELIGIBILITY_FAILURE', 'WAIT_FOR_INDEPENDENT_REVIEW', 'ROUTED_LINKED', 'EXHAUSTION_UNKNOWN',
+  'ROUTED_OPERATIONAL', 'CONTINUITY_KEEP']);
+
+const row = (action, reasonCode, ledger, trace, credit = 'none') => Object.freeze({ action, reasonCode, ledger, trace, credit });
+/** The core owns the only list of valid combinations. Routing class (ledger, trace) and credit are separate columns. */
+export const MATRIX = Object.freeze({
+  P3: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
+  P4: row('keep', 'GENTLE_NAME_CLAIM', 'none', 'legacy'),
+  P5: row('deny', 'ADMISSION_UNAVAILABLE', 'none', 'denied'),
+  P6: row('deny', 'MODEL_UNREPRESENTABLE', 'none', 'denied'),
+  P7: row('keep', 'MODEL_UNREPRESENTABLE', 'continuity', 'continuity'),
+  P8: row('deny', 'ADMISSION_UNAVAILABLE', 'none', 'denied'),
+  P9: row('deny', 'ELIGIBILITY_FAILURE', 'none', 'denied'),
+  P10: row('deny', 'WAIT_FOR_INDEPENDENT_REVIEW', 'none', 'denied'),
+  P11: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
+  P12g: row('keep', 'ROUTED_LINKED', 'linked', 'governed-provisional'),
+  P12: row('redirect', 'ROUTED_LINKED', 'linked', 'governed-provisional', 'provisional'),
+  P13a: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
+  P13: row('keep', 'EXHAUSTION_UNKNOWN', 'continuity', 'continuity'),
+  P14: row('redirect', 'ROUTED_OPERATIONAL', 'operational', 'operational'),
+  P15: row('keep', 'CONTINUITY_KEEP', 'continuity', 'continuity'),
+  P16: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
+});
+export const MATRIX_ROWS = Object.freeze(Object.keys(MATRIX));
+
+// ---- Declared facts ---------------------------------------------------------------------------------------------------
+
+const token = (value, max = 80) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\u0000-\u001f]/.test(value);
+const optional = (value, test) => value === undefined || value === null || test(value);
+
+/**
+ * The declared facts, and nothing else. Anything that is not a listed fact is dropped here, so no later step can read a
+ * hook-invented field. A malformed listed fact makes the whole request invalid (never a partial permission).
+ */
+export function parseLaunchFacts(raw) {
+  let value = raw;
+  if (typeof raw === 'string') { try { value = JSON.parse(raw); } catch { return { ok: false, error: 'facts are not valid JSON' }; } }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: 'facts must be a JSON object' };
+  const f = value;
+  const bad = name => ({ ok: false, error: `invalid fact: ${name}` });
+  if (!optional(f.role, token)) return bad('role');
+  if (!optional(f.agent, token)) return bad('agent');
+  if (!optional(f.originalProvider, v => token(v, 40) && /^[a-z0-9._-]+$/.test(v))) return bad('originalProvider');
+  if (!optional(f.model, v => token(v, 160))) return bad('model');
+  if (!optional(f.sessionId, token)) return bad('sessionId');
+  if (!f.role && !f.agent) return { ok: false, error: 'invalid fact: role or agent is required' };
+  const attemptKind = f.attemptKind ?? 'initial';
+  if (!ATTEMPT_KINDS.includes(attemptKind)) return bad('attemptKind');
+  let task = null;
+  if (f.task !== undefined && f.task !== null) {
+    if (typeof f.task !== 'object' || Array.isArray(f.task) || !token(f.task.id, 128) || !optional(f.task.kind, v => token(v, 32))) return bad('task');
+    task = { id: f.task.id, kind: f.task.kind ?? null };
+  }
+  let handover = null;
+  if (f.handover !== undefined && f.handover !== null) {
+    const h = f.handover;
+    if (typeof h !== 'object' || Array.isArray(h) || !optional(h.priorProvider, token) || !optional(h.priorModel, token) || !optional(h.failureCategory, token)
+      || !optional(h.attempt, Number.isInteger) || !optional(h.budget, Number.isInteger)) return bad('handover');
+    handover = { priorProvider: h.priorProvider ?? null, priorModel: h.priorModel ?? null, failureCategory: h.failureCategory ?? null, attempt: h.attempt ?? null, budget: h.budget ?? null };
+  }
+  const cached = [];
+  if (f.cachedRestrictions !== undefined && f.cachedRestrictions !== null) {
+    if (!Array.isArray(f.cachedRestrictions) || f.cachedRestrictions.length > 16) return bad('cachedRestrictions');
+    for (const r of f.cachedRestrictions) {
+      if (!r || typeof r !== 'object' || Array.isArray(r) || !token(r.provider, 40)) return bad('cachedRestrictions');
+      cached.push({ origin: typeof r.origin === 'string' ? r.origin : null, projectKey: typeof r.projectKey === 'string' ? r.projectKey : null,
+        sessionId: typeof r.sessionId === 'string' ? r.sessionId : null, provider: r.provider, kind: typeof r.kind === 'string' ? r.kind : null,
+        expiresAt: typeof r.expiresAt === 'string' || Number.isFinite(r.expiresAt) ? r.expiresAt : null, state: r.state });
+    }
+  }
+  return { ok: true, facts: Object.freeze({ role: f.role ?? null, agent: f.agent ?? null, originalProvider: f.originalProvider ?? null, model: f.model ?? null,
+    sessionId: f.sessionId ?? null, task, attemptKind, handover, cachedRestrictions: cached }) };
+}
+
+// ---- Evidence snapshot ------------------------------------------------------------------------------------------------
+
+const MODEL_ALIASES = ['opus', 'sonnet', 'haiku'];
+/** True when the explicit model or alias maps to a candidate model of the scored pool. */
+export function modelRepresentable(model, poolModels) {
+  if (!model) return true;
+  const wanted = String(model).toLowerCase();
+  return poolModels.some(id => {
+    const have = String(id ?? '').toLowerCase();
+    return have === wanted || have.includes(wanted) || MODEL_ALIASES.some(alias => wanted === alias && have.includes(alias));
+  });
+}
+
+const inactiveGate = { applicable: false, excludedProviders: [], contract: { state: 'inactive', reason: 'scorer_only' } };
+
+/**
+ * Qualification read: the shared scorer (readTeamRoute over one routing snapshot) run with no exclusion and no markers, so
+ * every qualified provider is named once. A failure of any part is the typed state `failed`, never an empty permission.
+ */
+async function readQualification({ scoringTarget, cwd, homeDir, activeHost, snapshotReader, scorer }) {
+  try {
+    const snapshot = await snapshotReader({ cwd, homeDir });
+    const deps = { snapshot, evaluateReviewAdmission: async () => inactiveGate, readExhaustionMarkers: async () => ({}) };
+    const call = async provider => scorer({ ...scoringTarget, ...(provider ? { provider } : {}), cwd, homeDir, activeHost }, deps);
+    const base = await call();
+    if (base?.decision !== 'ROUTED' || !base.provider) return { state: 'failed', reason: base?.decision ?? 'no_route' };
+    const role = base.role;
+    const pool = snapshot.cache?.roles?.[role]?.pool ?? [];
+    const providers = [...new Set([base.provider, ...pool.map(r => r.adapterId).filter(Boolean)])];
+    const qualified = [{ provider: base.provider, route: base }];
+    for (const provider of providers.filter(p => p !== base.provider)) {
+      try { const r = await call(provider); if (r?.decision === 'ROUTED' && r.provider === provider) qualified.push({ provider, route: r }); } catch { /* not qualified */ }
+    }
+    return { state: 'ok', role, qualified: qualified.map(q => ({ provider: q.provider, modelId: q.route.model?.modelId ?? null, agent: q.route.targetAgent ?? q.route.agentName ?? null,
+      targetModel: q.route.targetModel ?? q.route.model?.modelId ?? null, effort: q.route.effort ?? null })),
+      poolModels: pool.map(r => r.modelId).filter(Boolean), rerank: async excluded => {
+        const r = await scorer({ ...scoringTarget, cwd, homeDir, activeHost }, { snapshot, readExhaustionMarkers: async () => ({}),
+          evaluateReviewAdmission: async () => ({ applicable: true, excludedProviders: excluded, contract: { state: 'active', reason: 'scorer_only' } }) });
+        return r?.decision === 'ROUTED' ? r.provider : null;
+      } };
+  } catch (error) { return { state: 'failed', reason: error?.code ?? 'scorer_error' }; }
+}
+
+function roleFacts(facts, catalog) {
+  let role = facts.role;
+  if (facts.agent && catalog) { try { role = agentNameToRole(catalog).byAgent.get(facts.agent) ?? role; } catch { /* declared role stays */ } }
+  const registry = catalog?.registry ?? {};
+  const independentReview = typeof role === 'string' && !isGentleOwnedActor(role) && roleIdsOnRead(role).some(id => registry[id]?.independentReview === true);
+  const reviewerRole = Object.keys(registry).find(id => !isGentleOwnedActor(id) && registry[id]?.independentReview === true) ?? null;
+  return { role, independentReview, reviewerRole };
+}
+
+function readIdentityStatus(authorship) {
+  if (authorship.taskIdStatus === 'linked') return authorship.coverage === 'unreadable' ? 'task_unreadable' : 'linked';
+  return authorship.taskIdStatus === 'unreadable' ? 'task_unreadable' : 'unlinked';
+}
+
+/**
+ * Read every evidence source once. Each carries a typed state (ok, absent, unreadable, failed) and no later read can
+ * change it. Never throws.
+ */
+export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, now = Date.now, activeHost, scorer, snapshotReader, readers = {} }) {
+  const at = now();
+  const projectKey = projectKeyForPath(projectRoot);
+  const read = { readContract: readAdmissionContractWithActivation, readMarkers: readExhaustionMarkers, readAuthorship: readTaskAuthorship, ...readers };
+  let contract, activation;
+  try { ({ contract, activation } = await read.readContract(homeDir, projectRoot)); } catch { contract = { state: 'invalid', reason: 'unreadable' }; activation = null; }
+  const evidence = { at, projectKey, contract: { ...contract, activation }, exhaustion: { state: 'unreadable', markers: {} }, identity: { state: 'none', taskId: null, excludedProviders: [] },
+    catalog: null, roleFacts: { role: facts.role, independentReview: false, reviewerRole: null }, qualification: { state: 'failed', reason: 'not_read', qualified: [], poolModels: [] },
+    restrictions: [], top: null, sets: null };
+  // Only an effective, valid contract needs the rest of the snapshot. Anything else is the envelope path and reads nothing more.
+  const effective = contract.state === 'active' && activation?.protocolVersions?.includes(LAUNCH_DIRECTIVE_SCHEMA) && activation.consumers?.includes('hook');
+  if (!effective) return evidence;
+
+  try { evidence.exhaustion = { state: 'ok', markers: await read.readMarkers(homeDir, projectRoot, { now: () => at }) }; }
+  catch { evidence.exhaustion = { state: 'unreadable', markers: {} }; }
+
+  try { evidence.catalog = loadProjectRoleCatalog({ projectRoot }); } catch { evidence.catalog = null; }
+  evidence.roleFacts = roleFacts(facts, evidence.catalog);
+
+  if (facts.task) {
+    try {
+      const authorship = await read.readAuthorship(homeDir, projectRoot, facts.task.id, { now: () => at, catalog: evidence.catalog ?? undefined });
+      evidence.identity = { state: readIdentityStatus(authorship), taskId: authorship.taskIdStatus === 'linked' ? facts.task.id : null, excludedProviders: [...(authorship.excludedProviders ?? [])] };
+    } catch { evidence.identity = { state: 'task_unreadable', taskId: null, excludedProviders: [] }; }
+  }
+
+  // Restrictions: markers of this snapshot, plus declared cached restrictions (restrict only, never lift), plus the failed
+  // provider of a capacity-class handover (request-local, like the legacy retry).
+  const restrictions = [];
+  for (const [provider, marker] of Object.entries(evidence.exhaustion.markers)) restrictions.push({ provider, source: 'marker', verified: true, expiresAt: new Date(marker.expiresAt).toISOString() });
+  for (const cached of facts.cachedRestrictions) {
+    const expires = typeof cached.expiresAt === 'number' ? cached.expiresAt : Date.parse(cached.expiresAt);
+    if (cached.state !== 'confirmed' || !Number.isFinite(expires) || expires <= at) continue;
+    if (cached.projectKey !== null && cached.projectKey !== projectKey) continue;
+    if (cached.sessionId !== null && facts.sessionId !== null && cached.sessionId !== facts.sessionId) continue;
+    const marker = evidence.exhaustion.markers[cached.provider];
+    restrictions.push({ provider: cached.provider, source: 'cached', verified: Boolean(marker && marker.expiresAt === expires), expiresAt: new Date(expires).toISOString() });
+  }
+  if (facts.attemptKind !== 'initial' && facts.handover?.priorProvider && CAPACITY_FAILURES.has(facts.handover.failureCategory)) {
+    restrictions.push({ provider: facts.handover.priorProvider, source: 'attempt', verified: false, expiresAt: null });
+  }
+  evidence.restrictions = restrictions;
+
+  const gentle = isGentleOwnedActor(facts.agent) || isGentleOwnedActor(facts.role);
+  const admissionCandidate = facts.agent?.startsWith('review-') || facts.task !== null;
+  const scoringTarget = gentle ? { role: evidence.roleFacts.reviewerRole ?? 'Reviewer' } : facts.agent ? { agent: facts.agent } : { role: facts.role };
+  if (gentle && !admissionCandidate) { evidence.qualification = { state: 'ok', role: null, qualified: [], poolModels: [], scored: false }; return evidence; }
+  evidence.qualification = await readQualification({ scoringTarget, cwd, homeDir, activeHost, snapshotReader, scorer });
+  if (evidence.qualification.state === 'ok') {
+    const sets = deriveSets(facts, evidence);
+    if (sets.eligible.length) {
+      const first = evidence.qualification.qualified.find(q => q.provider === sets.eligible[0]);
+      let chosen = first;
+      try {
+        const topProvider = await evidence.qualification.rerank([...sets.s5Excluded, ...sets.confirmedExhausted]);
+        chosen = evidence.qualification.qualified.find(q => q.provider === topProvider && sets.eligible.includes(q.provider)) ?? first;
+      } catch { /* the first eligible candidate in scorer order stands */ }
+      evidence.top = chosen;
+    }
+  }
+  return evidence;
+}
+
+/** The four derived sets, computed from the one snapshot. Undefined sets (scorer failed) are null. */
+export function deriveSets(facts, evidence) {
+  const confirmedExhausted = [...new Set(evidence.restrictions.map(r => r.provider))].sort();
+  const ok = evidence.qualification.state === 'ok';
+  const qualified = ok ? evidence.qualification.qualified.map(q => q.provider) : null;
+  const s5Excluded = ok && evidence.identity.state === 'linked' ? qualified.filter(p => evidence.identity.excludedProviders.includes(p)) : [];
+  const eligible = ok ? qualified.filter(p => !s5Excluded.includes(p) && !confirmedExhausted.includes(p)) : null;
+  return { qualified, s5Excluded, confirmedExhausted, eligible, scorerFailed: !ok };
+}
+
+// ---- The decision -----------------------------------------------------------------------------------------------------
+
+/** Facts the decision derives for itself from the declared facts and the snapshot. */
+export function deriveLaunchClass(facts, evidence) {
+  const gentle = isGentleOwnedActor(facts.agent) || isGentleOwnedActor(facts.role);
+  const reviewName = typeof facts.agent === 'string' && facts.agent.startsWith('review-');
+  const reviewOperation = evidence.roleFacts.independentReview || facts.task?.kind === 'review';
+  const identity = evidence.identity.state;
+  const admissionBound = Boolean(facts.task) && (identity === 'linked' || identity === 'task_unreadable') && (reviewName || reviewOperation);
+  return { gentle, reviewName, reviewOperation, admissionBound, linkedReviewer: admissionBound && identity === 'linked', identity };
+}
+
+/**
+ * The ordered matrix P3 to P16. P1 and P2 are channel rows: the core answers P1 as an envelope before this function runs,
+ * and P2 exists only on the hook side. Returns the first matching row with the sets that decided it.
+ */
+export function decideLaunch(facts, evidence) {
+  const cls = deriveLaunchClass(facts, evidence);
+  const sets = deriveSets(facts, evidence);
+  const original = facts.originalProvider;
+  const exhausted = new Set(sets.confirmedExhausted);
+  const originalExhausted = original ? exhausted.has(original) : exhausted.size > 0;
+  const unreadable = evidence.exhaustion.state === 'unreadable';
+  const unrepresentable = facts.model !== null && evidence.qualification.state === 'ok' && !modelRepresentable(facts.model, evidence.qualification.poolModels);
+  const pick = id => ({ row: id, ...MATRIX[id], cls, sets });
+  const requiredSet = sets.qualified ? sets.qualified.filter(p => !sets.s5Excluded.includes(p) && !exhausted.has(p)) : null;
+  const originalOutOfEligible = !sets.eligible || !original || !sets.eligible.includes(original) || (facts.model !== null && !modelRepresentable(facts.model, evidence.qualification.poolModels));
+  const originalS5 = original ? sets.s5Excluded.includes(original) : false;
+
+  if (cls.gentle && originalExhausted) return pick('P3');
+  if (cls.gentle && !cls.admissionBound) return pick('P4');
+  if (cls.admissionBound && cls.identity === 'task_unreadable') return pick('P5');
+  if (cls.linkedReviewer && unrepresentable) return pick('P6');
+  if (!cls.linkedReviewer && unrepresentable && !originalExhausted) return pick('P7');
+  if (cls.linkedReviewer && unreadable && requiredSet && requiredSet.length > 0) return pick('P8');
+  if (cls.linkedReviewer && sets.scorerFailed) return pick('P9');
+  if (cls.linkedReviewer && (sets.qualified.every(p => sets.s5Excluded.includes(p)) || (cls.gentle && originalS5))) return pick('P10');
+  if (cls.linkedReviewer && (sets.eligible.length === 0 || (cls.gentle && originalOutOfEligible))) return pick('P11');
+  if (cls.linkedReviewer && cls.gentle) return pick('P12g');
+  if (cls.linkedReviewer) return pick('P12');
+  if (unreadable && originalExhausted) return pick('P13a');
+  if (unreadable) return pick('P13');
+  if (sets.eligible && sets.eligible.length > 0) return pick('P14');
+  if (!originalExhausted) return pick('P15');
+  return pick('P16');
+}
+
+// ---- Directive --------------------------------------------------------------------------------------------------------
+
+const iso = ms => new Date(ms).toISOString();
+
+/** A closed kairo.launch-directive/v1 object. The stamps are set here, by the core, and by nothing else. */
+export function buildDirective(facts, evidence, decision) {
+  const { cls, sets } = decision;
+  const redirect = decision.action === 'redirect';
+  const target = redirect && evidence.top ? { provider: evidence.top.provider, model: evidence.top.targetModel ?? evidence.top.modelId, agent: evidence.top.agent, effort: evidence.top.effort } : null;
+  const handoverBlocked = facts.attemptKind === 'handover' && (cls.admissionBound || evidence.roleFacts.independentReview);
+  const body = {
+    schema: LAUNCH_DIRECTIVE_SCHEMA,
+    row: decision.row,
+    action: decision.action,
+    ...(target ? { target } : {}),
+    reasonCode: decision.reasonCode,
+    identity: { state: cls.identity, taskId: evidence.identity.taskId, admissionBound: cls.admissionBound },
+    qualification: { state: evidence.qualification.state === 'ok' ? 'ok' : 'scorer_failed', qualified: sets.qualified ?? [], s5Excluded: sets.s5Excluded, eligible: sets.eligible ?? [] },
+    restrictions: { exhaustionRead: evidence.exhaustion.state, confirmed: evidence.restrictions.map(r => ({ provider: r.provider, source: r.source, verified: r.verified, expiresAt: r.expiresAt })) },
+    credit: { selection: decision.credit, independence: decision.credit },
+    routing: { ledger: decision.ledger, trace: decision.trace },
+    traceClass: decision.trace,
+    attempt: { kind: facts.attemptKind, replacementAllowed: !handoverBlocked },
+    activation: { state: 'effective', protocolVersions: [...evidence.contract.activation.protocolVersions], consumers: [...evidence.contract.activation.consumers] },
+  };
+  const issuedAt = evidence.at;
+  const stamps = { projectKey: evidence.projectKey, sessionId: facts.sessionId, protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, issuedAt: iso(issuedAt), expiresAt: iso(issuedAt + DIRECTIVE_TTL_MS) };
+  const id = createHash('sha256').update(JSON.stringify({ body, stamps })).digest('hex').slice(0, 24);
+  return { ...body, id, stamps };
+}
+
+const ACTIONS = ['redirect', 'keep', 'deny'];
+const TOP_KEYS = ['schema', 'row', 'action', 'target', 'reasonCode', 'identity', 'qualification', 'restrictions', 'credit', 'routing', 'traceClass', 'attempt', 'activation', 'id', 'stamps'];
+
+/** Schema check plus the closed combination list. Returns { valid, errors }. */
+export function validateLaunchDirective(value) {
+  const errors = [];
+  const fail = message => { errors.push(message); return false; };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { valid: false, errors: ['not an object'] };
+  for (const key of Object.keys(value)) if (!TOP_KEYS.includes(key)) fail(`unknown key ${key}`);
+  if (value.schema !== LAUNCH_DIRECTIVE_SCHEMA) fail('schema');
+  const rule = MATRIX[value.row];
+  if (!rule) fail('row');
+  if (!ACTIONS.includes(value.action)) fail('action');
+  if (!REASON_CODES.includes(value.reasonCode)) fail('reasonCode');
+  if (rule) {
+    if (value.action !== rule.action) fail('action does not match row');
+    if (value.reasonCode !== rule.reasonCode) fail('reasonCode does not match row');
+    if (value.routing?.ledger !== rule.ledger || value.routing?.trace !== rule.trace || value.traceClass !== rule.trace) fail('routing class does not match row');
+    if (value.credit?.selection !== rule.credit || value.credit?.independence !== rule.credit) fail('credit does not match row');
+  }
+  const hasTarget = value.target !== undefined;
+  if (hasTarget !== (value.action === 'redirect')) fail('target only on redirect');
+  if (hasTarget && !(token(value.target?.provider, 40) && token(value.target?.model ?? '', 160))) fail('target shape');
+  for (const key of ['identity', 'qualification', 'restrictions', 'credit', 'routing', 'attempt', 'activation', 'stamps']) if (!value[key] || typeof value[key] !== 'object') fail(key);
+  const s = value.stamps ?? {};
+  if (s.protocolVersion !== LAUNCH_DIRECTIVE_SCHEMA || !token(s.projectKey, 64) || !Number.isFinite(Date.parse(s.issuedAt)) || !Number.isFinite(Date.parse(s.expiresAt))
+    || !(Date.parse(s.expiresAt) > Date.parse(s.issuedAt)) || !(s.sessionId === null || token(s.sessionId))) fail('stamps');
+  if (!token(value.id, 64)) fail('id');
+  return { valid: errors.length === 0, errors };
+}
+
+// ---- Negotiation and entry --------------------------------------------------------------------------------------------
+
+const envelope = (state, detail = {}) => ({ schema: LAUNCH_ENVELOPE_SCHEMA, state, protocolVersion: null, ...detail });
+
+/** The protocol versions a caller offers: a comma-separated string or an array. */
+export const parseOfferedProtocols = offered => (Array.isArray(offered) ? offered : String(offered ?? '').split(',')).map(v => String(v).trim()).filter(Boolean);
+
+/**
+ * One call, one answer: a valid directive, or an explicit envelope (contract_inactive, contract_corrupt,
+ * protocol_unsupported). contract_inactive comes only from here and only from a valid disabled/absent/not-effective
+ * contract; a corrupt file is never inactive. Throws a typed error for an invalid request (never a permission).
+ */
+export async function decideLaunchDirective({ offered, rawFacts, cwd, homeDir, projectRoot, now, activeHost, scorer, snapshotReader, readers }) {
+  const versions = parseOfferedProtocols(offered);
+  if (!versions.includes(LAUNCH_DIRECTIVE_SCHEMA)) return envelope('protocol_unsupported', { supported: [...SUPPORTED_PROTOCOLS], offered: versions });
+  const parsed = parseLaunchFacts(rawFacts);
+  if (!parsed.ok) throw Object.assign(new Error(parsed.error), { code: 'invalid_launch_facts' });
+  const evidence = await collectLaunchEvidence({ facts: parsed.facts, cwd, homeDir, projectRoot, now, activeHost, scorer, snapshotReader, readers });
+  const contract = evidence.contract, activation = evidence.contract.activation;
+  if (contract.state === 'invalid') return envelope('contract_corrupt', { protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, detail: contract.reason });
+  if (contract.state !== 'active') return envelope('contract_inactive', { protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, detail: contract.reason });
+  if (!activation?.protocolVersions?.includes(LAUNCH_DIRECTIVE_SCHEMA) || !activation.consumers?.includes('hook')) {
+    return envelope('contract_inactive', { protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, detail: 'configured_not_effective', pendingConsumers: pendingConsumers(activation) });
+  }
+  const directive = buildDirective(parsed.facts, evidence, decideLaunch(parsed.facts, evidence));
+  const check = validateLaunchDirective(directive);
+  // A directive that fails the core's own schema is never sent: the caller sees a typed error and treats it as no directive.
+  if (!check.valid) throw Object.assign(new Error(`internal directive invalid: ${check.errors.join(', ')}`), { code: 'directive_invalid' });
+  return directive;
+}

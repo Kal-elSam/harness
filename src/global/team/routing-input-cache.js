@@ -28,6 +28,7 @@ import { withRoleCatalog, currentRegistry } from '../intelligence/role-registry.
 import { providersWithUnusedQuota } from '../intelligence/quota-pacing.js';
 import { evaluateReviewAdmission } from './task-governance.js';
 import { declaresAdmission, readAdmissionContract } from './admission-contract.js';
+import { decideLaunchDirective } from './launch-decision.js';
 
 export const ROUTING_INPUT_CACHE_SCHEMA = 'kairo.routing-input-cache/v2';
 export const ROUTING_INPUT_CACHE_TTL_MS = 30 * 60_000;
@@ -108,7 +109,7 @@ export async function readTaskAdmissionInputs(homeDir, records, launches, provid
   const admissionLedger = [...records.map(run => ({ adapterId: run.agentId ?? run.provider,
     modelId: run.model?.replace(/^opencode(-go)?\//, ''), role: run.role,
     status: run.state, at: Date.parse(run.startedAt), endAt: Date.parse(run.completedAt) })), ...launches];
-  const markers = deps.projectRoot ? await readExhaustionMarkers(homeDir, deps.projectRoot, { now: () => now }) : {};
+  const markers = deps.projectRoot ? await (deps.readExhaustionMarkers ?? readExhaustionMarkers)(homeDir, deps.projectRoot, { now: () => now }) : {};
   const providerCapacity = Object.fromEntries(Object.entries(deps.providerCapacity ?? {}).map(([provider, value]) =>
     [provider, markers[provider] ? { ...value, quotaRemainingPercent: 0, exhaustion: markers[provider] } : value]));
   for (const [provider, marker] of Object.entries(markers)) {
@@ -130,7 +131,36 @@ function hostTargetAgent(name, host, { homeDir, projectRoot }) {
   return [join(projectRoot, '.claude', 'agents', file), join(homeDir, '.claude', 'agents', file)].some(existsSync) ? name : null;
 }
 
-export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract }, deps = {}) {
+/** One read of strategy, cache and history for a whole decision (the same snapshot readTeamRoutes shares across roles). */
+export async function readRoutingSnapshot({ cwd, homeDir = resolveHomeDir() }, deps = {}) {
+  const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(cwd);
+  const strategy = await (deps.readProjectStrategy ?? readProjectStrategy)(homeDir, projectRoot);
+  const cache = await readRoutingInputCache(homeDir, projectRoot);
+  const teamProviders = deps.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: projectRoot });
+  const records = await (deps.listRunRecords ?? listRunRecords)(homeDir);
+  const launches = await readRoutingLaunchLedger(homeDir, projectRoot);
+  const manualPicks = await (deps.readManualPicks ?? readManualPicks)({ homeDir, catalog: loadProjectRoleCatalog({ projectRoot }) });
+  return { projectRoot, strategy, cache, teamProviders, records, launches, manualPicks };
+}
+
+/**
+ * kairo.launch-directive/v1: reached ONLY when the caller negotiated the protocol (launchProtocol present). The decision
+ * is core.decideLaunch; this function supplies the shared scorer and one routing snapshot, and applies nothing itself.
+ * The legacy route below is not consulted for the answer, so without negotiation nothing here runs.
+ */
+export async function readLaunchDirective({ role, agent, cwd, activeHost, homeDir = resolveHomeDir(), launchProtocol, launchFacts }, deps = {}) {
+  const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(cwd);
+  let rawFacts = launchFacts;
+  if (typeof launchFacts === 'string') {
+    try { const parsed = JSON.parse(launchFacts); rawFacts = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...(agent ? { agent } : {}), ...(role ? { role } : {}), ...parsed } : parsed; } catch { /* decideLaunchDirective reports the invalid request */ }
+  } else if (launchFacts && typeof launchFacts === 'object') rawFacts = { ...(agent ? { agent } : {}), ...(role ? { role } : {}), ...launchFacts };
+  return (deps.decideLaunchDirective ?? decideLaunchDirective)({ offered: launchProtocol, rawFacts, cwd, homeDir, projectRoot, now: deps.now, activeHost, readers: deps.launchReaders,
+    scorer: (target, scorerDeps) => readTeamRoute({ ...target }, { ...deps, ...scorerDeps }),
+    snapshotReader: input => readRoutingSnapshot(input, { ...deps, resolveRoot: async () => projectRoot }) });
+}
+
+export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts }, deps = {}) {
+  if (launchProtocol !== undefined) return readLaunchDirective({ role, agent, cwd, activeHost, homeDir, launchProtocol, launchFacts }, deps);
   role = roleIdsOnRead(role)[0];
   // Return before reading strategy/cache: even unconfigured projects must leave
   // provider-bound review actors unchanged.
@@ -190,7 +220,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   const cache = snapshot ? snapshot.cache : await readRoutingInputCache(homeDir, projectRoot);
   const now = (deps.now ?? Date.now)();
   // Confirmed exhaustion is a current Router marker and nothing else: never pacing, quota readings or a prompt.
-  const exhaustedProviders = contractActive ? Object.keys(await readExhaustionMarkers(homeDir, projectRoot, { now: () => now })).sort() : [];
+  const exhaustedProviders = contractActive ? Object.keys(await (deps.readExhaustionMarkers ?? readExhaustionMarkers)(homeDir, projectRoot, { now: () => now })).sort() : [];
   const waitForProvider = fingerprint => ({ decision: PROJECT_ROUTE_DECISION.WAIT_FOR_AVAILABLE_PROVIDER, role, provider: null, model: null, assignmentSource: null,
     strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
     why: `No eligible provider is available for ${role} right now: ${exhaustedProviders.join(', ')} confirmed exhausted by the Router. An exhausted provider is never launched automatically.` });
@@ -237,7 +267,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     if (withRoleCatalog(catalog, () => currentRegistry()[role]?.builder === true)) {
       const samples = await Promise.all(Object.keys(cache.providerCapacity).map(name =>
         (deps.readUsageSamples ?? readUsageSamples)(homeDir, name, { now: () => now }).catch(() => [])));
-      const markers = await readExhaustionMarkers(homeDir, projectRoot, { now: () => now });
+      const markers = await (deps.readExhaustionMarkers ?? readExhaustionMarkers)(homeDir, projectRoot, { now: () => now });
       const capacity = Object.fromEntries(Object.entries(cache.providerCapacity).map(([name, value]) =>
         [name, markers[name] ? { ...value, exhaustion: markers[name] } : value]));
       const builder = builderQuotaPool(bandedPool, bandedPool,
@@ -331,6 +361,13 @@ export async function runTeamRouteCli(options, deps = {}) {
     } else {
       if (!options.role && !options.agent) throw routeError('missing_role', 'Missing --role or --agent. Use kairo team route --role ROLE_ID, --agent NAME, or --refresh.');
       const host = resolveActiveHost({ host: options.roleHost, env: deps.env ?? process.env });
+      if (options.launchProtocol !== undefined) {
+        // Negotiated V1: the answer is a directive or an explicit envelope, printed alone (no reform notice, no legacy notices).
+        const answer = await readTeamRoute({ role: options.role, agent: options.agent, cwd: options.cwd, homeDir, activeHost: host.id ? host : undefined,
+          launchProtocol: options.launchProtocol, launchFacts: options.launchFacts }, deps);
+        log(JSON.stringify(answer));
+        return answer;
+      }
       result = await readTeamRoute({ role: options.role, agent: options.agent, provider: options.provider, cwd: options.cwd, homeDir, activeHost: host.id ? host : undefined,
         taskId: options.taskId ?? undefined, admissionContract: options.admissionContract });
       // An invalid configuration is an explicit error on stderr, so stdout stays byte-identical to the inactive route.

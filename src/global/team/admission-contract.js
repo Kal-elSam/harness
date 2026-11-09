@@ -23,20 +23,42 @@ const CORE_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 export const admissionContractPath = (homeDir, projectRoot) =>
   join(dirname(launchLedgerPath(homeDir, projectRoot)), 'admission-contract.json');
 
-/** Never throws. Absent and valid-disabled are distinct inactive reasons; anything unparseable is invalid. */
-export async function readAdmissionContract(homeDir, projectRoot) {
+// Activation record (core-hook protocol, V2.2 "Effective activation"): written beside the v1 fields by the core after the
+// coordinated activation gate. Additive: the v1 reader never surfaces it, so legacy outputs stay byte-identical.
+const FIELD_ACTIVATION = 'activation';
+const KNOWN_CONSUMERS = Object.freeze(['hook', 'team-exec', 'service-route']);
+
+function parseActivation(file) {
+  const record = file?.[FIELD_ACTIVATION];
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return null;
+  const versions = Array.isArray(record.protocolVersions) ? record.protocolVersions.filter(v => typeof v === 'string') : [];
+  const consumers = Array.isArray(record.consumers) ? record.consumers.filter(c => typeof c === 'string') : [];
+  return { protocolVersions: versions, consumers, activatedAt: typeof record.activatedAt === 'string' ? record.activatedAt : null };
+}
+
+/** The contract read plus the activation record, from ONE file read. Never throws. */
+export async function readAdmissionContractWithActivation(homeDir, projectRoot) {
   let text;
   try { text = await readFile(admissionContractPath(homeDir, projectRoot), 'utf8'); }
-  catch (error) { return error?.code === 'ENOENT' ? { state: 'inactive', reason: 'absent' } : { state: 'invalid', reason: 'unreadable' }; }
+  catch (error) { return { contract: error?.code === 'ENOENT' ? { state: 'inactive', reason: 'absent' } : { state: 'invalid', reason: 'unreadable' }, activation: null }; }
   let file;
-  try { file = JSON.parse(text); } catch { return { state: 'invalid', reason: 'corrupt' }; }
-  if (!file || typeof file !== 'object' || Array.isArray(file)) return { state: 'invalid', reason: 'corrupt' };
-  if (file.schema !== ADMISSION_CONTRACT_SCHEMA) return { state: 'invalid', reason: 'unknown_schema' };
-  if (file.contract !== 1) return { state: 'invalid', reason: 'unknown_contract' };
-  if (typeof file.enabled !== 'boolean') return { state: 'invalid', reason: 'corrupt' };
-  if (file.enabled !== true) return { state: 'inactive', reason: 'disabled' };
+  try { file = JSON.parse(text); } catch { return { contract: { state: 'invalid', reason: 'corrupt' }, activation: null }; }
+  if (!file || typeof file !== 'object' || Array.isArray(file)) return { contract: { state: 'invalid', reason: 'corrupt' }, activation: null };
+  if (file.schema !== ADMISSION_CONTRACT_SCHEMA) return { contract: { state: 'invalid', reason: 'unknown_schema' }, activation: null };
+  if (file.contract !== 1) return { contract: { state: 'invalid', reason: 'unknown_contract' }, activation: null };
+  if (typeof file.enabled !== 'boolean') return { contract: { state: 'invalid', reason: 'corrupt' }, activation: null };
+  if (file.enabled !== true) return { contract: { state: 'inactive', reason: 'disabled' }, activation: null };
   const field = value => typeof value === 'string' ? value : null;
-  return { state: 'active', reason: 'enabled', activatedAt: field(file.activatedAt), coreCommit: field(file.coreCommit), pluginVersion: field(file.pluginVersion) };
+  return { contract: { state: 'active', reason: 'enabled', activatedAt: field(file.activatedAt), coreCommit: field(file.coreCommit), pluginVersion: field(file.pluginVersion) },
+    activation: parseActivation(file) };
+}
+
+/** Consumers named by the protocol that the activation record does not (yet) list. */
+export const pendingConsumers = activation => KNOWN_CONSUMERS.filter(name => !activation?.consumers?.includes(name));
+
+/** Never throws. Absent and valid-disabled are distinct inactive reasons; anything unparseable is invalid. */
+export async function readAdmissionContract(homeDir, projectRoot) {
+  return (await readAdmissionContractWithActivation(homeDir, projectRoot)).contract;
 }
 
 /** The contract is active on a route only when the file is enabled and the caller declared the capability. */
