@@ -41,7 +41,8 @@ const edit = async (w, change) => {
   await writeFile(file(w), JSON.stringify(doc));
 };
 const traceReasons = out => out.traces.map(t => t.routingDecision?.reason ?? '');
-const incompleteWhy = out => traceReasons(out).map(r => r.match(new RegExp(`${COVERAGE} \\(([a-z_]+)\\)`))?.[1]).find(Boolean);
+// T3.4: the reason is a structured field of the trace row, not a prefix of its free text.
+const incompleteWhy = out => out.traces.map(t => t.coverage?.code === COVERAGE ? t.coverage.reason : undefined).find(Boolean);
 const noLegacyRoute = out => assert.equal(routeArgvs(out).length, negotiated(out).length, 'no legacy route read happened');
 
 /** A launch in X7: nothing reached the orchestrator as a denial, one host launch with the unchanged input, no ledger rows. */

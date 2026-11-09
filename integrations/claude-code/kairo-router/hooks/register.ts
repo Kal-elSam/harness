@@ -728,7 +728,11 @@ export const register: Register = (on, options = {}) => {
         }
       }
       try {
-        void bounded(() => $.process.run(['kairo', 'team', 'record-trace', '--payload', JSON.stringify(build()), ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+        const payload = build()
+        // Rows this session already failed to record are reported on the next row that does get through (T3, invariant D): a lost row
+        // is never silence. The core stores only the count; it is a fact about loss and grants nothing.
+        const reported = traceFailures > 0 ? { ...payload, persistence: { priorFailures: traceFailures } } : payload
+        void bounded(() => $.process.run(['kairo', 'team', 'record-trace', '--payload', JSON.stringify(reported), ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
           .then(result => { if (result.timedOut || result.exitCode !== 0) failed() }).catch(failed)
       } catch { failed() }
     }
@@ -744,7 +748,7 @@ export const register: Register = (on, options = {}) => {
     const gentleName = gentleActors.has(e.subagent_type ?? '')
     const admissionKey = taskId === undefined || !e.subagent_type ? undefined : `${taskId}\u0000${e.subagent_type}`
     // ---- Negotiated path (core-hook protocol). Declares facts, receives one directive, classifies, binds, never decides. ----
-    type Negotiated = { kind: 'legacy' } | { kind: 'directive', directive: Directive } | { kind: 'deny', code: string, text: string, row: string } | { kind: 'unchanged', row: string, detail: string }
+    type Negotiated = { kind: 'legacy' } | { kind: 'directive', directive: Directive } | { kind: 'deny', code: string, text: string, row: string } | { kind: 'unchanged', row: string, detail: string, coverage?: string }
     const askCore = async (attemptKind: 'initial' | 'handover', attemptId: string, extra: { model?: string, handover?: { priorProvider: string, priorModel?: string, failureCategory: string, attempt: number, budget: number } } = {}): Promise<{ classified: Classified, now: number }> => {
       const now = await clockNow()
       const facts = launchFacts({ agent: e.subagent_type as string, originalProvider: agentProvider(e.subagent_type), model: extra.model, sessionId: protocol.sessionId, attemptId, taskId, attemptKind,
@@ -787,16 +791,17 @@ export const register: Register = (on, options = {}) => {
       if (row.row === 'X1' || olderCore) return { kind: 'legacy' }
       // Known-reviewer snapshot (S114): consulted only when nothing else decided, a task marker is present and the core could not even
       // answer the status query. It can only deny a known Reviewer; any doubt is X7, recorded as incomplete coverage and never as a denial.
-      let incomplete = ''
+      let coverage: string | undefined
       if (row.row === 'X7' && taskId !== undefined && e.subagent_type && !statusAnswered(status) && classified.state !== 'envelope_corrupt') {
         const verdict = await snapshotVerdict(now)
         if (verdict.kind === 'deny') {
           const snap = { row: 'XS' as const, action: 'deny' as const, code: 'ADMISSION_STATE_UNKNOWN', detail: verdict.detail }
           return { kind: 'deny', code: snap.code, text: transportDenial(snap), row: snap.row }
         }
-        if (verdict.kind === 'incomplete') incomplete = `${COVERAGE_INCOMPLETE} (${verdict.why}): `
+        if (verdict.kind === 'incomplete') coverage = verdict.why
       }
-      return { kind: 'unchanged', row: row.row, detail: `${incomplete}${classified.state} (${classified.detail}); ${row.detail}` }
+      // The coverage reason travels as a structured field (T3.4), not as a prefix of the free-text detail.
+      return { kind: 'unchanged', row: row.row, detail: `${classified.state} (${classified.detail}); ${row.detail}`, ...(coverage ? { coverage } : {}) }
     }
     const consume = (directive: Directive, attemptId: string, now: number) => {
       protocol.used.add(attemptId)
@@ -813,12 +818,18 @@ export const register: Register = (on, options = {}) => {
       if (proto.kind === 'directive') consume(proto.directive, launchTraceId, now)
     }
     const directed = proto?.kind === 'directive' || proto?.kind === 'unchanged'
-    const denyTrace = (code: string, text: string) => trace(() => ({ source: 'hook', agent: e.subagent_type, taskId, admissionContract: 1, routingDecision: { kind: 'denied', code, reason: text },
-      effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
-    if (proto?.kind === 'deny') { denyTrace(proto.code, proto.text); return { deny: proto.text } }
+    // T3.1: the facts of the directive and what became of it, as explicit fields. They are declarations, never proof of enforcement.
+    const directiveBlock = (): Record<string, unknown> => proto?.kind === 'directive' ? { directive: { id: proto.directive.id, protocolVersion: proto.directive.stamps.protocolVersion, row: proto.directive.row,
+      action: proto.directive.action, reasonCode: proto.directive.reasonCode, traceClass: proto.directive.traceClass, credit: proto.directive.credit, attemptId: proto.directive.stamps.attemptId,
+      identityState: proto.directive.identity.state, activation: proto.directive.activation } } : {}
+    type Application = { result: 'applied' | 'denied_by_host' | 'refused_invalid' | 'transport', row?: string, reason?: string }
+    let application: Application | undefined
+    const denyTrace = (code: string, text: string, applied?: Application) => trace(() => ({ source: 'hook', agent: e.subagent_type, taskId, admissionContract: 1, routingDecision: { kind: 'denied', code, reason: text },
+      effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing, ...directiveBlock(), ...(applied ? { application: applied } : {}) }))
+    if (proto?.kind === 'deny') { denyTrace(proto.code, proto.text, { result: 'transport', row: proto.row }); return { deny: proto.text } }
     if (proto?.kind === 'directive' && proto.directive.action === 'deny') {
       const applied = applyDirective(proto.directive, e, () => undefined)
-      if (applied.action === 'deny') { denyTrace(applied.code, applied.text); return { deny: applied.text } }
+      if (applied.action === 'deny') { denyTrace(applied.code, applied.text, { result: 'denied_by_host', row: proto.directive.row }); return { deny: applied.text } }
     }
     // A gentle-ai name keeps its unchanged pass-through (S97 OD-U-4): no routing, no rewrite, no accounting. The name is an
     // unauthenticated claim, so the one fire-and-forget trace row says so: governance observable, no credit, no Reviewer status.
@@ -827,7 +838,8 @@ export const register: Register = (on, options = {}) => {
       trace(() => ({ source: 'hook', agent: e.subagent_type, taskId: taskMarker(e.prompt), nameClaim: true,
         routingDecision: { kind: 'caller_selected', code: proto?.kind === 'directive' ? proto.directive.reasonCode : 'GENTLE_NAME_CLAIM',
           reason: proto?.kind === 'directive' ? `directive ${proto.directive.row}: launched unchanged, no credit` : 'unauthenticated gentle-ai name claim; launched unchanged, not routed, no credit' },
-        effectiveLaunch: { agent: e.subagent_type, provider: vendor(e.subagent_type ?? ''), evidence: 'unknown' } }))
+        effectiveLaunch: { agent: e.subagent_type, provider: vendor(e.subagent_type ?? ''), evidence: 'unknown' },
+        ...directiveBlock(), ...(proto?.kind === 'directive' ? { application: { result: 'applied', row: proto.directive.row } } : {}) }))
       return next(e)
     }
     if (options.enforceAgents !== false) {
@@ -917,13 +929,13 @@ export const register: Register = (on, options = {}) => {
       launchedName.startsWith('kairo-') ? e.subagent_type : launchedName
     // The alias the Agent tool received; it never proves a version.
     const aliasOf = (route: Route, launched: { model?: unknown }) => route.provider === 'claude' && typeof launched.model === 'string' && launched.model ? launched.model : undefined
-    const recordLaunch = (route: Route, name: string, executionId: string, alias?: string) => {
+    const recordLaunch = (route: Route, name: string, executionId: string, alias?: string, classArgs: string[] = []) => {
       // Launch accounting must never delay or deny an Agent launch.
       try {
         void $.process.run([
           'kairo', 'team', 'record-launch', '--agent', accountingAgent(route, name),
           '--adapter', route.provider, '--model', route.targetModel, '--track-identity',
-          ...(alias ? ['--dispatched-alias', alias] : []), ...taskArgs, '--execution-id', executionId, ...location,
+          ...(alias ? ['--dispatched-alias', alias] : []), ...classArgs, ...taskArgs, '--execution-id', executionId, ...location,
         ], { timeoutMs: 2000 }).catch(() => {})
       } catch { /* Synchronous process failures must also stay silent. */ }
     }
@@ -995,11 +1007,13 @@ export const register: Register = (on, options = {}) => {
     const staleAtApply = proto?.kind === 'directive' && Date.parse(proto.directive.stamps.expiresAt) <= await clockNow()
     if (proto?.kind === 'directive' && staleAtApply) {
       const again = await resolveNegotiation({ state: 'malformed', detail: 'directive expired before it was applied' }, await clockNow())
-      if (again.kind === 'deny') { denyTrace(again.code, again.text); return { deny: again.text } }
+      application = { result: 'refused_invalid', row: proto.directive.row, reason: 'directive expired before it was applied' }
+      if (again.kind === 'deny') { denyTrace(again.code, again.text, application); return { deny: again.text } }
       routeError = 'directive expired before it was applied; launched unchanged, no credit'
     } else if (proto?.kind === 'directive') {
       const applied = applyDirective(proto.directive, e, target => directiveInput(target, launchTraceId))
-      if (applied.action === 'deny') { denyTrace(applied.code, applied.text); return { deny: applied.text } }
+      if (applied.action === 'deny') { denyTrace(applied.code, applied.text, { result: applied.code === 'TARGET_UNREPRESENTABLE' ? 'refused_invalid' : 'denied_by_host', row: proto.directive.row }); return { deny: applied.text } }
+      application = { result: 'applied', row: proto.directive.row }
       if (applied.action === 'redirect') {
         route = routeOf(applied.target); input = applied.input
         rawRoute = { decision: proto.directive.reasonCode, provider: route.provider, targetModel: route.targetModel, why: `directive ${proto.directive.row}` }
@@ -1007,7 +1021,8 @@ export const register: Register = (on, options = {}) => {
       else routeError = `directive ${proto.directive.row} ${proto.directive.reasonCode}: launched unchanged, no credit`
     } else if (proto?.kind === 'unchanged') {
       routeError = `${proto.row}: ${proto.detail}`
-      if (!warned) { warned = true; toast(routeError) }
+      application = { result: 'transport', row: proto.row }
+      if (!warned) { warned = true; toast(`${proto.row}: ${proto.coverage ? `${COVERAGE_INCOMPLETE} (${proto.coverage}): ` : ''}${proto.detail}`) }
     }
     if (!directed) try {
       let selected: Route | undefined
@@ -1112,9 +1127,12 @@ export const register: Register = (on, options = {}) => {
         candidates: Array.isArray(decision?.admission?.candidates) ? decision.admission.candidates.filter((c: any) => c != null).map((c: any) => ({ provider: c.provider, model: c.modelId })) : [],
         selectedProvider: decision?.provider, selectedModel: decision?.targetModel,
         rejectionReasons: Array.isArray(decision?.rejections) ? decision.rejections : [], selectionReason: decision?.why, strategyFingerprint: decision?.strategyFingerprint, cell: decision?.cell?.id,
-        routingDecision: { kind: error ? (decision ? 'invalid' : 'absent') : 'valid', code: decision?.decision, reason: error },
+        // A directive of the operational or continuity class is that kind of row (T3.1); it is never recorded as governed or as absent.
+        routingDecision: { kind: proto?.kind === 'directive' && (proto.directive.traceClass === 'operational' || proto.directive.traceClass === 'continuity') ? proto.directive.traceClass : error ? (decision ? 'invalid' : 'absent') : 'valid', code: decision?.decision, reason: error },
         effectiveLaunch: { agent: name, provider, model: actualModel, evidence: provider && actualModel ? 'requested' : 'unknown' },
-        quotaSnapshot: pacing }
+        quotaSnapshot: pacing, ...directiveBlock(), ...(application ? { application } : {}),
+        // T3.4: a launch the known-reviewer snapshot could not cover carries the structured reason (never a denial, never protection).
+        ...(proto?.kind === 'unchanged' && proto.coverage ? { coverage: { code: COVERAGE_INCOMPLETE, reason: proto.coverage } } : {}) }
     }
     const traceLaunch = (id: string, decision: any, selected: Route | undefined, launched: typeof e, error?: string, parentExecutionId?: string) => {
       trace(() => {
@@ -1155,7 +1173,16 @@ export const register: Register = (on, options = {}) => {
       } catch { return undefined } // Telemetry never changes a launch or its result.
     }
     traceLaunch(launchTraceId, rawRoute, route, input, routeError)
-    if (route) recordLaunch(route, input.subagent_type, launchTraceId, aliasOf(route, input))
+    // T3.2: the ledger row says which consumers may read it and separates the provider requested, the one the Router selected and the
+    // launch attempted (adapter and model). It never names an observed provider: a launch has not run.
+    const directed2 = proto?.kind === 'directive' ? proto.directive : undefined
+    const ledgerClass = directed2 && !staleAtApply ? ({ linked: 'evidence', operational: 'operational', continuity: 'continuity' } as Record<string, string | undefined>)[directed2.routing.ledger] : undefined
+    const classArgs = ledgerClass ? ['--launch-class', ledgerClass, '--requested-provider', agentProvider(e.subagent_type), ...(route ? ['--selected-provider', route.provider] : [])] : []
+    if (route) recordLaunch(route, input.subagent_type, launchTraceId, aliasOf(route, input), classArgs)
+    // A continuity launch (P7, P13, P15) writes a distribution row too; the unchanged agent is the attempt, the directive's provider is not recorded as the one that ran.
+    else if (directed2 && !staleAtApply && directed2.action === 'keep' && directed2.routing.ledger === 'continuity' && input.subagent_type) {
+      recordLaunch({ provider: agentProvider(input.subagent_type), targetModel: (typeof input.model === 'string' && input.model) || ownModels.get(input.subagent_type) || 'agent-own' } as Route, input.subagent_type, launchTraceId, undefined, classArgs)
+    }
     // Never catch and replay a failed Agent invocation.
     let original: Awaited<ReturnType<typeof launchVisible>>
     try { original = await launchVisible(route, input, launchTraceId) } catch (error) {
