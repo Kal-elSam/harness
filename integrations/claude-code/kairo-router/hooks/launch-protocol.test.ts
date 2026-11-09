@@ -8,13 +8,14 @@ const binding = { sessionId: 'sess-1', attemptId: 'attempt-1', now: NOW }
 const stamps = (extra = {}) => ({ projectKey: 'abcd1234abcd1234', sessionId: 'sess-1', attemptId: 'attempt-1', protocolVersion: LAUNCH_DIRECTIVE_V1, issuedAt: iso(-1000), expiresAt: iso(299_000), ...extra })
 const p14 = (extra: Record<string, unknown> = {}): Directive => ({
   schema: LAUNCH_DIRECTIVE_V1, row: 'P14', action: 'redirect', target: { provider: 'codex', model: 'sol', agent: null, effort: null }, reasonCode: 'ROUTED_OPERATIONAL', id: 'dir-p14',
-  identity: { state: 'unlinked', taskId: null, admissionBound: false }, qualification: { state: 'ok', qualified: ['codex', 'claude'], s5Excluded: [], eligible: ['codex', 'claude'] },
+  identity: { state: 'unlinked', taskId: null, admissionBound: false }, qualification: { state: 'ok', qualified: ['codex', 'claude'], s5Excluded: [], eligible: ['codex', 'claude'], candidates: [{ provider: 'codex', model: 'sol', agent: null, effort: null }, { provider: 'claude', model: 'sonnet', agent: null, effort: null }] },
   restrictions: { exhaustionRead: 'ok', ignored: [], confirmed: [] }, credit: { selection: 'none', independence: 'none' }, routing: { ledger: 'operational', trace: 'operational' }, traceClass: 'operational',
   attempt: { kind: 'initial', replacementAllowed: true }, activation: { state: 'effective', protocolVersions: [LAUNCH_DIRECTIVE_V1], consumers: ['hook', 'team-exec', 'service-route'] }, stamps: stamps(), ...extra,
 }) as Directive
 const keep = (): Directive => ({ ...p14(), row: 'P15', action: 'keep', reasonCode: 'CONTINUITY_KEEP', routing: { ledger: 'continuity', trace: 'continuity' }, traceClass: 'continuity', target: undefined }) as Directive
 const stdout = (value: unknown) => ({ exitCode: 0, stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '', timedOut: false })
-const classify = (reply: any, state = newSessionState('sess-1')) => classifyReply(reply, state, binding, [LAUNCH_DIRECTIVE_V1])
+const bound = () => { const state = newSessionState('sess-1'); state.projectKey = 'abcd1234abcd1234'; return state }
+const classify = (reply: any, state = bound()) => classifyReply(reply, state, binding, [LAUNCH_DIRECTIVE_V1])
 const envelope = (state: string, extra = {}) => ({ schema: LAUNCH_ENVELOPE_V1, state, protocolVersion: LAUNCH_DIRECTIVE_V1, sessionId: 'sess-1', attemptId: 'attempt-1', ...extra })
 
 test('a well-formed bound directive is valid; the closed matrix and per-row invariants reject every tamper', () => {
@@ -23,6 +24,7 @@ test('a well-formed bound directive is valid; the closed matrix and per-row inva
   const tampers: Array<[string, Record<string, unknown>]> = [
     ['credit on an operational row', { credit: { selection: 'provisional', independence: 'provisional' } }], ['row lie', { row: 'P12' }], ['unknown row', { row: 'P99' }],
     ['reason does not match', { reasonCode: 'CONTINUITY_KEEP' }], ['target missing on redirect', { target: undefined }], ['target outside eligible', { target: { provider: 'opencode', model: 'x' } }],
+    ['target model edited', { target: { provider: 'codex', model: 'opus', agent: null, effort: null } }], ['candidates not the qualified providers', { qualification: { ...p14().qualification, candidates: [] } }],
     ['attempt stamp is a number', { stamps: stamps({ attemptId: 5 }) }], ['window inverted', { stamps: stamps({ expiresAt: iso(-5000) }) }], ['extra key', { extra: true }],
     ['activation pending', { activation: { state: 'pending', protocolVersions: [], consumers: [] } }], ['eligible lists a restricted provider', { restrictions: { exhaustionRead: 'ok', ignored: [], confirmed: [{ provider: 'codex', source: 'marker', verified: true, expiresAt: iso(1000) }] } }],
   ]
@@ -48,6 +50,8 @@ test('classification: every reply lands in exactly one channel state', () => {
 
 test('binding: another session, attempt, project, an expired, future or too long window and a reuse are rejected', () => {
   const state = newSessionState('sess-1')
+  expect(bindingError(state, stamps(), binding)).toMatch(/project key is not known/)
+  state.projectKey = 'abcd1234abcd1234'
   expect(bindingError(state, stamps(), binding)).toBeUndefined()
   expect(bindingError(state, stamps({ sessionId: 'sess-2' }), binding)).toMatch(/another session/)
   expect(bindingError(state, stamps({ attemptId: 'attempt-2' }), binding)).toMatch(/another attempt/)
@@ -55,7 +59,6 @@ test('binding: another session, attempt, project, an expired, future or too long
   expect(bindingError(state, stamps({ expiresAt: iso(-1) }), binding)).toMatch(/expired/)
   expect(bindingError(state, stamps({ issuedAt: iso(600_000), expiresAt: iso(900_000) }), binding)).toMatch(/future/)
   expect(bindingError(state, stamps({ expiresAt: iso(86_400_000) }), binding)).toMatch(/window/)
-  state.projectKey = 'abcd1234abcd1234'
   expect(bindingError(state, stamps({ projectKey: 'ffffffffffffffff' }), binding)).toMatch(/another project/)
   state.used.add('attempt-1')
   expect(bindingError(state, stamps(), binding)).toMatch(/already applied/)
@@ -63,8 +66,8 @@ test('binding: another session, attempt, project, an expired, future or too long
 })
 
 test('a redirect for a gentle-ai actor is not applicable', () => {
-  expect(classifyReply(stdout(p14()), newSessionState('sess-1'), binding, [LAUNCH_DIRECTIVE_V1], true).state).toBe('malformed')
-  expect(classifyReply(stdout(keep()), newSessionState('sess-1'), binding, [LAUNCH_DIRECTIVE_V1], true).state).toBe('valid_directive')
+  expect(classifyReply(stdout(p14()), bound(), binding, [LAUNCH_DIRECTIVE_V1], true).state).toBe('malformed')
+  expect(classifyReply(stdout(keep()), bound(), binding, [LAUNCH_DIRECTIVE_V1], true).state).toBe('valid_directive')
 })
 
 test('stage 1 and stage 2: every input reaches exactly one state and one row, and only X1 can drop a known restriction', () => {
@@ -121,10 +124,9 @@ test('the file state comes from the core status: a failed query is corrupt, neve
 })
 
 test('learning a directive: bound project, cached restrictions only from verified core markers, expiry never extended', () => {
-  const state = newSessionState('sess-1')
-  const withMarker = (expiresAt: string, exhaustionRead = 'ok') => p14({ restrictions: { exhaustionRead, ignored: [], confirmed: [{ provider: 'codex', source: 'marker', verified: true, expiresAt }] }, qualification: { state: 'ok', qualified: ['codex', 'claude'], s5Excluded: [], eligible: ['claude'] }, target: { provider: 'claude', model: 'sonnet', agent: null, effort: null } })
+  const state = bound()
+  const withMarker = (expiresAt: string, exhaustionRead = 'ok') => p14({ restrictions: { exhaustionRead, ignored: [], confirmed: [{ provider: 'codex', source: 'marker', verified: true, expiresAt }] }, qualification: { ...p14().qualification, eligible: ['claude'] }, target: { provider: 'claude', model: 'sonnet', agent: null, effort: null } })
   learnDirective(state, withMarker(iso(1_800_000)), NOW)
-  expect(state.projectKey).toBe('abcd1234abcd1234')
   expect(cachedDirectiveCurrent(state, NOW)).toBe(true)
   expect(cachedDirectiveCurrent(state, NOW + 400_000)).toBe(false)
   expect(restrictionKnown(state, 'codex', NOW)).toBe(true)
@@ -139,7 +141,7 @@ test('learning a directive: bound project, cached restrictions only from verifie
   learnDirective(state, p14(), NOW + 2000)
   expect(restrictionKnown(state, 'codex', NOW + 2000)).toBe(false)
   // A marker beyond the five hour core window, or from an unverified source, is never carried.
-  const far = newSessionState('sess-1')
+  const far = bound()
   learnDirective(far, withMarker(iso(6 * 3600_000)), NOW)
   expect(cachedRestrictions(far, NOW)).toEqual([])
 })

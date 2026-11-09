@@ -81,3 +81,23 @@ Byte-identity on the legacy path: register.test.ts 479 of 479 unmodified, and ho
 - `ls -d $TMPDIR/core-hook-t0-* | wc -l`: 0.
 
 Risk: item 3 (the negotiated surface is additive; `target.agent` of the directive changed to the legacy route's value, a T1-introduced contract not yet consumed by anything but the new hook path) and item 5 (activation stays off by default; the shipped hook behaves as before).
+
+## Correction batch after the Codex cross-review of da4056085..b057038fa (five blockers and one advisory)
+Each test is in test/core-hook/hook-crossreview.test.js and failed on b057038fa (6 of 7 failed; 1b is a guard that passes on both). Then GREEN.
+
+| # | Blocker | RED observed on b057038fa | Fix |
+|---|---|---|---|
+| 1 | Declared Reviewer escapes OD-C1: after a valid P12 directive, a route timeout launched the second `team-reviewer-codex` unchanged (X7) | test `1.` failed (launched, not denied) | the hook retains, per session, task and agent, that the core classified the launch admission-bound, to the expiry the core stamped (`rememberAdmission`, `admissionRemembered`). On a later transport failure that launch is a task-marked reviewer (X2 to X5). It can only restrict: never admits, never credits, never extended, dropped when a later directive says not admission-bound. Guard `1b`: another task, another agent, or after the core TTL stays X7 |
+| 2 | First foreign directive set the project binding | `2.` (foreign project applied on first observation) and `2b.` (no key query) failed | `team admission status --launch-protocol` now also reports `projectKey`; the hook asks it once per session, only when a directive needs it, before accepting any directive. A different key authorizes nothing, also on first observation; if the query fails no directive is accepted (X rows apply). `bindingError` refuses while the key is unknown; the first directive no longer sets it |
+| 3 | Schema-valid body edit (target model changed to opus) | `3.` failed (host got opus) | the directive carries `qualification.candidates` (the scored provider, model, agent, effort of every qualified provider); core and hook validators require the candidates to be exactly the qualified providers and the target to equal one candidate. A consistency check, no recalculation. Parity test extended with three mutations |
+| 4 | Freshness used the pre-request clock | `4.` failed (applied after the clock moved 6 min during the reply) | classification uses the clock after the reply; expiry is checked again immediately before the launch changes (and a directive expired there is no directive: X rows) |
+| 5 | `--launch-protocol` silently accepted outside admission status | `5.` failed (`admission disable ... --launch-protocol v9` succeeded) | accepted only for route, exec and `admission status`; elsewhere `Unknown option`; an unsupported value on status is refused with `Unsupported launch protocol` |
+| advisory | handover rebuilt through routedInput | n/a (refactor) | the handover launches `applied.input` returned by applyDirective, which is now the sole construction path |
+
+Residual for blocker 3 (stated, not fixed): a process that shares the user's permissions can rewrite the directive body, its candidates and its `id` consistently. The check detects inconsistent edits only. Authenticating such a process is outside the spec boundary ("this check does not authenticate a process sharing the user's permissions") and no key or infrastructure was added.
+
+Open product decision for blocker 1 (not invented): the first-ever launch with no prior directive and no `review-*` name (for example `team-reviewer-codex` on its first launch while the core is unreachable) has no declared-review-operation source in the hook, so it stays X7 (launched unchanged, no credit). Same as open item 1 above.
+
+Advisory left open: a Claude target with a Codex-backed agent is a pre-existing baseline behavior of the agent plumbing.
+
+Verification after the batch: `npm test` 4902 of 4903 (one failure, test/claude-hooks.test.js `team prompt-context CLI ... fails open without it`, a load-dependent flake: it passes alone, 11 of 11, on this branch and at da4056085); `npm run test:core-hook` 19 of 19; `node --test 'test/core-hook/*.test.js'` 217 of 217; plugin test 488 of 488; u2-u5 status 13; scratch directories 0.

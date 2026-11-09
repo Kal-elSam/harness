@@ -27,7 +27,7 @@ test('valid current directive: applied exactly once, with one negotiated query a
   // One negotiated query, no legacy route read, no status query: a valid complete directive needs nothing else.
   assert.equal(negotiated(out).length, 1);
   assert.equal(routeArgvs(out).length, 1);
-  assert.equal(ran(out, 'admission').length, 0);
+  assert.equal(ran(out, 'admission').length, 1, 'the project key is asked once, for the session, not per launch');
   // The directive is bound to this project, session and attempt: the facts the hook sent are what the core stamped.
   const facts = factsOf(negotiated(out)[0]);
   assert.equal(directive.stamps.attemptId, facts.attemptId);

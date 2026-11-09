@@ -321,7 +321,9 @@ export function buildDirective(facts, evidence, decision) {
     ...(target ? { target } : {}),
     reasonCode: decision.reasonCode,
     identity: { state: cls.identity, taskId: evidence.identity.taskId, admissionBound: cls.admissionBound },
-    qualification: { state: evidence.qualification.state === 'ok' ? 'ok' : 'scorer_failed', qualified: sets.qualified ?? [], s5Excluded: sets.s5Excluded, eligible: sets.eligible ?? [] },
+    qualification: { state: evidence.qualification.state === 'ok' ? 'ok' : 'scorer_failed', qualified: sets.qualified ?? [], s5Excluded: sets.s5Excluded, eligible: sets.eligible ?? [],
+      // The scored candidate of every qualified provider: the evidence a redirect target must match exactly (a consistency check, never a recalculation).
+      candidates: evidence.qualification.state === 'ok' ? evidence.qualification.qualified.map(q => ({ provider: q.provider, model: q.targetModel ?? q.modelId ?? null, agent: q.agent ?? null, effort: q.effort ?? null })) : [] },
     restrictions: { exhaustionRead: evidence.exhaustion.state, ignored: evidence.ignoredRestrictions, confirmed: evidence.restrictions.map(r => ({ provider: r.provider, source: r.source, verified: r.verified, expiresAt: r.expiresAt })) },
     credit: { selection: decision.credit, independence: decision.credit },
     routing: { ledger: decision.ledger, trace: decision.trace },
@@ -386,11 +388,13 @@ export function validateLaunchDirective(value) {
   const { identity, qualification, restrictions, attempt, activation } = value;
   if (!IDENTITY_STATES.includes(identity.state) || !(identity.taskId === null || token(identity.taskId, 128)) || typeof identity.admissionBound !== 'boolean') fail('identity');
   if (identity.state !== 'linked' && identity.taskId !== null) fail('identity task id without a linked identity');
-  if (!['ok', 'scorer_failed'].includes(qualification.state) || !strings(qualification.qualified) || !strings(qualification.s5Excluded) || !strings(qualification.eligible)) fail('qualification');
+  if (!['ok', 'scorer_failed'].includes(qualification.state) || !Array.isArray(qualification.candidates) || !qualification.candidates.every(c => isObject(c) && token(c.provider, 40)) || !strings(qualification.qualified) || !strings(qualification.s5Excluded) || !strings(qualification.eligible)) fail('qualification');
   else {
     if (!subset(qualification.s5Excluded, qualification.qualified) || !subset(qualification.eligible, qualification.qualified)) fail('qualification sets are not subsets of qualified');
     if (qualification.eligible.some(p => qualification.s5Excluded.includes(p))) fail('eligible overlaps S5-excluded');
     if (qualification.state === 'scorer_failed' && (qualification.qualified.length || qualification.eligible.length)) fail('scorer_failed with candidates');
+    if (qualification.candidates.map(c => c.provider).sort().join() !== [...qualification.qualified].sort().join()) fail('candidates are not the qualified providers');
+    if (value.target && !qualification.candidates.some(c => c.provider === value.target.provider && c.model === (value.target.model ?? null) && (c.agent ?? null) === (value.target.agent ?? null) && (c.effort ?? null) === (value.target.effort ?? null))) fail('target does not match the directive\'s own candidate');
   }
   if (!['ok', 'unreadable'].includes(restrictions.exhaustionRead) || !Array.isArray(restrictions.confirmed) || !Array.isArray(restrictions.ignored)
     || !restrictions.confirmed.every(r => isObject(r) && token(r.provider, 40) && ['marker', 'cached', 'attempt'].includes(r.source) && typeof r.verified === 'boolean')
@@ -460,7 +464,7 @@ export async function runLaunchAdmissionStatusCli(options, deps = {}) {
     const homeDir = deps.homeDir ?? resolveHomeDir();
     const { contract, activation } = await readAdmissionContractWithActivation(homeDir, projectRoot);
     const effective = contract.state === 'active' && Boolean(activation?.protocolVersions?.includes(LAUNCH_DIRECTIVE_SCHEMA) && activation.consumers?.includes('hook'));
-    const answer = { schema: ADMISSION_STATE_SCHEMA, action: 'status', state: contract.state, reason: contract.reason, effective, protocolVersion: LAUNCH_DIRECTIVE_SCHEMA,
+    const answer = { schema: ADMISSION_STATE_SCHEMA, action: 'status', state: contract.state, reason: contract.reason, effective, protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, projectKey: projectKeyForPath(projectRoot),
       activation: activation ? { protocolVersions: [...activation.protocolVersions], consumers: [...activation.consumers] } : null, path: admissionContractPath(homeDir, projectRoot) };
     log(JSON.stringify(answer));
     return answer;

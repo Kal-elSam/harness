@@ -29,6 +29,7 @@ const MUTATIONS = {
   'attempt shape': d => ({ ...d, attempt: { kind: 'teleport', replacementAllowed: 'yes' } }), 'stamps protocol': d => ({ ...d, stamps: { ...d.stamps, protocolVersion: 'x' } }),
   'stamps window inverted': d => ({ ...d, stamps: { ...d.stamps, expiresAt: d.stamps.issuedAt } }), 'stamps attempt number': d => ({ ...d, stamps: { ...d.stamps, attemptId: 7 } }),
   'stamps attempt null': d => ({ ...d, stamps: { ...d.stamps, attemptId: null } }), 'stamps session number': d => ({ ...d, stamps: { ...d.stamps, sessionId: 7 } }),
+  'target model edited': d => (d.target ? { ...d, target: { ...d.target, model: 'opus' } } : d), 'candidates dropped': d => ({ ...d, qualification: { ...d.qualification, candidates: [] } }), 'candidate model edited': d => ({ ...d, qualification: { ...d.qualification, candidates: d.qualification.candidates.map(c => ({ ...c, model: 'opus' })) } }),
   'id empty': d => ({ ...d, id: '' }), 'extra key': d => ({ ...d, injected: true }), 'schema': d => ({ ...d, schema: 'kairo.launch-directive/v2' }),
 };
 

@@ -1,6 +1,6 @@
 import type { Register, EngineInterface } from 'claude-code'
 import { PANE, registerPane, setPane } from './pane'
-import { LAUNCH_DIRECTIVE_V1, applyDirective, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, transportDenial } from './launch-protocol'
+import { LAUNCH_DIRECTIVE_V1, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, transportDenial } from './launch-protocol'
 import type { Classified, Directive, Reply, SessionState, Target } from './launch-protocol'
 
 type Route = { excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
@@ -741,6 +741,7 @@ export const register: Register = (on, options = {}) => {
       return Date.now()
     }
     const gentleName = gentleActors.has(e.subagent_type ?? '')
+    const admissionKey = taskId === undefined || !e.subagent_type ? undefined : `${taskId}\u0000${e.subagent_type}`
     // ---- Negotiated path (core-hook protocol). Declares facts, receives one directive, classifies, binds, never decides. ----
     type Negotiated = { kind: 'legacy' } | { kind: 'directive', directive: Directive } | { kind: 'deny', code: string, text: string, row: string } | { kind: 'unchanged', row: string, detail: string }
     const askCore = async (attemptKind: 'initial' | 'handover', attemptId: string, extra: { model?: string, handover?: { priorProvider: string, priorModel?: string, failureCategory: string, attempt: number, budget: number } } = {}): Promise<{ classified: Classified, now: number }> => {
@@ -752,7 +753,13 @@ export const register: Register = (on, options = {}) => {
         reply = await bounded(() => $.process.run(['kairo', 'team', 'route', '--agent', e.subagent_type as string, ...location, '--json', '--host', 'claude-code',
           '--launch-protocol', LAUNCH_DIRECTIVE_V1, '--launch-facts', JSON.stringify(facts)], { timeoutMs: 2000 }))
       } catch { reply = undefined }
-      return { classified: classifyReply(reply, protocol, { sessionId: protocol.sessionId, attemptId, now }, [LAUNCH_DIRECTIVE_V1], gentleName), now }
+      // The project key is the core's, asked once per session and only when a directive needs it. Without it no directive is accepted.
+      if (protocol.projectKey === undefined && claimsDirective(reply)) {
+        try { protocol.projectKey = projectKeyFromStatus(await bounded(() => $.process.run(['kairo', 'team', 'admission', 'status', '--json', ...location, '--launch-protocol', LAUNCH_DIRECTIVE_V1], { timeoutMs: 2000 }))) } catch { /* stays unknown */ }
+      }
+      // Freshness is judged after the reply, with the clock as it is now, not as it was before the request.
+      const answeredAt = await clockNow()
+      return { classified: classifyReply(reply, protocol, { sessionId: protocol.sessionId, attemptId, now: answeredAt }, [LAUNCH_DIRECTIVE_V1], gentleName), now: answeredAt }
     }
     // No valid directive: stage 1 (local state S1 to S7) then stage 2 (rows X1 to X7), from facts this hook has. The file state comes
     // from the core's own read of the canonical contract (the hook cannot derive the project key), never from a path in the prompt.
@@ -763,7 +770,8 @@ export const register: Register = (on, options = {}) => {
       let status: Reply | undefined
       try { status = await bounded(() => $.process.run(['kairo', 'team', 'admission', 'status', '--json', ...location, ...(olderCore ? [] : ['--launch-protocol', LAUNCH_DIRECTIVE_V1])], { timeoutMs: 2000 })) } catch { status = undefined }
       const state = stage1(classified.state, fileStateFromStatus(status, !olderCore), cachedDirectiveCurrent(protocol, now))
-      const reviewer = taskId !== undefined && (e.subagent_type ?? '').startsWith('review-')
+      // A launch the core already classified admission-bound for this task and agent stays a task-marked reviewer while that directive is current (it can only restrict).
+      const reviewer = taskId !== undefined && ((e.subagent_type ?? '').startsWith('review-') || admissionRemembered(protocol, admissionKey, now))
       const row = stage2(state, reviewer, restrictionKnown(protocol, agentProvider(e.subagent_type), now))
       if (row.action === 'deny') return { kind: 'deny', code: row.code as string, text: transportDenial(row), row: row.row }
       if (row.row === 'X1' || olderCore) return { kind: 'legacy' }
@@ -774,6 +782,7 @@ export const register: Register = (on, options = {}) => {
       // Attempt ids are fresh random values, so forgetting the oldest ones after a long session cannot make an old directive reusable: its window has long expired.
       if (protocol.used.size > 512) protocol.used.delete(protocol.used.values().next().value as string)
       learnDirective(protocol, directive, now)
+      rememberAdmission(protocol, admissionKey, directive)
     }
     let proto: Negotiated | undefined
     if (options.launchProtocol === true && typeof e.subagent_type === 'string' && e.subagent_type) {
@@ -961,7 +970,13 @@ export const register: Register = (on, options = {}) => {
       if (!canLaunch(wanted) || (wanted.provider === 'claude' && !claudeModelAlias(wanted.targetModel))) return undefined
       return routedInput(wanted, executionId, prompt)
     }
-    if (proto?.kind === 'directive') {
+    // Expiry is judged again immediately before the launch changes: a directive that expired on the way here authorizes nothing.
+    const staleAtApply = proto?.kind === 'directive' && Date.parse(proto.directive.stamps.expiresAt) <= await clockNow()
+    if (proto?.kind === 'directive' && staleAtApply) {
+      const again = await resolveNegotiation({ state: 'malformed', detail: 'directive expired before it was applied' }, await clockNow())
+      if (again.kind === 'deny') { denyTrace(again.code, again.text); return { deny: again.text } }
+      routeError = 'directive expired before it was applied; launched unchanged, no credit'
+    } else if (proto?.kind === 'directive') {
       const applied = applyDirective(proto.directive, e, target => directiveInput(target, launchTraceId))
       if (applied.action === 'deny') { denyTrace(applied.code, applied.text); return { deny: applied.text } }
       if (applied.action === 'redirect') {
@@ -1173,6 +1188,7 @@ export const register: Register = (on, options = {}) => {
     const retryPrompt = `Previous ${stopped.provider} provider ${verb}. Continue from the current working tree state; do not redo finished work.\n\n${e.prompt ?? ''}`
     // Under a directive a replacement is a NEW decision (attempt kind handover). keep or deny, or a contract that allows no
     // replacement (an independent review), means no replacement launch: a finished attempt is never re-run.
+    let directiveRetry: typeof e | undefined
     const directiveReplacement = async (): Promise<Route> => {
       const handover = { priorProvider: route!.provider, priorModel: route!.targetModel, failureCategory: exhausted ? 'capacity' : 'provider_error', attempt: 1, budget: 1 }
       const { classified, now } = await askCore('handover', resumedTraceId, { handover })
@@ -1185,6 +1201,7 @@ export const register: Register = (on, options = {}) => {
       if (applied.action === 'keep') throw new Error(`the Router kept the launch (${decided.directive.row}); no replacement`)
       const replacementRoute = routeOf(applied.target)
       if (replacementRoute.provider === route!.provider && replacementRoute.targetModel === route!.targetModel) throw new Error('the Router offered no different launch target')
+      directiveRetry = applied.input
       return replacementRoute
     }
     let replacement: Route
@@ -1202,7 +1219,7 @@ export const register: Register = (on, options = {}) => {
       toast(`${stopped.provider} ${verb}; handover unavailable (${error instanceof Error ? error.message : String(error)}); keeping original result`)
       return original
     }
-    const retry = routedInput(replacement, resumedTraceId, retryPrompt)
+    const retry = directiveRetry ?? routedInput(replacement, resumedTraceId, retryPrompt)
     traceLaunch(resumedTraceId, { ...rawRoute, ...route, why: 'provider handover' }, replacement, retry, undefined, launchTraceId)
     recordLaunch(replacement, retry.subagent_type, resumedTraceId, aliasOf(replacement, retry))
     let resumed: Awaited<ReturnType<typeof launchVisible>>

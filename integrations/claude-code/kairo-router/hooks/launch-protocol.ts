@@ -20,7 +20,7 @@ export type Target = { provider: string, model?: string | null, agent?: string |
 export type Directive = {
   schema: string, row: string, action: 'redirect' | 'keep' | 'deny', target?: Target, reasonCode: string, id: string,
   identity: { state: string, taskId: string | null, admissionBound: boolean },
-  qualification: { state: string, qualified: string[], s5Excluded: string[], eligible: string[] },
+  qualification: { state: string, qualified: string[], s5Excluded: string[], eligible: string[], candidates: Array<Target> },
   restrictions: { exhaustionRead: string, ignored: Array<{ provider: string, reason: string }>, confirmed: Array<{ provider: string, source: string, verified: boolean, expiresAt: string | null }> },
   credit: { selection: string, independence: string }, routing: { ledger: string, trace: string }, traceClass: string,
   attempt: { kind: string, replacementAllowed: boolean }, activation: { state: string, protocolVersions: string[], consumers: string[] },
@@ -99,11 +99,14 @@ export function validateDirective(value: unknown): { valid: boolean, errors: str
   const { identity, qualification, restrictions, attempt, activation } = value
   if (!['linked', 'task_unreadable', 'unlinked', 'none'].includes(identity.state) || !(identity.taskId === null || token(identity.taskId, 128)) || typeof identity.admissionBound !== 'boolean') fail('identity')
   if (identity.state !== 'linked' && identity.taskId !== null) fail('identity task id without a linked identity')
-  if (!['ok', 'scorer_failed'].includes(qualification.state) || !strings(qualification.qualified) || !strings(qualification.s5Excluded) || !strings(qualification.eligible)) fail('qualification')
+  if (!['ok', 'scorer_failed'].includes(qualification.state) || !Array.isArray(qualification.candidates) || !qualification.candidates.every((c: any) => isObject(c) && token(c.provider, 40)) || !strings(qualification.qualified) || !strings(qualification.s5Excluded) || !strings(qualification.eligible)) fail('qualification')
   else {
     if (!subset(qualification.s5Excluded, qualification.qualified) || !subset(qualification.eligible, qualification.qualified)) fail('qualification sets are not subsets of qualified')
     if (qualification.eligible.some((p: string) => qualification.s5Excluded.includes(p))) fail('eligible overlaps S5-excluded')
     if (qualification.state === 'scorer_failed' && (qualification.qualified.length || qualification.eligible.length)) fail('scorer_failed with candidates')
+    if (qualification.candidates.map((c: any) => c.provider).sort().join() !== [...qualification.qualified].sort().join()) fail('candidates are not the qualified providers')
+    // A consistency check, not a recalculation: the target must be exactly one of the candidates the directive itself lists.
+    if (value.target && !qualification.candidates.some((c: any) => c.provider === value.target.provider && c.model === (value.target.model ?? null) && (c.agent ?? null) === (value.target.agent ?? null) && (c.effort ?? null) === (value.target.effort ?? null))) fail('target does not match the directive\'s own candidate')
   }
   if (!['ok', 'unreadable'].includes(restrictions.exhaustionRead) || !Array.isArray(restrictions.confirmed) || !Array.isArray(restrictions.ignored)
     || !restrictions.confirmed.every((r: any) => isObject(r) && token(r.provider, 40) && ['marker', 'cached', 'attempt'].includes(r.source) && typeof r.verified === 'boolean')
@@ -131,10 +134,12 @@ export type SessionState = {
   /** The last valid directive: only its id and the expiry the core stamped, never extended by the hook. */
   last?: { id: string, expiresAt: number }
   restrictions: CachedRestriction[]
+  /** Task and agent the core classified admission-bound, to the expiry of that directive. It can only restrict (OD-C1), never admit. */
+  bound: Map<string, number>
   /** Attempt ids whose directive was already applied: a directive is used exactly once. */
   used: Set<string>
 }
-export const newSessionState = (sessionId: string): SessionState => ({ sessionId, restrictions: [], used: new Set() })
+export const newSessionState = (sessionId: string): SessionState => ({ sessionId, restrictions: [], bound: new Map(), used: new Set() })
 
 export type Binding = { sessionId: string, attemptId: string, now: number }
 
@@ -147,7 +152,9 @@ export function bindingError(state: SessionState, stamps: { projectKey?: unknown
   if (stamps.sessionId !== binding.sessionId) return 'directive is for another session'
   if (stamps.attemptId !== binding.attemptId) return 'directive is for another attempt'
   if (state.used.has(binding.attemptId)) return 'directive was already applied'
-  if (state.projectKey !== undefined && stamps.projectKey !== state.projectKey) return 'directive is for another project'
+  // The project key comes from the core (team admission status), never from the first directive seen.
+  if (state.projectKey === undefined) return 'the project key is not known, so no directive can be bound to this project'
+  if (stamps.projectKey !== state.projectKey) return 'directive is for another project'
   const issued = Date.parse(String(stamps.issuedAt)), expires = Date.parse(String(stamps.expiresAt))
   if (!Number.isFinite(issued) || !Number.isFinite(expires)) return 'directive has no usable stamps'
   if (expires - issued > MAX_DIRECTIVE_WINDOW_MS) return 'directive window is longer than the protocol allows'
@@ -158,7 +165,6 @@ export function bindingError(state: SessionState, stamps: { projectKey?: unknown
 
 /** Remember a directive that passed validation and binding. The restrictions it lists are the only ones the hook may carry. */
 export function learnDirective(state: SessionState, directive: Directive, now: number): void {
-  state.projectKey ??= directive.stamps.projectKey
   state.last = { id: directive.id, expiresAt: Date.parse(directive.stamps.expiresAt) }
   const fresh: CachedRestriction[] = []
   for (const r of directive.restrictions.confirmed) {
@@ -172,6 +178,26 @@ export function learnDirective(state: SessionState, directive: Directive, now: n
 }
 
 const pruneRestrictions = (state: SessionState, now: number) => state.restrictions.filter(r => Date.parse(r.expiresAt) > now)
+
+/** Remember (or forget) that the core classified this task and agent admission-bound. The expiry is the core's, never extended. */
+export function rememberAdmission(state: SessionState, key: string | undefined, directive: Directive): void {
+  if (!key) return
+  if (!directive.identity.admissionBound) { state.bound.delete(key); return }
+  state.bound.set(key, Date.parse(directive.stamps.expiresAt))
+  if (state.bound.size > 64) state.bound.delete(state.bound.keys().next().value as string)
+}
+export const admissionRemembered = (state: SessionState, key: string | undefined, now: number) => !!key && (state.bound.get(key) ?? 0) > now
+
+/** The project key out of a negotiated `team admission status` reply, or undefined. */
+export function projectKeyFromStatus(reply: Reply | undefined): string | undefined {
+  if (!reply || reply.timedOut || reply.exitCode !== 0) return undefined
+  try { const value = JSON.parse(String(reply.stdout).trim()); return value?.schema === ADMISSION_STATE_V1 && token(value.projectKey, 64) ? value.projectKey : undefined } catch { return undefined }
+}
+/** A reply that claims to be a directive: the only kind that needs the project key before it can be accepted. */
+export function claimsDirective(reply: Reply | undefined): boolean {
+  if (!reply || reply.timedOut || reply.exitCode !== 0) return false
+  try { return JSON.parse(String(reply.stdout).trim())?.schema === LAUNCH_DIRECTIVE_V1 } catch { return false }
+}
 
 /** The cached restrictions still current for this project and session. A re-read never renews them: expiresAt stays the core's value. */
 export function cachedRestrictions(state: SessionState, now: number): CachedRestriction[] {

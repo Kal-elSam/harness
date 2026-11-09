@@ -1051,7 +1051,7 @@ export function parseArgs(argv) {
     else if (command === "team" && [undefined, "route"].includes(options.teamAction) && (arg === "--admission-contract" || arg.startsWith("--admission-contract="))) {
       options.admissionContract = arg === "--admission-contract" ? (args[index + 1] && !args[index + 1].startsWith("--") ? args[++index] : "") : arg.slice("--admission-contract=".length);
     }
-    else if (command === "team" && [undefined, "route", "exec", "admission"].includes(options.teamAction) && (arg === "--launch-protocol" || arg.startsWith("--launch-protocol="))) {
+    else if (command === "team" && ([undefined, "route", "exec"].includes(options.teamAction) || (options.teamAction === "admission" && options.admissionAction === "status")) && (arg === "--launch-protocol" || arg.startsWith("--launch-protocol="))) {
       options.launchProtocol = arg === "--launch-protocol" ? (args[index + 1] && !args[index + 1].startsWith("--") ? args[++index] : "") : arg.slice("--launch-protocol=".length);
     }
     else if (command === "team" && [undefined, "route"].includes(options.teamAction) && (arg === "--launch-facts" || arg.startsWith("--launch-facts="))) {

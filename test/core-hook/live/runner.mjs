@@ -21,6 +21,7 @@ const MUTATIONS = {
   'row-lie': d => ({ ...d, row: 'P12' }),
   'unlisted-combination': d => ({ ...d, reasonCode: 'CONTINUITY_KEEP' }),
   'unmappable-target': d => ({ ...d, target: { ...d.target, provider: 'claude', model: 'zzz-unmappable-9' }, qualification: { ...d.qualification, eligible: [...new Set([...d.qualification.eligible, 'claude'])], qualified: [...new Set([...d.qualification.qualified, 'claude'])] } }),
+  'target-model-opus': d => ({ ...d, target: { ...d.target, model: 'opus' } }),
   'gentle-redirect': d => ({ ...d, row: 'P12', action: 'redirect', target: { provider: 'codex', model: 'sol', agent: null, effort: null }, credit: { selection: 'provisional', independence: 'provisional' } }),
   'envelope-inactive-other-attempt': d => ({ ...d, attemptId: 'attempt-of-another-launch' }),
   'envelope-no-version': d => ({ ...d, protocolVersion: null }),
@@ -51,6 +52,7 @@ function faulty(argv, answer) {
   const fault = (scenario.faults ?? []).find(f => f.sub === sub && (f.nth === undefined || f.nth === index));
   if (index !== undefined) routeCalls.push(answer.stdout);
   if (!fault) return answer;
+  if (fault.mode === 'advance') { clockOffset += fault.ms; return answer; } // the hook's clock moves while the reply is in flight
   if (fault.mode === 'timeout') return { exitCode: 0, stdout: '', stderr: '', timedOut: true };
   if (fault.mode === 'crash') return { exitCode: 137, stdout: '', stderr: 'killed', timedOut: false };
   if (fault.mode === 'replay') return { ...answer, stdout: routeCalls[fault.of - 1] ?? answer.stdout };
