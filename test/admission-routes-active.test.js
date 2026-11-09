@@ -13,7 +13,7 @@ import { appendLaunchRecord, appendOutcomeRecord } from '../src/global/team/laun
 
 // Slice D1 (S101): the router's one new input, admissionActive, and every caller that supplies it. Split teams and the
 // independence of Reviewers are the two things that change when the contract is active; nothing else does.
-const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0' };
+const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0', activation: { protocolVersions: ['kairo.launch-directive/v1'], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } };
 const PROVIDERS = ['codex', 'claude'];
 const model = (adapterId, modelId, price, score = 90) => ({ adapterId, modelId, displayName: modelId, accessMode: 'automatic', intelligenceIndex: 40, codingIndex: score, agenticIndex: score, priceInputPerMTok: price, priceOutputPerMTok: price, utility: 1 });
 const sol = model('codex', 'sol', 3), luna = model('codex', 'luna', 1);
@@ -269,8 +269,10 @@ test('G4 team exec switches providers after a capacity failure for a split team 
   assert.deepEqual(inactive.spawned, ['codex'], inactive.errors);
   assert.notEqual(inactive.code, 0);
   assert.match(inactive.errors, /No in-band alternative is available/);
+  // S121: an effective activation makes exec negotiate V1, so the replacement is the directive's decision (a new handover decision), not the legacy
+  // split-team route. For this split team the core's scorer names no replacement and exec fails closed with the original provider error (finding T4-F4).
   const enabled = await attempt(CONTRACT);
-  assert.deepEqual(enabled.spawned, ['codex', 'claude'], enabled.errors);
-  assert.equal(enabled.code, 0);
-  assert.match(enabled.errors, /Switched codex\/sol -> claude\/sonnet/);
+  assert.deepEqual(enabled.spawned, ['codex'], enabled.errors);
+  assert.notEqual(enabled.code, 0);
+  assert.match(enabled.errors, /No in-band alternative is available/);
 });

@@ -11,7 +11,9 @@ import { readRoutingInputCache, readRoutingLaunchLedger, readTeamRoute, routingI
 import { appendLaunchRecord, appendOutcomeRecord } from './launch-ledger.js';
 import { appendRoutingTrace } from './routing-trace.js';
 import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
-import { LAUNCH_ENVELOPE_SCHEMA, validateLaunchDirective } from './launch-decision.js';
+import { LAUNCH_DIRECTIVE_SCHEMA } from './launch-decision.js';
+import { decideLaunchGate } from './launch-gate.js';
+import { readEffectiveActivation } from './admission-contract.js';
 import { classifyCodexExecution, prepareVerifiedCodexLaunch } from './codex-provider-evidence.js';
 import { detectExhaustion } from './exhaustion.js';
 import { codexAgentMessageText } from '../runtime/codex-agent-message.js';
@@ -141,20 +143,9 @@ async function nextExecRoute({ homeDir, projectRoot, role, provider, model, env,
  *   proceed  - keep, optionally with a target when the directive redirects
  */
 async function decideExecV1({ options, rawTaskId, attemptKind, handover, homeDir, projectRoot, deps }) {
-  const facts = { role: options.role ?? 'task', originalProvider: options.provider, model: options.model, attemptKind,
-    ...(rawTaskId ? { task: { id: rawTaskId } } : {}), ...(handover ? { handover } : {}) };
-  const answer = await (deps.readTeamRoute ?? readTeamRoute)({ role: facts.role, cwd: projectRoot, homeDir, launchProtocol: options.launchProtocol, launchFacts: JSON.stringify(facts) },
-    { ...(deps.routeDeps ?? {}) });
-  if (answer?.schema === LAUNCH_ENVELOPE_SCHEMA) {
-    if (answer.state === 'contract_inactive') return { kind: 'legacy', answer };
-    return rawTaskId ? { kind: 'refuse', answer, reason: `Launch refused (${answer.state}): no admissible launch directive for a task-marked launch.` } : { kind: 'legacy', answer };
-  }
-  const check = validateLaunchDirective(answer);
-  if (!check.valid) return { kind: 'refuse', answer, reason: 'Launch refused (invalid launch directive): nothing was launched.' };
-  if (answer.action === 'deny') return { kind: 'refuse', answer, reason: `Launch denied (${answer.reasonCode}, ${answer.row}): nothing was launched.` };
-  const target = answer.action === 'redirect' && answer.target?.provider && answer.target.model ? answer.target : null;
-  if (answer.action === 'redirect' && !target) return { kind: 'refuse', answer, reason: 'Launch refused (redirect without a launchable target).' };
-  return { kind: 'proceed', answer, target };
+  // The decision itself is the shared gate (launch-gate.js); exec only supplies its facts.
+  return decideLaunchGate({ role: options.role, provider: options.provider, model: options.model, taskId: rawTaskId, attemptKind, handover, homeDir, projectRoot,
+    launchProtocol: options.launchProtocol, deps });
 }
 
 /** Execute one routed task, preserving argv, output bytes, and the child's exit code. */
@@ -192,6 +183,9 @@ export async function runTeamExecCli(options, deps = {}) {
     let adapter = options.provider === 'gemini' ? gemini : resolveExecutionAdapter(options.provider);
     projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     homeDir = deps.homeDir ?? resolveHomeDir();
+    // S121: with an effective activation (read through the core's one activation reader) the protocol is mandatory for exec too; an absent
+    // launchProtocol cannot opt out. An explicit value stays accepted for tests and compatibility.
+    if (options.launchProtocol === undefined && await readEffectiveActivation(homeDir, projectRoot)) options = { ...options, launchProtocol: LAUNCH_DIRECTIVE_SCHEMA };
     const executable = await (deps.isModelExecutable ?? isTeamModelExecutable)({ homeDir, projectRoot, provider: options.provider, model: options.model })
       || await (deps.isCatalogModelExecutable ?? isCatalogModelExecutable)({ provider: options.provider, model: options.model, cwd: projectRoot, readCatalogs: deps.readCatalogs });
     if (!executable) {

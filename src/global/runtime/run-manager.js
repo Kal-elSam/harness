@@ -21,6 +21,7 @@ import { isRunAlive } from "./run-liveness.js";
 import { readSupervisorLock, writeSupervisorLock } from "./run-supervisor-lock.js";
 import { writeCancelSignal } from "./run-cancel-signal.js";
 import { isWithinStartingGrace } from "./run-starting.js";
+import { admitRunLaunch } from "../team/launch-gate.js";
 import {
   forkDetachedSupervisor,
   readSupervisorLockForRun,
@@ -226,8 +227,19 @@ export async function startRun({
   forkDetachedSupervisorImpl = forkDetachedSupervisor,
   runId: requestedRunId = null,
   role = null,
-  resolveAdapterImpl = resolveExecutionAdapter
+  resolveAdapterImpl = resolveExecutionAdapter,
+  // S122: the admission control every internal caller passes through. A valid directive bound to this attempt is reused (no second
+  // negotiation); otherwise the core decides before any run exists. `pinned` marks a launch that measures the exact provider/model it names
+  // (aptitude probes, benchmarks): it can only make the control stricter (a redirect is refused), never exempt it.
+  taskId = null,
+  launchDirective = null,
+  attemptId = null,
+  pinned = false,
+  admissionDeps = {}
 }) {
+  const admitted = await admitRunLaunch({ homeDir, cwd, agentId, model, role, task, taskId: taskId ?? undefined, launchDirective, attemptId, pinned, deps: admissionDeps });
+  agentId = admitted.agentId;
+  model = admitted.model;
   const { runId, metadata } = await prepareRun({
     homeDir,
     agentId,

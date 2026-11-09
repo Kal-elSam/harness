@@ -26,7 +26,7 @@ async function world(t, team = SPLIT) {
   const run = async action => {
     const out = [], errors = [];
     const saved = process.exitCode; process.exitCode = undefined;
-    const result = await runAdmissionCli({ cwd: f.cwd, admissionAction: action, yes: action === 'enable', json: true },
+    const result = await runAdmissionCli({ cwd: f.cwd, admissionAction: action, yes: action === 'enable', json: true, ...(action === 'activate' ? { hookProtocol: 'kairo.launch-directive/v1' } : {}) },
       { homeDir: f.home, resolveRoot: async () => f.cwd, teamProviders: PROVIDERS, log: line => out.push(line), error: line => errors.push(line), isInteractive: () => true });
     const exitCode = process.exitCode ?? 0; process.exitCode = saved;
     return { result, out, errors, exitCode };
@@ -38,6 +38,9 @@ async function world(t, team = SPLIT) {
 test('Rollback: enable, split team routed, disable restores the legacy block, keeps the team and names the split', async t => {
   const w = await world(t);
   assert.equal((await w.run('enable')).exitCode, 0);
+  // S121: an enabled file alone keeps the legacy vetoes; only the effective activation lifts V1 to V6.
+  assert.equal((await w.route('Builder')).decision, 'WAIT_FOR_PROJECT_TEAM');
+  assert.equal((await w.run('activate')).exitCode, 0);
   assert.equal((await w.route('Builder')).decision, 'ROUTED');
   assert.equal((await w.route('Data Builder')).decision, 'ROUTED');
   const stored = await readFile(w.strategyPath, 'utf8');

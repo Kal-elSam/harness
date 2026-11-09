@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { pacingContext, pacingBand, claudeModelAlias, explicitModelVerdict, ADMISSION_STATE_TTL_MS } from './register'
 
@@ -6,9 +6,29 @@ const renderPane = async ($: any) => JSON.stringify(await $.ui.render({ componen
 
 const planTableContext = expect.stringContaining('Step | Role | Model (provider) | Inline or delegated')
 
+// S122: the hook always negotiates first. These worlds model a core whose contract is inactive: the negotiated read is answered with a valid,
+// attempt-bound contract_inactive envelope (the one answer that ends in the legacy route) and is not one of the processes a test counts.
+const inactiveEnvelope = (argv: string[]) => {
+  const facts = JSON.parse(argv[argv.indexOf('--launch-facts') + 1] ?? '{}')
+  return { value: { exitCode: 0, stdout: JSON.stringify({ schema: 'kairo.launch-envelope/v1', state: 'contract_inactive', protocolVersion: 'kairo.launch-directive/v1', detail: 'disabled', sessionId: facts.sessionId ?? null, attemptId: facts.attemptId ?? null }), stderr: '', timedOut: false } }
+}
+const isNegotiated = (argv: string[]) => argv[2] === 'route' && argv.includes('--launch-protocol')
+// Every world below models a core whose contract is inactive unless a test says otherwise: the hook's negotiated read (S122: the hook always
+// negotiates first) is answered with a valid, attempt-bound contract_inactive envelope before the world's own process handler sees it, so the
+// legacy route read that follows is exactly what these worlds always scripted and counted.
+const test = ((name: string, ...args: any[]) => {
+  const body = args.pop()
+  return (baseTest as any)(name, ...args, ($: any, on: any) => body($, ((event: string, ...rest: any[]) => {
+    if (event !== 'process.run') return on(event, ...rest)
+    const handler = rest[rest.length - 1]
+    return on(event, ...rest.slice(0, -1), (ctx: any, e: any) => isNegotiated(e.argv as string[]) ? inactiveEnvelope(e.argv as string[]) : handler(ctx, e))
+  }) as any))
+}) as typeof baseTest
+
 // Agent enforcement has its own tests below; the older worlds count only the processes they assert on.
 const allowAgentCheck = (e: { argv: unknown }) => ['check-agent', 'record-trace'].includes((e.argv as string[])[2])
-  ? { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } } : undefined
+  ? { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } }
+  : isNegotiated(e.argv as string[]) ? inactiveEnvelope(e.argv as string[]) : undefined
 
 function world(on: On, response: unknown = { decision: 'ROUTED', provider: 'codex', targetAgent: 'team-builder-codex', targetModel: 'gpt-a' }, failure?: string, duringLaunch?: () => void | Promise<void>) {
   const calls: Array<Record<string, unknown>> = []
@@ -896,6 +916,7 @@ function hookWorld(on: On, handlers: Record<string, () => unknown | Promise<unkn
   on('ui.invalidate', () => ({ value: undefined }))
   on('process.run', (_, e) => {
     if ((e.argv as string[])[2] === 'record-trace') return { value: ok('') }
+    if (isNegotiated(e.argv as string[])) return { value: inactiveEnvelope(e.argv as string[]).value }
     processes.push({ ...e })
     const run = handlers[(e.argv as string[])[2]]
     if (!run) return { value: { exitCode: 0, stdout: JSON.stringify({ decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' }), stderr: '', timedOut: false } }
@@ -2139,6 +2160,7 @@ function admissionWorld(on: On, script: { routes?: Scripted[], forced?: Record<s
     : { exitCode: 0, stdout: JSON.stringify(item ?? { decision: 'ERROR' }), stderr: '', timedOut: false }
   on('process.run', (_, e) => {
     const argv = e.argv as string[]
+    if (isNegotiated(argv)) return inactiveEnvelope(argv)
     if (argv[2] === 'record-trace') {
       traces.push(JSON.parse(argv[4]))
       if (script.trace === 'throw') throw new Error('trace unavailable')

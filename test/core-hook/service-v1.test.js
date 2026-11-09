@@ -67,8 +67,9 @@ test('service V1: an explicit contract_inactive envelope returns the legacy rout
   assert.equal(v1.launchDirective, undefined);
 });
 
-test('service without negotiation never reaches the directive path', async () => {
+test('service without negotiation never reaches the directive path while the contract has no activation record (S121)', async () => {
   const w = await matrixWorld('svc-legacy', { team: BUILDER_TEAM });
+  await w.setContract({ ...ACTIVE, activation: undefined });
   const service = createConversationService({ homeDir: w.dirs.harness, resolveRoot: async () => w.dirs.project, listRunRecords: async () => [], readUsageSamples: async () => [],
     now: () => Date.now(), teamProviders: ['codex', 'claude'], readTeamRoute: async () => { throw new Error('must not be called'); } });
   service.snapshot = async () => ({ modelIntelligence: { scoredAll: [SOL], eligibility: { codex: { ok: true } }, providerCapacity: {}, modelEntitlement: {}, models: [SOL] } });

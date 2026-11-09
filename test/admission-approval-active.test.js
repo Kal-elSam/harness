@@ -11,7 +11,7 @@ import { structuralSnapshot } from '../src/global/team/team-recovery.js';
 
 // Slice D2 (S101): approval sites V1 to V4. They read the project file alone (approval has no hook caller), retire only
 // under the enabled configuration, and never count as admission applied: approving a team is not applying the contract.
-const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0' };
+const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0', activation: { protocolVersions: ['kairo.launch-directive/v1'], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } };
 const eligibility = { codex: { ok: true }, claude: { ok: true } };
 const models = ['codex', 'claude'].flatMap(adapterId => [1, 4, 10].map((price, index) => ({
   adapterId, modelId: `${adapterId}-${index}`, displayName: `${adapterId}-${index}`, accessMode: 'automatic',
@@ -138,6 +138,10 @@ test('reform carry-over: an old same-provider review override stays refused unle
   await assert.rejects(() => off.service.reformTeamOnStructuralChange({ projectRoot: off.root }), error => error.code === 'reviewer_independence');
   assert.equal(JSON.stringify(off.store.strategy), before);
   assert.equal(off.counts.strategyWrites, 0);
+  // S122: an enabled file without an effective activation record keeps V2 (the real caller refuses exactly as when inactive).
+  const enabledOnly = await build({ ...CONTRACT, activation: undefined });
+  await assert.rejects(() => enabledOnly.service.reformTeamOnStructuralChange({ projectRoot: enabledOnly.root }), error => error.code === 'reviewer_independence');
+  assert.equal(enabledOnly.counts.strategyWrites, 0);
   const on = await build(CONTRACT);
   const result = await on.service.reformTeamOnStructuralChange({ projectRoot: on.root });
   assert.equal(result.outcome, 'reformed');
@@ -170,6 +174,11 @@ test('G4 reform carry-over: a split-Builder override stays refused when inactive
     error => error.code === 'reviewer_independence' && /no split-provider team can be approved/.test(error.message));
   assert.equal(JSON.stringify(off.store.strategy), before, 'inactive: nothing written');
   assert.equal(off.counts.strategyWrites, 0);
+  // S122: enabled without an effective activation record keeps V1 at the real caller.
+  const enabledOnly = await build({ ...CONTRACT, activation: undefined });
+  await assert.rejects(() => enabledOnly.service.reformTeamOnStructuralChange({ projectRoot: enabledOnly.root }),
+    error => error.code === 'reviewer_independence' && /no split-provider team can be approved/.test(error.message));
+  assert.equal(enabledOnly.counts.strategyWrites, 0);
   const on = await build(CONTRACT);
   const result = await on.service.reformTeamOnStructuralChange({ projectRoot: on.root });
   assert.equal(result.outcome, 'reformed');

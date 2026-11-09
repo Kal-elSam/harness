@@ -19,6 +19,12 @@ const $ = {
   process: { run: async (argv, options) => {
     runs.push({ argv, options });
     const sub = argv[2];
+    // S122: the hook negotiates first. The captured core answer is a LEGACY route answer, so the negotiated read is answered with the valid,
+    // attempt-bound contract_inactive envelope that sends the hook to the legacy route read this fixture serves.
+    if (sub === 'route' && argv.includes('--launch-protocol')) {
+      const facts = JSON.parse(argv[argv.indexOf('--launch-facts') + 1] ?? '{}');
+      return ok(JSON.stringify({ schema: 'kairo.launch-envelope/v1', state: 'contract_inactive', protocolVersion: 'kairo.launch-directive/v1', detail: 'disabled', sessionId: facts.sessionId ?? null, attemptId: facts.attemptId ?? null }));
+    }
     if (sub === 'route') return ok(typeof answer.stdout === 'string' ? answer.stdout : JSON.stringify(answer));
     if (sub === 'check-agent') return ok('{"allowed":true}');
     if (sub === 'detect-exhaustion') return ok('null');

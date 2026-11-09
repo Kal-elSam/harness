@@ -57,7 +57,7 @@ for (const [label, ledgerRows, traceRows, alwaysStrict] of SIZES) {
     const summary = { size: label, launches: perLaunch, hookTimeoutMs: HOOK_TIMEOUT_MS, calls: Object.fromEntries(Object.entries(bySub).map(([k, v]) => [k, stat(v)])),
       criticalPathPerLaunchMs: Math.round(critical.reduce((a, b) => a + b, 0) / perLaunch), maxSingleCallMs: Math.max(...out.timings.map(t => t.ms)) };
     console.log(`BUDGET ${JSON.stringify(summary)}`);
-    const limit = alwaysStrict || STRICT ? HOOK_TIMEOUT_MS : HOOK_TIMEOUT_MS * 4;
+    const limit = alwaysStrict || STRICT ? HOOK_TIMEOUT_MS : 8000; // documented parallel-suite tolerance only: the hook timeout is the strict bound whenever this runs alone
     for (const { sub, ms } of out.timings) assert.ok(ms < limit, `${sub} took ${ms} ms, over ${limit} ms (hook timeout ${HOOK_TIMEOUT_MS} ms)`);
     assert.ok(out.outcomes.filter(o => !o.op).every(o => o.launchedOnHost === 1 || o.denied), 'every launch was decided (launched or denied), none was lost to a timeout');
     if (alwaysStrict || STRICT) assert.ok(!out.toasts.some(t => /timed out|unavailable/i.test(String(t))), `no timeout toast: ${JSON.stringify(out.toasts)}`);

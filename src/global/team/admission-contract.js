@@ -109,6 +109,25 @@ export async function resolveAdmissionActive(homeDir, projectRoot, { declared = 
   return (await resolveAdmissionState(homeDir, projectRoot, { declared })).state === 'active';
 }
 
+/**
+ * Effective activation (S121): a valid enabled contract plus a valid activation record that lists the launch protocol and the hook, read
+ * through the one contract reader. The consumers' mandatory negotiation and the V1 to V6 veto removal both derive from this and from nothing else.
+ * Never throws.
+ */
+export async function readEffectiveActivation(homeDir, projectRoot) {
+  const { contract, activation } = await readAdmissionContractWithActivation(homeDir, projectRoot);
+  return contract.state === 'active' && Boolean(activation?.protocolVersions?.includes('kairo.launch-directive/v1') && activation.consumers?.includes('hook'));
+}
+
+/**
+ * The source of every V1 to V6 veto removal (S121, replaces S101's raw "enabled" for vetoes): the contract must be active for the caller AND
+ * the activation must be effective. An enabled file without a valid record keeps the legacy vetoes. Task admission is a separate reader and
+ * stays as it was. Never throws.
+ */
+export async function resolveVetoRemoval(homeDir, projectRoot, { declared = false } = {}) {
+  return (await resolveAdmissionState(homeDir, projectRoot, { declared })).state === 'active' && await readEffectiveActivation(homeDir, projectRoot);
+}
+
 /** The CLI passes the flag value as text; only the exact value 1 declares the capability. */
 export const declaresAdmission = value => value === 1 || value === '1';
 

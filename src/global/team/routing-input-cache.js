@@ -27,7 +27,7 @@ import { builderQuotaPool } from '../intelligence/price-tier.js';
 import { withRoleCatalog, currentRegistry } from '../intelligence/role-registry.js';
 import { providersWithUnusedQuota } from '../intelligence/quota-pacing.js';
 import { evaluateReviewAdmission } from './task-governance.js';
-import { declaresAdmission, readAdmissionContract } from './admission-contract.js';
+import { declaresAdmission, readAdmissionContract, readEffectiveActivation } from './admission-contract.js';
 import { decideLaunchDirective } from './launch-decision.js';
 import { refreshReviewerSnapshot } from './reviewer-snapshot.js';
 
@@ -297,7 +297,9 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     const admission = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...deps, projectRoot, providerCapacity: cache.providerCapacity });
     // contractActive comes from the one admission reader above (file enabled and capability declared); it is the only
     // source of the router's admissionActive, so a caller option or a prompt can never switch the contract on.
-    const argsFor = inputs => ({ ...(contractActive ? { admissionActive: true } : {}), ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
+    // S121: V5 and V6 retire only with an effective activation; an enabled file without a valid record keeps the legacy vetoes.
+    const vetoRemoval = contractActive && await readEffectiveActivation(homeDir, projectRoot);
+    const argsFor = inputs => ({ ...(vetoRemoval ? { admissionActive: true } : {}), ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
       modelEntitlement: cache.modelEntitlement, providerCapacity: cache.providerCapacity,
       models: provider ? pool : configuredModels, priceCatalog: configuredModels, registry, ...(manualPick ? { manualPick } : {}),
       ...((provider || pool.length || inputs.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...inputs } : {}) });

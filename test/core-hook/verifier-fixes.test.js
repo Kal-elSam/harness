@@ -97,7 +97,7 @@ test('service: a candidate on the same provider but another model than the direc
   assert.equal(directive.target.model, 'sol');
   // The service's live catalog no longer lists sol, so its own candidate on codex is luna.
   const service = serviceFor(w, {}, [LUNA, HAIKU, SONNET]);
-  const legacy = await service.routeProjectExecution('Builder', w.dirs.project);
+  const legacy = await service.routeProjectExecution('Builder', w.dirs.project, { legacyCandidate: true });
   assert.equal(legacy.provider, 'codex');
   assert.equal(legacy.model?.modelId, 'luna', 'precondition: the service candidate is luna');
   const route = await service.routeProjectExecution('Builder', w.dirs.project, { launchProtocol: V1, originalProvider: 'codex' });

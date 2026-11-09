@@ -5,7 +5,7 @@
 // Fault injection mutates or replaces the REAL core answer of one numbered route call, so a tampered directive still carries the
 // attempt id the hook generated. Output: one JSON line with what reached the host launch, what was denied and what the hook ran.
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 
 const scenario = JSON.parse(readFileSync(process.env.T2_SCENARIO, 'utf8'));
 const { register } = await import(scenario.registerTs);
@@ -40,14 +40,26 @@ let clockOffset = 0; // the hook's clock only; the core always uses the real one
 const routeCalls = []; // the real stdout of each negotiated route call, in order
 let routeCount = 0;
 
-function runKairo(argv) {
-  const bin = scenario.kairoBin;
-  const started = performance.now();
-  try { return runKairoUntimed(argv, bin); } finally { timings.push({ sub: argv[2] === 'admission' ? 'status' : argv[2], ms: Math.round(performance.now() - started) }); }
-}
-function runKairoUntimed(argv, bin) {
-  const ran = spawnSync(process.execPath, [bin, ...argv.slice(1)], { cwd: scenario.project, env: scenario.coreEnv, encoding: 'utf8', timeout: 60000 });
-  return { exitCode: ran.status ?? 1, stdout: ran.stdout ?? '', stderr: ran.stderr ?? '', timedOut: false };
+// The transport is asynchronous and honors the deadline the hook asks for (options.timeoutMs, 2000 ms for every negotiated call): a child that
+// outlives it is killed and the answer is { timedOut: true } exactly as a real transport reports it, so a late reply can never be applied.
+// Calls are queued one at a time, as the synchronous transport serialized them, so the fire-and-forget writes do not contend for the core's locks.
+let queue = Promise.resolve();
+function runKairo(argv, timeoutMs = 60000) {
+  const job = queue.then(() => new Promise(resolve => {
+    const started = performance.now();
+    const child = spawn(process.execPath, [scenario.kairoBin, ...argv.slice(1)], { cwd: scenario.project, env: scenario.coreEnv });
+    let stdout = '', stderr = '', timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs);
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('close', code => {
+      clearTimeout(timer);
+      timings.push({ sub: argv[2] === 'admission' ? 'status' : argv[2], ms: Math.round(performance.now() - started), timedOut });
+      resolve(timedOut ? { exitCode: 0, stdout: '', stderr: '', timedOut: true } : { exitCode: code ?? 1, stdout, stderr, timedOut: false });
+    });
+  }));
+  queue = job.catch(() => undefined);
+  return job;
 }
 
 function faulty(argv, answer) {
@@ -90,7 +102,7 @@ const $ = {
       if (sub === 'route' && argv.includes('--launch-protocol')) { routeCount++; routeCalls.push(''); }
       return { exitCode: 0, stdout: '', stderr: '', timedOut: true };
     }
-    const answer = runKairo(argv);
+    const answer = await runKairo(argv, options?.timeoutMs);
     return faulty(argv, answer);
   }, spawn: async () => ({ [Symbol.asyncIterator]: async function* () {} }) },
   session: { model: async () => undefined, usage: async () => undefined, append: async () => ({}) },

@@ -40,6 +40,11 @@ test('pane refreshes when a delegation finishes', async ($, on) => {
   const wait = new Promise<void>(resolve => { release = resolve })
   on('process.run', (_, e) => {
     const command = (e.argv as string[])[2]
+    // S122: the hook negotiates first; this world's core has no active contract (valid contract_inactive, bound to the attempt).
+    if (command === 'route' && (e.argv as string[]).includes('--launch-protocol')) {
+      const argv = e.argv as string[], facts = JSON.parse(argv[argv.indexOf('--launch-facts') + 1] ?? '{}')
+      return { value: { exitCode: 0, stdout: JSON.stringify({ schema: 'kairo.launch-envelope/v1', state: 'contract_inactive', protocolVersion: 'kairo.launch-directive/v1', detail: 'disabled', sessionId: facts.sessionId ?? null, attemptId: facts.attemptId ?? null }), stderr: '', timedOut: false } }
+    }
     const value = command === 'check-agent' ? { allowed: true } : command === 'route'
       ? { decision: 'ROUTED', role: 'Builder', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' }
       : command === 'detect-exhaustion' ? null : []

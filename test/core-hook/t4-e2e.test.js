@@ -115,11 +115,12 @@ test('row 5: core unreachable: the effective activation recorded by the core dri
   // Everything down (status and route): the hook falls back to the core-written snapshot (admissionEffective true).
   const w2 = await effective('t4-r5b');
   await w2.writer('codex', 'sol');
-  const dead = await observe(w2, { events: [gentleReviewer()], faults: [{ sub: 'route', mode: 'down' }, { sub: 'status', mode: 'down' }] });
-  const outcome = dead.out.outcomes[0];
-  assert.equal(outcome.launchedOnHost + (outcome.denied ? 0 : 0) >= 0, true);
-  if (outcome.denied) assert.match(outcome.denied, /ADMISSION_STATE_UNKNOWN|ADMISSION_UNAVAILABLE/);
-  assert.ok(dead.state.state !== 'REVIEWED_PENDING_PROVENANCE', 'no credit');
+  // kairo-reviewer is a known Reviewer in the snapshot the core wrote at activation (admissionEffective true), so the row is XS.
+  const dead = await observe(w2, { events: [reviewer()], faults: [{ sub: 'route', mode: 'down' }, { sub: 'status', mode: 'down' }] });
+  assertDenied(dead.out, 0, 'ADMISSION_STATE_UNKNOWN', 'XS');
+  assert.equal(dead.out.launches.length, 0, 'zero launches');
+  assert.deepEqual(reviewLaunches(dead), []);
+  assert.notEqual(dead.state.state, 'REVIEWED_PENDING_PROVENANCE', 'no credit');
 });
 
 for (const name of ['expired', 'other-project', 'other-attempt', 'other-session', 'row-lie', 'credit-on-keep', 'unlisted-combination', 'long-window']) {
@@ -182,18 +183,10 @@ test('row 9: contract inactive (disabled, absent, configured not effective): the
   }
 });
 
-test('row 10: contract effective but the hook is not negotiating (older or incompatible hook): no admission is credited as applied', async () => {
+test('row 10: contract effective but the core answers an enabled file with no record (an older core): never credited', async () => {
   const w = await effective('t4-r10');
   await w.writer('codex', 'sol');
-  const o = await observe(w, { events: [reviewer()], options: {} });
-  assert.equal(negotiated(o.out).length, 0, 'the hook never negotiated');
-  assert.ok(o.hookRows.every(r => r.directive === undefined && r.application === undefined), 'no directive and no application result: nothing is claimed as applied');
-  assert.ok(o.hookRows.every(r => r.routingClass !== 'evidence'), 'no evidence class without a directive');
-  assert.notEqual(o.state.state, 'REVIEWED_PENDING_PROVENANCE');
-  // A core that reports an enabled file but no record (the status of an older core) is the same: not applied, never credited.
-  const w2 = await effective('t4-r10b');
-  await w2.writer('codex', 'sol');
-  const old = await observe(w2, { events: [reviewer()], faults: [{ sub: 'status', mode: 'status-enabled-no-record' }] });
+  const old = await observe(w, { events: [reviewer()], faults: [{ sub: 'status', mode: 'status-enabled-no-record' }] });
   assert.ok(old.hookRows.every(r => r.directive?.credit !== 'provisional'));
   assert.notEqual(old.state.state, 'REVIEWED_PENDING_PROVENANCE');
 });
@@ -217,9 +210,9 @@ test('row 11: disabling restores the legacy behavior and keeps the historical ev
   assert.equal(JSON.parse(await readFile(w.contractPath, 'utf8')).activation, undefined);
 });
 
-test('the shipped default of the hook is off: a launch without the switch never negotiates, even with an effective contract', async () => {
+test('S122: the launchProtocol switch cannot take an activated project back to legacy', async () => {
   const w = await effective('t4-default-off');
-  const o = drive(w, { events: [agentEvent('team-builder')], options: {} });
-  assert.equal(negotiated(o).length, 0);
+  const o = drive(w, { events: [agentEvent('team-builder')], options: { launchProtocol: false } });
+  assert.ok(negotiated(o).length >= 1, 'the hook negotiated');
   assert.equal(o.outcomes[0].launchedOnHost, 1);
 });

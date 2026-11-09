@@ -337,6 +337,26 @@ export function buildDirective(facts, evidence, decision) {
   return { ...body, id, stamps };
 }
 
+export const DIRECTIVE_CLOCK_SKEW_MS = 60_000;
+
+/**
+ * The ONE binding rule for the stamps of a directive or envelope (S123). The hook carries a copy of this rule (hooks/launch-protocol.ts
+ * bindingError, which also tracks single use and a session-bound project key) and a parity test pins the two verdicts to each other, so the
+ * rules cannot evolve apart. Returns why the stamps do not belong to this launch, or undefined when they do.
+ */
+export function stampBindingError(stamps, { projectKey, sessionId = null, attemptId = null, now = Date.now() }) {
+  if ((stamps?.sessionId ?? null) !== sessionId) return 'directive is for another session';
+  if ((stamps?.attemptId ?? null) !== attemptId) return 'directive is for another attempt';
+  if (typeof projectKey !== 'string' || !projectKey) return 'the project key is not known, so no directive can be bound to this project';
+  if (stamps.projectKey !== projectKey) return 'directive is for another project';
+  const issued = Date.parse(String(stamps.issuedAt)), expires = Date.parse(String(stamps.expiresAt));
+  if (!Number.isFinite(issued) || !Number.isFinite(expires)) return 'directive has no usable stamps';
+  if (expires - issued > DIRECTIVE_TTL_MS) return 'directive window is longer than the protocol allows';
+  if (issued > now + DIRECTIVE_CLOCK_SKEW_MS) return 'directive is issued in the future';
+  if (expires <= now) return 'directive expired';
+  return undefined;
+}
+
 const ACTIONS = ['redirect', 'keep', 'deny'];
 const TOP_KEYS = ['schema', 'row', 'action', 'target', 'reasonCode', 'identity', 'qualification', 'restrictions', 'credit', 'routing', 'traceClass', 'attempt', 'activation', 'id', 'stamps'];
 const IDENTITY_STATES = ['linked', 'task_unreadable', 'unlinked', 'none'];

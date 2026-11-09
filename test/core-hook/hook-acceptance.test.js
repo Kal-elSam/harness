@@ -3,7 +3,7 @@
 // host launch is a recorder, so no model ever runs. Each test asserts the EFFECTIVE launch, not only the directive received.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matrixWorld, BUILDER_TEAM, SOL } from './helpers.js';
+import { matrixWorld, BUILDER_TEAM, SOL, ACTIVE } from './helpers.js';
 import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
 import { drive, agentEvent, reviewPrompt, negotiated, routeArgvs, factsOf, directivesOf, ran, assertLaunchedUnchanged, assertDenied, assertNoAccounting } from './live/support.js';
 
@@ -199,11 +199,12 @@ test('Reviewer named outside the gentle-ai set has no task-marked reviewer fact 
   assertNoAccounting(out);
 });
 
-test('with the protocol off (the default) the hook never negotiates and routes as before', async () => {
+test('S122: with no effective activation the hook still negotiates once; the core answers contract_inactive and the legacy route decides, with no status probe', async () => {
   const w = await matrixWorld('acc-default-off', { team: BUILDER_TEAM });
+  await w.setContract({ ...ACTIVE, activation: undefined });
   const out = drive(w, { options: {}, events: [agentEvent('team-builder')] });
-  assert.equal(negotiated(out).length, 0);
-  assert.equal(ran(out, 'admission').length, 0);
-  assert.equal(routeArgvs(out).length, 1);
-  assert.ok(routeArgvs(out)[0].includes('--admission-contract'));
+  assert.equal(negotiated(out).length, 1, 'one negotiated read, answered contract_inactive (configured_not_effective)');
+  assert.equal(ran(out, 'admission').length, 0, 'no status probe');
+  assert.equal(routeArgvs(out).length, 2, 'the negotiated read plus the legacy route that decides');
+  assert.ok(routeArgvs(out).some(argv => argv.includes('--admission-contract')));
 });

@@ -83,7 +83,8 @@ test('D6 (target: deny WAIT_FOR_INDEPENDENT_REVIEW): linked Reviewer, no candida
 
 test('D6 variant: only the original provider qualifies and it wrote for the task', async () => {
   const w = await world('d6-one', { team: [['Builder', CODEX], ['Reviewer', CODEX]], pools: { Reviewer: [CODEX], Builder: [CODEX] } });
-  await w.setContract(CONTRACT);
+  // S121: the Reviewer on the Builder provider is only lifted from the legacy veto by an effective activation.
+  await w.setContract({ ...CONTRACT, activation: { protocolVersions: ['kairo.launch-directive/v1'], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } });
   await w.recordWriter('codex', 'gpt-a', 1);
   const route = w.roleRoute('Reviewer', { task: true });
   assert.equal(route.json.decision, 'WAIT_FOR_INDEPENDENT_REVIEW');

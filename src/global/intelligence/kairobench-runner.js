@@ -34,7 +34,9 @@ async function defaultRunTask({ adapterId, model, cwd, task, homeDir }) {
   // Real execution: this is what actually spends real quota/money against
   // a real provider. Never called by a test — every test injects a fake.
   const { runId } = await startRun({
-    homeDir, agentId: adapterId, model, cwd, task, permissions: ["yolo"], wait: true
+    homeDir, agentId: adapterId, model, cwd, task, permissions: ["yolo"], wait: true,
+    // The benchmark measures exactly this provider and model (S123): a directive that would change either stops it.
+    pinned: true
   });
   const state = await readRunState(homeDir, runId);
   const startedAtMs = Date.parse(state?.startedAt ?? "");

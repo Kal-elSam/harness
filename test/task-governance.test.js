@@ -18,7 +18,7 @@ import {
 } from '../src/global/team/task-governance.js';
 
 const EXEC = n => `exec-0000-${String(n).padStart(4, '0')}`;
-const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0' };
+const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0', activation: { protocolVersions: ['kairo.launch-directive/v1'], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } };
 
 // A task world with a fake clock: every row is appended one second after the previous one, so ordering is exact.
 async function world(t, { contract = CONTRACT, taskId = 'task-1' } = {}) {

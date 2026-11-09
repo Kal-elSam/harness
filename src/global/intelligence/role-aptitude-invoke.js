@@ -251,6 +251,8 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
           // Keep write probes fail-closed until the runtime verifies that floor.
           requireVerifiedWriteContainment: probe.editablePaths.length > 0,
           allowUnsafePermissions: false, permissionSource: "aptitude",
+          // The probe measures exactly this provider and model (S123): a directive that would change either stops it, it never runs another model.
+          pinned: true,
           captureTranscript, strategy: "direct", wait: true,
           timeoutMs: limits.absoluteTimeoutMs,
           spawnImpl: (...args) => {

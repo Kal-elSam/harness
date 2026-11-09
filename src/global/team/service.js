@@ -6,7 +6,7 @@ import { readOutcomeRecords } from './launch-ledger.js';
 import { creditedOutcomes } from './model-identity.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { buildManualAnalystCatalog } from './bootstrap-analyst-profile.js';
-import { resolveAdmissionActive } from "./admission-contract.js";
+import { resolveAdmissionActive, resolveVetoRemoval, readEffectiveActivation } from "./admission-contract.js";
 import { evaluateReviewAdmission } from "./task-governance.js";
 import { validateLaunchDirective } from "./launch-decision.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
@@ -1611,7 +1611,7 @@ export function createConversationService(deps = {}) {
         },
         form: ({ strategy }) => formFromStored(this, projectRoot, strategy, providerStates).then(({ rebuilt }) => rebuilt),
         validate: async (strategy) => assertCompatibleProjectTeam(strategy, modelEvidenceCatalogFor(intelligence), loadProjectRoleCatalogImpl({ projectRoot }), ownedEvidenceStore, ownedEvidenceAccountKey, await teamProvidersFor(projectRoot),
-          { admissionActive: await resolveAdmissionActive(homeDir, projectRoot, { declared: true }) }),
+          { admissionActive: await resolveVetoRemoval(homeDir, projectRoot, { declared: true }) }),
         now
       });
     },
@@ -2393,7 +2393,7 @@ export function createConversationService(deps = {}) {
         .map(entry => entry.model?.adapterId).filter(Boolean));
       // S101: approval has no hook caller, so the project file alone decides whether provider independence is left to the
       // per-task predicate. This approves a team; it never records or implies that admission was applied to any launch.
-      const admissionEnabled = await resolveAdmissionActive(homeDir, projectRoot, { declared: true });
+      const admissionEnabled = await resolveVetoRemoval(homeDir, projectRoot, { declared: true });
       if (!admissionEnabled && new Set(teamProviders).size === 2 && builderProviders.size > 1) {
         reasons.push("All Builders must use one provider so review can use the other.");
       }
@@ -2631,12 +2631,19 @@ export function createConversationService(deps = {}) {
      * @param {string} projectRoot
      */
     async routeProjectExecution(role, projectRoot, context = {}) {
+      // S121: with an effective activation the protocol is mandatory; the absence of launchProtocol cannot opt out. The internal legacy
+      // candidate call below is the only path that skips it, and it never launches by itself (its result is compared with the directive).
+      if (context.launchProtocol === undefined && context.legacyCandidate !== true && await readEffectiveActivation(homeDir, projectRoot)) {
+        context = { ...context, launchProtocol: "kairo.launch-directive/v1" };
+      }
       // kairo.launch-directive/v1 (reached only when the caller negotiated it): the directive from the core decideLaunch is the
       // decision. The service's own candidate (the legacy route below) can be used only when it equals what the directive
       // allows; any mismatch waits, which can only restrict. An explicit contract_inactive envelope keeps the legacy route.
       if (context.launchProtocol !== undefined) {
-        const { launchProtocol, ...legacyContext } = context;
+        const { launchProtocol, ...legacyBase } = context;
+        const legacyContext = { ...legacyBase, legacyCandidate: true };
         const facts = { role, originalProvider: context.originalProvider, model: context.model, attemptKind: context.attemptKind ?? "initial",
+          ...(context.attemptId ? { attemptId: context.attemptId } : {}),
           ...(context.taskId ? { task: { id: context.taskId } } : {}), ...(context.handover ? { handover: context.handover } : {}) };
         const answer = await (deps.readTeamRoute ?? readTeamRoute)({ role, cwd: projectRoot, homeDir, activeHost: context.activeHost,
           launchProtocol, launchFacts: JSON.stringify(facts) }, deps.routeDeps ?? {});
@@ -2676,6 +2683,8 @@ export function createConversationService(deps = {}) {
       const roleCatalog = loadProjectRoleCatalogImpl({ projectRoot });
       // Core-owned route: the project file alone decides (S101). Read from the one admission reader, never from `context`.
       const admissionActive = await resolveAdmissionActive(homeDir, projectRoot, { declared: true });
+      // V5 and V6 retire only with an effective activation (S121); the per-task exclusion below still follows the enabled contract.
+      const vetoRemoval = admissionActive && await resolveVetoRemoval(homeDir, projectRoot, { declared: true });
       // A linked Architect task excludes the providers that wrote for it, exactly as team route and team exec do: the same
       // predicate and identity reader, read-only, and only for an independentReview role under the active contract.
       let excludedProviders = [];
@@ -2696,7 +2705,7 @@ export function createConversationService(deps = {}) {
         if (!["ROUTED", "MANUAL_HANDOFF"].includes(route.decision) && ["ROUTED", "MANUAL_HANDOFF"].includes(without().decision)) return waitForReview(route.strategyFingerprint);
         return route;
       };
-      const args = { ...(admissionActive ? { admissionActive: true } : {}), role, roleCatalog, strategy, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders: await teamProvidersFor(projectRoot), eligibility, modelEntitlement, models, registry, providerCapacity, ...(host ? { activeHost: host } : {}), ...(manualPick ? { manualPick } : {}) };
+      const args = { ...(vetoRemoval ? { admissionActive: true } : {}), role, roleCatalog, strategy, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders: await teamProvidersFor(projectRoot), eligibility, modelEntitlement, models, registry, providerCapacity, ...(host ? { activeHost: host } : {}), ...(manualPick ? { manualPick } : {}) };
       // Per-task distribution: recompute the qualified pool from the live
       // snapshot (a new key, subscription or model joins automatically) and
       // read this project+role's run history. Any failure keeps today's
@@ -2792,7 +2801,9 @@ export function createConversationService(deps = {}) {
         return { ...publicPlan(record, existing), projectRoot, reused: true };
       }
 
-      const route = await this.routeProjectExecution(confirmationTarget.role, projectRoot, { activeHost, taskId });
+      // The attempt id is the run id: the directive negotiated for this route is bound to it and startRun reuses it instead of negotiating again.
+      const launchAttemptId = newRunId();
+      const route = await this.routeProjectExecution(confirmationTarget.role, projectRoot, { activeHost, taskId, attemptId: launchAttemptId });
       const resolvedCandidate = confirmationTarget.selection === "assigned"
         ? (route.decision === "ROUTED" ? route.model : null)
         : (route.decision === "WAIT_FOR_PROJECT_TEAM" ? route.suggestedAlternative?.model ?? null : null);
@@ -2827,7 +2838,7 @@ export function createConversationService(deps = {}) {
         }
       }
       const modeKey = targetMode === READ_ONLY_MODE ? { mode: targetMode } : {};
-      const runId = newRunId();
+      const runId = launchAttemptId;
       const createdAt = new Date().toISOString();
       try {
         await reserveExecution(projectRoot, taskId, { runId, agentId: resolvedAgentId, role: confirmationTarget.role ?? null, ...modeKey, state: "reserved", createdAt, updatedAt: createdAt });
@@ -2851,7 +2862,8 @@ export function createConversationService(deps = {}) {
           // is the one reading it back live (via the run event log),
           // never a background/unattended context, so showing the run's
           // own real output where it's already displayed makes sense.
-          captureTranscript: true, strategy: "direct", wait: false, role: confirmationTarget.role ?? null
+          captureTranscript: true, strategy: "direct", wait: false, role: confirmationTarget.role ?? null,
+          taskId, attemptId: runId, ...(route.launchDirective ? { launchDirective: route.launchDirective } : {})
         });
       } catch (error) {
         // The launch failed: record it, but never let a failure of the record mask the launch error.

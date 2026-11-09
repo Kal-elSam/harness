@@ -534,7 +534,7 @@ export const register: Register = (on, options = {}) => {
   // task+agent -> expiry of the hook's memory of an active-contract route response for a linked Reviewer (S100).
   const admissionState = new Map<string, number>()
   // Core-hook protocol state (kairo.launch-directive/v1): session id, bound project key, single-use attempts, cached restrictions.
-  // Only used when the hook negotiates (options.launchProtocol === true); reset with the session.
+  // Only used when the hook negotiates; reset with the session.
   let protocol: SessionState = newSessionState(newRandomId())
   const runningText = () => {
     const items = [...running.values()]
@@ -811,7 +811,9 @@ export const register: Register = (on, options = {}) => {
       rememberAdmission(protocol, admissionKey, directive)
     }
     let proto: Negotiated | undefined
-    if (options.launchProtocol === true && typeof e.subagent_type === 'string' && e.subagent_type) {
+    // S122: the hook always negotiates V1. `launchProtocol` is only a test-controlled injection and can no longer opt a launch out: a core that
+    // answers a valid contract_inactive envelope is the only way to the legacy route; a transport failure follows X1 to X7 and the snapshot.
+    if (typeof e.subagent_type === 'string' && e.subagent_type) {
       const explicit = typeof e.model === 'string' && e.model && vendor(e.subagent_type) === 'claude' ? e.model : undefined
       const { classified, now } = await askCore('initial', launchTraceId, { model: explicit })
       proto = await resolveNegotiation(classified, now)

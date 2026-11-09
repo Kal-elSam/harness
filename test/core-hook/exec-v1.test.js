@@ -70,8 +70,9 @@ test('negotiated exec: a corrupt contract refuses a task-marked launch and keeps
   assert.equal(unmarked.spawns.length, 1);
 });
 
-test('exec without negotiation is the legacy path: no directive module is consulted and an active contract changes nothing', async () => {
+test('exec without negotiation is the legacy path while the contract is enabled without an activation record (S121: an effective activation makes V1 mandatory)', async () => {
   const w = await matrixWorld('exec-legacy', { team: BUILDER_TEAM });
+  await w.setContract({ ...ACTIVE, activation: undefined });
   await w.exhaust('codex', 'sol');
   const calls = [];
   const h = harness(w);
