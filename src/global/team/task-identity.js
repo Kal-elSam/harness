@@ -2,7 +2,7 @@ import {
   ARCHITECT_SCHEMA, PLAN_STATES, assertTaskId, createArchitectureRequestKey, createTaskId, normalizeArchitectTask, sha256,
 } from '../architect/architect-types.js';
 import {
-  prepareTaskDirectory, readTaskRecord, resolveHead, resolveProjectRoot, writeAtomicText,
+  canonicalTaskRoot, prepareTaskDirectory, readCanonicalTaskRecord, resolveHead, resolveProjectRoot, writeAtomicText,
 } from '../architect/architect-store.js';
 import { writeAtomicJson } from '../runtime/write-atomic-json.js';
 
@@ -28,7 +28,7 @@ export async function resolveTaskIdentity(projectRoot, rawId, deps = {}) {
       taskIdStatus = 'not_found';
     } catch { taskIdStatus = 'invalid'; }
     if (taskIdStatus !== 'invalid') {
-      try { taskIdStatus = await (deps.readTaskRecord ?? readTaskRecord)(projectRoot, rawId) ? 'linked' : 'not_found'; }
+      try { taskIdStatus = await (deps.readTaskRecord ?? readCanonicalTaskRecord)(projectRoot, rawId) ? 'linked' : 'not_found'; }
       catch { taskIdStatus = 'unreadable'; }
     }
   }
@@ -61,12 +61,14 @@ export async function openArchitectTask(projectRoot, title, deps = {}) {
   if (!task) throw new Error('Missing --title. Use kairo team task open --title TEXT.');
   const now = deps.now ?? new Date();
   const baseHead = resolveHead(projectRoot);
+  // New tasks are registered in the canonical task root so every worktree of the repository resolves them.
+  const taskRoot = await canonicalTaskRoot(projectRoot);
   const baseId = createTaskId(task, now);
   let taskId, paths;
   for (let attempt = 0; attempt < 100 && !paths; attempt += 1) {
     const suffix = attempt === 0 ? '' : `-${attempt + 1}`;
     taskId = `${baseId.slice(0, 96 - suffix.length)}${suffix}`;
-    try { paths = await prepareTaskDirectory(projectRoot, taskId, { createExclusive: true }); }
+    try { paths = await prepareTaskDirectory(taskRoot, taskId, { createExclusive: true }); }
     catch (error) { if (error?.code !== 'EEXIST') throw error; }
   }
   if (!paths) throw new Error('Unable to allocate a unique architecture task id.');
@@ -75,8 +77,8 @@ export async function openArchitectTask(projectRoot, title, deps = {}) {
   const status = {
     schema: ARCHITECT_SCHEMA, taskId, state: PLAN_STATES.DRAFT,
     // A request key unique to this id keeps a later planning request from reusing a registered task.
-    requestKey: createArchitectureRequestKey({ projectRoot, baseHead, task, sessionId: `kairo-task-open:${taskId}` }),
-    provider: 'codex', model: null, sessionId: null, projectRoot, baseHead,
+    requestKey: createArchitectureRequestKey({ projectRoot: taskRoot, baseHead, task, sessionId: `kairo-task-open:${taskId}` }),
+    provider: 'codex', model: null, sessionId: null, projectRoot: taskRoot, baseHead,
     taskDigest: sha256(task), taskArtifactDigest: sha256(taskMarkdown), planArtifactDigest: null, usage: null,
     createdAt, updatedAt: createdAt, decisionAt: null, decisionHead: null,
     artifacts: { task: `.ai/tasks/${taskId}/task.md`, plan: `.ai/tasks/${taskId}/plan.md` },

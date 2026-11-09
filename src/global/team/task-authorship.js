@@ -6,7 +6,7 @@
 import { readFile } from 'node:fs/promises';
 import { launchLedgerPath } from './launch-ledger.js';
 import { routingTracePath } from './routing-trace.js';
-import { readTaskRecord } from '../architect/architect-store.js';
+import { readCanonicalTaskRecord } from '../architect/architect-store.js';
 import { assertTaskId } from '../architect/architect-types.js';
 import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
@@ -79,7 +79,7 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
   try { assertTaskId(taskId); } catch { valid = false; }
   if (!valid) return empty(taskId, 'invalid', 'unreadable');
   let record;
-  try { record = await (deps.readTaskRecord ?? readTaskRecord)(projectRoot, taskId); }
+  try { record = await (deps.readTaskRecord ?? readCanonicalTaskRecord)(projectRoot, taskId); }
   catch { return empty(taskId, 'unreadable', 'unreadable'); }
   if (!record) return empty(taskId, 'not_found', 'unreadable');
 

@@ -80,7 +80,7 @@ test('an approximation from cwd is unsafe: the linked worktree path, taken as a 
   assert.notEqual(approx, status.path);
 });
 
-test('a task registered in the main checkout is not linked from a linked worktree: tasks are per git toplevel, the ledger is per commondir', async () => {
+test('a task registered in the main checkout is linked from a linked worktree (T1 U2: tasks and ledger share the commondir identity; T0 observed not_found here)', async () => {
   const d = await scratch('task-scope');
   await initRepo(d.project);
   const linked = addWorktree(d.project, join(d.root, 'wt'), 'b3');
@@ -92,6 +92,6 @@ test('a task registered in the main checkout is not linked from a linked worktre
   const main = runCore(d, ['team', 'task-state', '--task-id', 'task-1', '--cwd', d.project, '--json'], { cwd: d.root });
   const wt = runCore(d, ['team', 'task-state', '--task-id', 'task-1', '--cwd', linked, '--json'], { cwd: d.root });
   assert.equal(main.json.authorship.taskIdStatus, 'linked');
-  assert.equal(wt.json.authorship.taskIdStatus, 'not_found');
-  assert.deepEqual(wt.json.reasons, ['task_not_linked']);
+  assert.equal(wt.json.authorship.taskIdStatus, 'linked');
+  assert.ok(!wt.json.reasons.includes('task_not_linked'));
 });
