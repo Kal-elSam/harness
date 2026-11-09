@@ -35,13 +35,17 @@ const raw = {
   'unsupported-envelope': () => JSON.stringify({ schema: 'kairo.launch-envelope/v1', state: 'protocol_unsupported', protocolVersion: null }),
 };
 
-const runs = [], toasts = [], launches = [], traces = [];
+const runs = [], toasts = [], launches = [], traces = [], timings = [];
 let clockOffset = 0; // the hook's clock only; the core always uses the real one
 const routeCalls = []; // the real stdout of each negotiated route call, in order
 let routeCount = 0;
 
 function runKairo(argv) {
   const bin = scenario.kairoBin;
+  const started = performance.now();
+  try { return runKairoUntimed(argv, bin); } finally { timings.push({ sub: argv[2] === 'admission' ? 'status' : argv[2], ms: Math.round(performance.now() - started) }); }
+}
+function runKairoUntimed(argv, bin) {
   const ran = spawnSync(process.execPath, [bin, ...argv.slice(1)], { cwd: scenario.project, env: scenario.coreEnv, encoding: 'utf8', timeout: 60000 });
   return { exitCode: ran.status ?? 1, stdout: ran.stdout ?? '', stderr: ran.stderr ?? '', timedOut: false };
 }
@@ -120,4 +124,4 @@ for (const [i, event] of scenario.events.entries()) {
   await new Promise(resolve => setTimeout(resolve, 150)); // fire-and-forget traces and accounting settle
   outcomes.push({ index: i, denied: result?.deny ?? null, launchedOnHost: launched });
 }
-console.log(JSON.stringify({ outcomes, launches, runs, toasts, traces, answers: routeCalls }));
+console.log(JSON.stringify({ outcomes, launches, runs, toasts, traces, answers: routeCalls, timings }));
