@@ -43,6 +43,7 @@ import { runWorkspaceDetect, runWorkspaceDoctor, runWorkspaceInit, runWorkspaceU
 import { runOrchestratorDiagnostics } from "./global/orchestrator.js";
 import { runIntelligenceCli } from "./global/intelligence-cli.js";
 import { OBSIDIAN_ACTIONS, runObsidianCli } from "./global/obsidian-command.js";
+import { runAaKeyCli } from "./global/observability/artificial-analysis-key.js";
 import { runGlobalRun, runGlobalRuns } from "./global/runtime/run-cli.js";
 import { runArchitectCli, runPlansCli } from "./global/architect/architect-cli.js";
 import { runGlobalReview, runGlobalReviews } from "./global/runtime/review/review-cli.js";
@@ -407,6 +408,11 @@ export async function runCli(argv) {
     case "obsidian":
       await runObsidianCli(optionsWithPolicy);
       return;
+    case "aa-key": {
+      const outcome = await runAaKeyCli({ action: options.aaKeyAction, homeDir: resolveHomeDir(), json: options.json === true });
+      if (outcome.exitCode) process.exitCode = outcome.exitCode;
+      return;
+    }
     case "setup": {
       if (!options.adaptersExplicit && !options.componentsExplicit) {
         const { runSetupBootstrap } = await import("./global/team/setup-bootstrap.js");
@@ -714,6 +720,7 @@ export function parseArgs(argv) {
     helpAll: false,
     version: false,
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    aaKeyAction: null,
     obsidianAction: null,
     obsidianVault: null,
     obsidianProject: null,
@@ -824,6 +831,7 @@ export function parseArgs(argv) {
   }
 
   if (command === "obsidian") parseObsidianAction(args, options);
+  if (command === "aa-key") parseAaKeyAction(args, options);
 
   if (command === "monitor") {
     parseMonitorAction(args, options);
@@ -1370,6 +1378,27 @@ function parseIntelligenceAction(args, options) {
   options.intelligenceAction = action;
 }
 
+const AA_KEY_ACTIONS = ["set", "status", "check", "remove"];
+
+// A key mistyped as an argument must never reach an error message (the bin entry
+// prints it and the terminal keeps it). Every token is validated here, in any
+// position, and the error names only the command, the allowed actions and flags.
+function parseAaKeyAction(args, options) {
+  let action = null;
+  const flags = [];
+  for (const token of args) {
+    if (token === "--json" || token === "--help" || token === "-h") flags.push(token);
+    else if (action === null && AA_KEY_ACTIONS.includes(token)) action = token;
+    else {
+      throw new Error(
+        `aa-key does not accept that argument; the key is never accepted on the command line (pipe it on standard input or use the hidden prompt). ${formatCliCommand("aa-key [set|status|check|remove] [--json]")}`
+      );
+    }
+  }
+  args.splice(0, args.length, ...flags);
+  options.aaKeyAction = action ?? "status";
+}
+
 function parseObsidianAction(args, options) {
   const action = args[0];
   if (!action || action.startsWith("-")) {
@@ -1513,6 +1542,7 @@ function normalizeCommand(command) {
   if (command === "fleet") return "fleet";
   if (command === "intelligence" || command === "intel") return "intelligence";
   if (command === "obsidian") return "obsidian";
+  if (command === "aa-key") return "aa-key";
   if (command === "setup") return "setup";
   if (command === "status") return "status";
   if (command === "sync") return "sync";

@@ -10,9 +10,10 @@ import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { harnessHomePaths } from "../paths.js";
 import { writeAtomicJson } from "../runtime/write-atomic-json.js";
+import { AA_MODELS_URL, redact, resolveArtificialAnalysisKey } from "./artificial-analysis-key.js";
 
 export const SOURCE = "artificial-analysis api v2 (data/llms/models)";
-const API_URL = "https://artificialanalysis.ai/api/v2/data/llms/models";
+const API_URL = AA_MODELS_URL;
 const DOCUMENTED_URL = "https://artificialanalysis.ai/api/v2/language/models/free";
 const DEFAULT_TIMEOUT_MS = 8000;
 
@@ -130,26 +131,26 @@ function mergeDocumented(models, entries) {
   return [...bySlug.values()];
 }
 
-// Never expose transport errors or reflected response strings containing the
-// environment secret. Whitelist normalized fields; never cache raw API payloads.
-function redact(value, key) {
-  if (typeof value === "string") return key ? value.split(key).join("[redacted]") : value;
-  if (Array.isArray(value)) return value.map(item => redact(item, key));
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redact(v, key)]));
-  return value;
-}
-
-/** The API key is read exclusively from ARTIFICIAL_ANALYSIS_API_KEY. */
+/**
+ * The key comes from the shared resolver: a well-formed ARTIFICIAL_ANALYSIS_API_KEY
+ * wins, then the user's stored key file, otherwise none (degraded mode: cached
+ * snapshot with its age, or "unknown"). Never expose transport errors or
+ * reflected response strings containing the key (redact).
+ */
 export async function readArtificialAnalysisModels({
   homeDir, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, ...deps
 } = {}) {
-  const apiKey = process.env.ARTIFICIAL_ANALYSIS_API_KEY ?? null;
+  const { key: apiKey } = await resolveArtificialAnalysisKey({ homeDir, env: deps.env ?? process.env });
   const cached = async error => redact(fromCache(await readCache(homeDir, deps), error), apiKey);
-  if (!apiKey) return cached("no API key configured");
+  if (!apiKey) return cached("no API key configured (add your own with: kairo aa-key set); data is unavailable or cached, never current");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const request = async url => {
-    const response = await fetchImpl(url, { headers: { "x-api-key": apiKey }, signal: controller.signal });
+    // redirect "manual": the key header must never follow a redirect to another origin.
+    const response = await fetchImpl(url, { headers: { "x-api-key": apiKey }, signal: controller.signal, redirect: "manual" });
+    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+      throw new Error("artificial analysis api gave an unexpected answer (a redirect was refused)");
+    }
     if (!response.ok) throw new Error(`artificial analysis api returned ${response.status}`);
     const payload = await response.json();
     if (!Array.isArray(payload?.data)) throw new Error("invalid artificial analysis data");

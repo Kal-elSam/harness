@@ -42,3 +42,11 @@ test("parseArgs accepts help --all and help all", () => {
   assert.equal(parseArgs(["help", "all"]).options.helpAll, true);
   assert.equal(parseArgs(["--help", "--all"]).options.helpAll, true);
 });
+
+test("full help documents the aa-key commands and never takes a key as an argument", () => {
+  const text = formatHelpAll();
+  assert.match(text, /kairo aa-key set\|status\|check\|remove/);
+  assert.match(text, /never an argument/);
+  assert.match(text, /ARTIFICIAL_ANALYSIS_API_KEY wins/);
+  assert.doesNotMatch(text, /aa-key set <key>|aa-key set --key/);
+});

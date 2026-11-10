@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { storeKey } from '../src/global/observability/artificial-analysis-key.js';
 
 const repo = resolve(import.meta.dirname, '..');
 const bin = join(repo, 'bin/kairo.js');
@@ -81,7 +82,7 @@ test('R1 explicit adapters preserves legacy setup output and exit code', async (
   const before = await h.snapshot();
   const p = h.run(['setup', '--adapters', 'codex']);
   assert.equal(p.status, 1);
-  assert.equal(p.stdout, "Kairo Runtime setup — local AI ecosystem configurator\nConfigures and coordinates local agents. Does not install the AI apps themselves.\n\nDetected agents: codex, claude\nSupported agents: cursor, codex, opencode, claude, pi\nDefault components: orchestrator, sdd-core\n\nPlan:\n  Agents: codex\n  Components: orchestrator, sdd-core\n  Available components: orchestrator, sdd-core, engram-memory, graphify-context, agent-skills\n\n");
+  assert.equal(p.stdout, "Kairo Runtime setup — local AI ecosystem configurator\nConfigures and coordinates local agents. Does not install the AI apps themselves.\n\nDetected agents: codex, claude\nSupported agents: cursor, codex, opencode, claude, pi\nDefault components: orchestrator, sdd-core\n\nPlan:\n  Agents: codex\n  Components: orchestrator, sdd-core\n  Available components: orchestrator, sdd-core, engram-memory, graphify-context, agent-skills\n  Artificial Analysis key: none yet (optional; add your own later with: kairo aa-key set)\n\n");
   assert.equal(p.stderr, "kairo.js: Non-interactive setup requires --yes, --confirm, or --no-preflight before applying managed changes.\n");
   assert.deepEqual(await h.snapshot(), before);
   assert.match(p.stdout, /Kairo Runtime/);
@@ -241,4 +242,26 @@ test('R6 setup help and Team setup docs describe preview and composed flow', asy
   const readme = await readFile(join(repo, 'README.md'), 'utf8');
   assert.match(readme, /kairo setup --analyst MODEL --yes/);
   assert.match(readme, /step-by-step/i);
+});
+
+test('MA18 plain setup preview shows the Artificial Analysis key line with no key, a stored key and the environment variable, with no network call and no key in the output', async () => {
+  const key = 'aa_test_0123456789abcdef';
+  const h = await fixture();
+  const marker = join(h.base, 'net-called');
+  const net = join(h.base, 'net.mjs');
+  await writeFile(net, `import { writeFileSync } from 'node:fs'; globalThis.fetch = async () => { writeFileSync(${JSON.stringify(marker)}, 'x'); throw new Error('network blocked'); };`);
+  const extra = { NODE_OPTIONS: `--import=${net}` };
+  const none = h.run(['setup'], extra);
+  success(none);
+  assert.match(none.stdout, /Artificial Analysis key: none yet \(optional; add your own later with: kairo aa-key set\)/);
+  ordered(none.stdout, ['Approved team:', 'Artificial Analysis key:', '1. harness setup']);
+  await storeKey({ homeDir: h.home, key });
+  const stored = h.run(['setup'], extra);
+  success(stored);
+  assert.match(stored.stdout, /Artificial Analysis key: set \(source: file\)/);
+  const viaEnv = h.run(['setup'], { ...extra, ARTIFICIAL_ANALYSIS_API_KEY: key });
+  success(viaEnv);
+  assert.match(viaEnv.stdout, /Artificial Analysis key: set \(source: environment\)/);
+  for (const p of [none, stored, viaEnv]) assert.ok(!(p.stdout + p.stderr).includes(key));
+  assert.equal(await readFile(marker).then(() => true, () => false), false, 'no network call');
 });

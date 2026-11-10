@@ -13,6 +13,7 @@ import {
 } from "./intelligence/index.js";
 import { diagnoseContext } from "./context-diagnosis.js";
 import { monitorDoctorCheck } from "./runtime/monitor/monitor.js";
+import { artificialAnalysisKeyDoctorCheck } from "./observability/artificial-analysis-key.js";
 
 export async function runGlobalDoctorChecks(homeDir, {
   packageRoot,
@@ -46,6 +47,8 @@ export async function runGlobalDoctorChecks(homeDir, {
 
   checks.push(await intelligenceProvidersCheck({ env, fetchImpl, inspectBackends }));
   checks.push(await monitorDoctorCheck(homeDir));
+  // Informational only (never missing/stale) and local: no network call.
+  checks.push(await artificialAnalysisKeyDoctorCheck({ homeDir, env }));
 
   const hasMissing = checks.some((check) => check.status === "missing");
   const hasStale = checks.some((check) => check.status === "stale");

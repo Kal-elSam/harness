@@ -41,6 +41,7 @@ import {
 import { buildDiagnosticsReport, buildReportJson, DEFAULT_HISTORY_LIMIT, writeReportFile } from "./report.js";
 import { BRAND, commandHeader } from "./brand/index.js";
 import { formatCliCommand } from "./brand/cli.js";
+import { storedKeyKeptNotice } from "./observability/artificial-analysis-key.js";
 
 export async function runGlobalInstall(options, packageManifest, packageRoot, { update = false } = {}) {
   const homeDir = resolveHomeDir();
@@ -389,6 +390,8 @@ export async function runGlobalUninstall(options, packageManifest) {
   console.log(`Backups: ${result.backups.length}`);
   console.log(`State removed: ${result.stateRemoved ? "yes" : "no state found"}`);
   console.log("Backups under ~/.harness/backups were preserved.");
+  const keyNotice = storedKeyKeptNotice({ homeDir, dryRun: options.dryRun === true });
+  if (keyNotice) console.log(keyNotice);
 }
 
 export async function runGlobalDoctor(packageRoot, {

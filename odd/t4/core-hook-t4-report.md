@@ -605,3 +605,85 @@ RED before the implementation: 549 pass, 24 fail (573 tests). GREEN after: 576 p
 Not proven: the real core was not run (stubs only); the real text of `kairo team onboarding --json` outside the plugin was not captured here.
 
 Risk: item 3 (the per-prompt Pacing line wording and the pane rows are consumed by the model and the host; both changed on Sam's decision, nothing parses them; the routes JSON contract and the pane shape tag are unchanged).
+
+## MA18: bring-your-own Artificial Analysis key (2026-11-10)
+
+Status: done, not committed.
+
+What was added
+- `src/global/observability/artificial-analysis-key.js` (new): storage, one resolver, status, explicit check, remove, input reading, the `aa-key` entry point, the setup preview line and the uninstall notice.
+- `kairo aa-key set|status|check|remove [--json]`. The name follows the `<noun> <action>` shape of `obsidian` and `intelligence`; no existing command or flag changed. The key is never accepted as an argument; `set` reads standard input or a hidden prompt.
+- Doctor: one informational line, never changes the result, no network. Setup: one preview line in both the plain `kairo setup` preview (`team/setup-bootstrap.js`) and the explicit-adapter path (`setup.js`), plus a skippable offer in the readline interactive branch. The models reader uses the shared resolver.
+- Docs: `docs/artificial-analysis.md`, `docs/cli-reference.md`, README section.
+
+Storage and protections
+- Path relative to the Kairo home (`~/.harness`): `secrets/artificial-analysis.key`. Directory 0700, file 0600 on POSIX, atomic write with a private temporary file in the same directory.
+- Refused with an explanation: symbolic link (file or directory), non-regular file, other owner, group or other permission (with the chmod fix), location inside a git repository. A failed write keeps the previous key and leaves no temporary file.
+- A 0600 file is not encryption. Windows: mode bits and ownership are not enforced; symlink, regular-file and git checks still apply.
+
+Resolution order (one function, `resolveArtificialAnalysisKey`)
+1. `ARTIFICIAL_ANALYSIS_API_KEY` when well-formed (8 to 256 printable characters, no spaces).
+2. The stored file.
+3. None. A blank or malformed environment value does not shadow the file; status says it was ignored. Reporters receive the source, never the value.
+
+Reused helpers: `harnessHomePaths`, `writeAtomicText` (with its injectable `open` set to mode 0600, because its default is 0644), `formatCliCommand`, the redaction logic (moved into the key module and imported by the models reader).
+
+RED and GREEN
+- First batch: RED = the new test file failed to load (module missing, 0 tests ran). GREEN = 48 of 48 for the key and models files; 161 of 161 across the setup, doctor, help, preflight, policy and adapter-matrix files run at that point.
+- Follow-up batch: RED = key test file failed to load (new exports missing) and the new `setup-bootstrap` test failed (11 pass, 1 new fail). GREEN = 55 of 55 for the key and setup-bootstrap files; 133 of 133 for the related file set; 242 of 242 for every test file that calls `runTeamCli`, `runGlobalUninstall` or `runSetupBootstrap`.
+
+Display audit (every consumer of `readArtificialAnalysisModels`)
+| Place | live | cached | unknown | Could a reader take cached or missing data for current |
+| --- | --- | --- | --- | --- |
+| `src/global/observability/artificial-analysis-models.js` (reader) | models, status live, age under 1h | models, status cached, real age | no models, status unknown, error names the missing key and `aa-key set` | No. Pinned by tests. |
+| `src/global/team/service.js` snapshot `modelIntelligence` (about line 1456) | status, source, age passed through | same | same, models empty | No. It is an API field, printed by no code path found with Grep; routing consumers apply a 30 minute cache TTL. |
+| `src/global/team/service.js` registry evidence date (about line 1416) | fetch time | real fetch time | no models, nothing ingested | No. |
+| `src/global/team/team-cli.js` `team show` Master Orchestrator suggestion (about lines 389 to 410 and 503) | model name, unchanged | model name, no label | "No qualified non-frontier coordination model is available" | Yes, fixed. Cached now adds "based on cached model evaluation data (age N), not live data"; unknown now says evaluation data is unavailable and names `kairo aa-key set`; live is unchanged. The persisted routing cache path reports status cached with its age. |
+| `src/global/team/team-cli.js` analyst table "Estimated cost" (line 52) | `unknown` | `unknown` | `unknown` | No. `estimatedAnalysisCost` is set nowhere in `src`, so no AA value reaches it. |
+| `src/global/team/analyst-ranking-trace.js` `formatAnalystTrace` (about line 142) | benchmark numbers | benchmark numbers, no age | dashes and "unscored (no AA match)" | Missing data is shown as dashes (pinned by a test). It is a developer trace for docs and scripts, not a product screen; cached values carry no age there. Left unchanged. |
+| `src/global/team/team-decision.js` `explainTeamDecision` | reason text, no metrics | same | same | No: it never prints metrics. |
+
+Tests: one per fixed place (cached label, unknown label, routing-cache path), one pinning live unchanged, one pinning the trace dashes.
+
+Backup and uninstall
+- Backups copy only managed adapter config files; the key file is never passed to them (test scans every backup path).
+- Uninstall removes state, components and core only. The key file stays. When a key file exists, uninstall prints one line: `A stored Artificial Analysis key was kept at <path>. Delete it by hand with: rm "<path>"` (dry run: "would be kept"; Windows: `del`). It prints nothing when there is no key file, never reads or prints the key, and deletes nothing.
+
+Setup preview line (exact, no key): `Artificial Analysis key: none yet (optional; add your own later with: kairo aa-key set)`; with a key: `Artificial Analysis key: set (source: file)` or `(source: environment)`. The word "configured" is avoided because `test/preflight.test.js` uses its first occurrence as the end-of-run marker.
+
+The interactive wizard (`src/global/clack/setup-wizard.js`) is unchanged on purpose: its key offer belongs to the guided setup unit that comes later.
+
+Open items
+- `src/global/setup.js` still builds the same preview line itself; it should import `formatSetupKeyLine` from the key module (outside this batch's surfaces). A test asserts both paths print identical wording.
+
+Not proven
+- Another file owner: simulated with an injected user id only.
+- Windows: the mode, ownership and symlink tests are skipped by name.
+- The interactive wizard and a prompt on a physical terminal are not exercised (fake streams only).
+- Concurrent `set` from two processes is not tested.
+
+Risk: item 2 (a credential is stored locally, so the location guards and the no-leak rules matter) and item 3 (shared code changed: the doctor check list gained a line, setup previews and uninstall output gained a line, `team show` suggestion text and JSON gained an evidence field, the models reader now resolves its key through the stored file).
+
+### MA18 correction batch: security review blockers (2026-11-10)
+
+Status: done, not committed. An independent security review returned FAIL with four blockers; this is the single correction batch (four blockers plus three advisories).
+
+Rules implemented
+1. Redirects. Both requests (`checkKey` and the models reader) send `redirect: "manual"` to the fixed HTTPS host. Any 3xx (or an opaque redirect) is an unexpected answer (`kind: unexpected` for check; "unexpected answer (a redirect was refused)" for the reader); no second request is made and the key never leaves for another origin.
+2. Ancestors and descriptors. Before every read, write and removal (reads only when the `secrets` directory exists): a lexical walk refuses a symbolic link at or below the user home directory and any link above it not owned by root; the realpath chain up to the filesystem root must be real directories owned by the current user or root and not writable by group or others, except a root-owned sticky directory above the Kairo home (never the home, `.harness` or `secrets`). The key is opened with `O_NOFOLLOW`, validated on the descriptor (regular file, owner, mode, same object as the lstat) and read from that descriptor; removal validates the same way and re-checks identity before unlink; the atomic write opens the directory with `O_DIRECTORY|O_NOFOLLOW`, validates it and re-checks its identity after the write. The rule is written in the module header and in `docs/artificial-analysis.md`.
+3. Argument echo. `parseAaKeyAction` validates every token in any position; only the actions `set|status|check|remove` and the flags `--json`, `--help`, `-h` are accepted; the error names the command, actions and flags and never the token. The generic `Unknown option` path in `parseArgs` is unreachable for `aa-key` after this validation. One existing assertion changed: the "bogus action" test now matches the new usage text, because the old message echoed the token.
+4. Bare repositories. The git check now also refuses a directory holding `HEAD`, `objects` and `refs`, at the Kairo home and at each ancestor.
+Advisories: the hidden prompt restores raw mode and detaches on stream `error`, `end` and `close`; standard input is capped at 1024 bytes and refused without echo; leak scans now cover plaintext, base64, base64url, URL encoded and every 8 character slice.
+
+RED and GREEN
+- RED: 28 failing of 71 in `test/artificial-analysis-key.test.js` (27 new tests plus the one adjusted assertion; the accepted-private-temp-home test already passed, as intended).
+- GREEN: 84 of 84 for the key and models test files; 447 of 447 across every test file that mentions the key module, doctor, uninstall or the models reader.
+
+Tests per blocker: B1 `check refuses a redirect...`, `the models reader refuses a redirect...`; B2 mode 0777 home, symbolic link home, symbolic link `.harness`, group-writable ancestor (and sticky non-root), sticky root-owned ancestor accepted/never as home or secrets (simulated through the injected fs), normal private temp home, root-owned link above the home accepted and user-owned refused, no-follow flag and descriptor read, swap between check and open (read and remove), write directory descriptor; B3 ten argument shapes plus the bin entry; B4 bare repository as home, as ancestor and as `.harness`; A1 prompt cleanup; A2 oversized input.
+
+Not proven
+- A real root-owned sticky ancestor and a real root-owned link are simulated through an injected lstat; they are exercised for real only by the host temp location (macOS `/var` link, Linux `/tmp`).
+- Windows: the mode, ownership, link and descriptor tests are skipped by name.
+- Directory swaps between the final check and the write are detected after the fact, not prevented (no `openat` in Node).
+
+Risk: item 2 (credential storage guards tightened) and item 3 (the `aa-key` parser now rejects flags it used to ignore, such as `--cwd`; the models reader request gained `redirect: "manual"`).

@@ -10,6 +10,7 @@ import { runTeamProvidersCli } from './providers-cli.js';
 import { runTeamRolesInitCli } from './roles-init.js';
 import { runTeamRolesCli } from '../hosts/roles-cli.js';
 import { listHosts } from '../hosts/registry.js';
+import { describeKeyStatus, formatSetupKeyLine } from '../observability/artificial-analysis-key.js';
 
 const chooseAnalyst = 'Choose an analyst: kairo setup --analyst MODEL --yes';
 
@@ -88,6 +89,8 @@ export async function runSetupBootstrap(options, { setupHarness, setupClaudeKit,
       say(`Detected hosts: ${hosts.map(h => h.id).join(', ') || 'none'}`);
       say(`Available analysts: ${choices}`);
       say(`Approved team: ${approved ? 'yes' : 'no'}`);
+      // Local file and environment read only: no network, no prompt, never the key value.
+      say(formatSetupKeyLine(await describeKeyStatus({ homeDir, env })));
       say('1. harness setup + Claude kit (non-interactive)');
       if (projectRoot) {
         say(`2. analyze${approved && !options.analyst ? ' — skipped (team already approved)' : ' with selected analyst'}`);

@@ -54,6 +54,19 @@ function analystRows(facts) {
     });
 }
 
+// Model evaluation data (Artificial Analysis) may be cached or missing; a suggestion must never read as current then.
+function evidenceAge(generatedAt, now = Date.now) {
+  if (!Number.isFinite(generatedAt)) return null;
+  const hours = Math.max(0, now() - generatedAt) / 3_600_000;
+  return hours < 1 ? '<1h' : hours < 48 ? `${Math.round(hours)}h` : `${Math.round(hours / 24)}d`;
+}
+
+function evaluationEvidenceNote(status, age) {
+  if (status === 'cached') return `based on cached model evaluation data (${age ? `age ${age}` : 'age unknown'}), not live data`;
+  if (status === 'unknown') return 'Model evaluation data is unavailable (no live or cached Artificial Analysis data), so no suggestion is made. Add your own key with: kairo aa-key set';
+  return null;
+}
+
 function analystTable(rows) {
   const cells = [['Number', 'Model', 'Provider', 'Access', 'Estimated cost', 'Quota tier'],
     ...rows.map(r => [r.number, r.modelId, r.provider, r.access, r.estimatedCost, r.quotaTier])];
@@ -389,7 +402,7 @@ export async function runTeamCli(options, deps = {}) {
         if (deps.getService) intelligence = (await (await deps.getService()).snapshot({ cwd })).modelIntelligence ?? {};
         else {
           const cache = await readRoutingInputCache(homeDir, cwd);
-          intelligence = cache ? { scoredAll: cache.models, eligibility: cache.eligibility, modelEntitlement: cache.modelEntitlement,
+          intelligence = cache ? { status: 'cached', age: evidenceAge(cache.generatedAt, deps.now), scoredAll: cache.models, eligibility: cache.eligibility, modelEntitlement: cache.modelEntitlement,
             providerCapacity: cache.providerCapacity, registry: hydrateRoutingRegistry(cache.registry) } : {};
         }
       } catch { /* Missing evidence yields an honest null advisory, never a guessed assignment. */ }
@@ -403,8 +416,11 @@ export async function runTeamCli(options, deps = {}) {
         capabilities, { providerCapacity: intelligence.providerCapacity });
       const coordinator = select({ 'Execution Coordinator': ROLE_REGISTRY['Execution Coordinator'].capabilities })
         .find(row => row.role === 'Execution Coordinator');
+      const evidenceNote = evaluationEvidenceNote(intelligence.status, intelligence.age);
       const suggestedMasterOrchestrator = { advisory: true, model: coordinator?.primary?.available ? coordinator.primary : null,
-        reason: coordinator?.primary?.available ? 'Suggested coordination fit only; your host session model is unchanged.' : 'No qualified non-frontier coordination model is available.' };
+        reason: coordinator?.primary?.available ? 'Suggested coordination fit only; your host session model is unchanged.'
+          : intelligence.status === 'unknown' ? evidenceNote : 'No qualified non-frontier coordination model is available.',
+        ...(intelligence.status ? { evidence: { status: intelligence.status, age: intelligence.age ?? null, note: evidenceNote ?? undefined } } : {}) };
       const migrationCaps = Object.fromEntries((strategy.projectTeam ?? []).filter(row => ROLE_REGISTRY[row.role])
         .map(row => [row.role, strategy.roleCapabilities?.[row.role] ?? ROLE_REGISTRY[row.role].capabilities]));
       strategy = tierReapprovalDocument(strategy, evidence, select(migrationCaps));
@@ -500,7 +516,7 @@ export async function runTeamCli(options, deps = {}) {
         forecast ? `${result.host ? 'Shared-team forecast (not a host route): ' : ''}${forecast}` : ''].filter(Boolean).join('\n');
       const proposalNote = result.pendingProposal
         ? `Pending team proposal ${result.pendingProposal.proposalId} (source ${result.pendingProposal.source}); the approved team stays until you approve.\n${proposalCommands(result.pendingProposal.proposalId)}` : '';
-      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})` : result.suggestedMasterOrchestrator.reason}`, table(result.team), notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
+      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`, table(result.team), notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
     }
     else if (!result.applied && action === 'analyze') {
       const goal = options.goal ? `Goal: ${options.goal}` : 'No project goal given. Add --goal "TEXT" or .kairo/goal.md.';

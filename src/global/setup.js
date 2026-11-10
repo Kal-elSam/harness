@@ -29,6 +29,13 @@ import {
   shouldUseSetupWizard as evaluateClackWizard
 } from "./clack/setup-wizard.js";
 import { shouldUseSetupInk as evaluateSetupInk } from "./ink/setup-routing.js";
+import {
+  checkKey,
+  describeKeyStatus,
+  readKeyFromInput,
+  storeKey
+} from "./observability/artificial-analysis-key.js";
+import { formatCliCommand } from "./brand/cli.js";
 
 export { shouldUseSetupInk } from "./ink/setup-routing.js";
 export { shouldUseSetupWizard } from "./clack/setup-wizard.js";
@@ -57,6 +64,10 @@ export async function runHarnessSetup({
   interactive = Boolean(input.isTTY && output.isTTY),
   createPrompt = createReadlinePrompt,
   runSetupWizardImpl = defaultRunSetupWizard,
+  // Optional Artificial Analysis key step: injectable for tests; never prompts when non-interactive.
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  readKey = readKeyFromInput,
   // U7: Ink setup UI retired — Clack / non-interactive paths remain.
   inkCapable = false,
   fullscreenSession = null
@@ -70,6 +81,7 @@ export async function runHarnessSetup({
   let selectedComponents = components;
   let selectedNoDefaults = noDefaultComponents;
   let usedWizard = false;
+  const keyLine = await artificialAnalysisPreviewLine(homeDir, env);
 
   if (!useWizard) {
     printSetupIntro({ homeDir, onboarding });
@@ -147,7 +159,8 @@ export async function runHarnessSetup({
         agents: resolveAgentIds(selectedAgents, { homeDir }),
         components: selectedNoDefaults
           ? []
-          : (selectedComponents ?? [...DEFAULT_COMPONENT_IDS])
+          : (selectedComponents ?? [...DEFAULT_COMPONENT_IDS]),
+        keyLine
       });
 
       const confirmAnswer = (await prompt("Apply this plan? [Y/n]: ")).trim().toLowerCase();
@@ -158,12 +171,15 @@ export async function runHarnessSetup({
     } finally {
       await prompt.close?.();
     }
+    // Optional and skippable; only reached on an interactive, approved plan.
+    await offerArtificialAnalysisKeyStep({ homeDir, env, fetchImpl, createPrompt, readKey });
   } else if (!useWizard) {
     printSetupPlanPreview({
       agents: resolveAgentIds(selectedAgents, { homeDir }),
       components: selectedNoDefaults
         ? []
-        : (selectedComponents ?? [...DEFAULT_COMPONENT_IDS])
+        : (selectedComponents ?? [...DEFAULT_COMPONENT_IDS]),
+    keyLine
     });
   }
 
@@ -249,11 +265,57 @@ function printSetupIntro({ homeDir, onboarding = false }) {
   console.log("");
 }
 
-function printSetupPlanPreview({ agents, components }) {
+async function artificialAnalysisPreviewLine(homeDir, env) {
+  const status = await describeKeyStatus({ homeDir, env });
+  // Wording avoids the word "configured": existing setup output checks use it as the end-of-run marker.
+  return status.configured
+    ? `Artificial Analysis key: set (source: ${status.source})`
+    : `Artificial Analysis key: none yet (optional; add your own later with: ${formatCliCommand("aa-key set")})`;
+}
+
+/**
+ * Optional, skippable key step for interactive setup. Skipped when a key is
+ * already configured. The network is used only if the user asks to check.
+ */
+export async function offerArtificialAnalysisKeyStep({
+  homeDir, env = process.env, fetchImpl = globalThis.fetch, createPrompt = createReadlinePrompt,
+  readKey = readKeyFromInput, out = line => console.log(line)
+}) {
+  const status = await describeKeyStatus({ homeDir, env });
+  if (status.configured) return { stored: false, checked: false };
+  const prompt = createPrompt();
+  let wantsKey;
+  try {
+    wantsKey = (await prompt("Add your own Artificial Analysis key now? (optional) [y/N]: ")).trim().toLowerCase();
+  } finally {
+    await prompt.close?.();
+  }
+  if (wantsKey !== "y" && wantsKey !== "yes") {
+    out(`Skipped. Add one later with: ${formatCliCommand("aa-key set")}`);
+    return { stored: false, checked: false };
+  }
+  const key = await readKey({});
+  await storeKey({ homeDir, key });
+  out("Stored the Artificial Analysis key (private file; not encrypted).");
+  const checkPrompt = createPrompt();
+  let wantsCheck;
+  try {
+    wantsCheck = (await checkPrompt("Check the key with Artificial Analysis now? [y/N]: ")).trim().toLowerCase();
+  } finally {
+    await checkPrompt.close?.();
+  }
+  if (wantsCheck !== "y" && wantsCheck !== "yes") return { stored: true, checked: false };
+  const result = await checkKey({ homeDir, env, fetchImpl });
+  out(result.message);
+  return { stored: true, checked: true, ok: result.ok };
+}
+
+function printSetupPlanPreview({ agents, components, keyLine = null }) {
   console.log("Plan:");
   console.log(`  Agents: ${agents.join(", ")}`);
   console.log(`  Components: ${components.join(", ") || "none (core plumbing only)"}`);
   console.log(`  Available components: ${COMPONENT_IDS.join(", ")}`);
+  if (keyLine) console.log(`  ${keyLine}`);
   console.log("");
 }
 

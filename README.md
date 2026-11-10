@@ -144,13 +144,16 @@ Team analysis reads this README first to understand the project. To override the
 ## Artificial Analysis
 
 Model intelligence uses data from [Artificial Analysis](https://artificialanalysis.ai).
-Each user brings their own free API key through the `ARTIFICIAL_ANALYSIS_API_KEY` environment variable; Kairo never ships a key.
+Each user brings their own free API key; Kairo never ships a key and the key is separate from the Claude and Codex subscriptions that run your work. Setup treats it as optional, and Kairo runs its basic functions without it.
 
 ```bash
-export ARTIFICIAL_ANALYSIS_API_KEY="your-own-key"
+printf '%s\n' "$YOUR_OWN_KEY" | kairo aa-key set   # stored privately under ~/.harness/secrets, never an argument
+kairo aa-key check                                  # explicit validation with explained errors
+kairo aa-key status                                 # source and whether a key is set; never the key
+kairo aa-key remove
 ```
 
-Without a key, Kairo uses its last cached snapshot or reports `unknown` if no valid snapshot exists. It never invents Artificial Analysis scores.
+The `ARTIFICIAL_ANALYSIS_API_KEY` environment variable still works and takes priority when it holds a well-formed key. Without any key, Kairo uses its last cached snapshot (shown with its age) or reports `unknown` if no valid snapshot exists. It never invents Artificial Analysis scores. Details: [docs/artificial-analysis.md](docs/artificial-analysis.md).
 
 The free API is limited to **1,000 requests per day**. Create your own key and check the access terms in the [Artificial Analysis API documentation](https://artificialanalysis.ai/api-reference).
 

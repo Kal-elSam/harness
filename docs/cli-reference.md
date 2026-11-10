@@ -1122,6 +1122,10 @@ kairo intelligence models
 kairo intelligence context --json
 kairo intelligence route --task "explain architecture"
 kairo intelligence ask --prompt "Summarize project risks" --json
+kairo aa-key status [--json]               # Artificial Analysis key: source and whether set; never the key
+printf '%s\n' "$KEY" | kairo aa-key set   # add or replace; reads stdin or a hidden prompt, never an argument
+kairo aa-key check [--json]                # the only command that calls the network; explains each failure
+kairo aa-key remove                        # delete the stored key file
 # Cloud (OpenRouter/free) only after explicit consent + confirm:
 # OPENROUTER_API_KEY=... kairo intelligence ask --prompt "..." --cloud-consent --yes
 kairo update   # update the Kairo CLI from npm (--yes applies)
