@@ -331,3 +331,54 @@ GREEN: `# pass 15, # fail 0`, none skipped.
 Not proven: Windows path semantics (`/` separator assumed in the root check); TOML features beyond tables, strings, comments and bracket depth (for example dotted root keys other than `mcp_servers`); a host config directory that is itself a symlink to a dotfiles repo outside home is now skipped with a reason, by design.
 
 Risk: item 2 (credential handling), contained. The change only narrows what is read and was proven by the tests above; the helper is private to the module and the doctor exit logic is untouched.
+
+### MA22 (MCP per project guide) and MA21 known limits
+
+Written (documentation only, no source or test change): `docs/mcp-per-project.md` (new); one row in the `README.md` Docs table; a link and a "Known limits" section in `docs/context-diagnosis.md`, where sentences that read as absolute ("never opened", "never read", "reads no credential store") were softened to match the code.
+
+CLI versions verified against: Claude Code 2.1.322 (`claude --version`), codex-cli 0.167.0 (`codex --version`).
+
+Every command, path and key in the guide, with how it was verified:
+
+| Item | Verification |
+| --- | --- |
+| `claude mcp add`, `add-json`, `list`, `get`, `remove`, `reset-project-choices` | `claude mcp --help` and each subcommand help |
+| `--scope`/`-s` with `local`, `user`, `project`, default `local`; `--transport http`; `-e`; `--header` | `claude mcp add --help` |
+| `--strict-mcp-config`, `--mcp-config` | `claude --help` |
+| `~/.claude.json` (user `mcpServers`, local under `projects[<path>]`), `<workspace>/.mcp.json` (project), `~/.cursor/mcp.json`, `~/.codex/config.toml` | `src/global/context-diagnosis.js` lines 197-200, 237-241 |
+| "Pending approval", "disabled for this project" | `claude mcp list` / `get` help text |
+| `codex mcp list/get/add/remove`, `--json`, `--url`, `--bearer-token-env-var`, `-p/--profile`, `-c key=value`, `-C/--cd` | `codex mcp --help`, each subcommand help, `codex --help` |
+| `[mcp_servers.<name>]` in `~/.codex/config.toml` | `src/global/mcp/client-config.js` header comment, `context-diagnosis.js` line 200 |
+| Graphify is a CLI, `graphify update .` | `docs/integrations.md` (Engram/Graphify section), `repo-template/AGENTS.md` |
+| `kairo_graph_query` | `docs/mcp.md` line 76 |
+| `kairo doctor`, `kairo doctor --json`, key `contextDiagnosis`, recommendation text, threshold 5 | `docs/context-diagnosis.md`, `context-diagnosis.js` lines 14, 136-138 |
+| M16 figures 104,200 / 87,404 / 16,796 / 481 / 22,242 / 100,099 / 77,857 | `odd/tasks/kairo-runtime-mvp.md` M32 and L19-L21 |
+
+Marked "not verified here" in the guide: the Claude Code setting or command that disables a server per project; an environment variable reference syntax in `.mcp.json`; where `codex mcp add` writes; a project-level Codex MCP file; unsetting a global Codex server per project. Not run: any `add`, `remove`, `login` command, and nothing read from real user configuration. Installation commands for Engram, CodeGraph, Context7 were left out.
+
+Known limits section: three items (linked config outside roots skipped; `realpath` and open are separate operations; credential check relative to the matched root, so a workspace under a credential directory is read for instruction files). Wording derived from `checkedPath` (lines 256-269) and `findMcpServers`. Observed while reading: the doc table says "4 fixed sources" while `CONTEXT_DIAGNOSIS_CAPS.maxMcpFiles` is 6; left unchanged.
+
+Risk: none (documentation only).
+
+#### MA22 correction batch (supersedes the "not verified here" list above)
+
+The guide now separates two kinds of statement. Local = verified with local help output or repository source. Official = taken from official documentation, not executed on this machine, labelled in the guide with its URL.
+
+| Item | Basis |
+| --- | --- |
+| Claude `mcp` subcommands, `--scope`, `--transport`, `-e`, `--header`, `--strict-mcp-config`, `--mcp-config` | Local: help output (Claude Code 2.1.322) |
+| Config file locations and scope names Kairo reads | Local: `src/global/context-diagnosis.js` lines 197-200, 237-241 |
+| Codex `mcp` subcommands, `--json`, `--url`, `--bearer-token-env-var`, `-p`, `-c key=value`, `-C` | Local: help output (codex-cli 0.167.0) |
+| `[mcp_servers.<name>]` in `~/.codex/config.toml` | Local: `src/global/mcp/client-config.js` header comment |
+| Strict MCP flag exits when enterprise `managed-mcp.json` is deployed | Official: https://code.claude.com/docs/en/managed-mcp |
+| `/mcp` panel toggle persists `disabledMcpServers`; `enabledMcpjsonServers`, `disabledMcpjsonServers`, `enableAllProjectMcpServers` | Official: https://code.claude.com/docs/en/mcp and https://code.claude.com/docs/en/settings-reference |
+| `${VAR}` and `${VAR:-default}` in the project MCP file (`command`, `args`, `env`, `url`, `headers`) | Official: https://code.claude.com/docs/en/mcp |
+| `/mcp` shows active servers in a session | Official: https://code.claude.com/docs/en/mcp |
+| `codex mcp add` writes to `config.toml` under `CODEX_HOME` (default `.codex` in home) | Official: https://developers.openai.com/codex/cli/reference |
+| Project `.codex/config.toml` with `mcp_servers`, trusted projects only | Official: https://developers.openai.com/codex/mcp |
+| `enabled = false` per server; `-c mcp_servers.<name>.enabled=false` for one run | Official: https://developers.openai.com/codex/mcp and https://developers.openai.com/codex/config-advanced (the `-c` flag itself is Local) |
+| M16 figures | Local: feature document M32, L19 to L21; the guide now refers to it in prose (the file is on `feat/router-provider-authority`, not this branch) |
+
+Other corrections: strict-config examples qualified for the enterprise managed file case; approval of project file servers qualified as interactive-session behavior; `codex mcp list` described as listing configured servers. `docs/context-diagnosis.md`: the code has four fixed MCP locations (the `sources` array) and a cap constant `maxMcpFiles` of 6 that applies through `slice`, so it limits nothing today; the table now states both.
+
+Risk: none (documentation only).

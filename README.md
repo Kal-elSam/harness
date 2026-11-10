@@ -177,6 +177,7 @@ Setup and repair commands support Kairo's adapter integration; they are not a re
 | [CLI reference](docs/cli-reference.md) | Commands, flags, and JSON output |
 | [Intelligence](docs/intelligence.md) | Routing, context budgets, and cloud consent |
 | [Gentle companion boundary](docs/gentle-companion.md) | Ownership between Kairo and gentle-ai |
+| [MCP servers per project](docs/mcp-per-project.md) | Configure MCP selectively per project for Claude Code and Codex |
 | [Installation](docs/install.md) | Installation options |
 | [Contributing](docs/contributing.md) | Contribution and release guidance |
 
