@@ -53,7 +53,7 @@ function renderedComponents() {
 }
 
 // Router pieces measured by the plugin test (hooks/context-budget.test.ts); they live in the same budget file.
-const PLUGIN_ROUTER_COMPONENTS = ["router-plan-table", "router-plan-sentence", "router-plan-reminder", "router-pacing-line", "router-pending-verdict", "router-stale-load-warning"];
+const PLUGIN_ROUTER_COMPONENTS = ["router-plan-table", "router-plan-table-blocked", "router-plan-sentence", "router-plan-reminder", "router-pacing-line", "router-pending-verdict", "router-stale-load-warning"];
 
 // Every entry, router ones included, must stay at its baseline unless a dated increase record explains each step.
 function checkBudgetRecord(id, entry) {

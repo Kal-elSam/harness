@@ -7,7 +7,7 @@ import type { Classified, Directive, Reply, SessionState, Target } from './launc
 type Route = { excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
 
 type ProviderPacing = { tier: string | null, expectedDeadTimeMs: number | null, windows: Array<{ name?: string, remainingPercent?: number, resetsAt?: string | null, tier?: string, expectedDeadTimeMs?: number }> }
-type Pacing = { stale?: boolean, generatedAt?: string, providers: Record<string, ProviderPacing>, preferredProvider?: string | null, nextWriter: string | null, writerCounts?: { claude: number, codex: number } }
+type Pacing = { stale?: boolean, generatedAt?: string, quotaObservedAt?: string | null, providers: Record<string, ProviderPacing>, preferredProvider?: string | null, nextWriter: string | null, writerCounts?: { claude: number, codex: number } }
 const gentleActors = new Set(['review-risk', 'review-resilience', 'review-readability', 'review-reliability', 'review-refuter', 'jd-judge-a', 'jd-judge-b', 'jd-fix-agent'])
 const constrained = (p?: ProviderPacing) => p?.tier === 'CONSERVE' || p?.tier === 'CRITICAL'
 /** The model an agent definition runs: the `codex exec -m` worker for Codex-backed agents, else the frontmatter model. */
@@ -193,17 +193,58 @@ const dead = (ms: number | null) => {
   const minutes = Math.ceil(ms / 60000), hours = Math.floor(minutes / 60)
   return hours ? `${hours}h${minutes % 60 ? ` ${minutes % 60}m` : ''}` : `${minutes}m`
 }
-const localReset = (iso?: string | null, now?: string) => {
+const localReset = (iso?: string | null, now?: string | number) => {
   if (!iso) return 'unknown'
   const date = new Date(iso)
   return date.toDateString() === new Date(now ?? Date.now()).toDateString()
     ? date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()
     : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
-export function pacingContext(pacing: Pacing): string {
+const windowLabel = (name?: string) => /week/i.test(name ?? '') ? 'week' : /session|5h/i.test(name ?? '') ? '5h' : name
+// A provider with no quota data is listed only when it is relevant (M17 increment 2). Both sources carry the same facts:
+// the pacing snapshot (preferredProvider, nextWriter, the providers readPacing requires) and the plan rows (provider, why).
+// Relevant, in any of these cases:
+//   - the plan did not load (plan is undefined): relevance cannot be judged, so every provider with no data is listed;
+//   - claude or codex (the pacing validation requires both);
+//   - the preferred provider;
+//   - the provider of the next writer (team-builder is claude, team-builder-codex is codex);
+//   - a plan row names it as provider, whatever its decision;
+//   - its name, taken from the closed set of provider keys of the snapshot, is a whole token in the reason (why) of a row
+//     that is not ROUTED (the producer's waiting row has provider null and says "opencode-go confirmed exhausted").
+// Every other provider with no data, with a loaded plan that does not point at it, is noise and is not listed.
+// A token is whole when no letter, digit, underscore or hyphen touches it, so "opencode-go." counts and "xopencode-go" does not.
+function relevantProviders(pacing: Pacing, plan?: { rows?: Array<{ provider?: string | null, decision?: string, why?: string }> }): Set<string> {
+  const keys = Object.keys(pacing.providers)
+  if (plan === undefined) return new Set(keys)
+  const names = new Set(['claude', 'codex'])
+  if (pacing.preferredProvider) names.add(pacing.preferredProvider)
+  if (pacing.nextWriter) names.add(vendor(pacing.nextWriter))
+  const reasons: string[] = []
+  for (const row of Array.isArray(plan?.rows) ? plan.rows : []) {
+    const provider = usable(row?.provider)
+    if (provider) names.add(provider)
+    if (row?.decision !== 'ROUTED' && typeof row?.why === 'string') reasons.push(row.why)
+  }
+  for (const key of keys) {
+    const token = new RegExp(`(^|[^A-Za-z0-9_-])${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^A-Za-z0-9_-])`, 'i')
+    if (reasons.some(why => token.test(why))) names.add(key)
+  }
+  return names
+}
+/** The pane's provider lines: quota remaining per window with the short local reset, or "data unavailable" for a relevant provider. */
+export function quotaLines(pacing: Pacing, plan?: TeamPlan): string[] {
+  const relevant = relevantProviders(pacing, plan)
+  // Reset text is read against the snapshot's own time, as in the Pacing line; an invalid time falls back to the clock.
+  const asOf = pacing.generatedAt && Number.isFinite(Date.parse(pacing.generatedAt)) ? pacing.generatedAt : undefined
+  return Object.entries(pacing.providers).flatMap(([name, p]) => p.windows.length
+    ? [`${name}: ${p.windows.map(w => `${windowLabel(w.name)} ${w.remainingPercent}% remaining${w.resetsAt && Number.isFinite(Date.parse(w.resetsAt)) ? ` (resets ${localReset(w.resetsAt, asOf)})` : ''}`).join(', ')}`]
+    : relevant.has(name) ? [`${name}: data unavailable`] : [])
+}
+export function pacingContext(pacing: Pacing, plan?: TeamPlan): string {
   const sides = Object.entries(pacing.providers).filter(([, p]) => p.windows.length).map(([name, p]) =>
-    `${name}: ${p.windows.map(w => `${/week/i.test(w.name ?? '') ? 'week' : /session|5h/i.test(w.name ?? '') ? '5h' : w.name} ${w.remainingPercent}% (resets ${localReset(w.resetsAt, pacing.generatedAt)})`).join(', ')} - ${p.expectedDeadTimeMs ? `would sit unused about ${dead(p.expectedDeadTimeMs)}` : 'no expected idle time'}`)
-  const unknown = Object.entries(pacing.providers).filter(([, p]) => !p.windows.length).map(([name]) => name)
+    `${name}: ${p.windows.map(w => `${windowLabel(w.name)} ${w.remainingPercent}% left (resets ${localReset(w.resetsAt, pacing.generatedAt)})`).join(', ')} - ${p.expectedDeadTimeMs ? `would sit unused about ${dead(p.expectedDeadTimeMs)}` : 'no expected idle time'}`)
+  const relevant = relevantProviders(pacing, plan)
+  const unknown = Object.entries(pacing.providers).filter(([name, p]) => !p.windows.length && relevant.has(name)).map(([name]) => name)
   if (unknown.length) sides.push(`No quota data: ${unknown.join(', ')}`)
   return `Pacing: ${sides.join(' | ')}; next writer ${pacing.nextWriter ?? 'unknown'}.`
 }
@@ -378,15 +419,20 @@ const usable = (text: unknown): string => {
   const value = cleanCell(text)
   return /^(unknown|null|undefined)$/i.test(value) ? '' : value
 }
-// A reason is shown as one short line: first line, cleaned, at most 60 code points (never splits an emoji).
+// A reason is shown as one line: first line, cleaned, cut by code points (never splits an emoji). The model-bound context
+// and the session notice keep 60; the pane, which costs the model nothing, passes PANE_REASON_CHARS. The producer's
+// blocked-route text is "No role-compatible model is available for <role>. <band note>" (project-router.js): a 22 character
+// role plus the 84 character note "All Builders must use codex; the other provider ..." is about 150, so the pane's 160
+// keeps the cause (the note) that a 60 character cut dropped after the role name.
 const MAX_REASON_CHARS = 60
-function oneLineReason(why: unknown): string {
+const PANE_REASON_CHARS = 160
+function oneLineReason(why: unknown, max = MAX_REASON_CHARS): string {
   const first = typeof why === 'string' ? why.split(/\r\n|\r|\n/).find(line => cleanCell(line)) ?? '' : ''
   const text = cleanCell(first)
   // A reason that is only a placeholder word, or carries the phrase "waiting until unknown", counts as absent.
   if (/^(unknown|null|undefined|none|n\/a)$/i.test(text) || /waiting until unknown/i.test(text)) return ''
   const chars = Array.from(text)
-  return chars.length > MAX_REASON_CHARS ? `${chars.slice(0, MAX_REASON_CHARS - 3).join('')}...` : chars.join('')
+  return chars.length > max ? `${chars.slice(0, max - 3).join('')}...` : chars.join('')
 }
 // Decisions the core emits (src/global/team/routing-input-cache.js, project route decisions, execution-router.js).
 // Any other value is free text and is never echoed.
@@ -395,7 +441,7 @@ const roleName = (row: PlanRow): string => {
   const role = cleanCell(row.role)
   return role.toLowerCase() === 'unknown' ? '' : role
 }
-export function planTable(plan: TeamPlan): string {
+export function planTable(plan: TeamPlan, reasonChars = MAX_REASON_CHARS): string {
   // One line per row, or null when the row has no usable role.
   const renderRow = (row: PlanRow): string | null => {
     const role = roleName(row)
@@ -404,7 +450,7 @@ export function planTable(plan: TeamPlan): string {
     const provider = usable(row.provider)
     const target = name && provider ? `${name} (${provider})` : name || provider || 'not assigned'
     const decision = typeof row.decision === 'string' ? row.decision.trim() : ''
-    const reason = () => oneLineReason(row.why) || 'No information'
+    const reason = () => oneLineReason(row.why, reasonChars) || 'No information'
     const state = decision === 'ROUTED' ? (row.independence === 'builder-provider' || row.why?.includes('Not provider-independent:') ? 'routed (not independent)' : 'routed')
       : /^WAIT(_[A-Z_]+)?$/.test(decision)
         ? (row.waitUntil && Number.isFinite(Date.parse(row.waitUntil))
@@ -603,7 +649,7 @@ export const register: Register = (on, options = {}) => {
   }
 
 
-  registerPane(on)
+  registerPane(on, (iso, now) => localReset(iso, now))
   // Tools running right now, newest last: the spinner names the tool instead of "Running a tool".
   const activeTools = new Map<symbol, string>()
   let orchestratorModel: string | undefined
@@ -672,7 +718,7 @@ export const register: Register = (on, options = {}) => {
     firstPrompt = true
     autoOpened = false
     try { await $.command.register({ name: 'kairo-pane', description: 'Toggle the Kairo pane' }) } catch { /* Optional UI. */ }
-    await setPane($, { quota: [], plan: [], running: [], verdicts: null })
+    await setPane($, { quota: [], quotaMeta: null, plan: [], running: [], verdicts: null })
     loadedVersion ??= readOwnVersion($)
     warned = false
     pacing = undefined
@@ -735,11 +781,12 @@ export const register: Register = (on, options = {}) => {
       } catch { /* Onboarding advice must never block the prompt. */ }
     }
     const table = plan ? planTable(plan) : undefined
+    // The pane is the one reader that may see a longer reason: same renderer, longer cut.
+    const paneTable = plan ? planTable(plan, PANE_REASON_CHARS) : undefined
     await setPane($, {
-      quota: snapshot ? Object.entries(snapshot.providers).map(([name, p]) => p.windows.length
-        ? `${name}: ${p.windows.map(w => `${w.name} ${w.remainingPercent}% (resets ${w.resetsAt ?? 'unknown'})`).join(', ')}${snapshot.stale ? ' [stale]' : ''}`
-        : `${name}: unavailable${snapshot.stale ? ' [stale]' : ''}`) : [],
-      plan: table ? table.split('\n') : [], verdicts,
+      quota: snapshot ? quotaLines(snapshot, plan) : [],
+      quotaMeta: snapshot ? { at: typeof snapshot.quotaObservedAt === 'string' ? snapshot.quotaObservedAt : null, stale: snapshot.stale === true } : null,
+      plan: paneTable ? paneTable.split('\n') : [], verdicts,
     })
     if (plan && table) {
       planRows = plan.rows
@@ -747,7 +794,7 @@ export const register: Register = (on, options = {}) => {
     }
     const reminder = PLAN_REMINDER
     const planContext = table ? `${table}\n${PLAN_TABLE_SENTENCE}` : onboardingAsk ?? reminder
-    const additions = [stale, context, planContext, options.showContext !== false && snapshot ? pacingContext(snapshot) : undefined, graph].filter((s): s is string => Boolean(s))
+    const additions = [stale, context, planContext, options.showContext !== false && snapshot ? pacingContext(snapshot, plan) : undefined, graph].filter((s): s is string => Boolean(s))
     return next(additions.length ? { ...e, context: [...(e.context ?? []), ...additions] } : e)
   })
 

@@ -6,7 +6,7 @@ import { PLAN_REMINDER, PLAN_TABLE_SENTENCE, pacingContext, pendingVerdictRemind
 // A plugin test may import only its own files, so the router budgets are embedded here; the single-line literal
 // below is the one test/context-budget.test.js compares with test/fixtures/context-budget.json (the budget record).
 // Raise a number only together with its fixture entry and an increase record (see docs/context-budget.md).
-const ROUTER_BUDGET_BYTES: Record<string, number> = {"router-plan-table":524,"router-plan-sentence":86,"router-plan-reminder":204,"router-pacing-line":211,"router-pending-verdict":122,"router-stale-load-warning":63}
+const ROUTER_BUDGET_BYTES: Record<string, number> = {"router-plan-table":524,"router-plan-table-blocked":255,"router-plan-sentence":86,"router-plan-reminder":204,"router-pacing-line":231,"router-pending-verdict":122,"router-stale-load-warning":63}
 
 // Nine delegated roles, all ROUTED, so no wall-clock text (waiting-until times) enters the measurement.
 const roles = [
@@ -18,6 +18,13 @@ const plan = {
   fingerprint: 'budget-fixture',
   orchestrator: { role: 'orchestrator', model: 'Opus 5.5', permission: 'default' },
   rows: roles.map(([role, displayName, provider]) => ({ role, provider, modelId: displayName, displayName, decision: 'ROUTED' })),
+}
+// One waiting row with a long reason (the producer's blocked-route text), rendered the way the per-prompt context renders it:
+// the pane's longer reason must never reach this figure.
+const blockedPlan = {
+  fingerprint: 'budget-blocked',
+  orchestrator: { role: 'orchestrator', model: 'Opus 5.5', permission: 'default' },
+  rows: [{ role: 'Builder', provider: null, modelId: null, displayName: null, decision: 'WAIT_FOR_AVAILABLE_PROVIDER', why: 'No role-compatible model is available for Builder. All Builders must use codex; the other provider is reserved for independent review.' }],
 }
 // Reset times a day or more after generatedAt always render as a date, so the length does not depend on the machine time zone.
 const window = (name: string, resetsAt: string) => ({ name, remainingPercent: 80, resetsAt })
@@ -35,6 +42,7 @@ const installedPlugins = (version: string) => JSON.stringify({ version: 2, plugi
 
 const rendered: Record<string, string> = {
   'router-plan-table': planTable(plan),
+  'router-plan-table-blocked': `${planTable(blockedPlan)}\n${PLAN_TABLE_SENTENCE}`,
   'router-plan-sentence': PLAN_TABLE_SENTENCE,
   'router-plan-reminder': PLAN_REMINDER,
   'router-pacing-line': pacingContext(snapshot),
@@ -61,6 +69,7 @@ test('router pieces still carry the content routing, admission, review and conti
       ['Team tree | Model (provider) | Now', 'column header of the role-to-model rows'],
       ...roles.map(([role, displayName, provider]): [string, string] => [`${role} | ${displayName} (${provider}) | routed`, 'one role-to-model row per delegated role']),
     ],
+    'router-plan-table-blocked': [['Builder | not assigned | waiting: No role-compatible model is available for Builder', 'a blocked row keeps its cause, cut at 60 characters in the model context']],
     'router-plan-sentence': [['delegated steps must use these rows', 'binds delegation to the routed models'], ['Inline steps run as Orchestrator (session model)', 'tells which steps stay inline']],
     'router-plan-reminder': [['Step | Role | Model (provider) | Inline or delegated', 'plan layout the user sees before implementation'], ['kairo team route --role ROLE', 'how delegated models are resolved when there is no table']],
     'router-pacing-line': [['Pacing:', 'line prefix the routing rules key on'], ['claude: 5h 80%', 'claude quota window'], ['codex: 5h 80%', 'codex quota window'], ['week 80%', 'weekly window'], ['next writer team-builder-codex', 'who writes next']],

@@ -12,7 +12,7 @@ Kairo puts several kinds of text into an agent host session. This budget measure
 | `agent-file:kairo-<provider>` | same | The full wrapper agent definition file. |
 | `kit-agent-description:<name>` | `renderKitAgent` over every entry of `KIT_AGENTS` in `src/global/hosts/claude-kit.js` | The `description:` value of each native Kairo agent (the six core agents and every catalog role), including its quotes. |
 | `kit-agent-file:<name>` | same | The full native agent definition file. |
-| `router-plan-table`, `router-plan-sentence`, `router-plan-reminder`, `router-pacing-line`, `router-pending-verdict`, `router-stale-load-warning` | `hooks/register.ts` in `integrations/claude-code/kairo-router` | Per-prompt router output for fixed inputs, one figure per piece: nine ROUTED roles; the sentence after the table; the reminder used when there is no table and no onboarding ask; claude and codex with 5h and week windows; two waiting results; versions `0.2.1` loaded and `0.3.1` installed. |
+| `router-plan-table`, `router-plan-table-blocked`, `router-plan-sentence`, `router-plan-reminder`, `router-pacing-line`, `router-pending-verdict`, `router-stale-load-warning` | `hooks/register.ts` in `integrations/claude-code/kairo-router` | Per-prompt router output for fixed inputs, one figure per piece: nine ROUTED roles; one waiting Builder row with a 135 character blocked-route reason, drawn as the per-prompt context draws it (60 character reason cut; the pane's longer cut is not counted); the sentence after the table; the reminder used when there is no table and no onboarding ask; claude and codex with 5h and week windows; two waiting results; versions `0.2.1` loaded and `0.3.1` installed. |
 | `router-onboarding-ask:<state>` | `asks` in `src/global/team/onboarding.js` | One figure per state (`not_git`, `no_team`, `suggested`, `stale`). The router injects the ask verbatim in place of the reminder, on the first prompt of a session only. |
 | `router-codegraph-addition` | `filterCodegraphContext` in `src/global/team/claude-hooks.js` | The stdout of `kairo team prompt-context`, which the router injects when it starts with `CodeGraph`. Fixed input: a 300-character title and five symbol lines cut to 220 characters, close to the filter's cap. |
 
@@ -106,11 +106,18 @@ Measured 2026-11-10 at commit `202f5a1ca5101efd707dff809e30fc09978e2830` (plus t
 | `router-onboarding-ask:stale` | 395 | 395 |
 | `router-codegraph-addition` | 1464 | 1464 |
 | `router-plan-table` | 524 | 524 |
+| `router-plan-table-blocked` | 255 | 255 |
 | `router-plan-sentence` | 86 | 86 |
 | `router-plan-reminder` | 204 | 204 |
 | `router-pacing-line` | 211 | 211 |
 | `router-pending-verdict` | 122 | 122 |
 | `router-stale-load-warning` | 63 | 63 |
+
+Budgets above their baseline (each has an `increases` record in the budget record):
+
+| Component | Baseline bytes | Budget bytes | Date | Reason |
+| --- | ---: | ---: | --- | --- |
+| `router-pacing-line` | 211 | 231 | 2026-11-10 | M17 increment 2: the word `left` after each quota percentage (5 bytes each, four in the fixed input), so remaining quota is not read as used. |
 
 The budget record is `test/fixtures/context-budget.json`.
 

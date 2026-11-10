@@ -541,7 +541,7 @@ test('one compact pacing context line and separate status entry preserve existin
   await $.prompt.submit({ text: 'continue', context: ['existing'] })
   expect(w.prompts[0].context).toEqual(['existing', planTableContext, expect.stringContaining('Pacing:')])
   const line = (w.prompts[0].context as string[])[2]
-  expect(line).toContain('claude: week 10% (resets Oct 24) - would sit unused about 2h')
+  expect(line).toMatch(/claude: week 10% left \(resets [A-Z][a-z]{2} \d{1,2}\) - would sit unused about 2h/)
   expect(line).toContain('next writer team-builder-codex')
   expect(line.split('\n')).toHaveLength(1)
   expect(w.statuses).toHaveLength(0)
@@ -641,11 +641,56 @@ test('pacing leaves provider selection to the ordinary Kairo route', async ($, o
 
 test('empty providers appear once in context and never add unknown band rows', () => {
   const snapshot = { ...pacingResponse, providers: { ...pacingResponse.providers, 'opencode-go': { tier: null, windows: [], expectedDeadTimeMs: null } } }
-  const context = pacingContext(snapshot)
+  // M17 inc2 rule 4: a provider with no data and no relevance is not listed; one the plan routes a role on is, once.
+  const other = { fingerprint: 'f', rows: [{ role: 'Builder', provider: 'codex', modelId: 'm', displayName: 'M', decision: 'ROUTED' }] }
+  expect(pacingContext(snapshot, other)).not.toContain('opencode-go')
+  const context = pacingContext(snapshot, { fingerprint: 'f', rows: [{ role: 'Builder', provider: 'opencode-go', modelId: 'm', displayName: 'M', decision: 'ROUTED' }] })
   expect(context).toContain('No quota data: opencode-go')
   expect(context).not.toContain('UNKNOWN')
   expect(context.split('opencode-go')).toHaveLength(2)
   expect(pacingBand(snapshot) ?? '').not.toContain('opencode-go')
+})
+test('M17 inc2 blocker 2: one renderer, a reason length parameter, 60 by default', () => {
+  const why = 'q'.repeat(150)
+  const plan = { fingerprint: 'f', rows: [{ role: 'Wait', provider: 'codex', modelId: 'm', displayName: 'M', decision: 'WAIT', waitUntil: null, why }] } as never
+  expect(planTable(plan)).toContain(`waiting: ${'q'.repeat(57)}...`)
+  expect(planTable(plan, 160)).toContain(`waiting: ${why}`)
+  expect(planTable(plan, 160).split('\n').filter(line => !line.includes('Wait |')).join('\n')).toBe(planTable(plan).split('\n').filter(line => !line.includes('Wait |')).join('\n'))
+})
+test('M17 inc2 rule 1: the Pacing line says the percentage is what is left', () => {
+  const context = pacingContext(pacingResponse)
+  expect(context).toMatch(/claude: week 10% left \(resets [A-Z][a-z]{2} \d{1,2}\)/)
+  expect(context).toContain('codex: 5h 60% left (resets')
+  expect(context.match(/\d+%/g)).toHaveLength(context.match(/\d+% left/g)!.length)
+})
+test('M17 inc2 rule 4: relevance of a provider without data, in both directions', () => {
+  const empty = { tier: null, windows: [], expectedDeadTimeMs: null }
+  const row = (provider: string | null) => ({ role: 'Builder', provider, modelId: 'm', displayName: 'M', decision: 'WAIT' })
+  const snap = (extra: Record<string, unknown> = {}) => ({ ...pacingResponse, preferredProvider: null, nextWriter: null, providers: { ...pacingResponse.providers, 'opencode-go': empty }, ...extra })
+  const plan = (provider: string | null) => ({ fingerprint: 'f', rows: [row(provider)] })
+  // Hidden (the plan loaded and does not name it): a plan on other providers, a placeholder provider, preferred and next writer elsewhere.
+  for (const [name, context] of [['other provider', pacingContext(snap(), plan('codex'))], ['placeholder', pacingContext(snap(), plan('unknown'))], ['null provider', pacingContext(snap(), plan(null))], ['preferred elsewhere', pacingContext(snap({ preferredProvider: 'codex', nextWriter: 'team-builder-codex' }), plan('codex'))]] as const)
+    expect([name, context.includes('opencode-go')]).toEqual([name, false])
+  // Kept: a plan row (any decision), the preferred provider, the next writer's provider.
+  expect(pacingContext(snap(), plan('opencode-go'))).toContain('No quota data: opencode-go')
+  expect(pacingContext(snap({ preferredProvider: 'opencode-go' }))).toContain('No quota data: opencode-go')
+  // Plan not loaded: relevance cannot be judged, so nothing with no data is hidden.
+  expect(pacingContext(snap())).toContain('No quota data: opencode-go')
+  // A non-routed row that names the provider as a whole token in its reason keeps it (producer text, provider null).
+  const wait = (why: string, decision = 'WAIT_FOR_AVAILABLE_PROVIDER') => ({ fingerprint: 'f', rows: [{ ...row(null), decision, why }] })
+  const producer = 'No eligible provider is available for Builder right now: opencode-go confirmed exhausted by the Router'
+  expect(pacingContext(snap(), wait(producer))).toContain('No quota data: opencode-go')
+  expect(pacingContext(snap(), wait('opencode-go.'))).toContain('No quota data: opencode-go')
+  // Not a whole token, or a routed row, or a provider outside the snapshot keys: still hidden.
+  for (const [name, planWith] of [['longer token', wait('xopencode-go and opencode-go-extra')], ['routed row', wait(producer, 'ROUTED')], ['other name', wait('gemini exhausted')]] as const)
+    expect([name, pacingContext(snap(), planWith).includes('opencode-go')]).toEqual([name, false])
+  // The pacing validation requires claude and codex: both stay visible even without data.
+  const bare = pacingContext({ ...pacingResponse, providers: { claude: empty, codex: empty } })
+  expect(bare).toContain('No quota data: claude, codex')
+  // The next writer maps to its vendor: team-builder to claude, team-builder-codex to codex.
+  const noClaude = { ...pacingResponse, providers: { claude: empty, codex: pacingResponse.providers.codex, 'opencode-go': empty }, nextWriter: 'team-builder' }
+  expect(pacingContext(noClaude, plan('codex'))).toContain('No quota data: claude')
+  expect(pacingContext(noClaude, plan('codex'))).not.toContain('opencode-go')
 })
 
 test('ordinary route retains concrete model, launch accounting and exhaustion handover', async ($, on) => {
@@ -1271,6 +1316,7 @@ test('M17 rule 2: a wait without a valid date shows the known reason or No infor
   expect(text).not.toContain('Second line')
   expect(text).toContain('B | GPT A (codex) | waiting: No information')
   expect(text.split('\n').find(line => line.includes('C | '))!.length).toBeLessThan(120)
+  expect(planTable({ fingerprint: 'm17', rows: [compactRow({ role: 'C', decision: 'WAIT', waitUntil: null, why: 'x'.repeat(200) })] as never }, 160).includes(`${'x'.repeat(157)}...`)).toBe(true)
   expect(text).toMatch(/D \| GPT A \(codex\) \| waiting until [A-Z][a-z]{2} \d+/)
   expect(text).not.toContain('ignored when dated')
 })
@@ -1360,6 +1406,7 @@ test('M17 reason cut counts code points and never leaves a lone surrogate', () =
   const text = planTable({ fingerprint: 'm17', rows: [compactRow({ role: 'E', decision: 'WAIT', why })] as never })
   expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/)
   expect(text).toContain(`waiting: ${'x'.repeat(56)}\u{1F600}...`)
+  expect(planTable({ fingerprint: 'm17', rows: [compactRow({ role: 'E', decision: 'WAIT', why: `${'x'.repeat(156)}\u{1F600}${'x'.repeat(10)}` })] as never }, 160)).toContain(`waiting: ${'x'.repeat(156)}\u{1F600}...`)
 })
 test('M17 rule 3 keeps grouping: lead before worker, routed and not independent forms', () => {
   const cell = { id: 'build', name: 'Build' }
