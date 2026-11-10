@@ -6,7 +6,7 @@ import { PLAN_REMINDER, PLAN_TABLE_SENTENCE, pacingContext, pendingVerdictRemind
 // A plugin test may import only its own files, so the router budgets are embedded here; the single-line literal
 // below is the one test/context-budget.test.js compares with test/fixtures/context-budget.json (the budget record).
 // Raise a number only together with its fixture entry and an increase record (see docs/context-budget.md).
-const ROUTER_BUDGET_BYTES: Record<string, number> = {"router-plan-table":524,"router-plan-table-blocked":255,"router-plan-sentence":86,"router-plan-reminder":204,"router-pacing-line":231,"router-pending-verdict":122,"router-stale-load-warning":63}
+const ROUTER_BUDGET_BYTES: Record<string, number> = {"router-plan-table":524,"router-plan-table-blocked":255,"router-plan-sentence":86,"router-plan-reminder":204,"router-pacing-line":231,"router-pacing-line-degraded":151,"router-pending-verdict":122,"router-stale-load-warning":63}
 
 // Nine delegated roles, all ROUTED, so no wall-clock text (waiting-until times) enters the measurement.
 const roles = [
@@ -37,6 +37,16 @@ const snapshot = {
   nextWriter: 'team-builder-codex',
 }
 
+// The degraded Pacing line (M17 final adjustment): claude has no reset time for its 5h window and codex has no data, and no next writer is selected.
+const degradedSnapshot = {
+  generatedAt: '2026-11-10T12:00:00Z',
+  providers: {
+    claude: { tier: 'HEALTHY', expectedDeadTimeMs: 0, windows: [{ name: '5h', remainingPercent: 80, resetsAt: null }, window('week', '2026-11-17T12:00:00Z')] },
+    codex: { tier: null, expectedDeadTimeMs: null, windows: [] },
+  },
+  nextWriter: null,
+}
+
 // Fixed versions: the warning names both, so its length depends on them.
 const installedPlugins = (version: string) => JSON.stringify({ version: 2, plugins: { 'kairo-router@kairo': [{ scope: 'user', version }] } })
 
@@ -46,6 +56,7 @@ const rendered: Record<string, string> = {
   'router-plan-sentence': PLAN_TABLE_SENTENCE,
   'router-plan-reminder': PLAN_REMINDER,
   'router-pacing-line': pacingContext(snapshot),
+  'router-pacing-line-degraded': pacingContext(degradedSnapshot),
   'router-pending-verdict': pendingVerdictReminder(2),
   'router-stale-load-warning': staleLoadWarning('0.2.1', installedPlugins('0.3.1')) as string,
 }

@@ -12,7 +12,7 @@ Kairo puts several kinds of text into an agent host session. This budget measure
 | `agent-file:kairo-<provider>` | same | The full wrapper agent definition file. |
 | `kit-agent-description:<name>` | `renderKitAgent` over every entry of `KIT_AGENTS` in `src/global/hosts/claude-kit.js` | The `description:` value of each native Kairo agent (the six core agents and every catalog role), including its quotes. |
 | `kit-agent-file:<name>` | same | The full native agent definition file. |
-| `router-plan-table`, `router-plan-table-blocked`, `router-plan-sentence`, `router-plan-reminder`, `router-pacing-line`, `router-pending-verdict`, `router-stale-load-warning` | `hooks/register.ts` in `integrations/claude-code/kairo-router` | Per-prompt router output for fixed inputs, one figure per piece: nine ROUTED roles; one waiting Builder row with a 135 character blocked-route reason, drawn as the per-prompt context draws it (60 character reason cut; the pane's longer cut is not counted); the sentence after the table; the reminder used when there is no table and no onboarding ask; claude and codex with 5h and week windows; two waiting results; versions `0.2.1` loaded and `0.3.1` installed. |
+| `router-plan-table`, `router-plan-table-blocked`, `router-plan-sentence`, `router-plan-reminder`, `router-pacing-line`, `router-pacing-line-degraded`, `router-pending-verdict`, `router-stale-load-warning` | `hooks/register.ts` in `integrations/claude-code/kairo-router` | Per-prompt router output for fixed inputs, one figure per piece: nine ROUTED roles; one waiting Builder row with a 135 character blocked-route reason, drawn as the per-prompt context draws it (60 character reason cut; the pane's longer cut is not counted); the sentence after the table; the reminder used when there is no table and no onboarding ask; claude and codex with 5h and week windows; the same line when claude's 5h window has no reset time, codex has no data and no writer is selected; two waiting results; versions `0.2.1` loaded and `0.3.1` installed. |
 | `router-onboarding-ask:<state>` | `asks` in `src/global/team/onboarding.js` | One figure per state (`not_git`, `no_team`, `suggested`, `stale`). The router injects the ask verbatim in place of the reminder, on the first prompt of a session only. |
 | `router-codegraph-addition` | `filterCodegraphContext` in `src/global/team/claude-hooks.js` | The stdout of `kairo team prompt-context`, which the router injects when it starts with `CodeGraph`. Fixed input: a 300-character title and five symbol lines cut to 220 characters, close to the filter's cap. |
 
@@ -110,6 +110,7 @@ Measured 2026-11-10 at commit `202f5a1ca5101efd707dff809e30fc09978e2830` (plus t
 | `router-plan-sentence` | 86 | 86 |
 | `router-plan-reminder` | 204 | 204 |
 | `router-pacing-line` | 211 | 211 |
+| `router-pacing-line-degraded` | 144 | 144 |
 | `router-pending-verdict` | 122 | 122 |
 | `router-stale-load-warning` | 63 | 63 |
 
@@ -118,6 +119,7 @@ Budgets above their baseline (each has an `increases` record in the budget recor
 | Component | Baseline bytes | Budget bytes | Date | Reason |
 | --- | ---: | ---: | --- | --- |
 | `router-pacing-line` | 211 | 231 | 2026-11-10 | M17 increment 2: the word `left` after each quota percentage (5 bytes each, four in the fixed input), so remaining quota is not read as used. |
+| `router-pacing-line-degraded` | 144 | 151 | 2026-11-10 | M17 final adjustment (Sam, OD-MVP-M17 FINAL_ACCEPTANCE_SCOPE): a window with no reset time says `Reset time unavailable` instead of `resets unknown` (+8 bytes) and no selected writer says `No writer selected` instead of `next writer unknown` (-1 byte). The baseline is the previous text for the same input; complete data is unchanged. |
 
 The budget record is `test/fixtures/context-budget.json`.
 
@@ -150,7 +152,7 @@ Growth is allowed when it is deliberate. In the same change as the growth:
    ```
 
    The first record starts at `baselineBytes`, each record starts where the previous one ended, and the last one ends exactly at `budgetBytes`.
-3. For a component measured by the plugin test (`router-plan-*`, `router-pacing-line`, `router-pending-verdict`, `router-stale-load-warning`), update `ROUTER_BUDGET_BYTES` in `integrations/claude-code/kairo-router/hooks/context-budget.test.ts` to the same number.
+3. For a component measured by the plugin test (`router-plan-*`, `router-pacing-line`, `router-pacing-line-degraded`, `router-pending-verdict`, `router-stale-load-warning`), update `ROUTER_BUDGET_BYTES` in `integrations/claude-code/kairo-router/hooks/context-budget.test.ts` to the same number.
 4. If a required marker moved or was reworded on purpose, update the marker in the test with the same reason.
 5. A new per-prompt addition: measure it, add its component, and add it to the structural test's expected list.
 

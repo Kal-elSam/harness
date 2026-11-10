@@ -550,3 +550,58 @@ Scratch paths (not deleted): empty directory `/var/folders/31/6ktd_ddd0_76x3x8md
 Verification: `npm run test:router-plugin`: 558 pass, 0 fail (8 files; the new file contributes 19); `node --test test/context-budget.test.js`: 4 pass, 0 fail.
 
 Risk: none (tests and documentation only; no product code changed).
+
+## M17 final adjustment (2026-11-10)
+
+Decision (Sam, OD-MVP-M17 FINAL_ACCEPTANCE_SCOPE): "Acepto la implementación de M17 y autorizo un último ajuste limitado a los puntos 1 y 2." Scope: new-project and unknown-data messages, focused tests and context budgets, validation. Closes increment 3 findings 1 and 2. Out of scope and untouched: the text output of the core routes command, language, real host validation, the roles multiplied item.
+
+### Plan state in the pane (sources already received, no new process call or timeout)
+
+`readPlan` now returns what the routes command said, not only a plan.
+
+| Evidence | Pane row |
+| --- | --- |
+| `status: "none"` with `rows: []` (producer: `readTeamRoutes` returns it when the project strategy is not `active` or has no `projectTeam`, `routing-input-cache.js` line 345) | `Plan not configured (check: kairo team onboarding --json)` |
+| a valid plan, no row `ROUTED` | the table with each row's reason, then one row `No eligible routes` |
+| a valid plan with a routed row | the table, unchanged |
+| non-zero exit, timeout, missing command, invalid JSON, `status: "none"` with rows, no rows with another status, no rows field | `Routing information unavailable` |
+| no prompt read yet (session start clears the pane) | `Routing information unavailable` |
+
+Not a repository: `kairo team routes` exits 1 there (scenario h), the same evidence as any failure, so the pane shows `Routing information unavailable`. Only the first-prompt onboarding says `not_git`, and it feeds the model, not the pane; no cause is printed.
+
+Producer note: status `none` also covers a proposed (not approved) or stale strategy, so the pane says only that the plan is not configured; it does not claim there is no proposal. The command reads that difference (`no_team`, `suggested`, `stale`).
+
+### Diagnostic command
+
+`kairo team onboarding --json` is printed only for `Plan not configured`. Verified: it is in the CLI usage list (`node bin/kairo.js team --help`: `kairo team onboarding [--json] [--cwd DIR]`), documented in `docs/cli-reference.md`, and `runTeamOnboardingCli` is read-only and returns the team state. `kairo doctor` checks managed state of the installation, not the project's routes, so it is not printed for `Routing information unavailable`; no command is printed there. `No eligible routes` has no single command either (the reasons are in the rows above it). The per-prompt context never carries the command or the new literals (test final 1a).
+
+### Pacing line and pane
+
+- No valid next writer: `...; No writer selected.`; with one the text is unchanged (`; next writer team-builder-codex.`).
+- A window without a valid reset time: `(Reset time unavailable)` in the pane (`claude: 5h 80% remaining (Reset time unavailable)`, before: omitted) and in the Pacing line (`5h 80% left (Reset time unavailable)`, before: `(resets unknown)`).
+- A provider with no data keeps `<name>: data unavailable` in the pane and `No quota data: <name>` in the Pacing line; confirmed reasons from the producer (`codex confirmed exhausted by the Router`) are shown as given. Test final 3c pins that missing data is never described as exhaustion.
+- `pacingBand` (exported, not called by the plugin) still uses `localReset` and keeps its own fallback word; it is not part of the Pacing line and was not changed.
+
+### Context budget
+
+| Component | Before | After | Record |
+| --- | ---: | ---: | --- |
+| `router-pacing-line` (complete data) | 231 | 231 | none, byte-identical |
+| `router-pacing-line-degraded` (new: claude 5h window without reset time, codex without data, no writer) | 144 (previous text for the same input) | 151 | increase record 2026-11-10, 144 to 151; `ROUTER_BUDGET_BYTES`, fixture and `docs/context-budget.md` updated |
+| every other component | unchanged | unchanged | none |
+
+The degraded fragment is injected per prompt and was not measured before: `Reset time unavailable` is 8 bytes longer than `resets unknown` per window, `No writer selected` is 1 byte shorter than `next writer unknown`. The pane rows are not counted.
+
+### Expectations changed in existing tests
+
+pane.test.ts: unavailable sources test (`Plan: unavailable` became `Routing information unavailable`); `no pacing and no plan` and `pacing without a plan` cases (same); rule 8 row builder case (same); rule 2 reset test (a window without a reset omitted it, now `(Reset time unavailable)`; title changed). pane-scenarios.test.ts: g (`Plan: unavailable` became `Plan not configured (check: kairo team onboarding --json)`); h and i (became `Routing information unavailable`); j (negative check now names the new literal); k (empty state row); legibility test (`claude: 5h 80% remaining` became `claude: 5h 80% remaining (Reset time unavailable)`).
+
+### Tests and evidence
+
+New (pane-scenarios.test.ts): final 1a (new project, command in the pane only), 1b (every role not routed), 1b2 (one routed row, no summary), 1c x7 (failure, timeout, missing, not JSON, two contradictory answers, no rows field), 1d (not a repository), 2 x3 (command present only for the unconfigured plan), 3a (No writer selected), 3a2 (unchanged with a writer), 3b (reset text in pane and line), 3c (no data is not exhaustion, confirmed reason kept). Budget: new component in `context-budget.test.ts`.
+
+RED before the implementation: 549 pass, 24 fail (573 tests). GREEN after: 576 pass, 0 fail, `node --test test/context-budget.test.js` 4 pass, 0 fail.
+
+Not proven: the real core was not run (stubs only); the real text of `kairo team onboarding --json` outside the plugin was not captured here.
+
+Risk: item 3 (the per-prompt Pacing line wording and the pane rows are consumed by the model and the host; both changed on Sam's decision, nothing parses them; the routes JSON contract and the pane shape tag are unchanged).

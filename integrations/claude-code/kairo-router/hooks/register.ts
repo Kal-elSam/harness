@@ -200,6 +200,10 @@ const localReset = (iso?: string | null, now?: string | number) => {
     ? date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()
     : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
+// A window with no valid reset time says so in these words in the pane and in the Pacing line.
+const RESET_UNAVAILABLE = 'Reset time unavailable'
+const resetPhrase = (iso: string | null | undefined, now: string | number | undefined, prefix: string) =>
+  iso && Number.isFinite(Date.parse(iso)) ? ` (${prefix}${localReset(iso, now)})` : ` (${RESET_UNAVAILABLE})`
 const windowLabel = (name?: string) => /week/i.test(name ?? '') ? 'week' : /session|5h/i.test(name ?? '') ? '5h' : name
 // A provider with no quota data is listed only when it is relevant (M17 increment 2). Both sources carry the same facts:
 // the pacing snapshot (preferredProvider, nextWriter, the providers readPacing requires) and the plan rows (provider, why).
@@ -237,16 +241,16 @@ export function quotaLines(pacing: Pacing, plan?: TeamPlan): string[] {
   // Reset text is read against the snapshot's own time, as in the Pacing line; an invalid time falls back to the clock.
   const asOf = pacing.generatedAt && Number.isFinite(Date.parse(pacing.generatedAt)) ? pacing.generatedAt : undefined
   return Object.entries(pacing.providers).flatMap(([name, p]) => p.windows.length
-    ? [`${name}: ${p.windows.map(w => `${windowLabel(w.name)} ${w.remainingPercent}% remaining${w.resetsAt && Number.isFinite(Date.parse(w.resetsAt)) ? ` (resets ${localReset(w.resetsAt, asOf)})` : ''}`).join(', ')}`]
+    ? [`${name}: ${p.windows.map(w => `${windowLabel(w.name)} ${w.remainingPercent}% remaining${resetPhrase(w.resetsAt, asOf, 'resets ')}`).join(', ')}`]
     : relevant.has(name) ? [`${name}: data unavailable`] : [])
 }
 export function pacingContext(pacing: Pacing, plan?: TeamPlan): string {
   const sides = Object.entries(pacing.providers).filter(([, p]) => p.windows.length).map(([name, p]) =>
-    `${name}: ${p.windows.map(w => `${windowLabel(w.name)} ${w.remainingPercent}% left (resets ${localReset(w.resetsAt, pacing.generatedAt)})`).join(', ')} - ${p.expectedDeadTimeMs ? `would sit unused about ${dead(p.expectedDeadTimeMs)}` : 'no expected idle time'}`)
+    `${name}: ${p.windows.map(w => `${windowLabel(w.name)} ${w.remainingPercent}% left${resetPhrase(w.resetsAt, pacing.generatedAt, 'resets ')}`).join(', ')} - ${p.expectedDeadTimeMs ? `would sit unused about ${dead(p.expectedDeadTimeMs)}` : 'no expected idle time'}`)
   const relevant = relevantProviders(pacing, plan)
   const unknown = Object.entries(pacing.providers).filter(([name, p]) => !p.windows.length && relevant.has(name)).map(([name]) => name)
   if (unknown.length) sides.push(`No quota data: ${unknown.join(', ')}`)
-  return `Pacing: ${sides.join(' | ')}; next writer ${pacing.nextWriter ?? 'unknown'}.`
+  return `Pacing: ${sides.join(' | ')}; ${pacing.nextWriter ? `next writer ${pacing.nextWriter}` : 'No writer selected'}.`
 }
 export function pacingBand(pacing: Pacing): string | undefined {
   const cap = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
@@ -403,14 +407,20 @@ async function readPacing($: EngineInterface, cwd?: string): Promise<Pacing | un
 
 type PlanRow = { cell?: { id: string, name: string } | null, seatKind?: 'lead' | 'worker', role: string, provider: string | null, modelId: string | null, displayName: string | null, decision: string, waitUntil?: string | null, why?: string, independence?: string }
 type TeamPlan = { rows: PlanRow[], fingerprint: string, orchestrator?: { role: string, model: string, permission: string } }
-async function readPlan($: EngineInterface, cwd?: string): Promise<TeamPlan | undefined> {
+// What the routes command said: a plan, "none" (it answered status none with no rows: no team or plan configured), or
+// "unavailable" (it failed, timed out, printed malformed output, or answered something that fits neither case).
+type PlanRead = { plan: TeamPlan, state: 'plan' } | { plan?: undefined, state: 'none' | 'unavailable' }
+async function readPlan($: EngineInterface, cwd?: string): Promise<PlanRead> {
+  const unavailable = { state: 'unavailable' } as const
   try {
     const ran = await bounded(() => $.process.run(['kairo', 'team', 'routes', '--json', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
-    if (ran.timedOut || ran.exitCode !== 0) return undefined
+    if (ran.timedOut || ran.exitCode !== 0) return unavailable
     const plan = JSON.parse(ran.stdout)
-    if (typeof plan?.fingerprint !== 'string' || !plan.fingerprint || !Array.isArray(plan.rows) || !plan.rows.length || !plan.rows.every((r: any) => r && typeof r.role === 'string' && (r.provider === null || typeof r.provider === 'string') && (r.modelId === null || typeof r.modelId === 'string') && (r.displayName === null || typeof r.displayName === 'string') && typeof r.decision === 'string')) return undefined
-    return plan
-  } catch { return undefined }
+    if (plan?.status === 'none' && Array.isArray(plan.rows) && plan.rows.length === 0) return { state: 'none' }
+    if (plan?.status === 'none') return unavailable
+    if (typeof plan?.fingerprint !== 'string' || !plan.fingerprint || !Array.isArray(plan.rows) || !plan.rows.length || !plan.rows.every((r: any) => r && typeof r.role === 'string' && (r.provider === null || typeof r.provider === 'string') && (r.modelId === null || typeof r.modelId === 'string') && (r.displayName === null || typeof r.displayName === 'string') && typeof r.decision === 'string')) return unavailable
+    return { plan, state: 'plan' }
+  } catch { return unavailable }
 }
 // Table cells are separated by pipes and rows by newlines: no cell text may carry either, or any control character.
 const cleanCell = (text: unknown): string => typeof text === 'string' ? text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029|]+/g, ' ').replace(/\s+/g, ' ').trim() : ''
@@ -441,6 +451,10 @@ const roleName = (row: PlanRow): string => {
   const role = cleanCell(row.role)
   return role.toLowerCase() === 'unknown' ? '' : role
 }
+// Pane rows for the plan state (OD-MVP-M17 final adjustment). The diagnostic command reads the team state and is for the pane only.
+export const PLAN_NOT_CONFIGURED = 'Plan not configured'
+export const NO_ELIGIBLE_ROUTES = 'No eligible routes'
+const PLAN_DIAGNOSTIC = 'kairo team onboarding --json'
 export function planTable(plan: TeamPlan, reasonChars = MAX_REASON_CHARS): string {
   // One line per row, or null when the row has no usable role.
   const renderRow = (row: PlanRow): string | null => {
@@ -766,7 +780,8 @@ export const register: Register = (on, options = {}) => {
     loadedVersion ??= readOwnVersion($)
     const stale = await readStaleLoad($, loadedVersion)
     const graph = options.showCodeGraph !== false ? await codegraphContext($, e.text, cwd) : undefined
-    const plan = await readPlan($, cwd)
+    const read = await readPlan($, cwd)
+    const plan = read.plan
     let onboardingAsk: string | undefined
     if (!plan && shouldOnboard) {
       try {
@@ -786,7 +801,8 @@ export const register: Register = (on, options = {}) => {
     await setPane($, {
       quota: snapshot ? quotaLines(snapshot, plan) : [],
       quotaMeta: snapshot ? { at: typeof snapshot.quotaObservedAt === 'string' ? snapshot.quotaObservedAt : null, stale: snapshot.stale === true } : null,
-      plan: paneTable ? paneTable.split('\n') : [], verdicts,
+      plan: paneTable ? [...paneTable.split('\n'), ...(plan!.rows.some(row => row?.decision === 'ROUTED') ? [] : [NO_ELIGIBLE_ROUTES])]
+        : read.state === 'none' ? [`${PLAN_NOT_CONFIGURED} (check: ${PLAN_DIAGNOSTIC})`] : [], verdicts,
     })
     if (plan && table) {
       planRows = plan.rows

@@ -11,7 +11,7 @@ test('pane renders unavailable sources without blocking the prompt', async ($, o
   await $.prompt.submit({ text: 'hello' })
   const ui = await $.ui.mount(pane)
   expect((await ui.find({ type: 'Text', text: /Quota: unavailable/ }))?.text).toContain('unavailable')
-  expect((await ui.find({ type: 'Text', text: /Plan: unavailable/ }))?.text).toContain('unavailable')
+  expect((await ui.find({ type: 'Text', text: /Routing information unavailable/ }))?.text).toBe('Routing information unavailable')
   expect((await ui.find({ type: 'Text', text: /Verdicts: unavailable/ }))?.text).toContain('unavailable')
   await ui.unmount()
 })
@@ -137,14 +137,14 @@ test('M17 inc2 rule 1: every quota percentage in the pane says it is what remain
   await ui.unmount()
 })
 
-test('M17 inc2 rule 2: reset times use the short local form; a window without one omits it', async ($, on) => {
+test('M17 inc2 rule 2: reset times use the short local form; a window without one says Reset time unavailable', async ($, on) => {
   const pacing = pacingBase({ providers: { ...pacingBase().providers, codex: { tier: 'WATCH', expectedDeadTimeMs: null, windows: [win('5h', 30, null), win('week', 40, '2026-11-17T12:00:00Z')] } } })
   opsWorld(on, { pacing, routes: { fingerprint: 'f', rows: [planRow('codex')] } })
   await submit($)
   const ui = await $.ui.mount(pane)
   const all = await lines(ui)
   expect(all).toContain(`claude: 5h 80% remaining (resets ${shortDate('2026-11-11T12:00:00Z')}), week 60% remaining (resets ${shortDate('2026-11-17T12:00:00Z')})`)
-  expect(all).toContain(`codex: 5h 30% remaining, week 40% remaining (resets ${shortDate('2026-11-17T12:00:00Z')})`)
+  expect(all).toContain(`codex: 5h 30% remaining (Reset time unavailable), week 40% remaining (resets ${shortDate('2026-11-17T12:00:00Z')})`)
   expect(all.join('\n')).not.toMatch(/2026-11|T12:00|unknown/)
   await ui.unmount()
 })
@@ -236,9 +236,9 @@ for (const [name, sources] of [
   const all = await lines(ui)
   expect(all.length).toBeGreaterThan(0)
   expect(all.join('\n')).not.toMatch(/NaN|Invalid|undefined/)
-  if (name === 'no pacing and no plan') { expect(all).toContain('Quota: unavailable'); expect(all).toContain('Plan: unavailable') }
+  if (name === 'no pacing and no plan') { expect(all).toContain('Quota: unavailable'); expect(all).toContain('Routing information unavailable') }
   if (name === 'a plan without pacing') { expect(all).toContain('Quota: unavailable'); expect(all.some(text => text.includes('Builder | M (codex) | routed'))).toBe(true) }
-  if (name === 'pacing without a plan') { expect(all).toContain('Plan: unavailable'); expect(all.some(text => text.startsWith('claude: 5h 80% remaining'))).toBe(true) }
+  if (name === 'pacing without a plan') { expect(all).toContain('Routing information unavailable'); expect(all.some(text => text.startsWith('claude: 5h 80% remaining'))).toBe(true) }
   if (name === 'providers with empty windows') expect(all).toEqual(expect.arrayContaining(['claude: data unavailable', 'codex: data unavailable']))
   await ui.unmount()
 })
@@ -249,7 +249,7 @@ test('M17 inc2 rule 8: the pane shape tag changed and a state missing the new fi
   expect(PANE_SHAPE).not.toBe('pane-1')
   const old = { quota: ['claude: week 75% (resets 2026-01-02T00:00:00Z)'], plan: [], running: [], verdicts: null } as never
   const rows = paneRows(old, GENERATED_MS, () => 'never called')
-  expect(rows).toEqual(['claude: week 75% (resets 2026-01-02T00:00:00Z)', 'Plan: unavailable', 'Running: none', 'Verdicts: unavailable'])
+  expect(rows).toEqual(['claude: week 75% (resets 2026-01-02T00:00:00Z)', 'Routing information unavailable', 'Running: none', 'Verdicts: unavailable'])
   expect(paneRows({ quota: [], quotaMeta: null, plan: [], running: [], verdicts: null }, GENERATED_MS, () => 'x')[0]).toBe('Quota: unavailable')
 })
 

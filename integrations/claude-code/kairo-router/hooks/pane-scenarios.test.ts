@@ -51,13 +51,14 @@ const NO_TEAM_ROUTES = { status: 'none', rows: [], fingerprint: 'fp-none', orche
 const NO_TEAM_ASK = 'This project has no approved Kairo team, so delegation falls back to the session default model. Before any other work, ask the user one question whether to analyze the project now.'
 const NOT_GIT_ASK = 'Kairo team analysis needs a Git repository. Before any other work, ask the user one question whether to run git init so Kairo can analyze this project.'
 
-type Reply = unknown | 'fail' | 'missing' | 'timeout' | 'throw'
+type Reply = unknown | 'fail' | 'missing' | 'timeout' | 'throw' | 'not-json'
 type Sources = { pacing?: Reply, routes?: Reply, verdict?: Reply, onboarding?: Reply, 'prompt-context'?: Reply }
 type Call = { command: string, argv: string, timeoutMs: number | undefined }
 const reply = (value: Reply) => {
   if (value === 'throw') throw new Error('spawn kairo ENOENT')
   if (value === 'missing') return { value: { exitCode: 127, stdout: '', stderr: 'kairo: command not found', timedOut: false } }
   if (value === 'timeout') return { value: { exitCode: 124, stdout: '', stderr: '', timedOut: true } }
+  if (value === 'not-json') return { value: { exitCode: 0, stdout: 'not json {', stderr: '', timedOut: false } }
   if (value === 'fail' || value === undefined) return { value: { exitCode: 1, stdout: '', stderr: 'failed', timedOut: false } }
   return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '', timedOut: false } }
 }
@@ -336,7 +337,7 @@ test('g. new project: no plan, onboarding ask on the first prompt only', async (
     `claude: 5h 80% remaining (resets ${resetText('2026-11-11T12:00:00Z', RESPONDED)}), week 60% remaining (resets ${resetText('2026-11-17T12:00:00Z', RESPONDED)})`,
     `codex: 5h 30% remaining (resets ${resetText('2026-11-11T14:00:00Z', RESPONDED)})`,
     'extra-provider: data unavailable',
-    'Plan: unavailable', 'Running: none', 'Verdicts: 0 pending',
+    'Plan not configured (check: kairo team onboarding --json)', 'Running: none', 'Verdicts: 0 pending',
   ])
   expect(w.prompts[0].context[0]).toBe(NO_TEAM_ASK)
   expect(w.prompts[0].context.find(c => c.startsWith('Pacing:'))).toContain('No quota data: extra-provider')
@@ -363,7 +364,7 @@ test('h. a directory that is not a Git repository: unavailable rows and the Git 
   await $.prompt.submit({ text: 'first' })
   const ui = await $.ui.mount(pane)
   const rows = await rowsOf(ui)
-  expect(rows).toEqual(['Quota: unavailable', 'Plan: unavailable', 'Running: none', 'Verdicts: unavailable'])
+  expect(rows).toEqual(['Quota: unavailable', 'Routing information unavailable', 'Running: none', 'Verdicts: unavailable'])
   expect(w.prompts[0].context).toEqual([NOT_GIT_ASK])
   expect(w.prompts[0].text).toBe('first')
   await $.prompt.submit({ text: 'second' })
@@ -381,7 +382,7 @@ for (const mode of ['missing', 'timeout', 'throw'] as const) {
     await $.prompt.submit({ text: 'hello' })
     const ui = await $.ui.mount(pane)
     const rows = await rowsOf(ui)
-    expect(rows).toEqual(['Quota: unavailable', 'Plan: unavailable', 'Running: none', 'Verdicts: unavailable'])
+    expect(rows).toEqual(['Quota: unavailable', 'Routing information unavailable', 'Running: none', 'Verdicts: unavailable'])
     // The only thing the handler adds by design when nothing is available is the standard planning reminder.
     expect(w.prompts).toEqual([{ text: 'hello', context: [PLAN_REMINDER] }])
     expect(w.calls.map(c => c.command)).toEqual([...PER_PROMPT, 'onboarding'])
@@ -405,7 +406,7 @@ test('j. the pane and the prompt do not read contract state: a team with no acti
   expect(w.calls.map(c => c.command)).toEqual(PER_PROMPT)
   const rows = await rowsOf(ui)
   expect(rows).toContain('  Builder | Model Beta (codex) | routed')
-  expect(rows).not.toContain('Plan: unavailable')
+  expect(rows).not.toContain('Routing information unavailable')
   await ui.unmount()
 })
 
@@ -422,7 +423,8 @@ test('k. a state stored by an earlier version does not break rendering', () => {
     expect(rows[0]).toBe('Data: No information')
   }
   // Null verdicts (a state from session start) show unavailable; an empty state shows every unavailable row.
-  expect(paneRows({ quota: [], quotaMeta: null, plan: [], running: [], verdicts: null }, NOW, format)).toEqual(['Quota: unavailable', 'Plan: unavailable', 'Running: none', 'Verdicts: unavailable'])
+  expect(paneRows({ quota: [], quotaMeta: null, plan: [], running: [], verdicts: null }, NOW, format))
+    .toEqual(['Quota: unavailable', 'Routing information unavailable', 'Running: none', 'Verdicts: unavailable'])
   // Extra fields from a newer or older version are ignored.
   expect(() => paneRows({ ...older, legacyField: 1 } as any, NOW, format)).not.toThrow()
   // The tag changed with quotaMeta, so the host declines an older stored state instead of passing it here.
@@ -506,15 +508,168 @@ test('roles: the running list holds one entry per live launch and none after it 
 })
 
 test('legibility: a missing observation never puts the word unknown into a pane row', async ($, on) => {
-  // No reset time and no next writer: the pane stays clean (the Pacing line keeps its own fallback words, reported separately).
+  // No reset time and no next writer: the pane says Reset time unavailable and never the word unknown.
   const providers = { claude: { tier: 'HEALTHY', windows: [win('5h', 80, null)], expectedDeadTimeMs: null }, codex: { tier: null, windows: [], expectedDeadTimeMs: null } }
   world(on, { pacing: pacingOf({ nextWriter: null }, providers), routes: team(), verdict: [] })
   await start($)
   await $.prompt.submit({ text: 'hello' })
   const ui = await $.ui.mount(pane)
   const rows = await rowsOf(ui)
-  expect(rows).toContain('claude: 5h 80% remaining')
+  expect(rows).toContain('claude: 5h 80% remaining (Reset time unavailable)')
   expect(rows).toContain('codex: data unavailable')
   legible(rows)
+  await ui.unmount()
+})
+
+// ---- M17 final adjustment: plan state and unknown data (OD-MVP-M17 FINAL_ACCEPTANCE_SCOPE) -------------------------------------------
+
+const NOT_CONFIGURED = 'Plan not configured'
+const NO_ELIGIBLE = 'No eligible routes'
+const UNAVAILABLE = 'Routing information unavailable'
+const DIAGNOSTIC = 'kairo team onboarding --json'
+const planRowsOf = (rows: string[]) => rows.filter(r => !/^(Data:|claude:|codex:|extra-provider:|Running|Verdicts|Quota:)/.test(r) && !/^Builder — /.test(r))
+
+test('final 1a. routes status none with no rows: Plan not configured, with the diagnostic command in the pane only', async ($, on) => {
+  const w = world(on, { pacing: pacingOf(), routes: NO_TEAM_ROUTES, verdict: [], onboarding: { ok: true, state: 'no_team', ask: NO_TEAM_ASK } })
+  await start($)
+  await $.prompt.submit({ text: 'first' })
+  await $.prompt.submit({ text: 'second' })
+  const ui = await $.ui.mount(pane)
+  const rows = await rowsOf(ui)
+  expect(planRowsOf(rows)).toEqual([`${NOT_CONFIGURED} (check: ${DIAGNOSTIC})`])
+  expect(rows.join('\n')).not.toContain('Plan: unavailable')
+  // Rule 2: the command is a pane fact; no per-prompt context line carries it or the new literal.
+  for (const p of w.prompts) {
+    expect(p.context.join('\n')).not.toContain(DIAGNOSTIC)
+    expect(p.context.join('\n')).not.toContain(NOT_CONFIGURED)
+  }
+  expect(w.prompts[0].context[0]).toBe(NO_TEAM_ASK)
+  expect(w.prompts[1].context[0]).toBe(PLAN_REMINDER)
+  await ui.unmount()
+})
+
+test('final 1b. a plan whose rows are all not routed: the table keeps each reason and one No eligible routes row follows', async ($, on) => {
+  const blocked = routesOf([
+    row('Builder', { provider: null, modelId: null, displayName: null, decision: 'WAIT_FOR_AVAILABLE_PROVIDER', why: 'opencode-go confirmed exhausted by the Router' }),
+    row('Tester', { provider: null, modelId: null, displayName: null, decision: 'NO_PROVIDER_AVAILABLE', why: 'No provider can run Tester.' }),
+    row('Reviewer', { decision: 'STALE', why: 'Quota snapshot is stale.' }),
+  ])
+  const w = world(on, { pacing: pacingOf(), routes: blocked, verdict: [] })
+  await start($)
+  await $.prompt.submit({ text: 'hello' })
+  const ui = await $.ui.mount(pane)
+  const rows = await rowsOf(ui)
+  const plan = planRowsOf(rows)
+  expect(plan).toEqual([
+    'Master Orchestrator (session model)', 'Team tree | Model (provider) | Now', 'Other',
+    '  Builder | not assigned | waiting: opencode-go confirmed exhausted by the Router',
+    '  Tester | not assigned | no_provider_available',
+    '  Reviewer | Model Alpha (claude) | stale',
+    NO_ELIGIBLE,
+  ])
+  // The per-prompt table is unchanged: no summary row, no command.
+  const table = w.prompts[0].context.join('\n')
+  expect(table).not.toContain(NO_ELIGIBLE)
+  expect(table).not.toContain(DIAGNOSTIC)
+  legible(rows)
+  await ui.unmount()
+})
+
+test('final 1b2. a plan with at least one routed row never shows No eligible routes', async ($, on) => {
+  world(on, { pacing: pacingOf(), routes: routesOf([row('Builder'), row('Tester', { decision: 'WAIT', why: 'busy' })]), verdict: [] })
+  await start($)
+  await $.prompt.submit({ text: 'hello' })
+  const ui = await $.ui.mount(pane)
+  expect((await rowsOf(ui)).join('\n')).not.toContain(NO_ELIGIBLE)
+  await ui.unmount()
+})
+
+for (const [name, routes] of [
+  ['the routes command fails', 'fail'],
+  ['the routes command times out', 'timeout'],
+  ['the routes command is missing', 'missing'],
+  ['the routes output is not JSON', 'not-json'],
+  ['the answer fits neither case (status none but rows present)', { ...NO_TEAM_ROUTES, rows: [row('Builder')] }],
+  ['the answer fits neither case (no rows and a status that is not none)', { ...NO_TEAM_ROUTES, status: 'active' }],
+  ['the answer fits neither case (an object with no rows field)', { status: 'none' }],
+] as const) test(`final 1c. ${name}: Routing information unavailable, no cause, no command`, async ($, on) => {
+  const w = world(on, { pacing: pacingOf(), routes, verdict: [] })
+  await start($)
+  await $.prompt.submit({ text: 'hello' })
+  const ui = await $.ui.mount(pane)
+  const rows = await rowsOf(ui)
+  expect(planRowsOf(rows)).toEqual([UNAVAILABLE])
+  expect(rows.join('\n')).not.toMatch(/Plan: unavailable|not configured|team onboarding/)
+  expect(w.prompts[0].text).toBe('hello')
+  await ui.unmount()
+})
+
+test('final 1d. not a repository: routes exits 1, which is the same evidence as any failure, so the pane says Routing information unavailable', async ($, on) => {
+  // Real replies (scenario h): routes exits 1 with ok false. Only the first-prompt onboarding says not_git, and it feeds the model, not the pane.
+  world(on, { pacing: 'fail', routes: 'fail', verdict: 'fail', onboarding: { ok: true, state: 'not_git', ask: NOT_GIT_ASK } })
+  await start($, '/not-a-repo')
+  await $.prompt.submit({ text: 'first' })
+  const ui = await $.ui.mount(pane)
+  expect(planRowsOf(await rowsOf(ui))).toEqual([UNAVAILABLE])
+  await ui.unmount()
+})
+
+for (const [name, routes, expected] of [['a healthy team', 'team', false], ['the routes command failing', 'fail', false], ['no team', NO_TEAM_ROUTES, true]] as const) {
+  test(`final 2. the diagnostic command is printed only for a plan that is not configured: ${name}`, async ($, on) => {
+    // `kairo team onboarding [--json] [--cwd DIR]` is in the CLI help (docs/cli-reference.md) and reports the team state (no_team, suggested, stale).
+    world(on, { pacing: pacingOf(), routes: routes === 'team' ? team() : routes, verdict: [] })
+    await start($)
+    await $.prompt.submit({ text: 'hello' })
+    const ui = await $.ui.mount(pane)
+    expect((await rowsOf(ui)).join('\n').includes(DIAGNOSTIC)).toBe(expected)
+    await ui.unmount()
+  })
+}
+
+test('final 3a. no valid next writer: the Pacing line says No writer selected; with a writer the text is unchanged', async ($, on) => {
+  const none = world(on, { pacing: pacingOf({ nextWriter: null }), routes: team(), verdict: [] })
+  await start($)
+  await $.prompt.submit({ text: 'hello' })
+  const line = none.prompts[0].context.find(c => c.startsWith('Pacing:'))!
+  expect(line).toMatch(/; No writer selected\.$/)
+  expect(line).not.toMatch(/next writer|unknown/i)
+})
+
+test('final 3a2. with a valid next writer the Pacing line text is unchanged', async ($, on) => {
+  const w = world(on, { pacing: pacingOf({ nextWriter: 'team-builder-codex' }), routes: team(), verdict: [] })
+  await start($)
+  await $.prompt.submit({ text: 'hello' })
+  expect(w.prompts[0].context.find(c => c.startsWith('Pacing:'))).toMatch(/; next writer team-builder-codex\.$/)
+})
+
+test('final 3b. a window with no reset time says Reset time unavailable in the pane and in the Pacing line', async ($, on) => {
+  const providers = { claude: { tier: 'HEALTHY', windows: [win('5h', 80, null), win('weekly', 60, '2026-11-17T12:00:00Z')], expectedDeadTimeMs: null }, codex: { tier: null, windows: [], expectedDeadTimeMs: null } }
+  const w = world(on, { pacing: pacingOf({}, providers), routes: team(), verdict: [] })
+  await start($)
+  await $.prompt.submit({ text: 'hello' })
+  const ui = await $.ui.mount(pane)
+  const rows = await rowsOf(ui)
+  expect(rows).toContain(`claude: 5h 80% remaining (Reset time unavailable), week 60% remaining (resets ${resetText('2026-11-17T12:00:00Z', RESPONDED)})`)
+  const line = w.prompts[0].context.find(c => c.startsWith('Pacing:'))!
+  expect(line).toContain(`claude: 5h 80% left (Reset time unavailable), week 60% left (resets ${resetText('2026-11-17T12:00:00Z', RESPONDED)})`)
+  expect(line).not.toMatch(/resets unknown/)
+  legible(rows)
+  await ui.unmount()
+})
+
+test('final 3c. a provider with no data says its data is unavailable, never that it is exhausted; a confirmed block keeps its reason', async ($, on) => {
+  const providers = { claude: { tier: 'HEALTHY', windows: [win('5h', 80, '2026-11-11T12:00:00Z')], expectedDeadTimeMs: null }, codex: { tier: null, windows: [], expectedDeadTimeMs: null } }
+  const w = world(on, { pacing: pacingOf({ nextWriter: null }, providers), routes: routesOf([row('Builder', { provider: null, modelId: null, displayName: null, decision: 'WAIT_FOR_AVAILABLE_PROVIDER', why: 'codex confirmed exhausted by the Router' })]), verdict: [] })
+  await start($)
+  await $.prompt.submit({ text: 'hello' })
+  const ui = await $.ui.mount(pane)
+  const rows = await rowsOf(ui)
+  expect(rows).toContain('codex: data unavailable')
+  expect(rows.filter(r => r.startsWith('codex:')).join('')).not.toMatch(/exhaust|0%|empty/i)
+  const line = w.prompts[0].context.find(c => c.startsWith('Pacing:'))!
+  expect(line).toContain('No quota data: codex')
+  expect(line).not.toMatch(/exhaust|codex: .*0%/i)
+  // The confirmed reason, from the producer, is kept exactly.
+  expect(rows).toContain('  Builder | not assigned | waiting: codex confirmed exhausted by the Router')
   await ui.unmount()
 })

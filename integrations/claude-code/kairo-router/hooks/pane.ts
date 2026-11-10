@@ -31,7 +31,7 @@ export async function setPane($: EngineInterface, patch: Partial<PaneState> | ((
 export function paneRows(data: PaneState, now: number, format: (iso: string, now: number) => string): string[] {
   return [
     ...(data.quota.length ? [...(data.quotaMeta ? [dataLine(data.quotaMeta, now, format)] : []), ...data.quota] : ['Quota: unavailable']),
-    ...(data.plan.length ? data.plan : ['Plan: unavailable']),
+    ...(data.plan.length ? data.plan : ['Routing information unavailable']),
     ...(data.running.length ? ['Running:', ...data.running] : ['Running: none']),
     data.verdicts ?? 'Verdicts: unavailable',
   ]

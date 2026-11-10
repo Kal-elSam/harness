@@ -15,7 +15,7 @@ Rows appear top to bottom in this order.
 | Row | Meaning |
 | --- | --- |
 | `Data: 6:00 am, 2h 5m old` | When the quota figures below were observed (local time) and how old they are. The age grows while you read, even with no new prompt. `- STALE snapshot` is added when the source says the figures are stale. `Data: No information` means the source gave no observation time. |
-| `claude: 5h 80% remaining (resets Nov 11), week 60% remaining (resets Nov 17)` | One row per provider with quota data: share still available per window, and the reset day or time when known. |
+| `claude: 5h 80% remaining (resets Nov 11), week 60% remaining (resets Nov 17)` | One row per provider with quota data: share still available per window, and the reset day or time when known, or `(Reset time unavailable)` when the source gave none. |
 | `<provider>: data unavailable` | A provider that matters to your plan, but reported no quota data. A provider with no data that nothing refers to is not listed. |
 | `Master Orchestrator (...)` and the table | The approved team, one row per role: `Role \| Model (provider) \| Now`. Roles are grouped under their cell; roles without a cell appear under `Other`. |
 | `Running:` | Delegations running now, one entry per running launch. An entry disappears when the launch ends. Past runs are not listed. `Running: none` when nothing runs. |
@@ -29,8 +29,12 @@ Rows appear top to bottom in this order.
 - `waiting: No information`: the role waits and the source gave neither a valid time nor a reason.
 - `not assigned`: the row has no usable model and no usable provider. A model or a provider alone is shown alone.
 - `stale`, `error`, `not_routed`, `admission_unavailable`, `manual_handoff`, `no_provider_available`: states Kairo reports for a role that cannot be routed now.
-- `Plan: unavailable`: Kairo returned no team (a new project without an approved team, a directory that is not a Git repository, or Kairo not answering).
+- `Plan not configured (check: kairo team onboarding --json)`: `kairo team routes` answered with status `none` and no rows, so no team or plan is configured for this project. The command reads the team state (`no_team`, `suggested` or `stale`) without changing anything. It appears in the pane only, never in the prompt.
+- `No eligible routes`: a last row under the table when every role in the plan is not routed (waiting, blocked, stale, error and the like). Each role above it keeps the reason Kairo gave. The table sent to the model does not carry this row.
+- `Routing information unavailable`: `kairo team routes` failed, timed out, printed something that is not valid, or answered in a way that is neither a plan nor "no team". The pane states no cause and prints no command. A directory that is not a Git repository ends here too: `kairo team routes` exits with an error there, which looks the same as any failure. Before the first prompt of a session the pane also shows this row, because nothing has been read yet.
 - `Quota: unavailable`, `Verdicts: unavailable`: that source did not answer on the last prompt.
+
+The Pacing line sent to the model uses the same words: `No writer selected` when Kairo names no next writer, and `(Reset time unavailable)` for a window with no reset time. A provider with no data is listed as `No quota data`, never as exhausted; only a reason Kairo confirmed, shown in the table, says a provider is exhausted.
 
 ## Where the data comes from
 
@@ -49,7 +53,7 @@ To see every pending verdict, run `kairo team verdict --pending` (add `--json` f
 
 ## When Kairo is missing, disabled or has no data
 
-The pane keeps working: every source that fails shows its `unavailable` row, and the prompt goes through unchanged. A project without an approved team shows `Plan: unavailable`; the first prompt of the session then carries Kairo's onboarding question.
+The pane keeps working: every source that fails shows its `unavailable` row, and the prompt goes through unchanged. A project without an approved team shows `Plan not configured`; the first prompt of the session then carries Kairo's onboarding question. A failing routes command shows `Routing information unavailable`.
 
 ## What the pane does not know
 

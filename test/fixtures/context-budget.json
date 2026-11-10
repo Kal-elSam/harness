@@ -563,11 +563,32 @@
       "baselineChars": 211,
       "budgetBytes": 231,
       "increases": [
-        { "date": "2026-11-10", "fromBytes": 211, "toBytes": 231, "reason": "M17 increment 2 (operational information): each quota percentage now says it is what is left (the word left after each of the four percentages in the fixed input, 5 bytes each), so remaining quota is no longer misread as used (KD8). No other text was added: providers without data are listed only when relevant, which shortens the line in the common case." }
+        {
+          "date": "2026-11-10",
+          "fromBytes": 211,
+          "toBytes": 231,
+          "reason": "M17 increment 2 (operational information): each quota percentage now says it is what is left (the word left after each of the four percentages in the fixed input, 5 bytes each), so remaining quota is no longer misread as used (KD8). No other text was added: providers without data are listed only when relevant, which shortens the line in the common case."
+        }
       ],
       "measuredAt": "2026-11-10",
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
       "input": "pacingContext for claude and codex, windows 5h and week at 80 percent, generatedAt 2026-11-10T12:00:00Z, resets a day or more later, codex idle 5400000 ms, nextWriter team-builder-codex."
+    },
+    "router-pacing-line-degraded": {
+      "baselineBytes": 144,
+      "baselineChars": 144,
+      "budgetBytes": 151,
+      "increases": [
+        {
+          "date": "2026-11-10",
+          "fromBytes": 144,
+          "toBytes": 151,
+          "reason": "M17 final adjustment (OD-MVP-M17 FINAL_ACCEPTANCE_SCOPE, Sam, 2026-11-10): a window with no reset time now says (Reset time unavailable) instead of (resets unknown), 8 bytes more, and no selected writer now says No writer selected instead of next writer unknown, 1 byte less. The fragment is new as a measured component; its baseline is what the previous text rendered for this input. Complete data renders byte-identical (router-pacing-line unchanged at 231)."
+        }
+      ],
+      "measuredAt": "2026-11-10",
+      "measuredAtCommit": "928094dbe",
+      "input": "pacingContext for claude with a 5h window that has no reset time and a week window with a reset a week later, codex with no quota data, generatedAt 2026-11-10T12:00:00Z, nextWriter null. Baseline 144 is the text before the final adjustment (resets unknown, next writer unknown)."
     },
     "router-pending-verdict": {
       "baselineBytes": 122,
