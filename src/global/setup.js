@@ -1,6 +1,8 @@
 import { stdin as input, stdout as output } from "node:process";
 import { BRAND, ONBOARDING_COPY } from "./brand/index.js";
-import { installGlobalHarness } from "./global-installer.js";
+import { collectInstallFailures, installGlobalHarness } from "./global-installer.js";
+import { findComponentLinkConflicts } from "./component-installer.js";
+import { harnessHomePaths } from "./paths.js";
 import {
   assertExplicitApplyConsent,
   createReadlinePrompt,
@@ -11,6 +13,7 @@ import { summarizeInstallPreflight } from "./diff.js";
 import {
   COMPONENT_IDS,
   DEFAULT_COMPONENT_IDS,
+  resolveTargetComponents,
   validateComponentIds
 } from "./component-registry.js";
 import {
@@ -213,6 +216,13 @@ export async function runHarnessSetup({
     command: "setup"
   });
 
+  // A component link conflict is stated before any preview or confirmation: nothing will be written, so there is
+  // nothing to confirm. The preflight of the installer stops the run on it, with a failed result for the caller.
+  if (!usedWizard) {
+    const blocked = await previewComponentConflict({ installArgs, dryRun });
+    if (blocked) return { cancelled: false, result: blocked, usedWizard, usedInk: false };
+  }
+
   if (!usedWizard && shouldShowPreflight({ preflight, dryRun, json, applying })) {
     const preview = await installGlobalHarness({ ...installArgs, dryRun: true });
     const summary = await summarizeInstallPreflight(homeDir, preview);
@@ -246,13 +256,45 @@ export async function runHarnessSetup({
 
   const result = await installGlobalHarness({ ...installArgs, dryRun });
 
-  if (pendingKey && !dryRun) await storePendingKey({ homeDir, key: pendingKey });
+  // A step that reported failure through the returned result makes the run failed: no key is stored and no
+  // success summary is shown; the caller reports the failure.
+  const failed = !dryRun && collectInstallFailures(result).length > 0;
 
-  if (usedWizard) {
+  if (pendingKey && !dryRun && !failed) await storePendingKey({ homeDir, key: pendingKey });
+
+  if (usedWizard && !failed) {
     renderSetupWizardResult(result, { dryRun });
   }
 
   return { cancelled: false, result, usedWizard, usedInk: false };
+}
+
+/**
+ * Read-only look for component link conflicts of the selection. When there is one, prints what will happen (the link
+ * path, that nothing is written, the manual resolution) and returns the failed dry-run result the installer's
+ * preflight produces; otherwise prints nothing and returns null. A selection that cannot be resolved here is left to
+ * the normal flow to report.
+ */
+async function previewComponentConflict({ installArgs, dryRun }) {
+  let conflicts;
+  try {
+    const components = resolveTargetComponents({
+      components: installArgs.components, noDefaultComponents: installArgs.noDefaultComponents, workspaceRoot: installArgs.workspaceRoot
+    });
+    conflicts = await findComponentLinkConflicts({
+      packageRoot: installArgs.packageRoot, workspaceRoot: installArgs.workspaceRoot, paths: harnessHomePaths(installArgs.homeDir), components
+    });
+  } catch {
+    return null;
+  }
+  if (conflicts.length === 0) return null;
+  const result = await installGlobalHarness({ ...installArgs, dryRun: true });
+  console.log(`Component link conflict: ${result.integrations.components.reason}`);
+  console.log(dryRun
+    ? "Nothing would be written: an apply would fail on this conflict, with no confirmation asked."
+    : "Nothing will be written and no confirmation is asked: setup fails on this conflict.");
+  console.log("");
+  return result;
 }
 
 function printSetupIntro({ homeDir, onboarding = false }) {

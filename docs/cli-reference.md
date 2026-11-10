@@ -1290,7 +1290,15 @@ the apply would touch: **will create**, **will modify** (only Kairo's managed pa
 steps whose files cannot be listed in advance. Long lists are summarized per directory; add
 `--verbose` (`kairo setup --dry-run --verbose`) to print every file. `--json` adds a `changes`
 object to the preview report. The confirmation names the number of files that will be replaced.
-Nothing is written before the confirmation. See [Kairo with an existing setup](existing-setups.md).
+A symbolic link under `~/.harness/components` is listed under **will not be written (conflict)**: setup
+never writes at, through or over it, even with `--yes`. Nothing is written before the confirmation.
+A component link conflict is found before the first write of the run, so nothing at all is written (not
+even the components without a link, and no history line). A step that fails after writes began (for
+example the SDD skills step) fails the whole setup on every path: non-zero exit code, a diagnostic
+naming the operation, no success message, history action `failed` and no installation recorded in
+`~/.harness/state.json`. With `--json` the failure report adds
+`ok: false`, `status: "failed"`, `failed` (operation and reason) and `exitCode: 1` next to the existing
+fields; the output also lists what was applied and not applied, the backups taken and the recovery. See [Kairo with an existing setup](existing-setups.md).
 The Clack wizard remains in `runHarnessSetup` for programmatic use; the command line never
 reaches it. Use `kairo install` for explicit non-interactive configure in CI and scripts.
 Setup writes Kairo-owned `~/.harness` state and managed adapter sections — not

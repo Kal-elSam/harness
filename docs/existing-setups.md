@@ -105,13 +105,28 @@ is kept.
   replaces the link itself with a regular file (for the hook file the content is merged and a backup
   is taken) and the file the link pointed to is left unchanged. These entries are listed under "Will
   replace", with the link named, and the confirmation question names them.
-- A Kairo component file that you replaced with a symbolic link to your own file, and any Kairo file
-  that Kairo replaces inside a directory that is a link, is overwritten where the link leads when it
-  differs from the shipped copy. The preview lists it under "Will replace" as not Kairo's, names the
-  real target and says whether a backup is taken (none for a component copy). SDD skill files and kit
-  files that are themselves links are kept and never written.
-  A linked file whose target stays inside the Kairo home is listed as Kairo's, with its target and
-  warning, and its content is overwritten all the same.
+- A symbolic link under `~/.harness/components` is never overwritten, followed or replaced, even with
+  `--yes`. If a Kairo component file, or a directory on its way, is a symbolic link (whatever it points
+  to, inside or outside `~/.harness`, or to nothing), Kairo does not write, create, delete or replace
+  anything at or through that link, and the link and the bytes of what it points to stay exactly as they
+  were. The preview lists the link under "Will not be written (conflict: ...)", and setup fails for that
+  component: the output names the component and the link path, never the content of the target, and
+  tells you the manual resolution: remove or replace the link with a regular file or directory, then run
+  `kairo setup` again. The link is found by a preflight before the first write of the run (managed
+  configuration, components, SDD skills), so with a link conflict nothing at all is written: not even the
+  components that have no link, and no history line. The output says so (`Applied: nothing`, every
+  component listed as not installed) and there is nothing to recover. Kairo has no option to follow a
+  link and no automatic fix. Each component file is written to a temporary file in its own directory and
+  moved into place with a rename after a last check of the destination and of every directory on its
+  way, so a link that appears in between is not written through (a link placed at the final path in the
+  last instant is replaced by the rename, never written through). That last check also looks at the
+  temporary file, and a rename that fails after it is reported as the same conflict. What remains: a
+  process with write access to the Kairo home that acts between that last check and the rename can still
+  redirect one write. Such a process can already modify your files directly, and an existing link is never
+  written through. Setup with explicit adapters states a link conflict before any confirmation (the link
+  path, that nothing will be written, the manual resolution), asks no question and exits non-zero. After a
+  failed or partial SDD run, a skill file is taken over by the next run only when it is byte for byte the
+  copy the plan would write; a receipt file alone never decides it. `kairo sync` and `kairo upgrade` also never write at or through a link: they skip the linked component and print `Component files not written: ...` with the link path (their exit code and history are unchanged). SDD skill files and kit files that are themselves links are kept and never written.
 - Component copies under `~/.harness/components` are Kairo's own. If you edited one, a run replaces
   it and takes no backup.
 - `kairo rollback` restores only the `~/.harness/backups` snapshot. It does not delete the files a run
@@ -119,4 +134,18 @@ is kept.
 - On a first install the Claude kit finds `~/.claude/CLAUDE.md` already created by the managed
   adapter, so a copy of that Kairo-written file is kept next to it.
 - A step that fails mid-run can leave the files earlier steps wrote (the preview lists them); there is
-  no single transaction around the whole setup.
+  no single transaction around the whole setup. A step that reports its failure in its result (the SDD
+  skills step, or a component link conflict) fails the whole setup on every path (`--yes`, explicit
+  `--adapters` or `--components`, `--json` and the guided flow): the exit code is not zero, the
+  diagnostic names the operation and the reason, `Setup complete` is not printed, the history records
+  the attempt as `failed` with the operation, and no installation is recorded in `~/.harness/state.json`
+  (a state file that existed before is left byte for byte as it was).
+  The output lists every effect of the run, taken from every receipt (the adapters, the component files
+  and the SDD receipt), and what was not applied; it names each backup that exists, including the ones
+  recorded inside the SDD receipt, and only recovery commands that work in the state the run leaves:
+  `kairo rollback --to <timestamp> --apply` restores the `~/.harness/backups` snapshot, and the SDD
+  rollback (`kairo components rollback sdd-core --receipt <id>`) is named only when sdd-core was already
+  installed; otherwise the text says which backup file to copy where. The SDD skill files a failed run
+  wrote are taken over by the next run (the SDD receipt of the failed run is the evidence), so running
+  `kairo setup` again after you remove the cause repairs what is missing without reporting a conflict
+  on files Kairo wrote itself.

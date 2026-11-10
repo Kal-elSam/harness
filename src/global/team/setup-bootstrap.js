@@ -12,6 +12,7 @@ import { runTeamRolesCli } from '../hosts/roles-cli.js';
 import { listHosts } from '../hosts/registry.js';
 import { AaKeyError, describeKeyStatus, formatSetupKeyLine, readKeyFromInput } from '../observability/artificial-analysis-key.js';
 import { createReadlinePrompt } from '../apply-confirmation.js';
+import { InstallFailedError, collectInstallFailures, describeInstallEffects, installRecoveryLines } from '../global-installer.js';
 import { GLOBAL_AGENT_IDS, isAllAgentsSelection, validateAdapterIds } from '../registry.js';
 import { buildStatusReport } from '../status.js';
 import { buildSetupPreview } from '../clack/setup-preview.js';
@@ -31,7 +32,6 @@ async function installRouter({ homeDir, cwd, env }) {
   return 'installed';
 }
 
-const INTEGRATION_LABELS = { sdd: 'SDD skills' };
 const HARNESS = 'managed harness configuration';
 
 /** Content hash per path (null when it cannot be read), taken before an apply to tell afterwards what it really wrote. */
@@ -248,24 +248,20 @@ export async function runSetupBootstrap(options, {
       return result;
     };
     // The installer returns receipts; a failed or partial one inside a returned result is a failure of the step.
+    // It is accounted here and returned; the caller stops the run on every path (guided, yes flag and JSON).
     const recordHarness = outcome => {
       const result = outcome?.result;
-      if (!result) { done(HARNESS); return; }
-      const written = ['configsCreated', 'configsUpdated', 'configsRepaired'].reduce((count, key) => count + (result[key]?.length ?? 0), 0);
-      done(HARNESS, `${HARNESS} (${written} file(s) written, ${result.configsUnchanged?.length ?? 0} already current)`);
-      const failures = [];
-      for (const [key, integration] of Object.entries(result.integrations ?? {})) {
-        const state = integration?.ok === false ? 'failed' : integration?.status;
-        if (state !== 'failed' && state !== 'partial') continue;
-        const label = INTEGRATION_LABELS[key] ?? key;
-        const files = integration.receipt?.files ?? [];
-        const detail = integration.receipt?.failed?.error ?? integration.reason ?? state;
-        if (state === 'partial') progress.applied.push(`${label} (${files.filter(file => file.applied).length} of ${files.length} file(s) written)`);
-        failedStep(label, `${state}: ${detail}`);
-        failures.push(`${label} ${state}: ${detail}`);
+      if (!result) { done(HARNESS); return []; }
+      const failures = collectInstallFailures(result);
+      const effects = describeInstallEffects(result);
+      progress.accounted.add(HARNESS);
+      progress.applied.push(...effects.applied);
+      if (failures.length > 0) {
+        // Every effect of the run, from every receipt at every level; the steps after it were not reached.
+        for (const failure of failures) progress.accounted.add(failure.label);
+        progress.notApplied.push(...effects.notApplied);
       }
-      // Only the guided flow stops on a nested receipt; the --yes and JSON paths keep their previous results.
-      if (failures.length > 0 && track) throw new Error(failures.join('; '));
+      return failures;
     };
     // When the installer threw, the files it had already written are the only receipt: compare them with the state before.
     const recordPartialConfigs = async (before, paths) => {
@@ -279,13 +275,16 @@ export async function runSetupBootstrap(options, {
       const before = track ? await fingerprint(track.configFiles) : null;
       let outcome;
       try {
-        outcome = await setupHarness({ ...runOptions, interactive: false });
+        outcome = await setupHarness({ ...runOptions, interactive: false, deferFailureReport: true });
       } catch (error) {
-        if (track) await recordPartialConfigs(before, track.configFiles);
+        // A failure reported through the installer's receipts carries them; any other failure leaves only the files.
+        if (error instanceof InstallFailedError) recordHarness(error.setupOutcome);
+        else if (track) await recordPartialConfigs(before, track.configFiles);
         throw error;
       }
       if (outcome?.cancelled) return outcome;
-      recordHarness(outcome);
+      const failures = recordHarness(outcome);
+      if (failures.length > 0) throw new InstallFailedError(failures, outcome);
       if (!track || decision.claudeEligible) {
         try {
           await setupClaudeKit(runOptions);
@@ -409,14 +408,26 @@ export async function runSetupBootstrap(options, {
     await apply(options);
   } catch (error) {
     process.exitCode = 1;
+    const nested = error instanceof InstallFailedError;
     if (json) {
       report.steps.push({ name: step, status: 'failed', reason: error.message });
+      Object.assign(report, { ok: false, status: 'failed', failed: { operation: nested ? error.failures.map(failure => failure.label).join(', ') : step, reason: error.message }, exitCode: 1 });
+      if (nested) {
+        const pending = progress.planned.filter(name => !progress.accounted.has(name));
+        Object.assign(report, {
+          failures: error.failures.map(failure => ({ operation: failure.label, state: failure.state, reason: failure.detail })),
+          applied: progress.applied, notApplied: [...pending, ...progress.notApplied],
+          backups: error.setupOutcome?.result?.backups ?? [], recovery: installRecoveryLines(error.setupOutcome?.result)
+        });
+      }
       console.log(JSON.stringify(report));
     } else console.error(`${step}: failed — ${error.message}`);
-    if (guided && progress.planned.length > 0) {
+    if ((guided || nested) && progress.planned.length > 0) {
       const pending = progress.planned.filter(name => !progress.accounted.has(name));
       say(`Applied: ${progress.applied.join(', ') || 'nothing'}`);
       say(`Not applied: ${[...pending, ...progress.notApplied].join(', ') || 'nothing'}`);
+      // A failure reported through the installer's receipts names its own backups and recovery.
+      if (nested) { for (const line of installRecoveryLines(error.setupOutcome?.result)) say(line); return; }
       say('Managed config files that already existed were backed up before they were changed (~/.harness/backups); restore a snapshot with: kairo rollback');
       say('Nothing was deleted and no key was stored. Run kairo setup again: it repairs only what is still missing.');
     }

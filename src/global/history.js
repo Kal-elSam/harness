@@ -125,7 +125,8 @@ async function recordEvent(homeDir, cliVersion, fields) {
     command: fields.command,
     action: fields.action,
     wrote: fields.wrote,
-    dryRun: fields.dryRun ?? false
+    dryRun: fields.dryRun ?? false,
+    ...(fields.failed ? { failed: fields.failed } : {})
   }));
 }
 
@@ -135,7 +136,8 @@ export async function recordSetupHistory(homeDir, {
   outcome,
   checksBefore = null,
   packageRoot,
-  workspaceRoot
+  workspaceRoot,
+  failures = []
 }) {
   if (options.dryRun) {
     return;
@@ -157,6 +159,25 @@ export async function recordSetupHistory(homeDir, {
     buildConsentOptions(options, { applying: true, dryRun: false })
   );
   const postReport = await buildStatusReport(homeDir, { packageRoot, workspaceRoot });
+
+  // A run with a failed or partial step is recorded as failed, with the operation named; never as applied.
+  if (failures.length > 0) {
+    const result = outcome.result;
+    await recordEvent(homeDir, cliVersion, {
+      command: "setup",
+      action: "failed",
+      wrote: (result.configsCreated.length + result.configsUpdated.length + result.backups.length) > 0,
+      dryRun: false,
+      consentSource,
+      agents: result.agents,
+      components: result.components,
+      checksBefore,
+      checksAfter: buildCheckSnapshot(postReport.counts),
+      backupsCreated: result.backups,
+      failed: failures.map((failure) => ({ operation: failure.label, state: failure.state, reason: failure.detail }))
+    });
+    return;
+  }
 
   await recordEvent(homeDir, cliVersion, {
     command: "setup",

@@ -22,7 +22,7 @@ import { hashBuffer } from '../../hash.js';
 import { buildAdapterContext } from '../adapter-context.js';
 import { resolveTargetAdapters } from '../registry.js';
 import { resolveTargetComponents } from '../component-registry.js';
-import { installComponentAssets } from '../component-installer.js';
+import { LINK_RESOLUTION, installComponentAssets } from '../component-installer.js';
 import { harnessHomePaths } from '../paths.js';
 import { readGlobalState } from '../state.js';
 import { normalizeSddState } from '../integrations/sdd-state.js';
@@ -165,8 +165,18 @@ export async function buildSetupChangePreview({
   }
 
   // ---------------------------------------------------------------- component assets under ~/.harness
+  const conflicts = [];
   try {
-    const assets = await installComponentAssets({ packageRoot, workspaceRoot, paths, components: targetComponents, dryRun: true });
+    const assets = await installComponentAssets({ packageRoot, workspaceRoot, paths, components: targetComponents, dryRun: true, conflicts });
+    // A symbolic link on the way to a component file is never written, replaced or followed: the component is not installed.
+    for (const link of conflicts) {
+      const existing = entries.get(link.path);
+      if (existing) { existing.components.push(link.component); continue; }
+      put({ path: link.path, step: HARNESS_STEP, action: 'conflict', owner: 'foreign', components: [link.component] });
+    }
+    for (const entry of [...entries.values()].filter(item => item.action === 'conflict')) {
+      entry.note = `symbolic link: it is not written, replaced or followed. Setup fails on it before writing anything, so no other file is written either, not even for components without a link. Resolve it by hand: ${LINK_RESOLUTION}`;
+    }
     for (const [relativePath, hash] of Object.entries(assets)) {
       const path = join(paths.root, relativePath);
       const boundary = join(paths.root, ...relativePath.split('/').slice(0, 2));
@@ -280,13 +290,27 @@ export async function buildSetupChangePreview({
   }
 
   // ---------------------------------------------------------------- Kairo state and the key file
-  put({ path: paths.statePath, step: HARNESS_STEP, action: (await exists(paths.statePath)) ? 'modify' : 'create',
-    note: 'Kairo state, updated in place and not backed up', everyRun: STATE_REASON });
-  put({ path: paths.historyPath, step: HARNESS_STEP, action: (await exists(paths.historyPath)) ? 'modify' : 'create',
-    note: 'Kairo history, appended to and not backed up', everyRun: HISTORY_REASON });
+  // A setup that meets a component conflict fails: it records no installation, so the state file is not written.
+  if (conflicts.length > 0) {
+    put({ path: paths.statePath, step: HARNESS_STEP, action: 'keep', note: 'not updated: setup fails on the conflict above and records no installation' });
+  } else {
+    put({ path: paths.statePath, step: HARNESS_STEP, action: (await exists(paths.statePath)) ? 'modify' : 'create',
+      note: 'Kairo state, updated in place and not backed up', everyRun: STATE_REASON });
+  }
+  put({ path: paths.historyPath, step: HARNESS_STEP, action: conflicts.length > 0 ? 'keep' : ((await exists(paths.historyPath)) ? 'modify' : 'create'),
+    note: conflicts.length > 0 ? 'not updated: setup stops on the conflict above before writing anything' : 'Kairo history, appended to and not backed up',
+    everyRun: conflicts.length > 0 ? null : HISTORY_REASON });
   const keyFile = aaKeyPaths(homeDir).file;
   if (keyPending) put({ path: keyFile, step: 'Artificial Analysis key', action: 'create', note: 'private file (mode 600); only its path is shown, never the key' });
   else if (await exists(keyFile)) put({ path: keyFile, step: 'Artificial Analysis key', action: 'keep', note: 'stored key is kept; its value is never shown' });
+
+  // The run stops on a conflict before its first write: every other write listed above does not happen.
+  if (conflicts.length > 0) {
+    for (const [path, entry] of [...entries]) {
+      if (entry.action === 'conflict' || entry.action === 'keep') continue;
+      entries.delete(path);
+    }
+  }
 
   await annotateLinks({ entries, homeDir, projectRoot, paths });
   addDirectories({ entries, homeDir, projectRoot, put });
@@ -327,7 +351,7 @@ async function addPacing({ plan, adapter, put, addBackup, harnessBackup }) {
 async function annotateLinks({ entries, homeDir, projectRoot }) {
   const realOf = async path => (await landing(path)).real;
   for (const entry of [...entries.values()]) {
-    if (entry.kind === 'directory' || entry.action === 'keep') continue;
+    if (entry.kind === 'directory' || entry.action === 'keep' || entry.action === 'conflict') continue;
     const base = entry.scope === 'project' && projectRoot ? projectRoot : homeDir;
     const { real, via } = await landing(entry.path, base);
     if (entry.kind === 'backup') { if (via && real !== entry.path) entry.linkTarget = real; continue; }
@@ -415,7 +439,7 @@ async function addSharedDirectories({ entries, put }) {
   const touched = new Set([...entries.keys()]);
   const roots = new Set();
   for (const entry of entries.values()) {
-    if (entry.kind !== 'file' || entry.action === 'keep' || entry.step === 'directories') continue;
+    if (entry.kind !== 'file' || entry.action === 'keep' || entry.action === 'conflict' || entry.step === 'directories') continue;
     if (entry.path.includes(`${sep}.harness${sep}`)) continue;
     let dir = dirname(entry.path);
     const skills = dir.match(/^(.*[\\/]\.(?:agents|claude)[\\/]skills)[\\/]/);
@@ -440,7 +464,7 @@ function countEntries(list) {
   for (const entry of list) {
     if (entry.kind === 'backup') counts.backups += 1;
     else if (entry.kind === 'directory') { if (entry.action === 'create') counts.directories += 1; }
-    else counts[entry.action] += 1;
+    else counts[entry.action] = (counts[entry.action] ?? 0) + 1;
   }
   return counts;
 }
@@ -488,7 +512,8 @@ const HEADINGS = {
   create: 'Will create',
   modify: 'Will modify (Kairo changes only its own managed part; the rest of the file is kept)',
   replace: 'Will replace (the whole existing file is replaced)',
-  keep: 'Kept as it is'
+  keep: 'Kept as it is',
+  conflict: 'Will not be written (conflict: a symbolic link is never written through or replaced)'
 };
 
 /** Directory summary line key: the deepest directory shared by enough entries to keep the list short. */
@@ -524,8 +549,15 @@ function entryLine(preview, entry) {
 export function formatChangePreview(preview, { full = false, fullHint = 'the full list: kairo setup --dry-run --verbose' } = {}) {
   const lines = ['  Files and directories (nothing is written until you confirm):'];
   let summarized = false;
-  for (const action of ['create', 'modify', 'replace', 'keep']) {
+  for (const action of ['create', 'modify', 'replace', 'conflict', 'keep']) {
     const files = preview.entries.filter(entry => entry.kind === 'file' && entry.action === action);
+    // The conflict group appears only when there is a conflict, so every other preview reads as before.
+    if (action === 'conflict') {
+      if (files.length === 0) continue;
+      lines.push(`  ${HEADINGS.conflict}: ${files.length} path(s)`);
+      for (const entry of files) lines.push(entryLine(preview, entry));
+      continue;
+    }
     const dirs = preview.entries.filter(entry => entry.kind === 'directory' && entry.action === action);
     const dirCount = action === 'create' ? `, ${dirs.length} director${dirs.length === 1 ? 'y' : 'ies'}` : '';
     if (files.length === 0 && (action !== 'create' || dirs.length === 0)) { lines.push(`  ${HEADINGS[action].split(' (')[0]}: none`); continue; }

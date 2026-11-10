@@ -2,7 +2,16 @@ import { GLOBAL_AGENT_IDS, detectInstalledAdapters } from "./registry.js";
 import { describeBundledComponentCatalog, describeWorkspaceComponentCatalog } from "./component-registry.js";
 import { initWorkspaceComponent, validateWorkspaceComponentsCatalog } from "./component-authoring.js";
 import { importWorkspaceComponent, packWorkspaceComponent } from "./component-distribution.js";
-import { installGlobalHarness, uninstallGlobalHarness, updateGlobalHarness } from "./global-installer.js";
+import {
+  InstallFailedError,
+  collectInstallFailures,
+  blockedBeforeWrite,
+  describeInstallEffects,
+  installGlobalHarness,
+  installRecoveryLines,
+  uninstallGlobalHarness,
+  updateGlobalHarness
+} from "./global-installer.js";
 import { resolveHomeDir, harnessHomePaths } from "./paths.js";
 import { runGlobalDoctorChecks } from "./global-doctor.js";
 import { diagnoseContext, renderContextDiagnosis } from "./context-diagnosis.js";
@@ -59,8 +68,42 @@ export async function runGlobalInstall(options, packageManifest, packageRoot, { 
     dryRun: options.dryRun
   });
 
+  const failures = options.dryRun ? [] : collectInstallFailures(result);
+  if (failures.length > 0) {
+    reportInstallFailure({ command: update ? "update" : "install", result, failures, json: options.json === true });
+    throw new InstallFailedError(failures, { result });
+  }
+
   printInstallResult(result, { update, dryRun: options.dryRun });
   return result;
+}
+
+/**
+ * A step that reported failure through the installer's returned result makes the whole run fail: what was applied
+ * and what was not (from the receipts), the backups that were taken and how to recover. The diagnostic itself
+ * (operation and reason) is the message of the error the caller throws afterwards.
+ */
+function reportInstallFailure({ command, result, failures, json }) {
+  const { applied, notApplied } = describeInstallEffects(result);
+  process.exitCode = 1;
+  if (json) {
+    printJson({
+      ok: false,
+      status: "failed",
+      command,
+      failed: failures.map((failure) => ({ operation: failure.label, state: failure.state, reason: failure.detail })),
+      exitCode: 1,
+      applied,
+      notApplied,
+      backups: result.backups,
+      recovery: installRecoveryLines(result)
+    });
+    return;
+  }
+  console.log(`${command} failed: ${failures.map((failure) => failure.label).join(", ")}`);
+  console.log(`Applied: ${applied.join(", ") || "nothing"}`);
+  console.log(`Not applied: ${notApplied.join(", ") || "nothing"}`);
+  for (const line of installRecoveryLines(result)) console.log(line);
 }
 
 export async function runGlobalSetup(options, packageManifest, packageRoot) {
@@ -89,16 +132,29 @@ export async function runGlobalSetup(options, packageManifest, packageRoot) {
     simple: options.simple
   });
 
-  await recordSetupHistory(homeDir, {
-    cliVersion: packageManifest.version,
-    options,
-    outcome,
-    checksBefore,
-    packageRoot,
-    workspaceRoot: options.cwd
-  });
+  const failures = options.dryRun || outcome.cancelled ? [] : collectInstallFailures(outcome.result);
+
+  // A run stopped by the preflight wrote nothing, not even a history line.
+  if (!(failures.length > 0 && blockedBeforeWrite(outcome.result))) {
+    await recordSetupHistory(homeDir, {
+      cliVersion: packageManifest.version,
+      options,
+      outcome,
+      checksBefore,
+      packageRoot,
+      workspaceRoot: options.cwd,
+      failures
+    });
+  }
 
   if (outcome.cancelled) return outcome;
+
+  if (failures.length > 0) {
+    // The guided and yes-flag flows report the failure themselves, with the steps they did not reach.
+    if (options.deferFailureReport === true) process.exitCode = 1;
+    else reportInstallFailure({ command: "setup", result: outcome.result, failures, json: options.json === true });
+    throw new InstallFailedError(failures, outcome);
+  }
 
   if (!outcome.usedWizard) {
     printInstallResult(outcome.result, { update: false, dryRun: options.dryRun, command: "setup" });
@@ -326,6 +382,9 @@ function printSyncRepairSummary(result, { dryRun = false } = {}) {
   console.log(`  Sections repaired: ${result.configsRepaired.length}`);
   console.log(`${dryRun ? "Backups planned" : "Backups"}: ${result.backups.length}`);
 
+  const componentStep = result.integrations?.components;
+  if (componentStep) console.log(`Component files not written: ${componentStep.reason}`);
+
   if (dryRun && result.repairs?.length) {
     for (const repair of result.repairs) {
       console.log(`  - [${repair.status.toUpperCase()}] ${repair.name}`);
@@ -357,6 +416,9 @@ function printInstallResult(result, { update = false, dryRun = false, command = 
   console.log(`Configs updated: ${result.configsUpdated.length}`);
   console.log(`Configs unchanged: ${result.configsUnchanged.length}`);
   console.log(`${dryRun ? "Backups planned" : "Backups"}: ${result.backups.length}`);
+
+  const componentStep = result.integrations?.components;
+  if (update && componentStep) console.log(`Component files not written: ${componentStep.reason}`);
 
   if (dryRun) {
     if (result.repairs?.length) {

@@ -13,7 +13,7 @@ import { createFakeRunner } from './helpers/fake-connection-runner.js';
 import { createProviderConnections } from '../src/global/provider-connections/service.js';
 import { runGlobalSetup } from '../src/global/global-cli.js';
 import { runSetupBootstrap } from '../src/global/team/setup-bootstrap.js';
-import { buildSetupChangePreview, changeSummary, formatChangePreview, matchesPredicted } from '../src/global/team/setup-change-preview.js';
+import { buildSetupChangePreview, changeSummary, confirmationQuestion, formatChangePreview, matchesPredicted } from '../src/global/team/setup-change-preview.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { resolveProjectRoot } from '../src/global/architect/architect-store.js';
 import { applyClaudeKit } from '../src/global/hosts/claude-kit.js';
@@ -171,7 +171,7 @@ function agreement(preview, before, after) {
   for (const path of new Set([...before.keys(), ...after.keys()])) {
     if (before.get(path) !== after.get(path)) changed.push({ path, created: !before.has(path), removed: !after.has(path) });
   }
-  const writes = preview.entries.filter(entry => entry.action !== 'keep');
+  const writes = preview.entries.filter(entry => entry.action !== 'keep' && entry.action !== 'conflict');
   const covers = (entry, path) => matchesPredicted(entry.path, path) || (entry.linkTarget && matchesPredicted(entry.linkTarget, path));
   for (const change of changed) {
     if (change.removed) { problems.push(`removed: ${change.path}`); continue; }
@@ -183,7 +183,7 @@ function agreement(preview, before, after) {
   for (const entry of writes) {
     if (!changed.some(change => covers(entry, change.path))) problems.push(`announced ${entry.action} but unchanged: ${entry.path}`);
   }
-  for (const entry of preview.entries.filter(item => item.action === 'keep')) {
+  for (const entry of preview.entries.filter(item => item.action === 'keep' || item.action === 'conflict')) {
     if (changed.some(change => change.path === entry.path)) problems.push(`announced keep but changed: ${entry.path}`);
   }
   return problems;
@@ -495,12 +495,11 @@ const cliIn = (w, args) => spawnSync(process.execPath, [bin, ...args], {
 });
 const shortOf = (w, path) => path.replace(`${w.home}/`, '~/');
 
-test('B1 a component file that is a link to your own file is announced as replaced with its real target and no backup, named in the confirmation and the JSON, and the apply does exactly that', { skip: skipWindows }, async () => {
+test('B1 a component file that is a link to your own file is a conflict that will not be written: named with its resolution, not a replace, absent from the confirmation, and the apply leaves link and target untouched', { skip: skipWindows }, async () => {
   const w = await world({ codex: true });
   const first = await guided(w, { answers: ['codex'] });
   assert.equal(first.exitCode, 0, first.errors + first.text);
   const asset = join(w.home, '.harness/components/orchestrator/orchestrator.md');
-  const shipped = await readFile(asset, 'utf8');
   const mine = join(w.extra, 'my-own-rules.md');
   const rules = '# my own rules, not a Kairo file\n';
   await put(mine, rules);
@@ -508,44 +507,47 @@ test('B1 a component file that is a link to your own file is announced as replac
   await symlink(mine, asset);
   const preview = await previewFor(w, ['codex']);
   const entry = find(preview, asset);
-  assert.equal(entry.action, 'replace');
+  assert.equal(entry.action, 'conflict');
   assert.equal(entry.owner, 'foreign');
-  assert.equal(entry.linkTarget, mine);
-  assert.equal(entry.backup, null);
-  assert.match(entry.note, new RegExp(`symbolic link[^;]*to ${mine.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
-  assert.match(entry.note, /the content of [^;]*my-own-rules\.md will be overwritten/);
-  assert.match(entry.note, /no backup is taken/);
-  assert.equal(preview.counts.replace, 1);
-  // The Review names it and the question names it; declining writes nothing.
+  assert.deepEqual(entry.components, ['orchestrator']);
+  assert.match(entry.note, /symbolic link: it is not written, replaced or followed\. Setup fails on it before writing anything, so no other file is written either, not even for components without a link/);
+  assert.match(entry.note, /remove or replace the link with a regular file or directory, then run kairo setup again/);
+  assert.equal(entry.link, undefined, 'the link is not followed, so no landing place is announced');
+  assert.equal(preview.counts.replace, 0, 'nothing is replaced');
+  assert.equal(preview.counts.conflict, 1);
+  assert.equal(actionsOf(preview, 'replace').length, 0);
+  // The Review lists it under its own group and never as a replace; the question announces no overwrite.
   const before = await tree(w.roots);
   const declined = await guided(w, { answers: ['codex'], confirmAnswer: 'n' });
-  assert.match(declined.text, new RegExp(`Will replace[^\\n]*: 1 file\\(s\\)\\n {4}~/\\.harness/components/orchestrator/orchestrator\\.md {2}\\(not Kairo's;[^\\n]*my-own-rules\\.md will be overwritten[^\\n]*no backup is taken`));
-  assert.match(declined.asked.at(-1), /^Apply these changes, including replacing 1 existing file\(s\) listed under "Will replace", 1 of them content of yours or of another tool, or behind a symbolic link \(~\/\.harness\/components\/orchestrator\/orchestrator\.md -> [^)]*my-own-rules\.md\)\? \[y\/N\]/);
+  assert.match(declined.text, /Will not be written \(conflict: a symbolic link is never written through or replaced\): 1 path\(s\)\n {4}~\/\.harness\/components\/orchestrator\/orchestrator\.md {2}\(not Kairo's; symbolic link: it is not written/);
+  assert.match(declined.text, /Will replace: none/);
+  assert.doesNotMatch(declined.text, /will be overwritten/);
+  assert.equal(declined.asked.at(-1), 'Apply these changes? [y/N] (type y or yes to apply; Enter cancels): ');
   assert.deepEqual(await tree(w.roots), before, 'declining writes nothing');
-  // The JSON report carries the entry, the real target and the warning.
+  // The JSON report carries the conflict and never the content of the target.
   const json = changeSummary(preview).entries.find(item => item.path === '~/.harness/components/orchestrator/orchestrator.md');
-  assert.equal(json.action, 'replace');
+  assert.equal(json.action, 'conflict');
   assert.equal(json.owner, 'foreign');
-  assert.equal(json.linkTarget, mine);
-  assert.match(json.warning, /will be overwritten/);
   const cli = cliIn(w, ['setup', '--dry-run', '--json']);
   assert.equal(cli.status, 0, cli.stderr + cli.stdout);
-  const printed = JSON.parse(cli.stdout.trim().split('\n').at(-1)).changes.entries.find(item => item.path === '~/.harness/components/orchestrator/orchestrator.md');
-  assert.equal(printed.linkTarget, mine);
-  assert.match(printed.warning, /no backup is taken/);
+  const printed = JSON.parse(cli.stdout.trim().split('\n').at(-1)).changes;
+  assert.equal(printed.entries.find(item => item.path === '~/.harness/components/orchestrator/orchestrator.md').action, 'conflict');
+  assert.equal(printed.counts.conflict, 1);
+  assert.ok(!cli.stdout.includes(rules.trim()));
   assert.deepEqual(await tree(w.roots), before, 'the previews wrote nothing');
-  // Apply with an explicit yes: the target is overwritten through the link, exactly as announced, and no copy of your text exists.
-  assert.deepEqual(filesWith(before, rules), [mine]);
+  // Apply with an explicit yes: the run fails, nothing changes at the link, and the prediction agrees with the tree
+  // (the state file is announced as not updated, because the failed run records no installation).
   const run = await guided(w, { answers: ['codex'] });
-  assert.equal(run.exitCode, 0, run.errors + run.text);
+  assert.equal(run.exitCode, 1, run.errors + run.text);
   const after = await tree(w.roots);
   assert.deepEqual(agreement(preview, before, after), []);
   assert.ok((await lstat(asset)).isSymbolicLink(), 'the link stays a link');
-  assert.equal(sha(await readFile(mine, 'utf8')), sha(shipped), 'the target now holds the Kairo copy');
-  assert.deepEqual(filesWith(after, rules), [], 'as announced, no backup of your text exists');
+  assert.equal(await readlink(asset), mine);
+  assert.equal(await readFile(mine, 'utf8'), rules, 'the target keeps its bytes');
+  assert.deepEqual(filesWith(after, rules), [mine]);
 });
 
-test('B1 a component directory that is a link to your own directory is announced for each file it overwrites, and the apply agrees', { skip: skipWindows }, async () => {
+test('B1 a component directory that is a link is a conflict named once, and the apply leaves the link and the directory it points to untouched', { skip: skipWindows }, async () => {
   const w = await world({ codex: true });
   const first = await guided(w, { answers: ['codex'] });
   assert.equal(first.exitCode, 0, first.errors + first.text);
@@ -557,17 +559,19 @@ test('B1 a component directory that is a link to your own directory is announced
   await rm(dir, { recursive: true });
   await symlink(mineDir, dir);
   const preview = await previewFor(w, ['codex']);
-  const entry = find(preview, join(dir, 'orchestrator.md'));
-  assert.equal(entry.action, 'replace');
+  const entry = find(preview, dir);
+  assert.equal(entry.action, 'conflict');
   assert.equal(entry.owner, 'foreign');
-  assert.equal(entry.linkTarget, editedFile);
-  assert.match(entry.note, /a directory in its path is a symbolic link/);
-  assert.match(entry.note, /no backup is taken/);
+  assert.equal(actionsOf(preview, 'conflict').length, 1, 'one entry for the link, not one per file');
+  assert.equal(find(preview, join(dir, 'orchestrator.md')), undefined);
+  assert.equal(actionsOf(preview, 'replace').length, 0);
   const before = await tree(w.roots);
   const run = await guided(w, { answers: ['codex'] });
-  assert.equal(run.exitCode, 0, run.errors + run.text);
-  assert.deepEqual(agreement(preview, before, await tree(w.roots)), []);
-  assert.doesNotMatch(await readFile(editedFile, 'utf8'), /my edits inside/);
+  assert.equal(run.exitCode, 1, run.errors + run.text);
+  const after = await tree(w.roots);
+  assert.deepEqual(agreement(preview, before, after), []);
+  for (const [path, signature] of before) if (path === dir || path.startsWith(`${mineDir}/`)) assert.equal(after.get(path), signature, path);
+  assert.equal(await readFile(editedFile, 'utf8'), 'my edits inside my own directory\n');
 });
 
 test('B1 an SDD skill file that is a link is kept by the apply, and the preview says keep', { skip: skipWindows }, async () => {
@@ -696,31 +700,19 @@ test('B1 a Codex hooks file that is a link is a replace entry naming the link, i
   assert.equal(await readFile((await realBackups(w, preview, entry))[0], 'utf8'), FOREIGN_HOOKS);
 });
 
-test('B1 the confirmation names each replaced foreign or linked path up to three, then counts the rest', { skip: skipWindows }, async () => {
-  const w = await world({ codex: true });
-  const first = await guided(w, { answers: ['codex'] });
-  assert.equal(first.exitCode, 0, first.errors + first.text);
-  const root = join(w.home, '.harness/components');
-  const files = [];
-  for (const name of await readdir(root, { recursive: true })) if ((await lstat(join(root, name))).isFile()) files.push(join(root, name));
-  const names = files.slice(0, 5);
-  assert.ok(names.length >= 4, 'the components have enough files for this case');
-  for (const [index, file] of names.entries()) {
-    const mine = join(w.extra, `mine-${index}.md`);
-    await put(mine, `mine ${index}\n`);
-    await rm(file);
-    await symlink(mine, file);
-  }
-  const declined = await guided(w, { answers: ['codex'], confirmAnswer: 'n' });
-  const question = declined.asked.at(-1);
-  assert.match(question, new RegExp(`replacing ${names.length} existing file\\(s\\) listed under "Will replace", ${names.length} of them`));
+test('B1 the confirmation names each replaced foreign or linked path up to three, then counts the rest', async () => {
+  const entries = Array.from({ length: 5 }, (_, index) => ({
+    kind: 'file', action: 'replace', owner: 'foreign', path: `/h/.config/tool/file-${index}`, linkTarget: `/mine/file-${index}`, link: { via: `/h/.config/tool/file-${index}` }
+  }));
+  const question = confirmationQuestion({ entries, homeDir: '/h', projectRoot: null });
+  assert.match(question, /replacing 5 existing file\(s\) listed under "Will replace", 5 of them/);
   assert.equal((question.match(/ -> /g) ?? []).length, 3, 'three paths are named');
-  assert.match(question, new RegExp(`and ${names.length - 3} more \\(the full list: kairo setup --dry-run --verbose\\)`));
+  assert.match(question, /and 2 more \(the full list: kairo setup --dry-run --verbose\)/);
 });
 
 // ------------------------------------------------------------------ a link above the home never hides a link below it
 
-test('B1 a link above the home does not hide a component directory that is a link to your own directory', { skip: skipWindows }, async () => {
+test('B1 a link above the home does not hide a component directory that is a link to your own directory: it is a conflict', { skip: skipWindows }, async () => {
   const w = await world({ codex: true, alias: 'link' });
   assert.notEqual(await realpath(w.home), w.home, 'the home is reached through an alias');
   const first = await guided(w, { answers: ['codex'] });
@@ -733,27 +725,21 @@ test('B1 a link above the home does not hide a component directory that is a lin
   await writeFile(mine, rules);
   await rm(dir, { recursive: true });
   await symlink(mineDir, dir);
-  const asset = join(dir, 'orchestrator.md');
   const preview = await previewFor(w, ['codex']);
-  const entry = find(preview, asset);
-  assert.equal(entry.action, 'replace');
+  const entry = find(preview, dir);
+  assert.equal(entry.action, 'conflict');
   assert.equal(entry.owner, 'foreign');
-  assert.equal(entry.linkTarget, mine);
-  assert.match(entry.note, /a directory in its path is a symbolic link/);
-  assert.match(entry.note, /the content of [^;]*my-orchestrator\/orchestrator\.md will be overwritten/);
-  assert.match(entry.note, /no backup is taken/);
-  assert.equal(changeSummary(preview).entries.find(item => item.path === '~/.harness/components/orchestrator/orchestrator.md').linkTarget, mine);
+  assert.equal(changeSummary(preview).entries.find(item => item.path === '~/.harness/components/orchestrator').action, 'conflict');
   const before = await tree(w.roots);
   const declined = await guided(w, { answers: ['codex'], confirmAnswer: 'n' });
-  assert.match(declined.asked.at(-1), /^Apply these changes, including replacing 1 existing file\(s\) listed under "Will replace", 1 of them [^(]*\(~\/\.harness\/components\/orchestrator\/orchestrator\.md -> [^)]*my-orchestrator\/orchestrator\.md\)\? \[y\/N\]/);
+  assert.equal(declined.asked.at(-1), 'Apply these changes? [y/N] (type y or yes to apply; Enter cancels): ');
   assert.deepEqual(await tree(w.roots), before, 'declining writes nothing');
-  assert.deepEqual(filesWith(before, rules), [mine]);
   const run = await guided(w, { answers: ['codex'] });
-  assert.equal(run.exitCode, 0, run.errors + run.text);
+  assert.equal(run.exitCode, 1, run.errors + run.text);
   const after = await tree(w.roots);
   assert.deepEqual(agreement(preview, before, after), []);
-  assert.doesNotMatch(await readFile(mine, 'utf8'), /my own rules/, 'the target was overwritten, as announced');
-  assert.deepEqual(filesWith(after, rules), [], 'as announced, no backup of your text exists');
+  assert.equal(await readFile(mine, 'utf8'), rules, 'the target was not touched');
+  assert.deepEqual(filesWith(after, rules), [mine]);
 });
 
 test('B1 a home reached through a link, or through the system temp path, with no link below it marks nothing as foreign and adds no warning', { skip: skipWindows }, async () => {
@@ -772,27 +758,23 @@ test('B1 a home reached through a link, or through the system temp path, with no
   }
 });
 
-test('B1 a component file that is a link to a path that does not exist yet is announced as created through the link', { skip: skipWindows }, async () => {
+test('B1 a component file that is a link to a path that does not exist yet is a conflict: nothing is created through the link', { skip: skipWindows }, async () => {
   const w = await world({ codex: true, alias: 'link' });
   const first = await guided(w, { answers: ['codex'] });
   assert.equal(first.exitCode, 0, first.errors + first.text);
   const asset = join(w.home, '.harness/components/orchestrator/orchestrator.md');
-  const shipped = await readFile(asset, 'utf8');
   const missing = join(w.extra, 'not-there-yet.md');
   await rm(asset);
   await symlink(missing, asset);
   const preview = await previewFor(w, ['codex']);
-  const entry = find(preview, asset);
-  assert.equal(entry.action, 'create', 'nothing exists at the end of the link, so nothing is overwritten');
-  assert.equal(entry.owner, 'foreign');
-  assert.equal(entry.linkTarget, missing);
-  assert.match(entry.note, /the link points to nothing; [^;]*not-there-yet\.md will be created through it/);
+  assert.equal(find(preview, asset).action, 'conflict', 'a link that points to nothing is left alone too');
   const before = await tree(w.roots);
   const run = await guided(w, { answers: ['codex'] });
-  assert.equal(run.exitCode, 0, run.errors + run.text);
+  assert.equal(run.exitCode, 1, run.errors + run.text);
   assert.deepEqual(agreement(preview, before, await tree(w.roots)), []);
-  assert.equal(await readFile(missing, 'utf8'), shipped, 'the target was created through the link, as announced');
+  assert.equal(existsSync(missing), false, 'the target was not created through the link');
   assert.ok((await lstat(asset)).isSymbolicLink());
+  assert.equal(await readlink(asset), missing);
 });
 
 test('B2 no sentence in the guides tells you to restore a beside-file, SDD or component backup with the rollback command', async () => {

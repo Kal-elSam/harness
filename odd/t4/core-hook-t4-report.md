@@ -972,7 +972,7 @@ No place found that overwrites or deletes foreign content without a backup and w
 
 1. `src/global/managed-config-adapter.js` lines 50 to 52 and 68 (`readFile` and `writeFile` on `plan.configPath`) write through a symbolic link: the target file (possibly outside the home, for example a dotfiles repository) gets the managed block; the link stays. A backup of the target content is taken (`~/.harness/backups`). Reproduction: test F6 (link `~/.codex/AGENTS.md` to another directory, run setup). The preview names the target.
 2. `src/global/hosts/codex-pacing-config.js` line 42 (`writeAtomicText` renames over the path): when `~/.codex/hooks.json` is a symbolic link, the link itself is replaced by a regular file with the merged content, and the file it pointed to stops being updated. A backup is taken. Reproduction: test F6. The preview says "the link itself is replaced by a regular file".
-3. `src/global/component-installer.js` (`installComponentAssets` passes `shouldRepair: () => true`, writes at the end of `installComponentFiles`): a Kairo component copy under `~/.harness/components` that you edited is replaced with no backup. Reproduction: test C2. The preview lists it under will replace with "no backup is taken". These files are Kairo's own location.
+3. `src/global/component-installer.js` (`installComponentAssets` passes `shouldRepair: () => true`, writes at the end of `installComponentFiles`): a Kairo component copy under `~/.harness/components` that you edited is replaced with no backup. Reproduction: test C2. The preview lists it under will replace with "no backup is taken". These files are Kairo's own location. (Still true for a regular file. A symbolic link at or on the way to a component file is no longer written through: see Release hardening.)
 4. The installer, kit and roles steps use three different backup places (`~/.harness/backups`, next to the file, `~/.harness/integrations/sdd-core/backups`). `kairo rollback` covers only the first. It restores the managed instruction files, the Codex hook file and the OpenCode plugin (test X1), and does not cover: kit agent files, the kit part of CLAUDE.md, `roles.json` and role files (backup next to the file), SDD skill backups (restore with `kairo components rollback sdd-core --receipt ID`), the component copies (no backup), and it does not delete files a failed run created.
 5. On a first install the kit finds `~/.claude/CLAUDE.md` already created by the managed adapter, so it keeps a `.kairo-backup.<stamp>` copy of a Kairo-written file (listed by the preview as a backup).
 6. When a step cannot be planned (invalid `hooks.json`), the guided flow stops at the Review with the existing error (the dry-run installer throws) and the new list is not printed; the off-terminal preview prints "Could not be planned". Behavior before this unit.
@@ -1008,7 +1008,7 @@ No installer, kit, router or roles step was changed; only what the preview and t
 
 | Item | Rule implemented | Test |
 | --- | --- | --- |
-| B1 | For every file the apply writes (all groups), the preview resolves where the write really lands with `lstat` and `readlink`, following links that do not exist yet. A link at the path, or in a directory of its path below the home or project, is reported. When a whole-file write lands outside the Kairo home or outside the directory the entry belongs to, the entry is `replace`, owner `foreign`, with the real target, "the content of TARGET will be overwritten" and whether a backup is taken ("no backup is taken" for component copies). Entries behind a link also carry `linkTarget` and `warning` (shortened in the Review and the JSON). | B1 component file link (hashes before and after: target held `rules`, then the shipped copy; no copy of the text exists after), B1 component directory link, B1 kit file link (kept) and kit directory link (replace, backup beside it where the link leads) |
+| B1 (component rows superseded by Release hardening: a linked component path is now a conflict that is never written) | For every file the apply writes (all groups), the preview resolves where the write really lands with `lstat` and `readlink`, following links that do not exist yet. A link at the path, or in a directory of its path below the home or project, is reported. When a whole-file write lands outside the Kairo home or outside the directory the entry belongs to, the entry is `replace`, owner `foreign`, with the real target, "the content of TARGET will be overwritten" and whether a backup is taken ("no backup is taken" for component copies). Entries behind a link also carry `linkTarget` and `warning` (shortened in the Review and the JSON). | B1 component file link (hashes before and after: target held `rules`, then the shipped copy; no copy of the text exists after), B1 component directory link, B1 kit file link (kept) and kit directory link (replace, backup beside it where the link leads) |
 | B1, SDD | SDD skill files already stop at `assertSafePathChain`: a linked file or linked directory is `keep`, owner `foreign`, "not written". Unchanged. | B1 SDD skill file link: preview keep, apply leaves link and target as they were |
 | B1, kit file | `planClaudeKit` already reads a linked file as foreign (`skip-foreign`): keep. Unchanged. | B1 kit test, first half |
 | B1, other groups | Same generic pass: instruction files keep `modify` with "symbolic link to REAL: the target is written through the link" (or the linked-directory wording), roles and state files get the same note. | F6 (existing) |
@@ -1020,7 +1020,7 @@ No installer, kit, router or roles step was changed; only what the preview and t
 
 RED: with the new tests and the old modules, `node --test test/setup-change-preview.test.js` ran 34 tests: 26 passed and 8 failed (F6 hooks expectation, the five B1 tests for component file, component directory, kit directory, OpenCode and Codex hooks links, the confirmation limit test, and B2). The SDD link test, the kit file link, R1, R2, X1 and A2 passed already because the existing behavior or the strengthened comparison agreed. GREEN: 34 of 34. Existing `test/setup-guided.test.js` and `test/setup-bootstrap.test.js` unchanged and green (76 of 76 with the preview file); `test/claude-kit.test.js`, `test/run-cli.test.js`, `test/cli-help.test.js`: 34 of 34.
 
-Printed for the B1 input (`components/orchestrator/orchestrator.md` linked to a file of the user; the real run used a temporary home):
+Superseded by Release hardening for component links (they are now a conflict, never an overwrite). Printed for the B1 input at the time (`components/orchestrator/orchestrator.md` linked to a file of the user; the real run used a temporary home):
 
 ```text
 Will replace (the whole existing file is replaced): 1 file(s)
@@ -1034,7 +1034,7 @@ Write through a link, per group:
 
 | Group | Can a write land through a link | What the preview says |
 | --- | --- | --- |
-| Component assets | yes, final or directory link (`writeFile`, always called) | replace, foreign when outside, real target, no backup; identical bytes through a link stay keep |
+| Component assets | before Release hardening: yes, final or directory link (`writeFile`, always called); now: never, the component with a link is not written | before: replace, foreign when outside, real target, no backup; now: conflict, will not be written, with the manual resolution |
 | SDD skills | no: the plan refuses a linked file or directory | keep, foreign, "not written" |
 | Kit agent and command files | final link: no (skip-foreign); directory link: yes (the real file is moved aside and rewritten there) | keep for a final link; replace with the real target and a backup beside it for a directory link |
 | Claude kit CLAUDE.md | final link: no (skip-foreign) | keep |
@@ -1042,11 +1042,13 @@ Write through a link, per group:
 | Codex hooks file, OpenCode plugin | the link itself is replaced; the target stays | replace, link named, target unchanged, backup |
 | Roles files, state, history, key | through a link, with the generic note | note names the real target; project roles files by a linked final path are refused by the existing code (`Refusing symlink`), not exercised here |
 
-Not proven: instruction files, roles files, state, history and key with a link in a directory component were not exercised with their own tests (the generic pass covers them); links that point inside the Kairo home are described but never classified as foreign; a dangling link at a component path is described in the note but not covered by a test; Windows junctions and directory symlinks; the earlier fixture table above still lists the hooks link as `modify` and the instruction link note without shortened paths: both are superseded by this batch. A backup beside a linked kit directory is shown at the path inside the home in the backup list (the file really lands where the link leads), as the entry's note says.
+Not proven: instruction files, roles files, state, history and key with a link in a directory component were not exercised with their own tests (the generic pass covers them); links that point inside the Kairo home are described but never classified as foreign; a dangling link at a component path was described in the note but not covered by a test (now a conflict, covered by `test/installer-hardening.test.js`); Windows junctions and directory symlinks; the earlier fixture table above still lists the hooks link as `modify` and the instruction link note without shortened paths: both are superseded by this batch. A backup beside a linked kit directory is shown at the path inside the home in the backup list (the file really lands where the link leads), as the entry's note says.
 
 ### Second correction (link above the home hid a link below it)
 
-Cause: `landing` recorded a link only on its first walk, and a link above the home (an alias of the home or of the temp directory) switched recording off for every later link. A component directory linked outside was then shown as Kairo's replace with no target and no warning. Fix in `src/global/team/setup-change-preview.js`: the base (home or project root) is resolved to its canonical path once and each written path is walked component by component below it, recording the first link and following all of them. The landing place is compared with the canonical home and the canonical entry directory. One walk serves every group and the project files (`annotateLinks` uses it for all entries; home and project entries pick their own base). A link above the home is never reported. A link that points to nothing yet is now announced as `create` ("the link points to nothing; TARGET will be created through it"), because nothing is overwritten.
+Note: the component-link outcomes below (replace, create through a link, the printed confirmation) are superseded by the Release hardening section: a linked component path is now a conflict that is never written. The link walk itself (a link above the home is not reported) is unchanged for every other entry.
+
+Cause: `landing` recorded a link only on its first walk, and a link above the home (an alias of the home or of the temp directory) switched recording off for every later link. A component directory linked outside was then shown as Kairo's replace with no target and no warning. Fix in `src/global/team/setup-change-preview.js`: the base (home or project root) is resolved to its canonical path once and each written path is walked component by component below it, recording the first link and following all of them. The landing place is compared with the canonical home and the canonical entry directory. One walk serves every group and the project files (`annotateLinks` uses it for all entries; home and project entries pick their own base). A link above the home is never reported. A link that points to nothing yet was announced as `create` ("the link points to nothing; TARGET will be created through it"), because nothing is overwritten. (Superseded by Release hardening: a link that points to nothing is a conflict, nothing is created through it.)
 
 Tests (`test/setup-change-preview.test.js`, 37 tests): home reached through an alias that is a link, component directory linked outside (replace, foreign, real target, no backup, named in the confirmation, apply compared by hash and by the tree agreement); the same alias, and the system temp path as spelled by the system, with no link below: nothing foreign, no warning, plain confirmation; a link to a missing path (create through the link, target created by the apply).
 
@@ -1062,9 +1064,206 @@ Apply these changes, including replacing 1 existing file(s) listed under "Will r
 
 Not proven: Windows junctions; a link chain longer than 40 hops (the walk gives up and reports the path itself); the alias cases were exercised for the component group only (the walk is shared by all groups, and the project-root base follows the same code path without its own alias test).
 
+## Release hardening: component links and nested failure receipts
+
+Spec (decision by Sam, OD-MVP-RELEASE-HARDENING APPROVED): A, a symbolic link at or on the way to a component file is never overwritten, followed or replaced, even with `--yes`; it is identified without following it, the conflict is reported, link and target stay as they were, resolution is manual, no link manager. B, an installer cannot declare success when a mandatory step failed: a nested failed receipt gives a failed global result, non-zero exit, a diagnostic naming the operation, no success message and no successful install recorded; a partial modification is reported with what was applied and how to recover; reuse the existing backup and rollback.
+
+### Rules implemented
+
+- A. `src/global/component-installer.js`: `findComponentLink(rootDir, relativePath)` walks `components`, each directory down to the file and the file itself with `lstat` (links never followed; a link to nothing counts). `installComponentFiles` runs it for every asset file of a component before any write; if a link is found, the whole component is skipped (no `mkdir`, no write, nothing deleted) and `{ component, path }` is pushed to the optional `conflicts` list. Components without a link were installed as before (superseded: the Correction batch preflight now writes nothing at all when any link exists). No option to follow, no prompt, no fix.
+- A, result. `src/global/global-installer.js`: `installGlobalHarness` and `syncGlobalHarness` add `result.integrations.components = { status: "failed", reason, conflicts[{component, path, resolution}], installed[], notInstalled[] }` only when there is a conflict (a clean run has no new key). `reason` names the component, the link path and the one-sentence resolution: remove or replace the link with a regular file or directory, then run kairo setup again. The target content is never read or printed.
+- B. `collectInstallFailures(result)` (exported from `src/global/global-installer.js`) lists every step that reports through a returned status: `integrations.sdd` (SDD skills, status `failed` or `partial`, or `ok: false`) and `integrations.components` (the new link conflict). `InstallFailedError` carries them. `installGlobalHarness` no longer writes `state.json` when any failure exists (a failed run records no installation); `--dry-run` is unaffected.
+- B, setup paths. `runGlobalSetup` (`src/global/global-cli.js`) computes the failures, records history through `recordSetupHistory(..., failures)` (`src/global/history.js`: action `failed`, `failed: [{operation, state, reason}]`, `wrote`, `backupsCreated`; never `applied`), prints nothing of the success summary, and throws `InstallFailedError` (the CLI prints `kairo: <diagnostic>`, exit 1). With `deferFailureReport` (passed by the bootstrap) it leaves the report to the caller. `runHarnessSetup` (`src/global/setup.js`) stores no pending key and renders no wizard success when a failure exists. `runSetupBootstrap` (`src/global/team/setup-bootstrap.js`) throws the same error on every path (yes flag, JSON, guided; before it threw only in the guided flow), accounts the receipts in Applied and Not applied, and prints the backups and the recovery. `runGlobalInstall` (the `install` and `update` commands) fails the same way.
+- B, report. Applied and Not applied come from the returned receipts (`managed harness configuration (N file(s) written, M already current)`, `component files (installed: ...)`, `SDD skills (N of M file(s) written)` for partial; `component files (not installed: ...)`, `SDD skills (failed: reason)`). Then `Backups taken by this run: <paths>` (the real backup paths from the result), and `Recovery: kairo rollback --to <timestamp> --apply restores only the backups under ~/.harness/backups (managed instruction files, the Codex hook file and the OpenCode plugin); it does not delete files this run created. Kit, roles and SDD skill backups are not restored by it (SDD: kairo components rollback sdd-core --receipt <id>).` and `After you fix the cause, run kairo setup again: it repairs only what is still missing.` No new rollback or transaction mechanism.
+- B, JSON. Yes flag path: the existing report (`mode`, `steps`) gains `ok: false`, `status: "failed"`, `failed: { operation, reason }`, `exitCode: 1`, `failures`, `applied`, `notApplied`, `backups`, `recovery`; exit code 1. Explicit-adapter path: one JSON line `{ ok: false, status: "failed", command: "setup", failed: [...], exitCode: 1, applied, notApplied, backups, recovery }`, exit code 1. A thrown failure on the yes flag JSON path also gains `ok`, `status`, `failed`, `exitCode` (additions only). A clean run adds nothing (test C1 pins the keys `mode` and `steps`).
+- Preview. `src/global/team/setup-change-preview.js`: a linked component path is an entry with action `conflict` (owner foreign), one per link (not per file), listed under `Will not be written (conflict: a symbolic link is never written through or replaced)` with the component and the manual resolution; it is absent from the replace group and from the confirmation, which keeps the plain question. Because the run will fail, the state file is announced as `keep` ("not updated: setup fails on the conflict above and records no installation") and the history line as the failed attempt. JSON entries carry `action: "conflict"` and `counts.conflict` (only when present). Other writers (managed instruction files, Codex hooks file, OpenCode plugin, kit, SDD skills) and their preview text are unchanged.
+- Docs: `docs/existing-setups.md`, `docs/getting-started.md`, `docs/cli-reference.md`.
+
+### Test per requirement (`test/installer-hardening.test.js`, 18 tests; temporary home, stub PATH, no network)
+
+| Req | Test |
+| --- | --- |
+| A1 no write, no create, no delete, no replace at or through the link, link and target bytes identical, no backup or temp file beside either; link outside, directory link outside, link inside the Kairo home, link to nothing | A1 (four kinds) through plain setup with the yes flag, comparing a full tree signature, `readlink` and the target bytes |
+| A2 conflict named: component, link path, resolution, no target content; failed outcome | A1 (stdout and stderr), A6 (result fields `integrations.components`) |
+| A2 other components installed and reported | superseded by the Correction batch: with a link conflict nothing is installed (A3, A4) |
+| A guided flow with an explicit yes, explicit-adapter path | A2, A3 |
+| A second run after replacing the link with a regular file succeeds | A5 |
+| A3 no link management | no option exists; nothing to test beyond A1 |
+| A4 preview and documents | `test/setup-change-preview.test.js` B1 tests (conflict, not replace, plain confirmation, JSON, agreement with the tree), `docs` edits |
+| B5 nested failed receipt on the yes flag and the explicit-adapter path: non-zero exit, operation named, no success line, history `failed`, no `state.json`, lists agree with the tree | B1, B3 |
+| B6 applied and not applied lists, real backups, rollback wording | B1, B3 (`assertRecovery`: each named backup exists and holds the original bytes, the printed timestamp is the snapshot directory) |
+| B7 JSON | B2 (yes flag), B3 (explicit adapters) |
+| B8 clean run unchanged; second run converges | C1, C2, C3 (output, history `applied` without `failed`, state present, JSON keys `mode` and `steps`), B4 (second run succeeds and records success on both paths) |
+| B9 link conflict flows through the same path | A1 to A5 |
+| partial receipt | B5 (receipt-level: counts, text, recovery; see Not proven) |
+| guided flow keeps stopping | B6 |
+
+RED and GREEN: the 18 tests against the HEAD sources (with two stub exports so the file loads): 18 tests, 15 failed, 3 passed (C1, C2, C3, the compatibility pins). GREEN: 18 of 18. In `test/setup-change-preview.test.js` five tests changed (below); 37 of 37 pass.
+
+### Failed yes flag run for the link conflict, as printed after the correction batch (temporary home, `kairo setup --yes`, `~/.harness/components/orchestrator/orchestrator.md` is a link to a file of the user; `<tmp>` stands for the temporary directory; exit code 1)
+
+```text
+(stdout, after the plan and the preflight)
+Applied: nothing
+Not applied: managed harness configuration (not written), component files (not installed: orchestrator, sdd-core), SDD skills (not written)
+Backups taken by this run: none (no file was written)
+Recovery: nothing was written, so there is nothing to restore. Remove or replace the symbolic link by hand, then run kairo setup again.
+After you fix the cause, run kairo setup again.
+(stderr)
+harness setup: failed — component files failed: component orchestrator: <tmp>/home/.harness/components/orchestrator/orchestrator.md is a symbolic link and Kairo never writes through or replaces a link. Manual resolution: remove or replace the link with a regular file or directory, then run kairo setup again. No file was written by this run, not even for components without a link.
+```
+
+After it: no `state.json`, no `history.jsonl`, `kairo status` says `State: missing`, link and target unchanged.
+
+### Failed yes flag run for a partial SDD run, as printed after the correction batch (`~/.agents/skills/sdd-spec` exists and is not writable, an existing `~/.codex/AGENTS.md`; exit code 1)
+
+```text
+(stdout)
+Applied: managed harness configuration (1 file(s) written, 0 already current), component files (installed: orchestrator, sdd-core), SDD skills (12 of 18 file(s) written)
+Not applied: SDD skills (partial: EACCES: permission denied, open '<tmp>/home/.agents/skills/sdd-spec/.sdd-write-<hex>.tmp')
+Backups taken by this run: <tmp>/home/.harness/backups/<timestamp>/.codex__AGENTS.md
+Recovery: kairo rollback --to <timestamp> --apply restores the managed instruction files, the Codex hook file and the OpenCode plugin from the backups under ~/.harness/backups; it does not delete files this run created and does not restore SDD skill backups.
+Files this run created (component files, SDD skills) stay in place and the next run takes them over.
+After you fix the cause, run kairo setup again: it repairs what is still missing.
+(stderr)
+harness setup: failed — SDD skills partial: EACCES: permission denied, open '<tmp>/home/.agents/skills/sdd-spec/.sdd-write-<hex>.tmp'
+```
+
+After it: no `state.json` (`kairo status`: `State: missing`), one history line with `action: "failed"`, `failed: [{ operation: "SDD skills", state: "partial", reason }]`, `wrote: true`, the SDD receipt under `~/.harness/integrations/sdd-core/` (the ownership evidence).
+
+(The earlier link-conflict block that showed `Applied: ... component files (installed: sdd-core)` is superseded.)
+
+### Failed yes flag run for the nested receipt (`~/.agents` readable and not writable, no `skills`, an existing `~/.codex/AGENTS.md`; exit code 1)
+
+```text
+(stdout)
+Applied: managed harness configuration (1 file(s) written, 0 already current)
+Not applied: SDD skills (failed: EACCES: permission denied, mkdir '<tmp>/home/.agents/skills')
+Backups taken by this run: <tmp>/home/.harness/backups/2026-11-10T22-58-45-821Z/.codex__AGENTS.md
+Recovery: kairo rollback --to 2026-11-10T22-58-45-821Z --apply restores only the backups under ~/.harness/backups (managed instruction files, the Codex hook file and the OpenCode plugin); it does not delete files this run created. Kit, roles and SDD skill backups are not restored by it (SDD: kairo components rollback sdd-core --receipt <id>).
+After you fix the cause, run kairo setup again: it repairs only what is still missing.
+(stderr)
+harness setup: failed — SDD skills failed: EACCES: permission denied, mkdir '<tmp>/home/.agents/skills'
+```
+
+### Integrations and components that report failure through a returned status
+
+| Step | Where | Handling |
+| --- | --- | --- |
+| SDD skills (`integrations.sdd`, status `failed` or `partial`) | `applySddLifecycle` in `src/global/integrations/sdd-lifecycle.js` | collected by `collectInstallFailures`; failed setup on every path |
+| Component files (`integrations.components`, new, status `failed` on a link conflict) | `installComponentAssets` and `repairComponentAssets` | collected the same way; the component is not written |
+| Managed adapters (`applied.action`), kit, roles, router | throw or are separate steps | unchanged: a throw already failed the step |
+
+`installGlobalHarness` carries only these two nested statuses; the Engram integration is not applied by the installer (it has its own command).
+
+### What the history and the state contain after a failed run
+
+History: one new line, `command: "setup"`, `action: "failed"`, `wrote` true when a config or backup was written, `agents`, `components`, `checksBefore`, `checksAfter`, `backupsCreated` (the real paths) and `failed: [{ operation, state, reason }]`; no `applied` line. State: `~/.harness/state.json` is not created or changed (a prior state stays as it was). The SDD lifecycle record under `~/.harness/integrations/sdd-core/` is still written by that step, as before.
+
+### Existing expectations changed (all in `test/setup-change-preview.test.js`)
+
+| Test | Reason |
+| --- | --- |
+| `agreement` helper | A `conflict` entry is not a write: it is excluded from the writes and checked like a kept path (it must not change). |
+| B1 a component file that is a link to your own file | Was: announced as replace with the real target, overwritten through the link. Now: a conflict, plain confirmation, link and target untouched, exit 1, agreement with the tree. |
+| B1 a component directory that is a link to your own directory | Was: replace per file. Now: one conflict entry for the link, apply fails, directory untouched. |
+| B1 the confirmation names each replaced foreign or linked path up to three, then counts the rest | Component links no longer produce replace entries; the same three-names rule is now checked with `confirmationQuestion` on a synthetic preview. |
+| B1 a link above the home does not hide a component directory that is a link | Same outcome change (conflict), still proves the alias does not hide it. |
+| B1 a component file that is a link to a path that does not exist yet | Was: create through the link. Now: conflict, nothing created. |
+
+No other existing test changed. The MA24 statements made obsolete by this change are marked as superseded above (finding 3, the B1 correction row, the printed B1 block, the per-group table row, the second correction note, the dangling-link remark).
+
+### Correction batch (independent review FAIL, three blockers)
+
+Decision by Sam: a link is never overwritten even with `--yes`; it is identified without being followed; link and target are kept; an installer cannot declare success when a mandatory step failed; a partial change is reported with what was applied and how to recover, reusing the existing backup and rollback.
+
+| Blocker | Rule implemented | Tests |
+| --- | --- | --- |
+| 1 check-then-write race (`src/global/component-installer.js`) | `writeComponentFile`: directories are created one level at a time with a non-recursive `mkdir` and each level is looked at with `lstat` (device and inode kept); the file is written to a temporary file opened with `wx` in the destination directory and moved with `rename`; before the rename the destination and every directory of the chain are looked at again, a link or a changed directory identity is a conflict and the temporary file is removed. Same conflict outcome as the first check. | D1 (file replaced by a link after the check), D2 (directory replaced), D3 (directory replaced after its own check, temporary file removed), D4 (link placed at the final path in the last window: replaced by the rename, target bytes identical), D5 (normal install leaves only the component file) |
+| 2a conflict preflight (`src/global/global-installer.js`) | `findComponentLinkConflicts` runs at the start of `installGlobalHarness`, before the managed configuration, the components, the SDD skills and the state. With a conflict the run returns `integrations.components` with `blockedBeforeWrite`, `installed: []`, `notInstalled` listing every component and the sentence "No file was written by this run, not even for components without a link."; `runGlobalSetup` also writes no history line in that case. The kit and later steps are never reached (the setup throws). This replaces the earlier behavior where components without a link were still installed. | D6 (yes flag and explicit adapters, with a managed file of the user), D7 (guided flow with an explicit yes), A1 to A4 and A6 with a full home tree signature, a new `components-root` link kind |
+| 2b ownership after failures that can only be known after writes began | The failed run writes no state, as before. Evidence is the SDD receipt, which the lifecycle already persists for every run: `withFailedRunEvidence` (installer) tracks again, in the prior SDD state used by the next run, every file that a failed or partial receipt shows as applied and that still has the recorded bytes on disk (a regular file). Nothing marks the installation as complete: no state, history `failed`, non-zero exit, status overall `missing`, and an existing state file stays byte for byte. | D8 (partial run: status `missing`, history failed), D9 (retry: no conflict, every file tracked with the hash on disk, third run changes nothing), D10 (state file byte-identical) |
+| 3 truthful report (`global-installer.js`, `global-cli.js`, `setup-bootstrap.js`) | `describeInstallEffects` builds Applied and Not applied from the adapters, the component files and the nested SDD receipt (component files installed are now listed when SDD fails). `installRecoveryLines` lists top-level backups and the backups recorded in the SDD receipt, each checked with `existsSync`; names `kairo rollback --to <stamp> --apply` only when a harness snapshot exists; names `kairo components rollback sdd-core --receipt <id>` only when sdd-core was installed before the run (the command is refused without it), otherwise prints `copy <backup> to <destination>` per file. | D8, D10, D11 (unit: missing backup not printed, manual restore text, no refused command) |
+
+The promise printed at the end ("run kairo setup again: it repairs what is still missing") is proven for both reproductions: the link conflict writes nothing (A5: fix the link, run again, success) and the partial SDD run converges (D9). The old sentence "repairs only what is still missing" was shortened to "repairs what is still missing".
+
+Advisory: `kairo upgrade` now prints the same `Component files not written: ...` line as `kairo sync` (`printInstallResult`, D12). Open decision with the product owner, not changed here: whether `kairo upgrade` and `kairo sync` should exit non-zero and record a failed history line when a linked component was skipped (they skip the component, so they still behave per component and do not use the preflight).
+
+### Second correction (recheck: blockers 1 and 2 still reproducible in adversarial variants, one misleading preview line)
+
+| Item | Rule implemented | Tests |
+| --- | --- | --- |
+| 1 unsafe adoption on retry (`src/global/global-installer.js`, `withFailedRunEvidence`) | A receipt only points at candidates. A file is adopted only when its path is a destination of the SDD plan of this run (`planSddConfigure`, dry run), its bytes on disk hash to the plan's `canonicalHash` (the packaged canonical copy, never a hash stored in a receipt), it is a regular file, and a failed or partial receipt names it as applied; the receipt must be a regular file (lstat, not a link) inside the SDD integration directory and parse. The planned content was available without editing the SDD modules (the plan already exposes `canonicalHash` and `diskHash`), so the comparison is full, not partial. A forged or stale receipt can only adopt a file already identical to what Kairo installs. | E1 (forged receipt: foreign bytes identical after the retry and two further runs, reported as a conflict, not in the state), E2 (receipt that is a link is ignored; a regular receipt for a byte-identical file adopts it), E3 (a file edited between the failed run and the retry is not adopted and not overwritten), D9 stays green |
+| 2 late parent swap (`src/global/component-installer.js`) | (i) A rename failure after the checks passed is the conflict outcome for that component (same diagnostic and manual resolution), the temporary file is removed by the path it was created under, and the run never reports success. (ii) Immediately before the rename the installer looks again with lstat at the destination, at every directory of the chain (not a link, same device and inode) and at the temporary file (still there, same device and inode as the file it created); any difference is a conflict. | E4 (parent replaced after the last check: conflict, the replacement stays empty), E5 (temporary file moved out and parent replaced by a link before the last check: conflict, outside directory as it was), E6 (temporary file replaced by another file: conflict) |
+| 3 preview on the explicit-adapter path (`src/global/setup.js`, `previewComponentConflict`) | When a component link conflict exists, setup prints before any preview or confirmation `Component link conflict: <reason with link path and manual resolution>` and `Nothing will be written and no confirmation is asked: setup fails on this conflict.` (dry run: `Nothing would be written: an apply would fail on this conflict, with no confirmation asked.`, exit code unchanged), asks no question and returns the failed result, so the caller exits non-zero. Without a conflict the output is unchanged. | E7 (no question, statement printed, no "No managed changes planned", failed result, CLI exit non-zero, dry run exit 0), E8 (clean run asks once and prints no statement) |
+
+Printed for the conflict on the explicit-adapter path (`<tmp>` is the temporary directory):
+
+```text
+Component link conflict: component orchestrator: <tmp>/home/.harness/components/orchestrator/orchestrator.md is a symbolic link and Kairo never writes through or replaces a link. Manual resolution: remove or replace the link with a regular file or directory, then run kairo setup again. No file was written by this run, not even for components without a link.
+Nothing will be written and no confirmation is asked: setup fails on this conflict.
+```
+
+RED: the 8 new tests against the sources before the second correction: 6 failed (E1, E2, E4, E5, E6, E7), 2 passed (E3, E8: compatibility pins). GREEN: 40 of 40 in `test/installer-hardening.test.js`. Output of a plain setup with explicit adapters and no conflict compared before and after the change with a scratch script (home path and timestamps normalized): identical.
+
+Residual limit of item 2, as written in the code and in `docs/existing-setups.md`: a process with write access to the Kairo home that acts between the last check and the rename can still redirect one write. Such a process can already modify the user's files directly, and an existing link is never written through. Closing the window needs directory-descriptor-anchored operations that Node does not provide, so they are not emulated; the race is not closed.
+
+After a successful retry, a further run keeps the installed content unchanged (component files, SDD skills, managed instruction files); receipts, history lines and the state timestamps are rewritten on every run (D9 compares the tree without them).
+
+Not proven in this correction: the guided wizard path of `src/global/clack/setup-wizard.js` asks its own confirmation inside the wizard, before `runHarnessSetup` can look for a conflict; the conflict is then reported by the apply (nothing is written, exit non-zero) but not before that confirmation (the guided bootstrap flow, which is the default interactive path, does show it in its Review). Showing it earlier needs an edit in that file. The late-swap tests use injected hooks, not a real concurrent process.
+
+### Correction batch: RED and GREEN
+
+RED: the new and changed tests against the sources before the change: 32 tests, 22 failed (A1 five kinds, A2 to A6, D1 to D4, D6 to D12), 10 passed (B1 to B4, B6, C1 to C3 and D5). GREEN: 32 of 32. The necessity of the ownership evidence was checked by disabling it: D9 fails with a conflict on the files written by the failed run, and passes again with it.
+
+Residual race window (also in the code comment): a replacement of a directory of the chain between its own check and the final check is detected at the final check (the temporary file may exist inside the replacement for that moment and is removed). A replacement after the final check and before the rename is detected, not prevented: the rename looks for the random temporary name inside the replacement, does not find it and fails (nothing is written there); that last step is not atomic with the check. A link placed at the final path in that window is replaced by the rename and its target is never written. The temporary file name is random (48 bits), not secret from a same-user attacker who can already write the home.
+
+### Correction batch: expectations changed
+
+| Test | Change |
+| --- | --- |
+| A1 (all kinds), A2, A3 | `Applied: nothing`; `Not applied` lists every component (`not installed: orchestrator, sdd-core`); no history line and no state (was: a `failed` history line); the full home tree is identical (was: only the neighbors of the link). |
+| A4 | Was: the component without a link is installed in the same run. Now: it is not installed, nothing is written, the output says so. |
+| A5 | History after the retry is `applied` only (the failed attempt wrote no line). |
+| A6 | `installed: []`, `notInstalled: [orchestrator, sdd-core]`, `blockedBeforeWrite: true`. |
+| B5 | The backup path must exist now (a real file is created), because every named backup is checked. |
+| `assertRecovery` (B1, B3) | The rollback sentence is now "restores the managed instruction files, the Codex hook file and the OpenCode plugin from the backups under ~/.harness/backups". |
+| `test/setup-change-preview.test.js` B1 component file link | The conflict note text. The preview also lists no other write when a conflict exists, and keeps state and history as not updated. |
+
+### Correction batch: what remains not proven
+
+- A real partial SDD receipt is now produced end to end (read-only skill directory; D8, D9, D10), but a failure of the state write itself (disk full while writing `state.json`) was not produced.
+- The ownership evidence covers SDD skill files only. Component files need none (`installComponentAssets` rewrites them on every run). Kit and roles files are separate steps and were not examined.
+- Evidence is accepted only when the file still has the recorded bytes; a skill file that the user edited after the failed run is a conflict on the next run, as designed.
+- Permission-bit tests skip as root and on Windows; the race tests use an injected hook (`setComponentWriteHooksForTests`), not a real concurrent process.
+- `kairo setup` preview ("Summary: No managed changes planned") says no managed change is planned when a link conflict exists, because the preflight stops the plan; the conflict itself is reported by the apply.
+
+### Paths needed outside the surfaces
+
+None for this batch. `src/global/upgrade.js` and `src/global/sync.js` remain unchanged (open decision above).
+
+### Verification (foreground)
+
+- `node --test test/installer-hardening.test.js test/setup-change-preview.test.js test/setup-guided.test.js test/setup-bootstrap.test.js`: all pass.
+- 463 tests over the test files that cover the component installer, the global installer, setup, history, uninstall, sync, upgrade, rollback, preflight, help and CLI invocation: 463 pass, 0 fail.
+
+### Paths needed outside the surfaces
+
+- `src/global/upgrade.js` (`runHarnessUpgrade`, calls `runHarnessSetup`) and `src/global/sync.js` (`runHarnessSync`): a linked component is skipped (never written) there too, and `integrations.components` is in their result, but `kairo upgrade` and `kairo sync` do not turn it into a failed exit or a history `failed` record; `printInstallResult` only prints one extra line `Component files not written: ...`. Doing the same there needs those files.
+- `src/cli.js` runs `runClaudeKitStep` after `runGlobalSetup` on the explicit-adapter path; it is skipped because `runGlobalSetup` throws, so nothing there needed a change.
+
+### Not proven
+
+- (Superseded by the Correction batch: a real partial SDD receipt is now produced end to end.) A real partial SDD receipt (some skill files written, one failed) was not produced end to end; the partial wording, counts and recovery are covered at receipt level (B5). The installer does not persist `state.json` on a partial receipt either, so SDD files a partial run wrote are untracked until the next successful run; the second run's convergence was proven for the failed (not partial) reproduction only.
+- Tests that rely on permission bits are skipped when run as root or on Windows; link tests are skipped on Windows. Symbolic links and junctions on Windows were not exercised.
+- `kairo sync`, `kairo upgrade` and `kairo install` on a linked component: `install` fails like setup (code path shared, covered through the installer result in A6, not through the CLI); sync and upgrade skip the write but keep their old exit code (see above).
+- Real executables, credentials and a real terminal were not used.
+
+Risk: item 2 (security: the installer no longer writes through symbolic links) and item 3 (contract others consume: a setup step that reported failure through its result now exits non-zero on the yes flag, explicit adapters and JSON paths, `history.jsonl` gains `action: "failed"` and `state.json` is not written on a failed run, JSON failure reports gain fields, the preview gains a `conflict` action). Clean runs are pinned unchanged by C1, C2 and C3.
+
 ## Key Learnings
 
 1. `kairo setup` apply steps already expose read-only planners (adapter plans, a component asset dry run, SDD and kit plans), so a change preview needs no new state or installer.
 2. The SDD skills step keeps its backups under `~/.harness/integrations/sdd-core/backups`, so `kairo rollback` does not restore them.
 3. A symbolic `~/.codex/hooks.json` is replaced by a regular file on setup, while a symbolic managed instruction file is written through to its target.
 4. Compare predicted and real changes with a full tree hash that does not follow links, otherwise unannounced writes and link replacements go unnoticed.
+5. A setup step that reports failure through a returned receipt must be turned into a thrown error at the setup entry point, otherwise the success output, history and state are written before the caller can react.

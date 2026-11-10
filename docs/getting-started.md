@@ -76,8 +76,12 @@ Kairo changes are backed up first. `kairo rollback` restores only the backups un
 plugin. Backups kept next to the file (the Claude kit and the roles files) are not restored by it:
 restore them by hand by copying the backup file back over the file. SDD skill backups are not restored
 by it either: use `kairo components rollback sdd-core --receipt <id>`. Kairo's own component copies
-under `~/.harness/components` have no backup. Already have hosts, plugins or tools
-configured? Read [Kairo with an existing setup](existing-setups.md).
+under `~/.harness/components` have no backup. A symbolic link under `~/.harness/components` is never
+overwritten or followed, even when you confirm: the plan lists it under "Will not be written
+(conflict ...)", and setup then fails for that component with the link path and the manual
+resolution (remove or replace the link with a regular file or directory, then run `kairo setup`
+again). That conflict is found before anything is written, so the run writes nothing at all, not even
+the components without a link. Already have hosts, plugins or tools configured? Read [Kairo with an existing setup](existing-setups.md).
 
 ### Step 4: Verify
 
@@ -107,8 +111,13 @@ If a host shows `installed, not signed in`, sign in with that host's own login c
 Running `kairo setup` again is safe. It shows the current state, leaves anything already current
 as it is, and keeps a stored Artificial Analysis key. The preview lists what is already current as
 kept, and as changes only what would really change, plus the few records Kairo rewrites on every
-run (its state, its history and an SDD record), each with the reason. If a run stops part way, setup reports what
-was applied and what was not; run `kairo setup` again and it repairs only what is still missing.
+run (its state, its history and an SDD record), each with the reason. If a run stops part way, or a step reports a failure (for example a conflict with a symbolic link
+or the SDD skills step), setup exits with a non-zero code, never prints `Setup complete`, records the
+attempt as failed in the history and records no installation in the state. It reports what was
+applied and what was not (from every receipt), the backups it took (each one exists) and recovery
+commands that work in the state it leaves (`kairo rollback --to <timestamp> --apply` restores the
+snapshot under `~/.harness/backups`; for SDD skill backups it names the SDD rollback or says which file
+to copy where); run `kairo setup` again after you remove the cause and it repairs what is still missing.
 
 ## Scripts and CI
 
