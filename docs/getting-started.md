@@ -64,10 +64,20 @@ key is discarded.
 
 ### Step 3: Review and apply
 
-Setup prints the plan it would apply, including what is created, updated and left unchanged,
-the steps that will run for your selection, and asks `Apply these changes? [y/N]`. The default is
-no: only `y` or `yes` applies; Enter, end of input or any other answer changes and stores nothing. Existing files
-that Kairo changes are backed up first under `~/.harness/backups`; restore one with `kairo rollback`.
+Setup prints the plan it would apply: the steps that will run for your selection and the files and
+directories it will **create**, **modify** (only Kairo's own managed part; the rest of the file is
+kept), **replace** (the whole existing file) and **keep**, with counts, short paths, the owner and
+the backup of each file that changes. Long lists are summarized per directory; run
+`kairo setup --dry-run --verbose` for every file. Then it asks `Apply these changes? [y/N]`, and when
+the plan replaces existing files the question names how many. The default is no: only `y` or `yes`
+applies; Enter, end of input or any other answer changes and stores nothing. Existing files that
+Kairo changes are backed up first. `kairo rollback` restores only the backups under
+`~/.harness/backups`: those of the managed instruction files, the Codex hook file and the OpenCode
+plugin. Backups kept next to the file (the Claude kit and the roles files) are not restored by it:
+restore them by hand by copying the backup file back over the file. SDD skill backups are not restored
+by it either: use `kairo components rollback sdd-core --receipt <id>`. Kairo's own component copies
+under `~/.harness/components` have no backup. Already have hosts, plugins or tools
+configured? Read [Kairo with an existing setup](existing-setups.md).
 
 ### Step 4: Verify
 
@@ -95,12 +105,14 @@ If a host shows `installed, not signed in`, sign in with that host's own login c
 ## Running setup again
 
 Running `kairo setup` again is safe. It shows the current state, leaves anything already current
-as it is, and keeps a stored Artificial Analysis key. If a run stops part way, setup reports what
+as it is, and keeps a stored Artificial Analysis key. The preview lists what is already current as
+kept, and as changes only what would really change, plus the few records Kairo rewrites on every
+run (its state, its history and an SDD record), each with the reason. If a run stops part way, setup reports what
 was applied and what was not; run `kairo setup` again and it repairs only what is still missing.
 
 ## Scripts and CI
 
-Off a terminal, `kairo setup` only prints a read-only preview (the same Detect facts and the next
-command) and never waits for input. Use `kairo setup --yes` to apply without questions, or
+Off a terminal, `kairo setup` only prints a read-only preview (the same Detect facts, the list of
+files and directories it would change, and the next command) and never waits for input. Use `kairo setup --yes` to apply without questions, or
 `kairo setup --dry-run` to preview. `kairo setup --yes` and the explicit `--adapters` and
 `--components` flags behave as before.

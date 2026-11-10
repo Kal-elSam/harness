@@ -1284,6 +1284,13 @@ Detection runs only the allowlisted version and sign-in status commands of the p
 whose executable was found on PATH, concurrently, with the provider status timeout of 10
 seconds per command (worst case about 20 seconds). It makes no model call and no paid probe.
 Use `--dry-run` to preview without writing, or `--yes` / flags to skip prompts.
+The Review step, the off-terminal preview and `--dry-run` all print the list of files and directories
+the apply would touch: **will create**, **will modify** (only Kairo's managed part), **will replace**
+(whole file, with its backup), **kept**, plus the files that are rewritten on every run and the
+steps whose files cannot be listed in advance. Long lists are summarized per directory; add
+`--verbose` (`kairo setup --dry-run --verbose`) to print every file. `--json` adds a `changes`
+object to the preview report. The confirmation names the number of files that will be replaced.
+Nothing is written before the confirmation. See [Kairo with an existing setup](existing-setups.md).
 The Clack wizard remains in `runHarnessSetup` for programmatic use; the command line never
 reaches it. Use `kairo install` for explicit non-interactive configure in CI and scripts.
 Setup writes Kairo-owned `~/.harness` state and managed adapter sections — not

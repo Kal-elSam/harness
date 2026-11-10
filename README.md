@@ -19,6 +19,9 @@ The standalone terminal UI and Pi host were retired. Bare `kairo` prints a notic
 
 New here? Follow [Getting started](docs/getting-started.md): install, run `kairo setup`
 (Detect, Configure, Review and apply, Verify), then start working with the next command it prints.
+Already use other hosts, plugins or tools? `kairo setup` previews every file it would create, modify,
+replace or keep before it writes anything, and never overwrites configuration it does not own
+silently: see [Kairo with an existing setup](docs/existing-setups.md).
 
 ## Team setup
 
@@ -182,6 +185,7 @@ Setup and repair commands support Kairo's adapter integration; they are not a re
 | Guide | Contents |
 |---|---|
 | [CLI reference](docs/cli-reference.md) | Commands, flags, and JSON output |
+| [Existing setups](docs/existing-setups.md) | What Kairo touches and never touches, the setup preview, cancel, backups and rollback |
 | [Intelligence](docs/intelligence.md) | Routing, context budgets, and cloud consent |
 | [Gentle companion boundary](docs/gentle-companion.md) | Ownership between Kairo and gentle-ai |
 | [MCP servers per project](docs/mcp-per-project.md) | Configure MCP selectively per project for Claude Code and Codex |

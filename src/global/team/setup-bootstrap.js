@@ -17,19 +17,14 @@ import { buildStatusReport } from '../status.js';
 import { buildSetupPreview } from '../clack/setup-preview.js';
 import { collectArtificialAnalysisKey, storePendingKey } from '../setup.js';
 import { HOST_ADAPTER, detectSetupFacts, findOnPath, formatDetectLines, hostReadiness, usableAdapters } from './setup-detect.js';
+import { buildSetupChangePreview, changeSummary, confirmationQuestion, formatChangePreview, routerInstalled } from './setup-change-preview.js';
 
 const chooseAnalyst = 'Choose an analyst: kairo setup --analyst MODEL --yes';
 
 async function installRouter({ homeDir, cwd, env }) {
   const cli = findOnPath('claude', env);
   if (!cli) return 'skipped (claude CLI not on PATH)';
-  try {
-    const installed = JSON.parse(await readFile(join(env.CLAUDE_CONFIG_DIR ?? join(env.HOME ?? homeDir, '.claude'), 'plugins/installed_plugins.json'), 'utf8'));
-    if (installed.plugins?.['kairo-router@kairo']?.some(entry =>
-      entry.scope === 'user' || (['project', 'local'].includes(entry.scope) && entry.projectPath === cwd))) return 'already installed';
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
+  if (await routerInstalled({ homeDir, cwd, env })) return 'already installed';
   for (const args of [['plugin', 'marketplace', 'add', 'Kal-elSam/harness'], ['plugin', 'install', 'kairo-router@kairo']]) {
     execFileSync(cli, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
   }
@@ -48,23 +43,23 @@ async function fingerprint(paths) {
   return out;
 }
 
-function reviewLines({ agents, components, plan, preflight }, steps) {
-  const byAction = {};
-  for (const change of preflight.changes) byAction[change.action] = (byAction[change.action] ?? 0) + 1;
-  const counts = Object.entries(byAction).map(([action, count]) => `${action} ${count}`).join(', ');
-  const lines = [
+function reviewLines({ agents, components }, steps, changes, { full }) {
+  return [
     `  Agents: ${agents.join(', ')}`,
     `  Steps that will run: ${steps.join(', ')}`,
     `  Components: ${components.join(', ') || 'none (core plumbing only)'}`,
-    `  Will change: ${preflight.summary}${counts ? ` (${counts})` : ''}`
+    ...formatChangePreview(changes, { full })
   ];
-  for (const change of preflight.changes.slice(0, 5)) lines.push(`    ${change.action} ${change.target}`);
-  if (preflight.changes.length > 5) lines.push(`    ... and ${preflight.changes.length - 5} more (the full list: kairo setup --dry-run)`);
-  lines.push(`  Kept as it is: ${plan.configsUnchanged.length} agent config file(s) already current`);
-  lines.push(preflight.preserved.length > 0
-    ? `  Kept as it is: your own content outside the managed markers in ${preflight.preserved.map(entry => entry.path).join(', ')}`
-    : '  Kept as it is: no user-owned content detected in the files that would change');
-  return lines;
+}
+
+/** The change list for a selection, from the same planners the apply steps use. Read-only; a step that cannot be planned is listed in the result, not thrown. */
+async function planChanges({ homeDir, projectRoot, cwd, deps, options, env, agents, decision, approved, keyPending, filterHosts }) {
+  return buildSetupChangePreview({
+    homeDir, projectRoot, packageRoot: deps.packageRoot, packageName: deps.manifest?.name, agents, components: options.components ?? null,
+    noDefaultComponents: options.noDefaultComponents === true, workspaceRoot: cwd, claudeEligible: decision.claudeEligible,
+    hostIds: decision.hosts.map(host => host.id), approved: Boolean(approved), analyst: options.analyst ?? null, keyPending, env,
+    hostAdapters: filterHosts ? decision.hosts.map(host => HOST_ADAPTER[host.id]).filter(Boolean) : null
+  });
 }
 
 const INTERRUPTS = new Set(['cancelled', 'input_closed']);
@@ -154,17 +149,20 @@ async function runGuidedSetup({ options, deps, homeDir, env, projectRoot, cwd, a
     const runOptions = { ...options, adapters, interactive: false };
     // Every later step is decided from the confirmed selection, before the apply can create any host directory.
     const decision = decide(runOptions, selected);
-    // The same read-only preview the wizard shows; the per-file listing is `kairo setup --dry-run`.
+    // The same read-only preview the wizard shows: it supplies the configuration files whose content is compared after a failed apply.
     const preview = await buildSetupPreview({
       homeDir, workspaceRoot: cwd, packageRoot: deps.packageRoot, packageName: deps.manifest?.name, cliVersion: deps.manifest?.version,
       agents: selected, components: options.components ?? undefined, noDefaultComponents: options.noDefaultComponents === true
     });
-    for (const line of reviewLines(preview, stepsFor(runOptions, decision))) say(line);
+    const changes = await planChanges({
+      homeDir, projectRoot, cwd, deps, options, env, agents: selected, decision, approved, keyPending: Boolean(pendingKey), filterHosts: true
+    });
+    for (const line of reviewLines(preview, stepsFor(runOptions, decision), changes, { full: options.verbose === true })) say(line);
     // Writing to the user's configuration needs an explicit yes: Enter, end of input or anything else applies nothing.
     let confirmed = false;
     const confirmPrompt = deps.createPrompt();
     try {
-      const answer = (await confirmPrompt('Apply these changes? [y/N] (type y or yes to apply; Enter cancels): ')).trim().toLowerCase();
+      const answer = (await confirmPrompt(confirmationQuestion(changes))).trim().toLowerCase();
       confirmed = answer === 'y' || answer === 'yes';
     } catch { confirmed = false; } finally { await confirmPrompt.close?.(); }
     if (!confirmed) { cancel(); return; }
@@ -393,6 +391,17 @@ export async function runSetupBootstrap(options, {
         say(`5. roles sync: ${hosts.map(h => h.id).join(', ') || 'no detected hosts'}`);
       } else say('2–5. Team steps skipped: project is not a Git repository');
       say('6. kairo-router: install when Claude is selected, its home directory exists and claude CLI is on PATH, unless already installed');
+      // The same change list the guided Review shows: read-only, from the planners the apply steps use.
+      try {
+        const changes = await planChanges({
+          homeDir, projectRoot, cwd, deps: { packageRoot, manifest }, options, env, agents: options.adapters ?? null,
+          decision: decide(options), approved, keyPending: false, filterHosts: false
+        });
+        report.changes = changeSummary(changes);
+        for (const line of formatChangePreview(changes, { full: options.verbose === true })) say(line);
+      } catch (error) {
+        say(`Files and directories: the preview could not be built (${error.message}).`);
+      }
       say(`Next: ${next}`);
       if (json) console.log(JSON.stringify(report));
       return;

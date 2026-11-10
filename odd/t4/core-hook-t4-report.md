@@ -857,3 +857,214 @@ Callers of roles init, unchanged: `src/cli.js` (roles command, passes no filter)
 Other steps checked: analyze and approve use no host registry; roles sync already iterates the selected hosts; the kit and router follow the selection; Detect and Verify only read. Only `.kairo/roles.json` is shared across hosts, and it now receives only selected-host agents (documented in `docs/getting-started.md`).
 
 Not proven: agents with no inferable provider (no `adapterId`) are still listed as unmapped in the roles init output for an unselected host; they are never written.
+
+## MA24: preview of changes and protection of existing configuration
+
+Spec (decision by Sam, OD-MVP-ONBOARDING FULL_SCOPE_APPROVED): before installing or modifying anything Kairo previews the files it will create, modify or keep; no foreign configuration is overwritten silently; it works with previous Kairo installs, projects without Kairo and other plugins' configuration; the user can cancel without partial modifications; reuse what exists, no new configuration system; success criterion: an existing user does not lose configuration.
+
+### What was built
+
+- `src/global/team/setup-change-preview.js` (new): `buildSetupChangePreview` returns, for a confirmed selection and before anything is written, every file, directory and backup the apply would touch, each with an action (`create`, `modify`, `replace`, `keep`), an owner (`kairo`, `user`, `foreign`), the backup (where it is and whether one is taken), a note and, for entries the installer rewrites on every run, the reason. It writes nothing. It adds no state store, backup system or installer: every classification comes from planners the apply steps already use.
+  - Managed instruction files and the Codex hook file and OpenCode plugin: each adapter's own `plan(context)` (`src/global/registry.js` adapters, `src/global/hosts/codex-pacing-config.js`, `src/global/hosts/opencode-pacing-config.js`), with the installer's `buildAdapterContext` and `resolveTargetAdapters`.
+  - Component assets: `installComponentAssets({ dryRun: true })` (hashes) compared with the files on disk.
+  - SDD skills: `planSddConfigure` (the same call the lifecycle makes) plus `assertSafePathChain` for symbolic links.
+  - Claude kit: `planClaudeKit`. Roles: `initProjectRoles` without `--yes` and `runTeamRolesCli` sync without `--yes`. Router: the same installed-plugin check as the router step (`routerInstalled`, extracted from `installRouter`, behavior unchanged).
+  - Key file: path only (`aaKeyPaths`), only when a valid key was typed.
+- `src/global/team/setup-bootstrap.js`: the guided Review prints the list (replacing the old `Will change` and `Kept as it is` lines, which no test pinned); the confirmation names the number of files under will replace; the off-terminal preview and `--dry-run` print the same list; `--json` preview gains a `changes` object. `--verbose` (already in the parser as a global flag) prints the full list. The `--yes` path is unchanged and prints no list.
+- Docs and help: `docs/existing-setups.md` (new), links from `docs/getting-started.md` and `README.md`, `docs/cli-reference.md`, `src/global/cli-help.js` (`--verbose`, one explanatory line). No file outside the allowed surfaces was edited.
+
+### Tests
+
+`test/setup-change-preview.test.js`: 25 tests, all pass. Run with `node --test`, temporary home, stubbed git and no `claude` executable, network blocked, no real credential. Every test that applies something compares the predicted list with the real difference of a full tree hash (files, directories, symbolic links, backups; nothing excluded) and fails on an unannounced change, an announced change that did not happen, a wrong action, or a change to a path announced as kept. Test A1 proves that comparison detects those cases.
+
+| Rule | Tests |
+| --- | --- |
+| 1 the list | C1 (home, project, owner, backup, key path only), C2 (edited component copy: replace, no backup; drifted SDD skill: replace with receipt backup) |
+| 2 Review | R1 (groups, counts, short paths, backup), R2 (replace named in the confirmation, Enter applies nothing), R3 (per-directory summary and `--verbose`) |
+| 3 foreign configuration | F1 to F6, F7 (first install), U2 (invalid hook file), K1 (key absent, typed, invalid, unsafe location) |
+| 4 cancel | N1 (ten cancel paths, full tree hash), N2 (real command line, closed input, exit 130) |
+| 5 reinstall | U1 |
+| 6 projects | P1, P2, P3 |
+| 7 failure and recovery | X1 |
+| 8 non-terminal and dry run | D1, D2 |
+| 9 docs | H1 |
+
+RED and GREEN: the module was written before its tests (not strict RED for module-level tests). With the module present and the HEAD versions of `setup-bootstrap.js`, `cli-help.js`, the three docs and no `docs/existing-setups.md`, the file ran 24 tests (before C2 and the later additions): 16 passed (module-level) and 8 failed (R1, R2, R3, U2, K1, D1, D2, H1). GREEN after: 25 of 25. During GREEN I corrected five wrong test expectations (an empty home has no modify; the SDD record counts as create on every run; the legacy dry run text lists skill paths) and one formatting bug (a keep group with only shared directories printed `none`). Existing suites: `test/setup-guided.test.js` and `test/setup-bootstrap.test.js` unchanged and green (41 and the bootstrap tests); no existing expectation was changed.
+
+### Fixtures: predicted and real
+
+| Fixture | Predicted | What really happened (tree hash) |
+| --- | --- | --- |
+| F1 `~/.codex/AGENTS.md` with user content, no Kairo block | modify, owner user, backup `~/.harness/backups/<timestamp>/.codex__AGENTS.md` | Your bytes first and unchanged, block appended, backup equals the original |
+| F2 user content above and below a stale Kairo block | modify | Both user parts kept byte for byte, stale block replaced, backup equals the edited file |
+| F3 `.codex/config.toml`, `.claude/settings.json`, `.claude/.mcp.json`, `opencode.json` with other tools' entries; `.codex/hooks.json` with a foreign hook | the four are not listed; hooks.json modify, owner user, backup | The four are byte-identical; hooks.json keeps the foreign hook and gains the Kairo one; backup equals the original |
+| F4 other tools' agent, command and skill files in shared directories | not listed; four shared directories reported as untouched with counts | All files byte-identical |
+| F5 foreign files at `kairo-builder.md`, `kairo-continue.md`, `sdd-init/SKILL.md`, `kairo-pacing.js` | keep, owner foreign | All byte-identical, no backup taken |
+| F6 `.codex/AGENTS.md` is a link to a dotfiles file | modify with note "symbolic link to TARGET: the target is written through the link" | The link stays a link, the target gets the block, backup equals the original target content |
+| F6 `.codex/hooks.json` is a link | replace (changed by the first correction; it was modify) with the link named, "the link itself is replaced by a regular file; the file it points to is left unchanged; a backup of its current content is taken" | The link was replaced by a regular file with merged content, the target was not changed, backup taken |
+| F6 `kairo-explorer.md` is a link | keep, owner foreign | Link and target untouched |
+| F7 first install | create everywhere, one intermediate backup, three records rewritten on every run | Exactly those |
+| U2 invalid `hooks.json` | off terminal: "Could not be planned"; guided: stops at the Review with the reason | Nothing changed, exit 1 |
+
+### Review output as printed
+
+First install, Claude and Codex selected, empty home (stub: no `claude` executable on PATH):
+
+```text
+Step 3 of 4: Review and apply
+  Agents: claude, codex
+  Steps that will run: managed harness configuration, Claude Code kit, kairo-router
+  Components: orchestrator, sdd-core
+  Files and directories (nothing is written until you confirm):
+  Will create: 90 file(s), 69 directories
+    ~/.claude/  43 item(s)
+    ~/.codex/  2 item(s)
+    ~/.harness/  27 item(s)
+    ~/.agents/  18 item(s)
+  Will modify: none
+  Will replace: none
+  Kept as it is: none
+  Backups taken before files change: 1 file(s); restore the ones under ~/.harness/backups with: kairo rollback --to <timestamp> --apply
+    ~/.claude/CLAUDE.md.kairo-backup.<timestamp>  (copy of ~/.claude/CLAUDE.md)
+  Rewritten on every run, even when nothing else changes: ~/.harness/integrations/sdd-core/sdd-<timestamp>.json, ~/.harness/state.json, ~/.harness/history.jsonl
+  Not run: kairo-router: skipped: the claude CLI is not on PATH, so nothing is installed
+  Long lists are summarized per directory (the full list: kairo setup --dry-run --verbose).
+Apply these changes? [y/N] (type y or yes to apply; Enter cancels):
+```
+
+Home with existing configuration (user content around a stale Kairo block in `~/.codex/AGENTS.md`, a foreign hook in `~/.codex/hooks.json`, a stale Kairo-owned agent, a foreign `kairo-continue.md`, another tool's skill and settings):
+
+```text
+Step 3 of 4: Review and apply
+  Agents: claude, codex
+  Steps that will run: managed harness configuration, Claude Code kit, kairo-router
+  Components: orchestrator, sdd-core
+  Files and directories (nothing is written until you confirm):
+  Will create: 1 file(s), 2 directories
+    ~/.harness/integrations/sdd-core/sdd-<timestamp>.json  (Kairo managed; rewritten on every run: a new record of the SDD skills step is written on every apply)
+  Will modify (Kairo changes only its own managed part; the rest of the file is kept): 4 file(s)
+    ~/.codex/AGENTS.md  (yours, with a Kairo managed part; only the Kairo managed block changes; the rest is kept; backup at: ~/.harness/backups/<timestamp>/.codex__AGENTS.md)
+    ~/.codex/hooks.json  (yours, with a Kairo managed part; only the Kairo hook registrations change; every other hook is kept; backup at: ~/.harness/backups/<timestamp>/.codex__hooks.json)
+    ~/.harness/state.json  (Kairo managed; Kairo state, updated in place and not backed up; rewritten on every run: it records the time of the run)
+    ~/.harness/history.jsonl  (Kairo managed; Kairo history, appended to and not backed up; rewritten on every run: one line is appended to record that setup ran)
+  Will replace (the whole existing file is replaced): 1 file(s)
+    ~/.claude/agents/kairo-builder.md  (Kairo managed; Kairo-owned file (it carries the Kairo marker); the whole file is replaced; backup next to it: ~/.claude/agents/kairo-builder.md.kairo-backup.<timestamp>)
+  Kept as it is: 84 file(s)
+    ~/.claude/  1 item(s)
+    ~/.harness/components/  24 item(s)
+    ~/.agents/skills/  18 item(s)
+    ~/.claude/skills/  18 item(s)
+    ~/.claude/agents/  22 item(s)
+    ~/.claude/commands/  1 item(s)
+  Backups taken before files change: 3 file(s); restore the ones under ~/.harness/backups with: kairo rollback --to <timestamp> --apply
+    ~/.harness/backups/<timestamp>/.codex__AGENTS.md  (copy of ~/.codex/AGENTS.md)
+    ~/.harness/backups/<timestamp>/.codex__hooks.json  (copy of ~/.codex/hooks.json)
+    ~/.claude/agents/kairo-builder.md.kairo-backup.<timestamp>  (copy of ~/.claude/agents/kairo-builder.md)
+  Rewritten on every run, even when nothing else changes: ~/.harness/integrations/sdd-core/sdd-<timestamp>.json, ~/.harness/state.json, ~/.harness/history.jsonl
+  Not run: kairo-router: skipped: the claude CLI is not on PATH, so nothing is installed
+  Long lists are summarized per directory (the full list: kairo setup --dry-run --verbose).
+Apply these changes, including replacing 1 existing file(s) listed under "Will replace"? [y/N] (type y or yes to apply; Enter cancels):
+```
+
+### Findings: existing code that changes or replaces content, and how the preview states it
+
+No place found that overwrites or deletes foreign content without a backup and without the preview saying so, with two limits that are announced in the preview but are behavior of the existing steps:
+
+1. `src/global/managed-config-adapter.js` lines 50 to 52 and 68 (`readFile` and `writeFile` on `plan.configPath`) write through a symbolic link: the target file (possibly outside the home, for example a dotfiles repository) gets the managed block; the link stays. A backup of the target content is taken (`~/.harness/backups`). Reproduction: test F6 (link `~/.codex/AGENTS.md` to another directory, run setup). The preview names the target.
+2. `src/global/hosts/codex-pacing-config.js` line 42 (`writeAtomicText` renames over the path): when `~/.codex/hooks.json` is a symbolic link, the link itself is replaced by a regular file with the merged content, and the file it pointed to stops being updated. A backup is taken. Reproduction: test F6. The preview says "the link itself is replaced by a regular file".
+3. `src/global/component-installer.js` (`installComponentAssets` passes `shouldRepair: () => true`, writes at the end of `installComponentFiles`): a Kairo component copy under `~/.harness/components` that you edited is replaced with no backup. Reproduction: test C2. The preview lists it under will replace with "no backup is taken". These files are Kairo's own location.
+4. The installer, kit and roles steps use three different backup places (`~/.harness/backups`, next to the file, `~/.harness/integrations/sdd-core/backups`). `kairo rollback` covers only the first. It restores the managed instruction files, the Codex hook file and the OpenCode plugin (test X1), and does not cover: kit agent files, the kit part of CLAUDE.md, `roles.json` and role files (backup next to the file), SDD skill backups (restore with `kairo components rollback sdd-core --receipt ID`), the component copies (no backup), and it does not delete files a failed run created.
+5. On a first install the kit finds `~/.claude/CLAUDE.md` already created by the managed adapter, so it keeps a `.kairo-backup.<stamp>` copy of a Kairo-written file (listed by the preview as a backup).
+6. When a step cannot be planned (invalid `hooks.json`), the guided flow stops at the Review with the existing error (the dry-run installer throws) and the new list is not printed; the off-terminal preview prints "Could not be planned". Behavior before this unit.
+
+### Steps that cannot say in advance what they write
+
+- analyze and approve (team strategy under `~/.harness/sessions/<project key>/`) and, when they run in the same setup, roles init and roles sync (content depends on the approved team): printed under "Will be written by this step, details not available in advance" when `--analyst` is passed. With an already approved team, roles init and roles sync are planned exactly.
+- kairo-router: runs `claude plugin marketplace add` and `claude plugin install`; the Claude CLI writes its own files. It is named, with "already installed" or "skipped" when known. Needed from outside the modules: none (the module exposes nothing the router step would have to report).
+- File names that depend on the time of the run are shown with `<timestamp>` and matched by pattern in the tests (backups, the SDD record).
+
+### Entries rewritten on every run (named in the preview with the reason)
+
+`~/.harness/state.json` (it records the time of the run), `~/.harness/history.jsonl` (one line is appended to record that setup ran), a new `~/.harness/integrations/sdd-core/sdd-<timestamp>.json` (a record of the SDD skills step is written on every apply). The component copies are also written on every run, but with identical bytes, so they count as kept (U1: the second run changes exactly the three entries above).
+
+### Paths needed outside the surfaces
+
+None. `src/cli.js` already parses `--verbose` for every command, so no parser change was needed. `src/cli.js` line 103 still prints its own older `setup` help text (without `--verbose`); changing it needs `src/cli.js`.
+
+### Not proven
+
+- Real executables, real credentials, a real Claude CLI router install and a real terminal were not used; the router is described as not available in advance and tested only as skipped (no `claude` on PATH) and through the existing router tests.
+- Ctrl-C on a real terminal is covered only through closed terminal input and injected prompt failures (as in MA23).
+- Windows: tests that rely on symbolic links and mode bits are skipped by name there (F6, K1, X1); path matching with backslashes in `<timestamp>` patterns was not exercised.
+- `--analyst` runs (analysis and approval inside the same setup) were not applied end to end here: the preview labels them as not known in advance; the existing bootstrap tests cover the apply.
+- The Review shows `Steps that will run` for the steps the existing decision lists; the list includes entries only for the selected hosts' project role files, validated for Codex and Claude fixtures only.
+- Process note: during the RED check a loop over file names in zsh did not split, so the files restored from copies failed to copy and I re-created the edited files from my own edits; the final files were re-verified by the full set of focused tests below.
+
+Risk: item 3 (the guided Review output and confirmation text changed, the off-terminal preview and `--dry-run` output gained the file list and the `--json` preview report gained `changes`; the `--yes` path, explicit adapters and every pinned output are unchanged and green), and item 1 only as read-only planning (no write path was changed).
+
+### Correction batch (review FAIL: two blockers and advisories)
+
+No installer, kit, router or roles step was changed; only what the preview and the documents say. Edited: `src/global/team/setup-change-preview.js`, `src/global/team/setup-bootstrap.js`, `test/setup-change-preview.test.js`, `docs/getting-started.md`, `docs/existing-setups.md`, this report.
+
+| Item | Rule implemented | Test |
+| --- | --- | --- |
+| B1 | For every file the apply writes (all groups), the preview resolves where the write really lands with `lstat` and `readlink`, following links that do not exist yet. A link at the path, or in a directory of its path below the home or project, is reported. When a whole-file write lands outside the Kairo home or outside the directory the entry belongs to, the entry is `replace`, owner `foreign`, with the real target, "the content of TARGET will be overwritten" and whether a backup is taken ("no backup is taken" for component copies). Entries behind a link also carry `linkTarget` and `warning` (shortened in the Review and the JSON). | B1 component file link (hashes before and after: target held `rules`, then the shipped copy; no copy of the text exists after), B1 component directory link, B1 kit file link (kept) and kit directory link (replace, backup beside it where the link leads) |
+| B1, SDD | SDD skill files already stop at `assertSafePathChain`: a linked file or linked directory is `keep`, owner `foreign`, "not written". Unchanged. | B1 SDD skill file link: preview keep, apply leaves link and target as they were |
+| B1, kit file | `planClaudeKit` already reads a linked file as foreign (`skip-foreign`): keep. Unchanged. | B1 kit test, first half |
+| B1, other groups | Same generic pass: instruction files keep `modify` with "symbolic link to REAL: the target is written through the link" (or the linked-directory wording), roles and state files get the same note. | F6 (existing) |
+| B2 | `docs/getting-started.md` now says `kairo rollback` restores only the backups under `~/.harness/backups` (managed instruction files, the Codex hook file, the OpenCode plugin), that backups next to a file (kit, roles) are restored by hand by copying the backup file back, and that SDD skill backups use `kairo components rollback sdd-core --receipt <id>`, and that component copies have no backup. `docs/existing-setups.md` says the same, and the Review line about backups adds "restore any other backup by copying the backup file back over the file by hand" when a backup outside `~/.harness/backups` is listed. | B2 (sentence check over both documents) |
+| A1 | A linked Codex hooks file and a linked OpenCode plugin are written by renaming a new file over the path, so the link is replaced and the target stays. The entry is `replace`, names the link, says "the file it points to is left unchanged" and that a backup is taken; it counts in the confirmation and is named in it; JSON carries `linkTarget` and `warning`. | B1 hooks link, B1 OpenCode plugin link; F6 now expects `replace` for hooks |
+| A2 | `confirmationQuestion` names each replaced foreign or linked path with its real target, up to three, then "and N more (the full list: kairo setup --dry-run --verbose)". With none, the question is unchanged. | B1 component file link, B1 hooks link, B1 names three then counts the rest, R2 (unchanged wording) |
+| A3 | R1 asserts through the question timing (`askedAt`) that the whole list was printed before the confirmation was asked; A2 (new) injects a step that really writes an unlisted file, and the agreement check reports exactly that file (the same run without the step passes); R2 and X1 compare the predicted list with the real tree difference (X1: the failed run must have no unannounced or wrong change, the converging run must agree fully); the tree hash now includes permission bits on POSIX. | R1, A2, R2, X1 |
+| A4 | The SDD backup path now comes from `sddBackupPathFor` (its receipt id cannot hold the placeholder, so a stand-in id is swapped for `sdd-<timestamp>`). The harness snapshot name is computed inside `backupFileBeforeChange` with no exported naming helper, so `harnessBackup` stays; the besides-file name has no helper either. | none needed |
+
+RED: with the new tests and the old modules, `node --test test/setup-change-preview.test.js` ran 34 tests: 26 passed and 8 failed (F6 hooks expectation, the five B1 tests for component file, component directory, kit directory, OpenCode and Codex hooks links, the confirmation limit test, and B2). The SDD link test, the kit file link, R1, R2, X1 and A2 passed already because the existing behavior or the strengthened comparison agreed. GREEN: 34 of 34. Existing `test/setup-guided.test.js` and `test/setup-bootstrap.test.js` unchanged and green (76 of 76 with the preview file); `test/claude-kit.test.js`, `test/run-cli.test.js`, `test/cli-help.test.js`: 34 of 34.
+
+Printed for the B1 input (`components/orchestrator/orchestrator.md` linked to a file of the user; the real run used a temporary home):
+
+```text
+Will replace (the whole existing file is replaced): 1 file(s)
+  ~/.harness/components/orchestrator/orchestrator.md  (not Kairo's; symbolic link to TARGET: the content of TARGET will be overwritten; no backup is taken)
+Apply these changes, including replacing 1 existing file(s) listed under "Will replace", 1 of them content of yours or of another tool, or behind a symbolic link (~/.harness/components/orchestrator/orchestrator.md -> TARGET)? [y/N] (type y or yes to apply; Enter cancels):
+```
+
+JSON entry: `{"path":"~/.harness/components/orchestrator/orchestrator.md","kind":"file","action":"replace","owner":"foreign","linkTarget":"TARGET","warning":"symbolic link to TARGET: the content of TARGET will be overwritten; no backup is taken"}`.
+
+Write through a link, per group:
+
+| Group | Can a write land through a link | What the preview says |
+| --- | --- | --- |
+| Component assets | yes, final or directory link (`writeFile`, always called) | replace, foreign when outside, real target, no backup; identical bytes through a link stay keep |
+| SDD skills | no: the plan refuses a linked file or directory | keep, foreign, "not written" |
+| Kit agent and command files | final link: no (skip-foreign); directory link: yes (the real file is moved aside and rewritten there) | keep for a final link; replace with the real target and a backup beside it for a directory link |
+| Claude kit CLAUDE.md | final link: no (skip-foreign) | keep |
+| Instruction files | yes, through the link (managed block merged, backup taken) | modify, link and target named |
+| Codex hooks file, OpenCode plugin | the link itself is replaced; the target stays | replace, link named, target unchanged, backup |
+| Roles files, state, history, key | through a link, with the generic note | note names the real target; project roles files by a linked final path are refused by the existing code (`Refusing symlink`), not exercised here |
+
+Not proven: instruction files, roles files, state, history and key with a link in a directory component were not exercised with their own tests (the generic pass covers them); links that point inside the Kairo home are described but never classified as foreign; a dangling link at a component path is described in the note but not covered by a test; Windows junctions and directory symlinks; the earlier fixture table above still lists the hooks link as `modify` and the instruction link note without shortened paths: both are superseded by this batch. A backup beside a linked kit directory is shown at the path inside the home in the backup list (the file really lands where the link leads), as the entry's note says.
+
+### Second correction (link above the home hid a link below it)
+
+Cause: `landing` recorded a link only on its first walk, and a link above the home (an alias of the home or of the temp directory) switched recording off for every later link. A component directory linked outside was then shown as Kairo's replace with no target and no warning. Fix in `src/global/team/setup-change-preview.js`: the base (home or project root) is resolved to its canonical path once and each written path is walked component by component below it, recording the first link and following all of them. The landing place is compared with the canonical home and the canonical entry directory. One walk serves every group and the project files (`annotateLinks` uses it for all entries; home and project entries pick their own base). A link above the home is never reported. A link that points to nothing yet is now announced as `create` ("the link points to nothing; TARGET will be created through it"), because nothing is overwritten.
+
+Tests (`test/setup-change-preview.test.js`, 37 tests): home reached through an alias that is a link, component directory linked outside (replace, foreign, real target, no backup, named in the confirmation, apply compared by hash and by the tree agreement); the same alias, and the system temp path as spelled by the system, with no link below: nothing foreign, no warning, plain confirmation; a link to a missing path (create through the link, target created by the apply).
+
+RED: with the old module, the alias test failed (`'kairo' !== 'foreign'`) and the missing-target test failed (agreement: "created but announced as replace"); the no-link alias test passed. GREEN: 37 of 37 (setup-change-preview), 79 of 79 with `test/setup-guided.test.js` and `test/setup-bootstrap.test.js`.
+
+Printed for the alias input (home reached through an alias, `components/orchestrator` linked to a directory of the user; TARGET is its real path):
+
+```text
+Will replace (the whole existing file is replaced): 1 file(s)
+  ~/.harness/components/orchestrator/orchestrator.md  (not Kairo's; a directory in its path is a symbolic link (~/.harness/components/orchestrator), so the file is at TARGET: the content of TARGET will be overwritten; no backup is taken)
+Apply these changes, including replacing 1 existing file(s) listed under "Will replace", 1 of them content of yours or of another tool, or behind a symbolic link (~/.harness/components/orchestrator/orchestrator.md -> TARGET)? [y/N] (type y or yes to apply; Enter cancels):
+```
+
+Not proven: Windows junctions; a link chain longer than 40 hops (the walk gives up and reports the path itself); the alias cases were exercised for the component group only (the walk is shared by all groups, and the project-root base follows the same code path without its own alias test).
+
+## Key Learnings
+
+1. `kairo setup` apply steps already expose read-only planners (adapter plans, a component asset dry run, SDD and kit plans), so a change preview needs no new state or installer.
+2. The SDD skills step keeps its backups under `~/.harness/integrations/sdd-core/backups`, so `kairo rollback` does not restore them.
+3. A symbolic `~/.codex/hooks.json` is replaced by a regular file on setup, while a symbolic managed instruction file is written through to its target.
+4. Compare predicted and real changes with a full tree hash that does not follow links, otherwise unannounced writes and link replacements go unnoticed.

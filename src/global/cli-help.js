@@ -55,7 +55,7 @@ Bootstrap: see README.md and docs/install.md (curl install.sh or npx ${PACKAGE_N
   ${cli}                              Unified Kairo workspace (TTY, ratatui).
   ${cli} --dry-run                      Setup dry-run (scriptable)
   ${cli} --version
-  ${cli} setup [--dry-run] [--yes] [--confirm] [--simple] [--no-preflight] [--agents <list|all>] [--components <list>]
+  ${cli} setup [--dry-run] [--yes] [--confirm] [--simple] [--no-preflight] [--agents <list|all>] [--components <list>] [--verbose]
   ${cli} status [--json]
   ${cli} sync [--dry-run] [--yes] [--confirm] [--json] [--no-preflight]
   ${cli} doctor [--json]                Health checks plus a static context diagnosis
@@ -158,6 +158,8 @@ Commands:
   setup      Managed ecosystem setup. Plain setup in a terminal is a guided four-step flow (Detect, Configure, Review and apply, Verify)
              that changes nothing unless you answer yes; off a terminal it is a read-only preview.
              --yes or the setup flags run it non-interactively. See docs/getting-started.md.
+             The review, the off-terminal preview and --dry-run list the files that will be created, modified, replaced or kept;
+             --verbose prints the full list of files and directories (long lists are summarized per directory). See docs/existing-setups.md.
   status     Control panel: agents, components, drift, backups, next action.
   sync       Converge managed content (repair drift), then show status.
   upgrade    Preview or apply ecosystem updates (apply requires --yes).
