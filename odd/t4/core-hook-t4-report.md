@@ -266,3 +266,34 @@ Patch:
 - Line count: 252
 - Recovery: `git apply odd/t4/ma5-hook-budget.patch` on a tree at `b82eff1fb`.
 - Recovery proof before rollback: `git apply --check` and `git apply` succeeded on a detached worktree at `b82eff1fb`; the three resulting files were byte-identical (`cmp`) to the working-tree files.
+
+## MA20
+
+Kairo context budget (M34, M16), measured statically per component, never summed. Document: `docs/context-budget.md`.
+
+Added (first pass):
+- `test/context-budget.test.js`, `integrations/claude-code/kairo-router/hooks/context-budget.test.ts`, `test/fixtures/context-budget.json`, `docs/context-budget.md`; `KAIRO_CONTEXT_BUDGET_FIXTURE` lets a scratch fixture replace the real one in the node test.
+- Source changes, export-only: `src/global/hosts/claude-code.js` exports `WRAPPER_COMMANDS`; `register.ts` exports `planTable` and extracts three inline strings into `PLAN_TABLE_SENTENCE`, `PLAN_REMINDER` and `pendingVerdictReminder(count)` with the same text.
+
+### Correction batch (review blockers)
+
+1. Native Kairo agents were not measured. Now every `KIT_AGENTS` entry (23) is measured through `renderKitAgent`, description and full file as separate figures, plus `claude-md-block` (`renderClaudeMdSection`). `renderKitCommand` is not budgeted; the document lists it under what is not covered, with the reason.
+2. Router fragments did not cover what the router emits. Added `router-stale-load-warning` (plugin test, fixed versions), `router-onboarding-ask:<state>` for the four states (node test, read from `asks`), and `router-codegraph-addition`. The CodeGraph addition has a cap: `filterCodegraphContext` (`src/global/team/claude-hooks.js`) limits output to 1500 characters and 5 symbol lines, and returns nothing when the head alone exceeds the cap. A test pins the cap; the budget covers a near-cap ASCII input (1464 bytes). The cap is in characters, so multi-byte paths can exceed 1500 bytes; recorded in the document. A structural test in the plugin drives the registered prompt hook with stubs and fails unless the added context is exactly stale warning, pending-verdict reminder, plan table with sentence, pacing line and CodeGraph text, in that order.
+3. The justification rule could be bypassed. Every entry (router ones included) is validated: `budgetBytes` must equal `baselineBytes`, or the entry needs an `increases` list of `{date, fromBytes, toBytes, reason}` starting at the baseline, contiguous, ending exactly at the budget. Below baseline fails. The free-text `justification` field is removed from the fixture because it no longer gates anything. The parity check with the plugin literal stays.
+4. Advisory: markers added for the wrappers' pass-through of task bytes, error forwarding and unchanged fallback block, and for the managed block's handoff pointer; identification markers are labeled as such. Markers for kit agents and the CLAUDE.md block, and consent and command markers for each onboarding ask, were added and checked against real output.
+
+Source changes in this batch (export-only): `src/global/team/onboarding.js` `const asks` becomes `export const asks` (SHA-256 of all four texts pinned from before the change, checked by the byte-identity test); `src/global/hosts/claude-code.js` only a whitespace fix in the line that exports `WRAPPER_COMMANDS` (`=Object` to `= Object`). `claude-kit.js` and `register.ts` unchanged in this batch.
+
+RED and GREEN (scratch root: `/var/folders/31/6ktd_ddd0_76x3x8mdyhsmw40000gn/T/tmp.z5rK2webPL`, kept; `red` holds the old tests, `after-*` the new ones):
+- Blocker 1: `red`, kit explorer description grown: old node test `# pass 3, # fail 0` (not caught). `after-kit`, same growth: `kit-agent-description:kairo-explorer: 188 bytes (188 chars) exceeds budget 132`.
+- Blocker 2, onboarding ask: `red`, stale ask lengthened: old test passes. `after-ask`: `router-onboarding-ask:stale: 420 bytes (420 chars) exceeds budget 395`.
+- Blocker 2, stale warning: `red`, warning lengthened: old plugin budget tests pass. `after-stale`: `router-stale-load-warning: 92 bytes (92 chars) exceeds budget 63`.
+- Blocker 2, sixth addition: `red`, sixth string appended to the additions: the three old budget tests pass (other register tests fail on exact context, but no budget test). `after-sixth`: `the per-prompt additions are exactly the measured pieces, in order` fails.
+- Blocker 3: `red`, `managed-block.budgetBytes` 4000 with the original justification: `# pass 3, # fail 0`. Real tree: `managed-block: budget 4000 is above the baseline 3145 with no increase record`. `red`, router entry raised to 600 (fixture and plugin literal) with no justification: passes. `after-router`: `router-plan-table: budget 600 is above the baseline 524 with no increase record`. A scratch fixture with a valid increase record passes.
+- GREEN: real tree, see the verification list in the final report.
+
+Baseline: full table in `docs/context-budget.md` (71 components).
+
+Not proven: real session sizes, tokens, router output for other inputs, multi-byte CodeGraph results, additions the stubbed prompt world does not trigger. The 481 tokens seen when disabling the router is that effect only, one sample, a different quantity.
+
+Risk: none. Checked against item 3: `asks` is shared with the live onboarding command and `WRAPPER_COMMANDS` with the wrapper renderer, but both are only exported, not changed; the four ask texts are pinned by SHA-256 taken before the change, and the rendered wrapper is byte-identical (existing byte-identity test). The `register.ts` extractions from the first pass are unchanged.

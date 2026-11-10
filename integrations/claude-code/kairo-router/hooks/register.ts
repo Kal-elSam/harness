@@ -371,7 +371,7 @@ async function readPlan($: EngineInterface, cwd?: string): Promise<TeamPlan | un
     return plan
   } catch { return undefined }
 }
-function planTable(plan: TeamPlan): string {
+export function planTable(plan: TeamPlan): string {
   const renderRow = (row: PlanRow) => {
     const when = row.waitUntil && Number.isFinite(Date.parse(row.waitUntil)) ? new Date(row.waitUntil).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'unknown'
     return `${row.role} | ${row.displayName || row.modelId || 'unknown'} (${row.provider || 'unknown'}) | ${row.decision === 'ROUTED' ? (row.independence === 'builder-provider' || row.why?.includes('Not provider-independent:') ? 'routed (not independent)' : 'routed') : row.decision.startsWith('WAIT') ? `waiting until ${when}` : row.decision.toLowerCase()}`
@@ -390,6 +390,12 @@ function planTable(plan: TeamPlan): string {
   }
   if (other.length) lines.push('Other', ...other.map(row => `  ${renderRow(row)}`))
   return lines.join('\n')
+}
+// Static sentences of the per-prompt router context, exported so the context budget can measure them.
+export const PLAN_TABLE_SENTENCE = 'Inline steps run as Orchestrator (session model); delegated steps must use these rows.'
+export const PLAN_REMINDER = 'Before the first implementation step, show Step | Role | Model (provider) | Inline or delegated. Resolve delegated models with kairo team route --role ROLE; inline steps read Orchestrator (session model).'
+export function pendingVerdictReminder(count: number): string {
+  return `Kairo: ${count} delegated ${count === 1 ? 'result waits' : 'results wait'} for a verdict; after verifying, run kairo team verdict --agent NAME --result pass or fail.`
 }
 async function notice($: EngineInterface, text: string): Promise<boolean> {
   try {
@@ -651,7 +657,7 @@ export const register: Register = (on, options = {}) => {
         const rows = JSON.parse(ran.stdout)
         if (Array.isArray(rows)) verdicts = `Verdicts: ${rows.length}${rows.length ? ' — ' + rows.map((row: any) => row.agent ?? 'unknown').join(', ') : ''}`
         if (Array.isArray(rows) && rows.length > 0) {
-          context = `Kairo: ${rows.length} delegated ${rows.length === 1 ? 'result waits' : 'results wait'} for a verdict; after verifying, run kairo team verdict --agent NAME --result pass or fail.`
+          context = pendingVerdictReminder(rows.length)
         }
       }
     } catch { /* Missing Kairo or accounting failures must not block prompts. */ }
@@ -684,8 +690,8 @@ export const register: Register = (on, options = {}) => {
       planRows = plan.rows
       if (plan.fingerprint !== shownFingerprint && await notice($, table)) shownFingerprint = plan.fingerprint
     }
-    const reminder = 'Before the first implementation step, show Step | Role | Model (provider) | Inline or delegated. Resolve delegated models with kairo team route --role ROLE; inline steps read Orchestrator (session model).'
-    const planContext = table ? `${table}\nInline steps run as Orchestrator (session model); delegated steps must use these rows.` : onboardingAsk ?? reminder
+    const reminder = PLAN_REMINDER
+    const planContext = table ? `${table}\n${PLAN_TABLE_SENTENCE}` : onboardingAsk ?? reminder
     const additions = [stale, context, planContext, options.showContext !== false && snapshot ? pacingContext(snapshot) : undefined, graph].filter((s): s is string => Boolean(s))
     return next(additions.length ? { ...e, context: [...(e.context ?? []), ...additions] } : e)
   })
