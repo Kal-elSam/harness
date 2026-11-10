@@ -339,10 +339,8 @@ export function buildDirective(facts, evidence, decision) {
   return { ...body, id, stamps };
 }
 
-export const DIRECTIVE_CLOCK_SKEW_MS = 60_000;
-
 /**
- * The ONE binding rule for the stamps of a directive or envelope (S123). The hook carries a copy of this rule (hooks/launch-protocol.ts
+ * The ONE binding rule for the stamps of a directive or envelope (S123, MA1b): issuedAt <= now && now < expiresAt && expiresAt - issuedAt <= DIRECTIVE_TTL_MS, with no clock tolerance (core and hook run on the same host). The hook carries a copy of this rule (hooks/launch-protocol.ts
  * bindingError, which also tracks single use and a session-bound project key) and a parity test pins the two verdicts to each other, so the
  * rules cannot evolve apart. Returns why the stamps do not belong to this launch, or undefined when they do.
  */
@@ -354,7 +352,7 @@ export function stampBindingError(stamps, { projectKey, sessionId = null, attemp
   const issued = Date.parse(String(stamps.issuedAt)), expires = Date.parse(String(stamps.expiresAt));
   if (!Number.isFinite(issued) || !Number.isFinite(expires)) return 'directive has no usable stamps';
   if (expires - issued > DIRECTIVE_TTL_MS) return 'directive window is longer than the protocol allows';
-  if (issued > now + DIRECTIVE_CLOCK_SKEW_MS) return 'directive is issued in the future';
+  if (issued > now) return 'directive is issued in the future';
   if (expires <= now) return 'directive expired';
   return undefined;
 }

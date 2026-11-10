@@ -5,6 +5,7 @@
 // answer is never read as an inactive contract.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readTeamRoute } from './routing-input-cache.js';
+import { readExhaustionMarkers } from './launch-ledger.js';
 import { LAUNCH_ENVELOPE_SCHEMA, LAUNCH_DIRECTIVE_SCHEMA, validateLaunchDirective, stampBindingError } from './launch-decision.js';
 import { spawnSync } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
@@ -88,6 +89,15 @@ export function reusableDirective(directive, { attemptId, projectRoot, taskId, r
   return true;
 }
 
+/**
+ * MA1b (F8): a directive cannot outlive a confirmed exhaustion that appeared after it was decided. True when the core's own marker reader (the
+ * one decideLaunch collects its evidence with) shows a current marker for the provider that will run, or cannot be read (an unverifiable
+ * world never confirms a reuse). Provider-keyed, exactly like the markers the decision uses.
+ */
+export async function exhaustionContradicts({ homeDir, projectRoot, provider, now = Date.now, readMarkers = readExhaustionMarkers }) {
+  try { return Object.hasOwn(await readMarkers(homeDir, projectRoot, { now }), provider); } catch { return true; }
+}
+
 /** Resolve the project a launch belongs to. Only a verified non-repository is "no project"; a resolver or read failure is neither legacy nor no project. */
 async function governedRoot(cwd, deps) {
   if (deps.resolveRoot) return deps.resolveRoot(cwd);
@@ -115,7 +125,9 @@ export async function admitRunLaunch({ homeDir, cwd, agentId, model, role, task,
     throw Object.assign(new Error(`Launch refused (PROJECT_RESOLUTION_FAILED: ${String(error?.message ?? error)}): nothing was launched.`), { code: 'LAUNCH_REFUSED', reason: 'PROJECT_RESOLUTION_FAILED' });
   }
   const rawTaskId = taskId ?? (typeof task === 'string' ? extractTaskMarker(task) : undefined) ?? undefined;
-  const decided = reusableDirective(launchDirective, { attemptId, projectRoot, taskId: rawTaskId, role, originalProvider, originalModel, provider: agentId, model }) ? directiveOutcome(launchDirective)
+  const reuse = reusableDirective(launchDirective, { attemptId, projectRoot, taskId: rawTaskId, role, originalProvider, originalModel, provider: agentId, model })
+    && !await exhaustionContradicts({ homeDir, projectRoot, provider: agentId, readMarkers: deps.readExhaustionMarkers });
+  const decided = reuse ? directiveOutcome(launchDirective)
     : await decideLaunchGate({ role, provider: agentId, model, taskId: rawTaskId, attemptId, homeDir, projectRoot, deps });
   if (decided.kind === 'refuse') throw Object.assign(new Error(decided.reason), { code: 'LAUNCH_REFUSED', directive: decided.answer });
   // The exact admitted directive and decision travel to the spawn, which revalidates them. A reused directive keeps the caller's original pair;

@@ -139,13 +139,10 @@ test('3. F3: the admitted directive and decision travel to the spawn; a handoff 
   assert.equal((await runState(w, started.runId)).state, 'failed');
 });
 
-test('4. F4: the issuance skew is the one existing constant (DIRECTIVE_CLOCK_SKEW_MS, 60 s), identical in the core and in the hook copy', () => {
-  // 1 ms in the future is inside the approved 60 s skew: no new tolerance was introduced and none was removed (reported to the parent).
-  assert.equal(core.DIRECTIVE_CLOCK_SKEW_MS, 60_000);
-  assert.equal(hook.CLOCK_SKEW_MS, core.DIRECTIVE_CLOCK_SKEW_MS);
+test('4. F4: zero tolerance for a directive issued in the future (MA1b): issuedAt = now + 1 ms is rejected in the core and in the hook copy', () => {
   const now = Date.parse('2026-11-09T12:00:00.000Z');
   const stamps = at => ({ projectKey: 'p'.repeat(64), sessionId: 's', attemptId: 'a', issuedAt: new Date(at).toISOString(), expiresAt: new Date(at + 60_000).toISOString() });
-  for (const [at, rejected] of [[now + 1, false], [now + 60_000, false], [now + 60_001, true]]) {
+  for (const [at, rejected] of [[now, false], [now + 1, true], [now + 60_000, true]]) {
     const coreVerdict = core.stampBindingError(stamps(at), { projectKey: 'p'.repeat(64), sessionId: 's', attemptId: 'a', now });
     const hookVerdict = hook.bindingError({ ...hook.newSessionState('s'), projectKey: 'p'.repeat(64) }, stamps(at), { sessionId: 's', attemptId: 'a', now });
     assert.equal(coreVerdict, hookVerdict);

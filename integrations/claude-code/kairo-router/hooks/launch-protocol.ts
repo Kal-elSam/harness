@@ -11,8 +11,6 @@ export const LAUNCH_ENVELOPE_V1 = 'kairo.launch-envelope/v1'
 export const ADMISSION_STATE_V1 = 'kairo.admission-state/v1'
 /** The longest window between issuedAt and expiresAt the hook accepts: the core stamps exactly five minutes. */
 export const MAX_DIRECTIVE_WINDOW_MS = 5 * 60_000
-/** Clock skew tolerated for a directive that claims to be issued slightly in the future. */
-export const CLOCK_SKEW_MS = 60_000
 /** The longest window a core exhaustion marker can have; a cached restriction never lives longer than this from now. */
 export const MAX_RESTRICTION_WINDOW_MS = 5 * 3600_000
 
@@ -158,7 +156,7 @@ export function bindingError(state: SessionState, stamps: { projectKey?: unknown
   const issued = Date.parse(String(stamps.issuedAt)), expires = Date.parse(String(stamps.expiresAt))
   if (!Number.isFinite(issued) || !Number.isFinite(expires)) return 'directive has no usable stamps'
   if (expires - issued > MAX_DIRECTIVE_WINDOW_MS) return 'directive window is longer than the protocol allows'
-  if (issued > binding.now + CLOCK_SKEW_MS) return 'directive is issued in the future'
+  if (issued > binding.now) return 'directive is issued in the future'
   if (expires <= binding.now) return 'directive expired'
   return undefined
 }

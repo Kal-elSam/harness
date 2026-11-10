@@ -58,6 +58,8 @@ test('binding: another session, attempt, project, an expired, future or too long
   expect(bindingError(state, stamps({ attemptId: null }), binding)).toMatch(/another attempt/)
   expect(bindingError(state, stamps({ expiresAt: iso(-1) }), binding)).toMatch(/expired/)
   expect(bindingError(state, stamps({ issuedAt: iso(600_000), expiresAt: iso(900_000) }), binding)).toMatch(/future/)
+  expect(bindingError(state, stamps({ issuedAt: iso(1), expiresAt: iso(60_000) }), binding)).toMatch(/future/)
+  expect(bindingError(state, stamps({ issuedAt: iso(0), expiresAt: iso(60_000) }), binding)).toBeUndefined()
   expect(bindingError(state, stamps({ expiresAt: iso(86_400_000) }), binding)).toMatch(/window/)
   expect(bindingError(state, stamps({ projectKey: 'ffffffffffffffff' }), binding)).toMatch(/another project/)
   state.used.add('attempt-1')

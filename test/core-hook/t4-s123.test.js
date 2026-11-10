@@ -187,12 +187,13 @@ test('the hook binding rule and the core binding rule give the same verdict for 
   const base = { projectKey: 'p'.repeat(64), sessionId: 'sess', attemptId: 'att', issuedAt: new Date(now - 1000).toISOString(), expiresAt: new Date(now + 60_000).toISOString() };
   const cases = { valid: {}, 'other session': { sessionId: 'x' }, 'other attempt': { attemptId: 'x' }, 'other project': { projectKey: 'q'.repeat(64) },
     'no stamps': { issuedAt: 'nope' }, 'window too long': { expiresAt: new Date(now + 6 * 60_000).toISOString() }, 'exactly 5 minutes': { issuedAt: new Date(now - 1000).toISOString(), expiresAt: new Date(now - 1000 + 5 * 60_000).toISOString() },
-    'future beyond skew': { issuedAt: new Date(now + 61_000).toISOString(), expiresAt: new Date(now + 120_000).toISOString() }, 'future within skew': { issuedAt: new Date(now + 30_000).toISOString(), expiresAt: new Date(now + 90_000).toISOString() },
+    'future beyond skew': { issuedAt: new Date(now + 61_000).toISOString(), expiresAt: new Date(now + 120_000).toISOString() }, 'future by 1 ms (no skew, MA1b)': { issuedAt: new Date(now + 1).toISOString(), expiresAt: new Date(now + 60_000).toISOString() }, 'future within the former 60 s skew': { issuedAt: new Date(now + 30_000).toISOString(), expiresAt: new Date(now + 90_000).toISOString() },
     expired: { expiresAt: new Date(now - 1).toISOString() }, 'expires now': { expiresAt: new Date(now).toISOString() } };
   for (const [name, change] of Object.entries(cases)) {
     const stamps = { ...base, ...change };
     const hookVerdict = hook.bindingError({ ...hook.newSessionState('sess'), projectKey: base.projectKey }, stamps, { sessionId: 'sess', attemptId: 'att', now });
     const coreVerdict = core.stampBindingError(stamps, { projectKey: base.projectKey, sessionId: 'sess', attemptId: 'att', now });
     assert.equal(coreVerdict, hookVerdict, name);
+    if (name.startsWith('future')) assert.match(coreVerdict ?? '', /issued in the future/, `${name}: zero tolerance`);
   }
 });

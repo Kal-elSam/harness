@@ -100,16 +100,16 @@ test('kairobench-runner: the default run reaches startRun and the control applie
   } finally { await rm(scratch, { recursive: true, force: true }); }
 });
 
-test('startRun: a caller directive bound to the same attempt is reused and none bound to another is trusted', async () => {
+test('startRun: a caller directive bound to the same attempt is not reused against a new exhaustion and none bound to another is trusted', async () => {
   const w = await effective('s122-g');
   const facts = { role: 'Builder', originalProvider: 'claude', model: 'sonnet', attemptId: 'attempt-same-1' };
   const ran = runCore(w.dirs, ['team', 'route', '--role', 'Builder', '--cwd', w.dirs.project, '--json', '--host', 'claude-code', '--launch-protocol', V1, '--launch-facts', JSON.stringify(facts)]);
   const directive = ran.json;
   assert.equal(directive.stamps.attemptId, 'attempt-same-1');
   await w.exhaust('claude', 'sonnet'); await w.exhaust('codex', 'sol');
-  // Bound to this attempt: reused (its keep/redirect stands even though the world has since changed; no second negotiation).
-  const reused = await NO_PATH(() => startRun({ homeDir: w.dirs.harness, agentId: 'claude', model: 'sonnet', cwd: w.dirs.project, task: 'x', wait: true, launchDirective: directive, attemptId: 'attempt-same-1', role: 'Builder' }).then(r => r.completion?.catch(() => {}), error => ({ error })));
-  assert.ok(!(reused && reused.error && /Launch denied/.test(reused.error.message)), 'the bound directive was reused, not renegotiated');
+  // Bound to this attempt but a new current exhaustion of the provider now contradicts it (MA1b): not reused, the core is asked again and denies.
+  await assert.rejects(() => NO_PATH(() => startRun({ homeDir: w.dirs.harness, agentId: 'claude', model: 'sonnet', cwd: w.dirs.project, task: 'x', wait: true, launchDirective: directive, attemptId: 'attempt-same-1', role: 'Builder' })),
+    error => /Launch denied \(WAIT_FOR_AVAILABLE_PROVIDER, P16\)/.test(error.message), 'the bound directive was not reused against a new exhaustion');
   // Bound to another attempt: ignored, the core is asked again and the exhaustion denies.
   await assert.rejects(() => NO_PATH(() => startRun({ homeDir: w.dirs.harness, agentId: 'claude', model: 'sonnet', cwd: w.dirs.project, task: 'x', wait: true, launchDirective: directive, attemptId: 'another-attempt', role: 'Builder' })),
     error => /Launch denied|Launch refused/.test(error.message));
