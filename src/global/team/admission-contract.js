@@ -120,6 +120,16 @@ export async function readEffectiveActivation(homeDir, projectRoot) {
 }
 
 /**
+ * MA2 (F6): true when a consumer must negotiate the launch protocol: an effective activation (readEffectiveActivation) or a CORRUPT contract
+ * (a corrupt file is never inactive: the core answers it with its own envelope and the shared gate applies X3/X6/X7). A project with no file,
+ * a disabled one or an enabled one without an effective record stays on the legacy path. Never throws.
+ */
+export async function readNegotiationRequired(homeDir, projectRoot) {
+  const { contract, activation } = await readAdmissionContractWithActivation(homeDir, projectRoot);
+  return contract.state === 'invalid' || (contract.state === 'active' && Boolean(activation?.protocolVersions?.includes('kairo.launch-directive/v1') && activation.consumers?.includes('hook')));
+}
+
+/**
  * The source of every V1 to V6 veto removal (S121, replaces S101's raw "enabled" for vetoes): the contract must be active for the caller AND
  * the activation must be effective. An enabled file without a valid record keeps the legacy vetoes. Task admission is a separate reader and
  * stays as it was. Never throws.

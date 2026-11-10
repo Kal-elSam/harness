@@ -6,7 +6,8 @@ import { readOutcomeRecords } from './launch-ledger.js';
 import { creditedOutcomes } from './model-identity.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { buildManualAnalystCatalog } from './bootstrap-analyst-profile.js';
-import { resolveAdmissionActive, resolveVetoRemoval, readEffectiveActivation } from "./admission-contract.js";
+import { resolveAdmissionActive, resolveVetoRemoval, readNegotiationRequired } from "./admission-contract.js";
+import { exhaustionState } from "./launch-gate.js";
 import { evaluateReviewAdmission } from "./task-governance.js";
 import { validateLaunchDirective } from "./launch-decision.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
@@ -2631,9 +2632,9 @@ export function createConversationService(deps = {}) {
      * @param {string} projectRoot
      */
     async routeProjectExecution(role, projectRoot, context = {}) {
-      // S121: with an effective activation the protocol is mandatory; the absence of launchProtocol cannot opt out. The internal legacy
+      // S121: with an effective activation (or, MA2, a corrupt contract: never inactive) the protocol is mandatory; the absence of launchProtocol cannot opt out. The internal legacy
       // candidate call below is the only path that skips it, and it never launches by itself (its result is compared with the directive).
-      if (context.launchProtocol === undefined && context.legacyCandidate !== true && await readEffectiveActivation(homeDir, projectRoot)) {
+      if (context.launchProtocol === undefined && context.legacyCandidate !== true && await readNegotiationRequired(homeDir, projectRoot)) {
         context = { ...context, launchProtocol: "kairo.launch-directive/v1" };
       }
       // kairo.launch-directive/v1 (reached only when the caller negotiated it): the directive from the core decideLaunch is the
@@ -2649,6 +2650,13 @@ export function createConversationService(deps = {}) {
           launchProtocol, launchFacts: JSON.stringify(facts) }, deps.routeDeps ?? {});
         const wait = (decision, why) => ({ decision, role, provider: null, model: null, assignmentSource: null, strategyFingerprint: null, blockedAssignment: null, suggestedAlternative: null, why, launchDirective: answer });
         if (answer?.schema === "kairo.launch-envelope/v1") {
+          if (answer.state === "contract_corrupt") {
+            // MA2 (F6): same semantics as the shared gate. X3 for a task-marked launch; X6 while a confirmed current exhaustion restricts the original
+            // provider; otherwise degraded X7 continuity (the legacy candidate runs, flagged degraded, no admission and no credit).
+            if (context.taskId) return wait("WAIT_FOR_AVAILABLE_PROVIDER", "Launch denied (ADMISSION_STATE_UNKNOWN, X3): the admission contract is corrupt or unreadable (contract_corrupt); nothing was launched.");
+            if (await exhaustionState({ homeDir, projectRoot, provider: context.originalProvider }) === "marker") return wait("WAIT_FOR_AVAILABLE_PROVIDER", "Launch denied (WAIT_FOR_AVAILABLE_PROVIDER, X6): the original provider has a confirmed restriction and the admission contract is corrupt (contract_corrupt); nothing was launched.");
+            return { ...await this.routeProjectExecution(role, projectRoot, legacyContext), degraded: { kind: "degraded", row: "X7", state: answer.state, credit: { selection: "none", independence: "none" } } };
+          }
           if (answer.state === "contract_inactive" || !context.taskId) return this.routeProjectExecution(role, projectRoot, legacyContext);
           return wait("WAIT_FOR_AVAILABLE_PROVIDER", `Launch refused (${answer.state}): no admissible launch directive for a task-marked launch.`);
         }

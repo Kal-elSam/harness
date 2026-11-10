@@ -141,6 +141,18 @@ export async function supervisePreparedRun({
   // MA1: the directive admitted at the gate is revalidated with the same rule at the last moment before the spawn. An expired or inconsistent
   // directive, or a pair other than the admitted one, means no provider process and a typed refusal.
   const admission = handoff.admission;
+  // MA2: a degraded X7 launch (corrupt contract, no directive) is still bound by a confirmed current exhaustion of the provider about to run.
+  if (admission?.kind === "degraded") {
+    const exhausted = await exhaustionState({ homeDir, projectRoot: admission.projectRoot, provider: handoff.agentId });
+    if (exhausted === "marker") {
+      const message = "Launch refused (a confirmed exhaustion of the provider is current) at spawn: nothing was launched.";
+      const refusal = Object.assign(new Error(message), { code: "LAUNCH_REFUSED", reason: "DIRECTIVE_INVALID_AT_SPAWN" });
+      metadata = transitionRunState(metadata, RUN_STATES.FAILED, { error: message });
+      await writeRunState(homeDir, metadata);
+      await appendRunEvent(homeDir, createRunEvent({ runId, type: "run.failed", data: { error: message } }), { captureTranscript: shouldPersistTranscript(captureTranscript) });
+      throw refusal;
+    }
+  }
   if (admission?.directive) {
     // MA1b: the same reader as the gate; a confirmed current exhaustion of the provider about to run means the admitted directive no longer holds.
     // MA1d: an unreadable source does not refuse here: the admitted decision already accounts for it (P13 continuity); only reuse is blocked by it.

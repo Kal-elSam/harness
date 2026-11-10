@@ -173,6 +173,11 @@ async function prepareRun({
     role
   });
 
+  // MA2: the degraded X7 continuity decision is part of the run evidence (the handoff is consumed by the supervisor): no directive, no credit.
+  if (admission?.kind === "degraded") {
+    metadata.admission = { kind: "degraded", row: admission.row, state: admission.state, traceClass: "continuity", credit: admission.credit ?? { selection: "none", independence: "none" } };
+  }
+
   await createRunRecord(homeDir, metadata);
   await appendRunStartedEvent(homeDir, metadata);
   await writeRunHandoff(homeDir, runId, {

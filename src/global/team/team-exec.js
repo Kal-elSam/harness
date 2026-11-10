@@ -13,7 +13,7 @@ import { appendRoutingTrace } from './routing-trace.js';
 import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
 import { LAUNCH_DIRECTIVE_SCHEMA } from './launch-decision.js';
 import { decideLaunchGate } from './launch-gate.js';
-import { readEffectiveActivation } from './admission-contract.js';
+import { readNegotiationRequired } from './admission-contract.js';
 import { classifyCodexExecution, prepareVerifiedCodexLaunch } from './codex-provider-evidence.js';
 import { detectExhaustion } from './exhaustion.js';
 import { codexAgentMessageText } from '../runtime/codex-agent-message.js';
@@ -184,8 +184,8 @@ export async function runTeamExecCli(options, deps = {}) {
     projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     homeDir = deps.homeDir ?? resolveHomeDir();
     // S121: with an effective activation (read through the core's one activation reader) the protocol is mandatory for exec too; an absent
-    // launchProtocol cannot opt out. An explicit value stays accepted for tests and compatibility.
-    if (options.launchProtocol === undefined && await readEffectiveActivation(homeDir, projectRoot)) options = { ...options, launchProtocol: LAUNCH_DIRECTIVE_SCHEMA };
+    // launchProtocol cannot opt out. MA2: a corrupt contract is negotiated as well (never collapsed into inactive). An explicit value stays accepted for tests and compatibility.
+    if (options.launchProtocol === undefined && await readNegotiationRequired(homeDir, projectRoot)) options = { ...options, launchProtocol: LAUNCH_DIRECTIVE_SCHEMA };
     const executable = await (deps.isModelExecutable ?? isTeamModelExecutable)({ homeDir, projectRoot, provider: options.provider, model: options.model })
       || await (deps.isCatalogModelExecutable ?? isCatalogModelExecutable)({ provider: options.provider, model: options.model, cwd: projectRoot, readCatalogs: deps.readCatalogs });
     if (!executable) {
@@ -200,8 +200,9 @@ export async function runTeamExecCli(options, deps = {}) {
     // exec is core, so the project file alone decides here; inactive or invalid configuration changes nothing, with an explicit error when invalid.
     let reportedInvalid = false;
     const rawTaskId = options.taskId ?? extractTaskMarker(task);
-    let handoverFacts = null;
+    let handoverFacts = null, degraded = null;
     const admit = async attemptKind => {
+      degraded = null;
       if (options.launchProtocol !== undefined) {
         // Negotiated V1: the directive is the only decision. An explicit contract_inactive envelope falls through to the legacy gate below.
         const decided = await decideExecV1({ options, rawTaskId, attemptKind, handover: handoverFacts, homeDir, projectRoot, deps });
@@ -213,6 +214,8 @@ export async function runTeamExecCli(options, deps = {}) {
           }
           return;
         }
+        // MA2: degraded X7 continuity (corrupt contract, unmarked): no admission, no credit, and no legacy gate (which would call it inactive).
+        if (decided.kind === 'degraded') { degraded = decided; return; }
       }
       if (!options.role || taskIdentity.taskIdStatus !== 'linked') return;
       const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: taskIdentity.taskId, role: options.role, provider: options.provider, declared: true });
@@ -260,7 +263,7 @@ export async function runTeamExecCli(options, deps = {}) {
       traceInput = {
         source: 'exec', ...taskIdentity, taskIdentity, executionId, parentExecutionId: attempt === 0 ? null : firstExecutionId, role: options.role, agent: `kairo-${options.provider}`,
         selectedProvider: switchedFrom?.adapterId ?? options.provider, selectedModel: switchedFrom?.modelId ?? options.model,
-        routingDecision: { kind: 'caller_selected' }, selectionReason: switchReason, attempts: attempt + 1,
+        routingDecision: degraded ? { kind: 'continuity', code: degraded.row, reason: `degraded continuity (${degraded.state}); no admission, no credit` } : { kind: 'caller_selected' }, selectionReason: switchReason, attempts: attempt + 1,
         effectiveLaunch: { agent: `kairo-${options.provider}`, provider: options.provider, model: options.model },
       };
       launchAttempted = true;

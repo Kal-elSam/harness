@@ -584,11 +584,12 @@ test('exec is unchanged when inactive: no file, a Builder role, an unlinked or a
   assert.equal(await none.run({ provider: 'codex', model: 'gpt-test', taskId: undefined }), 0);
 });
 
-test('exec with a corrupt configuration runs as inactive and reports an explicit error', async t => {
+test('exec with a corrupt configuration is never inactive: a linked Reviewer is denied before any spawn (MA2, F6)', async t => {
   const f = await admissionSetup(t, { contract: '{broken' });
-  assert.equal(await f.run({ provider: 'codex', model: 'gpt-test' }), 0);
-  assert.equal(f.calls.length, 1);
-  assert.match(f.errors.join(''), /Admission contract configuration is invalid \(corrupt\)/);
+  assert.notEqual(await f.run({ provider: 'codex', model: 'gpt-test' }), 0);
+  assert.equal(f.calls.length, 0);
+  assert.match(f.errors.join(''), /nothing was launched/);
+  assert.doesNotMatch(f.errors.join(''), /inactive/);
 });
 
 test('exec refuses an excluded provider chosen by a capacity switch before the second spawn', async t => {
