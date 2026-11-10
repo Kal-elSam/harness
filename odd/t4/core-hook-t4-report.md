@@ -117,3 +117,14 @@ Changed:
 Tests: test/core-hook/t4-ma1b.test.js (6): a core rejects issuedAt = now + 1 ms (hook copy same verdict and message); b real hook entry (register.ts, recorded host launch) with its clock 5 s behind the core's issuance denies, zero host launches, control launches; c issuedAt = now accepted; d window 300_000 accepted, 300_001 and now == expiresAt rejected (core and hook); e startRun with a valid reused directive after a new exhaustion of both providers: zero spawns, fresh decision read once, `Launch denied (WAIT_FOR_AVAILABLE_PROVIDER, P16)`, no run prepared; f valid reuse without new exhaustion still reuses (no second decision, one spawn). Updated: t4-s123 parity (adds "future by 1 ms", asserts zero tolerance for both future cases), t4-s122 directive reuse test (now asserts the P16 denial), launch-protocol.test.ts (future by 1 ms rejected, issued now accepted).
 Limit (b): the real hook entry cannot be given exactly +1 ms (two processes and the core's own latency exceed it), so it uses a 5 s offset, inside the removed 60 s skew; the exact +1 ms is pinned in (a) with a fixed `now`.
 RED (before the source change): a, b, e failed; c, d, f passed.
+
+## MA1c
+
+Minimal fix inside the MA1/MA1b scope (Sam: read the exhaustion markers and validate the directive with an updated `now` immediately before the spawn; no wider change).
+
+Defect: `supervisePreparedRun` ran `directiveBindingError` first and then awaited `exhaustionContradicts` (async marker read) before `spawnImpl`. A directive that expired while the read was pending still spawned.
+
+Change (src/global/runtime/run-supervisor.js only): `exhaustionContradicts` is awaited first; then `directiveBindingError` runs with a freshly read `now: Date.now()`; `spawnImpl` follows with no await in between. The refusal path is unchanged (run failed, `run.failed` event, `LAUNCH_REFUSED` / `DIRECTIVE_INVALID_AT_SPAWN`, zero spawns).
+
+Tests (test/core-hook/t4-ma1c.test.js, real startRun and supervisor, stub spawn, real core directive; a `Date.now` stand-in crosses the directive expiry when the marker reader takes its reading, armed only inside the supervisor): 1 expiry crossed during the marker read: zero spawns, `LAUNCH_REFUSED`, `DIRECTIVE_INVALID_AT_SPAWN`, "directive expired"; 2 directive still valid after the read: exactly one spawn.
+RED (before the fix): 1 failed (1 spawn, expected 0); 2 passed. GREEN: both pass; test/core-hook all 371 pass.
