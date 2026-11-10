@@ -12,7 +12,7 @@ import { appendLaunchRecord, appendOutcomeRecord } from './launch-ledger.js';
 import { appendRoutingTrace } from './routing-trace.js';
 import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
 import { LAUNCH_DIRECTIVE_SCHEMA } from './launch-decision.js';
-import { decideLaunchGate } from './launch-gate.js';
+import { decideLaunchGate, exhaustionState } from './launch-gate.js';
 import { readNegotiationRequired } from './admission-contract.js';
 import { classifyCodexExecution, prepareVerifiedCodexLaunch } from './codex-provider-evidence.js';
 import { detectExhaustion } from './exhaustion.js';
@@ -200,14 +200,16 @@ export async function runTeamExecCli(options, deps = {}) {
     // exec is core, so the project file alone decides here; inactive or invalid configuration changes nothing, with an explicit error when invalid.
     let reportedInvalid = false;
     const rawTaskId = options.taskId ?? extractTaskMarker(task);
-    let handoverFacts = null, degraded = null;
+    let handoverFacts = null, degraded = null, governed = false;
     const admit = async attemptKind => {
       degraded = null;
+      governed = false;
       if (options.launchProtocol !== undefined) {
         // Negotiated V1: the directive is the only decision. An explicit contract_inactive envelope falls through to the legacy gate below.
         const decided = await decideExecV1({ options, rawTaskId, attemptKind, handover: handoverFacts, homeDir, projectRoot, deps });
         if (decided.kind === 'refuse') throw new Error(decided.reason);
         if (decided.kind === 'proceed') {
+          governed = true;
           if (decided.target && (decided.target.provider !== options.provider || decided.target.model !== options.model)) {
             options = { ...options, provider: decided.target.provider, model: decided.target.model, effort: decided.target.effort ?? undefined };
             adapter = resolveExecutionAdapter(options.provider);
@@ -215,7 +217,7 @@ export async function runTeamExecCli(options, deps = {}) {
           return;
         }
         // MA2: degraded X7 continuity (corrupt contract, unmarked): no admission, no credit, and no legacy gate (which would call it inactive).
-        if (decided.kind === 'degraded') { degraded = decided; return; }
+        if (decided.kind === 'degraded') { degraded = decided; governed = true; return; }
       }
       if (!options.role || taskIdentity.taskIdStatus !== 'linked') return;
       const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: taskIdentity.taskId, role: options.role, provider: options.provider, declared: true });
@@ -266,6 +268,12 @@ export async function runTeamExecCli(options, deps = {}) {
         routingDecision: degraded ? { kind: 'continuity', code: degraded.row, reason: `degraded continuity (${degraded.state}); no admission, no credit` } : { kind: 'caller_selected' }, selectionReason: switchReason, attempts: attempt + 1,
         effectiveLaunch: { agent: `kairo-${options.provider}`, provider: options.provider, model: options.model },
       };
+      // MA2b (B1): an admitted (negotiated or degraded) launch is rechecked against a confirmed exhaustion of the provider that will run, after
+      // every awaited preparation step; no await between this result and the spawn. An unreadable source does not refuse (MA1d). A legacy launch
+      // (no contract, or an explicit contract_inactive) is not governed and is unchanged.
+      if (governed && await exhaustionState({ homeDir, projectRoot, provider: options.provider, readMarkers: deps.readExhaustionMarkers }) === 'marker') {
+        throw new Error(`Launch refused (confirmed exhaustion of ${options.provider} appeared after admission): nothing was launched.`);
+      }
       launchAttempted = true;
       childResult = await new Promise((resolve, reject) => {
         const child = (deps.spawn ?? spawn)(launch.command, launch.args, {

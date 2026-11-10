@@ -13,6 +13,7 @@ import { resolve } from 'node:path';
 import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { extractTaskMarker } from './task-identity.js';
+import { readAdmissionContractWithActivation } from './admission-contract.js';
 
 /** Set while a launch decision is being computed: startRun must never be reachable from inside decideLaunch. */
 export const decisionScope = new AsyncLocalStorage();
@@ -146,6 +147,8 @@ export async function admitRunLaunch({ homeDir, cwd, agentId, model, role, task,
   }
   const rawTaskId = taskId ?? (typeof task === 'string' ? extractTaskMarker(task) : undefined) ?? undefined;
   const reuse = reusableDirective(launchDirective, { attemptId, projectRoot, taskId: rawTaskId, role, originalProvider, originalModel, provider: agentId, model })
+    // MA2b (B2): a directive cannot outlive a contract that turned corrupt after it was decided; the fresh decision then answers X3/X6/X7.
+    && (await readAdmissionContractWithActivation(homeDir, projectRoot)).contract.state !== 'invalid'
     && !await exhaustionContradicts({ homeDir, projectRoot, provider: agentId, readMarkers: deps.readExhaustionMarkers });
   const decided = reuse ? directiveOutcome(launchDirective)
     : await decideLaunchGate({ role, provider: agentId, model, taskId: rawTaskId, attemptId, homeDir, projectRoot, deps });
