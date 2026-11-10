@@ -29,7 +29,7 @@ test('pane displays quota, plan, running work and pending verdicts', async ($, o
   expect((await ui.find({ type: 'Text', text: /claude.*75%.*stale/i }))?.text).toContain('resets')
   expect((await ui.find({ type: 'Text', text: /Builder.*GPT A.*codex/ }))?.text).toContain('Builder')
   expect((await ui.find({ type: 'Text', text: /Running: none/ }))?.text).toContain('none')
-  expect((await ui.find({ type: 'Text', text: /Verdicts: 1.*team-builder/ }))?.text).toContain('team-builder')
+  expect((await ui.find({ type: 'Text', text: /Verdicts: 1 pending/ }))?.text).toContain('kairo team verdict --pending')
   await ui.unmount()
 })
 
@@ -71,9 +71,24 @@ test('a source that fails after a successful refresh becomes unavailable', async
   on('prompt.submit', (_, e) => ({ text: e.text }))
   await $.prompt.submit({ text: 'first' })
   const ui = await $.ui.mount(pane)
-  expect((await ui.find({ type: 'Text', text: /Verdicts: 1.*team-builder/ }))?.text).toContain('team-builder')
+  expect((await ui.find({ type: 'Text', text: /Verdicts: 1 pending/ }))?.text).toContain('kairo team verdict --pending')
   failed = true
   await $.prompt.submit({ text: 'second' })
   expect((await ui.find({ type: 'Text', text: /Verdicts: unavailable/ }))?.text).toContain('unavailable')
+  await ui.unmount()
+})
+
+test('M17 rule 4: the pane shows the pending count and the detail command, never the agent names', async ($, on) => {
+  let pending: unknown[] = Array.from({ length: 73 }, (_, i) => ({ agent: `team-agent-${i}` }))
+  on('process.run', (_, e) => ({ value: { exitCode: 0, stdout: JSON.stringify((e.argv as string[])[2] === 'verdict' ? pending : {}), stderr: '', timedOut: false } }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit({ text: 'many' })
+  const ui = await $.ui.mount(pane)
+  const many = (await ui.find({ type: 'Text', text: /Verdicts:/ }))?.text as string
+  expect(many).toBe('Verdicts: 73 pending (list: kairo team verdict --pending)')
+  expect(many).not.toContain('team-agent')
+  pending = []
+  await $.prompt.submit({ text: 'none' })
+  expect((await ui.find({ type: 'Text', text: /Verdicts:/ }))?.text).toBe('Verdicts: 0 pending')
   await ui.unmount()
 })

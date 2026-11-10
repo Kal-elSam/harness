@@ -1,6 +1,6 @@
 import { expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { pacingContext, pacingBand, claudeModelAlias, explicitModelVerdict, ADMISSION_STATE_TTL_MS } from './register'
+import { planTable, pacingContext, pacingBand, claudeModelAlias, explicitModelVerdict, ADMISSION_STATE_TTL_MS } from './register'
 
 const renderPane = async ($: any) => JSON.stringify(await $.ui.render({ component: 'Pane', requestId: 'kairo', surface: 'desktop', props: { title: 'Kairo', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} } }))
 
@@ -1221,7 +1221,7 @@ test('T6: plan rows replace reminder and changed fingerprints produce one human 
   const context = (w.prompts[0].context as string[]).join('\n')
   expect(context).toContain('Team tree | Model (provider) | Now')
   expect(context).toContain('Builder | GPT A (codex) | routed')
-  expect(context).toContain('Reviewer | unknown (unknown) | waiting until')
+  expect(context).toContain('Reviewer | not assigned | waiting until')
   expect(context).toContain('Orchestrator (session model)')
   expect(context).not.toContain('kairo team route --role ROLE')
   expect(w.messages).toHaveLength(1)
@@ -1241,6 +1241,140 @@ test('T15c: plan table and pane notice mark non-independent routes', async ($, o
   await $.prompt.submit({ text: 'continue' })
   expect((w.prompts[0].context as string[]).join('\n')).toContain('Reviewer | GPT A (codex) | routed (not independent)')
   expect(w.messages[0]).toContain('Reviewer | GPT A (codex) | routed (not independent)')
+})
+// M17 increment 1 (compact view): rules 1 to 3 of the compact panel, observed through the one renderer.
+const compactRow = (over: Record<string, unknown>) => ({ role: 'Builder', provider: 'codex', modelId: 'gpt-a', displayName: 'GPT A', decision: 'ROUTED', waitUntil: null, why: '', ...over })
+test('M17 rule 1: a row shows only facts it carries and never the word unknown', () => {
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ role: 'Reviewer', provider: null, modelId: null, displayName: null, decision: 'WAIT', waitUntil: '2026-10-27T15:30:00Z' }),
+    compactRow({ role: 'Analyst', provider: 'claude', modelId: null, displayName: null }),
+    compactRow({ role: 'Scout', provider: null, modelId: 'haiku', displayName: null }),
+    compactRow({ role: '', provider: null, modelId: null, displayName: null, decision: 'WAIT' }),
+    compactRow({ role: 'unknown', provider: null, modelId: null, displayName: null, decision: 'WAIT' }),
+    compactRow({ role: '   ', decision: 'ROUTED' }),
+  ] as never })
+  expect(text).not.toMatch(/unknown/i)
+  expect(text).toContain('Reviewer | not assigned | waiting until')
+  expect(text).toContain('Analyst | claude | routed')
+  expect(text).toContain('Scout | haiku | routed')
+  expect(text.split('\n').filter(line => line.startsWith('  '))).toHaveLength(3)
+})
+test('M17 rule 2: a wait without a valid date shows the known reason or No information', () => {
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ role: 'A', decision: 'WAIT', waitUntil: null, why: 'Waiting for ideal provider codex reset.\nSecond line is dropped.' }),
+    compactRow({ role: 'B', decision: 'WAIT_FOR_INDEPENDENT_REVIEW', waitUntil: 'not a date', why: '' }),
+    compactRow({ role: 'C', decision: 'WAIT', waitUntil: null, why: 'x'.repeat(200) }),
+    compactRow({ role: 'D', decision: 'WAIT', waitUntil: '2026-10-27T15:30:00Z', why: 'ignored when dated' }),
+  ] as never })
+  expect(text).not.toMatch(/unknown/i)
+  expect(text).toContain('A | GPT A (codex) | waiting: Waiting for ideal provider codex reset.')
+  expect(text).not.toContain('Second line')
+  expect(text).toContain('B | GPT A (codex) | waiting: No information')
+  expect(text.split('\n').find(line => line.includes('C | '))!.length).toBeLessThan(120)
+  expect(text).toMatch(/D \| GPT A \(codex\) \| waiting until [A-Z][a-z]{2} \d+/)
+  expect(text).not.toContain('ignored when dated')
+})
+test('M17 rule 3: only exact duplicates collapse; a waiting row is never hidden by a routed one', () => {
+  const cell = { id: 'build', name: 'Build' }
+  // The routes command emits one fresh row per role in team order, so recency is not inferred.
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ cell, seatKind: 'lead', role: 'Builder' }),
+    compactRow({ cell, seatKind: 'lead', role: 'Builder' }),
+    compactRow({ cell, seatKind: 'lead', role: 'Builder', provider: null, modelId: null, displayName: null, decision: 'WAIT', why: 'quota reset' }),
+    compactRow({ cell: { id: 'review', name: 'Review' }, seatKind: 'worker', role: 'Builder' }),
+    compactRow({ role: 'Loose', decision: 'WAIT', why: 'first' }),
+    compactRow({ role: 'Loose', decision: 'ROUTED' }),
+  ] as never })
+  const lines = text.split('\n')
+  expect(lines.filter(line => line.includes('Builder |'))).toEqual([
+    '  Builder | GPT A (codex) | routed', '  Builder | not assigned | waiting: quota reset', '  Builder | GPT A (codex) | routed'])
+  expect(lines.filter(line => line.includes('Loose |'))).toEqual(['  Loose | GPT A (codex) | waiting: first', '  Loose | GPT A (codex) | routed'])
+})
+test('M17 normalization: placeholders are absent and free-text decisions are never echoed', () => {
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ role: 'Builder', provider: 'unknown', modelId: null, displayName: 'unknown' }),
+    compactRow({ role: 'P', provider: ' NULL ', modelId: 'Undefined', displayName: '   ' }),
+    compactRow({ role: 'M', provider: 'UNKNOWN', modelId: 'm1', displayName: null }),
+    compactRow({ role: 'W', decision: 'waiting until unknown', why: '' }),
+    compactRow({ role: 'F', decision: 'waiting until unknown', why: 'Real reason' }),
+    compactRow({ role: 'B', decision: '   ', why: '' }),
+    compactRow({ role: 'S', decision: 'STALE' }),
+    compactRow({ role: 'H', decision: 'MANUAL_HANDOFF' }),
+  ] as never })
+  expect(text).not.toMatch(/unknown|null|undefined/i)
+  expect(text).toContain('Builder | not assigned | routed')
+  expect(text).toContain('P | not assigned | routed')
+  expect(text).toContain('M | m1 | routed')
+  expect(text).toContain('W | GPT A (codex) | No information')
+  expect(text).toContain('F | GPT A (codex) | Real reason')
+  expect(text).toContain('B | GPT A (codex) | No information')
+  expect(text).toContain('S | GPT A (codex) | stale')
+  expect(text).toContain('H | GPT A (codex) | manual_handoff')
+})
+test('M17 columns: pipes and control characters in cell text never add a column or a line', () => {
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ role: 'Wait', decision: 'WAIT', waitUntil: null, why: 'quota | blocked' }),
+    compactRow({ role: 'Ro|le\u0007', displayName: 'Mo|del\u001b[31m', provider: 'co|dex', cell: { id: 'c', name: 'Ce|ll' } }),
+  ] as never })
+  const rows = text.split('\n').filter(line => line.startsWith('  '))
+  expect(rows).toHaveLength(2)
+  for (const line of rows) expect(line.split(' | ')).toHaveLength(3)
+  expect(rows).toContain('  Wait | GPT A (codex) | waiting: quota blocked')
+  expect(rows).toContain('  Ro le | Mo del [31m (co dex) | routed')
+  expect(text.split('\n')).toHaveLength(6)
+  expect(text).not.toMatch(/[\u0000-\u0009\u000b-\u001f]/)
+})
+test('M17 reason placeholders: an absent reason is never echoed, a normal one is shown unchanged', () => {
+  const rows = [
+    compactRow({ role: 'E1', decision: '', why: 'unknown' }),
+    compactRow({ role: 'E2', decision: 'WAIT', why: 'Waiting until unknown' }),
+    compactRow({ role: 'E3', decision: '', why: 'waiting until unknown' }),
+    compactRow({ role: 'E4', decision: 'WAIT', why: '     ' }),
+    compactRow({ role: 'E5', decision: 'WAIT', why: 'N/A' }),
+    compactRow({ role: 'E6', decision: 'WAIT', why: ' None ' }),
+    compactRow({ role: 'E7', decision: 'WAIT', why: 'quota reset pending' }),
+    compactRow({ role: 'E8', decision: '', why: 'Real reason' }),
+  ]
+  const lines = planTable({ fingerprint: 'm17', rows } as never).split('\n').filter(line => line.startsWith('  '))
+  expect(lines).toEqual([
+    '  E1 | GPT A (codex) | No information',
+    '  E2 | GPT A (codex) | waiting: No information',
+    '  E3 | GPT A (codex) | No information',
+    '  E4 | GPT A (codex) | waiting: No information',
+    '  E5 | GPT A (codex) | waiting: No information',
+    '  E6 | GPT A (codex) | waiting: No information',
+    '  E7 | GPT A (codex) | waiting: quota reset pending',
+    '  E8 | GPT A (codex) | Real reason',
+  ])
+})
+test('M17 header: the orchestrator model is cleaned and a placeholder falls back to the session model', () => {
+  const rows = [compactRow({ role: 'A' })] as never
+  const clean = planTable({ fingerprint: 'm17', rows, orchestrator: { role: 'o', model: 'Opus\n5.5 | x', permission: 'default' } })
+  expect(clean.split('\n')).toHaveLength(4)
+  expect(clean.split('\n')[0]).toBe('Master Orchestrator (Opus 5.5 x)')
+  for (const model of ['unknown', '  ', 'NULL', '\n'])
+    expect(planTable({ fingerprint: 'm17', rows, orchestrator: { role: 'o', model, permission: 'default' } }).split('\n')[0]).toBe('Master Orchestrator (session model)')
+})
+test('M17 reason cut counts code points and never leaves a lone surrogate', () => {
+  const why = `${'x'.repeat(56)}\u{1F600}${'x'.repeat(10)}`
+  const text = planTable({ fingerprint: 'm17', rows: [compactRow({ role: 'E', decision: 'WAIT', why })] as never })
+  expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/)
+  expect(text).toContain(`waiting: ${'x'.repeat(56)}\u{1F600}...`)
+})
+test('M17 rule 3 keeps grouping: lead before worker, routed and not independent forms', () => {
+  const cell = { id: 'build', name: 'Build' }
+  const text = planTable({ fingerprint: 'm17', rows: [
+    compactRow({ cell, seatKind: 'worker', role: 'Worker' }),
+    compactRow({ cell, seatKind: 'lead', role: 'Lead', independence: 'builder-provider' }),
+  ] as never })
+  expect(text.split('\n').slice(2)).toEqual(['Build', '  Lead | GPT A (codex) | routed (not independent)', '  Worker | GPT A (codex) | routed'])
+})
+test('M17 rule 5: malformed and empty sources never throw and leave the panel unavailable', async ($, on) => {
+  const w = t6World(on, () => ok('{not json'))
+  await $.prompt.submit({ text: 'hello' })
+  expect(w.prompts[0].context).toEqual([planTableContext])
+  expect(() => planTable({ fingerprint: 'x', rows: [] } as never)).not.toThrow()
+  expect(planTable({ fingerprint: 'x', rows: [] } as never)).not.toMatch(/unknown/i)
 })
 for (const [name, response] of [['failure', ok('', 1)], ['empty rows', ok({ status: 'ok', rows: [], fingerprint: 'x' })], ['timeout', { exitCode: null, stdout: '', stderr: '', timedOut: true }]] as const) test(`T6: plan ${name} preserves reminder`, async ($, on) => {
   const w = t6World(on, () => response)

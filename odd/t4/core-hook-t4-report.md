@@ -382,3 +382,29 @@ The guide now separates two kinds of statement. Local = verified with local help
 Other corrections: strict-config examples qualified for the enterprise managed file case; approval of project file servers qualified as interactive-session behavior; `codex mcp list` described as listing configured servers. `docs/context-diagnosis.md`: the code has four fixed MCP locations (the `sources` array) and a cap constant `maxMcpFiles` of 6 that applies through `slice`, so it limits nothing today; the table now states both.
 
 Risk: none (documentation only).
+
+## M17 increment 1: compact view (2026-11-10)
+
+Scope: table rows 1, 2, 4 and 5 of OD-MVP-M16. Rows 3 and 6 (provider noise, quota update time and staleness) belong to increment 2 and are not implemented.
+
+- `planTable` (the one renderer for the pane, the session notice and the per-prompt context) now draws only facts a row carries. No model and no provider shows `not assigned`; a model or provider alone is shown alone. Rows with an empty or `unknown` role are not rendered.
+- A wait with a valid `waitUntil` keeps the dated form. Otherwise it shows `waiting: <why, first line, at most 60 characters>`, or `waiting: No information`.
+- Duplicates (rule 3, corrected): the routes command emits one freshly evaluated row per approved role, in team order, not history (`src/global/team/team-plan.js` routeRow, `src/global/team/team-routes-view.js`), so recency is never inferred. Only exact duplicates (same cell, same rendered line) are drawn once; rows for one role that differ are all kept in producer order, so a waiting row is never hidden by a routed one. The routes JSON contract is unchanged.
+- Verdicts: the pane shows `Verdicts: N pending (list: kairo team verdict --pending)`, `Verdicts: 0 pending`, or `Verdicts: unavailable`. The flag `--pending` exists in `kairo team verdict` (docs/cli-reference.md, README).
+- No new process call, timer, model call or render-time I/O. `PaneState` is unchanged (the verdicts field is still a string), so the shape tag stays `pane-1`.
+- Context budget: the budgeted `router-plan-table` fixture (nine ROUTED rows) renders byte-identical, so no figure moved and no increase record is needed. `pendingVerdictReminder` is unchanged.
+
+Exact-text expectations changed in existing tests: register.test.ts T6 (`Reviewer | unknown (unknown) | waiting until` became `Reviewer | not assigned | waiting until`); pane.test.ts two assertions (`Verdicts: 1.*team-builder` became `Verdicts: 1 pending` plus the detail command).
+
+### Correction batch (2026-11-10)
+
+- Placeholders: blank, whitespace-only and the words unknown, null, undefined (any case) in displayName, modelId and provider count as absent. No usable model shows `not assigned`; a model without a usable provider shows the model alone.
+- States come from a closed set. `ROUTED` and `WAIT*` as before (dated, reason, or `No information`); `STALE`, `ERROR`, `NOT_ROUTED`, `ADMISSION_UNAVAILABLE`, `MANUAL_HANDOFF`, `NO_PROVIDER_AVAILABLE` render in lowercase (read from routing-input-cache.js, the project route decisions and execution-router.js). Any other, blank or free-text decision is never echoed: the row reason, or `No information`.
+- Columns: pipes and control characters are replaced by a space in role, model, provider, cell name and reason, so no cell adds a column or a line. The reason is cut by code points, so an emoji is never split.
+- Evidence: the batch's tests were written after the implementation in this batch (not strictly RED first). Instead a mutation check removed the pipe cleaning, the placeholder rule, the code point cut and the duplicate rule: 4 tests failed (rule 3, normalization, columns, reason cut); restored, 507 pass, 0 fail. Context budget tests: 4 pass, nine-row fixture unchanged.
+
+### Second correction (2026-11-10)
+
+- The reason text gets the placeholder rule: blank, or only unknown, null, undefined, none, n/a (any case), or containing the phrase waiting until unknown (any case), counts as absent, so the row shows `No information` (`waiting: No information` for a wait). Other reasons are shown unchanged.
+- The orchestrator model in the header goes through the same cleaning; blank or placeholder values fall back to `session model`.
+- Evidence: tests written first. RED: 2 failed, 507 passed (reason placeholders, header). GREEN: 509 passed, 0 failed. Context budget tests: 4 pass, nine-row fixture unchanged.

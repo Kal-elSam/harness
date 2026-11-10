@@ -371,29 +371,84 @@ async function readPlan($: EngineInterface, cwd?: string): Promise<TeamPlan | un
     return plan
   } catch { return undefined }
 }
+// Table cells are separated by pipes and rows by newlines: no cell text may carry either, or any control character.
+const cleanCell = (text: unknown): string => typeof text === 'string' ? text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029|]+/g, ' ').replace(/\s+/g, ' ').trim() : ''
+// Blank text and the placeholders a producer may print for a missing value count as absent.
+const usable = (text: unknown): string => {
+  const value = cleanCell(text)
+  return /^(unknown|null|undefined)$/i.test(value) ? '' : value
+}
+// A reason is shown as one short line: first line, cleaned, at most 60 code points (never splits an emoji).
+const MAX_REASON_CHARS = 60
+function oneLineReason(why: unknown): string {
+  const first = typeof why === 'string' ? why.split(/\r\n|\r|\n/).find(line => cleanCell(line)) ?? '' : ''
+  const text = cleanCell(first)
+  // A reason that is only a placeholder word, or carries the phrase "waiting until unknown", counts as absent.
+  if (/^(unknown|null|undefined|none|n\/a)$/i.test(text) || /waiting until unknown/i.test(text)) return ''
+  const chars = Array.from(text)
+  return chars.length > MAX_REASON_CHARS ? `${chars.slice(0, MAX_REASON_CHARS - 3).join('')}...` : chars.join('')
+}
+// Decisions the core emits (src/global/team/routing-input-cache.js, project route decisions, execution-router.js).
+// Any other value is free text and is never echoed.
+const KNOWN_DECISIONS = new Set(['ROUTED', 'STALE', 'ERROR', 'NOT_ROUTED', 'ADMISSION_UNAVAILABLE', 'MANUAL_HANDOFF', 'NO_PROVIDER_AVAILABLE'])
+const roleName = (row: PlanRow): string => {
+  const role = cleanCell(row.role)
+  return role.toLowerCase() === 'unknown' ? '' : role
+}
 export function planTable(plan: TeamPlan): string {
-  const renderRow = (row: PlanRow) => {
-    const when = row.waitUntil && Number.isFinite(Date.parse(row.waitUntil)) ? new Date(row.waitUntil).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'unknown'
-    return `${row.role} | ${row.displayName || row.modelId || 'unknown'} (${row.provider || 'unknown'}) | ${row.decision === 'ROUTED' ? (row.independence === 'builder-provider' || row.why?.includes('Not provider-independent:') ? 'routed (not independent)' : 'routed') : row.decision.startsWith('WAIT') ? `waiting until ${when}` : row.decision.toLowerCase()}`
+  // One line per row, or null when the row has no usable role.
+  const renderRow = (row: PlanRow): string | null => {
+    const role = roleName(row)
+    if (!role) return null
+    const name = usable(row.displayName) || usable(row.modelId)
+    const provider = usable(row.provider)
+    const target = name && provider ? `${name} (${provider})` : name || provider || 'not assigned'
+    const decision = typeof row.decision === 'string' ? row.decision.trim() : ''
+    const reason = () => oneLineReason(row.why) || 'No information'
+    const state = decision === 'ROUTED' ? (row.independence === 'builder-provider' || row.why?.includes('Not provider-independent:') ? 'routed (not independent)' : 'routed')
+      : /^WAIT(_[A-Z_]+)?$/.test(decision)
+        ? (row.waitUntil && Number.isFinite(Date.parse(row.waitUntil))
+          ? `waiting until ${new Date(row.waitUntil).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+          : `waiting: ${reason()}`)
+        : KNOWN_DECISIONS.has(decision) ? decision.toLowerCase() : reason()
+    return `${role} | ${target} | ${state}`
   }
-  const lines = [`Master Orchestrator (${plan.orchestrator?.model || 'session model'})`, 'Team tree | Model (provider) | Now']
-  const cells = new Map<string, { name: string, rows: PlanRow[] }>()
-  const other: PlanRow[] = []
+  // The routes command emits one freshly evaluated row per approved role, in team order (team-plan.js routeRow,
+  // team-routes-view.js), not history, so recency is never inferred. Only an exact duplicate (same cell, same
+  // rendered line) is drawn once; rows for one role that differ are all kept, in producer order.
+  const seen = new Set<string>()
+  const drawn: Array<{ row: PlanRow, line: string }> = []
   for (const row of plan.rows) {
-    if (!row.cell?.id || !row.cell.name) { other.push(row); continue }
-    if (!cells.has(row.cell.id)) cells.set(row.cell.id, { name: row.cell.name, rows: [] })
-    cells.get(row.cell.id)!.rows.push(row)
+    const line = renderRow(row)
+    if (line === null) continue
+    const key = `${row.cell?.id ?? ''}\u0000${line}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    drawn.push({ row, line })
+  }
+  const lines = [`Master Orchestrator (${usable(plan.orchestrator?.model) || 'session model'})`, 'Team tree | Model (provider) | Now']
+  const cells = new Map<string, { name: string, rows: Array<{ row: PlanRow, line: string }> }>()
+  const other: Array<{ row: PlanRow, line: string }> = []
+  for (const item of drawn) {
+    const { row } = item
+    if (!row.cell?.id || !row.cell.name) { other.push(item); continue }
+    if (!cells.has(row.cell.id)) cells.set(row.cell.id, { name: cleanCell(row.cell.name), rows: [] })
+    cells.get(row.cell.id)!.rows.push(item)
   }
   for (const cell of cells.values()) {
     lines.push(cell.name)
-    for (const row of [...cell.rows.filter(row => row.seatKind === 'lead'), ...cell.rows.filter(row => row.seatKind !== 'lead')]) lines.push(`  ${renderRow(row)}`)
+    for (const { line } of [...cell.rows.filter(i => i.row.seatKind === 'lead'), ...cell.rows.filter(i => i.row.seatKind !== 'lead')]) lines.push(`  ${line}`)
   }
-  if (other.length) lines.push('Other', ...other.map(row => `  ${renderRow(row)}`))
+  if (other.length) lines.push('Other', ...other.map(i => `  ${i.line}`))
   return lines.join('\n')
 }
 // Static sentences of the per-prompt router context, exported so the context budget can measure them.
 export const PLAN_TABLE_SENTENCE = 'Inline steps run as Orchestrator (session model); delegated steps must use these rows.'
 export const PLAN_REMINDER = 'Before the first implementation step, show Step | Role | Model (provider) | Inline or delegated. Resolve delegated models with kairo team route --role ROLE; inline steps read Orchestrator (session model).'
+// The pane shows a count and the command that lists the pending verdicts, never the agent names.
+export function verdictsLine(count: number): string {
+  return count ? `Verdicts: ${count} pending (list: kairo team verdict --pending)` : 'Verdicts: 0 pending'
+}
 export function pendingVerdictReminder(count: number): string {
   return `Kairo: ${count} delegated ${count === 1 ? 'result waits' : 'results wait'} for a verdict; after verifying, run kairo team verdict --agent NAME --result pass or fail.`
 }
@@ -655,7 +710,7 @@ export const register: Register = (on, options = {}) => {
       ], { timeoutMs: 2000 }))
       if (!ran.timedOut && ran.exitCode === 0) {
         const rows = JSON.parse(ran.stdout)
-        if (Array.isArray(rows)) verdicts = `Verdicts: ${rows.length}${rows.length ? ' — ' + rows.map((row: any) => row.agent ?? 'unknown').join(', ') : ''}`
+        if (Array.isArray(rows)) verdicts = verdictsLine(rows.length)
         if (Array.isArray(rows) && rows.length > 0) {
           context = pendingVerdictReminder(rows.length)
         }
