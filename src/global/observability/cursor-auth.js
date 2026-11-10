@@ -1,4 +1,5 @@
 import { spawn as defaultSpawn } from "node:child_process";
+import { confirmedExhaustionReason } from "../intelligence/quick-ask.js";
 import { tmpdir } from "node:os";
 
 // `cursor-agent status`/`whoami` do NOT reliably reflect whether a real
@@ -48,6 +49,9 @@ export async function probeCursorAuth({
     "-p", "Reply with the single word: ok", "--output-format", "json",
     "--mode", "ask", "--sandbox", "enabled", "--workspace", cwd, "--trust"
   ];
+  const exhausted = await confirmedExhaustionReason({ provider: "cursor", cwd, env });
+  if (exhausted) return unknown(`probe skipped: ${exhausted}`);
+
   let child;
   try {
     child = spawn("cursor-agent", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });

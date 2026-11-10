@@ -6,6 +6,23 @@ import { buildClaudeExecutionEnv } from "../runtime/execution-adapters/claude.js
 import { buildKairoAskConfigContent, KAIRO_ASK_AGENT_NAME, KAIRO_ASK_CONFIG_ENV } from "./opencode-ask-agent.js";
 import { toRuntimeModelRef } from "./transport-registry.js";
 import { killProcessTree } from "./process-tree.js";
+import { resolveHomeDir } from "../paths.js";
+import { resolveProjectRoot } from "../architect/architect-store.js";
+
+/**
+ * MA4 (F9): auxiliary prompts (ASK, entitlement and auth probes) stay outside decideLaunch, but they must not spend a provider whose
+ * exhaustion is confirmed. Reads the existing marker state (exhaustionState) for the provider about to be prompted, in the project that
+ * `cwd` resolves to and the home `env` selects. Returns the refusal reason on a confirmed marker; null otherwise: no marker, an unreadable
+ * source, or no resolvable project scope (markers are project-scoped, so a cwd outside a repository is deliberately not covered).
+ */
+export async function confirmedExhaustionReason({ provider, cwd, env = process.env }) {
+  let projectRoot;
+  try { projectRoot = await resolveProjectRoot(cwd); } catch { return null; }
+  // Lazy: launch-gate reaches claude-model-entitlement (via project-strategy), which imports this helper; a static import is a cycle.
+  const { exhaustionState } = await import("../team/launch-gate.js");
+  const state = await exhaustionState({ homeDir: resolveHomeDir(env), projectRoot, provider });
+  return state === "marker" ? `confirmed exhaustion of ${provider} (usage limit); nothing was prompted.` : null;
+}
 
 // A real, read-only question -> answer call — no task, no plan, no
 // approval gate. This spends real provider usage (unlike the zero-cost
@@ -508,6 +525,8 @@ export async function askProvider({
   // adapter behaves (and spawns) exactly as before.
   const control = { signal, onEvent: typeof onEvent === "function" ? onEvent : undefined, killGraceMs, killProcess };
   if (signal?.aborted) return cancelled();
+  const exhausted = await confirmedExhaustionReason({ provider, cwd, env: sourceEnv });
+  if (exhausted) return { status: "error", answer: null, error: `ASK refused: ${exhausted}` };
   if (provider === "claude") return askClaude({ question, model, cwd, spawn, timeoutMs, env: buildClaudeExecutionEnv(sourceEnv), control });
   if (provider === "codex") return askCodex({ question, model, cwd, spawn, timeoutMs, env: buildCodexExecutionEnv(sourceEnv), control });
   if (provider === "cursor") return askCursor({ question, model, cwd, spawn, timeoutMs, env: buildCursorExecutionEnv(sourceEnv), control });

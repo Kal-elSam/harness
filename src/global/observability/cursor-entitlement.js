@@ -13,6 +13,7 @@
 // Kairo think a proxied Claude model is unavailable too, and vice versa.
 
 import { spawn as defaultSpawn } from "node:child_process";
+import { confirmedExhaustionReason } from "../intelligence/quick-ask.js";
 
 export const CURSOR_POOL = Object.freeze({
   CURSOR_MODELS: "cursor_models",
@@ -83,6 +84,9 @@ export async function probeCursorPoolAccess({
     return unverifiedResult(pool, "modelId is required");
   }
   const args = ["-p", PROBE_PROMPT, "--mode", "ask", "--model", modelId, "--output-format", "json"];
+
+  const exhausted = await confirmedExhaustionReason({ provider: "cursor", cwd, env });
+  if (exhausted) return unverifiedResult(pool, `probe skipped: ${exhausted}`);
 
   let child;
   try {

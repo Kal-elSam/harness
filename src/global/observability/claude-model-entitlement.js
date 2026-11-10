@@ -6,6 +6,7 @@
 
 import { spawn as defaultSpawn } from "node:child_process";
 import { buildClaudeExecutionEnv } from "../runtime/execution-adapters/claude.js";
+import { confirmedExhaustionReason } from "../intelligence/quick-ask.js";
 
 export const ENTITLEMENT = Object.freeze({
   ALLOWED: "allowed",
@@ -116,6 +117,9 @@ export async function probeClaudeModelEntitlement({
   if (typeof modelId !== "string" || !modelId) {
     return unverifiedResult(modelId ?? "", "modelId is required");
   }
+
+  const exhausted = await confirmedExhaustionReason({ provider: "claude", cwd, env });
+  if (exhausted) return unverifiedResult(modelId, `probe skipped: ${exhausted}`);
 
   let child;
   try {
