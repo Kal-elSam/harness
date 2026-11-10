@@ -170,3 +170,14 @@ Two reviewer blockers of the MA2 review (M8(a), M8(b)). No new reader, subsystem
 
 Tests (test/core-hook/t4-ma2b.test.js, public paths): 1 exec corrupt+unmarked, marker written during appendLaunchRecord: nonzero, zero spawns, "confirmed exhaustion"; 1b same for a valid-contract directive-carrying exec; 2 unreadable marker source after persistence: one spawn; 3 valid task-bound Reviewer directive then corrupt contract via startRun: LAUNCH_REFUSED X3, one fresh core read, zero spawns; 4 unmarked directive then corrupt: degraded X7, no credit, no directive, one spawn; 5 valid contract still reuses with zero fresh core reads; 6 no contract file: exec legacy unchanged, also with a marker appearing during persistence (one spawn).
 RED (source unchanged): 1, 1b, 3, 4 failed; 2, 5, 6 passed. GREEN: all 7 pass; t4-ma2b + t4-ma2 + team-exec 66 pass; test/core-hook 389 pass.
+
+## MA3
+
+F7 (git exit 1 with "not a git repository" classified NO_PROJECT): REPRODUCED in the real startRun flow, fixed.
+
+- Reproduction: test/core-hook/t4-ma3.test.js drives real `startRun` (gate plus supervisor, stub spawn) and real `runTeamExecCli`, with a fake `git` first on PATH (the gate spawns git itself; PATH is the only seam). Cases: a exit 1 + "not a git repository", b exit 128 + that text, c1 killed by signal, c2 git not executable, c3 exit 1 with no text, d exit 128 with another diagnostic, plus resolver EIO.
+- RED (source unchanged): only `startRun: a. exit 1 with "not a git repository"` failed (legacy NO_PROJECT, one spawn instead of PROJECT_RESOLUTION_FAILED and zero spawns). All other cases already passed.
+- Fix: src/global/team/launch-gate.js `governedRoot` requires `git.status === 128` together with the diagnostic for NO_PROJECT; every other outcome stays PROJECT_RESOLUTION_FAILED.
+- GREEN: t4-ma3 13 pass; test/core-hook 402 pass.
+- team exec is not affected: it resolves the project with `resolveProjectRoot` (Git repository mandatory) and never reaches `governedRoot`; every case refuses with zero spawns before and after. Pinned by tests.
+- Reachability with a real git binary (scratch, outside the worktree): plain non-repo directory exit 128 "not a git repository"; `.git` file pointing nowhere exit 128 "gitfile does not point to a valid repository"; invalid gitfile exit 128; empty `.git` directory exit 128 "not a git repository"; `GIT_DIR=/nonexistent` exit 128. Exit 1 with that text was NOT produced by real git, so the case is practically unreachable and the fix is defensive hardening of the approved S123 F2 rule (only a verified exit 128 plus diagnostic means no project).

@@ -127,7 +127,8 @@ async function governedRoot(cwd, deps) {
   const git = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: requested, encoding: 'utf8' });
   if (git.error) throw git.error;
   if (git.status !== 0) {
-    if (/not a git repository/i.test(git.stderr ?? '')) throw Object.assign(new Error(`NO_PROJECT: ${requested} is not inside a Git repository`), { code: 'NO_PROJECT' });
+    // F7 (MA3): a verified non-repository is exit 128 AND the diagnostic; any other status (1, a signal) with that text is a failure to resolve.
+    if (git.status === 128 && /not a git repository/i.test(git.stderr ?? '')) throw Object.assign(new Error(`NO_PROJECT: ${requested} is not inside a Git repository`), { code: 'NO_PROJECT' });
     throw new Error(`git could not resolve the project: ${(git.stderr ?? '').trim().split('\n')[0]}`);
   }
   return resolveProjectRoot(requested);
