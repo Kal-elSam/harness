@@ -42,6 +42,7 @@ function unknown(error = null) {
 export async function probeCursorAuth({
   spawn = defaultSpawn,
   cwd = tmpdir(),
+  projectRoot = undefined,
   env = process.env,
   timeoutMs = DEFAULT_TIMEOUT_MS
 } = {}) {
@@ -49,7 +50,7 @@ export async function probeCursorAuth({
     "-p", "Reply with the single word: ok", "--output-format", "json",
     "--mode", "ask", "--sandbox", "enabled", "--workspace", cwd, "--trust"
   ];
-  const exhausted = await confirmedExhaustionReason({ provider: "cursor", cwd, env });
+  const exhausted = await confirmedExhaustionReason({ provider: "cursor", cwd, projectRoot, env });
   if (exhausted) return unknown(`probe skipped: ${exhausted}`);
 
   let child;

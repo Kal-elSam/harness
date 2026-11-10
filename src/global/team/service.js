@@ -1061,6 +1061,7 @@ export function createConversationService(deps = {}) {
       const prompt = buildAnalystPrompt(profile, undefined, snapshot.exclusionSummary ?? null, { projectGoal: goal, roleCatalog });
       const adapter = createBootstrapAnalyzerAdapterImpl(analyst.model.adapterId, {
         modelId: analyst.model.modelId,
+        projectRoot,
         deps: {
           askProvider: askProviderImpl, runCodexSandboxedBootstrap: runCodexSandboxedBootstrapImpl, isolationDeps: codexIsolationDeps,
           verifyClaudeSubscriptionAuth: verifyClaudeSubscriptionAuthImpl, readClaudeModels: readClaudeModelsImpl,

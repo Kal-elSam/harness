@@ -48,6 +48,13 @@ import {
   runCursorSandboxedBootstrap as defaultRunCursorSandboxedBootstrap
 } from "./cursor-sandbox.js";
 
+/**
+ * MA4b: the bootstrap flow runs its provider calls in a temp or snapshot directory, which resolves to no project. The project the flow holds
+ * (`projectRoot`, the one the snapshot was built from) travels beside that cwd, only so the auxiliary call can respect the project's confirmed
+ * exhaustion. Absent: no key at all, so the call is unchanged.
+ */
+const originatingProject = (projectRoot) => (projectRoot == null ? {} : { projectRoot });
+
 export function createCodexBootstrapAnalyzerAdapter({ modelId, deps = {} } = {}) {
   const runSandboxed = deps.runCodexSandboxedBootstrap ?? defaultRunCodexSandboxedBootstrap;
   const getIsolation = deps.getCodexIsolationStatus ?? defaultGetCodexIsolationStatus;
@@ -74,7 +81,7 @@ export function createCodexBootstrapAnalyzerAdapter({ modelId, deps = {} } = {})
   };
 }
 
-export function createClaudeBootstrapAnalyzerAdapter({ modelId, deps = {} } = {}) {
+export function createClaudeBootstrapAnalyzerAdapter({ modelId, projectRoot, deps = {} } = {}) {
   const ask = deps.askProvider ?? defaultAskProvider;
   const verifyAuth = deps.verifyClaudeSubscriptionAuth ?? defaultVerifyClaudeSubscriptionAuth;
   const listModels = deps.readClaudeModels ?? defaultReadClaudeModels;
@@ -132,7 +139,7 @@ export function createClaudeBootstrapAnalyzerAdapter({ modelId, deps = {} } = {}
       return { eligible: true, isolation: "restricted", canaryTested: true };
     },
     async analyze({ question, snapshotRoot, timeoutMs }) {
-      return ask({ provider: "claude", question, model: modelId, cwd: snapshotRoot, timeoutMs });
+      return ask({ provider: "claude", question, model: modelId, cwd: snapshotRoot, timeoutMs, ...originatingProject(projectRoot) });
     }
   };
 }
@@ -141,7 +148,7 @@ const CURSOR_AUTO_IDS = new Set(["auto", "cursor:auto", "cursor-auto"]);
 const CURSOR_AUTO_CANONICAL = "cursor:auto";
 const CURSOR_ANALYZE_TIMEOUT_MS = 180_000;
 
-export function createCursorBootstrapAnalyzerAdapter({ modelId, deps = {} } = {}) {
+export function createCursorBootstrapAnalyzerAdapter({ modelId, projectRoot, deps = {} } = {}) {
   const listModels = deps.readCursorModels ?? defaultReadCursorModels;
   const probeAuth = deps.probeCursorAuth ?? defaultProbeCursorAuth;
   const getIsolation = deps.getCursorIsolationStatus ?? defaultGetCursorIsolationStatus;
@@ -210,7 +217,7 @@ export function createCursorBootstrapAnalyzerAdapter({ modelId, deps = {} } = {}
           };
         }
       } else {
-        const auth = await probeAuth();
+        const auth = await probeAuth(originatingProject(projectRoot));
         if (auth.status !== "measured") {
           return {
             eligible: false, reason: `Could not determine whether Cursor Auto can actually be invoked: ${auth.reason ?? auth.status}`,
@@ -242,7 +249,7 @@ export function createCursorBootstrapAnalyzerAdapter({ modelId, deps = {} } = {}
 
 const OPENCODE_GO_PREFIX = "opencode-go/";
 
-export function createOpencodeGoBootstrapAnalyzerAdapter({ modelId, deps = {} } = {}) {
+export function createOpencodeGoBootstrapAnalyzerAdapter({ modelId, projectRoot, deps = {} } = {}) {
   const ask = deps.askProvider ?? defaultAskProvider;
   const listModels = deps.readOpenCodeModels ?? defaultReadOpenCodeModels;
   // The real Go catalog stores bare ids; tolerate a fully-qualified ref.
@@ -298,7 +305,7 @@ export function createOpencodeGoBootstrapAnalyzerAdapter({ modelId, deps = {} } 
       if (!snapshotRoot) {
         return { status: "error", answer: null, error: "OpenCode Go analysis requires a snapshotRoot; refusing to run against the live working directory." };
       }
-      return ask({ provider: "opencode-go", question, model: bareId, cwd: snapshotRoot, timeoutMs, signal });
+      return ask({ provider: "opencode-go", question, model: bareId, cwd: snapshotRoot, timeoutMs, signal, ...originatingProject(projectRoot) });
     }
   };
 }
@@ -315,7 +322,7 @@ const ADAPTER_FACTORIES = Object.freeze({
  * @param {{modelId: string, deps?: object}} [options]
  * @returns {{adapterId: string, modelId: string, checkEligibility: Function, analyze: Function}}
  */
-export function createBootstrapAnalyzerAdapter(adapterId, { modelId, deps = {} } = {}) {
+export function createBootstrapAnalyzerAdapter(adapterId, { modelId, projectRoot, deps = {} } = {}) {
   const factory = ADAPTER_FACTORIES[adapterId];
   if (!factory) {
     const reason = `No Bootstrap Analyzer adapter implemented for "${adapterId}" yet.`;
@@ -325,5 +332,5 @@ export function createBootstrapAnalyzerAdapter(adapterId, { modelId, deps = {} }
       async analyze() { throw new Error(reason); }
     };
   }
-  return factory({ modelId, deps });
+  return factory({ modelId, projectRoot, deps });
 }

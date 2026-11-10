@@ -195,6 +195,34 @@ F9 (auxiliary model prompts outside the boundary): REPRODUCED (stub spawn, real 
 - Risk: none (adds a pre-spawn read; 'none', 'unreadable' and no-scope paths are unchanged and pinned; no public signature changed; one exported helper added).
 - Import note: launch-gate reaches claude-model-entitlement through project-strategy, so quick-ask loads `exhaustionState` with a lazy `import()` inside the helper (a static import is a cycle: ReferenceError on ENTITLEMENT).
 
+### MA4b (OD-MVP-MA4b, TARGETED_COMPLETION_APPROVED, 2026-11-10)
+
+Findings closed (specs M1, M2, M3, M6; F9):
+- Finding 1: bootstrap callers lost the originating project. Cursor Auto called the auth probe with no arguments (cwd defaults to a temp directory) and bootstrap ASK passed a snapshot directory as cwd; neither resolves to a project, so a confirmed marker was never read.
+- Finding 3: the lazy `import("../team/launch-gate.js")` could reject (for example EACCES); the rejection escaped the typed-result handling, so `askProvider` and the probes rejected instead of returning their result.
+- Finding 4: tests had no `opencode-zen`, no real bootstrap caller, and the default Cursor auth case wrote a Claude marker.
+
+Changes:
+- `confirmedExhaustionReason({ provider, cwd, projectRoot, env })` checks two scopes: the project `cwd` resolves to, and the optional originating `projectRoot`. A confirmed marker on EITHER refuses. A caller can only add protection by naming a project; it cannot lower it by naming another one, because the cwd scope is always checked as before. An unresolvable scope is skipped (not a repository: not covered, unchanged); with no scope at all the result is null as before. Marker reading is still `exhaustionState` (one local read per scope; no core call, no new reader, no change to what a marker means).
+- `projectRoot` is an optional key in `askProvider` and `probeCursorAuth`; the spawned process keeps its cwd (snapshot or temp directory). Bootstrap adapter factories and `createBootstrapAnalyzerAdapter` accept `projectRoot` and pass it to `ask` (Claude, OpenCode Go) and to the Cursor Auto auth probe. Absent: the call is unchanged.
+- Import failure: the helper never throws. When the guard cannot be loaded or evaluated, exhaustion cannot be verified, so the helper returns a refusal reason (`exhaustion of <provider> could not be verified (<code>); nothing was prompted.`). That reuses each caller's existing typed refusal: `askProvider` `{status:"error", answer:null, error:"ASK refused: ..."}`, Claude and Cursor entitlement `unverified` (reason `probe skipped: ...`), Cursor auth `{authenticated:false, status:"unknown", reason}`. Chosen over null because null reads as "not exhausted, proceed" and would prompt a provider under restriction when its guard is down; these shapes are the ones the surrounding code already uses for "could not verify" and none grants permission. Import stays lazy (static import is an ESM cycle).
+- Not changed: exhaustion, credit and classification rules; `decideLaunch`; `launch-gate.js` (KD12 untouched).
+
+Service call site closed (closure: auxiliary runs receive the originating project and respect its confirmed exhaustion): `src/global/team/service.js`, `runLockedBootstrapAnalysis`, now passes the `projectRoot` it already held to `createBootstrapAnalyzerAdapterImpl(analyst.model.adapterId, { modelId, projectRoot, deps })`. One added line; nothing else in `service.js` changed (no other call site, no new core call, no change to exhaustion, credit or classification rules). Tests 31-32 drive the real `createConversationService` through `preflightProject` and `runBootstrapAnalysis` with the real adapter factory and the real `askProvider` (only the spawn is a stub): with a confirmed Claude marker of the originating project the factory receives that `projectRoot`, zero spawns happen, the run rejects with `did not answer: ... confirmed exhaustion of claude`, and nothing is persisted; without a marker the adapter still reaches the provider spawn once. RED (line removed): test 31 failed with `projectRoot: undefined` instead of the project path; the no-marker pin passed. GREEN (line restored): t4-ma4 32 pass, 0 fail.
+
+Tests (test/core-hook/t4-ma4.test.js, 32; node --test):
+- a. Cursor Auto through the real adapter, Cursor marker for the originating project: probe not spawned, ineligible with the typed reason, later gate not reached (closure 1, 4).
+- b. Bootstrap ASK through the real adapters (claude, opencode-go) with a snapshot cwd: nothing prompted, typed error (closure 1, 4).
+- c. `opencode-zen` row: marker, pin, unreadable source (closure 4).
+- d. No-scope case now writes the Cursor marker for the Cursor auth default cwd (previously a Claude marker); the existing "marker of another provider" row keeps showing a Claude marker does not skip a Cursor probe (closure 4).
+- e. Guard module fails to load (module resolve hook in a child process, simulated EACCES): each entry point returns its typed result, no throw, zero spawns (closure 3).
+- f. cwd and projectRoot disagree, either direction: refused (spoof rule).
+- Pin: with no marker, bootstrap callers spawn once and keep the snapshot cwd and temp cwd.
+- RED (before the fix): a, b, f, e failed (e: `ask threw: EACCES: simulated`); c and the pin passed (characterization). GREEN: 30 pass. Existing quick-ask 33, cursor-auth 4, cursor-entitlement 7, claude-model-entitlement 9, bootstrap-analyzer-adapters 27, bootstrap-isolation-boundary 6, opencode-ask-agent 5, t4-ma3 13: all pass.
+- Not covered: `runCursorSandboxedBootstrap` and `runCodexSandboxedBootstrap` (cursor-sandbox.js, codex-sandbox.js) spawn their provider without going through `askProvider`; they are not gated by MA4 (note, F10-class debt). Other `askProvider` callers that pass a snapshot cwd (conversation ASK) would need the same `projectRoot`.
+- No help text or docs outside this report mention these probes; no other doc line needed.
+- Risk: item 3 (`confirmedExhaustionReason`, `askProvider`, `probeCursorAuth` and the adapter factories are shared helpers; the changes are optional parameters and a stricter, typed refusal when the guard cannot load; existing behavior is pinned).
+
 ## MA5
 
 Status: MA5 rolled back on 2026-11-10 per OD-MVP-MA5 ROLLBACK_APPROVED; not committed; hook code identical to `b82eff1fb`. The text below is the record of the attempt.

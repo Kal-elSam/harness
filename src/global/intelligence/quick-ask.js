@@ -10,18 +10,35 @@ import { resolveHomeDir } from "../paths.js";
 import { resolveProjectRoot } from "../architect/architect-store.js";
 
 /**
- * MA4 (F9): auxiliary prompts (ASK, entitlement and auth probes) stay outside decideLaunch, but they must not spend a provider whose
- * exhaustion is confirmed. Reads the existing marker state (exhaustionState) for the provider about to be prompted, in the project that
- * `cwd` resolves to and the home `env` selects. Returns the refusal reason on a confirmed marker; null otherwise: no marker, an unreadable
- * source, or no resolvable project scope (markers are project-scoped, so a cwd outside a repository is deliberately not covered).
+ * MA4 (F9) / MA4b: auxiliary prompts (ASK, entitlement and auth probes) stay outside decideLaunch, but they must not spend a provider whose
+ * exhaustion is confirmed. Reads the existing marker state (exhaustionState) for the provider about to be prompted, in the home `env` selects.
+ * Markers are project-scoped, so two scopes are checked and a marker on EITHER refuses: the project `cwd` resolves to (where the process runs)
+ * and the originating `projectRoot` the caller holds (a bootstrap run executes in a temp or snapshot directory that resolves to no project).
+ * A caller can therefore only add protection by naming a project, never lower it. Returns the refusal reason on a confirmed marker; null when
+ * there is no marker, the marker source is unreadable, or no scope resolves (a cwd outside a repository, with no originating project, is
+ * deliberately not covered). Never throws: when the guard itself cannot be loaded or evaluated, exhaustion cannot be verified and the prompt
+ * is refused (fail closed) through the same typed refusal the callers already return.
  */
-export async function confirmedExhaustionReason({ provider, cwd, env = process.env }) {
-  let projectRoot;
-  try { projectRoot = await resolveProjectRoot(cwd); } catch { return null; }
-  // Lazy: launch-gate reaches claude-model-entitlement (via project-strategy), which imports this helper; a static import is a cycle.
-  const { exhaustionState } = await import("../team/launch-gate.js");
-  const state = await exhaustionState({ homeDir: resolveHomeDir(env), projectRoot, provider });
-  return state === "marker" ? `confirmed exhaustion of ${provider} (usage limit); nothing was prompted.` : null;
+export async function confirmedExhaustionReason({ provider, cwd, projectRoot, env = process.env }) {
+  const roots = new Set();
+  // An absent cwd resolves from the process cwd (previous behaviour); an absent originating project adds no scope.
+  for (const candidate of projectRoot == null ? [cwd] : [cwd, projectRoot]) {
+    try { roots.add(await resolveProjectRoot(candidate)); } catch { /* not a repository: this scope does not exist */ }
+  }
+  if (roots.size === 0) return null;
+  try {
+    // Lazy: launch-gate reaches claude-model-entitlement (via project-strategy), which imports this helper; a static import is a cycle.
+    const { exhaustionState } = await import("../team/launch-gate.js");
+    const homeDir = resolveHomeDir(env);
+    for (const root of roots) {
+      if (await exhaustionState({ homeDir, projectRoot: root, provider }) === "marker") {
+        return `confirmed exhaustion of ${provider} (usage limit); nothing was prompted.`;
+      }
+    }
+  } catch (error) {
+    return `exhaustion of ${provider} could not be verified (${error?.code ?? error?.message ?? "guard unavailable"}); nothing was prompted.`;
+  }
+  return null;
 }
 
 // A real, read-only question -> answer call — no task, no plan, no
@@ -505,6 +522,7 @@ async function askCodex({ question, model, cwd, spawn, timeoutMs, env, control }
  * @param {string} args.question
  * @param {string|null} [args.model]
  * @param {string} args.cwd
+ * @param {string} [args.projectRoot] originating project when `cwd` is a temp or snapshot directory; only used to check confirmed exhaustion
  * @param {AbortSignal} [args.signal] abort terminates the provider process
  *   tree (SIGTERM to the group, SIGKILL after `killGraceMs`); the call then
  *   resolves `{status:"cancelled", answer:null, error:null}` on child close, or
@@ -517,7 +535,7 @@ async function askCodex({ question, model, cwd, spawn, timeoutMs, env, control }
  * @returns {Promise<{status:"answered"|"error"|"unsupported"|"cancelled", answer:string|null, error:string|null}>}
  */
 export async function askProvider({
-  provider, question, model = null, cwd, spawn = defaultSpawn, timeoutMs = DEFAULT_TIMEOUT_MS, sourceEnv = process.env,
+  provider, question, model = null, cwd, projectRoot = undefined, spawn = defaultSpawn, timeoutMs = DEFAULT_TIMEOUT_MS, sourceEnv = process.env,
   signal = undefined, onEvent = undefined,
   killGraceMs = DEFAULT_KILL_GRACE_MS, killProcess = undefined
 }) {
@@ -525,7 +543,7 @@ export async function askProvider({
   // adapter behaves (and spawns) exactly as before.
   const control = { signal, onEvent: typeof onEvent === "function" ? onEvent : undefined, killGraceMs, killProcess };
   if (signal?.aborted) return cancelled();
-  const exhausted = await confirmedExhaustionReason({ provider, cwd, env: sourceEnv });
+  const exhausted = await confirmedExhaustionReason({ provider, cwd, projectRoot, env: sourceEnv });
   if (exhausted) return { status: "error", answer: null, error: `ASK refused: ${exhausted}` };
   if (provider === "claude") return askClaude({ question, model, cwd, spawn, timeoutMs, env: buildClaudeExecutionEnv(sourceEnv), control });
   if (provider === "codex") return askCodex({ question, model, cwd, spawn, timeoutMs, env: buildCodexExecutionEnv(sourceEnv), control });
