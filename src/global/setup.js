@@ -30,8 +30,12 @@ import {
 } from "./clack/setup-wizard.js";
 import { shouldUseSetupInk as evaluateSetupInk } from "./ink/setup-routing.js";
 import {
+  AA_KEY_ENV,
+  AaKeyError,
   checkKey,
   describeKeyStatus,
+  formatSetupKeyLine,
+  isWellFormedKey,
   readKeyFromInput,
   storeKey
 } from "./observability/artificial-analysis-key.js";
@@ -81,7 +85,9 @@ export async function runHarnessSetup({
   let selectedComponents = components;
   let selectedNoDefaults = noDefaultComponents;
   let usedWizard = false;
-  const keyLine = await artificialAnalysisPreviewLine(homeDir, env);
+  const keyLine = formatSetupKeyLine(await describeKeyStatus({ homeDir, env }));
+  // A key typed during this run is kept in memory and stored only after the apply succeeded.
+  let pendingKey = null;
 
   if (!useWizard) {
     printSetupIntro({ homeDir, onboarding });
@@ -171,8 +177,8 @@ export async function runHarnessSetup({
     } finally {
       await prompt.close?.();
     }
-    // Optional and skippable; only reached on an interactive, approved plan.
-    await offerArtificialAnalysisKeyStep({ homeDir, env, fetchImpl, createPrompt, readKey });
+    // Optional and skippable; only reached on an interactive, approved plan. Nothing is stored yet.
+    pendingKey = (await collectArtificialAnalysisKey({ homeDir, env, fetchImpl, createPrompt, readKey })).key;
   } else if (!useWizard) {
     printSetupPlanPreview({
       agents: resolveAgentIds(selectedAgents, { homeDir }),
@@ -240,6 +246,8 @@ export async function runHarnessSetup({
 
   const result = await installGlobalHarness({ ...installArgs, dryRun });
 
+  if (pendingKey && !dryRun) await storePendingKey({ homeDir, key: pendingKey });
+
   if (usedWizard) {
     renderSetupWizardResult(result, { dryRun });
   }
@@ -265,49 +273,84 @@ function printSetupIntro({ homeDir, onboarding = false }) {
   console.log("");
 }
 
-async function artificialAnalysisPreviewLine(homeDir, env) {
-  const status = await describeKeyStatus({ homeDir, env });
-  // Wording avoids the word "configured": existing setup output checks use it as the end-of-run marker.
-  return status.configured
-    ? `Artificial Analysis key: set (source: ${status.source})`
-    : `Artificial Analysis key: none yet (optional; add your own later with: ${formatCliCommand("aa-key set")})`;
-}
+const isYes = answer => answer === "y" || answer === "yes";
 
 /**
- * Optional, skippable key step for interactive setup. Skipped when a key is
- * already configured. The network is used only if the user asks to check.
+ * Optional, skippable key question for interactive setup. Nothing is stored:
+ * the key is returned in memory so the caller stores it only after the apply
+ * succeeded, and discards it on cancel. Skipped when a key is already
+ * configured or the key location is refused (the explanation is printed). The
+ * network is used only if the user asks to check; a key the service rejects is
+ * discarded. A cancelled or closed key prompt is rethrown so the caller can
+ * cancel the whole setup.
  */
-export async function offerArtificialAnalysisKeyStep({
+export async function collectArtificialAnalysisKey({
   homeDir, env = process.env, fetchImpl = globalThis.fetch, createPrompt = createReadlinePrompt,
   readKey = readKeyFromInput, out = line => console.log(line)
 }) {
   const status = await describeKeyStatus({ homeDir, env });
-  if (status.configured) return { stored: false, checked: false };
-  const prompt = createPrompt();
-  let wantsKey;
-  try {
-    wantsKey = (await prompt("Add your own Artificial Analysis key now? (optional) [y/N]: ")).trim().toLowerCase();
-  } finally {
-    await prompt.close?.();
+  if (status.configured) return { key: null, checked: false };
+  if (status.problem) {
+    out(formatSetupKeyLine(status));
+    out("The key step is skipped until that is fixed; setup continues without a key.");
+    return { key: null, checked: false };
   }
-  if (wantsKey !== "y" && wantsKey !== "yes") {
+  const ask = async question => {
+    const prompt = createPrompt();
+    try { return (await prompt(question)).trim().toLowerCase(); } finally { await prompt.close?.(); }
+  };
+  if (!isYes(await ask("Add your own Artificial Analysis key now? (optional) [y/N]: "))) {
     out(`Skipped. Add one later with: ${formatCliCommand("aa-key set")}`);
-    return { stored: false, checked: false };
+    return { key: null, checked: false };
   }
-  const key = await readKey({});
-  await storeKey({ homeDir, key });
-  out("Stored the Artificial Analysis key (private file; not encrypted).");
-  const checkPrompt = createPrompt();
-  let wantsCheck;
+  let key;
   try {
-    wantsCheck = (await checkPrompt("Check the key with Artificial Analysis now? [y/N]: ")).trim().toLowerCase();
-  } finally {
-    await checkPrompt.close?.();
+    key = (await readKey({})).trim();
+  } catch (error) {
+    if (error instanceof AaKeyError && !["cancelled", "input_closed"].includes(error.code)) {
+      out(`${error.message}`);
+      return { key: null, checked: false };
+    }
+    throw error;
   }
-  if (wantsCheck !== "y" && wantsCheck !== "yes") return { stored: true, checked: false };
-  const result = await checkKey({ homeDir, env, fetchImpl });
-  out(result.message);
-  return { stored: true, checked: true, ok: result.ok };
+  if (!isWellFormedKey(key)) {
+    out("The key is not well-formed (expected 8 to 256 printable characters without spaces). Nothing was stored.");
+    return { key: null, checked: false };
+  }
+  if (!isYes(await ask("Check the key with Artificial Analysis now? [y/N]: "))) return { key, checked: false };
+  // The key is checked from memory through the environment override; it is not stored yet.
+  const result = await checkKey({ homeDir, env: { ...env, [AA_KEY_ENV]: key }, fetchImpl });
+  out(result.message.replace("(source: environment)", "(not stored yet)"));
+  if (result.kind === "rejected") {
+    out("Nothing was stored.");
+    return { key: null, checked: true, ok: false };
+  }
+  return { key, checked: true, ok: result.ok };
+}
+
+/** Store a collected key; a refused location or failed write is reported, never fatal to setup. */
+export async function storePendingKey({ homeDir, key, out = line => console.log(line) }) {
+  try {
+    await storeKey({ homeDir, key });
+    out("Stored the Artificial Analysis key (private file; not encrypted).");
+    return { stored: true };
+  } catch (error) {
+    if (!(error instanceof AaKeyError)) throw error;
+    out(`The key was not stored: ${error.message}`);
+    return { stored: false, error: error.message };
+  }
+}
+
+/**
+ * Optional, skippable key step. Collects the key (see collectArtificialAnalysisKey)
+ * and stores it right away; setup flows that have a later confirmation call the
+ * collect and store functions separately.
+ */
+export async function offerArtificialAnalysisKeyStep(deps) {
+  const collected = await collectArtificialAnalysisKey(deps);
+  if (!collected.key) return { stored: false, checked: collected.checked, ...(collected.checked ? { ok: collected.ok } : {}) };
+  const { stored } = await storePendingKey({ homeDir: deps.homeDir, key: collected.key, out: deps.out });
+  return { stored, checked: collected.checked, ...(collected.checked ? { ok: collected.ok } : {}) };
 }
 
 function printSetupPlanPreview({ agents, components, keyLine = null }) {

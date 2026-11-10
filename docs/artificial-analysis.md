@@ -70,5 +70,5 @@ Kairo does not invent rankings or current data. Without a usable key:
 - No request is made to AA.
 - `doctor` shows one informational line (key set or not, and its source). It never changes the doctor result and makes no network call.
 - Setup states whether a key is set and names the command to add one. This line appears in both the plain `kairo setup` preview and the explicit-adapter setup. Interactive setup with explicit prompts may offer to add and check one, and you can skip it. Non-interactive setup and `--yes` never prompt, never read a key and never use the network.
-- The guided interactive wizard (`src/global/clack/setup-wizard.js`) does not offer the key yet. That offer belongs to the later guided setup unit. Use `kairo aa-key set` meanwhile.
+- Plain `kairo setup` on a terminal (the guided four-step flow) offers the key in its Configure step. The typed key is kept in memory and stored only after the apply succeeded; cancelling, a refused confirmation or a failed apply discards it. `kairo aa-key set` adds one at any time.
 - `kairo team show` labels its Master Orchestrator suggestion: with cached evaluation data it says the suggestion is based on cached data and gives its age; with no data it says evaluation data is unavailable and names `kairo aa-key set`. A live suggestion is unchanged.

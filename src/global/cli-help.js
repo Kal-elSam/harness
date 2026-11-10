@@ -155,7 +155,9 @@ Commands:
              Credentials via env only (OPENROUTER_API_KEY, OPENCODE_API_KEY, OLLAMA_HOST). Never stored.
   aa-key     Optional personal Artificial Analysis key (BYOK): set, status, check (the only network call), remove.
              Stored 0600 under ~/.harness/secrets; ARTIFICIAL_ANALYSIS_API_KEY wins. See docs/artificial-analysis.md.
-  setup      Managed ecosystem setup. Clack wizard in a TTY (--simple selects it); --yes or flags run it non-interactively.
+  setup      Managed ecosystem setup. Plain setup in a terminal is a guided four-step flow (Detect, Configure, Review and apply, Verify)
+             that changes nothing unless you answer yes; off a terminal it is a read-only preview.
+             --yes or the setup flags run it non-interactively. See docs/getting-started.md.
   status     Control panel: agents, components, drift, backups, next action.
   sync       Converge managed content (repair drift), then show status.
   upgrade    Preview or apply ecosystem updates (apply requires --yes).

@@ -105,9 +105,11 @@ test('R2 no-option preview lists discovery and steps without any writes, includi
   success(dry);
   assert.match(dry.stdout, /Detected hosts:/);
   assert.deepEqual(await h.snapshot(), before);
+  // MA23: plain setup on a terminal is the guided flow. With the terminal input closed it asks nothing it can apply, so nothing changes.
   const pty = h.run(['setup'], { NODE_OPTIONS: `--import=${tty}` });
-  success(pty);
-  assert.match(pty.stdout, /kairo setup --analyst MODEL --yes/);
+  assert.equal(pty.status, 130, pty.stderr + pty.stdout);
+  assert.match(pty.stdout, /Step 1 of 4: Detect/);
+  assert.match(pty.stdout, /Nothing was applied or stored/);
   assert.deepEqual(await h.snapshot(), before);
 });
 

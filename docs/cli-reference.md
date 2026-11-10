@@ -1266,10 +1266,26 @@ exit 1. They never launch a UI.
 
 ### `kairo` / `kairo setup`
 
-Bare `kairo` prints the retirement notice above. `kairo setup` runs the Clack wizard in a
-terminal (`--simple` selects it explicitly). It detects agents, shows a plan, and lets you choose agents/components before
-applying. Use `--dry-run` to preview without writing, or `--yes` / flags to skip prompts.
-Use `kairo install` for explicit non-interactive configure in CI and scripts.
+Bare `kairo` prints the retirement notice above. Plain `kairo setup` (no `--yes`,
+`--confirm`, `--dry-run`, `--json`, `--adapters` or `--components`) behaves by where it runs:
+
+- **On a terminal** it is a guided four-step flow: Detect (each host's executable,
+  configuration and authentication as separate facts, plus the provider list), Configure
+  (the integrations to set up, defaulting to the hosts whose executable was found; a host with
+  only a configuration directory is listed as such and never preselected, and the
+  optional Artificial Analysis key), Review and apply (the same plan as `--dry-run`, then one
+  confirmation), and Verify (the doctor result, the capabilities available now and one next
+  command). Cancelling or interrupting before the confirmation applies and stores nothing,
+  including the key. See [Getting started](getting-started.md).
+- **Off a terminal** it is a read-only preview that asks nothing and changes nothing: the
+  same Detect facts, analysts, approved-team state, ordered steps and the next command.
+
+Detection runs only the allowlisted version and sign-in status commands of the providers
+whose executable was found on PATH, concurrently, with the provider status timeout of 10
+seconds per command (worst case about 20 seconds). It makes no model call and no paid probe.
+Use `--dry-run` to preview without writing, or `--yes` / flags to skip prompts.
+The Clack wizard remains in `runHarnessSetup` for programmatic use; the command line never
+reaches it. Use `kairo install` for explicit non-interactive configure in CI and scripts.
 Setup writes Kairo-owned `~/.harness` state and managed adapter sections — not
 Gentle methodology files ([companion boundary](gentle-companion.md)).
 

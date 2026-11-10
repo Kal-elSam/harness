@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { parseArgs } from "../src/cli.js";
 import { formatHelpAll, formatHelpShort } from "../src/global/cli-help.js";
 
@@ -49,4 +51,26 @@ test("full help documents the aa-key commands and never takes a key as an argume
   assert.match(text, /never an argument/);
   assert.match(text, /ARTIFICIAL_ANALYSIS_API_KEY wins/);
   assert.doesNotMatch(text, /aa-key set <key>|aa-key set --key/);
+});
+
+test("full help describes plain setup as the guided four-step flow and keeps the existing flags", () => {
+  const text = formatHelpAll();
+  assert.match(text, /guided four-step flow \(Detect, Configure, Review and apply, Verify\)/);
+  assert.match(text, /off a terminal it is a read-only preview/);
+  assert.match(text, /docs\/getting-started\.md/);
+  assert.match(text, /kairo setup \[--dry-run\] \[--yes\] \[--confirm\] \[--simple\] \[--no-preflight\] \[--agents <list\|all>\] \[--components <list>\]/);
+});
+
+test("help and docs do not say that plain setup runs the Clack wizard, and the key offer is not left to a later unit", () => {
+  const docs = name => readFileSync(resolve(import.meta.dirname, "..", "docs", name), "utf8");
+  const help = formatHelpAll();
+  assert.doesNotMatch(help, /Clack wizard in a TTY|--simple selects it/);
+  assert.match(help, /changes nothing unless you answer yes/);
+  assert.doesNotMatch(docs("install.md"), /runs\s+the Clack wizard in a terminal/);
+  assert.match(docs("install.md"), /guided four-step flow/);
+  assert.doesNotMatch(docs("artificial-analysis.md"), /later guided setup unit|does not offer the key yet/);
+  assert.match(docs("artificial-analysis.md"), /offers the key in its Configure step/);
+  assert.match(docs("getting-started.md"), /Apply these changes\? \[y\/N\]/);
+  assert.doesNotMatch(docs("getting-started.md"), /\[Y\/n\]/);
+  assert.match(docs("getting-started.md"), /claude -p \/usage --output-format json/);
 });

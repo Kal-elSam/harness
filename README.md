@@ -17,17 +17,21 @@ npx @kal-elsam/kairo-runtime
 
 The standalone terminal UI and Pi host were retired. Bare `kairo` prints a notice; use `kairo status` or `kairo setup`.
 
+New here? Follow [Getting started](docs/getting-started.md): install, run `kairo setup`
+(Detect, Configure, Review and apply, Verify), then start working with the next command it prints.
+
 ## Team setup
 
-From your Git project, preview first (read-only, including on a TTY), then pick an
-available analyst and apply:
+From your Git project, preview first (`kairo setup` is read-only off a terminal and a guided,
+confirm-before-apply flow on a terminal), then pick an available analyst and apply:
 
 ```bash
 kairo setup
 kairo setup --analyst MODEL --yes
 ```
 
-The preview lists detected providers and hosts, available analysts, the approved-team
+The preview lists detected providers and hosts (executable, configuration and authentication
+shown separately), available analysts, the approved-team
 state, ordered steps and the next command. Execution reuses the existing operations:
 harness setup + Claude kit, analysis, approval, roles init, role sync for every detected
 host, then kairo-router installation. Each step reports its result; the first failure

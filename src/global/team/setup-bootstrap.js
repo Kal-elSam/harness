@@ -1,6 +1,6 @@
-import { accessSync, constants, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
@@ -10,24 +10,18 @@ import { runTeamProvidersCli } from './providers-cli.js';
 import { runTeamRolesInitCli } from './roles-init.js';
 import { runTeamRolesCli } from '../hosts/roles-cli.js';
 import { listHosts } from '../hosts/registry.js';
-import { describeKeyStatus, formatSetupKeyLine } from '../observability/artificial-analysis-key.js';
+import { AaKeyError, describeKeyStatus, formatSetupKeyLine, readKeyFromInput } from '../observability/artificial-analysis-key.js';
+import { createReadlinePrompt } from '../apply-confirmation.js';
+import { GLOBAL_AGENT_IDS, isAllAgentsSelection, validateAdapterIds } from '../registry.js';
+import { buildStatusReport } from '../status.js';
+import { buildSetupPreview } from '../clack/setup-preview.js';
+import { collectArtificialAnalysisKey, storePendingKey } from '../setup.js';
+import { HOST_ADAPTER, detectSetupFacts, findOnPath, formatDetectLines, hostReadiness, usableAdapters } from './setup-detect.js';
 
 const chooseAnalyst = 'Choose an analyst: kairo setup --analyst MODEL --yes';
 
-function claudeCommand(env) {
-  for (const dir of (env.PATH ?? '').split(delimiter).filter(Boolean)) {
-    const path = join(dir, 'claude');
-    try {
-      if (!statSync(path).isFile()) continue;
-      accessSync(path, constants.X_OK);
-      return path;
-    } catch { /* Continue through PATH. */ }
-  }
-  return null;
-}
-
 async function installRouter({ homeDir, cwd, env }) {
-  const cli = claudeCommand(env);
+  const cli = findOnPath('claude', env);
   if (!cli) return 'skipped (claude CLI not on PATH)';
   try {
     const installed = JSON.parse(await readFile(join(env.CLAUDE_CONFIG_DIR ?? join(env.HOME ?? homeDir, '.claude'), 'plugins/installed_plugins.json'), 'utf8'));
@@ -42,25 +36,317 @@ async function installRouter({ homeDir, cwd, env }) {
   return 'installed';
 }
 
+const INTEGRATION_LABELS = { sdd: 'SDD skills' };
+const HARNESS = 'managed harness configuration';
+
+/** Content hash per path (null when it cannot be read), taken before an apply to tell afterwards what it really wrote. */
+async function fingerprint(paths) {
+  const out = new Map();
+  for (const path of paths) {
+    try { out.set(path, createHash('sha256').update(await readFile(path)).digest('hex')); } catch { out.set(path, null); }
+  }
+  return out;
+}
+
+function reviewLines({ agents, components, plan, preflight }, steps) {
+  const byAction = {};
+  for (const change of preflight.changes) byAction[change.action] = (byAction[change.action] ?? 0) + 1;
+  const counts = Object.entries(byAction).map(([action, count]) => `${action} ${count}`).join(', ');
+  const lines = [
+    `  Agents: ${agents.join(', ')}`,
+    `  Steps that will run: ${steps.join(', ')}`,
+    `  Components: ${components.join(', ') || 'none (core plumbing only)'}`,
+    `  Will change: ${preflight.summary}${counts ? ` (${counts})` : ''}`
+  ];
+  for (const change of preflight.changes.slice(0, 5)) lines.push(`    ${change.action} ${change.target}`);
+  if (preflight.changes.length > 5) lines.push(`    ... and ${preflight.changes.length - 5} more (the full list: kairo setup --dry-run)`);
+  lines.push(`  Kept as it is: ${plan.configsUnchanged.length} agent config file(s) already current`);
+  lines.push(preflight.preserved.length > 0
+    ? `  Kept as it is: your own content outside the managed markers in ${preflight.preserved.map(entry => entry.path).join(', ')}`
+    : '  Kept as it is: no user-owned content detected in the files that would change');
+  return lines;
+}
+
+const INTERRUPTS = new Set(['cancelled', 'input_closed']);
+
+function nextCommand({ overall, projectRoot, approved }) {
+  if (overall !== 'ok') return 'kairo doctor';
+  if (!projectRoot) return 'kairo status';
+  return approved ? 'kairo team show' : 'kairo team onboarding';
+}
+
+/**
+ * Plain `kairo setup` on a terminal: Detect, Configure, Review and apply, Verify.
+ * Every step reuses an existing operation; the only new logic is the order and
+ * the deferral of the key until the apply succeeded.
+ */
+async function runGuidedSetup({ options, deps, homeDir, env, projectRoot, cwd, approved, say, apply, decide, stepsFor }) {
+  const detect = () => detectSetupFacts({ homeDir, projectRoot, env, ...deps.detect });
+  const cancel = (code = 0) => {
+    say('Setup cancelled. Nothing was applied or stored.');
+    if (code) process.exitCode = code;
+  };
+  // Ctrl-C or Ctrl-D at a line prompt closes the terminal input and the process ends with the question unanswered.
+  // Nothing has been applied before the confirmation, so only say so and use the interrupt exit code.
+  let finished = false;
+  const onExit = () => {
+    if (finished) return;
+    say('Setup interrupted before it was confirmed. Nothing was applied or stored.');
+    process.exitCode = 130;
+  };
+  process.once('exit', onExit);
+  try {
+    await guidedSteps();
+  } finally {
+    finished = true;
+    process.removeListener('exit', onExit);
+  }
+  async function guidedSteps() {
+    say('Step 1 of 4: Detect');
+    const facts = await detect();
+    for (const line of formatDetectLines(facts)) say(line);
+
+    say('');
+    say('Step 2 of 4: Configure');
+    const usable = usableAdapters(facts);
+    // A configuration directory proves nothing about the executable: such hosts are never preselected.
+    const configurationOnly = [...new Set(facts.hosts
+      .filter(fact => fact.configuration.state === 'detected' && fact.executable.state === 'not-found')
+      .map(fact => HOST_ADAPTER[fact.id]).filter(Boolean))];
+    if (usable.length > 0) say(`Integrations to set up: ${usable.join(', ')} (hosts whose executable was found on PATH).`);
+    else say('No supported host executable was found on PATH, so no host integration is selected by default. Install a host (Kairo does not install the AI apps) and run kairo setup again, or type an explicit list below.');
+    if (configurationOnly.length > 0) say(`Not preselected (configuration detected, executable not found): ${configurationOnly.join(', ')}. Install the host, or type it in the list below to select it.`);
+    let adapters = usable;
+    const label = usable.join(',') || 'none';
+    for (let attempt = 0; ; attempt += 1) {
+      const prompt = deps.createPrompt();
+      let answer;
+      try {
+        answer = (await prompt(`Integrations to set up [${label}] (Enter to ${usable.length > 0 ? 'accept' : 'select none'}, or a comma list of ${GLOBAL_AGENT_IDS.join(', ')}): `)).trim().toLowerCase();
+      } finally { await prompt.close?.(); }
+      if (answer.length === 0) break;
+      try {
+        const chosen = [...new Set(answer.split(',').map(item => item.trim()).filter(Boolean))];
+        adapters = isAllAgentsSelection(chosen) ? [...GLOBAL_AGENT_IDS] : validateAdapterIds(chosen);
+        break;
+      } catch (error) {
+        say(error.message);
+        if (attempt >= 2) { cancel(); return; }
+      }
+    }
+    if (adapters.length === 0) {
+      say('No integration selected. Nothing was applied or stored. Install a host and run kairo setup again, or run it again and select one explicitly.');
+      return;
+    }
+    const selected = adapters;
+    let pendingKey = null;
+    try {
+      ({ key: pendingKey } = await collectArtificialAnalysisKey({
+        homeDir, env, fetchImpl: deps.fetchImpl, createPrompt: deps.createPrompt, readKey: deps.readKey, out: say
+      }));
+    } catch (error) {
+      if (error instanceof AaKeyError && INTERRUPTS.has(error.code)) { cancel(130); return; }
+      throw error;
+    }
+
+    say('');
+    say('Step 3 of 4: Review and apply');
+    const runOptions = { ...options, adapters, interactive: false };
+    // Every later step is decided from the confirmed selection, before the apply can create any host directory.
+    const decision = decide(runOptions, selected);
+    // The same read-only preview the wizard shows; the per-file listing is `kairo setup --dry-run`.
+    const preview = await buildSetupPreview({
+      homeDir, workspaceRoot: cwd, packageRoot: deps.packageRoot, packageName: deps.manifest?.name, cliVersion: deps.manifest?.version,
+      agents: selected, components: options.components ?? undefined, noDefaultComponents: options.noDefaultComponents === true
+    });
+    for (const line of reviewLines(preview, stepsFor(runOptions, decision))) say(line);
+    // Writing to the user's configuration needs an explicit yes: Enter, end of input or anything else applies nothing.
+    let confirmed = false;
+    const confirmPrompt = deps.createPrompt();
+    try {
+      const answer = (await confirmPrompt('Apply these changes? [y/N] (type y or yes to apply; Enter cancels): ')).trim().toLowerCase();
+      confirmed = answer === 'y' || answer === 'yes';
+    } catch { confirmed = false; } finally { await confirmPrompt.close?.(); }
+    if (!confirmed) { cancel(); return; }
+    finished = true; // confirmed: from here on a failure is reported by the apply, not as an interrupt
+    const configFiles = ['configsCreated', 'configsUpdated', 'configsRepaired'].flatMap(key => preview.plan?.[key] ?? [])
+      .map(file => (isAbsolute(file) ? file : join(homeDir, file)));
+    await apply({ ...runOptions, yes: true, dryRun: false }, { decision, track: { configFiles } });
+
+    if (pendingKey) await storePendingKey({ homeDir, key: pendingKey, out: say });
+
+    say('');
+    say('Step 4 of 4: Verify');
+    let overall = 'unknown';
+    try {
+      const report = await deps.buildStatus(homeDir, { packageRoot: deps.packageRoot, workspaceRoot: cwd });
+      overall = report.overall;
+      say(`Doctor: ${report.overall} (${report.counts.ok} ok, ${report.counts.stale} stale, ${report.counts.missing} missing, ${report.counts.warning} warning)`);
+      for (const check of report.checks.filter(entry => ['stale', 'missing'].includes(entry.status)).slice(0, 3)) say(`  ${check.name}: ${check.status}`);
+    } catch (error) {
+      say(`Doctor: could not run (${error.message}). Run kairo doctor.`);
+    }
+    say('Capabilities available now (from executable and sign-in evidence only):');
+    for (const fact of (await detect()).hosts.filter(entry => selected.includes(HOST_ADAPTER[entry.id]))) {
+      const readiness = hostReadiness(fact);
+      say(`  ${fact.id}: ${readiness.label}${readiness.state === 'not-signed-in' ? " (sign in with the host's own login, then run kairo team providers)" : ''}`);
+    }
+    say(formatSetupKeyLine(await describeKeyStatus({ homeDir, env })));
+    say('Paid model access is not checked by setup because it calls the providers\' models. To check it yourself: kairo team verify-access --refresh');
+    say(`Next: ${nextCommand({ overall, projectRoot, approved })}`);
+  }
+}
+
 /** Compose existing public operations; only an explicit analyst authorizes team analysis. */
-export async function runSetupBootstrap(options, { setupHarness, setupClaudeKit, shouldRunClaudeSetup }) {
+export async function runSetupBootstrap(options, {
+  setupHarness, setupClaudeKit, shouldRunClaudeSetup, packageRoot = null, manifest = null, env = process.env,
+  createPrompt = createReadlinePrompt, readKey = readKeyFromInput, fetchImpl = globalThis.fetch,
+  detect = {}, buildStatus = buildStatusReport
+}) {
   const homeDir = resolveHomeDir();
-  const env = process.env;
   let projectRoot = null;
   try { projectRoot = await resolveProjectRoot(options.cwd); } catch { /* Global setup is valid outside Git. */ }
   const cwd = projectRoot ?? options.cwd;
   const approved = projectRoot && (await readProjectStrategy(homeDir, projectRoot))?.status === 'active';
   const hosts = listHosts().filter(host => host.detect({ homeDir, projectRoot, env }).installed);
   const preview = options.yes !== true || options.dryRun === true;
-  // Evaluate Claude eligibility before harness setup, which may create the Claude home directory.
-  const claudeEligible = shouldRunClaudeSetup(options);
+  // Guided only on a terminal with no yes, confirm, dry run or JSON: anything else keeps its behavior.
+  const guided = preview && options.interactive === true && options.yes !== true && options.confirm !== true
+    && options.dryRun !== true && options.json !== true;
+  // Eligibility is decided from the options of the run, before harness setup, which may create the Claude home directory.
+  // A guided run decides again from the confirmed selection, and the Review lists exactly what that decision runs.
+  const decide = (runOptions, selected = null) => ({
+    claudeEligible: shouldRunClaudeSetup(runOptions),
+    hosts: selected ? hosts.filter(host => selected.includes(HOST_ADAPTER[host.id])) : hosts
+  });
+  const stepsFor = (runOptions, decision) => [
+    HARNESS,
+    ...(decision.claudeEligible ? ['Claude Code kit'] : []),
+    ...(projectRoot && (approved || runOptions.analyst)
+      ? [...(approved && !runOptions.analyst ? [] : ['analyze', 'approve']), 'roles init', 'roles sync'] : []),
+    ...(decision.claudeEligible ? ['kairo-router'] : [])
+  ];
   const json = options.json === true;
   const say = line => { if (!json) console.log(line); };
   const report = { mode: preview ? 'preview' : 'run', steps: [] };
   // Bootstrap is host-neutral; wrappers are synced explicitly for every detected host.
   const quiet = { homeDir, env: { ...env, KAIRO_HOST: 'gentle-shell' }, log: () => {} };
   let step = 'discovery';
+  // What the apply really did, from each step's own result and the installer's receipts, for the failure summary of the guided flow.
+  const progress = { planned: [], applied: [], notApplied: [], accounted: new Set() };
+  const done = (name, text = name) => { progress.accounted.add(name); progress.applied.push(text); };
+  const failedStep = (name, detail) => { progress.accounted.add(name); progress.notApplied.push(`${name} (${detail})`); };
+  const apply = async (runOptions, { decision = decide(runOptions), track = null } = {}) => {
+    progress.planned = stepsFor(runOptions, decision);
+    const home = path => relative(homeDir, path) || path;
+    const runStep = async (name, action) => {
+      step = name;
+      const result = await action();
+      if (process.exitCode || result === null || result?.ok === false || result?.cancelled) {
+        throw new Error(result?.error ?? 'operation did not complete');
+      }
+      report.steps.push({ name, status: 'done' });
+      say(`${name}: done`);
+      return result;
+    };
+    // The installer returns receipts; a failed or partial one inside a returned result is a failure of the step.
+    const recordHarness = outcome => {
+      const result = outcome?.result;
+      if (!result) { done(HARNESS); return; }
+      const written = ['configsCreated', 'configsUpdated', 'configsRepaired'].reduce((count, key) => count + (result[key]?.length ?? 0), 0);
+      done(HARNESS, `${HARNESS} (${written} file(s) written, ${result.configsUnchanged?.length ?? 0} already current)`);
+      const failures = [];
+      for (const [key, integration] of Object.entries(result.integrations ?? {})) {
+        const state = integration?.ok === false ? 'failed' : integration?.status;
+        if (state !== 'failed' && state !== 'partial') continue;
+        const label = INTEGRATION_LABELS[key] ?? key;
+        const files = integration.receipt?.files ?? [];
+        const detail = integration.receipt?.failed?.error ?? integration.reason ?? state;
+        if (state === 'partial') progress.applied.push(`${label} (${files.filter(file => file.applied).length} of ${files.length} file(s) written)`);
+        failedStep(label, `${state}: ${detail}`);
+        failures.push(`${label} ${state}: ${detail}`);
+      }
+      // Only the guided flow stops on a nested receipt; the --yes and JSON paths keep their previous results.
+      if (failures.length > 0 && track) throw new Error(failures.join('; '));
+    };
+    // When the installer threw, the files it had already written are the only receipt: compare them with the state before.
+    const recordPartialConfigs = async (before, paths) => {
+      const after = await fingerprint(paths);
+      const written = paths.filter(path => before.get(path) !== after.get(path)).map(home);
+      const missing = paths.filter(path => before.get(path) === after.get(path)).map(home);
+      if (written.length > 0) progress.applied.push(`${HARNESS} (written: ${written.join(', ')})`);
+      failedStep(HARNESS, missing.length > 0 ? `not written: ${missing.join(', ')}` : 'failed after its files were written');
+    };
+    await runStep('harness setup', async () => {
+      const before = track ? await fingerprint(track.configFiles) : null;
+      let outcome;
+      try {
+        outcome = await setupHarness({ ...runOptions, interactive: false });
+      } catch (error) {
+        if (track) await recordPartialConfigs(before, track.configFiles);
+        throw error;
+      }
+      if (outcome?.cancelled) return outcome;
+      recordHarness(outcome);
+      if (!track || decision.claudeEligible) {
+        try {
+          await setupClaudeKit(runOptions);
+        } catch (error) {
+          failedStep('Claude Code kit', 'failed part way; files it had already written stay in place');
+          throw error;
+        }
+        done('Claude Code kit');
+      }
+      return outcome;
+    });
+    const skip = (name, reason) => { report.steps.push({ name, status: 'skipped', reason }); };
+    if (!projectRoot) {
+      skip('team steps 2-5', 'project is not a Git repository');
+      say('Team steps 2–5 skipped: project is not a Git repository');
+    } else if (!approved && !runOptions.analyst) {
+      skip('team steps 2-5', 'run kairo setup --analyst MODEL --yes');
+      say('Team steps 2–5 skipped: run kairo setup --analyst MODEL --yes');
+    } else {
+      if (approved && !runOptions.analyst) {
+        skip('analyze', 'team already approved');
+        skip('approve', 'team already approved');
+        say('analyze: skipped (team already approved)');
+        say('approve: skipped (team already approved)');
+      } else {
+        for (const action of ['analyze', 'approve']) {
+          await runStep(action, () => runTeamCli({ ...runOptions, cwd, teamAction: action, yes: true, json: true }, quiet));
+          done(action);
+        }
+      }
+      await runStep('roles init', () => runTeamRolesInitCli({ ...runOptions, cwd, yes: true }, track ? { ...quiet, hostAdapters: decision.hosts.map(host => HOST_ADAPTER[host.id]).filter(Boolean) } : quiet));
+      done('roles init');
+      await runStep('roles sync', async () => {
+        for (const host of decision.hosts) {
+          const result = await runTeamRolesCli({ ...runOptions, cwd, rolesAction: 'sync', roleHost: host.id, yes: true }, quiet);
+          if (!result?.ok || process.exitCode) return null;
+        }
+        return { ok: true };
+      });
+      done('roles sync');
+    }
+    step = 'kairo-router';
+    const routerResult = decision.claudeEligible
+      ? await installRouter({ homeDir, cwd, env })
+      : 'skipped (claude not selected or .claude directory absent)';
+    report.steps.push({ name: 'kairo-router', status: routerResult.startsWith('skipped') ? 'skipped' : 'done', reason: routerResult });
+    say(`kairo-router: ${routerResult}`);
+    if (decision.claudeEligible) done('kairo-router');
+    if (json) console.log(JSON.stringify(report));
+  };
   try {
+    // The guided flow never lists analysts: it asks no model question and probes no provider beyond detection.
+    if (guided) {
+      await runGuidedSetup({
+        options, homeDir, env, projectRoot, cwd, approved, say, apply, decide, stepsFor,
+        deps: { createPrompt, readKey, fetchImpl, buildStatus, packageRoot, manifest, detect }
+      });
+      return;
+    }
     // Team discovery is deliberately routed through the same read-only CLI operation.
     let analysts = [];
     if (projectRoot && preview) {
@@ -70,7 +356,11 @@ export async function runSetupBootstrap(options, { setupHarness, setupClaudeKit,
     }
     const choices = analysts.map(a => `${a.modelId} (${a.provider})`).join(', ') || 'none available';
     if (preview) {
-      const inventory = await runTeamProvidersCli({ cwd, json: true }, quiet);
+      // Detection reads executables and provider status concurrently with the inventory.
+      const [inventory, facts] = await Promise.all([
+        runTeamProvidersCli({ cwd, json: true }, quiet),
+        json ? null : detectSetupFacts({ homeDir, projectRoot, env, ...detect })
+      ]);
       // Preserve the existing explicit --dry-run plan as additional preview detail.
       if (options.dryRun) await setupHarness({ ...options, interactive: false });
       const providers = inventory.providers.filter(p => p.installed).map(p => p.providerId);
@@ -87,6 +377,10 @@ export async function runSetupBootstrap(options, { setupHarness, setupClaudeKit,
       say('Team bootstrap — read-only preview');
       say(`Detected providers: ${providers.join(', ') || 'none'}`);
       say(`Detected hosts: ${hosts.map(h => h.id).join(', ') || 'none'}`);
+      if (facts) {
+        say('Detect');
+        for (const line of formatDetectLines(facts)) say(line);
+      }
       say(`Available analysts: ${choices}`);
       say(`Approved team: ${approved ? 'yes' : 'no'}`);
       // Local file and environment read only: no network, no prompt, never the key value.
@@ -103,60 +397,19 @@ export async function runSetupBootstrap(options, { setupHarness, setupClaudeKit,
       if (json) console.log(JSON.stringify(report));
       return;
     }
-    const runStep = async (name, action) => {
-      step = name;
-      const result = await action();
-      if (process.exitCode || result === null || result?.ok === false || result?.cancelled) {
-        throw new Error(result?.error ?? 'operation did not complete');
-      }
-      report.steps.push({ name, status: 'done' });
-      say(`${name}: done`);
-      return result;
-    };
-    await runStep('harness setup', async () => {
-      const outcome = await setupHarness({ ...options, interactive: false });
-      if (outcome?.cancelled) return outcome;
-      await setupClaudeKit(options);
-      return outcome;
-    });
-    const skip = (name, reason) => { report.steps.push({ name, status: 'skipped', reason }); };
-    if (!projectRoot) {
-      skip('team steps 2-5', 'project is not a Git repository');
-      say('Team steps 2–5 skipped: project is not a Git repository');
-    } else if (!approved && !options.analyst) {
-      skip('team steps 2-5', 'run kairo setup --analyst MODEL --yes');
-      say('Team steps 2–5 skipped: run kairo setup --analyst MODEL --yes');
-    } else {
-      if (approved && !options.analyst) {
-        skip('analyze', 'team already approved');
-        skip('approve', 'team already approved');
-        say('analyze: skipped (team already approved)');
-        say('approve: skipped (team already approved)');
-      } else {
-        for (const action of ['analyze', 'approve']) await runStep(action,
-          () => runTeamCli({ ...options, cwd, teamAction: action, yes: true, json: true }, quiet));
-      }
-      await runStep('roles init', () => runTeamRolesInitCli({ ...options, cwd, yes: true }, quiet));
-      await runStep('roles sync', async () => {
-        for (const host of hosts) {
-          const result = await runTeamRolesCli({ ...options, cwd, rolesAction: 'sync', roleHost: host.id, yes: true }, quiet);
-          if (!result?.ok || process.exitCode) return null;
-        }
-        return { ok: true };
-      });
-    }
-    step = 'kairo-router';
-    const routerResult = claudeEligible
-      ? await installRouter({ homeDir, cwd, env })
-      : 'skipped (claude not selected or .claude directory absent)';
-    report.steps.push({ name: 'kairo-router', status: routerResult.startsWith('skipped') ? 'skipped' : 'done', reason: routerResult });
-    say(`kairo-router: ${routerResult}`);
-    if (json) console.log(JSON.stringify(report));
+    await apply(options);
   } catch (error) {
     process.exitCode = 1;
     if (json) {
       report.steps.push({ name: step, status: 'failed', reason: error.message });
       console.log(JSON.stringify(report));
     } else console.error(`${step}: failed — ${error.message}`);
+    if (guided && progress.planned.length > 0) {
+      const pending = progress.planned.filter(name => !progress.accounted.has(name));
+      say(`Applied: ${progress.applied.join(', ') || 'nothing'}`);
+      say(`Not applied: ${[...pending, ...progress.notApplied].join(', ') || 'nothing'}`);
+      say('Managed config files that already existed were backed up before they were changed (~/.harness/backups); restore a snapshot with: kairo rollback');
+      say('Nothing was deleted and no key was stored. Run kairo setup again: it repairs only what is still missing.');
+    }
   }
 }

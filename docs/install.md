@@ -16,8 +16,10 @@ Contributors clone the repo and use **pnpm** — see [Contributing](contributing
 
 Bare `kairo` starts a new session in the unified Ratatui workspace (the same path as
 `kairo start`) and needs an interactive terminal. Operations (Usage, Settings, recovery)
-live inside that workspace: press `5`. Setup is a separate command: `kairo setup` runs
-the Clack wizard in a terminal, and `--yes` or the setup flags run it non-interactively.
+live inside that workspace: press `5`. Setup is a separate command: plain `kairo setup`
+in a terminal is a guided four-step flow (Detect, Configure, Review and apply, Verify) that
+applies nothing unless you answer yes, off a terminal it is a read-only preview, and `--yes`
+or the setup flags run it non-interactively. See [Getting started](getting-started.md).
 
 ### Monitor (opt-in)
 

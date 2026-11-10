@@ -23,7 +23,8 @@ function matchRole(agent, registry) {
   return { reason: matched.length ? `No ${tokens.find(t => TOKENS[t])} role in project catalog` : 'No matching role name or token in project catalog' };
 }
 
-export async function initProjectRoles({ projectRoot, homeDir, yes = false, env, now = Date.now }) {
+// hostAdapters (optional): adapter ids; when given, agents of any other provider are neither discovered nor registered.
+export async function initProjectRoles({ projectRoot, homeDir, yes = false, env, now = Date.now, hostAdapters }) {
   const strategy = await readProjectStrategy(homeDir, projectRoot);
   if (strategy?.status !== 'active' || !strategy.projectTeam?.length) {
     throw new Error('No approved team for this project. Analyze and approve a project team first: run kairo team analyze --yes, then kairo team approve --yes. MCP alternative: kairo_setup_plan, kairo_setup_run_analysis, kairo_setup_approve_team. init never runs analysis or calls a model.');
@@ -34,7 +35,9 @@ export async function initProjectRoles({ projectRoot, homeDir, yes = false, env,
   const doc = text === null ? { roles: [] } : JSON.parse(text);
   const catalog = loadProjectRoleCatalog({ projectRoot });
   if (catalog.warnings.length) throw new Error(`Cannot merge roles: ${catalog.warnings.join('; ')}`);
-  const { agents, warnings } = await discoverInstalledAgents({ projectRoot, homeDir, env });
+  const discovered = await discoverInstalledAgents({ projectRoot, homeDir, env });
+  const { warnings } = discovered;
+  const agents = Array.isArray(hostAdapters) ? discovered.agents.filter(agent => !agent.adapterId || hostAdapters.includes(agent.adapterId)) : discovered.agents;
   const next = structuredClone(doc);
   const unmapped = [];
   const conflicts = [];
@@ -78,7 +81,7 @@ export async function runTeamRolesInitCli(options, deps = {}) {
   const log = deps.log ?? console.log;
   try {
     const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
-    const result = await initProjectRoles({ projectRoot, homeDir: deps.homeDir ?? resolveHomeDir(), yes: options.yes === true, env: deps.env ?? process.env, now: deps.now });
+    const result = await initProjectRoles({ projectRoot, homeDir: deps.homeDir ?? resolveHomeDir(), yes: options.yes === true, env: deps.env ?? process.env, now: deps.now, hostAdapters: deps.hostAdapters });
     log(options.json ? JSON.stringify(result) : [result.applied ? `Wrote ${result.path}` : `Preview only (or unchanged); pass --yes to write ${result.path}`,
       ...result.roles.map(r => `${r.id}: ${(r.agents ?? []).map(a => typeof a === 'string' ? a : `${a.name} (${a.adapterId})`).join(', ')}`),
       ...result.unmapped.map(a => `unmapped ${a.name}: ${a.reason}`), ...result.conflicts.map(a => `conflict ${a.name}: ${a.reason}`), ...result.warnings].join('\n'));

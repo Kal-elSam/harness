@@ -687,3 +687,173 @@ Not proven
 - Directory swaps between the final check and the write are detected after the fact, not prevented (no `openat` in Node).
 
 Risk: item 2 (credential storage guards tightened) and item 3 (the `aa-key` parser now rejects flags it used to ignore, such as `--cwd`; the models reader request gained `redirect: "manual"`).
+
+
+## MA23 guided first-install setup
+
+Status: done. Spec: OD-MVP-ONBOARDING FULL_SCOPE_APPROVED, steps Detect, Configure, Review and apply, Verify. Out of scope (MA24): the per-file preview and the foreign-configuration guarantees; step 3 shows the existing preview summary (`buildSetupPreview`, the wizard's own).
+
+### Files
+
+- `src/global/team/setup-detect.js` (new): `detectSetupFacts`, `hostReadiness`, `formatDetectLines`, `usableAdapters`, `findOnPath`, `DETECT_COMMANDS`. Injectable: env, PATH lookup, provider connections factory (and through it the process runner), hosts.
+- `src/global/team/setup-bootstrap.js`: guided flow `runGuidedSetup`; the apply steps moved into one `apply` closure shared by the yes path and the guided path (same step names, output and JSON); preview now prints the Detect block; the private PATH scan became `findOnPath`.
+- `src/global/setup.js`: preview line from `formatSetupKeyLine` (shows the refusal explanation); the key step split into `collectArtificialAnalysisKey` (memory only, checks a pending key through the environment override, discards a key the service rejects) and `storePendingKey`; `runHarnessSetup` stores a typed key only after the apply; `offerArtificialAnalysisKeyStep` keeps its signature and results.
+- `src/cli.js`: passes `packageRoot` and `manifest` to the bootstrap; updated the `setup` line of the team help.
+- `src/global/cli-help.js`: two lines under `setup`.
+- `docs/getting-started.md` (new), `docs/cli-reference.md` (setup section rewritten to what really happens), `README.md` (pointer and quick-start wording).
+- Tests: `test/setup-guided.test.js` (new, 17 tests), `test/setup-bootstrap.test.js` (one pinned expectation changed), `test/cli-help.test.js` (one test added). `test/setup-wizard.test.js` unchanged.
+
+### Test per rule (test/setup-guided.test.js unless noted)
+
+- Detect matrix (installed host with configuration and verified authentication; configuration directory without executable; installed and not signed in; advisory Cursor authentication; host without a known executable): D1.
+- Timed-out or failed status call is not checked with its reason: D2.
+- Only allowlisted commands, no model call, no paid probe, concurrent and bounded: D3; also G1 (runner calls and network) and G14 (spawned CLI, stub executable receives only `--version` and `auth status --json`).
+- First install to a verified result: G1. Reinstall changes nothing and keeps the key: G2.
+- Another tool's configuration untouched: G3. Cancel at confirmation: G4. Interrupt during the key prompt: G5 (real `readKeyFromInput` on a fake terminal; raw mode restored). Plain setup on a simulated terminal, cancel: G14; closed terminal input: `R2` in test/setup-bootstrap.test.js.
+- Absent key: G6. Valid key stored after apply and invalid key refused with the service explanation: G7. Unsafe key location: G8 (skipped by name on Windows).
+- Apply fails part way, second run converges: G9. Yes flag unchanged: G10 plus the existing R3, R4, B1 pins. Key stored only after apply inside `runHarnessSetup`: G11. Shared wording and refusal explanation: G12.
+- Off a terminal never prompts: G13 (spawned, stdin closed) and the existing R2, MA18 pins. Dry run, explicit adapters and JSON: existing R1, R2, B1 and `test/preflight.test.js`, all unchanged and green.
+- Help: `test/cli-help.test.js`.
+
+### RED and GREEN
+
+- RED (before implementation): 17 tests, 16 failing, 1 passing (G10, a compatibility pin that already held). The first run hung on G11 because the wizard, not the line prompts, handles a bare terminal run in `runHarnessSetup`; G11 was rewritten to use the `json` path that still reaches the line prompts.
+- GREEN: 17 of 17. `node --test test/setup-guided.test.js test/setup-bootstrap.test.js test/setup-wizard.test.js test/preflight.test.js test/setup-status.test.js test/cli-help.test.js test/artificial-analysis-key.test.js test/run-cli.test.js`: 138 tests, 138 pass, 0 fail.
+
+### Guided flow transcript (temporary home, stubbed hosts, first install; paths shortened)
+
+```text
+Step 1 of 4: Detect
+Hosts (executable, configuration and authentication are separate facts):
+  claude-code — executable: found (/usr/local/bin/claude); configuration: not detected; authentication: verified
+  codex — executable: found (/usr/local/bin/codex); configuration: not detected; authentication: not signed in
+  opencode — executable: not found; configuration: not detected; authentication: not checked (executable is not available)
+  cursor — executable: not found; ... 
+  gemini — executable: not checked (no known executable name); ...
+  kimi, pi — same as gemini
+Providers:
+  Codex — installed 0.5.0; authentication: not signed in
+  Claude — installed 2.1.0; authentication: verified
+  Cursor — not installed; authentication: not checked
+  OpenCode Go — not installed; authentication: not checked
+
+Step 2 of 4: Configure
+Integrations to set up: codex, claude (hosts whose executable was found on PATH).
+Integrations to set up [codex,claude] (Enter to accept, or a comma list of cursor, codex, opencode, claude, pi): [Enter]
+Add your own Artificial Analysis key now? (optional) [y/N]: n
+Skipped. Add one later with: kairo aa-key set
+
+Step 3 of 4: Review and apply
+  Agents: codex, claude
+  Components: orchestrator, sdd-core
+  Will change: 26 managed change(s) planned. (create 26)
+    create .codex/AGENTS.md
+    create .claude/CLAUDE.md
+    create components/orchestrator/orchestrator.md
+    create components/orchestrator/extensions/pi/kairo-minion.js
+    create components/sdd-core/workflow.md
+    ... and 21 more (the full list: kairo setup --dry-run)
+  Kept as it is: 0 agent config file(s) already current
+  Kept as it is: no user-owned content detected in the files that would change
+Apply these changes? [Y/n]: [Enter]
+  (the existing apply output follows: plan, preflight, result, "harness setup: done", team and router lines)
+
+Step 4 of 4: Verify
+Doctor: ok (38 ok, 0 stale, 0 missing, 3 warning)
+Capabilities available now (from executable and sign-in evidence only):
+  claude-code: ready
+  codex: installed, not signed in (sign in with the host's own login, then run kairo team providers)
+Artificial Analysis key: none yet (optional; add your own later with: kairo aa-key set)
+Paid model access is not checked by setup because it calls the providers' models. To check it yourself: kairo team verify-access --refresh
+Next: kairo team onboarding
+```
+
+### Non-terminal preview (spawned CLI, stdin closed, one stub `claude`; paths shortened)
+
+```text
+Team bootstrap — read-only preview
+Detected providers: claude
+Detected hosts: claude-code
+Detect
+Hosts (executable, configuration and authentication are separate facts):
+  claude-code — executable: found (<tmp>/tools/claude); configuration: detected (managed adapter "claude" detected in home); authentication: verified
+  codex — executable: not found; configuration: not detected; authentication: not checked (executable is not available)
+  ... (opencode, cursor, gemini, kimi, pi as above)
+Providers:
+  Codex — not installed; authentication: not checked
+  Claude — installed 2.1.0; authentication: verified
+  Cursor — not installed; authentication: not checked
+  OpenCode Go — not installed; authentication: not checked
+Available analysts: none available
+Approved team: no
+Artificial Analysis key: none yet (optional; add your own later with: kairo aa-key set)
+1. harness setup + Claude kit (non-interactive) ... 6. kairo-router ...
+Next: kairo setup --analyst MODEL --yes
+```
+
+### Detection matrix as rendered (test D1 fixture)
+
+claude-code: executable found, configuration detected, authentication verified, ready. codex: executable not found, configuration detected, authentication not checked, not installed (never ready). opencode: found, signed out, installed and not signed in. cursor: found, authentication not verifiable (advisory), installed with authentication not verifiable. gemini, kimi, pi: executable not checked (no known executable name), authentication not checked. A status call that times out or cannot run: authentication not checked with the reason, readiness installed with authentication not verifiable, never not signed in.
+
+### Processes detection can run, and worst case
+
+Only these eight argv, each only when its executable was found on PATH (a missing executable is never run): `codex --version`, `codex login status`, `claude --version`, `claude auth status --json`, `cursor-agent --version`, `cursor-agent status --format json`, `opencode --version`, `opencode auth list`. No shell, credential environment variables stripped by the existing runner. Providers run concurrently; per provider the version call and then the status call run in sequence, each limited to 10 seconds, so the worst case is about 20 seconds per detection. Guided setup detects twice (Detect, then Verify), so its detection worst case is about 40 seconds; the preview detects once, concurrently with the existing provider inventory.
+
+### Pinned expectations changed
+
+- `test/setup-bootstrap.test.js` test R2, the simulated-terminal part only: it expected the read-only preview on a simulated terminal; it now expects the guided flow (exit 130, `Step 1 of 4: Detect`, `Nothing was applied or stored`, home unchanged) because the terminal input is closed there. Nothing else changed in that file. The explicit-adapter stdout pin (R1) and the `configured` marker in `test/preflight.test.js` are untouched and green.
+
+### What a failed apply leaves behind and what guarantees it
+
+The failure is reported on stderr as `<step>: failed — <reason>` with exit code 1. Standard output then lists `Applied:` and `Not applied:` and says that existing managed config files were backed up before they were changed (`~/.harness/backups`, restore with `kairo rollback`), that nothing was deleted and no key was stored, and to run `kairo setup` again. Guarantees come only from existing behavior, and no transaction layer was added: the installer copies a managed config file into a timestamped backup before changing it, writes managed state last, and a second run repairs only what drift detection still finds missing. Test G9 proves the second run converges (doctor ok) and that no key was stored after the failed run. A failure inside the harness step (for example the Claude kit step) leaves the already written managed configuration in place; it is reported as applied.
+
+### Paths needed outside the surfaces
+
+- `test/run-cli.test.js` line 141 pins `setup      Managed ecosystem setup. Clack wizard in a TTY`. The help line is kept unchanged to keep that pin green, but it is no longer accurate (the command line never reaches the wizard); two lines added below it describe the guided flow. Relaxing that pin and rewording the line needs that test.
+- `docs/install.md` ("`kairo setup` runs the Clack wizard in a terminal") has the same stale statement.
+- The installer (`src/global/global-installer.js`) writes a new timestamped SDD lifecycle record under `~/.harness/integrations/sdd-core/` on every apply, so a reinstall is not byte-for-byte identical there; the G2 snapshot excludes that directory, history, backups and the state file. All managed configs and the key are compared and identical.
+- The existing preview and analyst discovery already run `claude auth status` and `claude -p /usage --output-format json` (both predate MA23). The guided flow does not run analyst discovery, and the Detect step adds only the allowlisted calls above.
+
+### Not proven
+
+- Real executables and real credentials were never used. Detection against real `claude`, `codex`, `cursor-agent` and `opencode` output formats relies on the existing parsers and their tests.
+- A Ctrl-C at a line prompt on a real terminal was exercised only through closed terminal input (process exit hook, exit code 130) and, for the key prompt, through a fake terminal. Node's readline behavior on a real Ctrl-C was not run on a real terminal here.
+- The Clack wizard is still in `runHarnessSetup` but the command line does not reach it for plain setup (it did not before either, because the command line routed plain setup to the bootstrap); no CLI flag was added to reach it.
+- The key location test was run on POSIX (macOS); Windows cases are skipped by name.
+
+Risk: item 3 (plain `kairo setup` on a terminal changed from a read-only preview to a guided flow that can apply after one confirmation, and its output on a terminal changed; the yes path, explicit adapters, dry run, JSON and non-terminal behavior are pinned by tests and unchanged apart from the added Detect block in the preview text), and item 2 (the Artificial Analysis key is now stored after the apply rather than before; no new credential path, the key still goes only through `storeKey`).
+
+### MA23 correction batch (independent review FAIL, one batch)
+
+Edited files: `src/global/team/setup-bootstrap.js`, `src/global/team/setup-detect.js`, `src/global/provider-connections/service.js` (additive field, see blocker 3), `src/global/cli-help.js`, `test/setup-guided.test.js`, `test/run-cli.test.js`, `test/cli-help.test.js`, `docs/install.md`, `docs/artificial-analysis.md`, `docs/getting-started.md`, `docs/cli-reference.md`. `src/global/setup.js` needed no change.
+
+RED before any implementation: `test/setup-guided.test.js` had 27 tests (17 existing, 10 new): 9 failed (G15, G16, G16b, G17, G17c, G18, G19, G20, G20b) and 1 passed (G17b, a compatibility pin: a signed-out status that exits non-zero stays "not signed in"). GREEN afterwards: 27 of 27. The existing tests that answered Enter at the confirmation now answer `y` (the confirmation default changed, see the last item); no other existing expectation changed. The help and docs assertions (test/cli-help.test.js, test/run-cli.test.js) were written after the text edits, so their RED was not observed separately; the old texts they reject are the ones quoted in the review.
+
+| Blocker | Rule implemented | Test |
+| --- | --- | --- |
+| 1 failed apply stores the key | In the guided apply, the installer's returned receipts are checked: an integration whose `status` is `failed` or `partial` (or `ok: false`) makes the harness step throw, so the flow stops, exit code is 1, and the key (held in memory) is never stored. The key is stored only after `apply` returned, that is after every step succeeded. | G15: `~/.agents` readable but not writable, no `skills`; the SDD step returns a failed receipt; no key file, exit 1, `Applied` has the managed configuration, `Not applied` has `SDD skills`, `.codex/AGENTS.md` exists, no `skills` directory |
+| 2 Codex-only installs the router | Eligibility and the roles-sync hosts are decided from the confirmed selection (`decide(runOptions, selected)`) before the apply creates any host directory. A guided run skips the Claude kit and the router when Claude is not in the selection. The Review prints `Steps that will run: ...` from the same decision, and the failure summary lists the same steps. | G16 (Codex only with Claude directory and executable present: kit never called, claude executable never run, nothing under `~/.claude`, Review lists only the managed configuration), G16b (Claude selected: Review lists kit and router, both run) |
+| 3 failed sign-in renders verified | `provider-connections/service.js` adds `authentication.statusExitCode` (the exit code of the status command, additive). Detect marks authentication `verified` only when that code is 0 and the answer says signed in; a non-zero code gives `not checked (status command exited with code N)`, a missing code gives `not checked`. Timeouts and unparseable answers were already not checked. A signed-out answer with a non-zero exit stays `not signed in`. | G17 (Detect and Verify: not verified, not ready), G17b |
+| 4 configuration-only host is a default | The default selection is only the hosts whose executable was found. A host with configuration and no executable is listed in Detect as `configuration detected, executable not found: not preselected` and named in Configure under `Not preselected`. With no usable host, Configure says so plainly, the default is none, Enter selects none, and setup stops before the key question and the apply (exit 0, nothing applied or stored); a typed list still selects explicitly. | G18 (no executable and Codex configuration: nothing applied; one executable plus a configuration-only host: only the executable host is the default and `.codex` is untouched) |
+| 5 partial writes reported as not applied | Applied and not applied come from receipts: the harness step records files written and already current from the installer result, and partial integration receipts as `N of M file(s) written`. When the installer throws, its result is unavailable, so the managed configuration files of the plan are compared by content hash before and after the apply: files that changed are listed as written, the rest as not written. | G19 (Codex written, Claude directory not writable: `Applied` names `.codex/AGENTS.md`, `Not applied` names `.claude/CLAUDE.md`), G15 |
+| 6 false help and docs | Help line, `docs/install.md`, `docs/artificial-analysis.md` and the `docs/cli-reference.md` closing lines describe the real behavior; the duplicated `kairo install` sentence in the reference was removed; the pin in `test/run-cli.test.js` now asserts the new line and rejects `Clack wizard`. | `test/cli-help.test.js` (new test over help and the three docs), `test/run-cli.test.js` |
+| 7 only a thrown failure was tested | G15 adds the returned failed receipt case and asserts no key, exit code, and the lists against the files really written. | G15 |
+| Enter applies | The guided confirmation is a local prompt with default no: `Apply these changes? [y/N] (type y or yes to apply; Enter cancels): `. Only `y` or `yes` (case and spaces ignored) applies; Enter, other text, end of input and a failing prompt apply nothing. The shared confirmation used by the other commands is unchanged. | G20 (Enter, blank, `sure`, `ok`, `nope`, `n` cancel; `yes`, `Y`, ` y ` apply), G20b |
+
+Advisories: stored OpenCode credentials are shown as `credentials stored, not verified` and the readiness is `installed, credentials stored (sign-in not verified)` (G17c). `docs/getting-started.md` states that detection runs only local version and sign-in status commands, the worst case (about 20 seconds per detection, about 40 for a guided run, which detects twice), and that the existing preview also runs the local usage command of the Claude CLI, which predates MA23.
+
+Behavior note: the nested-receipt check, the selection-based kit decision and the written-files comparison run only in the guided flow. The `--yes` and JSON paths keep their previous results (a failed SDD receipt there still does not stop the run); this was left as it was because the batch asked for the guided flow.
+
+Not proven in the correction: a thrown failure inside the Claude Code kit step cannot itemize the files it wrote (the kit returns no receipt to the bootstrap), so the summary says it failed part way and that what it wrote stays; a thrown installer failure is itemized only for the managed adapter configuration files of the plan, not for component assets under `~/.harness`; the nested-receipt cases were exercised through the SDD integration only (the only integration the installer reports today); the permission-based tests (G15, G19) are skipped on Windows and when running as root; no real executable, credential or terminal was used.
+
+### MA23 second correction (roles init followed detected hosts)
+
+Edited files: `src/global/team/roles-init.js` (optional `hostAdapters` filter in `initProjectRoles`, threaded through `runTeamRolesInitCli` as `deps.hostAdapters`), `src/global/team/setup-bootstrap.js` (the guided apply passes the confirmed selection mapped through `HOST_ADAPTER`; the `--yes` path passes nothing), `test/setup-guided.test.js`, `docs/getting-started.md`.
+
+RED before the change: `test/setup-guided.test.js` had 30 tests, 27 passing: G21 (Codex-only selection with an approved Builder team and `.claude/agents/builder.md` on `sonnet` still registered the Claude agent in `.kairo/roles.json`) and G21c (the filter was ignored) failed; G21b (Claude selected still registers) passed as the compatibility pin. GREEN: 30 of 30, plus `test/setup-bootstrap.test.js`, `test/team-apply.test.js` and `test/team-cli.test.js` (64 tests, 0 failures across the four files).
+
+Callers of roles init, unchanged: `src/cli.js` (roles command, passes no filter) and the `--yes` path of `setup-bootstrap.js`; without the parameter the output and return value are identical (G21c).
+
+Other steps checked: analyze and approve use no host registry; roles sync already iterates the selected hosts; the kit and router follow the selection; Detect and Verify only read. Only `.kairo/roles.json` is shared across hosts, and it now receives only selected-host agents (documented in `docs/getting-started.md`).
+
+Not proven: agents with no inferable provider (no `adapterId`) are still listed as unmapped in the roles init output for an unselected host; they are never written.

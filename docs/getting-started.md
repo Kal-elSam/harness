@@ -1,0 +1,106 @@
+# Getting started
+
+This guide takes you from install to your first piece of work. You do not need to know how
+Kairo works inside, choose models, or turn on any governance feature.
+
+## 1. Install
+
+Kairo needs Node.js 22.19 or newer.
+
+```bash
+npm install -g @kal-elsam/kairo-runtime
+```
+
+You can also run it without installing, by writing `npx @kal-elsam/kairo-runtime setup`
+instead of `kairo setup` below. Kairo configures the AI tools you already use; it does not
+install them.
+
+## 2. Run setup
+
+Open a terminal in your project (a Git repository or any folder) and run:
+
+```bash
+kairo setup
+```
+
+On a terminal, setup walks through four steps and asks before it changes anything.
+
+### Step 1: Detect
+
+Setup lists every supported host with three separate facts:
+
+| Fact | What it means |
+| --- | --- |
+| executable | The host's command was found on your PATH (with its path), was not found, or is not checked because Kairo knows no command name for that host. |
+| configuration | A Kairo-managed or host configuration folder was detected. A folder alone does not prove the tool is installed. |
+| authentication | `verified` only when the host's own status command ran successfully (exit code 0) and reports a signed-in account; `credentials stored, not verified` where the status only proves stored credentials exist (OpenCode); `not signed in`; `not verifiable` (for example Cursor, whose status is advisory); or `not checked` with the reason (the status command timed out, could not run, or exited with an error code). |
+
+A host with a configuration folder but no command on PATH is listed as `configuration detected,
+executable not found`. It is not preselected in step 2; install the host, or type it explicitly.
+
+Detection runs only each host's version command and its sign-in status command, and only
+for hosts whose command was found on PATH. It never calls a model, never spends quota, and
+never uses the network on its own. The checks for all hosts run at the same time, and each
+command is limited to 10 seconds, so the longest the Detect step can wait is about 20 seconds
+(one version call plus one status call per host, in parallel). Step 4 detects once more, so a
+whole guided run can spend about 40 seconds in detection in the worst case. These are local
+commands only: version and sign-in status. The read-only preview you get off a terminal also
+runs the local usage command of the Claude CLI (`claude -p /usage --output-format json`) through
+the existing analyst discovery; that call predates the guided setup and the guided flow does not make it.
+
+### Step 2: Configure
+
+Setup proposes to configure the hosts whose command was found. Press Enter to accept, or type a
+comma-separated list such as `claude,codex` to change it; only the hosts you confirm are set up,
+including the Claude Code kit and the `kairo-router` plugin, which run only when Claude is among
+them. The shared project file `.kairo/roles.json` is written only with agents of the hosts you confirm: an existing agent file of an unselected host is not registered there. When no host command was found, nothing is selected by default: install a host and run
+`kairo setup` again, or type the host you want. You are not asked to pick models or to enable
+anything else.
+
+Setup then offers, optionally, to add your own [Artificial Analysis key](artificial-analysis.md).
+Answer `n` (the default) to skip it. If you add one, setup can check it with the service when
+you ask, and the key is stored only after you confirm the changes in step 3. If you cancel, the
+key is discarded.
+
+### Step 3: Review and apply
+
+Setup prints the plan it would apply, including what is created, updated and left unchanged,
+the steps that will run for your selection, and asks `Apply these changes? [y/N]`. The default is
+no: only `y` or `yes` applies; Enter, end of input or any other answer changes and stores nothing. Existing files
+that Kairo changes are backed up first under `~/.harness/backups`; restore one with `kairo rollback`.
+
+### Step 4: Verify
+
+After a successful apply, setup shows:
+
+- the doctor result in a few lines (`kairo doctor` has the details);
+- what is really available now for each host you configured: `ready` (command found and
+  signed in), `installed, not signed in`, `installed, authentication not verifiable`, or
+  `not installed`;
+- the Artificial Analysis key status;
+- one next command to run.
+
+Setup does not check paid model access, because that calls the providers' models. When you want
+that check, run `kairo team verify-access --refresh` yourself.
+
+## 3. Start working
+
+Run the next command that setup printed. In a Git project with no approved team it is
+`kairo team onboarding`, which gives read-only advice for your first session. Later, `kairo status`
+shows the health of your setup at any time.
+
+If a host shows `installed, not signed in`, sign in with that host's own login command, then run
+`kairo team providers` to see the new state.
+
+## Running setup again
+
+Running `kairo setup` again is safe. It shows the current state, leaves anything already current
+as it is, and keeps a stored Artificial Analysis key. If a run stops part way, setup reports what
+was applied and what was not; run `kairo setup` again and it repairs only what is still missing.
+
+## Scripts and CI
+
+Off a terminal, `kairo setup` only prints a read-only preview (the same Detect facts and the next
+command) and never waits for input. Use `kairo setup --yes` to apply without questions, or
+`kairo setup --dry-run` to preview. `kairo setup --yes` and the explicit `--adapters` and
+`--components` flags behave as before.
