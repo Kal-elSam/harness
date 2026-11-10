@@ -442,3 +442,111 @@ Blockers fixed after the independent review, tests first.
 - Not proven: the real core was not run (stubs); the producer's waiting row was reproduced from its source text, not captured from `kairo team routes`.
 
 Risk: item 3 (the per-prompt context keeps its previous reason length; the Pacing line text and pane state are consumed by the model and the host and changed on request; nothing parses them).
+
+## M17 increment 3: visual and functional validation (2026-11-10)
+
+Scope: validation only; no product code changed. New: `hooks/pane-scenarios.test.ts` (19 tests), `docs/kairo-pane.md`, one README row. The plugin runner (`claude plugin test`) discovers `hooks/*.test.ts` by itself: the count went from 7 files and 539 tests to 8 files and 558 tests.
+
+### Scenarios (all through session start, prompt submit and pane render; stubbed process runner, fixed clock, no real time zone)
+
+| Id | Scenario | Result |
+| --- | --- | --- |
+| a | healthy team, two providers with data | pass (full rows and per-prompt additions) |
+| b | blocked role, long producer reason (134 chars) | pass: pane shows the cause whole, context cuts at 57 chars plus `...`; a reason with a pipe and a newline stays one clean row |
+| c | waiting: valid date, no date and no reason, invalid date with a reason | pass |
+| d1, d2 | irrelevant provider hidden; same provider relevant through a waiting row that names it only in its reason | pass |
+| e1, e2 | stale snapshot (age grows 3h 5m to 2d 3h with no prompt and no process call); no observation time | pass |
+| f | 73, 1, 0 pending verdicts, command failing, answer that is not a list | pass |
+| g | new project with no team (real shape: status none, rows empty); onboarding ask on the first prompt only | pass |
+| h | not a Git repository (real replies: exit 1 for pacing, routes, verdict; onboarding `not_git`) | pass |
+| i | Kairo missing (exit 127), timing out, throwing: prompt text unchanged, only the planning reminder added, unavailable rows, no throw | pass (3 tests) |
+| j | no active contract | see below |
+| k | older-shaped stored state | pass on the pure row builder (the host cannot be seeded with another shape; tag is `pane-2`, so a stored `pane-1` is declined by the host) |
+| roles | notice once per plan; running list one entry per live launch | pass (2 tests) |
+| legibility | no unknown word in a pane row when reset time and next writer are missing | pass |
+| cost | no process or model call from rendering; per-prompt call set fixed | pass |
+
+Defects found: none that breach the acceptance table, so nothing was fixed (no RED/GREEN in this increment). Mutation spot check in a scratch copy (pane text changed to `Data: unknown`, verdict wording changed): 12 tests failed, all in the new or existing pane tests.
+
+Scenario j: the sources the pane and the prompt read (pacing, routes, verdict, onboarding) carry no contract field, and a prompt submit never calls `route --launch-protocol`, `admission` or `check-agent`; the contract is read only on a launch. So "no active contract" cannot be told apart from a normal team in the pane (g is "no team": routes status `none`, rows empty). The test pins this: contract-inactive answers were available and none was requested. The user document says so.
+
+### Legibility rules asserted in every scenario
+
+Per pane row: no control character, no raw ISO timestamp, no `unknown (unknown)`, no `waiting until unknown`, no word `unknown`, pipe count 0 or 2 with three non-empty columns, width bound. Per-prompt additions: the same content rules for every line; the table rules (columns, width) for the plan table lines. The Pacing line and the planning reminder use pipes and sentences by design and are not width-bound (the model reads them).
+
+Width bound. Layout: the pane is a column Box of `Text` rows with no `wrap` prop; the host default is `wrap`, so a long row continues on the rows under it (type definitions: Text `wrap`, `bodyColumns`: "a wider tree wraps or truncates as its Text props say"). The width is the host's `bodyColumns` (the transcript column beside a docked pane; the test fixture uses 60), which the plugin does not control and does not read. Bound chosen: 100 cells per row, so one fact (one provider's windows, one role) takes at most two wrapped rows even on a 60 column dock. Exception, deliberate: a wait reason is shown whole up to 160 characters (increment 2), so a row carrying one is bounded by its prefix plus 160, set at 220. Realistic rows over 100: only that one, `  Builder | not assigned | waiting: No role-compatible model is available for Builder. All Builders must use codex; the other provider is reserved for independent review.` (170 characters; about three wrapped rows at 60). Every other row in all scenarios is at most 100.
+
+### Cost: process calls
+
+Prompt submit (same set as before M17: `git diff ef4e28508..HEAD` on `register.ts` has no `process.run` or `process.spawn` change). All with `--cwd <session dir>`, timeout 2000 ms each, in this order:
+
+1. `kairo team verdict --pending --json` (2000 ms)
+2. `kairo team pacing --json --no-wait` (2000 ms)
+3. `kairo team prompt-context` (2000 ms; stdin carries the prompt; skipped when `showCodeGraph` is false)
+4. `kairo team routes --json` (2000 ms)
+5. `kairo team onboarding --json` (2000 ms; only on the first prompt of a session and only when routes gave no plan)
+
+Session start: no process call. Pane render, re-render after a clock advance, mount and unmount: zero process calls, zero spawns, zero model calls (hooks on `model.complete`, `model.classify`, `model.fork` and `process.spawn` stay unused; asserted).
+
+### MA14 inventory re-check
+
+| Defect | Status | Evidence |
+| --- | --- | --- |
+| `unknown (unknown)` as an assigned role | gone | baseline captures b and d2 show `Builder \| unknown (unknown) \| waiting until unknown`; now `not assigned`. Tests b, c, d2, legibility |
+| `waiting until unknown` | gone | now `waiting: <reason>` or `waiting: No information`. Tests b, c |
+| `No quota data` noise for an irrelevant provider | gone | baseline d1 lists `extra-provider: unavailable`; now hidden when a loaded plan does not name it, shown as `data unavailable` when relevant (d2) or when no plan loaded (g). Tests d1, d2, g |
+| roles multiplied per historical run | not reproduced | see below |
+| 73 verdicts printed | gone | baseline f prints all 73 agent names; now `Verdicts: 73 pending (list: kairo team verdict --pending)`; per-prompt context carries the count only. Test f |
+| quota without update time or staleness | gone | baseline shows no time and a `[stale]` tag per line; now `Data:` row with age and `STALE snapshot`, or `No information`. Tests a, e1, e2 |
+| Pacing line not saying remaining (KD8) | gone | baseline `5h 80%`; now `5h 80% left`; the pane says `remaining`. Test a (full text) |
+
+Roles multiplied, other sources checked. (1) Routes: one freshly evaluated row per approved role (`team-plan.js` routeRow); not history. (2) Running list: `register.ts` lines 1210-1213 add one entry per live launch (a Symbol token) and `clear` removes it at the end (line 1230, or on SubagentStop for a background launch); two concurrent launches of one role are two real executions and are listed twice; none accumulates; session start clears it (line 725). Test "roles: the running list". One way a stale entry remains: a background launch whose SubagentStop never arrives stays until the next session start (not reproduced here; no host). (3) Cell grouping: each drawn row goes to exactly one place (its cell or Other), lines 478-488; exact duplicates are dropped (line 465-473). (4) The session notice: sent once per plan fingerprint (line 793); test "roles: the session notice" shows one notice for two prompts and one more after a change. The original MA14 symptom is not reproduced from the plugin's sources; the baseline capture shows no repeated roles either.
+
+### Before and after (pane rows; fixtures neutral, clock 14:05Z, observation 12:00Z; local times shown in the capture zone)
+
+Baseline is `ef4e28508` run in a scratch copy of its plugin directory (`git archive`), with the same fixtures. Not derived: executed.
+
+a, healthy team
+- before: `claude: 5h 80% (resets 2026-11-11T12:00:00Z), weekly 60% (resets 2026-11-17T12:00:00Z)` / `codex: 5h 30% (resets 2026-11-11T14:00:00Z)` / `extra-provider: unavailable` / table (same rows as now) / `Running: none` / `Verdicts: 0`
+- after: `Data: 6:00 am, 2h 5m old` / `claude: 5h 80% remaining (resets Nov 11), week 60% remaining (resets Nov 17)` / `codex: 5h 30% remaining (resets Nov 11)` / table / `Running: none` / `Verdicts: 0 pending`
+
+b, blocked role (reason 134 chars)
+- before: `  Builder | unknown (unknown) | waiting until unknown`
+- after: `  Builder | not assigned | waiting: No role-compatible model is available for Builder. All Builders must use codex; the other provider is reserved for independent review.`
+
+d, provider with no data
+- before (d1, irrelevant): `extra-provider: unavailable`; (d2, relevant through a reason) the same line and `Builder | unknown (unknown) | waiting until unknown`
+- after: d1 no `extra-provider` row; d2 `extra-provider: data unavailable` and `  Builder | not assigned | waiting: extra-provider confirmed exhausted by the Router`
+
+e, stale and no observation time
+- before: each quota row ended with ` [stale]` (also on a provider with no data); with no observation time nothing said so
+- after: `Data: 5:00 am, 3h 5m old - STALE snapshot`, one row; `Data: No information` for a null `quotaObservedAt`
+
+f, 73 pending verdicts
+- before: `Verdicts: 73 — team-agent-0, team-agent-1, ... team-agent-72` (all names, about 900 characters)
+- after: `Verdicts: 73 pending (list: kairo team verdict --pending)`
+
+g, new project, no team
+- before: quota rows without data time, `extra-provider: unavailable`, `Plan: unavailable`, `Verdicts: 0`
+- after: `Data: No information` / quota rows with `remaining` / `extra-provider: data unavailable` / `Plan: unavailable` / `Running: none` / `Verdicts: 0 pending`
+
+### Findings not fixed (outside the acceptance table, reported)
+
+1. The per-prompt Pacing line still uses the word unknown as a fallback: `next writer unknown` when `nextWriter` is null and `resets unknown` when a window has no reset time (`register.ts` lines 197, 249, `pacingContext` and `localReset`). The sources allow both nulls (`readPacing` validation), but a real response gave both set. The pane rows do not use these words. Fix would change the model-bound line and its budgeted size; left for a decision.
+2. A new project (g) shows `Plan: unavailable` in the pane and the onboarding ask only in the first prompt's context; the pane does not say "no approved team". Not a table row; documented in `docs/kairo-pane.md`.
+3. The core's own `kairo team routes` text renderer still prints `unknown (unknown)` for a row without model or provider (`team-routes-view.js` line 45); it is a CLI output, not the pane.
+
+### Not validated without a real host
+
+- How a docked pane draws and wraps rows at a real `bodyColumns` (the harness gives a tree, not pixels or cells).
+- Real `kairo team routes --json` output of a project with an approved team and a blocked or waiting row (only the new-project and non-Git replies were captured; row shapes come from `team-plan.js` and the producer source).
+- Whether the host sends SubagentStop for every background launch (a missed one leaves a Running entry until the session restarts).
+- Legibility of the colour or font; text only was checked.
+- The `/kairo-pane` toggle and the fullscreen auto-open on a real surface.
+- Local time text in the user's own time zone (tests derive expectations through the same formatter).
+
+Scratch paths (not deleted): empty directory `/var/folders/31/6ktd_ddd0_76x3x8mdyhsmw40000gn/T/kairo-m17-empty.1RzC16`, fresh Git repository `/var/folders/31/6ktd_ddd0_76x3x8mdyhsmw40000gn/T/kairo-m17-git.VG4SNi`, baseline and current capture copies `/var/folders/31/6ktd_ddd0_76x3x8mdyhsmw40000gn/T/kairo-m17-capture.t0ytCD` (`base`, `now`, `base.out`, `now.out`).
+
+Verification: `npm run test:router-plugin`: 558 pass, 0 fail (8 files; the new file contributes 19); `node --test test/context-budget.test.js`: 4 pass, 0 fail.
+
+Risk: none (tests and documentation only; no product code changed).
