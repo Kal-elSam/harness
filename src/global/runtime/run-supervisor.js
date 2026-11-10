@@ -26,7 +26,7 @@ import {
   resolveOrchestratedExtensionPath
 } from "./run-strategy.js";
 import { finalizeOrchState, RUN_STRATEGIES } from "./orchestration/index.js";
-import { directiveBindingError, exhaustionContradicts } from "../team/launch-gate.js";
+import { directiveBindingError, exhaustionState } from "../team/launch-gate.js";
 
 async function shouldPreserveCancelledState(homeDir, runId) {
   const fresh = await readRunState(homeDir, runId);
@@ -142,12 +142,13 @@ export async function supervisePreparedRun({
   // directive, or a pair other than the admitted one, means no provider process and a typed refusal.
   const admission = handoff.admission;
   if (admission?.directive) {
-    // MA1b: the same reader as the gate; a current exhaustion of the provider about to run means the admitted directive no longer holds.
+    // MA1b: the same reader as the gate; a confirmed current exhaustion of the provider about to run means the admitted directive no longer holds.
+    // MA1d: an unreadable source does not refuse here: the admitted decision already accounts for it (P13 continuity); only reuse is blocked by it.
     // MA1c: it is awaited FIRST, so the binding check below reads a fresh clock and nothing is awaited between that check and the spawn.
-    const exhausted = await exhaustionContradicts({ homeDir, projectRoot: admission.projectRoot, provider: handoff.agentId });
+    const exhausted = await exhaustionState({ homeDir, projectRoot: admission.projectRoot, provider: handoff.agentId });
     const why = directiveBindingError(admission.directive, { attemptId: admission.attemptId, projectRoot: admission.projectRoot, role: admission.role,
       originalProvider: admission.originalProvider, originalModel: admission.originalModel, provider: handoff.agentId, model: handoff.model ?? null, now: Date.now() })
-      ?? (exhausted ? "a confirmed exhaustion of the provider is current" : undefined);
+      ?? (exhausted === "marker" ? "a confirmed exhaustion of the provider is current" : undefined);
     if (why) {
       const message = `Launch refused (${why}) at spawn: nothing was launched.`;
       const refusal = Object.assign(new Error(message), { code: "LAUNCH_REFUSED", reason: "DIRECTIVE_INVALID_AT_SPAWN", directive: admission.directive });

@@ -95,7 +95,15 @@ export function reusableDirective(directive, { attemptId, projectRoot, taskId, r
  * world never confirms a reuse). Provider-keyed, exactly like the markers the decision uses.
  */
 export async function exhaustionContradicts({ homeDir, projectRoot, provider, now = Date.now, readMarkers = readExhaustionMarkers }) {
-  try { return Object.hasOwn(await readMarkers(homeDir, projectRoot, { now }), provider); } catch { return true; }
+  return (await exhaustionState({ homeDir, projectRoot, provider, now, readMarkers })) !== 'none';
+}
+
+/**
+ * MA1d: the same single marker read, kept tri-state. 'marker' = a confirmed current exhaustion of the provider; 'unreadable' = the source cannot
+ * be read (blocks a REUSE, but a fresh core decision already accounts for it: P13 keep / EXHAUSTION_UNKNOWN / continuity); 'none' = no marker.
+ */
+export async function exhaustionState({ homeDir, projectRoot, provider, now = Date.now, readMarkers = readExhaustionMarkers }) {
+  try { return Object.hasOwn(await readMarkers(homeDir, projectRoot, { now }), provider) ? 'marker' : 'none'; } catch { return 'unreadable'; }
 }
 
 /** Resolve the project a launch belongs to. Only a verified non-repository is "no project"; a resolver or read failure is neither legacy nor no project. */

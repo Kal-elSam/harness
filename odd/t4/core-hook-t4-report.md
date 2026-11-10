@@ -128,3 +128,14 @@ Change (src/global/runtime/run-supervisor.js only): `exhaustionContradicts` is a
 
 Tests (test/core-hook/t4-ma1c.test.js, real startRun and supervisor, stub spawn, real core directive; a `Date.now` stand-in crosses the directive expiry when the marker reader takes its reading, armed only inside the supervisor): 1 expiry crossed during the marker read: zero spawns, `LAUNCH_REFUSED`, `DIRECTIVE_INVALID_AT_SPAWN`, "directive expired"; 2 directive still valid after the read: exactly one spawn.
 RED (before the fix): 1 failed (1 spawn, expected 0); 2 passed. GREEN: both pass; test/core-hook all 371 pass.
+
+## MA1d
+
+One reviewer BLOCKER (M8(c), supported continuity path regressed). `exhaustionContradicts` returns true when the marker reader errors. Right for REUSE, wrong at spawn time for a FRESH core decision: the core defines an unreadable source as P13 keep / EXHAUSTION_UNKNOWN / continuity, yet the spawn check refused it (`DIRECTIVE_INVALID_AT_SPAWN`, zero spawns; baseline 7d11e9a74 spawned once).
+
+Change (same single `readExhaustionMarkers` call, no new reader):
+- launch-gate.js: new `exhaustionState` returns `'marker'` (confirmed current exhaustion of the provider), `'unreadable'` (read threw) or `'none'`. `exhaustionContradicts` is now `state !== 'none'`, so `admitRunLaunch` reuse is unchanged: an unreadable source still blocks reuse.
+- run-supervisor.js: the spawn check uses `exhaustionState` and refuses only on `'marker'`. MA1c ordering kept: marker read awaited first, then `directiveBindingError` with a fresh `Date.now()`, then `spawnImpl` with no await between.
+
+Tests (test/core-hook/t4-ma1d.test.js, real startRun and supervisor, stub spawn, ledger replaced by a directory = real EISDIR): 1 unreadable ledger, fresh P13 decision: one core read, exactly one spawn, completes; 2 unreadable ledger with a valid reusable directive: no reuse (one fresh core read), one spawn; 3 confirmed current marker appearing before the spawn (written during preflight): zero spawns, `LAUNCH_REFUSED` / `DIRECTIVE_INVALID_AT_SPAWN`, "confirmed exhaustion".
+RED (before the source change): 1 and 2 failed, 3 passed. GREEN: all 3 pass; t4-ma1/ma1b/ma1c/ma1d 17 pass; test/core-hook all 374 pass.
