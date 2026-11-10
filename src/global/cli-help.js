@@ -58,7 +58,7 @@ Bootstrap: see README.md and docs/install.md (curl install.sh or npx ${PACKAGE_N
   ${cli} setup [--dry-run] [--yes] [--confirm] [--simple] [--no-preflight] [--agents <list|all>] [--components <list>]
   ${cli} status [--json]
   ${cli} sync [--dry-run] [--yes] [--confirm] [--json] [--no-preflight]
-  ${cli} doctor [--json]
+  ${cli} doctor [--json]                Health checks plus a static context diagnosis
   ${cli} upgrade [--dry-run] [--yes] [--confirm] [--no-preflight]
   ${cli} updates check [--json] [--force]
   ${cli} install [--agents <list|all>] [--components <list>] [--dry-run]
@@ -158,7 +158,7 @@ Commands:
   upgrade    Preview or apply ecosystem updates (apply requires --yes).
   updates    Read-only ecosystem update check (kairo/hermes/gentle/skills). Never applies.
   install    Non-interactive configure (agent-global) or legacy workspace scaffold.
-  doctor     Detailed health checks for managed state and configs.
+  doctor     Detailed health checks for managed state and configs, plus a static context diagnosis (bytes only, informational).
   update     Update the Kairo CLI from npm (--yes applies). Workspace templates: --scope=workspace.
   detect     Inspect global agents and the current project. Read-only.
   adapters   Official adapter matrix: roots, config files, detected/managed.

@@ -165,7 +165,7 @@ The free API is limited to **1,000 requests per day**. Create your own key and c
 | `kairo control-plane --json` | Read the combined work, team, attention, and Gentle workflow report |
 | `kairo sync` | Repair drift in Kairo-managed content |
 | `kairo update` | Preview updating the Kairo CLI from npm; `--yes` applies |
-| `kairo doctor` | Run detailed managed-state and configuration health checks |
+| `kairo doctor` | Run detailed managed-state and configuration health checks, plus a static [context diagnosis](docs/context-diagnosis.md) |
 
 Run `kairo help --all` for everything else, or read the [CLI reference](docs/cli-reference.md).
 Setup and repair commands support Kairo's adapter integration; they are not a replacement for gentle-ai's agent configuration and methodology.

@@ -5,6 +5,7 @@ import { importWorkspaceComponent, packWorkspaceComponent } from "./component-di
 import { installGlobalHarness, uninstallGlobalHarness, updateGlobalHarness } from "./global-installer.js";
 import { resolveHomeDir, harnessHomePaths } from "./paths.js";
 import { runGlobalDoctorChecks } from "./global-doctor.js";
+import { diagnoseContext, renderContextDiagnosis } from "./context-diagnosis.js";
 import { describeBackupSnapshots, applyRollback, previewRollback } from "./rollback.js";
 import { buildAdapterMatrixReport } from "./adapter-matrix.js";
 import { buildControlPlaneJson, printJson } from "./json-output.js";
@@ -399,12 +400,13 @@ export async function runGlobalDoctor(packageRoot, {
 
   if (json) {
     const report = await buildStatusReport(homeDir, { packageRoot, workspaceRoot });
-    printJson(buildControlPlaneJson(report, { cliVersion }));
+    const contextDiagnosis = await diagnoseContext({ homeDir, workspaceRoot }).catch(() => null);
+    printJson({ ...buildControlPlaneJson(report, { cliVersion }), contextDiagnosis });
     if (!report.ok) process.exitCode = 1;
     return report;
   }
 
-  const { checks, ok, hasDrift, componentHealth } = await runGlobalDoctorChecks(homeDir, { packageRoot, workspaceRoot });
+  const { checks, ok, hasDrift, componentHealth, contextDiagnosis } = await runGlobalDoctorChecks(homeDir, { packageRoot, workspaceRoot });
 
   console.log(`${BRAND.displayName} doctor (scope: agent-global)`);
   console.log(`Home: ${homeDir}`);
@@ -422,6 +424,11 @@ export async function runGlobalDoctor(packageRoot, {
     for (const entry of componentHealth) {
       console.log(`  ${entry.id.padEnd(16)} ${entry.status}`);
     }
+  }
+
+  if (contextDiagnosis) {
+    console.log("");
+    for (const line of renderContextDiagnosis(contextDiagnosis)) console.log(line);
   }
 
   console.log("");

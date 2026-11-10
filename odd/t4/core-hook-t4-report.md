@@ -297,3 +297,37 @@ Baseline: full table in `docs/context-budget.md` (71 components).
 Not proven: real session sizes, tokens, router output for other inputs, multi-byte CodeGraph results, additions the stubbed prompt world does not trigger. The 481 tokens seen when disabling the router is that effect only, one sample, a different quantity.
 
 Risk: none. Checked against item 3: `asks` is shared with the live onboarding command and `WRAPPER_COMMANDS` with the wrapper renderer, but both are only exported, not changed; the four ask texts are pinned by SHA-256 taken before the change, and the rendered wrapper is byte-identical (existing byte-identity test). The `register.ts` extractions from the first pass are unchanged.
+
+## MA21
+
+`kairo doctor` context diagnosis (M34, M16, M35). Static, bytes only, informational. Document: `docs/context-diagnosis.md`.
+
+Added:
+- `src/global/context-diagnosis.js`: `diagnoseContext({ homeDir, workspaceRoot })` and `renderContextDiagnosis(diagnosis)`. Instruction files come from the adapters' `assets.configFile` plus workspace `AGENTS.md` and `CLAUDE.md`; `@` imports in `CLAUDE.md` followed one level; duplicated paragraph blocks of 200 bytes or more across files; MCP server names and scope only; recommendations; caps exported as `CONTEXT_DIAGNOSIS_CAPS`.
+- `src/global/global-doctor.js`: `runGlobalDoctorChecks` returns an extra `contextDiagnosis` field. It is not a check and does not feed `ok` or `hasDrift`; a failure yields `null`.
+- `src/global/global-cli.js`: text doctor prints the labeled section after the checks; `--json` adds the single key `contextDiagnosis`. Exit code logic untouched.
+- `test/context-diagnosis.test.js` (15 tests), `docs/context-diagnosis.md`, one cross-reference in `docs/context-budget.md`, one README table row.
+
+Follow-up (extra surfaces authorized): `src/global/cli-help.js` doctor usage line and command description now mention the static context diagnosis; `docs/cli-reference.md` doctor section describes the section, the `contextDiagnosis` JSON key and links `docs/context-diagnosis.md`. No existing test pins the changed help text (`test/cli-help.test.js` passes unchanged).
+Added one test for the home `.claude.json` path (secrets in env, headers, args, other top-level fields and a project entry). It passed on first run: no leak, so no source fix and no RED for it (the code only takes keys of `mcpServers`). The earlier "not proven" note about `.claude.json` is now covered.
+
+RED and GREEN:
+- RED: `node --test test/context-diagnosis.test.js` before the module existed: `# fail 1` (import of `context-diagnosis.js` failed). First implementation read `adapter.configFile` (undefined on the adapter object): `# pass 5`, `# fail 5`. Fixed to `adapter.assets.configFile`; then the doctor-integration test was the only failure until `contextDiagnosis` was returned by `runGlobalDoctorChecks`.
+- GREEN: `node --test test/context-diagnosis.test.js test/context-budget.test.js test/doctor.test.js test/global-doctor.test.js test/global-doctor-intelligence.test.js`: `# pass 28`, `# fail 0`.
+- Smoke with a scratch HOME: `kairo doctor` prints the section; `kairo doctor --json` has the key `contextDiagnosis`; exit status logic unchanged (drift status in an uninstalled scratch home came from the existing checks).
+
+Not proven: real session sizes or tokens; other hosts' MCP locations (OpenCode, Pi) are not read; Windows paths; `~/.claude.json` is parsed in memory to read the keys of `mcpServers` only (it can hold other data, none is copied out; the secret test covers `.mcp.json` and `config.toml`, not `.claude.json`); duplicate detection is paragraph-exact after normalization, not fuzzy.
+
+Risk: none. Checked against item 3: `runGlobalDoctorChecks` and the doctor JSON are shared, but the change only adds a field and a key; existing checks, names, statuses and `ok` are asserted unchanged by test.
+
+### MA21 correction batch (review security blockers)
+
+1. TOML name leak. The server-name regex ran over raw text, so a multiline string value containing a header-looking line produced a fake server name. `tomlServerNames` now scans with string state (basic and literal, single and multiline) and comment state, tracks bracket depth so lines inside multiline arrays are not headers, takes only the first server segment of `mcp_servers.NAME...`, and returns `null` (file reported unreadable, no servers) on an unterminated string, a malformed header or an unsupported layout (`[mcp_servers]` itself or a root `mcp_servers` key).
+2. Credential read through a symlink. Every file (instruction files, imports, MCP configs) now goes through `checkedPath`: `realpath` first, then the root check (workspace or host config dirs for instructions and imports, home or workspace for MCP files) and the credential deny list (extended with `.config/gh`, `.netrc`, `.npmrc`) on the canonical path relative to its root. Skips are listed as `skipped: <reason>` without the target. `diagnoseContext` takes an optional `fs` object (`readFile`, `realpath`, `stat`), default real `fs/promises`, so a test can observe opened paths.
+
+RED (before the fix, `node --test test/context-diagnosis.test.js`): `# pass 12, # fail 3`. Failing: the TOML probe test (fake names leaked), the unparseable-TOML test (servers listed from an unterminated file), and the `.ssh` symlink test (no skip entry; the target was opened). The in-workspace symlink test passed before and after, as expected.
+GREEN: `# pass 15, # fail 0`, none skipped.
+
+Not proven: Windows path semantics (`/` separator assumed in the root check); TOML features beyond tables, strings, comments and bracket depth (for example dotted root keys other than `mcp_servers`); a host config directory that is itself a symlink to a dotfiles repo outside home is now skipped with a reason, by design.
+
+Risk: item 2 (credential handling), contained. The change only narrows what is read and was proven by the tests above; the helper is private to the module and the doctor exit logic is untouched.

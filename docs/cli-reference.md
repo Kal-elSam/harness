@@ -1462,6 +1462,13 @@ kairo doctor --json
 `--json` uses the same stable control-plane envelope as `status`, including the
 detailed `checks` array.
 
+The report ends with a static context diagnosis: the instruction files a host
+could load (with byte sizes), duplicated blocks across them, MCP server names
+and scope, and recommendations. It is a static estimate from files on disk, not
+real processed tokens or loaded tools, and it never changes the exit code. With
+`--json` it is the single key `contextDiagnosis`. See
+[context-diagnosis.md](context-diagnosis.md).
+
 ### `kairo uninstall` (agent-global)
 
 Removes managed sections from agent configs (with a fresh backup first),

@@ -148,3 +148,5 @@ Growth is allowed when it is deliberate. In the same change as the growth:
 5. A new per-prompt addition: measure it, add its component, and add it to the structural test's expected list.
 
 Do not raise a budget to make a failing run pass without a reason a reviewer can read.
+
+See also [context-diagnosis.md](context-diagnosis.md): `kairo doctor` gives a static, bytes-only diagnosis of the instruction files and MCP servers a host could load.

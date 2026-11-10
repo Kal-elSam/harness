@@ -11,6 +11,7 @@ import {
   BACKEND_IDS,
   inspectIntelligenceBackends
 } from "./intelligence/index.js";
+import { diagnoseContext } from "./context-diagnosis.js";
 import { monitorDoctorCheck } from "./runtime/monitor/monitor.js";
 
 export async function runGlobalDoctorChecks(homeDir, {
@@ -55,9 +56,19 @@ export async function runGlobalDoctorChecks(homeDir, {
     ok: !hasMissing && !hasStale,
     hasDrift: hasRepairableDrift(checks),
     componentHealth,
+    // Informational only: never part of `checks`, `ok` or `hasDrift`.
+    contextDiagnosis: await safeContextDiagnosis(homeDir, workspaceRoot),
     state,
     paths
   };
+}
+
+async function safeContextDiagnosis(homeDir, workspaceRoot) {
+  try {
+    return await diagnoseContext({ homeDir, workspaceRoot });
+  } catch {
+    return null;
+  }
 }
 
 async function intelligenceProvidersCheck({ env, fetchImpl, inspectBackends }) {
