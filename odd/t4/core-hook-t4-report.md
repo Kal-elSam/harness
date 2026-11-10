@@ -181,3 +181,60 @@ F7 (git exit 1 with "not a git repository" classified NO_PROJECT): REPRODUCED in
 - GREEN: t4-ma3 13 pass; test/core-hook 402 pass.
 - team exec is not affected: it resolves the project with `resolveProjectRoot` (Git repository mandatory) and never reaches `governedRoot`; every case refuses with zero spawns before and after. Pinned by tests.
 - Reachability with a real git binary (scratch, outside the worktree): plain non-repo directory exit 128 "not a git repository"; `.git` file pointing nowhere exit 128 "gitfile does not point to a valid repository"; invalid gitfile exit 128; empty `.git` directory exit 128 "not a git repository"; `GIT_DIR=/nonexistent` exit 128. Exit 1 with that text was NOT produced by real git, so the case is practically unreachable and the fix is defensive hardening of the approved S123 F2 rule (only a verified exit 128 plus diagnostic means no project).
+
+## MA4
+
+F9 (auxiliary model prompts outside the boundary): REPRODUCED (stub spawn, real marker) and fixed. Sam's rule applied: auxiliary probes and queries do not traverse `decideLaunch()` (no admission, directive or credit) but respect applicable confirmed exhaustion; no new admission system, reader or protocol. Specs covered: M1, M2, M3, M6, M8, M18.
+
+- Classification: auxiliary (not governed work): quick-ask `askProvider` (claude, codex, cursor, opencode-go, opencode-zen), `probeClaudeModelEntitlement`, `probeCursorPoolAccess`, `probeCursorAuth`. Governable delegated work (team exec, startRun, hook) is covered by MA1-MA3 and untouched. Not wired by design (F10, known debt): review-runner, architect, OpenCode backend, Pi minions, continuation, capability adapter.
+- Fix: `confirmedExhaustionReason({ provider, cwd, env })` in src/global/intelligence/quick-ask.js reuses `exhaustionState` (launch-gate.js, one marker read, project from `resolveProjectRoot(cwd)`, home from `resolveHomeDir(env)`). `'marker'` refuses before the spawn; `'none'`, `'unreadable'` or no resolvable project scope behave exactly as before. quick-ask checks once in `askProvider` ahead of every provider branch, returns the existing `{status:"error", answer:null, error:"ASK refused: confirmed exhaustion of <provider> (usage limit); nothing was prompted."}`. The three probes return their existing fail-closed result: Claude and Cursor entitlement `unverified` with reason `probe skipped: confirmed exhaustion of ...` (never fabricated `denied`/`exhausted`), Cursor auth `{authenticated:false, status:"unknown", reason}`.
+- Marker key is the provider/adapter id, scoped by project ledger: quick-ask provider ids equal adapter ids (`claude`, `codex`, `cursor`, `opencode-go`, `opencode-zen`).
+- Tests (test/core-hook/t4-ma4.test.js, 22): per row (quick-ask claude, codex, cursor, opencode-go; Claude entitlement; Cursor entitlement; Cursor auth): (1) confirmed marker: zero spawns and typed reason; (2) no marker and a marker of another provider: one spawn with the previous command and argv; (3) unreadable ledger (EISDIR): one spawn; plus no-scope case (cwd outside a repository): one spawn.
+- RED (source unchanged): the 7 marker tests (1, 4, 7, 10, 13, 16, 19) failed with a spawn; the 15 pins passed except the codex argv pin, a test defect (random tmp path in argv) fixed by normalising the path. GREEN: 22 pass. Existing quick-ask, claude-model-entitlement, cursor-entitlement, cursor-auth tests green.
+- Not covered / residual: (a) markers are project-scoped: a probe whose cwd is not inside a Git repository has no scope and is not checked (cursor-auth defaults `cwd` to `tmpdir()`, so by default it is uncovered; callers must pass a project cwd, no src caller exists today); quick-ask over a sanitized snapshot cwd is likewise uncovered; no scope was invented. (b) The check is async (project resolution plus marker read), so an await exists between the marker read and the spawn only in the sense that the read precedes the synchronous spawn call with no await after it; an exhaustion confirmed during that read-to-spawn gap is not seen. (c) Only a provider-level marker is read; model-level exhaustion is not distinguished (same as exhaustionState).
+- Risk: none (adds a pre-spawn read; 'none', 'unreadable' and no-scope paths are unchanged and pinned; no public signature changed; one exported helper added).
+- Import note: launch-gate reaches claude-model-entitlement through project-strategy, so quick-ask loads `exhaustionState` with a lazy `import()` inside the helper (a static import is a cycle: ReferenceError on ENTITLEMENT).
+
+## MA5
+
+Status: MA5 rolled back on 2026-11-10 per OD-MVP-MA5 ROLLBACK_APPROVED; not committed; hook code identical to `b82eff1fb`. The text below is the record of the attempt.
+
+Specs M7, M20, M8, M18. F13 (hook latency on the inactive path): a project without an effective activation made a negotiated core read and then a legacy route read, each with its own 2000 ms deadline; two replies 1800 ms late put the host launch after 3612 ms.
+
+Change (integrations/claude-code/kairo-router/hooks/register.ts only; no src/, no wire or core change):
+- One deadline per launch operation: `LAUNCH_BUDGET_MS = 1800`. The host budget is 2000 ms; the 200 ms left is the margin for the controlled finish (classify the failed read, toast, trace, host launch). Every pre-launch read (negotiated route, project-key status, classification status, snapshot read, check-agent, legacy route) draws from the remaining budget through `within(budget, ...)`, as both its transport deadline and its race deadline; an exhausted budget is a timeout, handled by the unchanged catch of each read, so the outcome is the existing X-row / legacy fallback.
+- `NEGOTIATED_READ_CAP_MS = 1400`: the first negotiated read may not use the whole budget, so the status read that classifies a failed one keeps at least 400 ms. Without it a timed-out negotiated read left no time for the status read and X2 turned into X3 (caught by t4-s121 test 6, kept unchanged).
+- The handover after the host launch is a new operation and gets its own budget. Fire-and-forget accounting writes (record-launch, record-trace) and post-launch reads are unchanged.
+- Redundant read NOT removed: the inactive negotiated reply is an envelope (`contract_inactive`) with no route, provider or model, so the legacy path cannot be served from it. Removing the second read needs a new field in the core reply: backlog. The inactive path still makes exactly 2 core reads (1 negotiated + 1 legacy), now under the one budget.
+- register.test.ts: the argv assertion no longer pins `timeoutMs: 2000` for the route read; it asserts a number at most 1800.
+- Plugin README does not state timeout behaviour: unchanged.
+
+Tests (test/core-hook/t4-ma5.test.js; live runner, wrapper core that sleeps and then runs the real core; hook time = critical path of route, status and check-agent timings per launch):
+1. inactive, both replies 1800 ms late: RED 4331 ms (critical path; wall 3612 ms observed in the audit), GREEN 1806 ms, same outcome as a core that is down.
+1b. inactive, both 900 ms late: RED 2571 ms, GREEN 1803 ms.
+2. active, negotiated reply 2500 ms late: RED 2491 ms, GREEN 1681 ms, same outcome as a core that is down.
+3. fast replies: launched through legacy; negotiated reads 1, legacy reads 1, status reads 0 (did not grow, not reduced); active path 1 read. Characterization, passes before and after.
+4. p95 over 20 launches (one runner, sequential), characterization: inactive p95 689 ms (median 611, max 696); active p95 438 ms (median 426, max 611). Before the change: inactive 633 ms, active 627 ms. Bound: p95 under 2000 ms.
+
+GREEN: t4-ma5 6 pass; test/core-hook 430 tests, only the known load-flaky ones failed in the full parallel run (legacy differential, F2 record-launch, t4-s121 test 6 under load) and pass alone; plugin tests 494 pass.
+
+Risk: none in the tree. The change described above was rolled back and is not present; the hook code is identical to `b82eff1fb`. While it was applied it was item 3 (shared pre-launch read deadlines).
+
+### Rollback record (2026-11-10)
+
+Observed facts:
+- Validation outside any sandbox, AC power, low power mode off: full suite with MA5 5112 of 5114 (failed: `legacy differential, older core (62a9dd6f8)` and `F13 (4)` p95 active normal path); baseline `b82eff1fb` 5108 of 5108.
+- `test/core-hook` in parallel, three runs each: with MA5 1, 0 and 10 failures (load average 3 to 11); baseline 0, 0, 0 (load average 7 to 12).
+- Under load, only with MA5: launches denied with `ADMISSION_STATE_UNKNOWN, X3` where the contract result is `ADMISSION_UNAVAILABLE` X2; in `hook-legacy-differential`, on a project with the contract disabled or not effective, one launch denied with X3 and others launched unrouted instead of routed.
+- `t4-s121` test 6 failed alone 5 of 5 with MA5 at line 142, the assertion that the scenario waited at least 2000 ms: an assumption of the old per-read deadline, not the X2 check. The earlier statement in this section that `NEGOTIATED_READ_CAP_MS = 1400` kept that test passing unchanged was not confirmed.
+- `t4-ma5` alone passed 6 of 6 in 5 runs: slow inactive path 1810 to 1817 ms, slow active path 1696 to 1713 ms, p95 inactive 334 to 360 ms, p95 active 234 to 248 ms. Plugin tests 494 pass.
+- Cause: the negotiated read was capped at 1400 ms, leaving at most 400 ms for the admission status read that classifies a failed one, while one status call costs about 330 to 690 ms unloaded.
+- Why the speculative status fix was not applied: `test/core-hook/live/runner.mjs` lines 45 to 62 queue core calls one at a time (its comment: the fire-and-forget writes must not contend for the core's locks), so a speculative read cannot overlap the negotiated read, and the transport timeout starts at dequeue, so queued work can outlive the hook deadline. Changing that means runner changes and concurrent core calls, which Sam did not authorize.
+- F13 stays open as known debt: the slow inactive path remains at 3612 ms wall (4331 ms critical path). Future alternatives, not part of this cycle: a protocol extension that removes the second read, or a concurrent transport with its own lock analysis.
+
+Patch:
+- File: `odd/t4/ma5-hook-budget.patch` (code diff against `b82eff1fb` for `register.ts`, `register.test.ts` and the new `test/core-hook/t4-ma5.test.js`; this report is not in it).
+- SHA-256: `6d61929d48f25555fe8c80ea8510266f923dd6d5b992265bf2aa5b5b6ec642be`
+- Line count: 252
+- Recovery: `git apply odd/t4/ma5-hook-budget.patch` on a tree at `b82eff1fb`.
+- Recovery proof before rollback: `git apply --check` and `git apply` succeeded on a detached worktree at `b82eff1fb`; the three resulting files were byte-identical (`cmp`) to the working-tree files.
