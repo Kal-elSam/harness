@@ -26,6 +26,7 @@ import {
   resolveOrchestratedExtensionPath
 } from "./run-strategy.js";
 import { finalizeOrchState, RUN_STRATEGIES } from "./orchestration/index.js";
+import { directiveBindingError } from "../team/launch-gate.js";
 
 async function shouldPreserveCancelledState(homeDir, runId) {
   const fresh = await readRunState(homeDir, runId);
@@ -136,6 +137,22 @@ export async function supervisePreparedRun({
     strategy,
     extensionPath
   });
+
+  // MA1: the directive admitted at the gate is revalidated with the same rule at the last moment before the spawn. An expired or inconsistent
+  // directive, or a pair other than the admitted one, means no provider process and a typed refusal.
+  const admission = handoff.admission;
+  if (admission?.directive) {
+    const why = directiveBindingError(admission.directive, { attemptId: admission.attemptId, projectRoot: admission.projectRoot, role: admission.role,
+      originalProvider: admission.originalProvider, originalModel: admission.originalModel, provider: handoff.agentId, model: handoff.model ?? null });
+    if (why) {
+      const message = `Launch refused (${why}) at spawn: nothing was launched.`;
+      const refusal = Object.assign(new Error(message), { code: "LAUNCH_REFUSED", reason: "DIRECTIVE_INVALID_AT_SPAWN", directive: admission.directive });
+      metadata = transitionRunState(metadata, RUN_STATES.FAILED, { error: message });
+      await writeRunState(homeDir, metadata);
+      await appendRunEvent(homeDir, createRunEvent({ runId, type: "run.failed", data: { error: message } }), { captureTranscript: shouldPersistTranscript(captureTranscript) });
+      throw refusal;
+    }
+  }
 
   const child = spawnImpl(launch.command, launch.args, {
     cwd: launch.cwd,

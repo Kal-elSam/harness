@@ -107,7 +107,8 @@ async function prepareRun({
   strategy = "direct",
   runId: requestedRunId = null,
   role = null,
-  resolveAdapterImpl = resolveExecutionAdapter
+  resolveAdapterImpl = resolveExecutionAdapter,
+  admission = undefined
 }) {
   const normalizedStrategy = assertOrchestratedAgent(agentId, strategy);
   const adapter = resolveAdapterImpl(agentId);
@@ -184,7 +185,9 @@ async function prepareRun({
     captureTranscript,
     cliVersion,
     profile: profile?.profile ?? null,
-    strategy: normalizedStrategy
+    strategy: normalizedStrategy,
+    // MA1: the exact admitted directive and decision; the supervisor revalidates them immediately before the spawn.
+    ...(admission ? { admission } : {})
   });
 
   if (normalizedStrategy === RUN_STRATEGIES.ORCHESTRATED) {
@@ -234,10 +237,13 @@ export async function startRun({
   taskId = null,
   launchDirective = null,
   attemptId = null,
+  originalProvider = undefined,
+  originalModel = undefined,
   pinned = false,
   admissionDeps = {}
 }) {
-  const admitted = await admitRunLaunch({ homeDir, cwd, agentId, model, role, task, taskId: taskId ?? undefined, launchDirective, attemptId, pinned, deps: admissionDeps });
+  const admitted = await admitRunLaunch({ homeDir, cwd, agentId, model, role, task, taskId: taskId ?? undefined, launchDirective, attemptId,
+    ...(originalProvider !== undefined ? { originalProvider } : {}), ...(originalModel !== undefined ? { originalModel } : {}), pinned, deps: admissionDeps });
   agentId = admitted.agentId;
   model = admitted.model;
   const { runId, metadata } = await prepareRun({
@@ -257,7 +263,8 @@ export async function startRun({
     strategy: normalizeRunStrategy(strategy),
     runId: requestedRunId,
     role,
-    resolveAdapterImpl
+    resolveAdapterImpl,
+    admission: admitted.admission
   });
 
   if (!wait) {

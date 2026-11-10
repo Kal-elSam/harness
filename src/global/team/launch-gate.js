@@ -60,17 +60,31 @@ export async function decideLaunchGate({ role, provider, model, taskId, attemptK
 }
 
 /**
- * A caller-supplied directive is reusable only when the core's own binding rule accepts its stamps for this project and attempt, it is
- * consistent with the launch about to run (the same task; a redirect must name exactly the provider and model that will run), and the
- * schema validator accepts it. Anything else is discarded and the core is asked again.
+ * Why a directive does not belong to the launch about to run, or undefined when it does. One rule for the gate (reuse) and for the spawn
+ * (revalidation): the schema validator, the core's stamp binding (project, attempt, expiry, skew), the role and the ORIGINAL provider and
+ * model the directive was decided for, and the pair that will run (a redirect must name exactly it; a keep is the original itself).
  */
-export function reusableDirective(directive, { attemptId, projectRoot, taskId, provider, model, now = Date.now() }) {
+export function directiveBindingError(directive, { attemptId = null, projectRoot, role, originalProvider, originalModel, provider, model, now = Date.now() }) {
+  if (!directive) return 'no directive';
+  if (!validateLaunchDirective(directive).valid) return 'invalid launch directive';
+  const stamp = stampBindingError(directive.stamps, { projectKey: projectKeyForPath(projectRoot), sessionId: null, attemptId: attemptId ?? null, now });
+  if (stamp) return stamp;
+  if ((directive.stamps.role ?? null) !== (role ?? 'task')) return 'directive is for another role';
+  if ((directive.stamps.originalProvider ?? null) !== (originalProvider ?? null) || (directive.stamps.model ?? null) !== (originalModel ?? null)) return 'directive is for another original provider or model';
+  if (directive.action === 'redirect' && (directive.target?.provider !== provider || directive.target?.model !== model)) return 'directive target is not the pair that will run';
+  if (directive.action === 'keep' && (provider !== originalProvider || (model ?? null) !== (originalModel ?? null))) return 'a kept launch must run its original pair';
+  return undefined;
+}
+
+/**
+ * A caller-supplied directive is reusable only when it names an attempt, binds to this launch (directiveBindingError) and is for the same
+ * task (a linked identity for the task about to run, none otherwise). Anything else is discarded and the core is asked again.
+ */
+export function reusableDirective(directive, { attemptId, projectRoot, taskId, role, originalProvider, originalModel, provider, model, now = Date.now() }) {
   if (!directive || typeof attemptId !== 'string' || !attemptId) return false;
-  if (!validateLaunchDirective(directive).valid) return false;
-  if (stampBindingError(directive.stamps, { projectKey: projectKeyForPath(projectRoot), sessionId: null, attemptId, now })) return false;
+  if (directiveBindingError(directive, { attemptId, projectRoot, role, originalProvider, originalModel, provider, model, now })) return false;
   const identity = directive.identity ?? {};
   if (taskId ? !(identity.state === 'linked' && identity.taskId === taskId) : identity.state === 'linked') return false;
-  if (directive.action === 'redirect' && (directive.target?.provider !== provider || directive.target?.model !== model)) return false;
   return true;
 }
 
@@ -93,7 +107,7 @@ async function governedRoot(cwd, deps) {
  * caller pinned the launch to the model under test, in which case a redirect is refused: neither applying nor ignoring it is correct).
  * Throws a typed error on refusal. Never selects anything itself.
  */
-export async function admitRunLaunch({ homeDir, cwd, agentId, model, role, task, taskId, launchDirective, attemptId, pinned = false, deps = {} }) {
+export async function admitRunLaunch({ homeDir, cwd, agentId, model, role, task, taskId, launchDirective, attemptId, originalProvider = agentId, originalModel = model, pinned = false, deps = {} }) {
   if (decisionScope.getStore()) throw Object.assign(new Error('startRun was reached from inside a launch decision (recursion guard).'), { code: 'LAUNCH_RECURSION' });
   let projectRoot;
   try { projectRoot = await governedRoot(cwd, deps); } catch (error) {
@@ -101,12 +115,17 @@ export async function admitRunLaunch({ homeDir, cwd, agentId, model, role, task,
     throw Object.assign(new Error(`Launch refused (PROJECT_RESOLUTION_FAILED: ${String(error?.message ?? error)}): nothing was launched.`), { code: 'LAUNCH_REFUSED', reason: 'PROJECT_RESOLUTION_FAILED' });
   }
   const rawTaskId = taskId ?? (typeof task === 'string' ? extractTaskMarker(task) : undefined) ?? undefined;
-  const decided = reusableDirective(launchDirective, { attemptId, projectRoot, taskId: rawTaskId, provider: agentId, model }) ? directiveOutcome(launchDirective)
+  const decided = reusableDirective(launchDirective, { attemptId, projectRoot, taskId: rawTaskId, role, originalProvider, originalModel, provider: agentId, model }) ? directiveOutcome(launchDirective)
     : await decideLaunchGate({ role, provider: agentId, model, taskId: rawTaskId, attemptId, homeDir, projectRoot, deps });
   if (decided.kind === 'refuse') throw Object.assign(new Error(decided.reason), { code: 'LAUNCH_REFUSED', directive: decided.answer });
+  // The exact admitted directive and decision travel to the spawn, which revalidates them. A reused directive keeps the caller's original pair;
+  // a fresh decision was taken for the pair named here.
+  const reused = decided.answer === launchDirective;
+  const admission = decided.kind === 'proceed' ? { kind: 'proceed', directive: decided.answer, target: decided.target ?? null, role: role ?? null,
+    originalProvider: reused ? originalProvider : agentId, originalModel: reused ? originalModel : model ?? null, attemptId: attemptId ?? null, projectRoot } : undefined;
   if (decided.kind === 'proceed' && decided.target && (decided.target.provider !== agentId || decided.target.model !== model)) {
     if (pinned) throw Object.assign(new Error(`Measurement incompatible: the launch directive wants ${decided.target.provider}/${decided.target.model} but this measurement is pinned to ${agentId}/${model}; nothing was launched and no result is attributed to another model.`), { code: 'MEASUREMENT_INCOMPATIBLE', directive: decided.answer });
-    return { agentId: decided.target.provider, model: decided.target.model, decided };
+    return { agentId: decided.target.provider, model: decided.target.model, decided, admission };
   }
-  return { agentId, model, decided };
+  return { agentId, model, decided, admission };
 }

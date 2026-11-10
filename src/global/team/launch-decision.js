@@ -332,7 +332,9 @@ export function buildDirective(facts, evidence, decision) {
     activation: { state: 'effective', protocolVersions: [...evidence.contract.activation.protocolVersions], consumers: [...evidence.contract.activation.consumers] },
   };
   const issuedAt = evidence.at;
-  const stamps = { projectKey: evidence.projectKey, sessionId: facts.sessionId, attemptId: facts.attemptId, protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, issuedAt: iso(issuedAt), expiresAt: iso(issuedAt + DIRECTIVE_TTL_MS) };
+  // role, originalProvider and model echo the declared facts too (MA1): they bind a reused directive to the launch it was decided for.
+  const stamps = { projectKey: evidence.projectKey, sessionId: facts.sessionId, attemptId: facts.attemptId, protocolVersion: LAUNCH_DIRECTIVE_SCHEMA, issuedAt: iso(issuedAt), expiresAt: iso(issuedAt + DIRECTIVE_TTL_MS),
+    role: facts.role ?? null, originalProvider: facts.originalProvider ?? null, model: facts.model ?? null };
   const id = createHash('sha256').update(JSON.stringify({ body, stamps })).digest('hex').slice(0, 24);
   return { ...body, id, stamps };
 }
