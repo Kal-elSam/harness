@@ -130,6 +130,13 @@ it saves the result as a draft you still approve with `kairo team approve --yes`
 Over an approved team, `--yes` files a pending proposal and the approved team
 stays until you approve it with `kairo team approve --yes --proposal ID`. Without a stored analysis it refuses: run
 `kairo team analysts` and `kairo team analyze` first.
+Rebuild keeps your manual assignments (see `kairo team assign` below) that are still valid today. A
+manual assignment whose model lost access, is no longer offered, is not eligible now or no longer fits
+the role is not kept: the output names the role, the model and the reason (`Manual assignment not kept:
+ROLE, MODEL: REASON`), and that seat goes back to what formation produces (no model, or the model
+formation picks). Rebuild never writes a capability acknowledgement for a seat you did not assign, and
+`--json` carries the same data in `manualAssignments: {kept, dropped}`. With no manual assignment the
+output is unchanged.
 `kairo team analyze --analyst MODEL --yes` over an approved team re-analyzes the
 project and stores the result as a pending proposal; the approved team keeps
 routing. The output lists the proposed roles and models, the proposal ID and the
@@ -141,6 +148,63 @@ model, ID, source). `kairo team approve --yes --proposal ID` activates it and
 `kairo team reject --proposal ID` discards it. The ID is never defaulted: a
 missing or different ID refuses and names the current one. With no pending
 proposal, `kairo team approve` approves the draft as before.
+
+### Assigning a model by hand
+
+Without Artificial Analysis data (no key, no cache) and without local role probe evidence, Kairo has no
+capability evaluation for any model, so it never gives a seat to one on its own. Lead seats stay empty
+with a reason, and roles the project needs that no model qualified for are listed without a seat. You can
+fill them yourself:
+
+```
+kairo team assign --role ROLE --model MODEL [--yes] [--json] [--cwd DIR]
+```
+
+`MODEL` is a model id or a candidate key such as `codex::MODEL`. Without `--yes` the command is a preview
+that changes nothing: it prints the old and the new assignment and every warning. With `--yes` it applies
+that one role and that one model through the same preview and confirmation as the MCP tools
+(`kairo_setup_plan` with `set_assignment`, then `kairo_setup_set_assignment`). `--yes` confirms that one
+assignment and nothing else. It works only while the team is a draft. It refuses, and names the next step,
+for an unknown role, an unknown or ambiguous model (pass the candidate key), a model whose access is not
+verified (the model is never offered), a team that is not a draft, and an unscored model for an authority
+seat (authority seats need a frontier model).
+
+Kairo keeps four things apart:
+
+- Verified access: the provider lets you use the model. Only models with verified access are offered.
+- Approved assignment: you authorized that model for that role.
+- Verified capability: there is valid evidence that the model meets the role's requirements, from
+  Artificial Analysis data or from a local role probe.
+- Verified result: a specific run produced evidence and passed the required checks.
+
+An approved assignment is not verified capability, and neither is a verified result. When the chosen
+model has no capability evaluation for that role, the preview and the result say so:
+
+```
+Capability is unverified for MODEL in ROLE: no capability evaluation is available for this role. The assignment is your decision and gives no capability credit.
+```
+
+and the seat records `capabilityAcknowledged: true` inside `overrideEvidence`, with the model it was given
+for. Only this explicit assignment writes that record, for that role and that model: setup, rebuild,
+recovery, reform and approval never do, choosing another model replaces it and resetting the seat removes
+it. `kairo team approve --yes` accepts such a seat for its own model only. Every other approval rule still
+applies: role class, one provider for all Builders, a Reviewer on a provider that no Builder uses,
+availability, access, a non-empty team and no missing or blocked seat.
+
+`kairo team show` (text and `--json`) marks such a seat `capability unverified, manual` in the Status
+column, in a draft and in an approved team (`capability: "unverified"` and `assignmentSource: "override"` in
+the JSON row). For each seat with no model, and for each role the project needs that has no seat, it lists
+the models with verified access that can be assigned, `No capability evaluation is available for this
+role.` and the command to run (`unassigned` in the JSON, with `assignable` and `command`). When no model
+with verified access exists it says so and names `kairo team verify-access --refresh` with its
+consumption. A role with no seat is not part of the team and does not block approval; after you assign
+it, it is. Output for a team with none of these seats is unchanged.
+
+A routed launch for such a seat goes to exactly that model: no pool, phase, tier band, fallback or quota
+substitute replaces it. If the model cannot run (provider unavailable, quota exhausted, access lost, a
+Reviewer on a Builder provider) the route waits or is refused with the reason. The route answer carries
+`capability: "unverified"` and says the assignment is manual. Every routing trace row recorded for such a
+launch has `override: true` and `capabilityUsed: "unverified"`; other launches keep their values.
 
 An approved team stored with pre-v2 role ids is migrated at read time (Architect, Planner and
 Debugger (diagnosis) become Technical Lead, and so on). When several old seats with different models
@@ -978,9 +1042,15 @@ report `unsupported`. Without `--host`, only detected hosts are used; `all`
 covers every host. Nothing is written without `--yes`.
 
 Each generated agent is named from its role id in lowercase kebab case with no prefix, for example `explorer`
-for the Explorer role. `kairo team route --agent NAME` resolves that name to the same role. If another role
-already claims the name, sync reports `name-conflict` for the role, names the current owner, and writes no
-file for it.
+for the Explorer role. With `--yes`, sync also registers the name of every file it wrote, and of every unchanged
+file that carries its own Kairo marker, as an `agents` entry of the role in `.kairo/roles.json` (the entries
+`roles init` writes; existing entries are kept and a second run changes nothing). Only then does `kairo team
+route --agent NAME` resolve that name, and launch governance, task authorship and the reviewer snapshot treat it
+as that role. A same-named file sync did not generate (no marker, or a marker for another role) is kept as is,
+is reported as `skip-foreign` with a `foreign file` reason, and is not registered, so the name stays unknown. If
+another role already claims the name, sync reports `name-conflict` for the role, names the current owner, and
+writes no file for it. If `.kairo/roles.json` is invalid, sync does not rewrite it and reports why the names
+could not be registered. `roles retire --yes` removes the registrations of the files it removes.
 
 The gentle-ai actors `review-risk`, `review-resilience`, `review-readability`,
 `review-reliability`, `review-refuter`, `jd-judge-a`, `jd-judge-b` and
