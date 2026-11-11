@@ -81,7 +81,7 @@ test("kairo and kairo-runtime bins expose version", () => {
   for (const binPath of [bins.kairo, bins["kairo-runtime"]]) {
     const cli = runBin(binPath, ["--version"]);
     assert.equal(cli.status, 0, cli.stderr);
-    assert.match(cli.stdout.trim(), /^\d+\.\d+\.\d+$/);
+    assert.match(cli.stdout.trim(), /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/);
   }
 });
 

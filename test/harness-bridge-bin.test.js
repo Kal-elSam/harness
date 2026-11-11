@@ -58,7 +58,7 @@ test("bridge harness bin warns on stderr and delegates --version to kairo-runtim
 
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, new RegExp(MIGRATION_WARNING.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-    assert.match(result.stdout.trim(), /^\d+\.\d+\.\d+$/);
+    assert.match(result.stdout.trim(), /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/);
     assert.doesNotMatch(result.stdout, /@kal-elsam\/harness has moved/);
   } finally {
     cleanupBridgeRuntimeLink(fixture);
