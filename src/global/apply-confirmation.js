@@ -70,7 +70,7 @@ export async function promptApplyConfirmation({
   question = null,
   strict = question === null
 }) {
-  const prompt = createPrompt();
+  const prompt = openConfirmationPrompt(createPrompt);
 
   try {
     const answer = await prompt(
@@ -88,16 +88,24 @@ export async function promptApplyConfirmation({
   }
 }
 
-export function createReadlinePrompt() {
+/**
+ * The plain readline prompt. By default a question stays unsettled when the input ends: the guided setup relies on
+ * that (it reports the interrupt from the process exit). With `rejectOnClose` the question rejects with
+ * PromptInputClosedError instead, so a caller that gates a write can treat the end of input or an interrupt as a
+ * cancellation and say so.
+ */
+export function createReadlinePrompt({ rejectOnClose = false } = {}) {
   const rl = readline.createInterface({ input, output });
   let closed = false;
   let rejectPending = null;
-  // readline never settles a pending question when the input ends or the user interrupts; surface that as an error.
-  rl.on("close", () => {
-    closed = true;
-    rejectPending?.(new PromptInputClosedError());
-  });
+  if (rejectOnClose) {
+    rl.on("close", () => {
+      closed = true;
+      rejectPending?.(new PromptInputClosedError());
+    });
+  }
   const prompt = (question) => {
+    if (!rejectOnClose) return rl.question(question);
     if (closed) return Promise.reject(new PromptInputClosedError());
     return new Promise((resolve, reject) => {
       rejectPending = reject;
@@ -106,4 +114,12 @@ export function createReadlinePrompt() {
   };
   prompt.close = async () => rl.close();
   return prompt;
+}
+
+/**
+ * Opens the prompt for a question that gates a write. The default readline prompt is opened so that the end of input
+ * rejects; an injected prompt factory is used as given.
+ */
+export function openConfirmationPrompt(createPrompt = createReadlinePrompt) {
+  return createPrompt === createReadlinePrompt ? createReadlinePrompt({ rejectOnClose: true }) : createPrompt();
 }

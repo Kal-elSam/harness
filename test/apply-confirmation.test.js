@@ -432,7 +432,7 @@ test("promptApplyConfirmation with a caller-specific question keeps its previous
 test("the readline prompt rejects with PromptInputClosedError when the input ends without a line", () => {
   const script = `
     import { createReadlinePrompt } from ${JSON.stringify(new URL("../src/global/apply-confirmation.js", import.meta.url).href)};
-    const prompt = createReadlinePrompt();
+    const prompt = createReadlinePrompt({ rejectOnClose: true });
     try { await prompt("Q? "); console.log("ANSWERED"); }
     catch (error) { console.log("CLOSED:" + error.code); }
   `;
@@ -443,6 +443,35 @@ test("the readline prompt rejects with PromptInputClosedError when the input end
   assert.match(partial.stdout, /CLOSED:INPUT_CLOSED/);
   const empty = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", input: "\n" });
   assert.match(empty.stdout, /ANSWERED/);
+});
+
+test("promptApplyConfirmation on the real readline prompt: closed input, partial line and other text cancel", () => {
+  const script = `
+    import { promptApplyConfirmation } from ${JSON.stringify(new URL("../src/global/apply-confirmation.js", import.meta.url).href)};
+    console.log("RESULT:" + await promptApplyConfirmation({ command: "sync" }));
+  `;
+  const run = (input) => spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", input });
+  assert.match(run("").stdout, /RESULT:false/);
+  assert.match(run("yes").stdout, /RESULT:false/);
+  assert.match(run("maybe\n").stdout, /RESULT:false/);
+  assert.match(run("n\n").stdout, /RESULT:false/);
+  assert.match(run("y\n").stdout, /RESULT:true/);
+  assert.match(run("YES\n").stdout, /RESULT:true/);
+  assert.match(run("\n").stdout, /RESULT:true/);
+});
+
+test("the default readline prompt keeps its behavior: the question stays unsettled when the input ends", () => {
+  const script = `
+    import { createReadlinePrompt } from ${JSON.stringify(new URL("../src/global/apply-confirmation.js", import.meta.url).href)};
+    const prompt = createReadlinePrompt();
+    process.on("exit", () => console.log("EXIT-WITHOUT-ANSWER"));
+    try { await prompt("Q? "); console.log("ANSWERED"); } catch (error) { console.log("REJECTED"); }
+  `;
+  const closed = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", input: "" });
+  assert.match(closed.stdout, /EXIT-WITHOUT-ANSWER/);
+  assert.doesNotMatch(closed.stdout, /ANSWERED|REJECTED/);
+  const answered = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", input: "y\n" });
+  assert.match(answered.stdout, /ANSWERED/);
 });
 
 async function setupFixture() {

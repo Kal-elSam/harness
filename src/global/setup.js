@@ -5,6 +5,7 @@ import {
   assertExplicitApplyConsent,
   createReadlinePrompt,
   isAffirmativeAnswer,
+  openConfirmationPrompt,
   PromptInputClosedError,
   promptApplyConfirmation,
   shouldPromptApplyConfirmation
@@ -149,7 +150,7 @@ export async function runHarnessSetup({
     && components == null
     && !noDefaultComponents
   ) {
-    const prompt = createPrompt();
+    const prompt = openConfirmationPrompt(createPrompt);
     const detected = detectInstalledAdapters({ homeDir });
     const defaultAgentsLabel = detected.length > 0 ? detected.join(",") : GLOBAL_AGENT_IDS.join(",");
 
@@ -207,7 +208,9 @@ export async function runHarnessSetup({
     }
     // Optional and skippable; only reached on an interactive, approved plan. Nothing is stored yet.
     try {
-      pendingKey = (await collectArtificialAnalysisKey({ homeDir, env, fetchImpl, createPrompt, readKey })).key;
+      pendingKey = (await collectArtificialAnalysisKey({
+        homeDir, env, fetchImpl, createPrompt: () => openConfirmationPrompt(createPrompt), readKey
+      })).key;
     } catch (error) {
       // The input ended during the optional key question: nothing was written yet and nothing is applied.
       if (error instanceof PromptInputClosedError) {
