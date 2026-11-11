@@ -262,7 +262,7 @@ export async function runTeamExecCli(options, deps = {}) {
         if (verifiedCodex.executable) launch.command = verifiedCodex.executable;
       }
       // --no-record: the caller (kairo-router) already owns this launch's ledger rows.
-      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}) };
+      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational', override: true, capabilityUsed: 'unverified' } : {}) };
       if (record) await (deps.appendLaunchRecord ?? appendLaunchRecord)(homeDir, projectRoot, record);
       childResult = undefined;
       traceInput = {

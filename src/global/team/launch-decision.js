@@ -243,6 +243,12 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
   const scoringTarget = gentle ? { role: evidence.roleFacts.reviewerRole ?? 'Reviewer' } : facts.agent ? { agent: facts.agent } : { role: facts.role };
   if (gentle && !admissionCandidate) { evidence.qualification = { state: 'ok', role: null, qualified: [], poolModels: [], scored: false }; return evidence; }
   evidence.qualification = await readQualification({ scoringTarget, cwd, homeDir, activeHost, snapshotReader, scorer });
+  // The core's own resolution: the role the approved team routed this launch to, with the registry's independent-review flag. A task kind
+  // supplied in the facts never makes a role a review role (P12u needs this).
+  if (evidence.qualification.state === 'ok') {
+    const routed = evidence.qualification.role;
+    evidence.qualification.reviewRole = typeof routed === 'string' && !isGentleOwnedActor(routed) && roleIdsOnRead(routed).some(id => evidence.catalog?.registry?.[id]?.independentReview === true);
+  }
   if (evidence.qualification.state === 'ok') {
     const sets = deriveSets(facts, evidence);
     if (sets.eligible.length) {
@@ -312,7 +318,8 @@ export function decideLaunch(facts, evidence) {
   // MA30-A (L58): exactly the conditions of P12, and the routed target is the user's acknowledged manual seat with capability unverified.
   // A caller that did not declare P12u cannot apply it: for it the seat is not eligible for a linked review, which is the existing P9 answer
   // (the directive then reports a failed qualification with the reason capability_unverified), never a launch outside governance.
-  if (cls.linkedReviewer && evidence.top?.unverifiedSeat === true) return facts.rows?.includes('P12u') ? pick('P12u') : pick('P9', { capabilityUnverified: true });
+  // A seat that is not a review role of the approved team, resolved by the core, is refused the same way: never P12u, never P12's credit for an unverified model.
+  if (cls.linkedReviewer && evidence.top?.unverifiedSeat === true) return facts.rows?.includes('P12u') && evidence.qualification.reviewRole === true ? pick('P12u') : pick('P9', { capabilityUnverified: true });
   if (cls.linkedReviewer) return pick('P12');
   // MA31: a task that requires governance is one with a linked identity (the identity every linked Reviewer denial P9 to P11 needs). A
   // non-Reviewer launch of it with no authorized route is denied, never kept: a keep would run it outside governance and unannounced.

@@ -90,6 +90,8 @@ test('M2: the exec rows of a P12u execution are operational, carry the row, the 
   const reviewLaunch = (await launchesOf(w)).filter(row => row.modelId === 'ql-unscored');
   assert.equal(reviewLaunch.length, 1);
   assert.equal(reviewLaunch[0].launchClass, 'operational');
+  assert.equal(reviewLaunch[0].override, true, 'F3: the ledger launch row carries the markers');
+  assert.equal(reviewLaunch[0].capabilityUsed, 'unverified');
   const task = await computeTaskState(w.dirs.harness, w.dirs.project, 'task-1');
   assert.equal(task.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
   assert.deepEqual(task.reasons, ['no_review']);
@@ -121,6 +123,8 @@ test('M3: the hook admits a P12u launch redirected to the wrapper and the wrappe
   assert.equal(reviewLaunches.length, 1, 'the hook wrote the one launch row; the wrapper (--no-record) added none');
   assert.equal(reviewLaunches[0].executionId, executionId);
   assert.equal(reviewLaunches[0].launchClass, 'operational');
+  assert.equal(reviewLaunches[0].override, true, 'F3: the hook\'s ledger launch row carries the markers');
+  assert.equal(reviewLaunches[0].capabilityUsed, 'unverified');
   const state = await computeTaskState(w.dirs.harness, w.dirs.project, 'task-1');
   assert.equal(state.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
   assert.deepEqual(state.reasons, ['no_review']);
@@ -185,3 +189,120 @@ test('M2 regression: exec rows for P12, P14 and P15 carry no class, no directive
     assert.equal(launch[0].launchClass, undefined, `${row}: the ledger row is written without a class, as before`);
   }
 });
+
+// ---- F3 and F4: the markers are fixed at admission and written by the core into the ledger and the trace ----------------------------------
+import { appendRoutingTrace } from '../../src/global/team/routing-trace.js';
+import { appendOutcomeRecord } from '../../src/global/team/launch-ledger.js';
+import { renderWrapperAgent } from '../../src/global/hosts/claude-code.js';
+import { mkdtemp, writeFile, chmod } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const setSeat = async (w, changes) => {
+  const strategy = await readProjectStrategy(w.dirs.harness, w.dirs.project);
+  await writeProjectStrategy(w.dirs.harness, w.dirs.project, { ...strategy, projectTeam: strategy.projectTeam.map(entry => ({ ...entry, ...changes })) });
+};
+/** An outcome row of the hook for a launch it traced, built from that launch's persisted row. */
+const outcomeInput = (row, { withDirective }) => ({ source: 'outcome', agent: row.agent, role: row.role, taskId: 'task-1', executionId: row.executionId, selectedProvider: row.selectedProvider, selectedModel: row.selectedModel,
+  routingDecision: { kind: row.routingDecision.kind }, effectiveLaunch: row.effectiveLaunch, outcome: 'completed', ...(withDirective ? { directive: row.directive } : {}) });
+const hookLaunchRow = async w => (await tracesOf(w)).find(row => row.source === 'hook' && row.executionId);
+
+test('F4: a P12u launch keeps its markers on its outcome rows when the seat is reassigned while the worker runs (trace with and without the directive, and ledger)', async () => {
+  const w = await seatWorld('ex-f4');
+  await w.writer('claude', 'sonnet');
+  const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
+  assert.equal(directivesOf(out)[0].row, 'P12u');
+  const launch = await hookLaunchRow(w);
+  assert.equal(launch.override, true);
+  await setSeat(w, { assignmentSource: 'recommended', overrideEvidence: null });
+  for (const withDirective of [true, false]) {
+    const row = await appendRoutingTrace(w.dirs.harness, w.dirs.project, outcomeInput(launch, { withDirective }));
+    assert.equal(row.override, true, `trace outcome ${withDirective ? 'with' : 'without'} the directive block`);
+    assert.equal(row.capabilityUsed, 'unverified');
+  }
+  const outcome = await appendOutcomeRecord(w.dirs.harness, w.dirs.project, { role: ROLE, agent: 'kairo-codex', adapterId: 'codex', modelId: 'ql-unscored', taskId: 'task-1', executionId: launch.executionId, status: 'completed' });
+  assert.equal(outcome.override, true, 'ledger outcome row');
+  assert.equal(outcome.capabilityUsed, 'unverified');
+});
+
+test('F4 inverse: a launch admitted through a verified seat does not gain the markers when the seat later becomes a manual one', async () => {
+  const w = await matrixWorld('ex-f4-inverse');
+  await w.writer('codex', 'sol');
+  const out = drive(w, { events: [agentEvent('team-reviewer-codex', { prompt: TASK })] });
+  assert.equal(directivesOf(out)[0].row, 'P12');
+  const launch = await hookLaunchRow(w);
+  assert.notEqual(launch.override, true);
+  await setSeat(w, { assignmentSource: 'override', overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Reviewer', adapterId: 'claude', modelId: 'sonnet' } } });
+  for (const withDirective of [true, false]) {
+    const row = await appendRoutingTrace(w.dirs.harness, w.dirs.project, outcomeInput(launch, { withDirective }));
+    assert.notEqual(row.override, true, `trace outcome ${withDirective ? 'with' : 'without'} the directive block`);
+    assert.equal(row.capabilityUsed, 'unknown');
+  }
+  const outcome = await appendOutcomeRecord(w.dirs.harness, w.dirs.project, { role: 'Reviewer', agent: 'kairo-claude', adapterId: 'claude', modelId: 'sonnet', taskId: 'task-1', executionId: launch.executionId, status: 'completed' });
+  assert.equal(outcome.override, undefined);
+  assert.equal(outcome.capabilityUsed, undefined);
+});
+
+// ---- F6: the role the generated wrapper really forwards, and a state change between the hook's decision and exec's ------------------------
+/** Runs the rendered wrapper block with a stub `kairo` that records its argv and stdin; returns the argv exec would receive. */
+async function wrapperArgv({ role, provider = 'codex', model = 'ql-unscored', task }) {
+  const dir = await mkdtemp(join(tmpdir(), 'kairo-wrapper-'));
+  const content = renderWrapperAgent(provider).content;
+  const block = /```sh\n([\s\S]*?)\n```/.exec(content)[1];
+  const stub = join(dir, 'kairo');
+  await writeFile(stub, '#!/bin/sh\nprintf "%s\\n" "$@" > "$KAIRO_ARGV_OUT"\ncat > "$KAIRO_STDIN_OUT"\n');
+  await chmod(stub, 0o755);
+  await writeFile(join(dir, 'task.txt'), task);
+  const env = { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, TMPDIR: dir, provider, model, task_file: join(dir, 'task.txt'), out: join(dir, 'out'), KAIRO_ARGV_OUT: join(dir, 'argv'), KAIRO_STDIN_OUT: join(dir, 'stdin'), ...(role ? { role } : {}) };
+  spawnSync('sh', ['-c', block], { env, encoding: 'utf8', timeout: 20000 });
+  const argv = (await readFile(join(dir, 'argv'), 'utf8')).split('\n').filter(Boolean);
+  return argv;
+}
+
+test('F6: the argv the generated wrapper builds for the hook\'s redirect is what exec runs with: provider, model and the forwarded role', async () => {
+  const w = await seatWorld('ex-f6');
+  await w.writer('claude', 'sonnet');
+  const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
+  assert.equal(directivesOf(out)[0].row, 'P12u');
+  const task = out.launches[0].prompt.replace(/^kairo-model:[^\n]*\n/m, '');
+  const model = /^kairo-model: (\S+)/m.exec(out.launches[0].prompt)[1];
+  const argv = await wrapperArgv({ role: ROLE, model, task });
+  assert.deepEqual(argv.slice(0, 2), ['team', 'exec']);
+  const flag = name => argv[argv.indexOf(name) + 1];
+  assert.equal(flag('--provider'), 'codex');
+  assert.equal(flag('--model'), 'ql-unscored');
+  assert.equal(flag('--role'), ROLE);
+  assert.ok(argv.includes('--no-record'));
+  const r = await exec(w, { task, role: flag('--role'), provider: flag('--provider'), model: flag('--model') });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.answers[0].answer.row, 'P12u');
+});
+
+for (const [name, change, row, reason] of [
+  ['the seat provider becomes exhausted', w => w.exhaust('codex', 'ql-unscored'), 'P11', 'WAIT_FOR_AVAILABLE_PROVIDER'],
+  ['the acknowledgement is reset', w => setSeat(w, { overrideEvidence: null }), 'P9', 'ELIGIBILITY_FAILURE'],
+]) {
+  test(`F6: state changes between the hook's decision and exec's (${name}): exec refuses with ${row}, nothing runs, and only the hook's rows exist`, async () => {
+    const w = await seatWorld('ex-f6-change');
+    await w.writer('claude', 'sonnet');
+    const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
+    assert.equal(directivesOf(out)[0].row, 'P12u');
+    const task = out.launches[0].prompt.replace(/^kairo-model:[^\n]*\n/m, '');
+    const executionId = /Kairo-Execution-Id: ([A-Za-z0-9-]+)/.exec(task)[1];
+    await change(w);
+    const before = { ledger: (await rowsOf(w.ledgerPath)).length, traces: (await tracesOf(w)).length };
+    const r = await exec(w, { task });
+    assert.notEqual(r.code, 0);
+    assert.equal(r.spawns.length, 0, 'it must not run');
+    assert.match(r.err, new RegExp(`\\(${reason}, ${row}\\)`), r.err);
+    assert.notEqual(r.answers[0].answer.row, 'P12u');
+    assert.deepEqual(r.answers[0].answer.credit, { selection: 'none', independence: 'none' });
+    const ledger = await rowsOf(w.ledgerPath);
+    assert.equal(ledger.length, before.ledger, 'exec wrote no ledger row');
+    assert.equal(ledger.filter(row => row.source === 'launch' && row.modelId === 'ql-unscored').length, 1, 'the hook\'s one launch row');
+    const traces = await tracesOf(w);
+    for (const t of traces.filter(t => t.executionId === executionId && t.source !== 'exec')) assert.equal(traceRowDeclaresCredit(t), false);
+    assert.ok(!traces.some(t => t.executionId === executionId && t.source === 'exec' && t.routingDecision?.kind !== 'denied'), 'exec added no launch row of its own');
+  });
+}

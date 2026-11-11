@@ -252,7 +252,7 @@ export function resolveProjectRoute({ contextRemainingPercent, activeHost, ...ar
     why: `${route.why} ${formatReapprovalNotice([trace.tierMigration])}` };
   if (host.id) route = { ...route, host };
   const seat = args.strategy?.status === 'active' ? args.strategy.projectTeam?.find(row => row.role === args.role) : null;
-  if (route.decision === PROJECT_ROUTE_DECISION.ROUTED && isCapabilityAcknowledged(seat) && route.model
+  if (route.decision === PROJECT_ROUTE_DECISION.ROUTED && isCapabilityAcknowledged(seat) && trace.seatCapabilityVerified !== true && route.model
       && route.model.adapterId === seat.model.adapterId && route.model.modelId === seat.model.modelId) {
     route = { ...route, capability: 'unverified', manualAssignment: true,
       why: `${route.why} Capability is unverified for ${route.model.displayName ?? route.model.modelId} in ${args.role}: this is your manual assignment and it gives no capability credit.` };
@@ -300,8 +300,16 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
   // under the previous gate. Preserve that approved identity, not alternatives.
   // The user's acknowledged manual assignment: its own model passes the capability gate and nothing else does because of it.
   // The seat then routes to that model alone: no pool, phase, tier-band, fallback or quota substitute replaces it.
-  const lockedSeat = isCapabilityAcknowledged(entry);
   const isSeatModel = candidate => candidate?.adapterId === approvedModel.adapterId && candidate?.modelId === approvedModel.modelId;
+  // The acknowledgement only matters while the capability is actually unverified: with a capability evaluation or valid owned probe evidence
+  // for this role the seat is a verified seat and routes exactly like a seat with the same evidence and no acknowledgement (same function,
+  // same inputs as the capability gate below).
+  const acknowledgedSeat = isCapabilityAcknowledged(entry);
+  if (acknowledgedSeat) {
+    const seatEvidenceModel = catalog.find(row => isSeatModel(row) && row.evidenceStatus) ?? model;
+    trace.seatCapabilityVerified = isRoleCapabilityVerified(seatEvidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence });
+  }
+  const lockedSeat = acknowledgedSeat && trace.seatCapabilityVerified !== true;
   const tierGrandfathered = candidate => candidate?.adapterId === approvedModel.adapterId
     && candidate?.modelId === approvedModel.modelId
     && modelRoleCompatibility(candidate, role, compatibilityCatalog).reason === 'frontier_non_authority';

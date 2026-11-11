@@ -64,7 +64,20 @@ const providerToken = value => typeof value === 'string' && /^[a-z][a-z0-9._-]{0
 function launchFacts(record) {
   const requestedProvider = providerToken(record.requestedProvider), selectedProvider = providerToken(record.selectedProvider);
   return { ...(LAUNCH_CLASSES.includes(record.launchClass) ? { launchClass: record.launchClass } : {}),
+    // MA30-A: a launch through the user's acknowledged manual seat, capability unverified. Set only by the core, from the decision of this launch.
+    ...(record.override === true && record.capabilityUsed === 'unverified' ? { override: true, capabilityUsed: 'unverified' } : {}),
     ...(requestedProvider ? { requestedProvider } : {}), ...(selectedProvider ? { selectedProvider } : {}) };
+}
+
+/** The markers of the launch row of the same execution: fixed at admission, never recomputed. Empty when that launch carried none. */
+function inheritedMarkers(lines, executionId) {
+  if (!executionId) return {};
+  for (let index = lines.length - 1; index >= 0; index--) {
+    if (!lines[index].includes(executionId)) continue;
+    const row = parseLine(lines[index]);
+    if (row?.source === 'launch' && row.executionId === executionId) return row.override === true && row.capabilityUsed === 'unverified' ? { override: true, capabilityUsed: 'unverified' } : {};
+  }
+  return {};
 }
 
 /** Identity options map to ledger fields only when a caller asks for tracking; the core decides the status. */
@@ -120,6 +133,7 @@ async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = 
         ...(record.retry === true ? { retry: true } : {}),
         // Additive and only when the verdict is bound by --execution-id (S98): the admission is recomputed at verdict time.
         ...(record.executionId ? { executionId: record.executionId, taskId: record.taskId ?? null, admission: record.admission } : {}) } : {}),
+      ...(source === 'outcome' ? inheritedMarkers(lines, task.executionId) : {}),
       ...(source === 'outcome' ? { status: record.status, ...(record.reason ? { reason: record.reason } : {}),
         ...(record.result != null ? { result: record.result } : {}),
         ...(record.retry === true ? { retry: true } : {}),
@@ -142,8 +156,19 @@ export async function runRecordLaunchCli(options, deps = {}) {
     const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     const role = agentNameToRole(loadProjectRoleCatalog({ projectRoot })).byAgent.get(options.agent);
     if (!role) throw new Error(`Unknown agent "${options.agent}" in the project role catalog.`);
-    return await appendLaunchRecord(deps.homeDir ?? resolveHomeDir(), projectRoot, {
-      role, agent: options.agent, adapterId: options.adapter, modelId: options.model, ...identityFromOptions(options),
+    const homeDir = deps.homeDir ?? resolveHomeDir();
+    // An operational launch through the acknowledged manual seat is marked by the core: the route of the role names the seat's own model as
+    // unverified (the one source for that fact). Anything else, and any read failure, leaves the row without the markers.
+    let markers = {};
+    if (options.launchClass === 'operational') {
+      try {
+        const route = await (deps.readTeamRoute ?? (await import('./routing-input-cache.js')).readTeamRoute)({ role, cwd: projectRoot, homeDir, admissionContract: 1 });
+        if (route?.decision === 'ROUTED' && route.capability === 'unverified' && route.manualAssignment === true && route.provider === options.adapter
+            && [route.model?.modelId, route.targetModel].includes(options.model)) markers = { override: true, capabilityUsed: 'unverified' };
+      } catch { /* the row is still written, unmarked */ }
+    }
+    return await appendLaunchRecord(homeDir, projectRoot, {
+      role, agent: options.agent, adapterId: options.adapter, modelId: options.model, ...identityFromOptions(options), ...markers,
       taskId: options.taskId, executionId: options.executionId,
       launchClass: options.launchClass, requestedProvider: options.requestedProvider, selectedProvider: options.selectedProvider,
     });

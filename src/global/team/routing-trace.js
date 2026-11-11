@@ -288,7 +288,17 @@ async function appendRoutingTraceUnchecked(home, root, input, deps = {}) {
     const row = buildRoutingTrace(input, timestamp, taskIdentity, catalog, admissionContract, exhaustedMarker);
     // A launch through the user's acknowledged manual seat is recorded as an override that claims no demonstrated capability.
     // The seat is read here, from the approved team, never from the payload, so no caller can set or clear these two facts.
-    const seatLaunch = await launchedThroughAcknowledgedSeat(home, root, row, catalog);
+    // The markers are fixed at admission and never recomputed from the strategy as it is later: every row of an execution after its first
+    // inherits them from the first one; the first row takes them from the decision (a P12u directive sets them, a P12 or P12g directive never
+    // does) and, when no directive decided it, from the seat as it is at that instant.
+    const priorRows = row.executionId ? retained.filter(line => line.includes(row.executionId)).map(line => { try { return JSON.parse(line); } catch { return null; } })
+      .filter(prior => prior && prior.executionId === row.executionId) : [];
+    let seatLaunch = null;
+    if (priorRows.length) {
+      const first = priorRows.find(prior => prior.override === true && prior.capabilityUsed === 'unverified');
+      if (first) seatLaunch = { hostPickIgnored: first.hostPickIgnored ?? null };
+    } else if (row.directive?.consistent === true && row.directive.row === 'P12u') seatLaunch = (await launchedThroughAcknowledgedSeat(home, root, row, catalog)) ?? { hostPickIgnored: null };
+    else if (!(row.directive?.consistent === true && ['P12', 'P12g'].includes(row.directive.row))) seatLaunch = await launchedThroughAcknowledgedSeat(home, root, row, catalog);
     if (seatLaunch) Object.assign(row, { override: true, capabilityUsed: 'unverified', ...(seatLaunch.hostPickIgnored ? { hostPickIgnored: seatLaunch.hostPickIgnored } : {}) });
     const handle = await open(path, 'a');
     try { await handle.write(JSON.stringify(row) + '\n'); } finally { await handle.close(); }

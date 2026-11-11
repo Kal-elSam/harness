@@ -578,7 +578,8 @@ A linked review through a seat assigned with `kairo team assign` to a model with
 an acknowledgement for that exact role, provider and model) reaches row `P12u` when the caller declares it can
 apply it (`rows: ["P12u"]` in the launch facts, which the 0.9.1 hook does): the launch is redirected to the seat's
 model and recorded in the operational class, with no governance credit, `override: true` and
-`capabilityUsed: "unverified"` in its trace rows, and the task's verification stays pending. A caller that does not
+`capabilityUsed: "unverified"` in its ledger and trace rows (fixed when the launch is admitted, so a later reassignment of the seat
+changes neither), and the task's verification stays pending. A caller that does not
 declare the row, such as an older plugin, gets the existing `P9` denial with the qualification reason
 `capability_unverified`. `kairo team exec`, the run launch gate and the service route declare it, so a review wrapped for
 another provider also runs; `team exec` records it in the operational class with `override: true` and

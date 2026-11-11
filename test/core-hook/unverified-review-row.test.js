@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { matrixWorld, SONNET } from './helpers.js';
 import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
 import { writeProjectStrategy, readProjectStrategy } from '../../src/global/team/project-strategy-store.js';
+import { currentProbeForRole } from '../../src/global/intelligence/role-aptitude-selection.js';
 
 guardActiveCheckouts();
 
@@ -265,4 +266,52 @@ test('N4: the shared launch gate (team exec, run launches) declares P12u: the sa
   assert.equal(decided.kind, 'proceed', JSON.stringify(decided).slice(0, 300));
   assert.equal(decided.answer.row, 'P12u');
   assert.deepEqual({ provider: decided.target.provider, model: decided.target.model }, { provider: 'codex', model: 'ql-unscored' });
+});
+
+// ---- F1: the seat is unverified only while its capability is actually unverified -------------------------------------------------------
+const probeEvidence = () => { const probe = currentProbeForRole(ROLE); return { probeId: probe.probeId, probeVersion: probe.probeVersion, validatorId: probe.validatorId, validatorVersion: probe.validatorVersion,
+  accountKey: 'default', verdict: 'pass', origin: 'operational' }; };
+const setSeat = async (w, changes) => {
+  const strategy = await readProjectStrategy(w.dirs.harness, w.dirs.project);
+  await writeProjectStrategy(w.dirs.harness, w.dirs.project, { ...strategy, projectTeam: strategy.projectTeam.map(entry => ({ ...entry, ...changes })) });
+};
+
+test('F1: an acknowledged seat whose model now has valid owned probe evidence is a verified seat: P12 with credit, declared or not; with the evidence gone it is P12u again', async () => {
+  const w = await seatWorld('p12u-f1');
+  await w.writer('claude', 'sonnet');
+  assert.equal(decide(w).row, 'P12u', 'acknowledged, no evidence yet');
+  await setSeat(w, { decisionEvidence: { ownedEvidence: probeEvidence() } });
+  for (const [label, d] of [['declared', decide(w)], ['undeclared', undeclared(w)]]) {
+    assert.equal(d.row, 'P12', `${label}: ${JSON.stringify(d)}`);
+    assert.deepEqual(d.credit, { selection: 'provisional', independence: 'provisional' }, label);
+  }
+  await setSeat(w, { decisionEvidence: null });
+  assert.equal(decide(w).row, 'P12u', 'evidence removed again');
+  assert.equal(undeclared(w).row, 'P9');
+});
+
+test('F1: the route answer labels the seat unverified only while its capability is unverified', async () => {
+  const w = await seatWorld('p12u-f1-route');
+  const { readTeamRoute } = await import('../../src/global/team/routing-input-cache.js');
+  const route = () => readTeamRoute({ role: ROLE, cwd: w.dirs.project, homeDir: w.dirs.harness, admissionContract: 1 });
+  assert.equal((await route()).capability, 'unverified');
+  await setSeat(w, { decisionEvidence: { ownedEvidence: probeEvidence() } });
+  const verified = await route();
+  assert.equal(verified.decision, 'ROUTED');
+  assert.equal(verified.capability, undefined);
+  assert.equal(verified.manualAssignment, undefined);
+});
+
+// ---- F2: P12u needs a review role the core resolved itself ------------------------------------------------------------------------------
+test('F2: an acknowledged Builder seat with a supplied task kind review never reaches P12u and earns no credit for an unverified model', async () => {
+  const bd = { ...QL, modelId: 'bd-unscored' };
+  const w = await matrixWorld('p12u-f2', { team: [['Builder', bd]], pools: { Builder: [bd] } });
+  await setSeat(w, { assignmentSource: 'override', overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Builder', adapterId: 'codex', modelId: 'bd-unscored' } } });
+  await w.writeCache({ models: [bd], roles: { Builder: { pool: [bd] } } });
+  await w.writer('claude', 'sonnet');
+  const d = w.directive('team-builder', { originalProvider: 'codex', task: { id: 'task-1', kind: 'review' }, rows: ['P12u'] }).json;
+  assert.notEqual(d.row, 'P12u', JSON.stringify(d));
+  assert.deepEqual(d.credit, { selection: 'none', independence: 'none' }, JSON.stringify(d));
+  assert.equal(d.row, 'P9');
+  assert.equal(d.qualification.reason, 'capability_unverified');
 });
