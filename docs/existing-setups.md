@@ -75,6 +75,12 @@ Nothing is written before the confirmation. Answer anything other than `y` or `y
 included), end the input or interrupt (Ctrl-C) at any question, and the home and the project stay
 byte for byte as they were. A key you typed is discarded.
 
+How answers are read: in the `[Y/n]` confirmations of `kairo setup`, `kairo sync` and `kairo upgrade`,
+only `y` or `yes` (any letter case, spaces ignored) or an empty line, where the prompt shows yes as its
+default, applies the change. `n`, `no`, any other text (for example `maybe`), the end of input and an
+interrupt cancel, write nothing and report that nothing was applied. The guided setup question
+`Apply these changes?` accepts only an explicit `y` or `yes`.
+
 ## Backups and how to roll back
 
 - `~/.harness/backups/<timestamp>/` holds a copy of each managed instruction file, the Codex hook
@@ -155,7 +161,9 @@ is kept.
   immediately before the apply, so a link created after you confirmed ends in the same outcome with
   nothing written; the residual race described above (a process with write access to the Kairo home acting
   between the last check and the rename) is unchanged, and none of this is absolute protection against
-  concurrent changes by the same user.
+  concurrent changes by the same user. If another process of the same user moves a component directory
+  while Kairo is writing into it, Kairo reports a conflict and writes nothing through a link, and a temporary
+  file named with the Kairo temporary prefix may remain in the moved directory and can be deleted.
 - `kairo doctor` and `kairo status` look at the component paths without following links. A component
   file, a directory on its way or the components directory that is a symbolic link is never healthy,
   whatever the link points to: the check is reported as `CONFLICT` (the link stands where Kairo would

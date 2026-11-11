@@ -27,6 +27,7 @@ Pre-release for a pilot. Not validated on real hosts.
 - Installer hardening: setup never writes through component links and fails when a step fails; `upgrade` and `sync` fail on a linked component and stop before asking; `doctor` flags links.
 - A corrupt contract no longer runs as inactive on run start, `team exec` or the service.
 - A missing project is classified only when Git exits 128 with non-repository text.
+- Confirmations of `setup`, `sync` and `upgrade` apply only on `y`, `yes` or an empty line; any other answer, the end of input and an interrupt cancel and write nothing.
 - The package no longer declares the unused `ansi-escapes` dependency and no longer ships `scripts/fixtures`.
 - Relative links in the published documents resolve to published files or to the public repository.
 

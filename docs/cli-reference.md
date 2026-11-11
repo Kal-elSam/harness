@@ -1284,6 +1284,8 @@ Detection runs only the allowlisted version and sign-in status commands of the p
 whose executable was found on PATH, concurrently, with the provider status timeout of 10
 seconds per command (worst case about 20 seconds). It makes no model call and no paid probe.
 Use `--dry-run` to preview without writing, or `--yes` / flags to skip prompts.
+In the `[Y/n]` confirmations of `setup`, `sync` and `upgrade`, only `y` or `yes` (any letter case) or an empty
+line applies; `n`, `no`, any other text, the end of input and an interrupt cancel and write nothing.
 The Review step, the off-terminal preview and `--dry-run` all print the list of files and directories
 the apply would touch: **will create**, **will modify** (only Kairo's managed part), **will replace**
 (whole file, with its backup), **kept**, plus the files that are rewritten on every run and the
