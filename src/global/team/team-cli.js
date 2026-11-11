@@ -9,7 +9,7 @@ import { isCapabilityAcknowledged } from '../intelligence/role-aptitude-selectio
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
 import { CAPABILITY_PREFIX } from './setup-operations.js';
 import { quotaPressure } from '../intelligence/quota-pacing.js';
-import { createConversationOperations, ConversationOperationError } from './operations.js';
+import { createConversationOperations, ConversationOperationError, safeText } from './operations.js';
 import { resolveActiveHost, hostAllowsProvider } from '../hosts/active-host.js';
 import { readTeamRoute } from './routing-input-cache.js';
 import { explainTeamDecision } from './team-decision.js';
@@ -27,7 +27,7 @@ const rowsOf = strategy => [
   return { role, model: model?.displayName ?? model?.modelId ?? '-', provider: model?.adapterId ?? '-',
     status: statusOf(strategy) + (assignmentState === 'degraded' ? ' (degraded)' : '') + (manual ? ' (capability unverified, manual)' : ''),
     ...(manual ? { capability: 'unverified', assignmentSource: 'override' } : {}),
-    ...(assignmentState === 'blocked' && reason ? { blockedReason: reason } : {}) };
+    ...(assignmentState === 'blocked' && reason ? { blockedReason: sanitizeReason(reason) } : {}) };
 });
 
 const orchestratorLine = strategy => {
@@ -73,16 +73,44 @@ function unverifiedModels(facts) {
     .sort((a, b) => a.provider.localeCompare(b.provider) || a.modelId.localeCompare(b.modelId));
 }
 
-/** What `kairo team verify-access --refresh` consumes for these models, from the service's own cost statement. */
+/** Models `kairo team verify-access --refresh` probes for Claude: the whole catalog, whatever is already cached (null when it cannot be read locally). */
+async function claudeRefreshCount() {
+  try {
+    const { readClaudeModels } = await import('../observability/claude-models.js');
+    return (readClaudeModels().models ?? []).filter(model => model?.id).length;
+  } catch { return null; }
+}
+
+/** What `kairo team verify-access --refresh` consumes for these models, from the service's own cost statement and its real refresh set. */
 export async function verifyAccessConsumption(unverified) {
-  const claude = unverified.filter(m => m.provider === 'claude').length;
   const parts = [];
-  if (claude > 0) {
-    const { buildClaudeEntitlementVerifyCostStatement } = await import('./service.js');
-    parts.push(`It makes one model call per Claude model (${claude} here) plus a sign-in check, and model calls count against your plan or credits. ${buildClaudeEntitlementVerifyCostStatement({ pendingCount: claude })}`);
+  if (unverified.some(m => m.provider === 'claude')) {
+    const calls = await claudeRefreshCount();
+    if (calls) {
+      const { buildClaudeEntitlementVerifyCostStatement } = await import('./service.js');
+      parts.push(`It makes one model call per model in the Claude catalog (${calls}) plus a sign-in check, even for models that already have a result, and model calls count against your plan or credits. ${buildClaudeEntitlementVerifyCostStatement({ pendingCount: calls })}`);
+    } else parts.push('It makes one model call per model in the Claude catalog plus a sign-in check (the number of calls could not be read here), and model calls count against your plan or credits.');
   }
   if (unverified.some(m => m.provider === 'codex')) parts.push('For Codex it reads the model list and makes no model call.');
   return parts.join(' ');
+}
+
+/** Provider text and identifiers never reach approval or team show output: identifiers, addresses, paths and links are removed and the length is bounded. */
+const REASON_MAX = 200;
+const REASON_REDACTIONS = [
+  [/\s*\((?=[^)]*\b(?:org|organization|account|acct|user|request|email)\b)[^)]*\)/gi, ''],
+  [/https?:\/\/\S+/gi, '[link]'],
+  [/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '[address]'],
+  [/\b(?:organization|org|account|acct|user|usr|request|req|session|trace)[\s_-]*(?:id)?\s*[:=#]?\s*[A-Za-z0-9][\w-]{3,}/gi, '[id]'],
+  [/\b(?:org|acct|usr|req|user|sess)_[A-Za-z0-9-]{4,}/gi, '[id]'],
+  [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[id]']
+];
+export function sanitizeReason(value) {
+  if (typeof value !== 'string') return '';
+  let text = value;
+  for (const [pattern, replacement] of REASON_REDACTIONS) text = text.replace(pattern, replacement);
+  text = safeText(text) ?? '';
+  return text.length > REASON_MAX ? `${text.slice(0, REASON_MAX - 3)}...` : text;
 }
 
 const countByProvider = unverified => {
@@ -121,16 +149,19 @@ function analystTable(rows) {
   return cells.map(row => row.map((cell, i) => String(cell).padEnd(widths[i])).join('  ').trimEnd()).join('\n');
 }
 
-// Discovery may read provider metadata, but a preview must not recover runs or
-// write benchmark caches. Analysis itself still uses the shared service runner.
-async function buildService(homeDir, env = process.env) {
+// Discovery may read provider metadata, but a preview must not recover runs or write benchmark caches. Previews and read-only
+// actions read Artificial Analysis data from its cache only: no request, no write, no lock. An applying action
+// (mode 'apply': analyze --yes, approve --yes, rebuild --yes) uses the reader with its own cache persistence, so the six hour reuse, the failed-attempt pause and the lock hold
+// across separate processes; only that cache file is written.
+async function buildService(homeDir, env = process.env, { mode = 'preview' } = {}) {
   const { createConversationService } = await import('./service.js');
   const { readArtificialAnalysisModels } = await import('../observability/artificial-analysis-models.js');
   const { readHuggingFaceLeaderboard } = await import('../observability/huggingface-leaderboard.js');
   const noWrite = { mkdir: async () => {}, writeAtomicJson: async () => {} };
   return createConversationService({
     homeDir, env, recoverRuns: async () => {}, writeRoutingInputCache: async () => {}, appendUsageSamples: async () => {},
-    readArtificialAnalysisModels: args => readArtificialAnalysisModels({ ...args, ...noWrite }),
+    readArtificialAnalysisModels: mode === 'apply' ? args => readArtificialAnalysisModels(args)
+      : args => readArtificialAnalysisModels({ ...args, cacheOnly: true, ...noWrite }),
     readHuggingFaceLeaderboard: args => readHuggingFaceLeaderboard({ ...args, ...noWrite })
   });
 }
@@ -156,9 +187,9 @@ const proposalModel = model => model?.displayName ?? model?.modelId ?? '-';
 
 // A pending proposal is read through the service; a read failure behaves like
 // "none pending" so the draft flow keeps working.
-async function readPendingProposal(deps, homeDir, cwd) {
+async function readPendingProposal(deps, homeDir, cwd, mode = 'preview') {
   try {
-    const service = await (deps.getService ? deps.getService() : buildService(homeDir, deps.env ?? process.env));
+    const service = await (deps.getService ? deps.getService() : buildService(homeDir, deps.env ?? process.env, { mode }));
     return typeof service.pendingTeamProposal === 'function' ? { service, pending: await service.pendingTeamProposal({ cwd }) } : { service, pending: null };
   } catch { return { service: null, pending: null }; }
 }
@@ -262,7 +293,7 @@ export async function runTeamRebuildCli(options, deps = {}) {
   try {
     const cwd = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     const homeDir = deps.homeDir ?? resolveHomeDir();
-    const service = await (deps.getService ? deps.getService() : buildService(homeDir, deps.env ?? process.env));
+    const service = await (deps.getService ? deps.getService() : buildService(homeDir, deps.env ?? process.env, { mode: options.yes === true ? 'apply' : 'preview' }));
     const out = await service.rebuildProjectTeam({ cwd, yes: options.yes === true });
     const rows = out.roles.map(r => ({ role: r.role, old: r.old.model ?? '-', new: r.new.model ?? '-', status: r.changed ? rebuildStatus(r) : `${rebuildStatus(r)} (unchanged)` }));
     const cells = [['Role', 'Old model', 'New model', 'Status'], ...rows.map(r => [r.role, r.old, r.new, r.status])];
@@ -403,8 +434,8 @@ const modelLabel = m => `${m.modelId} (${m.provider})`;
  */
 async function assignmentGuidance({ deps, homeDir, cwd, strategy, options }) {
   const needing = [
-    ...(strategy.projectTeam ?? []).filter(entry => !entry.model).map(entry => ({ role: entry.role, kind: 'no_model', reason: entry.reason ?? null })),
-    ...(strategy.unseatedRoles ?? []).map(entry => ({ role: entry.role, kind: 'no_seat', reason: entry.reason ?? null }))
+    ...(strategy.projectTeam ?? []).filter(entry => !entry.model).map(entry => ({ role: entry.role, kind: 'no_model', reason: entry.reason ? sanitizeReason(entry.reason) : null })),
+    ...(strategy.unseatedRoles ?? []).map(entry => ({ role: entry.role, kind: 'no_seat', reason: entry.reason ? sanitizeReason(entry.reason) : null }))
   ];
   if (!needing.length) return null;
   let service = null;
@@ -473,7 +504,7 @@ export async function runTeamAssignCli(options, deps = {}) {
       return fail('assign_arguments', 'Name the role and the model: kairo team assign --role ROLE --model MODEL [--yes]. Run kairo team show to see the roles and the models you can assign.');
     }
     if (!await readProjectStrategy(homeDir, cwd)) return fail('no_strategy', nextSteps.no_strategy);
-    const service = await (deps.getService ? deps.getService() : buildService(homeDir, deps.env ?? process.env));
+    const service = await (deps.getService ? deps.getService() : buildService(homeDir, deps.env ?? process.env, { mode: 'preview' }));
     const ops = createConversationOperations({ cwd, getService: async () => service });
     const role = roleIdsOnRead(options.role)[0];
     const facts = await service.readSetup({ cwd });
@@ -552,7 +583,7 @@ export async function runTeamCli(options, deps = {}) {
     if (!['analyze', 'analysts'].includes(action) && !strategy) throw new ConversationOperationError('no_strategy');
     const reanalysis = action === 'analyze' && strategy?.status === 'active';
     if (action === 'approve') {
-      const { service, pending } = await readPendingProposal(deps, homeDir, cwd);
+      const { service, pending } = await readPendingProposal(deps, homeDir, cwd, options.yes === true ? 'apply' : 'preview');
       if (pending) return await runPendingProposalCli({ action, options, deps, cwd, strategy, service, pending, log });
     }
     let result;
@@ -626,7 +657,8 @@ export async function runTeamCli(options, deps = {}) {
         if (action === 'approve' && options.yes !== true) {
           service = { readSetup: async () => ({ strategy: await readStrategy(), knownCandidates: [], claudeEntitlement: {}, cursorAccess: {} }) };
         } else {
-          const original = await (deps.getService ? deps.getService() : buildService(homeDir, deps.env ?? process.env));
+          const original = await (deps.getService ? deps.getService() : buildService(homeDir, deps.env ?? process.env,
+            { mode: options.yes === true && ['analyze', 'approve'].includes(action) ? 'apply' : 'preview' }));
           service = Object.create(original);
           // Keep MCP's default catalog behavior unchanged. CLI choices use
           // unranked bootstrap-adapter inventory through preview and confirmation.
@@ -638,7 +670,7 @@ export async function runTeamCli(options, deps = {}) {
           service.approveProjectStrategy = async args => {
             const approved = await original.approveProjectStrategy(args);
             if (approved?.ok === false) {
-              approvalReasons = Array.isArray(approved.reasons) ? approved.reasons.filter(r => typeof r === 'string' && r) : [];
+              approvalReasons = (Array.isArray(approved.reasons) ? approved.reasons : []).map(sanitizeReason).filter(Boolean);
               throw new ConversationOperationError('approval_blocked');
             }
             return approved;

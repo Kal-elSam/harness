@@ -1391,8 +1391,10 @@ What setup runs on your machine depends on the path.
   provider state and runs more commands: when the executable is installed it runs the Claude CLI usage command in print
   mode (`claude -p /usage`, 15 second timeout), `claude auth status`, `codex app-server` (2.5 second timeout),
   `cursor-agent models`, `opencode models` and `opencode stats`, and it invokes the Pi CLI (`pi --help`, 5 second
-  timeout). It also makes network requests: the Hugging Face leaderboard dataset API, and the Artificial Analysis and
-  OpenCode Go usage APIs when a key or credential is available.
+  timeout). It also makes network requests: the Hugging Face leaderboard dataset API, and the OpenCode Go usage API when a
+  credential is available. It reads Artificial Analysis data from the local cache only and makes no request to that
+  service; only `team analyze --yes`, `team approve --yes` and `team rebuild --yes` refresh it, under the 6 hour reuse and
+  the pause after a failed request.
 - **Local Ollama check**: every run of setup that reaches the managed configuration step (`--dry-run`, and the apply of
   `--yes` or of the guided flow), as well as `kairo status`, `kairo doctor`, `kairo sync` and `kairo upgrade`, makes a
   request to `http://127.0.0.1:11434/api/tags` (2 second timeout) to list local models; it can be made more than once in
@@ -1403,8 +1405,14 @@ What setup runs on your machine depends on the path.
 A host executable may create its own files in your home when it is invoked; Kairo does not control that. Kairo does not
 run the paid model-access check (`kairo team verify-access --refresh`) during setup.
 When no analyst can run, setup says why (model access not verified, or no usable provider) and, for unverified
-access, names `kairo team verify-access --refresh` with its potential consumption as the next step. Setup never
-calls a model and never runs that step itself. Use
+access, names `kairo team verify-access --refresh` with its potential consumption as the next step. That step makes
+one model call for every model in the Claude catalog plus a sign-in check, including models that already have a
+result, so the stated number is the catalog size, not the number of unverified models. Setup never
+calls a model and never runs that step itself. The off-terminal preview and `--dry-run` take the cause from the
+analyst discovery above. The guided flow takes it from the detection facts and the cached access display. The confirmed
+`--yes` run without an analyst takes it from local state only: it runs no host command, makes no analyst discovery,
+no leaderboard or Artificial Analysis request and no model call, and reads the executables found on PATH and the cached
+access display. Use
 `--dry-run` to preview without writing Kairo's files, or `--yes` / flags to skip prompts.
 Use `--dry-run` to preview without writing, or `--yes` / flags to skip prompts.
 In the `[Y/n]` confirmations of `setup`, `sync` and `upgrade`, only `y` or `yes` (any letter case) or an empty

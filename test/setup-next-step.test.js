@@ -11,6 +11,9 @@ import { createProviderConnections } from '../src/global/provider-connections/se
 import { STATUS_ARGV } from '../src/global/provider-connections/allowlist.js';
 import { runGlobalSetup } from '../src/global/global-cli.js';
 import { runSetupBootstrap } from '../src/global/team/setup-bootstrap.js';
+import { runTeamCli } from '../src/global/team/team-cli.js';
+import { storeKey } from '../src/global/observability/artificial-analysis-key.js';
+import { readClaudeModels } from '../src/global/observability/claude-models.js';
 
 const repo = resolve(import.meta.dirname, '..');
 const manifest = JSON.parse(await readFile(join(repo, 'package.json'), 'utf8'));
@@ -40,7 +43,9 @@ const claudeModels = n => Array.from({ length: n }, (_, i) => ({ modelId: `claud
 const UNVERIFIED = { ok: true, action: 'analysts', analysts: [], emptyReason: 'access_unverified', unverified: claudeModels(13) };
 const NO_PROVIDER = { ok: true, action: 'analysts', analysts: [], emptyReason: 'no_usable_provider', unverified: [] };
 const LISTED = { ok: true, action: 'analysts', analysts: [{ modelId: 'codex-model', provider: 'codex' }] };
-const COST = 'About to verify 13 Claude models: models your plan denies cost $0; allowed ones cost about one cent each.';
+// The refresh probes the whole Claude catalog, whatever the models' cached state.
+const CATALOG_SIZE = (readClaudeModels().models ?? []).filter(m => m.id).length;
+const COST = `About to verify ${CATALOG_SIZE} Claude models: models your plan denies cost $0; allowed ones cost about one cent each.`;
 
 const detectScript = {
   'claude --version': { stdout: '2.1.0 (Claude Code)' },
@@ -51,6 +56,10 @@ const detectScript = {
 
 async function runSetup(w, discovered, { options = {}, answers = [], confirmAnswer = 'y', found = ['claude', 'codex'], script = detectScript } = {}) {
   const runner = createFakeRunner(script);
+  // The executables found on PATH, which the confirmed run without an analyst reads without running any of them.
+  const pathDir = join(w.dir, 'path');
+  await mkdir(pathDir, { recursive: true });
+  for (const name of found) { await writeFile(join(pathDir, name), '#!/bin/sh\nexit 99\n'); await chmod(join(pathDir, name), 0o755); }
   const teamCalls = [];
   const runTeam = async opts => {
     teamCalls.push({ action: opts.teamAction, refresh: opts.refresh === true });
@@ -75,7 +84,7 @@ async function runSetup(w, discovered, { options = {}, answers = [], confirmAnsw
       preflight: true, json: false, interactive: false, simple: false, analyst: null, ...options }, {
       setupHarness: opts => runGlobalSetup(opts, manifest, repo), shouldRunClaudeSetup: () => false, setupClaudeKit: async () => {},
       packageRoot: repo, manifest, createPrompt, readKey: async () => { throw new Error('must not read a key'); },
-      fetchImpl: async () => { throw new Error('network must not be called'); }, env: { PATH: stubBin }, runTeam,
+      fetchImpl: async () => { throw new Error('network must not be called'); }, env: { PATH: pathDir }, runTeam,
       detect: { findExecutable: name => (found.includes(name) ? `/stub/bin/${name}` : null),
         createConnections: o => createProviderConnections({ ...o, runner, statusTimeoutMs: 50 }) }
     });
@@ -95,7 +104,7 @@ test('MA30 R3 preview with unverified access prints the cause and a Next that ve
   const [next] = nextLines(run.text);
   assert.equal(nextLines(run.text).length, 1);
   assert.ok(next.startsWith('Next: kairo team verify-access --refresh.'), next);
-  assert.match(next, /one model call per Claude model \(13 here\)/);
+  assert.match(next, new RegExp(`one model call per model in the Claude catalog \\(${CATALOG_SIZE}\\)`));
   assert.ok(next.includes(COST), next);
   assert.ok(next.endsWith('Then: kairo setup --analyst MODEL --yes'), next);
 });
@@ -114,12 +123,12 @@ test('MA30 R3 preview with listed analysts is unchanged', async () => {
 });
 
 test('MA30 R4 setup --yes without an analyst explains the skipped team steps from the same cause', async () => {
-  const unverified = await runSetup(await world(), UNVERIFIED, { options: { yes: true } });
+  const unverified = await runSetup(await world(), UNVERIFIED, { options: { yes: true }, found: ['claude'] });
   const line = unverified.text.split('\n').find(l => l.startsWith('Team steps 2–5 skipped'));
   assert.match(line, /^Team steps 2–5 skipped: no analyst can run yet because model access is not verified for 13 claude models\. To check it: kairo team verify-access --refresh\./);
   assert.ok(line.includes(COST), line);
   assert.ok(line.endsWith('Then: kairo setup --analyst MODEL --yes'), line);
-  const none = await runSetup(await world(), NO_PROVIDER, { options: { yes: true } });
+  const none = await runSetup(await world(), NO_PROVIDER, { options: { yes: true }, found: [] });
   assert.match(none.text, /^Team steps 2–5 skipped: no usable provider was found\. Run kairo team providers to see what is missing, then run kairo setup --analyst MODEL --yes$/m);
   const listed = await runSetup(await world(), LISTED, { options: { yes: true } });
   assert.match(listed.text, /^Team steps 2–5 skipped: run kairo setup --analyst MODEL --yes$/m);
@@ -164,10 +173,10 @@ test('MA30-B no setup path offers "kairo setup --analyst MODEL --yes" as the onl
   const notLoggedIn = { ...detectScript, 'claude auth status --json': { stdout: JSON.stringify({ loggedIn: false }) } };
   const runs = [
     await runSetup(await world(), UNVERIFIED, {}),
-    await runSetup(await world(), UNVERIFIED, { options: { yes: true } }),
+    await runSetup(await world(), UNVERIFIED, { options: { yes: true }, found: ['claude'] }),
     await runSetup(await world(), UNVERIFIED, { options: { interactive: true }, found: ['claude'] }),
     await runSetup(await world(), NO_PROVIDER, {}),
-    await runSetup(await world(), NO_PROVIDER, { options: { yes: true } }),
+    await runSetup(await world(), NO_PROVIDER, { options: { yes: true }, found: [] }),
     await runSetup(await world(), NO_PROVIDER, { options: { interactive: true }, found: ['claude'], script: notLoggedIn })
   ];
   for (const run of runs) {
@@ -183,4 +192,102 @@ test('MA30 R6 setup only discovers: it never verifies access and never runs a mo
     assert.ok(run.teamCalls.every(call => ['analysts', 'verify-access'].includes(call.action) && !call.refresh), `team actions: ${JSON.stringify(run.teamCalls)}`);
     for (const call of run.runner.calls) assert.ok(allowed.has(call.argv.join(' ')), call.argv.join(' '));
   }
+});
+
+// ---------------------------------------------------------------- MA30 correction: no network-capable discovery without a confirmed apply
+const AA_PAYLOAD = { data: [{ slug: 'codex-model', name: 'Codex Model', model_creator: { slug: 'openai' },
+  evaluations: { artificial_analysis_intelligence_index: 50, artificial_analysis_coding_index: 40, artificial_analysis_math_index: null } }] };
+
+async function withFetchLog(action) {
+  const original = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async url => {
+    urls.push(String(url));
+    if (/artificialanalysis\.ai/.test(String(url))) return { ok: true, status: 200, json: async () => AA_PAYLOAD };
+    throw new Error('network blocked');
+  };
+  try { await action(); } finally { globalThis.fetch = original; }
+  return urls.filter(url => /artificialanalysis\.ai/.test(url)).length;
+}
+
+async function teamCall(w, teamAction, extra = {}) {
+  const before = process.exitCode;
+  try { process.exitCode = 0; await runTeamCli({ teamAction, cwd: w.project, ...extra }, { homeDir: w.home, env: { PATH: stubBin }, log: () => {} }); } finally { process.exitCode = before; }
+}
+
+test('MA30-B3 preview and read-only team commands never request Artificial Analysis data, even with a key', async () => {
+  const w = await world();
+  await storeKey({ homeDir: w.home, key: 'aa_test_0123456789abcdef' });
+  const requests = await withFetchLog(async () => {
+    await teamCall(w, 'analysts');
+    await teamCall(w, 'analysts', { json: true });
+    await teamCall(w, 'analyze', { analyst: 'none' });
+    await teamCall(w, 'show');
+  });
+  assert.equal(requests, 0);
+});
+
+test('MA30-B3 applying commands refresh Artificial Analysis data once and reuse it, with real persistence', async () => {
+  const w = await world();
+  await storeKey({ homeDir: w.home, key: 'aa_test_0123456789abcdef' });
+  let first = 0;
+  const total = await withFetchLog(async () => {
+    await teamCall(w, 'analyze', { yes: true });
+    first = 1;
+    await teamCall(w, 'analyze', { yes: true });
+  });
+  const single = await withFetchLog(async () => { await teamCall(await world().then(async x => { await storeKey({ homeDir: x.home, key: 'aa_test_0123456789abcdef' }); return x; }), 'analyze', { yes: true }); });
+  assert.ok(first && single > 0);
+  assert.equal(total, single, 'two applying calls make the requests of one refresh');
+});
+
+// ---------------------------------------------------------------- the confirmed setup without an analyst is local only
+
+async function yesFixture() {
+  const dir = await mkdtemp(join(base, 'yes-'));
+  const home = join(dir, 'home'), project = join(dir, 'project'), tools = join(dir, 'tools');
+  for (const path of [home, project, tools, join(home, '.claude')]) await mkdir(path, { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
+  const calls = join(dir, 'calls.jsonl'), fetches = join(dir, 'fetches.jsonl');
+  await writeFile(join(tools, 'git'), `#!/bin/sh\nexec '${gitPath}' "$@"\n`);
+  await writeFile(join(tools, 'claude'), `#!${process.execPath}
+const fs = require('node:fs'); const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
+if (args[0] === '--version') console.log('2.1.0 (Claude Code)');
+else if (args[0] === 'auth') console.log(JSON.stringify({ loggedIn: true }));
+else if (args[0] === 'plugin') process.exitCode = 0;
+else process.exitCode = 9;
+`);
+  for (const tool of ['git', 'claude']) await chmod(join(tools, tool), 0o755);
+  const preload = join(dir, 'fetch.mjs');
+  await writeFile(preload, `import { appendFileSync } from 'node:fs';
+globalThis.fetch = async url => { appendFileSync(${JSON.stringify(fetches)}, String(url) + '\\n'); throw new Error('network blocked'); };`);
+  const env = { HOME: home, HARNESS_HOME: home, PATH: tools, TMPDIR: dir, NODE_NO_WARNINGS: '1', LANG: 'en_US.UTF-8' };
+  return { dir, home, project, calls, fetches, preload, env };
+}
+const lines = async path => { try { return (await readFile(path, 'utf8')).trim().split('\n').filter(Boolean); } catch { return []; } };
+
+test('MA30-B4 setup --yes without an analyst makes no network-capable discovery and no model call', async () => {
+  const f = await yesFixture();
+  const p = spawnSync(process.execPath, ['--import', f.preload, resolve(repo, 'bin/kairo.js'), 'setup', '--yes'], { cwd: f.project, env: f.env, encoding: 'utf8', timeout: 90000 });
+  assert.equal(p.status, 0, p.stderr + p.stdout);
+  const skipped = p.stdout.split('\n').find(line => line.startsWith('Team steps 2–5 skipped'));
+  assert.match(skipped, /model access is not verified for \d+ claude models\. To check it: kairo team verify-access --refresh\./);
+  // The only request is the documented local Ollama model list of the apply; no leaderboard, no Artificial Analysis, no remote host.
+  assert.deepEqual([...new Set(await lines(f.fetches))], ['http://127.0.0.1:11434/api/tags']);
+  // This path runs no detection command: the host executable is run only for the router plugin commands of the apply, never for a prompt or usage call.
+  const allowed = new Set(['plugin marketplace add Kal-elSam/harness', 'plugin install kairo-router@kairo']);
+  for (const call of await lines(f.calls)) assert.ok(allowed.has(JSON.parse(call).join(' ')), `unexpected host call: ${call}`);
+});
+
+test('MA30-B3 team assign --yes decides on the evidence on disk: two runs make no Artificial Analysis request', async () => {
+  const { writeProjectStrategy } = await import('../src/global/team/project-strategy-store.js');
+  const w = await world();
+  await storeKey({ homeDir: w.home, key: 'aa_test_0123456789abcdef' });
+  await writeProjectStrategy(w.home, w.project, { status: 'suggested', projectTeam: [{ role: 'Technical Lead', model: null, assignmentState: 'blocked', reason: 'No model passed the evaluation floor.' }] });
+  const requests = await withFetchLog(async () => {
+    await teamCall(w, 'assign', { role: 'Technical Lead', model: 'no-such-model', yes: true });
+    await teamCall(w, 'assign', { role: 'Technical Lead', model: 'no-such-model', yes: true });
+  });
+  assert.equal(requests, 0);
 });

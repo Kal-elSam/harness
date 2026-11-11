@@ -18,6 +18,7 @@ import { buildStatusReport } from '../status.js';
 import { buildSetupPreview } from '../clack/setup-preview.js';
 import { collectArtificialAnalysisKey, storePendingKey } from '../setup.js';
 import { HOST_ADAPTER, detectSetupFacts, findOnPath, formatDetectLines, hostReadiness, usableAdapters } from './setup-detect.js';
+import { STATUS_ARGV } from '../provider-connections/allowlist.js';
 import { buildSetupChangePreview, changeSummary, confirmationQuestion, formatChangePreview, routerInstalled } from './setup-change-preview.js';
 
 const chooseAnalyst = 'Choose an analyst: kairo setup --analyst MODEL --yes';
@@ -35,13 +36,14 @@ async function emptyAnalystGuidance(discovered) {
 }
 
 /**
- * Guided flow only, local reads only (no network, no probe, no model call): the cause when no analyst can run. No ready host means no usable provider;
- * Claude as the only ready host with every model unverified in the cached access display means unverified access.
+ * Local reads only (no network, no probe, no model call): the cause when no analyst can run. No usable provider means no usable analyst;
+ * Claude as the only usable provider with every model unverified in the cached access display means unverified access.
+ * `usable` is a list of provider ids: the guided flow passes the hosts that detection found ready, the confirmed run without an
+ * analyst passes the executables found on PATH (it runs no host command at all).
  */
-async function guidedEmptyGuidance({ facts, runTeam, options, cwd, quiet }) {
-  const ready = facts.hosts.filter(fact => hostReadiness(fact).state === 'ready').map(fact => fact.id);
-  if (ready.length === 0) return emptyAnalystGuidance({ ok: true, analysts: [], emptyReason: 'no_usable_provider', unverified: [] });
-  if (ready.length !== 1 || ready[0] !== 'claude-code') return null;
+async function localEmptyGuidance({ usable, runTeam, options, cwd, quiet }) {
+  if (usable.length === 0) return emptyAnalystGuidance({ ok: true, analysts: [], emptyReason: 'no_usable_provider', unverified: [] });
+  if (usable.length !== 1 || usable[0] !== 'claude') return null;
   const exitCode = process.exitCode;
   try {
     const cached = await runTeam({ ...options, cwd, teamAction: 'verify-access', refresh: false, json: true }, { ...quiet, teamProviders: ['claude'] });
@@ -56,6 +58,9 @@ async function guidedEmptyGuidance({ facts, runTeam, options, cwd, quiet }) {
   }
   return null;
 }
+
+const guidedEmptyGuidance = ({ facts, ...rest }) => localEmptyGuidance({ ...rest,
+  usable: facts.hosts.filter(fact => hostReadiness(fact).state === 'ready').map(fact => HOST_ADAPTER[fact.id]).filter(Boolean) });
 
 async function installRouter({ homeDir, cwd, env }) {
   const cli = findOnPath('claude', env);
@@ -366,14 +371,16 @@ export async function runSetupBootstrap(options, {
       skip('team steps 2-5', 'project is not a Git repository');
       say('Team steps 2–5 skipped: project is not a Git repository');
     } else if (!approved && !runOptions.analyst) {
-      // Read-only analyst discovery names the cause; a discovery failure keeps the plain instruction.
+      // The cause comes from local state only, never from the analysts discovery: no provider probe, no leaderboard request, no
+      // Artificial Analysis request and no model call. The guided flow has the detection facts (version and sign-in status commands)
+      // and uses them; the confirmed run without a terminal runs no host command and reads the executables found on PATH.
+      // Both then read the cached access display. A failure keeps the plain instruction.
       let guidance = null;
-      // Both paths name the cause with the same helper and wording. The non-interactive path asks the read-only analysts discovery; the guided flow
-      // uses local reads only, because it makes no network request.
       try {
         guidance = track
           ? await guidedEmptyGuidance({ facts: await detectSetupFacts({ homeDir, projectRoot, env, ...detect }), runTeam, options: runOptions, cwd, quiet })
-          : await emptyAnalystGuidance(await runTeam({ ...runOptions, cwd, teamAction: 'analysts', json: true }, quiet));
+          : await localEmptyGuidance({ usable: Object.entries(STATUS_ARGV).filter(([, entry]) => findOnPath(entry.version[0], env)).map(([id]) => id),
+            runTeam, options: runOptions, cwd, quiet });
       } catch { /* plain instruction */ }
       const reason = !guidance ? `run ${afterAnalyst}`
         : guidance.verify ? `no analyst can run yet because ${guidance.cause}. To check it: ${guidance.verify} Then: ${afterAnalyst}`

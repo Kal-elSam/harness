@@ -49,7 +49,7 @@ registerHooks({ load(url, context, next) {
   if (url.endsWith('/test/helpers/setup-harness.js')) source = source
     .replace('await mkdtemp(join(tmpdir(), "kairo-setup-root-"))', 'process.env.TEST_PROJECT')
     .replace('await mkdtemp(join(tmpdir(), "kairo-setup-home-"))', 'process.env.HARNESS_HOME');
-  if (url.endsWith('/src/global/team/team-cli.js')) source = source.replace('async function buildService(homeDir, env = process.env) {', 'async function buildService(homeDir, env = process.env) { return globalThis.setupService;');
+  if (url.endsWith('/src/global/team/team-cli.js')) source = source.replace("async function buildService(homeDir, env = process.env, { mode = 'preview' } = {}) {", "async function buildService(homeDir, env = process.env, { mode = 'preview' } = {}) { return globalThis.setupService;");
   if (url.endsWith('/src/global/team/providers-cli.js')) source = source.replace('export async function runTeamProvidersCli(options = {}, deps = {}) {', 'export async function runTeamProvidersCli(options = {}, deps = {}) { deps = { ...deps, status: async () => ({ providers: [] }) };');
   return { ...loaded, source };
 }});

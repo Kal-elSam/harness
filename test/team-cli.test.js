@@ -285,7 +285,10 @@ async function runWithCatalog(t, models, teamAction, extra = {}) {
     return { result, output: outputs.at(-1), exitCode: process.exitCode };
   } finally { process.exitCode = before; }
 }
-const COST = 'About to verify 2 Claude models: models your plan denies cost $0; allowed ones cost about one cent each.';
+// The refresh probes the whole Claude catalog, whatever the models' cached state.
+import { readClaudeModels } from '../src/global/observability/claude-models.js';
+const CATALOG_SIZE = (readClaudeModels().models ?? []).filter(m => m.id).length;
+const COST = `About to verify ${CATALOG_SIZE} Claude models: models your plan denies cost $0; allowed ones cost about one cent each.`;
 
 test('MA30 R1 analysts with no available model says access is not verified, how many models of which provider, in text and JSON', async t => {
   const models = [catalogModel('claude', 'opus-x'), catalogModel('claude', 'sonnet-x')];
@@ -355,4 +358,59 @@ test('MA30 R7 team show prints a blocked seat reason next to that role and nothi
   const shown = await h.run('show');
   assert.match(shown.output, new RegExp(`${first.role}: No model passed the evaluation floor\\.`));
   assert.equal(shown.result.team.find(row => row.role === first.role).blockedReason, 'No model passed the evaluation floor.');
+});
+
+// MA30 correction: the verification step is described by what it really probes, and approval output never carries raw provider text.
+
+test('MA30-B5 the consumption statement counts the whole refresh set, not only the unverified models', async t => {
+  assert.ok(CATALOG_SIZE > 2);
+  // One model unverified, the others carry cached verdicts: the refresh still probes the whole catalog.
+  const models = [catalogModel('claude', 'opus-x'), catalogModel('claude', 'sonnet-x', { available: true, accessVerified: true, cause: null })];
+  const refused = await runWithCatalog(t, models, 'analyze', { analyst: 'opus-x', json: true });
+  assert.match(refused.result.error, new RegExp(`About to verify ${CATALOG_SIZE} Claude models:`));
+  assert.doesNotMatch(refused.result.error, /About to verify 1 Claude model:/);
+  const empty = await runWithCatalog(t, [catalogModel('claude', 'opus-x')], 'analysts');
+  assert.match(empty.output, new RegExp(`About to verify ${CATALOG_SIZE} Claude models:`));
+  assert.match(empty.output, new RegExp(`one model call per model in the Claude catalog \\(${CATALOG_SIZE}\\)`));
+});
+
+const LEAK = ['org_8f3a91c2d0', 'dev.person@example.com', '/Users/kal-el/.claude/projects/x', 'req_0123456789abcdef', 'acct-77aa-31bc'];
+const LEAKY_REASONS = [
+  `Technical Lead: Unavailable — your Claude plan denies this model (organization ${LEAK[0]} denied for ${LEAK[1]} at ${LEAK[2]} request_id ${LEAK[3]})`,
+  `Quality Lead: provider error for account ${LEAK[4]}: see https://console.example.com/org/${LEAK[0]}`
+];
+const expectNoLeak = text => { for (const secret of LEAK) assert.ok(!text.includes(secret), `${secret} leaked in: ${text}`); assert.ok(!text.includes('https://'), text); };
+
+test('MA30-B6 a failed approval prints sanitized reasons in text and JSON', async t => {
+  const h = await setup(t);
+  await h.run('analyze', { yes: true, analyst: h.recommended.modelId });
+  const { runTeamCli } = await import('../src/global/team/team-cli.js');
+  const blocked = Object.assign(Object.create(h.service), { approveProjectStrategy: async () => ({ ok: false, status: 'suggested', reasons: LEAKY_REASONS }) });
+  const outputs = [];
+  const before = process.exitCode;
+  let result;
+  try {
+    for (const json of [false, true]) {
+      result = await runTeamCli({ teamAction: 'approve', cwd: h.root, yes: true, json }, { homeDir: h.home, env: {}, getService: () => blocked, log: text => outputs.push(text) });
+    }
+  } finally { process.exitCode = before; }
+  for (const output of outputs) { expectNoLeak(output); assert.match(output, /Technical Lead/); assert.match(output, /Quality Lead/); }
+  assert.equal(result.code, 'approval_blocked');
+  assert.equal(result.reasons.length, 2);
+  expectNoLeak(JSON.stringify(result));
+  assert.match(result.reasons[0], /^Technical Lead: Unavailable — your Claude plan denies this model/);
+  assert.ok(result.reasons.every(reason => reason.length <= 200));
+});
+
+test('MA30-B6 team show prints a sanitized blocked seat reason in text and in blockedReason', async t => {
+  const h = await setup(t);
+  await h.run('analyze', { yes: true, analyst: h.recommended.modelId });
+  const draft = await readProjectStrategy(h.home, h.root);
+  const [first, ...rest] = draft.projectTeam;
+  await writeProjectStrategy(h.home, h.root, { ...draft, projectTeam: [{ ...first, model: null, assignmentState: 'blocked', reason: LEAKY_REASONS[0] }, ...rest] });
+  const shown = await h.run('show');
+  expectNoLeak(shown.output);
+  expectNoLeak(JSON.stringify(shown.result));
+  assert.match(shown.output, new RegExp(`${first.role}: Unavailable`));
+  assert.match(shown.result.team.find(row => row.role === first.role).blockedReason, /Unavailable/);
 });
