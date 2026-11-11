@@ -17,6 +17,8 @@ const store = await import(new URL('../../src/global/team/project-strategy-store
 const contractMod = await import(new URL('../../src/global/team/admission-contract.js', import.meta.url).href);
 const keyMod = await import(new URL('../../src/global/next/project-key.js', import.meta.url).href);
 
+const hookJudge = await import(new URL('../../integrations/claude-code/kairo-router/hooks/reviewer-snapshot.ts', import.meta.url).href);
+
 const DAY = 24 * 3600_000;
 const DISABLED = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: false };
 const ENABLED_NO_RECORD = { ...ACTIVE, activation: undefined };
@@ -48,11 +50,22 @@ test('the entry carries exactly the specified fields, built from the approved st
   assert.equal(entry.projectKey, w.projectKey);
   assert.deepEqual(entry.roots, [w.dirs.project]);
   assert.deepEqual(entry.approvalRef, { approvedAt: '2026-10-22T10:00:00Z' });
-  assert.deepEqual(entry.reviewers, ['Reviewer', 'kairo-reviewer', 'team-reviewer-codex']);
+  assert.deepEqual(entry.reviewers, ['Reviewer', 'kairo-reviewer', 'reviewer', 'team-reviewer-codex']);
   assert.equal(entry.admissionEffective, true);
   assert.equal(entry.issuedAt, '2026-11-09T12:00:00.000Z');
   assert.equal(entry.expiresAt, new Date(at + DAY).toISOString(), 'validity is 24 hours from the moment the core generated the evidence');
   assert.equal(JSON.parse(await readFile(snapshotFile(w), 'utf8')).schema, 'kairo.reviewer-snapshot/v1');
+});
+
+test('the name roles sync generates for a Reviewer is listed, and the hook judges it exactly like kairo-reviewer', async () => {
+  const w = await matrixWorld('snap-generated-reviewer');
+  const at = Date.parse('2026-11-09T12:00:00.000Z');
+  await refresh(w, { trigger: 'approval', now: () => at });
+  const text = await readFile(snapshotFile(w), 'utf8');
+  const judge = agent => hookJudge.judgeSnapshot(text, { cwd: w.dirs.project, agent, now: at + 1000 });
+  assert.equal(judge('reviewer').kind, 'deny');
+  assert.deepEqual(judge('reviewer'), judge('kairo-reviewer'));
+  assert.equal(judge('builder').kind, 'not_reviewer');
 });
 
 test('roots list the toplevel the core resolved plus every linked worktree it can enumerate, never a foreign path', async () => {
@@ -224,7 +237,7 @@ test('admission enable and disable (kairo team admission) write and invalidate t
   await contractMod.runAdmissionCli({ admissionAction: 'enable', yes: true, cwd: w.dirs.project }, deps);
   const enabled = (await readEntries(w))[w.projectKey];
   assert.equal(enabled.admissionEffective, false, 'enabled but no activation record yet: configured, not effective');
-  assert.deepEqual(enabled.reviewers, ['Reviewer', 'kairo-reviewer', 'team-reviewer-codex']);
+  assert.deepEqual(enabled.reviewers, ['Reviewer', 'kairo-reviewer', 'reviewer', 'team-reviewer-codex']);
   await contractMod.runAdmissionCli({ admissionAction: 'disable', cwd: w.dirs.project }, deps);
   const disabled = (await readEntries(w))[w.projectKey];
   assert.equal(disabled.admissionEffective, false);

@@ -1,15 +1,13 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { resolveAdapter } from "../registry.js";
+import { generatedAgentName } from "../intelligence/role-catalog.js";
 
 export const MARKER_RE = /kairo-role: v1 host=([\w-]+) role=([a-z0-9-]+)/;
 const MODEL_RE = /^[\w.\-:/@+]+$/;
 
 /** Safe file stem for a role id, or null when nothing usable is left. */
-export function slugRole(id) {
-  const slug = String(id ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  return slug || null;
-}
+export const slugRole = generatedAgentName;
 
 export const markerText = (host, slug) => `kairo-role: v1 host=${host} role=${slug}`;
 

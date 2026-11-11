@@ -1,4 +1,4 @@
-import { isGentleOwnedActor } from "../intelligence/role-catalog.js";
+import { isGentleOwnedActor, agentNameToRole, generatedAgentName } from "../intelligence/role-catalog.js";
 import { mkdir, readdir, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { writeAtomicText } from "../runtime/write-atomic-json.js";
@@ -28,6 +28,7 @@ export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, en
       source: rendered.source ?? "wrapper", path, action, content: rendered.content });
     seen.add(path);
   }
+  const byAgent = catalog?.registry ? agentNameToRole(catalog).byAgent : new Map();
   for (const [id, entry] of Object.entries(catalog?.registry ?? {})) {
     const pick = picks[id];
     const base = { role: id, host: adapter.id };
@@ -39,6 +40,14 @@ export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, en
       const wrapper = wrappers.find(entry => entry.role === rendered.wrapperAgent && entry.action !== "skip-foreign");
       roles.push({ ...base, ...meta, action: rendered.reason === "needs-wrapper" ? "needs-wrapper" : "unsupported", reason: rendered.reason,
         ...(rendered.wrapperAgent ? { wrapperAgent: rendered.wrapperAgent, path: wrapper?.path ?? null } : {}) });
+      continue;
+    }
+    // The router must attribute the generated name to this role; otherwise a file would launch another role's route.
+    const agentName = generatedAgentName(id);
+    const ownerRole = byAgent.get(agentName);
+    if (ownerRole !== id) {
+      roles.push({ ...base, ...meta, action: "name-conflict", agentName, ownerRole: ownerRole ?? null,
+        reason: `generated agent name ${JSON.stringify(agentName)} for role ${JSON.stringify(id)} is owned by role ${JSON.stringify(ownerRole ?? null)}; no file written` });
       continue;
     }
     const path = join(projectRoot, rendered.path);
