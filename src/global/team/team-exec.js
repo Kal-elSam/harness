@@ -8,7 +8,7 @@ import gemini from '../runtime/execution-adapters/gemini.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readRoutingInputCache, readRoutingLaunchLedger, readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA, ROUTING_INPUT_CACHE_TTL_MS } from './routing-input-cache.js';
-import { appendLaunchRecord, appendOutcomeRecord } from './launch-ledger.js';
+import { appendLaunchRecord, appendOutcomeRecord, acknowledgedSeatLaunch } from './launch-ledger.js';
 import { appendRoutingTrace } from './routing-trace.js';
 import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
 import { LAUNCH_DIRECTIVE_SCHEMA } from './launch-decision.js';
@@ -271,7 +271,9 @@ export async function runTeamExecCli(options, deps = {}) {
         if (verifiedCodex.executable) launch.command = verifiedCodex.executable;
       }
       // --no-record: the caller (kairo-router) already owns this launch's ledger rows.
-      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational', override: true, capabilityUsed: 'unverified' } : {}) };
+      // Markers: P12u (decided above) or, on any other path, the acknowledged seat itself, read here (the same rule the trace row of this launch follows).
+      const seatMarked = Boolean(unverified) || (options.role && await acknowledgedSeatLaunch(homeDir, projectRoot, { role: options.role, adapterId: options.provider, modelId: options.model }));
+      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}), ...(seatMarked ? { override: true, capabilityUsed: 'unverified' } : {}) };
       if (record) await (deps.appendLaunchRecord ?? appendLaunchRecord)(homeDir, projectRoot, record);
       childResult = undefined;
       traceInput = {

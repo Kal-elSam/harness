@@ -8,6 +8,8 @@ import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
+import { readProjectStrategy } from './project-strategy-store.js';
+import { isCapabilityAcknowledged } from '../intelligence/role-aptitude-selection.js';
 import { readUsageSamples } from '../observability/usage-samples.js';
 import { hasIdentity, identityFields, identityLabel, inferProvider } from './model-identity.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
@@ -67,6 +69,19 @@ function launchFacts(record) {
     // MA30-A: a launch through the user's acknowledged manual seat, capability unverified. Set only by the core, from the decision of this launch.
     ...(record.override === true && record.capabilityUsed === 'unverified' ? { override: true, capabilityUsed: 'unverified' } : {}),
     ...(requestedProvider ? { requestedProvider } : {}), ...(selectedProvider ? { selectedProvider } : {}) };
+}
+
+/**
+ * True when the approved team seats `role` with exactly this provider and model as a manual assignment acknowledged as capability unverified
+ * (the one record the seat itself holds). Read from the approved team at the moment of the call; a read failure is false.
+ */
+export async function acknowledgedSeatLaunch(homeDir, projectRoot, { role, adapterId, modelId }) {
+  try {
+    const strategy = await readProjectStrategy(homeDir, projectRoot);
+    if (strategy?.status !== 'active' || !role) return false;
+    const seat = (strategy.projectTeam ?? []).find(entry => entry.role === roleIdsOnRead(role)[0]);
+    return isCapabilityAcknowledged(seat) && seat.model.adapterId === adapterId && seat.model.modelId === modelId;
+  } catch { return false; }
 }
 
 /** The markers of the launch row of the same execution: fixed at admission, never recomputed. Empty when that launch carried none. */
@@ -157,16 +172,10 @@ export async function runRecordLaunchCli(options, deps = {}) {
     const role = agentNameToRole(loadProjectRoleCatalog({ projectRoot })).byAgent.get(options.agent);
     if (!role) throw new Error(`Unknown agent "${options.agent}" in the project role catalog.`);
     const homeDir = deps.homeDir ?? resolveHomeDir();
-    // An operational launch through the acknowledged manual seat is marked by the core: the route of the role names the seat's own model as
-    // unverified (the one source for that fact). Anything else, and any read failure, leaves the row without the markers.
-    let markers = {};
-    if (options.launchClass === 'operational') {
-      try {
-        const route = await (deps.readTeamRoute ?? (await import('./routing-input-cache.js')).readTeamRoute)({ role, cwd: projectRoot, homeDir, admissionContract: 1 });
-        if (route?.decision === 'ROUTED' && route.capability === 'unverified' && route.manualAssignment === true && route.provider === options.adapter
-            && [route.model?.modelId, route.targetModel].includes(options.model)) markers = { override: true, capabilityUsed: 'unverified' };
-      } catch { /* the row is still written, unmarked */ }
-    }
+    // A launch through the user's acknowledged manual seat is marked by the core, with or without a contract: the seat is read here, never taken from
+    // the caller. A governed launch of the evidence class never goes through such a seat (it is P12 on verified capability).
+    const markers = options.launchClass !== 'evidence' && await acknowledgedSeatLaunch(homeDir, projectRoot, { role, adapterId: options.adapter, modelId: options.model })
+      ? { override: true, capabilityUsed: 'unverified' } : {};
     return await appendLaunchRecord(homeDir, projectRoot, {
       role, agent: options.agent, adapterId: options.adapter, modelId: options.model, ...identityFromOptions(options), ...markers,
       taskId: options.taskId, executionId: options.executionId,
