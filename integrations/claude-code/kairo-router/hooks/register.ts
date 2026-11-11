@@ -950,7 +950,8 @@ export const register: Register = (on, options = {}) => {
     // T3.1: the facts of the directive and what became of it, as explicit fields. They are declarations, never proof of enforcement.
     const directiveBlock = (): Record<string, unknown> => proto?.kind === 'directive' ? { directive: { id: proto.directive.id, protocolVersion: proto.directive.stamps.protocolVersion, row: proto.directive.row,
       action: proto.directive.action, reasonCode: proto.directive.reasonCode, traceClass: proto.directive.traceClass, credit: proto.directive.credit, attemptId: proto.directive.stamps.attemptId,
-      identityState: proto.directive.identity.state, activation: proto.directive.activation } } : {}
+      identityState: proto.directive.identity.state, activation: proto.directive.activation,
+      ...(proto.directive.qualification.reason ? { qualificationReason: proto.directive.qualification.reason } : {}) } } : {}
     type Application = { result: 'applied' | 'denied_by_host' | 'refused_invalid' | 'transport', row?: string, reason?: string }
     let application: Application | undefined
     const denyTrace = (code: string, text: string, applied?: Application) => trace(() => ({ source: 'hook', agent: e.subagent_type, taskId, admissionContract: 1, routingDecision: { kind: 'denied', code, reason: text },

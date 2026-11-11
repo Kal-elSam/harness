@@ -22,6 +22,8 @@ export const LAUNCH_DIRECTIVE_SCHEMA = 'kairo.launch-directive/v1';
 export const LAUNCH_ENVELOPE_SCHEMA = 'kairo.launch-envelope/v1';
 export const SUPPORTED_PROTOCOLS = Object.freeze([LAUNCH_DIRECTIVE_SCHEMA]);
 export const DIRECTIVE_TTL_MS = 5 * 60_000;
+/** The extra rows a caller can declare it is able to apply. Only P12u exists; any other declared value is ignored. */
+export const DECLARABLE_ROWS = Object.freeze(['P12u']);
 export const ATTEMPT_KINDS = Object.freeze(['initial', 'handover', 'fallback', 'retry']);
 const MAX_MARKER_WINDOW_MS = 5 * 3600000;
 const CAPACITY_FAILURES = new Set(['capacity', 'rate_limit', 'quota', 'exhausted']);
@@ -31,7 +33,7 @@ const NO_ROUTE_REASONS = new Set(['unknown_agent', 'unknown_role']);
 /** The closed reason list. */
 export const REASON_CODES = Object.freeze(['CONTRACT_INACTIVE', 'ENVELOPE_NO_DIRECTIVE', 'WAIT_FOR_AVAILABLE_PROVIDER', 'GENTLE_NAME_CLAIM',
   'ADMISSION_UNAVAILABLE', 'MODEL_UNREPRESENTABLE', 'ELIGIBILITY_FAILURE', 'WAIT_FOR_INDEPENDENT_REVIEW', 'ROUTED_LINKED', 'EXHAUSTION_UNKNOWN',
-  'ROUTED_OPERATIONAL', 'CONTINUITY_KEEP', 'NO_AUTHORIZED_ROUTE']);
+  'ROUTED_OPERATIONAL', 'CONTINUITY_KEEP', 'NO_AUTHORIZED_ROUTE', 'ROUTED_UNVERIFIED_OVERRIDE']);
 
 const row = (action, reasonCode, ledger, trace, credit = 'none') => Object.freeze({ action, reasonCode, ledger, trace, credit });
 /** The core owns the only list of valid combinations. Routing class (ledger, trace) and credit are separate columns. */
@@ -47,6 +49,9 @@ export const MATRIX = Object.freeze({
   P11: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
   P12g: row('keep', 'ROUTED_LINKED', 'linked', 'governed-provisional'),
   P12: row('redirect', 'ROUTED_LINKED', 'linked', 'governed-provisional', 'provisional'),
+  // MA30-A (L58): P12 for a seat the user assigned by hand with an acknowledgement and no capability evaluation. Same redirect and a ledger row,
+  // recorded in the operational class (the class no consumer reads as authorship, review or credit) and with no credit in either cell.
+  P12u: row('redirect', 'ROUTED_UNVERIFIED_OVERRIDE', 'operational', 'operational'),
   P13a: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
   P13: row('keep', 'EXHAUSTION_UNKNOWN', 'continuity', 'continuity'),
   P14: row('redirect', 'ROUTED_OPERATIONAL', 'operational', 'operational'),
@@ -79,6 +84,12 @@ export function parseLaunchFacts(raw) {
   if (!optional(f.sessionId, token)) return bad('sessionId');
   if (!optional(f.attemptId, v => token(v, 64))) return bad('attemptId');
   if (!f.role && !f.agent) return { ok: false, error: 'invalid fact: role or agent is required' };
+  // MA30-A (L58): the optional list of extra rows the caller can apply. Absent means none; a malformed value invalidates the request like any other listed fact.
+  let rows = [];
+  if (f.rows !== undefined && f.rows !== null) {
+    if (!Array.isArray(f.rows) || f.rows.length > 16 || !f.rows.every(r => token(r, 32))) return bad('rows');
+    rows = DECLARABLE_ROWS.filter(id => f.rows.includes(id));
+  }
   const attemptKind = f.attemptKind ?? 'initial';
   if (!ATTEMPT_KINDS.includes(attemptKind)) return bad('attemptKind');
   let task = null;
@@ -104,7 +115,7 @@ export function parseLaunchFacts(raw) {
     }
   }
   return { ok: true, facts: Object.freeze({ role: f.role ?? null, agent: f.agent ?? null, originalProvider: f.originalProvider ?? null, model: f.model ?? null,
-    sessionId: f.sessionId ?? null, attemptId: f.attemptId ?? null, task, attemptKind, handover, cachedRestrictions: cached }) };
+    sessionId: f.sessionId ?? null, attemptId: f.attemptId ?? null, task, attemptKind, handover, rows, cachedRestrictions: cached }) };
 }
 
 // ---- Evidence snapshot ------------------------------------------------------------------------------------------------
@@ -141,7 +152,9 @@ async function readQualification({ scoringTarget, cwd, homeDir, activeHost, snap
       try { const r = await call(provider); if (r?.decision === 'ROUTED' && r.provider === provider) qualified.push({ provider, route: r }); } catch { /* not qualified */ }
     }
     return { state: 'ok', role, qualified: qualified.map(q => ({ provider: q.provider, modelId: q.route.model?.modelId ?? null, agent: q.route.targetAgent ?? null,
-      targetModel: q.route.targetModel ?? q.route.model?.modelId ?? null, effort: q.route.effort ?? null })),
+      targetModel: q.route.targetModel ?? q.route.model?.modelId ?? null, effort: q.route.effort ?? null,
+      // Set by the shared route only for the seat's own model under an acknowledgement that matches its role, provider and model (isCapabilityAcknowledged).
+      unverifiedSeat: q.route.capability === 'unverified' && q.route.manualAssignment === true })),
       poolModels: pool.map(r => r.modelId).filter(Boolean), rerank: async excluded => {
         const r = await scorer({ ...scoringTarget, cwd, homeDir, activeHost }, { snapshot, readExhaustionMarkers: async () => ({}),
           evaluateReviewAdmission: async () => ({ applicable: true, excludedProviders: excluded, contract: { state: 'active', reason: 'scorer_only' } }) });
@@ -268,7 +281,7 @@ export function deriveLaunchClass(facts, evidence) {
 }
 
 /**
- * The ordered matrix P3 to P17 (P17 sits after P12, before P13a). P1 and P2 are channel rows: the core answers P1 as an envelope before this function runs,
+ * The ordered matrix P3 to P17 (P17 sits after P12, before P13a; P12u sits right before P12). P1 and P2 are channel rows: the core answers P1 as an envelope before this function runs,
  * and P2 exists only on the hook side. Returns the first matching row with the sets that decided it.
  */
 export function decideLaunch(facts, evidence) {
@@ -279,7 +292,7 @@ export function decideLaunch(facts, evidence) {
   const originalExhausted = original ? exhausted.has(original) : exhausted.size > 0;
   const unreadable = evidence.exhaustion.state === 'unreadable';
   const unrepresentable = facts.model !== null && evidence.qualification.state === 'ok' && !modelRepresentable(facts.model, evidence.qualification.poolModels);
-  const pick = id => ({ row: id, ...MATRIX[id], cls, sets });
+  const pick = (id, extra = {}) => ({ row: id, ...MATRIX[id], cls, sets, ...extra });
   const requiredSet = sets.qualified ? sets.qualified.filter(p => !sets.s5Excluded.includes(p) && !exhausted.has(p)) : null;
   // The exact provider/model pair of the original must be the scored candidate of its provider: another model of the same provider qualifying does not make this one eligible.
   const pairQualified = facts.model === null || (evidence.qualification.qualified ?? []).some(q => q.provider === original && modelRepresentable(facts.model, [q.modelId]));
@@ -296,6 +309,10 @@ export function decideLaunch(facts, evidence) {
   if (cls.linkedReviewer && (sets.qualified.every(p => sets.s5Excluded.includes(p)) || (cls.gentle && originalS5))) return pick('P10');
   if (cls.linkedReviewer && (sets.eligible.length === 0 || (cls.gentle && originalOutOfEligible))) return pick('P11');
   if (cls.linkedReviewer && cls.gentle) return pick('P12g');
+  // MA30-A (L58): exactly the conditions of P12, and the routed target is the user's acknowledged manual seat with capability unverified.
+  // A caller that did not declare P12u cannot apply it: for it the seat is not eligible for a linked review, which is the existing P9 answer
+  // (the directive then reports a failed qualification with the reason capability_unverified), never a launch outside governance.
+  if (cls.linkedReviewer && evidence.top?.unverifiedSeat === true) return facts.rows?.includes('P12u') ? pick('P12u') : pick('P9', { capabilityUnverified: true });
   if (cls.linkedReviewer) return pick('P12');
   // MA31: a task that requires governance is one with a linked identity (the identity every linked Reviewer denial P9 to P11 needs). A
   // non-Reviewer launch of it with no authorized route is denied, never kept: a keep would run it outside governance and unannounced.
@@ -328,9 +345,12 @@ export function buildDirective(facts, evidence, decision) {
     ...(target ? { target } : {}),
     reasonCode: decision.reasonCode,
     identity: { state: cls.identity, taskId: evidence.identity.taskId, admissionBound: cls.admissionBound },
-    qualification: { state: evidence.qualification.state === 'ok' ? 'ok' : 'scorer_failed', qualified: sets.qualified ?? [], s5Excluded: sets.s5Excluded, eligible: sets.eligible ?? [],
+    qualification: decision.capabilityUnverified
+      ? { state: 'scorer_failed', reason: 'capability_unverified', qualified: [], s5Excluded: [], eligible: [], candidates: [] }
+      : { state: evidence.qualification.state === 'ok' ? 'ok' : 'scorer_failed', qualified: sets.qualified ?? [], s5Excluded: sets.s5Excluded, eligible: sets.eligible ?? [],
       // The scored candidate of every qualified provider: the evidence a redirect target must match exactly (a consistency check, never a recalculation).
-      candidates: evidence.qualification.state === 'ok' ? evidence.qualification.qualified.map(q => ({ provider: q.provider, model: q.targetModel ?? q.modelId ?? null, agent: q.agent ?? null, effort: q.effort ?? null })) : [] },
+      candidates: evidence.qualification.state === 'ok' ? evidence.qualification.qualified.map(q => ({ provider: q.provider, model: q.targetModel ?? q.modelId ?? null, agent: q.agent ?? null, effort: q.effort ?? null,
+        ...(q.unverifiedSeat ? { capability: 'unverified' } : {}) })) : [] },
     restrictions: { exhaustionRead: evidence.exhaustion.state, ignored: evidence.ignoredRestrictions, confirmed: evidence.restrictions.map(r => ({ provider: r.provider, source: r.source, verified: r.verified, expiresAt: r.expiresAt })) },
     credit: { selection: decision.credit, independence: decision.credit },
     routing: { ledger: decision.ledger, trace: decision.trace },
@@ -387,6 +407,8 @@ const ROW_RULES = Object.freeze({
     && d.qualification.eligible.includes(d.target?.provider),
   P13a: d => d.restrictions.exhaustionRead === 'unreadable' && d.restrictions.confirmed.length > 0,
   P13: d => d.restrictions.exhaustionRead === 'unreadable',
+  P12u: d => d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok'
+    && d.qualification.eligible.includes(d.target?.provider) && d.qualification.candidates.some(c => c.provider === d.target?.provider && c.model === (d.target?.model ?? null) && c.capability === 'unverified'),
   P14: d => d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
   P17: d => d.identity.state === 'linked' && !d.identity.admissionBound && d.qualification.state === 'scorer_failed',
 });
@@ -416,6 +438,7 @@ export function validateLaunchDirective(value) {
   const { identity, qualification, restrictions, attempt, activation } = value;
   if (!IDENTITY_STATES.includes(identity.state) || !(identity.taskId === null || token(identity.taskId, 128)) || typeof identity.admissionBound !== 'boolean') fail('identity');
   if (identity.state !== 'linked' && identity.taskId !== null) fail('identity task id without a linked identity');
+  if (qualification.reason !== undefined && qualification.reason !== 'capability_unverified') fail('qualification reason');
   if (!['ok', 'scorer_failed'].includes(qualification.state) || !Array.isArray(qualification.candidates) || !qualification.candidates.every(c => isObject(c) && token(c.provider, 40)) || !strings(qualification.qualified) || !strings(qualification.s5Excluded) || !strings(qualification.eligible)) fail('qualification');
   else {
     if (!subset(qualification.s5Excluded, qualification.qualified) || !subset(qualification.eligible, qualification.qualified)) fail('qualification sets are not subsets of qualified');

@@ -18,7 +18,7 @@ export type Target = { provider: string, model?: string | null, agent?: string |
 export type Directive = {
   schema: string, row: string, action: 'redirect' | 'keep' | 'deny', target?: Target, reasonCode: string, id: string,
   identity: { state: string, taskId: string | null, admissionBound: boolean },
-  qualification: { state: string, qualified: string[], s5Excluded: string[], eligible: string[], candidates: Array<Target> },
+  qualification: { state: string, reason?: string, qualified: string[], s5Excluded: string[], eligible: string[], candidates: Array<Target> },
   restrictions: { exhaustionRead: string, ignored: Array<{ provider: string, reason: string }>, confirmed: Array<{ provider: string, source: string, verified: boolean, expiresAt: string | null }> },
   credit: { selection: string, independence: string }, routing: { ledger: string, trace: string }, traceClass: string,
   attempt: { kind: string, replacementAllowed: boolean }, activation: { state: string, protocolVersions: string[], consumers: string[] },
@@ -40,6 +40,7 @@ export const MATRIX: Record<string, { action: string, reasonCode: string, ledger
   P11: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
   P12g: row('keep', 'ROUTED_LINKED', 'linked', 'governed-provisional'),
   P12: row('redirect', 'ROUTED_LINKED', 'linked', 'governed-provisional', 'provisional'),
+  P12u: row('redirect', 'ROUTED_UNVERIFIED_OVERRIDE', 'operational', 'operational'),
   P13a: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
   P13: row('keep', 'EXHAUSTION_UNKNOWN', 'continuity', 'continuity'),
   P14: row('redirect', 'ROUTED_OPERATIONAL', 'operational', 'operational'),
@@ -48,7 +49,7 @@ export const MATRIX: Record<string, { action: string, reasonCode: string, ledger
   P17: row('deny', 'NO_AUTHORIZED_ROUTE', 'none', 'denied'),
 }
 const REASON_CODES = ['CONTRACT_INACTIVE', 'ENVELOPE_NO_DIRECTIVE', 'WAIT_FOR_AVAILABLE_PROVIDER', 'GENTLE_NAME_CLAIM', 'ADMISSION_UNAVAILABLE', 'MODEL_UNREPRESENTABLE',
-  'ELIGIBILITY_FAILURE', 'WAIT_FOR_INDEPENDENT_REVIEW', 'ROUTED_LINKED', 'EXHAUSTION_UNKNOWN', 'ROUTED_OPERATIONAL', 'CONTINUITY_KEEP', 'NO_AUTHORIZED_ROUTE']
+  'ELIGIBILITY_FAILURE', 'WAIT_FOR_INDEPENDENT_REVIEW', 'ROUTED_LINKED', 'EXHAUSTION_UNKNOWN', 'ROUTED_OPERATIONAL', 'CONTINUITY_KEEP', 'NO_AUTHORIZED_ROUTE', 'ROUTED_UNVERIFIED_OVERRIDE']
 const ATTEMPT_KINDS = ['initial', 'handover', 'fallback', 'retry']
 const TOP_KEYS = ['schema', 'row', 'action', 'target', 'reasonCode', 'identity', 'qualification', 'restrictions', 'credit', 'routing', 'traceClass', 'attempt', 'activation', 'id', 'stamps']
 
@@ -70,6 +71,8 @@ const ROW_RULES: Record<string, (d: any) => boolean> = {
   P12: d => d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
   P13a: d => d.restrictions.exhaustionRead === 'unreadable' && d.restrictions.confirmed.length > 0,
   P13: d => d.restrictions.exhaustionRead === 'unreadable',
+  P12u: d => d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider)
+    && d.qualification.candidates.some((c: any) => c.provider === d.target?.provider && c.model === (d.target?.model ?? null) && c.capability === 'unverified'),
   P14: d => d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
   P17: d => d.identity.state === 'linked' && !d.identity.admissionBound && d.qualification.state === 'scorer_failed',
 }
@@ -99,6 +102,7 @@ export function validateDirective(value: unknown): { valid: boolean, errors: str
   const { identity, qualification, restrictions, attempt, activation } = value
   if (!['linked', 'task_unreadable', 'unlinked', 'none'].includes(identity.state) || !(identity.taskId === null || token(identity.taskId, 128)) || typeof identity.admissionBound !== 'boolean') fail('identity')
   if (identity.state !== 'linked' && identity.taskId !== null) fail('identity task id without a linked identity')
+  if (qualification.reason !== undefined && qualification.reason !== 'capability_unverified') fail('qualification reason')
   if (!['ok', 'scorer_failed'].includes(qualification.state) || !Array.isArray(qualification.candidates) || !qualification.candidates.every((c: any) => isObject(c) && token(c.provider, 40)) || !strings(qualification.qualified) || !strings(qualification.s5Excluded) || !strings(qualification.eligible)) fail('qualification')
   else {
     if (!subset(qualification.s5Excluded, qualification.qualified) || !subset(qualification.eligible, qualification.qualified)) fail('qualification sets are not subsets of qualified')
@@ -335,11 +339,14 @@ export function applyDirective<I>(directive: Directive, launchInput: I, rewrite:
 /** The text of a transport-row denial. It never claims the core evaluated the task. */
 export const transportDenial = (t: Transport) => `Kairo admission denied this launch (${t.code}, ${t.row}): ${t.detail}`
 
+/** The extra matrix rows this hook can apply, declared in every launch's facts. A core that does not know the field ignores it. */
+export const HOOK_ROWS = ['P12u']
+
 /** Facts the hook declares to the core. It declares facts and never conclusions. */
 export function launchFacts(input: { agent: string, originalProvider: string, model?: string, sessionId: string, attemptId: string, taskId?: string,
   attemptKind: 'initial' | 'handover' | 'fallback' | 'retry', handover?: { priorProvider: string, priorModel?: string, failureCategory: string, attempt: number, budget: number }, cached: CachedRestriction[] }) {
   return {
-    agent: input.agent, originalProvider: input.originalProvider, ...(input.model ? { model: input.model } : {}), sessionId: input.sessionId, attemptId: input.attemptId,
+    agent: input.agent, rows: HOOK_ROWS, originalProvider: input.originalProvider, ...(input.model ? { model: input.model } : {}), sessionId: input.sessionId, attemptId: input.attemptId,
     ...(input.taskId !== undefined ? { task: { id: input.taskId } } : {}), attemptKind: input.attemptKind,
     ...(input.handover ? { handover: input.handover } : {}), ...(input.cached.length ? { cachedRestrictions: input.cached } : {}),
   }

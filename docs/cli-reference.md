@@ -574,6 +574,14 @@ credit is given. On the service route the same denial returns `WAIT_FOR_PROJECT_
 provider does not resolve it. Without an active contract the launch goes on unchanged with no governance
 credit, and the session shows one notice per agent name.
 
+A linked review through a seat assigned with `kairo team assign` to a model with no capability evaluation (and
+an acknowledgement for that exact role, provider and model) reaches row `P12u` when the caller declares it can
+apply it (`rows: ["P12u"]` in the launch facts, which the 0.9.1 hook does): the launch is redirected to the seat's
+model and recorded in the operational class, with no governance credit, `override: true` and
+`capabilityUsed: "unverified"` in its trace rows, and the task's verification stays pending. A caller that does not
+declare the row, such as an older plugin, `kairo team exec` or the run launch gate, gets the existing `P9` denial with
+the qualification reason `capability_unverified`.
+
 A gentle-ai actor name launched through the hook keeps its unchanged pass-through
 and writes one trace row with `nameClaim: unauthenticated` and governance
 `observable` (provider from the name's vendor, no execution id, no ledger row). A

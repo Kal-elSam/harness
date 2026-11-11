@@ -14,6 +14,15 @@ const hour = () => new Date(Date.now() + 3600_000).toISOString();
 
 const REVIEWER = 'team-reviewer-codex'; // catalog agent of the Reviewer role (independentReview)
 const task = { id: 'task-1' };
+// MA30-A P12u: a Quality Lead seat the user assigned by hand to a model with no capability evaluation, acknowledged for exactly that role and model.
+const QL = { adapterId: 'codex', modelId: 'ql-unscored', displayName: 'ql-unscored', accessMode: 'automatic', evidenceStatus: 'unscored', utility: 1 };
+const ackSeat = async w => {
+  const { readProjectStrategy, writeProjectStrategy } = await import('../../src/global/team/project-strategy-store.js');
+  const strategy = await readProjectStrategy(w.dirs.harness, w.dirs.project);
+  await writeProjectStrategy(w.dirs.harness, w.dirs.project, { ...strategy, projectTeam: strategy.projectTeam.map(entry => ({ ...entry, assignmentSource: 'override',
+    overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Quality Lead', adapterId: 'codex', modelId: 'ql-unscored' } } })) });
+  await w.writeCache({ models: [QL], roles: { 'Quality Lead': { pool: [QL] } } });
+};
 const cachedCodex = w => ({ provider: 'codex', state: 'confirmed', kind: 'exhaustion', origin: 'directive-1', projectKey: w.projectKey, sessionId: 's-1', expiresAt: hour() });
 
 // One data table. `world` is the project the real core reads; `setup` writes real evidence with the product writers.
@@ -55,6 +64,9 @@ const ROWS = [
     expect: { row: 'P17', action: 'deny', reasonCode: 'NO_AUTHORIZED_ROUTE', ledger: 'none', traceClass: 'denied' } },
   { row: 'P17', name: 'linked task, catalog agent whose role has no model in the approved team (B3k): deny', agent: 'team-builder', facts: { originalProvider: 'codex', task },
     expect: { row: 'P17', action: 'deny', reasonCode: 'NO_AUTHORIZED_ROUTE', ledger: 'none', traceClass: 'denied' } },
+  { row: 'P12u', name: 'linked Quality Lead through an acknowledged manual seat with capability unverified, row declared: redirect to the seat, recorded, no credit', world: { team: [['Quality Lead', QL]], pools: { 'Quality Lead': [QL] } },
+    agent: 'kairo-quality-lead', facts: { originalProvider: 'codex', task, rows: ['P12u'] }, setup: async w => { await ackSeat(w); await w.writer('claude', 'sonnet'); },
+    expect: { row: 'P12u', action: 'redirect', reasonCode: 'ROUTED_UNVERIFIED_OVERRIDE', credit: 'none', traceClass: 'operational', ledger: 'operational', target: 'codex' } },
   { row: 'P13', name: 'non-linked, exhaustion source unreadable: keep, no redirect', world: { team: BUILDER_TEAM }, agent: 'team-builder', facts: { originalProvider: 'codex' },
     setup: w => w.breakLedger(), expect: { row: 'P13', action: 'keep', reasonCode: 'EXHAUSTION_UNKNOWN', ledger: 'continuity' } },
   { row: 'P13a', name: 'non-linked, source unreadable, known restriction on the original: deny', world: { team: BUILDER_TEAM }, agent: 'team-builder',

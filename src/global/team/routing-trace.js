@@ -84,6 +84,8 @@ function directiveFacts(input) {
     protocolVersion: input.protocolVersion === DIRECTIVE_PROTOCOL ? DIRECTIVE_PROTOCOL : null,
     row: rule ? input.row : null, action: rule?.action ?? null, reasonCode: rule?.reasonCode ?? null, traceClass: rule?.trace ?? null,
     credit: rule?.credit ?? 'none', consistent,
+    // Why a qualification failed when the core names a cause (a fixed word, never free text).
+    ...(input.qualificationReason === 'capability_unverified' ? { qualificationReason: 'capability_unverified' } : {}),
     attemptId: token(input.attemptId), identityState: ['linked', 'task_unreadable', 'unlinked', 'none'].includes(input.identityState) ? input.identityState : null,
     activation,
   };
@@ -92,7 +94,7 @@ function directiveFacts(input) {
 /** How the launch decision was applied: a fixed vocabulary, the row that decided it, and a bounded reason. A declaration, never proof. */
 function applicationFacts(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
-  return { result: APPLICATION_RESULTS.includes(input.result) ? input.result : null, row: typeof input.row === 'string' && /^(P\d+[ag]?|X[1-7S])$/.test(input.row) ? input.row : null, reason: text(input.reason) };
+  return { result: APPLICATION_RESULTS.includes(input.result) ? input.result : null, row: typeof input.row === 'string' && /^(P\d+[ag]?|P12u|X[1-7S])$/.test(input.row) ? input.row : null, reason: text(input.reason) };
 }
 
 function coverageFacts(input) {
@@ -223,12 +225,16 @@ export async function appendRoutingTrace(home, root, input, deps = {}) {
   }
 }
 
-async function launchedThroughAcknowledgedSeat(home, root, row) {
-  if (row.routingDecision?.kind === 'denied' || !row.role || !row.selectedProvider || !row.selectedModel) return null;
+async function launchedThroughAcknowledgedSeat(home, root, row, catalog = null) {
+  if (row.routingDecision?.kind === 'denied' || !row.selectedProvider || !row.selectedModel) return null;
+  // A launch decided by a directive carries no role of its own (the row says unknown): the seat's role is the one the catalog gives its agent.
+  let named = row.role && row.role !== 'unknown' ? row.role : null;
+  if (!named && catalog && row.agent) { try { named = agentNameToRole(catalog).byAgent.get(row.agent) ?? null; } catch { named = null; } }
+  if (!named) return null;
   try {
     const strategy = await readProjectStrategy(home, root);
     if (strategy?.status !== 'active') return null;
-    const role = roleIdsOnRead(row.role)[0];
+    const role = roleIdsOnRead(named)[0];
     const seat = (strategy.projectTeam ?? []).find(entry => entry.role === role);
     if (!(isCapabilityAcknowledged(seat) && seat.model.adapterId === row.selectedProvider && seat.model.modelId === row.selectedModel)) return null;
     // A host-file pick for this role that names another model was ignored by the route; the row says which one.
@@ -282,7 +288,7 @@ async function appendRoutingTraceUnchecked(home, root, input, deps = {}) {
     const row = buildRoutingTrace(input, timestamp, taskIdentity, catalog, admissionContract, exhaustedMarker);
     // A launch through the user's acknowledged manual seat is recorded as an override that claims no demonstrated capability.
     // The seat is read here, from the approved team, never from the payload, so no caller can set or clear these two facts.
-    const seatLaunch = await launchedThroughAcknowledgedSeat(home, root, row);
+    const seatLaunch = await launchedThroughAcknowledgedSeat(home, root, row, catalog);
     if (seatLaunch) Object.assign(row, { override: true, capabilityUsed: 'unverified', ...(seatLaunch.hostPickIgnored ? { hostPickIgnored: seatLaunch.hostPickIgnored } : {}) });
     const handle = await open(path, 'a');
     try { await handle.write(JSON.stringify(row) + '\n'); } finally { await handle.close(); }

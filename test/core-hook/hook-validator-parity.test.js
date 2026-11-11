@@ -31,6 +31,9 @@ const MUTATIONS = {
   'stamps attempt null': d => ({ ...d, stamps: { ...d.stamps, attemptId: null } }), 'stamps session number': d => ({ ...d, stamps: { ...d.stamps, sessionId: 7 } }),
   'target model edited': d => (d.target ? { ...d, target: { ...d.target, model: 'opus' } } : d), 'candidates dropped': d => ({ ...d, qualification: { ...d.qualification, candidates: [] } }), 'candidate model edited': d => ({ ...d, qualification: { ...d.qualification, candidates: d.qualification.candidates.map(c => ({ ...c, model: 'opus' })) } }),
   'identity unlinked': d => ({ ...d, identity: { ...d.identity, state: 'unlinked', taskId: null } }), 'identity admission bound': d => ({ ...d, identity: { ...d.identity, admissionBound: true } }),
+  'qualification reason edited': d => ({ ...d, qualification: { ...d.qualification, reason: 'other' } }), 'qualification reason added': d => ({ ...d, qualification: { ...d.qualification, reason: 'capability_unverified' } }),
+  'candidate capability dropped': d => ({ ...d, qualification: { ...d.qualification, candidates: d.qualification.candidates.map(({ capability, ...c }) => c) } }),
+  'candidate capability forged': d => ({ ...d, qualification: { ...d.qualification, candidates: d.qualification.candidates.map(c => ({ ...c, capability: 'unverified' })) } }),
   'id empty': d => ({ ...d, id: '' }), 'extra key': d => ({ ...d, injected: true }), 'schema': d => ({ ...d, schema: 'kairo.launch-directive/v2' }),
 };
 
@@ -59,8 +62,20 @@ test('the hook validator and the core validator agree on every real directive an
   corpus.push(builder.directive('team-builder', { originalProvider: 'claude', sessionId: 's', attemptId: 'a' }).json); // P14 with a marker
   await builder.exhaust('claude', 'sonnet');
   corpus.push(builder.directive('team-builder', { originalProvider: 'claude', sessionId: 's', attemptId: 'a' }).json); // P16
+  // P12u (declared) and the P9 answer for a caller that did not declare it, both over an acknowledged unverified manual seat.
+  const QL = { adapterId: 'codex', modelId: 'ql-unscored', displayName: 'ql-unscored', accessMode: 'automatic', evidenceStatus: 'unscored', utility: 1 };
+  const seat = await matrixWorld('parity-seat', { team: [['Quality Lead', QL]], pools: { 'Quality Lead': [QL] } });
+  const { readProjectStrategy, writeProjectStrategy } = await import('../../src/global/team/project-strategy-store.js');
+  const strategy = await readProjectStrategy(seat.dirs.harness, seat.dirs.project);
+  await writeProjectStrategy(seat.dirs.harness, seat.dirs.project, { ...strategy, projectTeam: strategy.projectTeam.map(entry => ({ ...entry, assignmentSource: 'override',
+    overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Quality Lead', adapterId: 'codex', modelId: 'ql-unscored' } } })) });
+  await seat.writeCache({ models: [QL], roles: { 'Quality Lead': { pool: [QL] } } });
+  await seat.writer('claude', 'sonnet');
+  corpus.push(seat.directive('kairo-quality-lead', { originalProvider: 'codex', task, rows: ['P12u'], sessionId: 's', attemptId: 'a' }).json); // P12u
+  corpus.push(seat.directive('kairo-quality-lead', { originalProvider: 'codex', task, sessionId: 's', attemptId: 'a' }).json); // P9, capability_unverified
   const rows = new Set(corpus.map(d => d.row));
   assert.ok(rows.size >= 6, `the corpus covers several rows: ${[...rows]}`);
+  assert.ok(rows.has('P12u') && corpus.some(d => d.row === 'P9' && d.qualification.reason === 'capability_unverified'), 'the corpus holds P12u and the capability_unverified P9');
   assert.ok(rows.has('P17'), 'the corpus holds the no-authorized-route denial');
   let compared = 0;
   for (const directive of corpus) {

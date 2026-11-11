@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, MATRIX, applyDirective, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, newSessionState, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
+import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, MATRIX, applyDirective, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, launchFacts, HOOK_ROWS, newSessionState, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
 import type { ChannelState, Directive, FileState } from './launch-protocol'
 
 const NOW = Date.parse('2026-11-09T12:00:00.000Z')
@@ -183,4 +183,43 @@ test('P17 denial text names the agent, says it has no authorized route, and name
   expect(text).toContain('no authorized route in the approved team')
   expect(text).toContain('unknown agent, or a role without a route')
   expect(text).toContain('kairo team show')
+})
+
+// MA30-A P12u: a linked review through the user's acknowledged manual seat is redirected and recorded, and earns no credit.
+const p12u = (extra: Record<string, unknown> = {}): Directive => ({ ...p14(), row: 'P12u', reasonCode: 'ROUTED_UNVERIFIED_OVERRIDE', routing: { ledger: 'operational', trace: 'operational' }, traceClass: 'operational',
+  identity: { state: 'linked', taskId: 'task-1', admissionBound: true },
+  qualification: { state: 'ok', qualified: ['codex'], s5Excluded: [], eligible: ['codex'], candidates: [{ provider: 'codex', model: 'sol', agent: null, effort: null, capability: 'unverified' }] }, ...extra }) as Directive
+
+test('P12u: the row is mirrored (redirect, operational ledger and trace, no credit) and valid only for the exact evidence', () => {
+  expect(MATRIX.P12u).toEqual({ action: 'redirect', reasonCode: 'ROUTED_UNVERIFIED_OVERRIDE', ledger: 'operational', trace: 'operational', credit: 'none' })
+  expect(validateDirective(p12u()).valid).toBe(true)
+  expect(classify(stdout(p12u())).state).toBe('valid_directive')
+  const plain = p12u().qualification.candidates.map(({ capability, ...c }: any) => c)
+  for (const change of [{ qualification: { ...p12u().qualification, candidates: plain } }, { identity: { state: 'linked', taskId: 'task-1', admissionBound: false } }, { identity: { state: 'unlinked', taskId: null, admissionBound: true } },
+    { credit: { selection: 'provisional', independence: 'provisional' } }, { routing: { ledger: 'linked', trace: 'governed-provisional' } }, { action: 'keep', target: undefined }, { reasonCode: 'ROUTED_LINKED' },
+    { restrictions: { exhaustionRead: 'unreadable', ignored: [], confirmed: [] } }, { target: { provider: 'claude', model: 'sonnet', agent: null, effort: null } }]) {
+    expect(validateDirective(p12u(change as Record<string, unknown>)).valid).toBe(false)
+  }
+})
+
+test('P12u: applyDirective treats it as the redirect it is: the target is realized exactly or the launch waits', () => {
+  const input = { subagent_type: 'kairo-quality-lead' }
+  expect(applyDirective(p12u(), input, target => ({ subagent_type: `kairo-${target.provider}` }))).toMatchObject({ action: 'redirect', input: { subagent_type: 'kairo-codex' }, target: { provider: 'codex', model: 'sol' } })
+  expect(applyDirective(p12u(), input, () => undefined)).toMatchObject({ action: 'deny', code: 'TARGET_UNREPRESENTABLE' })
+})
+
+test('P9 with the capability_unverified reason is a valid deny; any other reason is not', () => {
+  const p9 = (reason?: string): Directive => ({ ...p14(), row: 'P9', action: 'deny', reasonCode: 'ELIGIBILITY_FAILURE', routing: { ledger: 'none', trace: 'denied' }, traceClass: 'denied', target: undefined,
+    identity: { state: 'linked', taskId: 'task-1', admissionBound: true }, qualification: { state: 'scorer_failed', ...(reason ? { reason } : {}), qualified: [], s5Excluded: [], eligible: [], candidates: [] } }) as Directive
+  expect(validateDirective(p9()).valid).toBe(true)
+  expect(validateDirective(p9('capability_unverified')).valid).toBe(true)
+  expect(validateDirective(p9('anything else')).valid).toBe(false)
+  const denied = applyDirective(p9('capability_unverified'), { subagent_type: 'kairo-quality-lead' }, () => undefined)
+  expect(denied).toMatchObject({ action: 'deny', code: 'ELIGIBILITY_FAILURE' })
+})
+
+test('the hook declares the extra rows it can apply in every launch fact', () => {
+  expect(HOOK_ROWS).toEqual(['P12u'])
+  const facts = launchFacts({ agent: 'kairo-quality-lead', originalProvider: 'codex', sessionId: 's', attemptId: 'a', attemptKind: 'initial', cached: [] })
+  expect(facts.rows).toEqual(['P12u'])
 })

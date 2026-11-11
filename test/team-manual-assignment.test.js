@@ -469,15 +469,19 @@ test('MA30-A R9: under an effective contract a linked launch of a role with an a
   assert.equal(unseated.reasonCode, 'NO_AUTHORIZED_ROUTE');
 });
 
-// R8 is NOT resolved by this unit. The launch matrix, row P12 and its credit are untouched (L57), so this test only records what the
-// real core answers today. It pins an open product decision: change it together with that decision, never silently.
-test('MA30-A R8 finding (open decision): a linked Quality Lead launch through an acknowledged seat reaches P12 and carries its provisional credit', async t => {
+// R8 (decided in L58): row P12u. A linked review through an acknowledged seat with capability unverified is executed and recorded, and
+// earns no governance credit. A caller that does not declare the row gets the existing P9 refusal. P12 is unchanged.
+test('MA30-A R8 (P12u): a linked Quality Lead launch through an acknowledged seat reaches P12u with no credit', async t => {
   const w = await matrixWithAcknowledgedSeat('ma30a-r8');
   await w.writer('claude', 'sonnet');
-  const d = w.directive('kairo-quality-lead', { originalProvider: 'codex', task: { id: 'task-1' } }).json;
-  assert.equal(d.row, 'P12');
-  assert.deepEqual(d.credit, { selection: 'provisional', independence: 'provisional' });
+  const d = w.directive('kairo-quality-lead', { originalProvider: 'codex', task: { id: 'task-1' }, rows: ['P12u'] }).json;
+  assert.equal(d.row, 'P12u');
+  assert.equal(d.reasonCode, 'ROUTED_UNVERIFIED_OVERRIDE');
+  assert.deepEqual(d.credit, { selection: 'none', independence: 'none' });
   assert.equal(d.target.model, 'ql-unscored');
+  const undeclared = w.directive('kairo-quality-lead', { originalProvider: 'codex', task: { id: 'task-1' } }).json;
+  assert.equal(undeclared.row, 'P9', 'a caller that cannot apply P12u is refused, never launched outside governance');
+  assert.equal(undeclared.qualification.reason, 'capability_unverified');
 });
 
 // ---- Behavior that must not change for anything that is not a manual, acknowledged seat -----------------------------------
