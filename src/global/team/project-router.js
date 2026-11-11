@@ -270,7 +270,7 @@ export function resolveProjectRoute({ contextRemainingPercent, activeHost, ...ar
   return hintLast(route);
 }
 
-function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], admissionActive = false }, trace) {
+function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], admissionActive = false }, trace) {
   const strategyFingerprint = strategy?.profileFingerprint ?? null;
 
   if (!strategy) {
@@ -306,7 +306,11 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
   // same inputs as the capability gate below).
   const acknowledgedSeat = isCapabilityAcknowledged(entry);
   if (acknowledgedSeat) {
-    const seatEvidenceModel = catalog.find(row => isSeatModel(row) && row.evidenceStatus) ?? model;
+    // The evidence catalog the gates join: a scored or unscored entry for this model. A saved team's model reference carries no evidence status, and a
+    // cached route has no unscored models in `models`; the cache's own list of unscored identities (`unscoredModels`) is that join. Only a cache
+    // written before that list existed falls back to the status the assignment recorded on the seat itself.
+    const unscoredKnown = Array.isArray(unscoredModels) ? unscoredModels.some(isSeatModel) : entry.overrideEvidence?.evidenceStatus === 'unscored';
+    const seatEvidenceModel = catalog.find(row => isSeatModel(row) && row.evidenceStatus) ?? (unscoredKnown ? { ...model, evidenceStatus: 'unscored' } : model);
     trace.seatCapabilityVerified = isRoleCapabilityVerified(seatEvidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence });
   }
   const lockedSeat = acknowledgedSeat && trace.seatCapabilityVerified !== true;

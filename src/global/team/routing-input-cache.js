@@ -301,7 +301,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     const vetoRemoval = contractActive && await readEffectiveActivation(homeDir, projectRoot);
     const argsFor = inputs => ({ ...(vetoRemoval ? { admissionActive: true } : {}), ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
       modelEntitlement: cache.modelEntitlement, providerCapacity: cache.providerCapacity,
-      models: provider ? pool : configuredModels, priceCatalog: configuredModels, registry, ...(manualPick ? { manualPick } : {}),
+      models: provider ? pool : configuredModels, priceCatalog: configuredModels, registry, ...(Array.isArray(cache.unscoredModels) ? { unscoredModels: cache.unscoredModels } : {}), ...(manualPick ? { manualPick } : {}),
       ...((provider || pool.length || inputs.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...inputs } : {}) });
     const routeArgs = argsFor(admission);
     route = resolveProjectRoute(excludedProviders.length ? { ...routeArgs, excludedProviders } : routeArgs);

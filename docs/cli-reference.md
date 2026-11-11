@@ -210,7 +210,7 @@ A host-file pick (gentle-ai) for the role that names another model is ignored fo
 answer says `host pick PROVIDER/MODEL ignored` and the trace row carries `hostPickIgnored`. A routed launch for such a seat goes to exactly that model: no pool, phase, tier band, fallback or quota
 substitute replaces it. If the model cannot run (provider unavailable, quota exhausted, access lost, a
 Reviewer on a Builder provider) the route waits or is refused with the reason. The route answer carries
-`capability: "unverified"` and says the assignment is manual. Every routing trace row recorded for such a
+`capability: "unverified"` and `manualAssignment: true` (read from the routing input cache, which also lists the unscored model identities, so the label does not depend on an evidence status the saved team does not hold) and says the assignment is manual. It goes away once real evidence exists for that model in the role. Every routing trace row recorded for such a
 launch has `override: true` and `capabilityUsed: "unverified"`; other launches keep their values.
 
 An approved team stored with pre-v2 role ids is migrated at read time (Architect, Planner and

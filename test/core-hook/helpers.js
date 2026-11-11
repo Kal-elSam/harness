@@ -1,7 +1,7 @@
 // Shared helpers for the T1 product tests. They reuse the T0 harness (scratch HOME and HARNESS_HOME outside the worktree,
 // real core, never a model) instead of duplicating it. `matrixWorld` builds a real project in scratch with the product's own
 // writers; the directive is always produced by the real core in a child process, never typed by hand.
-import { mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdir, writeFile, rm, realpath } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { scratch, initRepo, coreEnv, KAIRO_BIN } from '../core-hook-t0/harness.js';
@@ -74,4 +74,66 @@ export async function matrixWorld(label, { team, pools } = {}) {
   };
   const projectKey = projectKeyForPath(dirs.project);
   return { projectKey, dirs, sessions, cachePath, writeCache, registerTask, setContract, contractPath, writer, exhaust, breakLedger, breakTask, ledgerPath, directive };
+}
+
+
+// ---- The real-flow fixture (MA30-A): a seat built the way a user builds it, with the product's own operations and no hand-written seat or route ----
+// A home with no evaluation data and models with verified access; the analysis result, `assign --yes`, `approve --yes` and the real routing refresh
+// that writes the routing input cache. Nothing here sets evidenceStatus, a capability label or a route field by hand.
+export async function realFlowWorld(t, { assignments = [['Technical Lead', 'cx-lead'], ['Quality Lead', 'cl-review']], contract = true } = {}) {
+  const { harness } = await import('../helpers/setup-harness.js');
+  const { createCapabilityRegistry } = await import('../../src/global/intelligence/model-capability-registry.js');
+  const { runTeamCli } = await import('../../src/global/team/team-cli.js');
+  const { readProjectStrategy: readStrategy } = await import('../../src/global/team/project-strategy-store.js');
+  const unscored = (adapterId, modelId, entitlement = 'not_applicable') => ({ adapterId, modelId, displayName: modelId, candidateKey: `${adapterId}::${modelId}`, accessMode: 'automatic', evidenceStatus: 'unscored', entitlement, lifecycle: 'current' });
+  const ROLES = ['Technical Lead', 'Quality Lead'];
+  const PROFILE = { projectName: 'repo', stack: ['Node.js'], architecture: { pattern: 'x' }, quality: { buildCommand: null, testCommand: null, lintCommand: null, typeCheckCommand: null },
+    hotspots: [], workflowCapabilities: [], risks: [], fingerprint: 'fp-1', roleRequirements: [...ROLES, 'Explorer', 'Documenter'].map(role => ({ role, capabilities: ['reasoning'], reason: '' })) };
+  const ANALYSIS = JSON.stringify({ architectureTraits: [], complexitySignals: [], criticalAreas: [], contextNeeds: [], workflowNeeds: [],
+    recommendedRoleNeeds: ROLES.map(role => ({ role, capabilities: ['reasoning'], reason: 'needs a lead', evidence: ['src/app.js'] })), uncertainties: [], evidenceReferences: ['src/app.js'] });
+  const models = [unscored('codex', 'cx-lead'), unscored('codex', 'cx-test'), unscored('claude', 'cl-review', 'allowed'), unscored('claude', 'claude-haiku-5-5', 'allowed'), unscored('claude', 'claude-sonnet-5-5', 'allowed')];
+  const h = await harness({ git: true, diskStrategy: true, serviceDeps: { recoverRuns: async () => {}, computeProjectProfile: async () => PROFILE,
+    createBootstrapAnalyzerAdapter: () => ({ checkEligibility: async () => ({ eligible: true, isolation: 'verified' }), analyze: async () => ({ status: 'answered', answer: ANALYSIS }) }) } });
+  t.after(async () => { await rm(h.root, { recursive: true, force: true }); await rm(h.home, { recursive: true, force: true }); });
+  Object.assign(h.modelIntelligence, { scoredAll: [], manualSelectionScoredPool: [], unscoredModels: models, eligibility: { codex: { ok: true }, claude: { ok: true } },
+    registry: createCapabilityRegistry(), claudeEntitlement: {} });
+  const plan = await h.ops.planSetup({ action: 'run_analysis', analyzerKey: 'codex::cx-lead' });
+  await h.ops.runAnalysis({ confirmationTarget: plan.confirmationTarget });
+  const run = async (teamAction, extra = {}) => runTeamCli({ teamAction, cwd: h.root, ...extra }, { homeDir: h.home, env: {}, getService: () => h.service, log: () => {} });
+  const savedExit = process.exitCode;
+  for (const [role, model] of assignments) await run('assign', { role, model, yes: true });
+  await run('approve', { yes: true });
+  process.exitCode = savedExit;
+  // The harness replaces the service snapshot (no provider probes), so the cache is written by the same function the real snapshot writes it with,
+  // from the same intelligence the harness holds: no scored model, the unscored identities, and the approved team.
+  const { routingCacheInputs } = await import('../../src/global/team/service.js');
+  const { writeRoutingInputCache } = await import('../../src/global/team/routing-input-cache.js');
+  const { createRoleAptitudeEvidenceStore } = await import('../../src/global/intelligence/role-aptitude-evidence.js');
+  const { loadProjectRoleCatalog } = await import('../../src/global/intelligence/role-catalog.js');
+  const approved = await readStrategy(h.home, h.root);
+  const routing = await writeRoutingInputCache(h.home, h.root, routingCacheInputs({ strategy: approved, teamSelectionPool: h.modelIntelligence.manualSelectionScoredPool, eligibility: h.modelIntelligence.eligibility,
+    registry: h.modelIntelligence.registry, ownedEvidenceStore: createRoleAptitudeEvidenceStore(), accountKey: 'default', roleCatalog: loadProjectRoleCatalog({ projectRoot: h.root }),
+    modelEntitlement: {}, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } }, scoredAll: h.modelIntelligence.scoredAll, unscoredModels: h.modelIntelligence.unscoredModels, now: Date.now() }));
+  const { admissionContractPath } = await import('../../src/global/team/admission-contract.js');
+  const { launchLedgerPath, appendLaunchRecord } = await import('../../src/global/team/launch-ledger.js');
+  const { readTeamRoute } = await import('../../src/global/team/routing-input-cache.js');
+  if (contract) { const path = admissionContractPath(h.home, h.root); await mkdir(dirname(path), { recursive: true }); await writeFile(path, JSON.stringify(ACTIVE)); }
+  const taskDir = join(h.root, '.ai', 'tasks', 'task-1');
+  await mkdir(taskDir, { recursive: true });
+  await writeFile(join(taskDir, 'task.md'), '# Task\n\nTask\n');
+  await writeFile(join(taskDir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: 'task-1', projectRoot: h.root, baseHead: 'a'.repeat(40), state: 'draft',
+    createdAt: new Date(Date.now() - 60000).toISOString(), artifacts: { task: '.ai/tasks/task-1/task.md', plan: '.ai/tasks/task-1/plan.md' } }));
+  let n = 0;
+  const { appendOutcomeRecord } = await import('../../src/global/team/launch-ledger.js');
+  // The shape the live runner and the core child processes expect (HOME, HARNESS_HOME, TMPDIR, project): the harness home serves as both homes.
+  const { tmpdir } = await import('node:os');
+  const tmp = join(h.home, 'tmp'); await mkdir(tmp, { recursive: true });
+  const dirs = { root: await realpath(tmpdir()), home: h.home, harness: h.home, tmp, project: h.root };
+  return { h, dirs, routing, models, unscored, strategy: () => readStrategy(h.home, h.root), ledgerPath: launchLedgerPath(h.home, h.root),
+    route: role => readTeamRoute({ role, cwd: h.root, homeDir: h.home, admissionContract: 1 }),
+    /** Another provider wrote for task-1 (a Builder launch row), as in matrixWorld. */
+    writer: async (adapterId, modelId) => { const row = { role: 'Builder', agent: 'Builder', adapterId, modelId, taskId: 'task-1', executionId: `exec-0000-${String(++n).padStart(6, '0')}` };
+      await appendLaunchRecord(h.home, h.root, row); await appendOutcomeRecord(h.home, h.root, { ...row, status: 'completed' }); },
+    /** The core's decision for one launch, exactly as `kairo team route --launch-protocol` answers it. */
+    decide: (agent, facts = {}) => readTeamRoute({ agent, cwd: h.root, homeDir: h.home, launchProtocol: V1, launchFacts: JSON.stringify({ originalProvider: 'codex', task: { id: 'task-1' }, ...facts }) }) };
 }

@@ -545,6 +545,19 @@ function teamRole(role, model, providers, intelligence) {
   };
 }
 
+/**
+ * The inputs the routing input cache is written from, for an approved team. One function for the snapshot that writes it and for tests that
+ * need the same document. The cache holds scored models only; the identities of the unscored ones travel in `unscoredModels`, so a cached
+ * route can join the evidence catalog the way the gates do (a saved team's model reference carries no evidence status).
+ */
+export function routingCacheInputs({ strategy, teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCatalog, modelEntitlement, providerCapacity, scoredAll, unscoredModels = [], now }) {
+  const roles = Object.fromEntries((strategy.projectTeam ?? []).map(({ role }) => [role, {
+    pool: qualifiedRolePool({ role, models: teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCapabilities: strategy.roleCapabilities, roleCatalog }).all
+  }]));
+  return { generatedAt: now, approvedAt: strategy.approvedAt, roles, eligibility, modelEntitlement, providerCapacity, models: scoredAll, registry,
+    unscoredModels: unscoredModels.map(({ adapterId, modelId, candidateKey }) => ({ adapterId, modelId, ...(candidateKey ? { candidateKey } : {}) })) };
+}
+
 /** Join scored evidence and explicitly unscored catalog identities for gates.
  * Model references in saved teams intentionally omit evidence status. */
 function modelEvidenceCatalogFor(intelligence = {}) {
@@ -1601,15 +1614,9 @@ export function createConversationService(deps = {}) {
         // Publish only complete refreshed inputs for an approved team. Keep
         // selection and gate policy shared with routeProjectExecution (T3).
         if (projectStrategyResult?.status === "active" && projectStrategyResult.approvedAt) {
-          const roles = Object.fromEntries((projectStrategyResult.projectTeam ?? []).map(({ role }) => [role, {
-            pool: qualifiedRolePool({ role, models: teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCapabilities: projectStrategyResult.roleCapabilities,
-              roleCatalog: loadProjectRoleCatalogImpl({ projectRoot }) }).all
-          }]));
           try {
-            await (deps.writeRoutingInputCache ?? writeRoutingInputCache)(homeDir, projectRoot, {
-              generatedAt: now(), approvedAt: projectStrategyResult.approvedAt, roles,
-              eligibility, modelEntitlement, providerCapacity, models: scoredAll, registry
-            });
+            await (deps.writeRoutingInputCache ?? writeRoutingInputCache)(homeDir, projectRoot, routingCacheInputs({ strategy: projectStrategyResult, teamSelectionPool, eligibility, registry,
+              ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCatalog: loadProjectRoleCatalogImpl({ projectRoot }), modelEntitlement, providerCapacity, scoredAll, unscoredModels, now: now() }));
           } catch (error) {
             // A cache failure must not interrupt normal project use. Explicit
             // refresh reports it rather than claiming the cache was rebuilt.
