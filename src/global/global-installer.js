@@ -120,6 +120,23 @@ async function inspectAdapterTargets(adapter, plan, context, configBefore = null
 }
 
 /**
+ * The files the adapters that finished before a failure really wrote, from the same classification as the failing
+ * adapter's targets (planned content against the disk against the pre-image read before apply). A target whose content
+ * did not change is not listed, so an adapter that only changed its hook or plugin file does not claim its instruction file.
+ */
+async function completedAdapterWrites(completed, context) {
+  const written = [];
+  for (const entry of completed) {
+    try {
+      for (const target of await inspectAdapterTargets(entry.adapter, entry.plan, context, entry.configBefore)) {
+        if (target.state === "written") written.push(target.path);
+      }
+    } catch { /* Evidence is best effort. */ }
+  }
+  return written;
+}
+
+/**
  * The state file after a failed write, classified like an adapter target: "written" (it holds the planned text),
  * "not written" (identical to the text read before the run, or absent before and now) or "possibly partial".
  */
@@ -172,7 +189,7 @@ export function collectInstallFailures(result) {
       notApplied: `${label} (${state}: ${detail}${notWritten.length > 0 ? `; not written: ${notWritten.join(", ")}` : ""})`,
       ...(integration.thrown ? {
         thrown: true, code: integration.code, ...(integration.path ? { path: integration.path } : {}),
-        written: integration.written ?? [], targets: integration.targets ?? []
+        written: integration.written ?? [], targets: integration.targets ?? [], completedWritten: integration.completedWritten ?? []
       } : {})
     });
   }
@@ -234,11 +251,10 @@ export function describeInstallEffects(result) {
       notApplied: [thrown.notApplied, "managed harness configuration (not written)", ...(sdd ? ["SDD skills (not written)"] : [])]
     };
   }
-  const configsWritten = ["configsCreated", "configsUpdated", "configsRepaired"].flatMap((key) => result[key] ?? []);
   const targetsIn = (state) => (thrown?.key === "writeAdapters" ? thrown.targets.filter((target) => target.state === state).map((target) => target.path) : []);
   const applied = thrown?.key === "writeAdapters"
     ? (() => {
-      const done = [...new Set([...configsWritten, ...targetsIn("written")])];
+      const done = [...new Set([...thrown.completedWritten, ...targetsIn("written")])];
       const partial = targetsIn("possibly partial");
       return [
         ...(done.length > 0 ? [`managed harness configuration (written: ${done.join(", ")})`] : []),
@@ -588,6 +604,7 @@ export async function syncGlobalHarness({
       .map((check) => check.configFile)
   );
 
+  const completed = [];
   for (const adapter of targetAdapters) {
     const needsRepair = driftedConfigs.has(adapter.assets.configFile) || adapter.needsSync?.(context);
     if (!needsRepair) {
@@ -601,9 +618,10 @@ export async function syncGlobalHarness({
       .filter((entry) => driftedConfigs.has(entry.assets.configFile) || entry.needsSync?.(context))
       .map((entry) => entry.assets.configFile);
     const configBefore = plan?.configPath ? await readTextOrNull(plan.configPath) : null;
-    const progress = async () => ({ targets: await inspectAdapterTargets(adapter, plan, context, configBefore), notWritten: later });
+    const progress = async () => ({ targets: await inspectAdapterTargets(adapter, plan, context, configBefore), notWritten: later, completedWritten: await completedAdapterWrites(completed, context) });
     if (!(await guardWrite(result, { ...guard, progress, key: "writeAdapters" }, async () => { applied = await adapter.apply(context, plan); }))) return result;
 
+    completed.push({ adapter, plan, configBefore });
     result.backups.push(...(applied.backupPaths ?? (applied.backupPath ? [applied.backupPath] : [])));
     if (applied.action === "create") result.configsCreated.push(applied.configFile);
     else if (applied.action === "update") result.configsUpdated.push(applied.configFile);
@@ -700,14 +718,16 @@ async function attachSddLifecycle({
 }
 
 async function applyAdapterPlans({ context, targetAdapters, result, guard }) {
+  const completed = [];
   for (const adapter of targetAdapters) {
     const plan = adapter.plan(context);
     let applied;
     const later = targetAdapters.slice(targetAdapters.indexOf(adapter) + 1).map((entry) => entry.assets.configFile);
     const configBefore = plan?.configPath ? await readTextOrNull(plan.configPath) : null;
-    const progress = async () => ({ targets: await inspectAdapterTargets(adapter, plan, context, configBefore), notWritten: later });
+    const progress = async () => ({ targets: await inspectAdapterTargets(adapter, plan, context, configBefore), notWritten: later, completedWritten: await completedAdapterWrites(completed, context) });
     if (!(await guardWrite(result, { ...guard, progress, key: "writeAdapters" }, async () => { applied = await adapter.apply(context, plan); }))) return false;
 
+    completed.push({ adapter, plan, configBefore });
     result.backups.push(...(applied.backupPaths ?? (applied.backupPath ? [applied.backupPath] : [])));
 
     if (applied.action === "create") result.configsCreated.push(applied.configFile);

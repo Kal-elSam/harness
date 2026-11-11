@@ -18,7 +18,7 @@ const skip = process.platform !== 'win32' && process.getuid?.() !== 0 ? false : 
 const scratch = [];
 test.after(async () => {
   for (const dir of scratch) {
-    for (const path of ['home/.codex', 'home/.codex/AGENTS.md', 'home/.harness', 'home/.harness/history.jsonl', 'home/.harness/components/sdd-core', 'home/.harness/integrations/sdd-core']) {
+    for (const path of ['home/.codex', 'home/.config/opencode', 'home/.codex/AGENTS.md', 'home/.harness', 'home/.harness/history.jsonl', 'home/.harness/components/sdd-core', 'home/.harness/integrations/sdd-core']) {
       await chmod(join(dir, path), path.endsWith('.md') || path.endsWith('.jsonl') ? 0o644 : 0o755).catch(() => {});
     }
     await rm(dir, { recursive: true, force: true });
@@ -262,6 +262,67 @@ test('setup --yes with a failed history write prints the report first, then the 
   assert.equal(body.status, 'failed');
   assert.match(body.historyError, /EACCES/);
   assert.match(body.applied.join('\n'), /written: [^)]*\.codex\/hooks\.json/);
+});
+
+/**
+ * A set-up home where Codex only needs its hook file (missing, so the run creates it; AGENTS.md stays identical) and
+ * OpenCode then fails: its plugin directory cannot be created because the parent is read-only.
+ */
+async function hookOnlyThenOpenCodeFails() {
+  const w = await world();
+  await mkdir(join(w.home, '.config/opencode'), { recursive: true });
+  assert.equal(cli(w, ['setup', '--yes']).status, 0);
+  await unlink(join(w.codex, 'hooks.json'));
+  await rm(join(w.home, '.config/opencode/plugins'), { recursive: true, force: true });
+  await chmod(join(w.home, '.config/opencode'), 0o555);
+  w.agentsHash = await sha(join(w.codex, 'AGENTS.md'));
+  return w;
+}
+const reopen = w => chmod(join(w.home, '.config/opencode'), 0o755);
+
+function assertHookOnlyReport(run, w) {
+  assert.equal(run.status, 1, run.all);
+  const applied = line(run, 'Applied: ');
+  const notApplied = line(run, 'Not applied: ');
+  assert.match(applied, /managed harness configuration \(written: [^)]*\.codex\/hooks\.json/);
+  assert.doesNotMatch(applied, /\.codex\/AGENTS\.md/);
+  assert.match(notApplied, /not written: [^)]*\.config\/opencode\/plugins\/kairo-pacing\.js/);
+}
+
+test('upgrade --yes lists only the files an earlier adapter really wrote', { skip }, async () => {
+  const w = await hookOnlyThenOpenCodeFails();
+  const run = cli(w, ['upgrade', '--yes']);
+  await reopen(w);
+  assertHookOnlyReport(run, w);
+  assert.equal(await sha(join(w.codex, 'AGENTS.md')), w.agentsHash, 'AGENTS.md was not changed');
+  assert.match(await readFile(join(w.codex, 'hooks.json'), 'utf8'), /codex-pacing-hook/);
+});
+
+test('sync --yes lists only the files an earlier adapter really wrote', { skip }, async () => {
+  const w = await hookOnlyThenOpenCodeFails();
+  const run = cli(w, ['sync', '--yes']);
+  await reopen(w);
+  assertHookOnlyReport(run, w);
+  assert.equal(await sha(join(w.codex, 'AGENTS.md')), w.agentsHash);
+});
+
+test('upgrade --yes --json carries the same applied and not applied entries', { skip }, async () => {
+  const w = await hookOnlyThenOpenCodeFails();
+  const run = cli(w, ['upgrade', '--yes', '--json']);
+  await reopen(w);
+  assert.equal(run.status, 1, run.all);
+  const body = lastJson(run.stdout);
+  assert.match(body.applied.join('\n'), /written: [^)]*\.codex\/hooks\.json/);
+  assert.doesNotMatch(body.applied.join('\n'), /\.codex\/AGENTS\.md/);
+  assert.match(body.notApplied.join('\n'), /not written: [^)]*\.config\/opencode\/plugins\/kairo-pacing\.js/);
+});
+
+test('setup --yes on a set-up home lists only the files an earlier adapter really wrote', { skip }, async () => {
+  const w = await hookOnlyThenOpenCodeFails();
+  const run = cli(w, ['setup', '--yes']);
+  await reopen(w);
+  assertHookOnlyReport(run, w);
+  assert.equal(await sha(join(w.codex, 'AGENTS.md')), w.agentsHash);
 });
 
 test('a usage error before any write is unchanged', { skip }, async () => {
