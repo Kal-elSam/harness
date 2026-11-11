@@ -225,3 +225,34 @@ test("kairo upgrade --dry-run CLI keeps the latest labels and adds the kit line 
   assert.match(result.stdout, /Apply with latest package:  npx @kal-elsam\/kairo-runtime@latest setup --yes/);
   assert.equal(result.stdout.split(KIT_LINE).length - 1, 1);
 });
+
+test("upgrade pins a stable running version that is ahead of the registry latest", async () => {
+  const outcome = await previewCommands({ cliVersion: "0.38.0", latest: "0.37.0" });
+  assert.equal(outcome.latestCommand, "npx @kal-elsam/kairo-runtime@0.38.0 setup --yes");
+  assert.equal(outcome.previewCommand, "npx @kal-elsam/kairo-runtime@0.38.0 setup --dry-run");
+});
+
+async function applyUpgradeCli(latest) {
+  const homeDir = await createFakeHome();
+  const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
+  await installGlobalHarness({ ...baseOptions, cliVersion: manifest.version, homeDir });
+  const result = spawnSync(process.execPath, [harnessBin, "upgrade", "--yes"], {
+    encoding: "utf8",
+    env: { ...process.env, HARNESS_HOME: homeDir, HARNESS_TEST_LATEST_VERSION: latest }
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return { stdout: result.stdout, version: manifest.version };
+}
+
+test("kairo upgrade --yes prints the this-version label and the pinned command when the registry latest is older", async () => {
+  const { stdout, version } = await applyUpgradeCli("0.0.1");
+  assert.match(stdout, new RegExp(`To converge with this version, run: npx @kal-elsam/kairo-runtime@${version.replace(/\./g, "\\.")} setup --yes`));
+  assert.doesNotMatch(stdout, /npm latest|@latest/);
+  assert.equal(stdout.split(KIT_LINE).length - 1, 1);
+});
+
+test("kairo upgrade --yes keeps the npm latest label when the registry latest is newer", async () => {
+  const { stdout } = await applyUpgradeCli("9.9.9");
+  assert.match(stdout, /To converge with npm latest, run: npx @kal-elsam\/kairo-runtime@latest setup --yes/);
+  assert.equal(stdout.split(KIT_LINE).length - 1, 1);
+});

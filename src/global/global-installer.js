@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { lstat, readFile, readdir, rm } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
+import { buildManagedBody } from "./managed-body.js";
+import { upsertManagedSection } from "./managed-section.js";
 import { buildAdapterContext } from "./adapter-context.js";
 import { backupTimestamp } from "./backups.js";
 import { buildComponentStateEntries, resolveTargetComponents } from "./component-registry.js";
@@ -13,7 +15,7 @@ import {
   resolveAdapter,
   resolveTargetAdapters
 } from "./registry.js";
-import { createGlobalState, readGlobalState, writeGlobalState } from "./state.js";
+import { createGlobalState, readGlobalState, serializeGlobalState, writeGlobalState } from "./state.js";
 import {
   getInstalledAdapterIds,
   getInstalledComponentIds,
@@ -30,7 +32,103 @@ import { SDD_MANAGED_AGENT_IDS } from "./integrations/sdd-destinations.js";
 import { planSddConfigure } from "./integrations/sdd-plan.js";
 import { normalizeSddState, recordSddMaterialization } from "./integrations/sdd-state.js";
 
-const INSTALL_LABELS = { sdd: "SDD skills", components: "component files" };
+const INSTALL_LABELS = {
+  sdd: "SDD skills",
+  components: "component files",
+  writeComponents: "component files",
+  writeAdapters: "managed harness configuration",
+  writeState: "managed state"
+};
+
+// A filesystem write that throws (EACCES, EPERM, EROFS, ENOSPC...) is turned into a failed step of the result, so it
+// goes through the same report as the failures the steps return. Anything without an errno code (a validation or
+// conflict error) still throws as before.
+const isFilesystemWriteError = (error) => typeof error?.code === "string" && /^E[A-Z0-9]+$/.test(error.code);
+
+/**
+ * Records a thrown write failure as `integrations[key]` and adds the backups this run took (the snapshot directory of
+ * the run) to `result.backups`, so the report names them. Nothing is rolled back and no backup is removed.
+ * `progress` is evidence the step held: `written` (files it finished writing), `targets` (concrete target paths of an
+ * adapter with their verified state) and `notWritten` (paths the run never reached).
+ */
+async function recordThrownWriteFailure(result, { key, paths, timestamp, error, progress = {} }) {
+  const snapshotDir = join(paths.backupsDir, timestamp);
+  try {
+    for (const name of (await readdir(snapshotDir)).sort()) {
+      const path = join(snapshotDir, name);
+      if (!result.backups.includes(path)) result.backups.push(path);
+    }
+  } catch { /* No backup was taken by this run. */ }
+  result.integrations[key] = {
+    status: "failed",
+    thrown: true,
+    reason: `${error.message}`,
+    code: error.code,
+    ...(error.path ? { path: error.path } : {}),
+    ...progress
+  };
+}
+
+/**
+ * Runs one write step; a thrown filesystem error is recorded on the result and `false` is returned.
+ * `progress` is a function evaluated after the failure (so it sees what is on disk then) or a plain object.
+ */
+async function guardWrite(result, { key, paths, timestamp, dryRun, progress }, action) {
+  if (dryRun) { await action(); return true; }
+  try {
+    await action();
+    return true;
+  } catch (error) {
+    if (!isFilesystemWriteError(error)) throw error;
+    let evidence = {};
+    try { evidence = (typeof progress === "function" ? await progress() : progress) ?? {}; } catch { /* Evidence is best effort. */ }
+    await recordThrownWriteFailure(result, { key, paths, timestamp, error, progress: evidence });
+    return false;
+  }
+}
+
+const readTextOrNull = async (path) => { try { return await readFile(path, "utf8"); } catch { return null; } };
+
+/**
+ * The concrete targets of an adapter whose apply threw, each with a state decided from the plan the adapter held
+ * and the file on disk: "written" (the disk holds the planned content), "not written" (it is absent when the plan
+ * says it did not exist, or identical to the pre-image: the plan's own `current`, or the backup this run took) or
+ * "possibly partial" (anything else, because the content cannot be verified). Paths are relative to the home.
+ */
+async function inspectAdapterTargets(adapter, plan, context, configBefore = null) {
+  const rel = (path) => relative(context.homeDir, path).split(sep).join("/");
+  const backupOf = async (path) => readTextOrNull(join(context.paths.backupsDir, context.timestamp, relative(context.homeDir, path).split(sep).join("__")));
+  const targets = [];
+  if (plan?.pacing?.changed && plan.pacing.path) {
+    const disk = await readTextOrNull(plan.pacing.path);
+    const state = disk === plan.pacing.next ? "written"
+      : (disk === plan.pacing.current || (disk === null && plan.pacing.current === "") ? "not written" : "possibly partial");
+    targets.push({ path: rel(plan.pacing.path), state });
+  }
+  if (plan?.configPath && plan.action !== "unchanged") {
+    const disk = await readTextOrNull(plan.configPath);
+    let state = "possibly partial";
+    if (disk === null) state = plan.exists ? "possibly partial" : "not written";
+    else {
+      const body = buildManagedBody(context, { id: adapter.id, assets: adapter.assets });
+      if (!upsertManagedSection(disk, body).changed) state = "written";
+      else if (plan.exists && (disk === configBefore || disk === await backupOf(plan.configPath))) state = "not written";
+    }
+    targets.push({ path: rel(plan.configPath), state });
+  }
+  return targets;
+}
+
+/**
+ * The state file after a failed write, classified like an adapter target: "written" (it holds the planned text),
+ * "not written" (identical to the text read before the run, or absent before and now) or "possibly partial".
+ */
+async function inspectStateFile(statePath, homeDir, evidence) {
+  const disk = await readTextOrNull(statePath);
+  const state = evidence.planned != null && disk === evidence.planned ? "written"
+    : (disk === evidence.preImage ? "not written" : "possibly partial");
+  return { targets: [{ path: relative(homeDir, statePath).split(sep).join("/"), state }] };
+}
 
 /** Raised by setup callers when a step of the installer reported failure through its returned result. */
 export class InstallFailedError extends Error {
@@ -65,7 +163,18 @@ export function collectInstallFailures(result) {
       });
       continue;
     }
-    failures.push({ key, label, state, detail, applied, notApplied: `${label} (${state}: ${detail})` });
+    const notWritten = [
+      ...(integration.targets ?? []).filter((target) => target.state === "not written").map((target) => target.path),
+      ...(integration.notWritten ?? [])
+    ];
+    failures.push({
+      key, label, state, detail, applied,
+      notApplied: `${label} (${state}: ${detail}${notWritten.length > 0 ? `; not written: ${notWritten.join(", ")}` : ""})`,
+      ...(integration.thrown ? {
+        thrown: true, code: integration.code, ...(integration.path ? { path: integration.path } : {}),
+        written: integration.written ?? [], targets: integration.targets ?? []
+      } : {})
+    });
   }
   return failures;
 }
@@ -116,10 +225,41 @@ export function describeInstallEffects(result) {
       ]
     };
   }
-  const applied = [describeHarnessApplied(result)];
+  const thrown = failures.find((failure) => failure.thrown);
+  if (thrown?.key === "writeComponents") {
+    // The component write threw part way: the files it had finished writing are named; the managed configuration
+    // was never reached.
+    return {
+      applied: thrown.written.length > 0 ? [`component files (written: ${thrown.written.join(", ")})`] : [],
+      notApplied: [thrown.notApplied, "managed harness configuration (not written)", ...(sdd ? ["SDD skills (not written)"] : [])]
+    };
+  }
+  const configsWritten = ["configsCreated", "configsUpdated", "configsRepaired"].flatMap((key) => result[key] ?? []);
+  const targetsIn = (state) => (thrown?.key === "writeAdapters" ? thrown.targets.filter((target) => target.state === state).map((target) => target.path) : []);
+  const applied = thrown?.key === "writeAdapters"
+    ? (() => {
+      const done = [...new Set([...configsWritten, ...targetsIn("written")])];
+      const partial = targetsIn("possibly partial");
+      return [
+        ...(done.length > 0 ? [`managed harness configuration (written: ${done.join(", ")})`] : []),
+        ...(partial.length > 0 ? [`managed harness configuration (possibly partial, content not verified: ${partial.join(", ")})`] : [])
+      ];
+    })()
+    : [describeHarnessApplied(result)];
   const written = [...new Set((result?.assetsRepaired ?? []).map((path) => path.split("/")[1]).filter(Boolean))];
   if (!step && written.length > 0) applied.push(`component files (installed: ${written.join(", ")})`);
   for (const failure of failures) if (failure.applied) applied.push(failure.applied);
+  if (thrown?.key === "writeAdapters") {
+    return { applied, notApplied: [...failures.map((failure) => failure.notApplied), ...(sdd ? ["SDD skills (not written)"] : [])] };
+  }
+  if (thrown?.key === "writeState") {
+    const files = (result?.integrations?.sdd?.receipt?.files ?? []).filter((file) => file.applied).length;
+    if (files > 0) applied.push(`SDD skills (${files} file(s) written)`);
+    for (const target of thrown.targets) {
+      if (target.state === "written") applied.push(`managed state (written: ${target.path})`);
+      else if (target.state === "possibly partial") applied.push(`managed state (possibly partial, content not verified: ${target.path})`);
+    }
+  }
   return { applied, notApplied: failures.map((failure) => failure.notApplied) };
 }
 
@@ -285,14 +425,20 @@ export async function installGlobalHarness({
   }
 
   const componentConflicts = [];
-  const componentFiles = await installComponentAssets({
-    packageRoot,
-    workspaceRoot,
-    paths,
-    components: targetComponents,
-    dryRun,
-    conflicts: componentConflicts
-  });
+  let componentFiles = {};
+  const componentsWritten = [];
+  const guard = { paths, timestamp, dryRun };
+  if (!(await guardWrite(result, { ...guard, key: "writeComponents", progress: () => ({ written: componentsWritten }) }, async () => {
+    componentFiles = await installComponentAssets({
+      packageRoot,
+      workspaceRoot,
+      paths,
+      components: targetComponents,
+      dryRun,
+      conflicts: componentConflicts,
+      written: componentsWritten
+    });
+  }))) return result;
   result.coreFiles.push(...Object.keys(componentFiles));
   result.assetsRepaired.push(...Object.keys(componentFiles));
   if (componentConflicts.length > 0) {
@@ -305,14 +451,16 @@ export async function installGlobalHarness({
     return result;
   }
 
-  await applyAdapterPlans({ context, targetAdapters, result });
+  if (!(await applyAdapterPlans({ context, targetAdapters, result, guard }))) return result;
   const priorSdd = await attachSddLifecycle({
     result, homeDir, packageRoot, targetAdapters, targetComponents, dryRun, priorState
   });
 
   // A run with a failed or partial step never records an installation.
   if (!dryRun && collectInstallFailures(result).length === 0) {
-    await persistGlobalState({
+    const stateEvidence = {};
+    await guardWrite(result, { ...guard, key: "writeState", progress: () => inspectStateFile(paths.statePath, homeDir, stateEvidence) }, () => persistGlobalState({
+      stateEvidence,
       paths,
       packageName,
       cliVersion,
@@ -322,7 +470,7 @@ export async function installGlobalHarness({
       componentFiles,
       backups: result.backups,
       sdd: nextSddState(priorSdd, result.integrations.sdd)
-    });
+    }));
   }
 
   return result;
@@ -399,15 +547,22 @@ export async function syncGlobalHarness({
   }
 
   const componentConflicts = [];
-  const { coreFiles, repaired, unchanged } = await repairComponentAssets({
-    packageRoot,
-    workspaceRoot,
-    paths,
-    components: targetComponents,
-    state,
-    dryRun,
-    conflicts: componentConflicts
-  });
+  let repairedAssets = null;
+  const componentsWritten = [];
+  const guard = { paths, timestamp, dryRun };
+  if (!(await guardWrite(result, { ...guard, key: "writeComponents", progress: () => ({ written: componentsWritten }) }, async () => {
+    repairedAssets = await repairComponentAssets({
+      packageRoot,
+      workspaceRoot,
+      paths,
+      components: targetComponents,
+      state,
+      dryRun,
+      conflicts: componentConflicts,
+      written: componentsWritten
+    });
+  }))) return result;
+  const { coreFiles, repaired, unchanged } = repairedAssets;
   result.coreFiles = Object.keys(coreFiles);
   result.assetsRepaired = repaired;
   result.assetsUnchanged = unchanged;
@@ -441,7 +596,13 @@ export async function syncGlobalHarness({
     }
 
     const plan = adapter.plan(context);
-    const applied = await adapter.apply(context, plan);
+    let applied;
+    const later = targetAdapters.slice(targetAdapters.indexOf(adapter) + 1)
+      .filter((entry) => driftedConfigs.has(entry.assets.configFile) || entry.needsSync?.(context))
+      .map((entry) => entry.assets.configFile);
+    const configBefore = plan?.configPath ? await readTextOrNull(plan.configPath) : null;
+    const progress = async () => ({ targets: await inspectAdapterTargets(adapter, plan, context, configBefore), notWritten: later });
+    if (!(await guardWrite(result, { ...guard, progress, key: "writeAdapters" }, async () => { applied = await adapter.apply(context, plan); }))) return result;
 
     result.backups.push(...(applied.backupPaths ?? (applied.backupPath ? [applied.backupPath] : [])));
     if (applied.action === "create") result.configsCreated.push(applied.configFile);
@@ -454,7 +615,9 @@ export async function syncGlobalHarness({
   });
 
   if (!dryRun) {
-    await persistGlobalState({
+    const stateEvidence = {};
+    await guardWrite(result, { ...guard, key: "writeState", progress: () => inspectStateFile(paths.statePath, homeDir, stateEvidence) }, () => persistGlobalState({
+      stateEvidence,
       paths,
       packageName: packageName ?? state.packageName,
       cliVersion,
@@ -465,7 +628,7 @@ export async function syncGlobalHarness({
       backups: [...(state.backups ?? []), ...result.backups],
       installedAt: state.installedAt,
       sdd: nextSddState(priorSdd, result.integrations.sdd)
-    });
+    }));
   }
 
   return result;
@@ -536,10 +699,14 @@ async function attachSddLifecycle({
   return priorSdd;
 }
 
-async function applyAdapterPlans({ context, targetAdapters, result }) {
+async function applyAdapterPlans({ context, targetAdapters, result, guard }) {
   for (const adapter of targetAdapters) {
     const plan = adapter.plan(context);
-    const applied = await adapter.apply(context, plan);
+    let applied;
+    const later = targetAdapters.slice(targetAdapters.indexOf(adapter) + 1).map((entry) => entry.assets.configFile);
+    const configBefore = plan?.configPath ? await readTextOrNull(plan.configPath) : null;
+    const progress = async () => ({ targets: await inspectAdapterTargets(adapter, plan, context, configBefore), notWritten: later });
+    if (!(await guardWrite(result, { ...guard, progress, key: "writeAdapters" }, async () => { applied = await adapter.apply(context, plan); }))) return false;
 
     result.backups.push(...(applied.backupPaths ?? (applied.backupPath ? [applied.backupPath] : [])));
 
@@ -547,9 +714,11 @@ async function applyAdapterPlans({ context, targetAdapters, result }) {
     else if (applied.action === "update") result.configsUpdated.push(applied.configFile);
     else if (applied.action === "unchanged") result.configsUnchanged.push(applied.configFile);
   }
+  return true;
 }
 
 async function persistGlobalState({
+  stateEvidence = {},
   paths,
   packageName,
   cliVersion,
@@ -561,11 +730,13 @@ async function persistGlobalState({
   installedAt,
   sdd
 }) {
+  // The text on disk before this write and the text about to be written: the evidence a failed write is judged by.
+  stateEvidence.preImage = await readTextOrNull(paths.statePath);
   const existingState = installedAt ? { installedAt } : await readGlobalState(paths.statePath);
   const adapterEntries = targetAdapters.map((adapter) => buildAdapterStateEntry(adapter, homeDir));
   const componentEntries = buildComponentStateEntries(targetComponents, targetAdapters);
 
-  await writeGlobalState(paths.statePath, createGlobalState({
+  const nextState = createGlobalState({
     packageName,
     cliVersion,
     adapters: adapterEntries,
@@ -574,5 +745,7 @@ async function persistGlobalState({
     backups,
     installedAt: existingState?.installedAt,
     sdd
-  }));
+  });
+  stateEvidence.planned = serializeGlobalState(nextState);
+  await writeGlobalState(paths.statePath, nextState);
 }

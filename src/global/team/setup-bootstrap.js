@@ -442,7 +442,8 @@ export async function runSetupBootstrap(options, {
         Object.assign(report, {
           failures: error.failures.map(failure => ({ operation: failure.label, state: failure.state, reason: failure.detail })),
           applied: progress.applied, notApplied: [...pending, ...progress.notApplied],
-          backups: error.setupOutcome?.result?.backups ?? [], recovery: installRecoveryLines(error.setupOutcome?.result)
+          backups: error.setupOutcome?.result?.backups ?? [], recovery: installRecoveryLines(error.setupOutcome?.result),
+          ...(error.setupOutcome?.historyError ? { historyError: error.setupOutcome.historyError } : {})
         });
       }
       console.log(JSON.stringify(report));
@@ -452,7 +453,11 @@ export async function runSetupBootstrap(options, {
       say(`Applied: ${progress.applied.join(', ') || 'nothing'}`);
       say(`Not applied: ${[...pending, ...progress.notApplied].join(', ') || 'nothing'}`);
       // A failure reported through the installer's receipts names its own backups and recovery.
-      if (nested) { for (const line of installRecoveryLines(error.setupOutcome?.result)) say(line); return; }
+      if (nested) {
+        for (const line of installRecoveryLines(error.setupOutcome?.result)) say(line);
+        if (error.setupOutcome?.historyError) say(`The history entry could not be written: ${error.setupOutcome.historyError}`);
+        return;
+      }
       say('Managed config files that already existed were backed up before they were changed (~/.harness/backups); restore a snapshot with: kairo rollback');
       say('Nothing was deleted and no key was stored. Run kairo setup again: it repairs only what is still missing.');
     }

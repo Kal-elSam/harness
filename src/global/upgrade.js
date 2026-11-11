@@ -109,7 +109,7 @@ export async function runHarnessUpgrade({
     // No confirmation can be asked and a skipped question is never consent: the apply is not called. The failure is
     // reported from the read-only plan, which names the same conflicts.
     const plan = await updateGlobalHarness({ packageRoot, packageName, cliVersion, homeDir, workspaceRoot, dryRun: true });
-    const failures = collectInstallFailures(plan).filter((failure) => failure.key === "components");
+    const failures = collectInstallFailures(plan).filter((failure) => failure.key === "components" || failure.thrown);
     return {
       ...(failures.length > 0 ? {} : { cancelled: true }),
       dryRun: failures.length === 0,
@@ -173,7 +173,7 @@ export async function runHarnessUpgrade({
 
   // A step that reported failure through the returned result (a linked component) makes the upgrade failed: the
   // caller reports it, records it as failed and exits non-zero. A preview never fails this way.
-  const failures = preview ? [] : collectInstallFailures(result).filter((failure) => failure.key === "components");
+  const failures = preview ? [] : collectInstallFailures(result).filter((failure) => failure.key === "components" || failure.thrown);
 
   return {
     dryRun: preview,

@@ -113,9 +113,10 @@ async function writeComponentFile(rootDir, destinationPath, content) {
 /**
  * `conflicts` is an optional output list: one `{ component, path }` entry per symbolic link found on the way to a
  * component file. A component with a link is not written at all; the other components are installed as before.
+ * `written` is an optional output list of the component files written so far (it survives a write that throws).
  */
 export async function installComponentAssets({
-  packageRoot, workspaceRoot = null, paths, components, dryRun = false, conflicts = []
+  packageRoot, workspaceRoot = null, paths, components, dryRun = false, conflicts = [], written = []
 }) {
   const coreFiles = {};
 
@@ -127,6 +128,7 @@ export async function installComponentAssets({
       component,
       dryRun,
       conflicts,
+      written,
       shouldRepair: () => true
     });
     Object.assign(coreFiles, installed);
@@ -142,7 +144,8 @@ export async function repairComponentAssets({
   components,
   state,
   dryRun = false,
-  conflicts = []
+  conflicts = [],
+  written = []
 }) {
   const coreFiles = { ...state?.coreFiles };
   const repaired = [];
@@ -156,6 +159,7 @@ export async function repairComponentAssets({
       component,
       dryRun,
       conflicts,
+      written,
       shouldRepair: async (relativePath, destinationPath, templateContent) => {
         const expectedHash = hashBuffer(templateContent);
 
@@ -191,6 +195,7 @@ async function installComponentFiles({
   component,
   dryRun,
   conflicts,
+  written = [],
   shouldRepair
 }) {
   const templateDir = resolveComponentTemplateDir(component, { packageRoot, workspaceRoot });
@@ -221,6 +226,8 @@ async function installComponentFiles({
     if (!dryRun) {
       try {
         await writeComponentFile(paths.root, destinationPath, content);
+        // `written` is an optional output list of the files this run wrote, kept even when a later write throws.
+        written.push(relativePath);
       } catch (error) {
         // A link found at the last check: this component stops with the same conflict as the first check.
         if (!(error instanceof ComponentLinkConflict)) throw error;

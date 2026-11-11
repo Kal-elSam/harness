@@ -97,18 +97,35 @@ function buildInstallFailureJson(result, failures) {
   };
 }
 
-function reportInstallFailure({ command, result, failures, json }) {
+/**
+ * Records a history entry. On a failed run a history write error must not hide the failure report: it is returned
+ * as text for the report to mention. On any other run it throws as before.
+ */
+async function recordHistoryUnlessFailed(failing, record) {
+  try {
+    await record();
+    return null;
+  } catch (error) {
+    if (!failing) throw error;
+    return error?.message ?? String(error);
+  }
+}
+
+const historyErrorLine = (historyError) => `The history entry could not be written: ${historyError}`;
+
+function reportInstallFailure({ command, result, failures, json, historyError = null }) {
   const { applied, notApplied } = describeInstallEffects(result);
   process.exitCode = 1;
   if (json) {
     const { ok, status, ...rest } = buildInstallFailureJson(result, failures);
-    printJson({ ok, status, command, ...rest });
+    printJson({ ok, status, command, ...rest, ...(historyError ? { historyError } : {}) });
     return;
   }
   console.log(`${command} failed: ${failures.map((failure) => failure.label).join(", ")}`);
   console.log(`Applied: ${applied.join(", ") || "nothing"}`);
   console.log(`Not applied: ${notApplied.join(", ") || "nothing"}`);
   for (const line of installRecoveryLines(result)) console.log(line);
+  if (historyError) console.log(historyErrorLine(historyError));
 }
 
 export async function runGlobalSetup(options, packageManifest, packageRoot) {
@@ -140,8 +157,9 @@ export async function runGlobalSetup(options, packageManifest, packageRoot) {
   const failures = options.dryRun || outcome.cancelled ? [] : collectInstallFailures(outcome.result);
 
   // A run stopped by the preflight wrote nothing, not even a history line.
+  let historyError = null;
   if (!(failures.length > 0 && blockedBeforeWrite(outcome.result))) {
-    await recordSetupHistory(homeDir, {
+    historyError = await recordHistoryUnlessFailed(failures.length > 0, () => recordSetupHistory(homeDir, {
       cliVersion: packageManifest.version,
       options,
       outcome,
@@ -149,15 +167,18 @@ export async function runGlobalSetup(options, packageManifest, packageRoot) {
       packageRoot,
       workspaceRoot: options.cwd,
       failures
-    });
+    }));
   }
 
   if (outcome.cancelled) return outcome;
 
   if (failures.length > 0) {
     // The guided and yes-flag flows report the failure themselves, with the steps they did not reach.
-    if (options.deferFailureReport === true) process.exitCode = 1;
-    else reportInstallFailure({ command: "setup", result: outcome.result, failures, json: options.json === true });
+    if (options.deferFailureReport === true) {
+      // The caller prints the failure report; the history error travels with the outcome and is printed after it.
+      process.exitCode = 1;
+      if (historyError) outcome.historyError = historyError;
+    } else reportInstallFailure({ command: "setup", result: outcome.result, failures, json: options.json === true, historyError });
     throw new InstallFailedError(failures, outcome);
   }
 
@@ -208,14 +229,14 @@ export async function runGlobalSync(options, packageManifest, packageRoot) {
     interactive: options.interactive
   });
 
-  await recordSyncHistory(homeDir, {
+  const historyError = await recordHistoryUnlessFailed(outcome.action === "failed", () => recordSyncHistory(homeDir, {
     cliVersion: packageManifest.version,
     options,
     outcome,
     checksBefore,
     packageRoot,
     workspaceRoot: options.cwd
-  });
+  }));
 
   // A linked component makes the sync failed: the failure is reported with what was and was not updated, the exit
   // code is non-zero and no success line is printed (the same diagnostic as setup, from the same result).
@@ -226,11 +247,11 @@ export async function runGlobalSync(options, packageManifest, packageRoot) {
       const { backups: backupsOfRun, ...failure } = buildInstallFailureJson(outcome.result, outcome.failures);
       printJson(buildControlPlaneJson(outcome.report, {
         cliVersion: packageManifest.version,
-        extras: { ...buildSyncJsonExtras(outcome), ...failure, backupsOfRun }
+        extras: { ...buildSyncJsonExtras(outcome), ...failure, backupsOfRun, ...(historyError ? { historyError } : {}) }
       }));
     } else {
       console.log(commandHeader("sync — converge local AI ecosystem"));
-      reportInstallFailure({ command: "sync", result: outcome.result, failures: outcome.failures, json: false });
+      reportInstallFailure({ command: "sync", result: outcome.result, failures: outcome.failures, json: false, historyError });
     }
     throw new InstallFailedError(outcome.failures, outcome);
   }
@@ -298,14 +319,14 @@ export async function runGlobalUpgrade(options, packageManifest, packageRoot) {
     interactive: options.interactive
   });
 
-  await recordUpgradeHistory(homeDir, {
+  const historyError = await recordHistoryUnlessFailed(outcome.failures?.length > 0, () => recordUpgradeHistory(homeDir, {
     cliVersion: packageManifest.version,
     options,
     outcome,
     checksBefore,
     packageRoot,
     workspaceRoot: options.cwd
-  });
+  }));
 
   if (outcome.cancelled) {
     console.log(commandHeader("upgrade — preview or apply managed ecosystem updates"));
@@ -316,7 +337,7 @@ export async function runGlobalUpgrade(options, packageManifest, packageRoot) {
   // A linked component makes the upgrade failed: no "Applied upgrade" line, a non-zero exit, the operation named.
   if (outcome.failures?.length > 0) {
     if (options.json !== true) console.log(commandHeader("upgrade — preview or apply managed ecosystem updates"));
-    reportInstallFailure({ command: "upgrade", result: outcome.result, failures: outcome.failures, json: options.json === true });
+    reportInstallFailure({ command: "upgrade", result: outcome.result, failures: outcome.failures, json: options.json === true, historyError });
     throw new InstallFailedError(outcome.failures, outcome);
   }
 

@@ -115,7 +115,25 @@ export async function applySddConfigure({
     sessionRefreshRequired: appliedCount > 0 || personaChanged, persisted: false
   };
 
-  const saved = await saveReceipt(receipt, { homeDir });
+  let saved;
+  try {
+    saved = await saveReceipt(receipt, { homeDir });
+  } catch (error) {
+    if (typeof error?.code !== "string" || !/^E[A-Z0-9]+$/.test(error.code)) throw error;
+    // The receipt could not be written: the step fails with the same shape as a failed materialization, so the
+    // report names the files already applied and the recovery lines, instead of a raw error.
+    const unsaved = {
+      ...receipt, ok: false, partial: appliedCount > 0, persisted: false,
+      failed: receipt.failed ?? { skillId: null, destinationPath: error.path ?? null, error: `SDD receipt could not be written: ${error.message}` }
+    };
+    return {
+      ...planned, persona: personaTransition.persona, personaActive: receipt.personaActive,
+      personaTransition, dryRun: false, executes: true, writes: appliedCount > 0,
+      applied: false, cancelled: false,
+      sessionRefreshRequired: receipt.sessionRefreshRequired,
+      receipt: unsaved, receiptPath: null
+    };
+  }
   return {
     ...planned, persona: personaTransition.persona, personaActive: receipt.personaActive,
     personaTransition, dryRun: false, executes: true, writes: appliedCount > 0,

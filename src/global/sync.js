@@ -106,7 +106,7 @@ export async function runHarnessSync({
     // No confirmation can be asked and a skipped question is never consent: the apply is not called. The failure is
     // reported from the read-only plan, which names the same conflicts.
     const plan = await updateGlobalHarness({ packageRoot, packageName, cliVersion, homeDir, workspaceRoot, dryRun: true });
-    const failures = collectInstallFailures(plan).filter((failure) => failure.key === "components");
+    const failures = collectInstallFailures(plan).filter((failure) => failure.key === "components" || failure.thrown);
     if (failures.length > 0) return { action: "failed", wrote: false, result: plan, report: preReport, failures };
     return { action: "cancelled", wrote: false, result: null, report: preReport };
   }
@@ -137,7 +137,7 @@ export async function runHarnessSync({
     : await buildStatusReport(homeDir, { packageRoot, workspaceRoot });
 
   // A linked component makes the sync failed: never "repaired", with the operation named for the caller.
-  const failures = dryRun ? [] : collectInstallFailures(result).filter((failure) => failure.key === "components");
+  const failures = dryRun ? [] : collectInstallFailures(result).filter((failure) => failure.key === "components" || failure.thrown);
   if (failures.length > 0) {
     return { action: "failed", wrote: !blockedBeforeWrite(result), result, report, failures };
   }
