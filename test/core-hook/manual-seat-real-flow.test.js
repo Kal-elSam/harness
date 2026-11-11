@@ -35,10 +35,8 @@ test('R1/R2: under an effective contract a linked Quality Lead launch on that se
   assert.deepEqual(undeclared.credit, { selection: 'none', independence: 'none' });
 });
 
-test('F1 on the real state: once real evidence exists for the model in that role the label goes away and P12 applies; without it, P12u again', async t => {
-  const w = await realFlowWorld(t, { assignments: ASSIGN });
-  await w.writer('codex', 'cx-lead');
-  assert.equal((await w.decide('kairo-quality-lead', { originalProvider: 'claude', ...DECLARED })).row, 'P12u');
+/** Real owned evidence that verifies claude-haiku-5-5 in Quality Lead, written to the persistent store the route and the launch read. */
+async function verifyQualityLeadModel(w) {
   const probe = currentProbeForRole('Quality Lead');
   const attempt = { adapterId: 'claude', modelId: 'claude-haiku-5-5', accountKey: 'default', role: probe.role, probeId: probe.probeId, probeVersion: probe.probeVersion,
     validatorId: probe.validatorId, validatorVersion: probe.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge' };
@@ -46,6 +44,14 @@ test('F1 on the real state: once real evidence exists for the model in that role
   const store = await createPersistentRoleAptitudeEvidenceStore({ homeDir: w.h.home });
   store.recordAttempt(attempt);
   await store.flush();
+}
+
+test('F1 on the real state: once real evidence exists for the model in that role the label goes away and P12 applies; without it, P12u again', async t => {
+  const w = await realFlowWorld(t, { assignments: ASSIGN });
+  await w.writer('codex', 'cx-lead');
+  assert.equal((await w.decide('kairo-quality-lead', { originalProvider: 'claude', ...DECLARED })).row, 'P12u');
+  assert.equal((await w.route('Quality Lead')).capability, 'unverified', 'before the evidence the cached route labels the seat');
+  await verifyQualityLeadModel(w);
   const route = await w.route('Quality Lead');
   assert.equal(route.decision, 'ROUTED');
   assert.equal(route.capability, undefined, 'verified by real evidence: no unverified label');
@@ -112,21 +118,61 @@ test('R3 pilot on the real state: no contract, the generated agent explorer on t
   for (const row of ledger) assert.deepEqual(markers(row), MARKED, `ledger ${row.source}`);
 });
 
-test('R1 on the real state through team exec: the P12u review runs and its ledger and trace rows carry the markers; the same exec without the seat acknowledgement does not', async t => {
-  const w = await realFlowWorld(t, { assignments: ASSIGN });
-  await w.writer('codex', 'cx-lead');
+/** One real team exec of the linked Quality Lead review on claude-haiku-5-5, with a stubbed spawn. Returns the exit code and the spawn count. */
+async function execQualityLead(w) {
   const { runTeamExecCli } = await import('../../src/global/team/team-exec.js');
-  const spawns = [];
-  const deps = { homeDir: w.h.home, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('Review it.\nKairo-Task-Id: task-1\n')], stderr: { write() {} }, stdout: { write() {} },
+  const spawns = [], errs = [];
+  const deps = { homeDir: w.h.home, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('Review it.\nKairo-Task-Id: task-1\n')], stderr: { write: m => errs.push(String(m)) }, stdout: { write() {} },
     spawn: (command) => { spawns.push(command); const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); setImmediate(() => c.emit('close', 0, null)); return c; } };
   const code = await runTeamExecCli({ provider: 'claude', model: 'claude-haiku-5-5', role: 'Quality Lead', cwd: w.h.root }, deps);
-  assert.equal(code, 0);
-  assert.equal(spawns.length, 1);
-  const launch = (await rowsOf(w.ledgerPath)).filter(r => r.source === 'launch' && r.modelId === 'claude-haiku-5-5');
+  return { code, spawns: spawns.length, ...(code ? { errs } : {}) };
+}
+const execLaunchRows = async w => (await rowsOf(w.ledgerPath)).filter(r => r.source === 'launch' && r.modelId === 'claude-haiku-5-5');
+const execTraceRows = async w => (await rowsOf(routingTracePath(w.h.home, w.h.root))).filter(r => r.source === 'exec');
+const NO_MARKS = { override: undefined, capabilityUsed: undefined };
+
+test('R1 on the real state through team exec: the P12u review runs and its ledger and trace rows carry the markers', async t => {
+  const w = await realFlowWorld(t, { assignments: ASSIGN });
+  await w.writer('codex', 'cx-lead');
+  const ran = await execQualityLead(w);
+  assert.deepEqual(ran, { code: 0, spawns: 1 });
+  const launch = await execLaunchRows(w);
   assert.equal(launch.length, 1);
   assert.deepEqual(markers(launch[0]), MARKED);
   assert.equal(launch[0].launchClass, 'operational');
-  for (const row of (await rowsOf(routingTracePath(w.h.home, w.h.root))).filter(r => r.source === 'exec')) { assert.deepEqual(markers(row), MARKED); assert.equal(traceRowDeclaresCredit(row), false); }
+  const traces = await execTraceRows(w);
+  assert.ok(traces.length >= 1);
+  for (const row of traces) { assert.deepEqual(markers(row), MARKED); assert.equal(traceRowDeclaresCredit(row), false); }
+});
+
+test('R1 on the real state through team exec (no contract): once real owned evidence verifies the model, the exec ledger and trace rows do not say unverified', async t => {
+  const w = await realFlowWorld(t, { assignments: ASSIGN, contract: false });
+  await verifyQualityLeadModel(w);
+  await w.refreshRouting();
+  const route = await w.route('Quality Lead');
+  assert.equal(route.capability, undefined, 'verified by real evidence: no unverified label');
+  const ran = await execQualityLead(w);
+  assert.equal(ran.code, 0, JSON.stringify(ran));
+  assert.equal(ran.spawns, 1);
+  const launch = await execLaunchRows(w);
+  assert.equal(launch.length, 1);
+  assert.deepEqual(markers(launch[0]), NO_MARKS, JSON.stringify(launch[0]));
+  const traces = await execTraceRows(w);
+  assert.ok(traces.length >= 1);
+  for (const row of traces) { assert.notEqual(row.capabilityUsed, 'unverified', JSON.stringify(row).slice(0, 300)); assert.notEqual(row.override, true); }
+});
+
+test('R2 on the real state through team exec: a manual seat with no acknowledgement is claimed by nobody: the exec rows carry no markers', async t => {
+  const w = await realFlowWorld(t, { assignments: ASSIGN, contract: false });
+  const strategy = await w.strategy();
+  const { writeProjectStrategy } = await import('../../src/global/team/project-strategy-store.js');
+  await writeProjectStrategy(w.h.home, w.h.root, { ...strategy, projectTeam: strategy.projectTeam.map(seat => seat.role === 'Quality Lead' ? { ...seat, overrideEvidence: { ...seat.overrideEvidence, capabilityAcknowledged: false } } : seat) });
+  const ran = await execQualityLead(w);
+  assert.equal(ran.code, 0, JSON.stringify(ran));
+  assert.equal(ran.spawns, 1);
+  assert.equal((await execLaunchRows(w)).length, 1);
+  for (const row of await execLaunchRows(w)) assert.deepEqual(markers(row), NO_MARKS, JSON.stringify(row));
+  for (const row of await execTraceRows(w)) assert.notEqual(row.capabilityUsed, 'unverified');
 });
 
 test('R4: kairo team route --json prints the unverified label and the manual flag for the assigned seat, from the real cache', async t => {

@@ -9,7 +9,8 @@ import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
 import { readProjectStrategy } from './project-strategy-store.js';
-import { isCapabilityAcknowledged } from '../intelligence/role-aptitude-selection.js';
+import { isCapabilityAcknowledged, isRoleCapabilityVerified } from '../intelligence/role-aptitude-selection.js';
+import { createPersistentRoleAptitudeEvidenceStore } from '../intelligence/role-aptitude-evidence.js';
 import { readUsageSamples } from '../observability/usage-samples.js';
 import { hasIdentity, identityFields, identityLabel, inferProvider } from './model-identity.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
@@ -73,15 +74,36 @@ function launchFacts(record) {
 
 /**
  * True when the approved team seats `role` with exactly this provider and model as a manual assignment acknowledged as capability unverified
- * (the one record the seat itself holds). Read from the approved team at the moment of the call; a read failure is false.
+ * AND that capability is still unverified now: the markers come from the current qualification, never from the acknowledgement alone.
+ * Once real owned evidence verifies the model for the role the launch is a verified one and carries no marker.
+ * Read from the approved team at the moment of the call; a read failure is false.
  */
 export async function acknowledgedSeatLaunch(homeDir, projectRoot, { role, adapterId, modelId }) {
   try {
     const strategy = await readProjectStrategy(homeDir, projectRoot);
     if (strategy?.status !== 'active' || !role) return false;
-    const seat = (strategy.projectTeam ?? []).find(entry => entry.role === roleIdsOnRead(role)[0]);
-    return isCapabilityAcknowledged(seat) && seat.model.adapterId === adapterId && seat.model.modelId === modelId;
+    const roleId = roleIdsOnRead(role)[0];
+    const seat = (strategy.projectTeam ?? []).find(entry => entry.role === roleId);
+    if (!(isCapabilityAcknowledged(seat) && seat.model.adapterId === adapterId && seat.model.modelId === modelId)) return false;
+    return await seatCapabilityUnverified(homeDir, projectRoot, seat, roleId);
   } catch { return false; }
+}
+
+/**
+ * The seat's capability as the route reads it: same predicate, same inputs (persistent owned evidence under the default account, the evidence
+ * of the seat's decision) and the same evidence-model join over the routing cache (project-router resolveRoute). Without a readable cache the
+ * seat stays an unscored candidate (the acknowledgement exists because it is one), so evidence alone can still verify it.
+ */
+async function seatCapabilityUnverified(homeDir, projectRoot, seat, role) {
+  const { readRoutingInputCache } = await import('./routing-input-cache.js');
+  const cache = await readRoutingInputCache(homeDir, projectRoot);
+  const isSeatModel = candidate => candidate?.adapterId === seat.model.adapterId && candidate?.modelId === seat.model.modelId;
+  const catalog = [...(cache?.models ?? []), ...(cache?.roles?.[role]?.pool ?? []), seat.model];
+  const unscoredKnown = Array.isArray(cache?.unscoredModels) ? cache.unscoredModels.some(isSeatModel)
+    : cache ? seat.overrideEvidence?.evidenceStatus === 'unscored' : true;
+  const evidenceModel = catalog.find(row => isSeatModel(row) && row.evidenceStatus) ?? (unscoredKnown ? { ...seat.model, evidenceStatus: 'unscored' } : seat.model);
+  const store = await createPersistentRoleAptitudeEvidenceStore({ homeDir });
+  return !isRoleCapabilityVerified(evidenceModel, role, { store, accountKey: 'default', evidence: seat.decisionEvidence?.ownedEvidence });
 }
 
 /** The markers of the launch row of the same execution: fixed at admission, never recomputed. Empty when that launch carried none. */

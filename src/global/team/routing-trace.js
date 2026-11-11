@@ -2,7 +2,7 @@ import { mkdir, open, readFile, rmdir, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { launchLedgerPath, readExhaustionMarkers } from './launch-ledger.js';
+import { launchLedgerPath, readExhaustionMarkers, acknowledgedSeatLaunch } from './launch-ledger.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
@@ -237,6 +237,8 @@ async function launchedThroughAcknowledgedSeat(home, root, row, catalog = null) 
     const role = roleIdsOnRead(named)[0];
     const seat = (strategy.projectTeam ?? []).find(entry => entry.role === role);
     if (!(isCapabilityAcknowledged(seat) && seat.model.adapterId === row.selectedProvider && seat.model.modelId === row.selectedModel)) return null;
+    // Acknowledged is not enough: the markers need the capability to be unverified now (the one shared rule of the ledger).
+    if (!await acknowledgedSeatLaunch(home, root, { role: named, adapterId: row.selectedProvider, modelId: row.selectedModel })) return null;
     // A host-file pick for this role that names another model was ignored by the route; the row says which one.
     let hostPickIgnored = null;
     try {

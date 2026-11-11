@@ -108,12 +108,16 @@ export async function realFlowWorld(t, { assignments = [['Technical Lead', 'cx-l
   // from the same intelligence the harness holds: no scored model, the unscored identities, and the approved team.
   const { routingCacheInputs } = await import('../../src/global/team/service.js');
   const { writeRoutingInputCache } = await import('../../src/global/team/routing-input-cache.js');
-  const { createRoleAptitudeEvidenceStore } = await import('../../src/global/intelligence/role-aptitude-evidence.js');
+  const { createPersistentRoleAptitudeEvidenceStore } = await import('../../src/global/intelligence/role-aptitude-evidence.js');
   const { loadProjectRoleCatalog } = await import('../../src/global/intelligence/role-catalog.js');
-  const approved = await readStrategy(h.home, h.root);
-  const routing = await writeRoutingInputCache(h.home, h.root, routingCacheInputs({ strategy: approved, teamSelectionPool: h.modelIntelligence.manualSelectionScoredPool, eligibility: h.modelIntelligence.eligibility,
-    registry: h.modelIntelligence.registry, ownedEvidenceStore: createRoleAptitudeEvidenceStore(), accountKey: 'default', roleCatalog: loadProjectRoleCatalog({ projectRoot: h.root }),
-    modelEntitlement: {}, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } }, scoredAll: h.modelIntelligence.scoredAll, unscoredModels: h.modelIntelligence.unscoredModels, now: Date.now() }));
+  // The real routing refresh: also run again by a test after the evidence changes, as the product does after a probe.
+  const refreshRouting = async () => {
+    const approved = await readStrategy(h.home, h.root);
+    return writeRoutingInputCache(h.home, h.root, routingCacheInputs({ strategy: approved, teamSelectionPool: h.modelIntelligence.manualSelectionScoredPool, eligibility: h.modelIntelligence.eligibility,
+      registry: h.modelIntelligence.registry, ownedEvidenceStore: await createPersistentRoleAptitudeEvidenceStore({ homeDir: h.home }), accountKey: 'default', roleCatalog: loadProjectRoleCatalog({ projectRoot: h.root }),
+      modelEntitlement: {}, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } }, scoredAll: h.modelIntelligence.scoredAll, unscoredModels: h.modelIntelligence.unscoredModels, now: Date.now() }));
+  };
+  const routing = await refreshRouting();
   const { admissionContractPath } = await import('../../src/global/team/admission-contract.js');
   const { launchLedgerPath, appendLaunchRecord } = await import('../../src/global/team/launch-ledger.js');
   const { readTeamRoute } = await import('../../src/global/team/routing-input-cache.js');
@@ -129,7 +133,7 @@ export async function realFlowWorld(t, { assignments = [['Technical Lead', 'cx-l
   const { tmpdir } = await import('node:os');
   const tmp = join(h.home, 'tmp'); await mkdir(tmp, { recursive: true });
   const dirs = { root: await realpath(tmpdir()), home: h.home, harness: h.home, tmp, project: h.root };
-  return { h, dirs, routing, models, unscored, strategy: () => readStrategy(h.home, h.root), ledgerPath: launchLedgerPath(h.home, h.root),
+  return { h, dirs, routing, refreshRouting, models, unscored, strategy: () => readStrategy(h.home, h.root), ledgerPath: launchLedgerPath(h.home, h.root),
     route: role => readTeamRoute({ role, cwd: h.root, homeDir: h.home, admissionContract: 1 }),
     /** Another provider wrote for task-1 (a Builder launch row), as in matrixWorld. */
     writer: async (adapterId, modelId) => { const row = { role: 'Builder', agent: 'Builder', adapterId, modelId, taskId: 'task-1', executionId: `exec-0000-${String(++n).padStart(6, '0')}` };
