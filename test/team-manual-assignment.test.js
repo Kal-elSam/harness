@@ -63,7 +63,7 @@ async function assignBoth(h) {
   await assign(h, 'Quality Lead', 'cl-review', { yes: true });
 }
 const ack = (role, model, extra = {}) => ({ role, model, assignmentState: 'ready', assignmentSource: 'override', fallback: null,
-  overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { adapterId: model.adapterId, modelId: model.modelId } }, ...extra });
+  overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role, adapterId: model.adapterId, modelId: model.modelId } }, ...extra });
 
 // ---- R1 ------------------------------------------------------------------------------------------------------------
 
@@ -136,7 +136,7 @@ test('MA30-A R2: preview and apply say capability is unverified, and the record 
   assert.match(applied.output, words);
   const entry = seat(await h.strategy(), 'Technical Lead');
   assert.equal(entry.overrideEvidence.capabilityAcknowledged, true);
-  assert.deepEqual(entry.overrideEvidence.acknowledgedModel, { adapterId: 'codex', modelId: 'cx-lead' });
+  assert.deepEqual(entry.overrideEvidence.acknowledgedModel, { role: 'Technical Lead', adapterId: 'codex', modelId: 'cx-lead' });
   assert.equal(isCapabilityAcknowledged(entry), true);
   assert.equal(seat(await h.strategy(), 'Quality Lead').overrideEvidence, null, 'only the assigned role');
 });
@@ -146,7 +146,7 @@ test('MA30-A R2: a different model replaces the record, resetting the seat remov
   await assign(h, 'Technical Lead', 'cx-lead', { yes: true });
   await assign(h, 'Technical Lead', 'cx-test', { yes: true });
   const entry = seat(await h.strategy(), 'Technical Lead');
-  assert.deepEqual(entry.overrideEvidence.acknowledgedModel, { adapterId: 'codex', modelId: 'cx-test' });
+  assert.deepEqual(entry.overrideEvidence.acknowledgedModel, { role: 'Technical Lead', adapterId: 'codex', modelId: 'cx-test' });
   assert.equal(isCapabilityAcknowledged({ ...entry, model: { ...entry.model, modelId: 'cx-lead' } }), false);
   const reset = resetProjectTeamAssignment(await h.strategy(), 'Technical Lead');
   assert.equal(seat(reset, 'Technical Lead').overrideEvidence, null);
@@ -155,7 +155,7 @@ test('MA30-A R2: a different model replaces the record, resetting the seat remov
   assert.equal(seat(verified, 'Quality Lead').overrideEvidence.capabilityAcknowledged, undefined, 'a model with an evaluation needs no acknowledgement');
 });
 
-test('MA30-A R2: approval, rebuild and setup never write an acknowledgement for a seat the user did not assign', async t => {
+test('MA30-A R2: rebuild and approval keep the user record and write no acknowledgement for a seat the user did not assign', async t => {
   const h = await noAaHome(t);
   await assign(h, 'Technical Lead', 'cx-lead', { yes: true });
   await h.run('rebuild', { yes: true });
@@ -166,6 +166,23 @@ test('MA30-A R2: approval, rebuild and setup never write an acknowledgement for 
   await h.run('approve', { yes: true });
   assert.deepEqual(Object.keys(seat(await h.strategy(), 'Technical Lead').overrideEvidence).sort(),
     ['accessMode', 'acknowledgedModel', 'available', 'capabilityAcknowledged', 'entitlement', 'entitlementReason', 'evidenceStatus', 'roleEvaluation']);
+});
+
+test('MA30-A R2: the setup read and plan operations seat no unscored model and write no acknowledgement', async t => {
+  const h = await noAaHome(t);
+  const before = [await tree(h.home), await tree(h.root)];
+  const setup = await h.ops.setup();
+  assert.equal(setup.strategyStatus, 'draft');
+  const plan = await h.ops.planSetup({ action: 'run_analysis', analyzerKey: 'codex::cx-lead' });
+  assert.equal(plan.decision, 'READY');
+  const approval = await h.ops.planSetup({ action: 'approve_team' });
+  assert.equal(approval.decision, 'READY');
+  assert.deepEqual([await tree(h.home), await tree(h.root)], before, 'nothing is written');
+  const draft = await h.strategy();
+  assert.ok(draft.projectTeam.every(entry => entry.model === null && entry.overrideEvidence === null));
+  // Re-running the analysis the setup recommends (a real write) forms the same blocked seats: it never acknowledges anything.
+  await h.ops.runAnalysis({ confirmationTarget: plan.confirmationTarget });
+  assert.ok((await h.strategy()).projectTeam.every(entry => entry.model === null && !entry.overrideEvidence));
 });
 
 // ---- R3 ------------------------------------------------------------------------------------------------------------
@@ -310,7 +327,7 @@ test('MA30-A R6: an acknowledged seat routes to exactly its model, with the unve
   const plain = routeOf([{ ...ack('Technical Lead', LEAD), overrideEvidence: { accessMode: 'automatic' } }], { pool: [sc('codex-alt', 'codex')] });
   assert.notEqual(plain.model?.modelId, 'cx-lead', 'without the acknowledgement an unverified model is still replaced or refused');
   assert.equal(plain.capability, undefined);
-  const forged = routeOf([ack('Technical Lead', { ...LEAD, modelId: 'cx-other' }, { overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { adapterId: 'codex', modelId: 'cx-lead' } } })],
+  const forged = routeOf([ack('Technical Lead', { ...LEAD, modelId: 'cx-other' }, { overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Technical Lead', adapterId: 'codex', modelId: 'cx-lead' } } })],
     { models: [...ROUTE_MODELS, un('cx-other')] });
   assert.notEqual(forged.model?.modelId, 'cx-other', 'the record covers only the model it names');
 });
@@ -436,7 +453,7 @@ async function matrixWithAcknowledgedSeat(label) {
   const { readProjectStrategy: read } = await import('../src/global/team/project-strategy-store.js');
   const strategy = await read(w.dirs.harness, w.dirs.project);
   await writeProjectStrategy(w.dirs.harness, w.dirs.project, { ...strategy, projectTeam: strategy.projectTeam.map(entry => ({ ...entry,
-    assignmentSource: 'override', overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { adapterId: 'codex', modelId: 'ql-unscored' } } })) });
+    assignmentSource: 'override', overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Quality Lead', adapterId: 'codex', modelId: 'ql-unscored' } } })) });
   await w.writeCache({ models: [QL_MODEL], roles: { 'Quality Lead': { pool: [QL_MODEL] } } });
   return w;
 }
@@ -497,7 +514,7 @@ test('MA30-A regression: carry-over passes an acknowledgement only when the prev
   const model = { adapterId: 'codex', modelId: 'cx-lead', candidateKey: 'codex::cx-lead' };
   const carried = carryOverOverrides(rebuilt, { projectTeam: [ack('Technical Lead', model)] });
   assert.equal(isCapabilityAcknowledged(carried.projectTeam[0]), true);
-  const forged = carryOverOverrides(rebuilt, { projectTeam: [{ ...ack('Technical Lead', model), overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { adapterId: 'codex', modelId: 'other' } } }] });
+  const forged = carryOverOverrides(rebuilt, { projectTeam: [{ ...ack('Technical Lead', model), overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Technical Lead', adapterId: 'codex', modelId: 'other' } } }] });
   assert.equal(isCapabilityAcknowledged(forged.projectTeam[0]), false);
   assert.equal(forged.projectTeam[0].overrideEvidence.capabilityAcknowledged, undefined);
   const plain = carryOverOverrides(rebuilt, { projectTeam: [{ ...ack('Technical Lead', model), overrideEvidence: { accessMode: 'automatic' } }] });
@@ -515,4 +532,160 @@ test('MA30-A invariant: an unscored model can never hold an authority seat, by p
   assert.equal(refused.result.code, 'candidate_unavailable');
   assert.match(refused.output, /Frontier Authority needs a frontier model and cx-lead has no capability evaluation, so it cannot hold this seat; nothing was changed\./);
   assert.equal(seat(await h.strategy(), 'Frontier Authority').model, null);
+});
+
+
+// ---- Review blockers F1 to F5 ----------------------------------------------------------------------------------------------
+
+const rekey = (strategy, from, to) => ({ ...strategy, activeRoles: [...(strategy.activeRoles ?? []).filter(r => r !== from), to],
+  projectTeam: strategy.projectTeam.map(entry => entry.role === from ? { ...entry, role: to } : entry) });
+
+test('MA30-A F1: the acknowledgement belongs to the role it was given for; re-keyed to another role, all three gates refuse it', async t => {
+  const h = await noAaHome(t);
+  await assignBoth(h);
+  await assign(h, 'Explorer', 'cx-test', { yes: true });
+  const strategy = await h.strategy();
+  const original = seat(strategy, 'Explorer');
+  assert.equal(original.overrideEvidence.acknowledgedModel.role, 'Explorer');
+  assert.equal(isCapabilityAcknowledged(original), true, 'the original seat passes');
+  assert.equal(isCapabilityAcknowledged({ ...original, role: 'Documenter' }), false, 'same provider and model, other role');
+  assert.equal(isCapabilityAcknowledged({ ...original, model: { ...original.model, modelId: 'cx-other' } }), false, 'same role, other model');
+  const models = [{ adapterId: 'codex', modelId: 'cx-test', evidenceStatus: 'unscored' }];
+  const gate = entry => { try { assertCompatibleProjectTeam({ projectTeam: [entry] }, models, null, null, 'default', ['codex']); return null; } catch (error) { return error.code; } };
+  assert.equal(gate(original), null);
+  assert.equal(gate({ ...original, role: 'Documenter' }), 'capability_unverified');
+  const moved = rekey(strategy, 'Explorer', 'Documenter');
+  await writeProjectStrategy(h.home, h.root, moved);
+  const approval = await h.service.approveProjectStrategy({ cwd: h.root });
+  assert.equal(approval.ok, false);
+  assert.match(approval.reasons.join('\n'), /Documenter: capability_unverified/);
+  const route = routeOf([seat(moved, 'Documenter')], { role: 'Documenter', models: [un('cx-test'), sc('codex-alt', 'codex')] });
+  assert.notEqual(route.model?.modelId, 'cx-test');
+  assert.equal(route.capability, undefined);
+});
+
+test('MA30-A F1: an acknowledgement written without a role (older draft) is not accepted, and the user is told the exact command that repairs it', async t => {
+  const h = await noAaHome(t);
+  await assignBoth(h);
+  const draft = await h.strategy();
+  const stripped = { ...draft, projectTeam: draft.projectTeam.map(entry => {
+    const { role: _role, ...given } = entry.overrideEvidence.acknowledgedModel;
+    return { ...entry, overrideEvidence: { ...entry.overrideEvidence, acknowledgedModel: given } };
+  }) };
+  assert.equal(isCapabilityAcknowledged(seat(stripped, 'Technical Lead')), false);
+  await writeProjectStrategy(h.home, h.root, stripped);
+  const blocked = await h.run('approve', { yes: true });
+  assert.equal(blocked.exitCode, 1);
+  assert.match(blocked.output, /Technical Lead: capability_unverified; its acknowledgement was recorded without its role\. Run: kairo team assign --role "Technical Lead" --model cx-lead --yes/);
+  await assign(h, 'Technical Lead', 'cx-lead', { yes: true });
+  await assign(h, 'Quality Lead', 'cl-review', { yes: true });
+  assert.equal((await h.run('approve', { yes: true })).exitCode, 0, 'running assign again repairs it');
+});
+
+test('MA30-A F2: a host pick naming another model never replaces an acknowledged seat; a seat without the acknowledgement keeps the pick behavior', () => {
+  const pick = { host: 'codex', agent: 'kairo-technical-lead', adapterId: 'codex', model: 'codex-alt' };
+  const locked = routeOf([ack('Technical Lead', LEAD)], { extra: { manualPick: pick }, pool: [sc('codex-alt', 'codex'), un('cx-lead')] });
+  assert.equal(locked.decision, 'ROUTED');
+  assert.equal(locked.model.modelId, 'cx-lead');
+  assert.notEqual(locked.assignmentSource, 'manual');
+  assert.match(locked.manualNote, /host pick codex\/codex-alt ignored: Technical Lead is an explicitly assigned seat locked to codex\/cx-lead/);
+  assert.match(locked.why, /host pick codex\/codex-alt ignored/);
+  const down = routeOf([ack('Technical Lead', LEAD)], { extra: { manualPick: pick }, eligibility: { codex: { ok: false, reason: 'codex sandbox unavailable' }, claude: { ok: true } } });
+  assert.notEqual(down.decision, 'ROUTED');
+  assert.notEqual(down.model?.modelId, 'codex-alt');
+  const same = routeOf([ack('Technical Lead', LEAD)], { extra: { manualPick: { ...pick, model: 'cx-lead' } } });
+  assert.equal(same.model.modelId, 'cx-lead');
+  const plain = routeOf([{ role: 'Technical Lead', model: { adapterId: 'codex', modelId: 'codex-alt', accessMode: 'automatic' }, assignmentSource: 'recommended' }], { extra: { manualPick: { ...pick, model: 'codex-alt' } }, models: [sc('codex-alt', 'codex'), sc('claude-alt', 'claude')] });
+  assert.equal(plain.assignmentSource, 'manual', 'a seat without an acknowledgement keeps today behavior');
+});
+
+test('MA30-A F2: the trace of a launch through an acknowledged seat names the host pick that was ignored', async t => {
+  const { readManualPicks } = await import('../src/global/team/manual-picks.js');
+  const { mkdir, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const h = await noAaHome(t);
+  await assignBoth(h);
+  await h.run('approve', { yes: true });
+  await readManualPicks({ homeDir: h.home, persist: true });
+  await mkdir(join(h.home, '.codex', 'agents'), { recursive: true });
+  await writeFile(join(h.home, '.codex', 'agents', 'kairo-technical-lead.toml'), 'model = "cx-test"\n');
+  const row = await appendRoutingTrace(h.home, h.root, { source: 'hook', role: 'Technical Lead', selectedProvider: 'codex', selectedModel: 'cx-lead', routingDecision: { kind: 'valid' }, effectiveLaunch: { provider: 'codex', model: 'cx-lead', evidence: 'requested' } });
+  assert.equal(row.override, true);
+  assert.deepEqual(row.hostPickIgnored, { host: 'codex', provider: 'codex', model: 'cx-test' });
+});
+
+// A scored model gives the formation one usable seat (Explorer), which is what lets a reform go through.
+const SCORED = { adapterId: 'codex', modelId: 'sc-labor', displayName: 'sc-labor', accessMode: 'automatic', intelligenceIndex: 40, codingIndex: 80, gpqa: .8, hle: .7, priceInputPerMTok: .1, priceOutputPerMTok: .1, utility: 3 };
+
+test('MA30-A F3: structural reform does not restore a manual seat whose model lost access, and the reform record names it', async t => {
+  const h = await noAaHome(t);
+  await assign(h, 'Technical Lead', 'cl-review', { yes: true });
+  await assign(h, 'Quality Lead', 'cx-test', { yes: true });
+  assert.equal((await h.run('approve', { yes: true })).exitCode, 0);
+  Object.assign(h.modelIntelligence, { scoredAll: [SCORED], manualSelectionScoredPool: [SCORED],
+    unscoredModels: [unscored('codex', 'cx-lead'), unscored('codex', 'cx-test'), unscored('claude', 'cl-review', 'denied')],
+    claudeEntitlement: { 'cl-review': { status: 'denied', reason: 'plan denies it' } } });
+  const result = await h.service.reformTeamOnStructuralChange({ projectRoot: h.root });
+  assert.equal(result.outcome, 'reformed', JSON.stringify(result));
+  const after = await h.strategy();
+  assert.equal(after.status, 'active');
+  assert.notEqual(seat(after, 'Technical Lead').model?.modelId, 'cl-review', 'the denied model is not republished as active');
+  assert.equal(seat(after, 'Technical Lead').assignmentSource, 'recommended', 'the seat is what formation produces');
+  assert.equal(seat(after, 'Technical Lead').overrideEvidence, null);
+  assert.equal(seat(after, 'Quality Lead').model.modelId, 'cx-test', 'a still-valid manual seat is kept');
+  assert.deepEqual(result.entry.manualAssignments.dropped, [{ role: 'Technical Lead', model: 'cl-review', reason: 'access to it is denied' }]);
+  const shown = await h.run('show');
+  assert.match(shown.output, /Manual assignment not kept: Technical Lead, cl-review: access to it is denied\. The seat goes back to what formation produces\./);
+});
+
+test('MA30-A F4: rebuild reports a carried Quality Lead that now sits on a Builder provider, preview and apply, text and JSON', async t => {
+  const h = await harness({ git: true, diskStrategy: true, serviceDeps: { recoverRuns: async () => {} } });
+  t.after(async () => { await rm(h.root, { recursive: true, force: true }); await rm(h.home, { recursive: true, force: true }); });
+  const row = (adapterId, score, price) => ({ adapterId, modelId: `${adapterId}-${score}`, displayName: `${adapterId}-${score}`, intelligenceIndex: Math.min(score, 50), codingIndex: score, gpqa: score / 100, hle: score / 100, priceInputPerMTok: price, priceOutputPerMTok: price, accessMode: 'automatic' });
+  const [claude80, codex30] = [row('claude', 80, .1), row('codex', 80, 2)];
+  const clUn = unscored('claude', 'cl-un', 'allowed');
+  Object.assign(h.modelIntelligence, { scoredAll: [claude80, codex30], manualSelectionScoredPool: [], unscoredModels: [clUn], registry: null, eligibility: { claude: { ok: true }, codex: { ok: true } }, claudeEntitlement: {} });
+  const caps = { required: ['reasoning', 'coding'], optional: [] };
+  const ref = m => ({ adapterId: m.adapterId, modelId: m.modelId, displayName: m.modelId, candidateKey: `${m.adapterId}::${m.modelId}` });
+  const oldBuilder = row('codex', 80, .1);
+  await writeProjectStrategy(h.home, h.root, { status: 'suggested', approvedAt: null, profileFingerprint: 'fp-1', bootstrapAnalyst: ref(oldBuilder), bootstrapAnalystChoice: null, bootstrapAnalystSelectionSource: 'manual', bootstrapAnalystRecommendationTags: [],
+    activeRoles: ['Builder', 'Quality Lead'], roleCapabilities: { Builder: caps, 'Quality Lead': caps }, demandAssessment: null,
+    projectTeam: [{ role: 'Builder', model: ref(oldBuilder), fallback: null, assignmentState: 'ready', assignmentSource: 'recommended' },
+      ack('Quality Lead', ref(clUn))] });
+  const lines = [];
+  const run = (extra = {}) => runTeamRebuildCli({ teamAction: 'rebuild', cwd: h.root, ...extra }, { homeDir: h.home, getService: () => h.service, log: x => lines.push(x) });
+  const { runTeamRebuildCli } = await import('../src/global/team/team-cli.js');
+  const text = /Manual assignment not kept: Quality Lead, cl-un: Quality Lead needs a different provider than every Builder \(claude\)\. The seat goes back to what formation produces\./;
+  await h.service.rebuildProjectTeam({ cwd: h.root });
+  const preview = await run();
+  assert.doesNotMatch(lines.at(-1), /Manual assignment kept: Quality Lead/);
+  assert.match(lines.at(-1), text);
+  const json = await run({ json: true });
+  assert.equal(json.manualAssignments.dropped[0].role, 'Quality Lead');
+  assert.match(json.manualAssignments.dropped[0].reason, /different provider than every Builder/);
+  void preview;
+  await run({ yes: true });
+  assert.match(lines.at(-1), text);
+  const applied = await readProjectStrategy(h.home, h.root);
+  assert.notEqual(seat(applied, 'Quality Lead').model?.adapterId, 'claude');
+  assert.equal(seat(applied, 'Quality Lead').overrideEvidence, null);
+});
+
+test('MA30-A R11: the same formation input is blocked or unseated before assign and acknowledged after it, and nothing in between assigned it', async t => {
+  const h = await noAaHome(t);
+  const before = await h.strategy();
+  assert.equal(seat(before, 'Technical Lead').model, null);
+  assert.deepEqual(before.unseatedRoles.map(r => r.role), ['Explorer']);
+  await h.run('rebuild', { yes: true });
+  await h.run('show');
+  await h.run('approve');
+  const between = await h.strategy();
+  assert.equal(seat(between, 'Technical Lead').model, null);
+  assert.deepEqual(between.unseatedRoles.map(r => r.role), ['Explorer']);
+  await assign(h, 'Technical Lead', 'cx-lead', { yes: true });
+  await assign(h, 'Explorer', 'cx-test', { yes: true });
+  const after = await h.strategy();
+  assert.equal(isCapabilityAcknowledged(seat(after, 'Technical Lead')), true);
+  assert.equal(isCapabilityAcknowledged(seat(after, 'Explorer')), true);
+  assert.equal(after.unseatedRoles, undefined);
 });

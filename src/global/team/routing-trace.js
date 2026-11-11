@@ -17,6 +17,7 @@ import { resolveTaskIdentity, isResolvedTaskIdentity, validExecutionId, bindTask
 import { readAdmissionContract, declaresAdmission } from './admission-contract.js';
 import { MATRIX } from './launch-decision.js';
 import { readProjectStrategy } from './project-strategy-store.js';
+import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
 import { isCapabilityAcknowledged } from '../intelligence/role-aptitude-selection.js';
 
@@ -223,14 +224,21 @@ export async function appendRoutingTrace(home, root, input, deps = {}) {
 }
 
 async function launchedThroughAcknowledgedSeat(home, root, row) {
-  if (row.routingDecision?.kind === 'denied' || !row.role || !row.selectedProvider || !row.selectedModel) return false;
+  if (row.routingDecision?.kind === 'denied' || !row.role || !row.selectedProvider || !row.selectedModel) return null;
   try {
     const strategy = await readProjectStrategy(home, root);
-    if (strategy?.status !== 'active') return false;
+    if (strategy?.status !== 'active') return null;
     const role = roleIdsOnRead(row.role)[0];
     const seat = (strategy.projectTeam ?? []).find(entry => entry.role === role);
-    return isCapabilityAcknowledged(seat) && seat.model.adapterId === row.selectedProvider && seat.model.modelId === row.selectedModel;
-  } catch { return false; }
+    if (!(isCapabilityAcknowledged(seat) && seat.model.adapterId === row.selectedProvider && seat.model.modelId === row.selectedModel)) return null;
+    // A host-file pick for this role that names another model was ignored by the route; the row says which one.
+    let hostPickIgnored = null;
+    try {
+      const pick = manualPickForRole(await readManualPicks({ homeDir: home, catalog: loadProjectRoleCatalog({ projectRoot: root }) }), role);
+      if (pick && !(pick.adapterId === seat.model.adapterId && pick.model === seat.model.modelId)) hostPickIgnored = { host: text(pick.host), provider: text(pick.adapterId), model: text(pick.model) };
+    } catch { /* the pick is an aid to the reader; the row is still written */ }
+    return { hostPickIgnored };
+  } catch { return null; }
 }
 
 async function appendRoutingTraceUnchecked(home, root, input, deps = {}) {
@@ -274,7 +282,8 @@ async function appendRoutingTraceUnchecked(home, root, input, deps = {}) {
     const row = buildRoutingTrace(input, timestamp, taskIdentity, catalog, admissionContract, exhaustedMarker);
     // A launch through the user's acknowledged manual seat is recorded as an override that claims no demonstrated capability.
     // The seat is read here, from the approved team, never from the payload, so no caller can set or clear these two facts.
-    if (await launchedThroughAcknowledgedSeat(home, root, row)) Object.assign(row, { override: true, capabilityUsed: 'unverified' });
+    const seatLaunch = await launchedThroughAcknowledgedSeat(home, root, row);
+    if (seatLaunch) Object.assign(row, { override: true, capabilityUsed: 'unverified', ...(seatLaunch.hostPickIgnored ? { hostPickIgnored: seatLaunch.hostPickIgnored } : {}) });
     const handle = await open(path, 'a');
     try { await handle.write(JSON.stringify(row) + '\n'); } finally { await handle.close(); }
     return row;

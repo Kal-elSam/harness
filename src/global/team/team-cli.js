@@ -641,7 +641,7 @@ export async function runTeamCli(options, deps = {}) {
       result = { ok: true, action, strategyStatus: statusOf(strategy), team, suggestedMasterOrchestrator, ...(host.id ? { host } : {}),
         ...(proposal ? { pendingProposal: { proposalId: proposal.proposalId, source: proposal.source } } : {}),
         reform: { latest: reformLog.entries.at(-1) ?? null, entries: reformLog.entries, announced: !pendingReform } };
-      if (pendingReform && options.json !== true) reformLine = reformNoticeLine(pendingReform);
+      if (pendingReform && options.json !== true) reformLine = [reformNoticeLine(pendingReform), ...(pendingReform.manualAssignments?.dropped ?? []).map(m => `Manual assignment not kept: ${m.role}, ${m.model}: ${m.reason}. The seat goes back to what formation produces.`)].join('\n');
       assignment = await assignmentGuidance({ deps, homeDir, cwd, strategy, options });
       if (assignment) result.unassigned = assignment.rows;
       const seats = reapprovalSeats(strategy);

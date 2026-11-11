@@ -402,7 +402,10 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
   // A manual gentle-ai pick pins this role: it joins the pool so admission assesses
   // it, and it is kept unless admission rejects it for quota.
   let manualModel = null;
-  if (manualPick) {
+  // An explicitly assigned seat is locked to its own model: a host-file pick naming any other model is never admitted.
+  const conflictingPick = lockedSeat && manualPick && !(manualPick.adapterId === approvedModel.adapterId && manualPick.model === approvedModel.modelId);
+  if (conflictingPick) trace.manualNote = `host pick ${manualPick.adapterId}/${manualPick.model} ignored: ${role} is an explicitly assigned seat locked to ${approvedModel.adapterId}/${approvedModel.modelId}`;
+  else if (manualPick) {
     const { model: known, unresolved } = resolveManualModel(manualPick, [...(Array.isArray(pool) ? pool : []), ...models, model, fallback].filter(Boolean));
     if (independent && !independentAllowed(known ?? manualPick)) trace.manualNote = `manual pick ${manualPick.adapterId}/${manualPick.model} dropped: ${role} must stay independent of the Builder providers ${[...builderProviders].join(", ")}`;
     else if (!known && unresolved) trace.manualNote = unresolved;

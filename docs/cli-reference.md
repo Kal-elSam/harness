@@ -184,10 +184,16 @@ model has no capability evaluation for that role, the preview and the result say
 Capability is unverified for MODEL in ROLE: no capability evaluation is available for this role. The assignment is your decision and gives no capability credit.
 ```
 
-and the seat records `capabilityAcknowledged: true` inside `overrideEvidence`, with the model it was given
-for. Only this explicit assignment writes that record, for that role and that model: setup, rebuild,
+and the seat records `capabilityAcknowledged: true` inside `overrideEvidence`, with the role, provider and
+model it was given for; it counts only while the seat still has exactly that role, provider and model. A
+record written without a role by an earlier build is not accepted: approval refuses the seat and prints the
+command that repairs it, `kairo team assign --role ROLE --model MODEL --yes`, which writes a valid record. Only this explicit assignment writes that record, for that role and that model: setup, rebuild,
 recovery, reform and approval never do, choosing another model replaces it and resetting the seat removes
-it. `kairo team approve --yes` accepts such a seat for its own model only. Every other approval rule still
+it. Rebuild, recovery and automatic structural reform restore a manual seat only after the same check:
+current access, provider eligibility, role class, the acknowledgement for that role and model, one provider for
+all Builders and Reviewer independence against the formed team. A seat that fails is not restored; the
+output (and the reform record, shown by `kairo team show`) names the role, the model and the reason, and the
+seat is what formation produces. `kairo team approve --yes` accepts such a seat for its own model only. Every other approval rule still
 applies: role class, one provider for all Builders, a Reviewer on a provider that no Builder uses,
 availability, access, a non-empty team and no missing or blocked seat.
 
@@ -200,7 +206,8 @@ with verified access exists it says so and names `kairo team verify-access --ref
 consumption. A role with no seat is not part of the team and does not block approval; after you assign
 it, it is. Output for a team with none of these seats is unchanged.
 
-A routed launch for such a seat goes to exactly that model: no pool, phase, tier band, fallback or quota
+A host-file pick (gentle-ai) for the role that names another model is ignored for such a seat; the route
+answer says `host pick PROVIDER/MODEL ignored` and the trace row carries `hostPickIgnored`. A routed launch for such a seat goes to exactly that model: no pool, phase, tier band, fallback or quota
 substitute replaces it. If the model cannot run (provider unavailable, quota exhausted, access lost, a
 Reviewer on a Builder provider) the route waits or is refused with the reason. The route answer carries
 `capability: "unverified"` and says the assignment is manual. Every routing trace row recorded for such a

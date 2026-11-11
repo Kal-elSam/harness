@@ -194,12 +194,25 @@ export function isRoleCapabilityVerified(model, role, { store = null, accountKey
 /**
  * A seat the user filled by hand, knowing that no capability evaluation exists for that model in that role.
  * The record lives in the seat's own `overrideEvidence`, written only by an explicit assignment, and it names the
- * model it was given for: a record can never authorize a model other than the one it was written for.
+ * canonical role and the model it was given for: it counts only while the seat's role, provider and model all equal it.
+ * A record without a role (written before roles were recorded) is not accepted; running the assignment again writes a valid one.
  * Gate sites use this for the seat's own model only, never for a fallback, a pool member or a replacement.
  */
 export function isCapabilityAcknowledged(entry) {
   const evidence = entry?.overrideEvidence;
   const given = evidence?.acknowledgedModel;
   return entry?.assignmentSource === "override" && evidence?.capabilityAcknowledged === true
-    && Boolean(entry.model) && given?.adapterId === entry.model.adapterId && given?.modelId === entry.model.modelId;
+    && Boolean(entry.model) && typeof given?.role === "string" && given.role === entry.role
+    && given.adapterId === entry.model.adapterId && given.modelId === entry.model.modelId;
+}
+
+/**
+ * For a seat that carries an acknowledgement flag the gates no longer accept: the tail of the refusal, naming why and the command that
+ * repairs it. Short on purpose, because approval reasons are length-limited. Empty when the seat carries no stale flag.
+ */
+export function staleAcknowledgementNote(entry) {
+  if (entry?.overrideEvidence?.capabilityAcknowledged !== true || !entry.model || isCapabilityAcknowledged(entry)) return "";
+  const given = entry.overrideEvidence.acknowledgedModel;
+  const why = typeof given?.role === "string" ? "is for another role or model" : "was recorded without its role";
+  return ` its acknowledgement ${why}. Run: kairo team assign --role ${JSON.stringify(entry.role)} --model ${entry.model.modelId} --yes`;
 }

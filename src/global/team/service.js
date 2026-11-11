@@ -1,7 +1,7 @@
 import { appendRoutingTrace } from './routing-trace.js';
 import { resolveTaskIdentity, bindTaskExecution } from './task-identity.js';
 import { homedir } from "node:os";
-import { isRoleCapabilityVerified, isCapabilityAcknowledged } from "../intelligence/role-aptitude-selection.js";
+import { isRoleCapabilityVerified, isCapabilityAcknowledged, staleAcknowledgementNote } from "../intelligence/role-aptitude-selection.js";
 import { readOutcomeRecords } from './launch-ledger.js';
 import { creditedOutcomes } from './model-identity.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
@@ -1016,12 +1016,19 @@ export function createConversationService(deps = {}) {
   };
 
   /**
-   * Why a manual assignment cannot be kept by a rebuild, or null when it is still valid. Checked against today's access,
-   * provider eligibility and role class; nothing is assumed from the stored record.
+   * The ONE validation of a carried manual assignment, shared by rebuild, recovery and structural reform. Returns why the seat
+   * cannot be restored, or null when it is still valid today. Checked against current access (entitlement), provider eligibility,
+   * role class, the acknowledgement for this role and model, the single Builder provider and reviewer independence against the
+   * team as formed (plus the manual seats already kept). Nothing is assumed from the stored record.
+   * Reasons: the role is no longer part of this team; PROVIDER is no longer a team provider; access to it is denied|unverified;
+   * it is no longer offered for this role; PROVIDER is not eligible now; the role-class reasons (MANUAL_BLOCKS); its capability
+   * acknowledgement is missing or does not match this role and model; ROLE needs a different provider than every Builder;
+   * all Builders must use one provider.
    */
-  function manualAssignmentProblem(entry, formed, intelligence, teamProviders, tiers, registry) {
+  function manualAssignmentProblem(entry, working, ctx) {
+    const { intelligence, teamProviders, tiers, registry, admissionActive } = ctx;
     const { adapterId, modelId } = entry.model;
-    if (!formed.projectTeam.some((row) => row.role === entry.role) && !formed.unseatedRoles?.some((row) => row.role === entry.role)) return "the role is no longer part of this team";
+    if (!working.projectTeam.some((row) => row.role === entry.role) && !working.unseatedRoles?.some((row) => row.role === entry.role)) return "the role is no longer part of this team";
     if (!teamProviders.includes(adapterId)) return `${adapterId} is no longer a team provider`;
     const catalog = computeProjectTeamEditCatalog(entry.role, { ...intelligence, teamProviders }).models;
     const offered = catalog.find((row) => row.adapterId === adapterId && row.modelId === modelId);
@@ -1035,30 +1042,50 @@ export function createConversationService(deps = {}) {
     if (eligible?.ok === false && !["quota_exhausted", "quota_reserve"].includes(eligible.cause)) return `${adapterId} is not eligible now (${eligible.reason ?? "no reason given"})`;
     const compatibility = modelRoleCompatibility(entry.model, entry.role, tiers, registry);
     if (!compatibility.compatible) return MANUAL_BLOCKS[compatibility.reason] ?? "it does not fit the role class";
+    const evidenceModel = tiers.find((row) => row.adapterId === adapterId && row.modelId === modelId) ?? entry.model;
+    if (!isRoleCapabilityVerified(evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
+        && !isCapabilityAcknowledged(entry)) return "its capability acknowledgement is missing or does not match this role and model";
+    const others = new Set(working.projectTeam.filter((row) => row.role !== entry.role && registry[row.role]?.builder).map((row) => row.model?.adapterId).filter(Boolean));
+    if (!admissionActive && new Set(teamProviders).size > 1) {
+      if (registry[entry.role]?.independentReview && others.has(adapterId)) return `${entry.role} needs a different provider than every Builder (${[...others].join(", ")})`;
+      if (registry[entry.role]?.builder && new Set(teamProviders).size === 2 && others.size > 0 && !(others.size === 1 && others.has(adapterId))) {
+        return `all Builders must use one provider (${[...others].join(", ")}) so review can use the other`;
+      }
+    }
     return null;
   }
 
   /**
-   * A rebuild keeps the user's manual assignments that are still valid, through the same carry-over recovery and reform use,
-   * and reports each one it cannot keep with its reason; that seat goes back to what formation produced. It never writes an
-   * acknowledgement: the carried record is the one the user's own assignment made, or none.
+   * Restores the user's manual assignments from `previous` onto the freshly formed `formed` team, keeping only those that pass
+   * manualAssignmentProblem; the rest are reported with role, model and reason and their seats stay what formation produced.
+   * Builders are checked first so reviewer independence sees them. It never writes an acknowledgement: the carried record is the
+   * one the user's own assignment made for this role and model, or none.
    */
-  async function keepManualAssignments(service, projectRoot, stored, formed) {
-    const previous = (stored.projectTeam ?? []).filter((entry) => entry.assignmentSource === "override" && entry.model);
-    if (!previous.length) return { rebuilt: formed, manualAssignments: null };
-    const teamProviders = await teamProvidersFor(projectRoot);
-    const intelligence = (await service.snapshot({ cwd: projectRoot })).modelIntelligence ?? {};
-    const tiers = modelEvidenceCatalogFor(intelligence);
+  async function carryValidManualAssignments({ projectRoot, intelligence, previous, formed, teamProviders = null }) {
+    const manual = (previous?.projectTeam ?? []).filter((entry) => entry.assignmentSource === "override" && entry.model);
+    if (!manual.length) return { rebuilt: formed, manualAssignments: null };
+    const providers = teamProviders ?? await teamProvidersFor(projectRoot);
     const registry = loadProjectRoleCatalogImpl({ projectRoot }).registry;
+    const ctx = { intelligence, teamProviders: providers, registry, tiers: modelEvidenceCatalogFor(intelligence),
+      admissionActive: await resolveVetoRemoval(homeDir, projectRoot, { declared: true }) };
+    const ordered = [...manual].sort((a, b) => Number(registry[b.role]?.builder === true) - Number(registry[a.role]?.builder === true));
     const kept = [];
     const dropped = [];
-    for (const entry of previous) {
-      const name = entry.model.displayName ?? entry.model.modelId;
-      const reason = manualAssignmentProblem(entry, formed, intelligence, teamProviders, tiers, registry);
-      if (reason) dropped.push({ role: entry.role, model: name, reason });
-      else kept.push(entry);
+    let working = formed;
+    for (const entry of ordered) {
+      const reason = manualAssignmentProblem(entry, working, ctx);
+      if (reason) { dropped.push({ role: entry.role, model: entry.model.displayName ?? entry.model.modelId, reason }); continue; }
+      kept.push(entry);
+      working = carryOverOverrides(working, { projectTeam: [entry] }, providers);
     }
-    return { rebuilt: carryOverOverrides(formed, { projectTeam: kept }, teamProviders), manualAssignments: { kept: kept.map((entry) => ({ role: entry.role, model: entry.model.displayName ?? entry.model.modelId })), dropped } };
+    const name = (entry) => ({ role: entry.role, model: entry.model.displayName ?? entry.model.modelId });
+    return { rebuilt: working, manualAssignments: { kept: manual.filter((entry) => kept.includes(entry)).map(name), dropped } };
+  }
+
+  async function keepManualAssignments(service, projectRoot, stored, formed) {
+    if (!(stored.projectTeam ?? []).some((entry) => entry.assignmentSource === "override" && entry.model)) return { rebuilt: formed, manualAssignments: null };
+    const intelligence = (await service.snapshot({ cwd: projectRoot })).modelIntelligence ?? {};
+    return carryValidManualAssignments({ projectRoot, intelligence, previous: stored, formed });
   }
 
   // runBootstrapAnalysis's body, run only while the project analysis lock
@@ -1664,6 +1691,10 @@ export function createConversationService(deps = {}) {
           });
         },
         form: ({ strategy }) => formFromStored(this, projectRoot, strategy, providerStates).then(({ rebuilt }) => rebuilt),
+        carryOver: async ({ rebuilt, previous, teamProviders }) => {
+          const carried = await carryValidManualAssignments({ projectRoot, intelligence, previous, formed: rebuilt, teamProviders });
+          return { strategy: carried.rebuilt, dropped: carried.manualAssignments?.dropped ?? [] };
+        },
         validate: async (strategy) => assertCompatibleProjectTeam(strategy, modelEvidenceCatalogFor(intelligence), loadProjectRoleCatalogImpl({ projectRoot }), ownedEvidenceStore, ownedEvidenceAccountKey, await teamProvidersFor(projectRoot),
           { admissionActive: await resolveVetoRemoval(homeDir, projectRoot, { declared: true }) }),
         now
@@ -2327,6 +2358,11 @@ export function createConversationService(deps = {}) {
         currentEligibility: async () => (await this.snapshot({ cwd: projectRoot })).modelIntelligence?.eligibility ?? {},
         preflight: () => this.preflightProject({ cwd: projectRoot }),
         analyze: ({ profile, candidates, analyst }) => runLockedBootstrapAnalysis({ projectRoot, profile, candidates, analyst, persist: false }),
+        carryOver: async ({ rebuilt, previous }) => {
+          const intelligence = (await this.snapshot({ cwd: projectRoot })).modelIntelligence ?? {};
+          const carried = await carryValidManualAssignments({ projectRoot, intelligence, previous, formed: rebuilt });
+          return { strategy: carried.rebuilt, dropped: carried.manualAssignments?.dropped ?? [] };
+        },
         now
       });
     },
@@ -2476,7 +2512,7 @@ export function createConversationService(deps = {}) {
         // The seat's own acknowledged manual assignment is the only exception; it never covers another model.
         if (!isRoleCapabilityVerified(evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey,
           evidence: entry.decisionEvidence?.ownedEvidence }) && !isCapabilityAcknowledged(entry)) {
-          reasons.push(`${role}: capability_unverified; a validated local role probe is required before approving this AA-unmatched model.`);
+          reasons.push(`${role}: capability_unverified;${staleAcknowledgementNote(entry) || " a validated local role probe is required before approving this AA-unmatched model."}`);
         }
         if (!admissionEnabled && new Set(teamProviders).size > 1 && roleCatalog.registry[role]?.independentReview && builderProviders.has(entry.model.adapterId)) {
           reasons.push(`${role}: needs a different provider than every Builder; no same-provider review can be approved.`);

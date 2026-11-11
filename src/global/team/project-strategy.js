@@ -1,4 +1,4 @@
-import { isRoleCapabilityVerified, isCapabilityAcknowledged } from "../intelligence/role-aptitude-selection.js";
+import { isRoleCapabilityVerified, isCapabilityAcknowledged, staleAcknowledgementNote } from "../intelligence/role-aptitude-selection.js";
 import { buildPhasePlan } from "../intelligence/phase-planner.js";
 import { ROLE_REGISTRY, withRoleCatalog, isModelCompatibleWithRole, currentRegistry } from "../intelligence/role-registry.js";
 // Combines a real ProjectProfile (project-profile.js), a real, already-
@@ -589,7 +589,7 @@ export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null
       if (!isRoleCapabilityVerified(evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey,
         evidence: entry.decisionEvidence?.ownedEvidence }) && !isCapabilityAcknowledged(entry)) {
         code = "capability_unverified";
-        reason = `${entry.role}: capability_unverified; a validated local role probe is required before approving this AA-unmatched model.`;
+        reason = `${entry.role}: capability_unverified;${staleAcknowledgementNote(entry) || " a validated local role probe is required before approving this AA-unmatched model."}`;
       }
       if (!contractActive && independenceRequired && currentRegistry()[entry.role]?.independentReview && builders.has(entry.model.adapterId)) {
         code = 'reviewer_independence';
@@ -927,7 +927,7 @@ export function applyProjectTeamOverride(strategy, role, candidate) {
       entitlement: candidate.entitlement ?? null, entitlementReason: candidate.entitlementReason ?? null,
       // Written only for an explicit assignment that accepted the missing capability evidence, for this role and this model.
       ...(candidate.capabilityAcknowledged === true
-        ? { capabilityAcknowledged: true, acknowledgedModel: { adapterId: candidate.adapterId, modelId: candidate.modelId } } : {})
+        ? { capabilityAcknowledged: true, acknowledgedModel: { role, adapterId: candidate.adapterId, modelId: candidate.modelId } } : {})
     }
   };
   const projectTeam = [...strategy.projectTeam];

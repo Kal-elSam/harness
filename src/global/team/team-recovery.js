@@ -306,11 +306,13 @@ export async function runTeamRecovery(context) {
     if (availabilityFingerprint(eligibilityAfter).key !== fingerprint.key) return keepPrevious("availability-changed");
     if (!rebuilt?.projectTeam?.some((entry) => isRoutableNow(entry.model, eligibilityAfter))) return keepPrevious("no-usable-provider");
 
+    // Manual seats are restored only when they still pass today's validation (the service supplies it); dropped ones are named.
+    const carried = context.carryOver ? await context.carryOver({ rebuilt, previous: strategy }) : { strategy: carryOverOverrides(rebuilt, strategy), dropped: [] };
     const proposal = {
-      ...carryOverOverrides(rebuilt, strategy),
+      ...carried.strategy,
       status: "suggested",
       proposedAt: new Date(now()).toISOString(),
-      proposal: { source: "automatic-recovery", fingerprint: fingerprint.key }
+      proposal: { source: "automatic-recovery", fingerprint: fingerprint.key, ...(carried.dropped?.length ? { manualAssignments: { dropped: carried.dropped } } : {}) }
     };
     const affected = affectedEntries(strategy, eligibility);
     // basedOn pins the exact active team this proposal was built against
@@ -456,11 +458,13 @@ export async function runStructuralReform(context) {
     const roles = new Set(rebuilt.projectTeam.map(entry => entry.role));
     const reasons = decision.reasons.filter(reason => reason.kind !== "role_activated" || roles.has(reason.role));
     const at = new Date(now()).toISOString();
-    const { proposal: _proposal, proposedAt: _proposedAt, ...rest } = carryOverOverrides(rebuilt, fresh, structure.teamProviders);
+    const carried = context.carryOver ? await context.carryOver({ rebuilt, previous: fresh, teamProviders: structure.teamProviders })
+      : { strategy: carryOverOverrides(rebuilt, fresh, structure.teamProviders), dropped: [] };
+    const { proposal: _proposal, proposedAt: _proposedAt, ...rest } = carried.strategy;
     const activated = { ...rest, status: "active", approvedAt: at, activation: { source: "auto-reform", reasons } };
     await context.validate?.(activated);
     const entry = {
-      at, reasons,
+      at, reasons, ...(carried.dropped?.length ? { manualAssignments: { dropped: carried.dropped } } : {}),
       before: (fresh.projectTeam ?? []).map(row => row.role), after: activated.projectTeam.map(row => row.role)
     };
     const log = (await context.readLog()) ?? {};
