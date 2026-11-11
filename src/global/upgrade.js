@@ -14,6 +14,16 @@ import { loadConsentAudit } from "./policy.js";
 import { readGlobalState } from "./state.js";
 import { formatCliCommand } from "./brand/cli.js";
 import { runHarnessSetup } from "./setup.js";
+import { compareSemver, parseSemver } from "./self-update.js";
+
+// The printed setup command must not resolve to an older package than the one running. A known registry latest that
+// is older than the running version pins the running version; an unknown latest pins only a prerelease.
+function shouldPinRunningVersion(cliVersion, latestVersion) {
+  const order = latestVersion ? compareSemver(cliVersion, latestVersion) : null;
+  if (order !== null) return order > 0;
+  const running = parseSemver(cliVersion);
+  return Boolean(running && running.pre.length > 0);
+}
 
 export async function runHarnessUpgrade({
   packageRoot,
@@ -42,8 +52,10 @@ export async function runHarnessUpgrade({
   const latestVersion = await fetchVersion(packageName);
   const paths = harnessHomePaths(homeDir);
   const state = await readGlobalState(paths.statePath);
-  const latestCommand = `npx ${packageName}@latest setup --yes`;
-  const previewCommand = `npx ${packageName}@latest setup --dry-run`;
+  const pinned = shouldPinRunningVersion(cliVersion, latestVersion);
+  const target = pinned ? cliVersion : "latest";
+  const latestCommand = `npx ${packageName}@${target} setup --yes`;
+  const previewCommand = `npx ${packageName}@${target} setup --dry-run`;
 
   let result = null;
   const applying = yes && !dryRun;

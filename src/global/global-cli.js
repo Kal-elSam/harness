@@ -325,17 +325,28 @@ export async function runGlobalUpgrade(options, packageManifest, packageRoot) {
   console.log(`Published latest: ${outcome.latestVersion}`);
   console.log("");
 
+  const pinned = !outcome.latestCommand.includes("@latest ");
+  const kitLine = "Setup also installs the Claude Code kit (agents and command), which upgrade and sync do not install.";
+
   if (outcome.dryRun) {
     console.log("Preview only. No configs or ~/.harness state were modified.");
-    console.log(`Run latest package preview: ${outcome.previewCommand}`);
-    console.log(`Apply with latest package:  ${outcome.latestCommand}`);
+    console.log(pinned
+      ? `Run this version's setup preview: ${outcome.previewCommand}`
+      : `Run latest package preview: ${outcome.previewCommand}`);
+    console.log(pinned
+      ? `Apply with this version:  ${outcome.latestCommand}`
+      : `Apply with latest package:  ${outcome.latestCommand}`);
+    console.log(kitLine);
     console.log("");
     printInstallResult(outcome.result, { update: true, dryRun: true, command: "upgrade" });
     return outcome;
   }
 
   console.log("Applied upgrade with the current CLI package.");
-  console.log(`To converge with npm latest, run: ${outcome.latestCommand}`);
+  console.log(pinned
+    ? `To converge with this version, run: ${outcome.latestCommand}`
+    : `To converge with npm latest, run: ${outcome.latestCommand}`);
+  console.log(kitLine);
   console.log("");
   printInstallResult(outcome.result, { update: true, dryRun: false, command: "upgrade" });
   return outcome;
