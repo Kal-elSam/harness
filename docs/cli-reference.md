@@ -1425,7 +1425,7 @@ run the paid model-access check (`kairo team verify-access --refresh`) during se
 When no analyst can run, setup says why (model access not verified, or no usable provider) and, for unverified
 access, names `kairo team verify-access --refresh` with its potential consumption as the next step. That step makes
 one model call for every model in the Claude catalog plus a sign-in check, including models that already have a
-result, so the stated number is the catalog size, not the number of unverified models. Setup never
+result, so the stated number is the catalog size, not the number of unverified models. Models with no evaluation data count as unverified like the others; `kairo team analysts` reports no usable provider only when no provider is installed, signed in and eligible. Setup never
 calls a model and never runs that step itself. The off-terminal preview and `--dry-run` take the cause from the
 analyst discovery above. The guided flow takes it from the detection facts and the cached access display. The confirmed
 `--yes` run without an analyst takes it from local state only: it runs no host command, makes no analyst discovery,

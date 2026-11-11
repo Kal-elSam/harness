@@ -66,12 +66,21 @@ function analystRows(facts) {
 
 const VERIFY_COMMAND = 'kairo team verify-access --refresh';
 
-// Models the provider can run but whose paid access nobody has verified yet. Reading them is local; verifying them is not.
+// Models whose provider is usable but whose paid access nobody has verified yet. Reading them is local; verifying them is not.
+// Fields read, from the setup read of the analyst catalog (the real computeBootstrapAnalystCatalog output):
+//   analystCatalog.models[]      adapterId, modelId, candidateKey, selectable (provider eligible), accessVerified
+//   analystCatalog.exclusions[]  adapterId, modelId, candidateKey, cause === 'access_unknown' (unverified models kept out of `models`),
+//                                counted only when eligibility[adapterId].ok is true
+// The manual catalog the CLI lists from (buildManualAnalystCatalog) drops unverified models and has no exclusions, so for the
+// empty-list and refusal cases the same facts are read again without the manual mode (`readSetupAutomatic`).
 function unverifiedModels(facts) {
-  return (facts.analystCatalog?.models ?? []).filter(m => m.selectable === true && m.accessVerified === false)
-    .map(m => ({ modelId: m.modelId, provider: m.adapterId }))
-    .sort((a, b) => a.provider.localeCompare(b.provider) || a.modelId.localeCompare(b.modelId));
+  const seen = new Map();
+  const add = (m) => { if (m?.adapterId && m?.modelId) seen.set(`${m.adapterId}::${m.modelId}`, { modelId: m.modelId, provider: m.adapterId, candidateKey: m.candidateKey ?? `${m.adapterId}::${m.modelId}` }); };
+  for (const m of facts.analystCatalog?.models ?? []) if (m.selectable === true && m.accessVerified === false) add(m);
+  for (const m of facts.analystCatalog?.exclusions ?? []) if (m.cause === 'access_unknown' && facts.eligibility?.[m.adapterId]?.ok === true) add(m);
+  return [...seen.values()].sort((a, b) => a.provider.localeCompare(b.provider) || a.modelId.localeCompare(b.modelId));
 }
+const publicUnverified = rows => rows.map(({ modelId, provider }) => ({ modelId, provider }));
 
 /** Models `kairo team verify-access --refresh` probes for Claude: the whole catalog, whatever is already cached (null when it cannot be read locally). */
 async function claudeRefreshCount() {
@@ -514,7 +523,11 @@ export async function runTeamAssignCli(options, deps = {}) {
     }
     const plan = await ops.planSetup({ action: 'set_assignment', role, candidateKey: matches[0]?.candidateKey ?? options.model });
     if (plan.decision !== 'READY') {
-      const held = plan.reasonCode === 'access_unverified' ? (facts.knownCandidates ?? []).find(c => c.candidateKey === options.model || c.modelId === options.model) : null;
+      // An unverified model that has no evaluation is not a known candidate of the edit catalog, so it is also looked up among the unverified models.
+      const known = plan.reasonCode === 'access_unverified' ? (facts.knownCandidates ?? []).find(c => c.candidateKey === options.model || c.modelId === options.model) : null;
+      const hidden = !known && ['access_unverified', 'candidate_unavailable'].includes(plan.reasonCode)
+        ? unverifiedModels(facts).find(m => m.candidateKey === options.model || m.modelId === options.model) : null;
+      const held = known ?? (hidden ? { modelId: hidden.modelId, adapterId: hidden.provider } : null);
       const verify = held ? ` To check it: ${VERIFY_COMMAND}. ${await verifyAccessConsumption([{ modelId: held.modelId, provider: held.adapterId }])}`.trimEnd() : '';
       return fail(plan.reasonCode, [plan.why, held ? verify.trim() : assignNextStep[plan.reasonCode]].filter(Boolean).join(' '));
     }
@@ -663,6 +676,7 @@ export async function runTeamCli(options, deps = {}) {
           // Keep MCP's default catalog behavior unchanged. CLI choices use
           // unranked bootstrap-adapter inventory through preview and confirmation.
           service.readSetup = args => original.readSetup({ ...args, analystMode: 'manual' });
+          service.readSetupAutomatic = args => original.readSetup(args);
           service.preflightProject = args => original.preflightProject({ ...args, analystMode: 'manual' });
           service.runBootstrapAnalysis = args => original.runBootstrapAnalysis({ ...args, projectGoal: options.goal ?? null });
           // Preserve the shared service's migration-only role-tier validation.
@@ -683,13 +697,20 @@ export async function runTeamCli(options, deps = {}) {
       if (action === 'analyze' || action === 'analysts') {
         const facts = await (await getService()).readSetup({ cwd });
         const analysts = analystRows(facts);
-        const unverified = unverifiedModels(facts);
+        let unverified = unverifiedModels(facts);
+        // The manual list hides unverified models. When it is empty, or the named model is not in it, read the unverified ones again.
+        const readHidden = async () => {
+          const reader = (await getService()).readSetupAutomatic;
+          if (typeof reader !== 'function') return unverified;
+          try { return unverifiedModels(await reader({ cwd })); } catch { return unverified; }
+        };
+        if (analysts.length === 0 && unverified.length === 0) unverified = await readHidden();
         if (action === 'analysts' || !options.analyst) {
           if (action === 'analyze' && options.yes === true) throw new ConversationOperationError('analyzer_required');
           const emptyReason = analysts.length > 0 ? null : unverified.length > 0 ? 'access_unverified' : 'no_usable_provider';
           result = { ok: true, action, applied: false, analysts,
             ...(action === 'analyze' ? { message: pickAnalyst } : {}),
-            ...(emptyReason ? { emptyReason } : {}), ...(emptyReason || unverified.length > 0 ? { unverified } : {}) };
+            ...(emptyReason ? { emptyReason } : {}), ...(emptyReason || unverified.length > 0 ? { unverified: publicUnverified(unverified) } : {}) };
           let emptyLine = '';
           if (emptyReason && options.json !== true) {
             const { cause, verify } = await describeEmptyAnalysts(result);
@@ -703,11 +724,11 @@ export async function runTeamCli(options, deps = {}) {
         const selected = matches.length === 1 ? matches[0]
           : matches.length === 0 && /^[1-9]\d*$/.test(selection) ? analysts[Number(selection) - 1] : null;
         if (!selected) {
-          const held = (facts.analystCatalog?.models ?? []).find(m => m.selectable === true && m.accessVerified === false
-            && (m.modelId === selection || m.candidateKey === selection));
+          if (unverified.length === 0) unverified = await readHidden();
+          const held = unverified.find(m => m.modelId === selection || m.candidateKey === selection);
           if (held) {
             const failure = new ConversationOperationError('analyst_access_unverified');
-            failure.detail = `Access to ${held.modelId} (${held.adapterId}) is not verified, so it cannot run as the analyst yet. To check it: ${VERIFY_COMMAND}. ${await verifyAccessConsumption(unverified)}`.trim();
+            failure.detail = `Access to ${held.modelId} (${held.provider}) is not verified, so it cannot run as the analyst yet. To check it: ${VERIFY_COMMAND}. ${await verifyAccessConsumption(unverified)}`.trim();
             throw failure;
           }
           throw new ConversationOperationError('analyst_unknown');
