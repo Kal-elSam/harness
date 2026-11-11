@@ -343,7 +343,9 @@ const iso = ms => new Date(ms).toISOString();
 export function buildDirective(facts, evidence, decision) {
   const { cls, sets } = decision;
   const redirect = decision.action === 'redirect';
-  const target = redirect && evidence.top ? { provider: evidence.top.provider, model: evidence.top.targetModel ?? evidence.top.modelId, agent: evidence.top.agent, effort: evidence.top.effort } : null;
+  // role: the role the core resolved for this launch. It travels with the launch to the transport wrapper, whose team exec decides again.
+  const target = redirect && evidence.top ? { provider: evidence.top.provider, model: evidence.top.targetModel ?? evidence.top.modelId, agent: evidence.top.agent, effort: evidence.top.effort,
+    ...(typeof evidence.qualification.role === 'string' && evidence.qualification.role ? { role: evidence.qualification.role } : {}) } : null;
   const handoverBlocked = facts.attemptKind === 'handover' && (cls.admissionBound || evidence.roleFacts.independentReview);
   const body = {
     schema: LAUNCH_DIRECTIVE_SCHEMA,
@@ -439,7 +441,7 @@ export function validateLaunchDirective(value) {
   }
   const hasTarget = value.target !== undefined;
   if (hasTarget !== (value.action === 'redirect')) fail('target only on redirect');
-  if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160))) fail('target shape');
+  if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160) && (value.target.role === undefined || token(value.target.role)))) fail('target shape');
   for (const key of ['identity', 'qualification', 'restrictions', 'credit', 'routing', 'attempt', 'activation', 'stamps']) if (!isObject(value[key])) fail(key);
   if (errors.length) return { valid: false, errors };
   const { identity, qualification, restrictions, attempt, activation } = value;

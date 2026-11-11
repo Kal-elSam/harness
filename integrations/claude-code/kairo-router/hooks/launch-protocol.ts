@@ -14,7 +14,7 @@ export const MAX_DIRECTIVE_WINDOW_MS = 5 * 60_000
 /** The longest window a core exhaustion marker can have; a cached restriction never lives longer than this from now. */
 export const MAX_RESTRICTION_WINDOW_MS = 5 * 3600_000
 
-export type Target = { provider: string, model?: string | null, agent?: string | null, effort?: string | null }
+export type Target = { provider: string, model?: string | null, agent?: string | null, effort?: string | null, role?: string }
 export type Directive = {
   schema: string, row: string, action: 'redirect' | 'keep' | 'deny', target?: Target, reasonCode: string, id: string,
   identity: { state: string, taskId: string | null, admissionBound: boolean },
@@ -96,7 +96,7 @@ export function validateDirective(value: unknown): { valid: boolean, errors: str
   }
   const hasTarget = value.target !== undefined
   if (hasTarget !== (value.action === 'redirect')) fail('target only on redirect')
-  if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160))) fail('target shape')
+  if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160) && (value.target.role === undefined || token(value.target.role)))) fail('target shape')
   for (const key of ['identity', 'qualification', 'restrictions', 'credit', 'routing', 'attempt', 'activation', 'stamps']) if (!isObject(value[key])) fail(key)
   if (errors.length) return { valid: false, errors }
   const { identity, qualification, restrictions, attempt, activation } = value

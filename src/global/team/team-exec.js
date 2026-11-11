@@ -194,6 +194,15 @@ export async function runTeamExecCli(options, deps = {}) {
     const chunks = [];
     for await (const chunk of deps.stdin ?? process.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     const task = Buffer.concat(chunks).toString('utf8');
+    // The hook names the role the core resolved for a task-marked redirect in a kairo-role line, and a wrapper generated before that line existed
+    // leaves it in the task. It is only a declared fact: the decision below runs on it exactly as on --role, so a role the team does not have is
+    // still refused (P17), and a line that disagrees with --role, or with another such line, refuses the launch.
+    const roleLines = [...new Set([...task.matchAll(/^kairo-role: ([^\r\n]+?)\r?$/gm)].map(match => match[1].trim()))];
+    if (roleLines.length > 1) throw new Error('The task carries conflicting kairo-role lines; nothing was launched.');
+    if (roleLines.length === 1) {
+      if (options.role !== undefined && options.role !== roleLines[0]) throw new Error(`The task names role "${roleLines[0]}" but --role is "${options.role}"; nothing was launched.`);
+      if (options.role === undefined && roleLines[0].length <= 80 && !/[\u0000-\u001f]/.test(roleLines[0])) options = { ...options, role: roleLines[0] };
+    }
     const taskIdentity = await resolveTaskIdentity(projectRoot, options.taskId ?? extractTaskMarker(task));
     const firstExecutionId = extractTaskMarker(task, 'execution') ?? randomUUID();
     // The same predicate as `team route`, applied to the provider about to be spawned, including after a capacity switch.

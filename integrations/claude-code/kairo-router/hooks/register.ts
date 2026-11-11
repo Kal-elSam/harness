@@ -4,7 +4,7 @@ import { COVERAGE_INCOMPLETE, judgeSnapshot, snapshotPath } from './reviewer-sna
 import { LAUNCH_DIRECTIVE_V1, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, statusAnswered, transportDenial } from './launch-protocol'
 import type { Classified, Directive, Reply, SessionState, Target } from './launch-protocol'
 
-type Route = { excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
+type Route = { forwardRole?: string, excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
 
 type ProviderPacing = { tier: string | null, expectedDeadTimeMs: number | null, windows: Array<{ name?: string, remainingPercent?: number, resetsAt?: string | null, tier?: string, expectedDeadTimeMs?: number }> }
 type Pacing = { stale?: boolean, generatedAt?: string, quotaObservedAt?: string | null, providers: Record<string, ProviderPacing>, preferredProvider?: string | null, nextWriter: string | null, writerCounts?: { claude: number, codex: number } }
@@ -1049,7 +1049,8 @@ export const register: Register = (on, options = {}) => {
       return {
         ...(route.provider === 'claude' ? rest : e),
         ...(mappedAgent ? { subagent_type: route.targetAgent } : wrapper ? { subagent_type: `kairo-${route.provider}` } : {}),
-        prompt: wrapper ? `kairo-model: ${route.targetModel}\nKairo-Execution-Id: ${executionId}\n${prompt ?? ''}` : prompt,
+        // A directive redirect for a task-marked launch also names the role the core resolved: team exec decides this launch again and needs it.
+        prompt: wrapper ? `kairo-model: ${route.targetModel}\n${route.forwardRole && taskId !== undefined ? `kairo-role: ${route.forwardRole}\n` : ''}Kairo-Execution-Id: ${executionId}\n${prompt ?? ''}` : prompt,
         ...(claudeAlias ? { model: claudeAlias } : {}),
       }
     }
@@ -1135,7 +1136,7 @@ export const register: Register = (on, options = {}) => {
     // The provider the launch would reach when the route attempt fails after naming one.
     let intended: string | undefined
     // A launch target from a directive. The route-shaped record only feeds the shared launch plumbing (wrapper, alias, accounting).
-    const routeOf = (target: Target): Route => ({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent ?? undefined, targetModel: target.model ?? '' })
+    const routeOf = (target: Target): Route => ({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent ?? undefined, targetModel: target.model ?? '', ...(target.role ? { forwardRole: target.role } : {}) })
     // The launch that realizes EXACTLY the target provider and model, or undefined: no other model runs for convenience.
     const directiveInput = (target: Target, executionId: string, prompt = e.prompt) => {
       const wanted = routeOf(target)

@@ -223,3 +223,10 @@ test('the hook declares the extra rows it can apply in every launch fact', () =>
   const facts = launchFacts({ agent: 'kairo-quality-lead', originalProvider: 'codex', sessionId: 's', attemptId: 'a', attemptKind: 'initial', cached: [] })
   expect(facts.rows).toEqual(['P12u'])
 })
+
+test('a redirect target may name the role the core resolved: a well formed one is valid, an empty or oversized one is not', () => {
+  const target = (role: unknown) => ({ ...p14(), target: { ...p14().target, role } }) as unknown as Directive
+  expect(validateDirective(target('Builder')).valid).toBe(true)
+  expect(validateDirective(p14()).valid).toBe(true)
+  for (const role of ['', 5, 'x'.repeat(81), 'a\u0000b']) expect(validateDirective(target(role)).valid).toBe(false)
+})
