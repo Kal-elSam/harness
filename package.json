@@ -26,6 +26,13 @@
     "repo-template",
     "global-template",
     "prompts",
+    "docs/cli-reference.md",
+    "docs/install.md",
+    "docs/getting-started.md",
+    "docs/existing-setups.md",
+    "docs/context-diagnosis.md",
+    "docs/artificial-analysis.md",
+    "!docs/README.md",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"

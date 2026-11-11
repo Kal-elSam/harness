@@ -72,3 +72,47 @@ test("packed tarball excludes the vendored third_party/ Pi fork source", () => {
     `expected no third_party/ or scripts/effort-eval/ paths in the packed Kairo package, found: ${thirdPartyEntries.join(", ")}`
   );
 });
+
+const PUBLISHED_DOCS = [
+  "docs/cli-reference.md",
+  "docs/install.md",
+  "docs/getting-started.md",
+  "docs/existing-setups.md",
+  "docs/context-diagnosis.md",
+  "docs/artificial-analysis.md"
+];
+
+const SECRET_STORE_NAME = /^(\.env(\..*)?|\.npmrc|\.netrc|id_rsa.*|id_ed25519.*|credentials(\..*)?|secrets?\.(json|ya?ml|env|txt|toml)|.*secret-store.*)$/i;
+
+function packedPaths() {
+  const output = execSync("npm pack --dry-run --json", { cwd: packageRoot, encoding: "utf8" });
+  const [{ files }] = JSON.parse(output);
+  return files.map((entry) => entry.path);
+}
+
+test("packed tarball publishes exactly the six CLI-referenced documents under docs/", () => {
+  const paths = packedPaths();
+  const docsEntries = paths.filter((path) => path.startsWith("docs/")).sort();
+
+  for (const doc of PUBLISHED_DOCS) {
+    assert.ok(paths.includes(doc), `missing ${doc} in the packed package`);
+  }
+  assert.deepEqual(docsEntries, [...PUBLISHED_DOCS].sort(), "docs/ must contain only the six published documents");
+});
+
+test("packed tarball excludes internal, private and secret-shaped paths", () => {
+  const paths = packedPaths();
+  const forbiddenTop = ["odd", "test", "tests", "integrations", ".claude-plugin", ".claude", "worktrees"];
+  const offenders = paths.filter((path) => {
+    const top = path.split("/")[0];
+    const base = path.split("/").pop();
+    return (
+      forbiddenTop.includes(top) ||
+      path.startsWith("odd/t4") ||
+      /\.(log|key|pem)$/i.test(path) ||
+      SECRET_STORE_NAME.test(base)
+    );
+  });
+
+  assert.deepEqual(offenders, [], `forbidden paths in the packed package: ${offenders.join(", ")}`);
+});
