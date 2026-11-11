@@ -4,6 +4,8 @@ import { collectInstallFailures, findHarnessLinkConflicts, installGlobalHarness 
 import {
   assertExplicitApplyConsent,
   createReadlinePrompt,
+  isAffirmativeAnswer,
+  PromptInputClosedError,
   promptApplyConfirmation,
   shouldPromptApplyConfirmation
 } from "./apply-confirmation.js";
@@ -188,16 +190,32 @@ export async function runHarnessSetup({
         keyLine
       });
 
-      const confirmAnswer = (await prompt("Apply this plan? [Y/n]: ")).trim().toLowerCase();
-      if (confirmAnswer === "n" || confirmAnswer === "no") {
-        console.log("Setup cancelled.");
+      // Only y, yes or an empty line (the prompt shows yes as its default) applies the plan; n, no, any other text and
+      // the end of input cancel and nothing is written.
+      if (!isAffirmativeAnswer(await prompt("Apply this plan? [Y/n]: "), { defaultYes: true })) {
+        console.log("Setup cancelled. Nothing was applied.");
         return { cancelled: true };
       }
+    } catch (error) {
+      if (error instanceof PromptInputClosedError) {
+        console.log("Setup cancelled. Nothing was applied.");
+        return { cancelled: true };
+      }
+      throw error;
     } finally {
       await prompt.close?.();
     }
     // Optional and skippable; only reached on an interactive, approved plan. Nothing is stored yet.
-    pendingKey = (await collectArtificialAnalysisKey({ homeDir, env, fetchImpl, createPrompt, readKey })).key;
+    try {
+      pendingKey = (await collectArtificialAnalysisKey({ homeDir, env, fetchImpl, createPrompt, readKey })).key;
+    } catch (error) {
+      // The input ended during the optional key question: nothing was written yet and nothing is applied.
+      if (error instanceof PromptInputClosedError) {
+        console.log("Setup cancelled. Nothing was applied.");
+        return { cancelled: true };
+      }
+      throw error;
+    }
   } else if (!useWizard) {
     printSetupPlanPreview({
       agents: resolveAgentIds(selectedAgents, { homeDir }),
@@ -265,7 +283,7 @@ export async function runHarnessSetup({
   if (!usedWizard && shouldPromptApplyConfirmation({ applying, dryRun, json, confirm, interactive })) {
     const approved = await promptApplyConfirmation({ command: "setup", createPrompt });
     if (!approved) {
-      console.log("Setup cancelled.");
+      console.log("Setup cancelled. Nothing was applied.");
       return { cancelled: true };
     }
   }
