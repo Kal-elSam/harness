@@ -9,9 +9,12 @@
 // Request budget (documented free limit: 100 requests per 24 hours): a
 // snapshot younger than SNAPSHOT_FRESH_MS is reused without a request, and
 // after a failed fetch no new request is made for FAILED_ATTEMPT_PAUSE_MS.
-// Both gates live in the cache file, so they hold across processes.
+// Both gates live in the cache file, so they hold across processes. One
+// exclusive lock file next to the cache admits a single fetching process per
+// Kairo home; the others return the cache without a request.
 
-import { mkdir, readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { harnessHomePaths } from "../paths.js";
 import { writeAtomicJson } from "../runtime/write-atomic-json.js";
@@ -21,7 +24,14 @@ export const SOURCE = "artificial-analysis api v2 (language/models/free)";
 export const SNAPSHOT_FRESH_MS = 6 * 3_600_000;
 export const FAILED_ATTEMPT_PAUSE_MS = 3_600_000;
 const DOCUMENTED_URL = AA_FREE_MODELS_URL;
+const CACHE_ONLY_ERROR = "no request was made: cache-only mode reads the local snapshot and never refreshes or writes it";
+const REFRESH_IN_PROGRESS_ERROR = "no request was made: a refresh is already in progress in another process; this is the last stored snapshot";
 const DEFAULT_TIMEOUT_MS = 8000;
+// One timer aborts the whole page loop at timeoutMs, so a live holder finishes
+// (or is aborted) within timeoutMs plus one cache write. 60 s covers that with a
+// wide margin for a slow disk; a longer timeoutMs raises it to twice that value.
+export const LOCK_STALE_MS = 60_000;
+const LOCK_CLOCK_SKEW_MS = 5000;
 
 function normalizeModel(entry) {
   const evaluations = entry.evaluations ?? {};
@@ -107,10 +117,43 @@ function fromCache(snapshot, error) {
   return { status: "cached", source: SOURCE, fetchedAt: snapshot.fetchedAt, age: ageLabel(snapshot.fetchedAt), models: snapshot.models, error };
 }
 
-// True when the timestamp lies in the past by less than windowMs.
+// True when the timestamp lies in the past by less than windowMs. A timestamp in
+// the future (the clock moved backwards) is never inside a window, so a bad
+// clock cannot freeze refreshes: the entry is ignored as a gate.
 function within(iso, windowMs) {
   const elapsed = Date.now() - Date.parse(iso);
   return elapsed >= 0 && elapsed < windowMs;
+}
+
+const lockPathFor = homeDir => `${harnessHomePaths(homeDir).modelIntelligencePath}.lock`;
+
+// Create the lock with the exclusive flag. Returns { release } when this process
+// owns it, null when another live process does. A lock older than staleMs, or
+// dated in the future, is moved aside (rename, so only one taker wins) and the
+// create is tried once more. Any other filesystem failure (for example a stubbed
+// no-write caller with no directory) proceeds without admission, as before.
+async function acquireLock(homeDir, deps, staleMs) {
+  const path = lockPathFor(homeDir);
+  try { await (deps.mkdir ?? mkdir)(dirname(path), { recursive: true }); } catch { return { release: async () => {} }; }
+  const token = randomUUID();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const handle = await open(path, "wx");
+      try { await handle.writeFile(JSON.stringify({ token, pid: process.pid, at: new Date().toISOString() })); } finally { await handle.close(); }
+      return { release: async () => {
+        // Only remove the lock this process created: a taken-over lock belongs to its new owner.
+        try { if (JSON.parse(await readFile(path, "utf8")).token === token) await unlink(path); } catch { /* already gone */ }
+      } };
+    } catch (error) {
+      if (error?.code !== "EEXIST") return { release: async () => {} };
+      let age;
+      try { age = Date.now() - (await stat(path)).mtimeMs; } catch { continue; }
+      // File times can round a few ms ahead of Date.now(); only a clearly future lock counts as a bad clock.
+      if (age > -LOCK_CLOCK_SKEW_MS && age < staleMs) return null;
+      try { await rename(path, `${path}.stale-${token}`); await unlink(`${path}.stale-${token}`).catch(() => {}); } catch { /* another process took it over */ }
+    }
+  }
+  return null;
 }
 
 const finiteCost = value => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
@@ -158,14 +201,28 @@ function mergeDocumented(models, entries) {
  * reflected response strings containing the key (redact).
  */
 export async function readArtificialAnalysisModels({
-  homeDir, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, ...deps
+  homeDir, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, cacheOnly = false, ...deps
 } = {}) {
   const { key: apiKey } = await resolveArtificialAnalysisKey({ homeDir, env: deps.env ?? process.env });
-  const { snapshot, attempt } = await readCache(homeDir, deps);
-  const cached = error => redact(fromCache(snapshot, error), apiKey);
+  const state = await readCache(homeDir, deps);
+  const { snapshot } = state;
+  const cached = (error, from = snapshot) => redact(fromCache(from, error), apiKey);
+  // cacheOnly: never a request, never a write, whatever the age of the snapshot.
+  if (cacheOnly) return cached(CACHE_ONLY_ERROR);
   if (!apiKey) return cached("no API key configured (add your own with: kairo aa-key set); data is unavailable or cached, never current");
-  if (snapshot && within(snapshot.fetchedAt, SNAPSHOT_FRESH_MS)) return cached(null);
-  if (attempt && within(attempt.at, FAILED_ATTEMPT_PAUSE_MS)) return cached(attempt.error);
+  const gated = current => {
+    if (current.snapshot && within(current.snapshot.fetchedAt, SNAPSHOT_FRESH_MS)) return cached(null, current.snapshot);
+    if (current.attempt && within(current.attempt.at, FAILED_ATTEMPT_PAUSE_MS)) return cached(current.attempt.error, current.snapshot);
+    return null;
+  };
+  const early = gated(state);
+  if (early) return early;
+  const lock = await acquireLock(homeDir, deps, Math.max(LOCK_STALE_MS, timeoutMs * 2));
+  if (!lock) return cached(REFRESH_IN_PROGRESS_ERROR);
+  // Re-read under the lock: another process may have published while this one waited.
+  const lockedState = await readCache(homeDir, deps);
+  const settled = gated(lockedState);
+  if (settled) { await lock.release(); return settled; }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const request = async url => {
@@ -206,10 +263,14 @@ export async function readArtificialAnalysisModels({
     return { status: "live", source: SOURCE, fetchedAt, age: "<1h", models, error: null };
   } catch (error) {
     const message = redact(error?.message ?? "artificial analysis fetch failed", apiKey);
-    // Record the attempt without losing the last good snapshot. The error text is redacted: the key never reaches the file.
-    await writeCache(homeDir, { ...(snapshot ?? {}), lastAttemptAt: new Date().toISOString(), lastError: message }, deps).catch(() => {});
-    return cached(message);
+    // Record the attempt on top of whatever the file holds now, never on top of the
+    // state captured at start: a newer snapshot published meanwhile must survive.
+    // The error text is redacted: the key never reaches the file.
+    const latest = (await readCache(homeDir, deps)).snapshot ?? lockedState.snapshot;
+    await writeCache(homeDir, { ...(latest ?? {}), lastAttemptAt: new Date().toISOString(), lastError: message }, deps).catch(() => {});
+    return cached(message, latest);
   } finally {
     clearTimeout(timer);
+    await lock.release();
   }
 }

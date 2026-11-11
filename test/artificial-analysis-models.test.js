@@ -1,6 +1,6 @@
 import test, { beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { FAILED_ATTEMPT_PAUSE_MS, SNAPSHOT_FRESH_MS, readArtificialAnalysisModels } from "../src/global/observability/artificial-analysis-models.js";
@@ -339,4 +339,169 @@ test("regression: with no key nothing is requested and a stale snapshot is still
   assert.equal(result.status, "cached");
   assert.match(result.error, /no API key/);
   assert.equal(result.models[0].slug, "kept");
+});
+
+const pages = n => async url => {
+  const page = Number(new URL(url).searchParams.get("page") ?? 1);
+  return fakeResponse({ data: [variant("m-" + page, page)], pagination: { page, total_pages: n, has_more: page < n } });
+};
+const lockPath = homeDir => `${harnessHomePaths(homeDir).modelIntelligencePath}.lock`;
+
+test("B2-R5 twelve concurrent callers on an expired cache issue exactly 4 requests and all get a usable answer", async () => {
+  const homeDir = await tempHome();
+  await seedCache(homeDir, { fetchedAt: hoursAgo(7), models: [{ slug: "old" }] });
+  let requests = 0;
+  const fetchImpl = async (...args) => { requests++; await new Promise(resolve => setTimeout(resolve, 5)); return pages(4)(...args); };
+  const results = await Promise.all(Array.from({ length: 12 }, () => readArtificialAnalysisModels({ homeDir, fetchImpl })));
+  assert.equal(requests, 4);
+  assert.ok(results.every(result => ["live", "cached"].includes(result.status) && result.models.length > 0));
+  assert.equal(results.filter(result => result.status === "live").length, 1);
+  await assert.rejects(readFile(lockPath(homeDir)), { code: "ENOENT" });
+});
+
+test("B2-R1 a caller that does not get the lock makes no request and says a refresh is in progress", async () => {
+  const homeDir = await tempHome();
+  await seedCache(homeDir, { fetchedAt: hoursAgo(7), models: [{ slug: "old" }] });
+  await writeFile(lockPath(homeDir), JSON.stringify({ token: "other", at: new Date().toISOString() }));
+  const result = await readArtificialAnalysisModels({ homeDir, fetchImpl: async () => { throw new Error("must not fetch"); } });
+  assert.equal(result.status, "cached");
+  assert.match(result.error, /already in progress/);
+  assert.equal(result.models[0].slug, "old");
+  const none = await readArtificialAnalysisModels({ homeDir: await tempHome(), fetchImpl: pages(1) });
+  assert.equal(none.status, "live");
+});
+
+test("B2-R1 a stale lock is taken over and the lock is released on success, failure and timeout", async () => {
+  const homeDir = await tempHome();
+  await mkdir(dirname(lockPath(homeDir)), { recursive: true });
+  await writeFile(lockPath(homeDir), "{}");
+  const old = new Date(Date.now() - 10 * 60_000);
+  await utimes(lockPath(homeDir), old, old);
+  assert.equal((await readArtificialAnalysisModels({ homeDir, fetchImpl: pages(1) })).status, "live");
+  await assert.rejects(readFile(lockPath(homeDir)), { code: "ENOENT" });
+  await seedCache(homeDir, { fetchedAt: hoursAgo(7), models: [{ slug: "old" }] });
+  await readArtificialAnalysisModels({ homeDir, fetchImpl: async () => fakeResponse({}, false, 500) });
+  await assert.rejects(readFile(lockPath(homeDir)), { code: "ENOENT" });
+  const slow = await tempHome();
+  const timedOut = await readArtificialAnalysisModels({ homeDir: slow, timeoutMs: 20,
+    fetchImpl: (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted")))) });
+  assert.equal(timedOut.status, "unknown");
+  await assert.rejects(readFile(lockPath(slow)), { code: "ENOENT" });
+});
+
+test("B2-R2 state published while a caller waited is returned without a request", async () => {
+  const homeDir = await tempHome();
+  await seedCache(homeDir, { fetchedAt: hoursAgo(7), models: [{ slug: "old" }] });
+  const fresh = hoursAgo(0.1);
+  let requests = 0;
+  const result = await readArtificialAnalysisModels({ homeDir, fetchImpl: async () => { requests++; return pages(1)("https://x/"); },
+    // Another process publishes between this caller's first read and its lock.
+    mkdir: async (...args) => { await mkdir(...args); await seedCache(homeDir, { fetchedAt: fresh, models: [{ slug: "published" }] }); } });
+  assert.equal(requests, 0);
+  assert.equal(result.status, "cached");
+  assert.equal(result.fetchedAt, fresh);
+  assert.equal(result.models[0].slug, "published");
+});
+
+test("B2-R3 a slow failing caller never overwrites a newer snapshot published by a fast succeeding one", async () => {
+  const homeDir = await tempHome();
+  await seedCache(homeDir, { fetchedAt: hoursAgo(7), models: [{ slug: "old" }] });
+  let failSlow;
+  const slowStarted = new Promise(resolve => {
+    globalThis.__slowStarted = resolve;
+  });
+  const slow = readArtificialAnalysisModels({ homeDir, fetchImpl: () => new Promise((_resolve, reject) => { globalThis.__slowStarted(); failSlow = () => reject(new Error("slow failure")); }) });
+  await slowStarted;
+  // The slow caller's lock ages past the bound; the fast caller takes it over and succeeds.
+  const aged = new Date(Date.now() - 10 * 60_000);
+  await utimes(lockPath(homeDir), aged, aged);
+  const fast = await readArtificialAnalysisModels({ homeDir, fetchImpl: pages(1) });
+  assert.equal(fast.status, "live");
+  failSlow();
+  const slowResult = await slow;
+  const file = await readCacheFile(homeDir);
+  assert.equal(file.fetchedAt, fast.fetchedAt);
+  assert.equal(file.models[0].slug, "m-1");
+  assert.match(file.lastError, /slow failure/);
+  assert.equal(slowResult.fetchedAt, fast.fetchedAt);
+});
+
+test("B3-R4 cacheOnly never requests or writes and reports the cache whatever its age", async () => {
+  const homeDir = await tempHome();
+  const writes = [];
+  const deps = { mkdir: async () => writes.push("mkdir"), writeAtomicJson: async () => writes.push("write"), fetchImpl: async () => { throw new Error("must not fetch"); } };
+  const empty = await readArtificialAnalysisModels({ homeDir, cacheOnly: true, ...deps });
+  assert.equal(empty.status, "unknown");
+  assert.deepEqual(empty.models, []);
+  assert.match(empty.error, /no request was made.*cache-only/);
+  const fetchedAt = hoursAgo(100);
+  await seedCache(homeDir, { fetchedAt, models: [{ slug: "old" }] });
+  const old = await readArtificialAnalysisModels({ homeDir, cacheOnly: true, ...deps });
+  assert.equal(old.status, "cached");
+  assert.equal(old.fetchedAt, fetchedAt);
+  assert.equal(old.age, "4d");
+  assert.match(old.error, /no request was made/);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await readCacheFile(homeDir), { fetchedAt, models: [{ slug: "old" }] });
+  await assert.rejects(readFile(lockPath(homeDir)), { code: "ENOENT" });
+  // Stubbed writers alone do not switch the mode on: an expired cache is still refreshed.
+  let requests = 0;
+  const refreshed = await readArtificialAnalysisModels({ homeDir, mkdir: async () => {}, writeAtomicJson: async () => {}, fetchImpl: async (...a) => { requests++; return pages(1)(...a); } });
+  assert.equal(requests, 1);
+  assert.equal(refreshed.status, "live");
+});
+
+test("B2-R6 valid cache, no data, query error, in-progress and cache-only stay distinct", async () => {
+  const noKeyHome = await tempHome();
+  delete process.env.ARTIFICIAL_ANALYSIS_API_KEY;
+  const noData = await readArtificialAnalysisModels({ homeDir: noKeyHome, env: {} });
+  process.env.ARTIFICIAL_ANALYSIS_API_KEY = "aa_fixture_secret";
+  const homeDir = await tempHome();
+  const queryError = await readArtificialAnalysisModels({ homeDir, fetchImpl: async () => fakeResponse({}, false, 410) });
+  assert.equal(queryError.status, "unknown");
+  assert.match(queryError.error, /returned 410/);
+  assert.doesNotMatch(queryError.error, /rejected|invalid key|401/i);
+  const cacheOnly = await readArtificialAnalysisModels({ homeDir, cacheOnly: true });
+  await seedCache(homeDir, { fetchedAt: hoursAgo(7), models: [{ slug: "old" }] });
+  await writeFile(lockPath(homeDir), JSON.stringify({ token: "other" }));
+  const inProgress = await readArtificialAnalysisModels({ homeDir });
+  const texts = [noData.error, queryError.error, cacheOnly.error, inProgress.error];
+  assert.equal(new Set(texts).size, 4);
+  const valid = await readArtificialAnalysisModels({ homeDir: await seedHome(hoursAgo(1)) });
+  assert.equal(valid.error, null);
+  assert.equal(valid.status, "cached");
+  assert.equal(inProgress.status, "cached");
+  assert.equal(noData.status, "unknown");
+});
+async function seedHome(fetchedAt) { const homeDir = await tempHome(); await seedCache(homeDir, { fetchedAt, models: [{ slug: "v" }] }); return homeDir; }
+
+test("B2-R7 corrupt cache, a previous-version cache and future timestamps give a defined result and never block", async () => {
+  const corrupt = await tempHome();
+  await mkdir(dirname(harnessHomePaths(corrupt).modelIntelligencePath), { recursive: true });
+  await writeFile(harnessHomePaths(corrupt).modelIntelligencePath, "{not json");
+  assert.equal((await readArtificialAnalysisModels({ homeDir: corrupt, fetchImpl: pages(1) })).status, "live");
+  const failing = await tempHome();
+  await mkdir(dirname(harnessHomePaths(failing).modelIntelligencePath), { recursive: true });
+  await writeFile(harnessHomePaths(failing).modelIntelligencePath, "[1,2");
+  const failed = await readArtificialAnalysisModels({ homeDir: failing, fetchImpl: async () => fakeResponse({}, false, 500) });
+  assert.equal(failed.status, "unknown");
+  assert.ok((await readCacheFile(failing)).lastAttemptAt);
+  // Written by the previous version: a stale snapshot with no attempt fields is refreshed.
+  const previous = await seedHome(hoursAgo(9));
+  assert.equal((await readArtificialAnalysisModels({ homeDir: previous, fetchImpl: pages(1) })).status, "live");
+  // Future snapshot: not trusted as fresh, kept as fallback, refreshed. Future attempt: does not pause. Future lock: stale.
+  const future = await seedHome(new Date(Date.now() + 5 * 3_600_000).toISOString());
+  let requests = 0;
+  const fallback = await readArtificialAnalysisModels({ homeDir: future, fetchImpl: async () => { requests++; return fakeResponse({}, false, 503); } });
+  assert.equal(requests, 1);
+  assert.equal(fallback.status, "cached");
+  const futureAttempt = await tempHome();
+  await seedCache(futureAttempt, { lastAttemptAt: new Date(Date.now() + 3_600_000).toISOString(), lastError: "old" });
+  assert.equal((await readArtificialAnalysisModels({ homeDir: futureAttempt, fetchImpl: pages(1) })).status, "live");
+  const futureLock = await tempHome();
+  await mkdir(dirname(lockPath(futureLock)), { recursive: true });
+  await writeFile(lockPath(futureLock), "{}");
+  const ahead = new Date(Date.now() + 3_600_000);
+  await utimes(lockPath(futureLock), ahead, ahead);
+  assert.equal((await readArtificialAnalysisModels({ homeDir: futureLock, fetchImpl: pages(1) })).status, "live");
 });

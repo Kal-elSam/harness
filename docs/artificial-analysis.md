@@ -39,11 +39,13 @@ kairo aa-key set        # hidden prompt on a terminal
 
 ## Data source and request budget
 
-Kairo reads the documented free endpoint, `GET https://artificialanalysis.ai/api/v2/language/models/free`, one page at a time. `kairo aa-key check` sends one request to page 1 of the same endpoint.
+Kairo reads the documented free endpoint, `GET https://artificialanalysis.ai/api/v2/language/models/free`, one page at a time. `kairo aa-key check` sends one GET to the same URL with no `page` parameter, so the service answers with its first page.
 
 - The documented free limit is 100 requests per 24 hours, according to the Artificial Analysis documentation.
 - Kairo reuses its local snapshot for 6 hours. While the snapshot is younger than that, it makes no request.
 - After a failed request (for example HTTP 401, 403, 429 or 410, a timeout or an invalid page list), Kairo makes no new request for 1 hour. During that hour it returns the cached snapshot, or `unknown` when there is none, with the same error text. The attempt time is stored in the snapshot file, never the key.
+- Only one process per Kairo home fetches at a time. It takes an exclusive lock file next to the snapshot (`model-intelligence.json.lock`) and re-reads the snapshot under the lock. A process that does not get the lock makes no request and returns the stored snapshot with a message that a refresh is already in progress. A lock older than 60 seconds (or dated in the future) is treated as left by a crashed process and taken over.
+- Team preview actions run in cache-only mode: they never contact Artificial Analysis and never write, and they show the stored snapshot whatever its age, or `unknown`.
 - The free endpoint carries no per-benchmark scores (such as GPQA or HLE). Those fields stay empty, and Kairo does not invent them.
 
 ## Where it is stored and how it is protected
