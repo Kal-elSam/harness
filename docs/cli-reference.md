@@ -1278,24 +1278,28 @@ Bare `kairo` prints the retirement notice above. Plain `kairo setup` (no `--yes`
   command). Cancelling or interrupting before the confirmation applies and stores nothing,
   including the key. See [Getting started](getting-started.md).
 - **Off a terminal** it is a read-only preview that asks nothing and changes nothing: the
-  same Detect facts, analysts, approved-team state, ordered steps and the next command.
+  same Detect facts, analysts (only inside a Git repository), approved-team state, ordered steps and the next command.
 
-What setup runs on your machine depends on the path. The Detect step of the guided flow
-runs only the allowlisted version and sign-in status commands of the providers whose
-executable was found on PATH, concurrently, with the provider status timeout of 10 seconds
-per command (worst case about 20 seconds). The off-terminal preview and `--dry-run` inside a
-Git repository also run the read-only team analyst discovery, which collects provider
-state and runs more than that: when the executable is installed it runs the Claude CLI
-usage command in print mode (`claude -p /usage`, 15 second timeout), `claude auth status`,
-`codex app-server` (2.5 second timeout), `cursor-agent models`, `opencode models` and
-`opencode stats`, and it invokes the Pi CLI (`pi --help`, 5 second timeout). It also makes
-network requests: the Hugging Face leaderboard dataset API, and the Artificial Analysis and
-OpenCode Go usage APIs when a key or credential is available. Every run of setup that reaches
-the managed configuration step (`--dry-run`, and the apply of `--yes` or of the guided flow),
-as well as `kairo status`, `kairo doctor`, `kairo sync` and `kairo upgrade`, also checks for a local Ollama
-server with one request to `http://127.0.0.1:11434/api/tags` (2 second timeout) to list local models. With
-the default address the request stays on the machine; if the `OLLAMA_HOST` environment variable points to another host, the request goes to that host. A host executable may create
-its own files in your home when it is invoked; Kairo does not control that. Kairo does not
+What setup runs on your machine depends on the path.
+
+- **Detect** (the guided Detect step, and the detection pass of the off-terminal preview and of `--dry-run`) runs, for
+  each provider whose executable was found on PATH, the version command and the sign-in status command, concurrently,
+  with the provider status timeout of 10 seconds per command (worst case about 20 seconds). For a signed-in Codex it
+  also runs `codex app-server` once per pass to read the model catalog. The off-terminal preview and `--dry-run` run
+  two such passes (the detect facts and the provider inventory), so `codex app-server` runs twice there.
+- **Team analyst discovery** runs in the off-terminal preview and in `--dry-run` only inside a Git repository. It collects
+  provider state and runs more commands: when the executable is installed it runs the Claude CLI usage command in print
+  mode (`claude -p /usage`, 15 second timeout), `claude auth status`, `codex app-server` (2.5 second timeout),
+  `cursor-agent models`, `opencode models` and `opencode stats`, and it invokes the Pi CLI (`pi --help`, 5 second
+  timeout). It also makes network requests: the Hugging Face leaderboard dataset API, and the Artificial Analysis and
+  OpenCode Go usage APIs when a key or credential is available.
+- **Local Ollama check**: every run of setup that reaches the managed configuration step (`--dry-run`, and the apply of
+  `--yes` or of the guided flow), as well as `kairo status`, `kairo doctor`, `kairo sync` and `kairo upgrade`, makes one
+  request to `http://127.0.0.1:11434/api/tags` (2 second timeout) to list local models. The off-terminal preview
+  without `--dry-run` does not make it. With the default address the request stays on the machine; if the
+  `OLLAMA_HOST` environment variable points to another host, the request goes to that host.
+
+A host executable may create its own files in your home when it is invoked; Kairo does not control that. Kairo does not
 run the paid model-access check (`kairo team verify-access --refresh`) during setup. Use
 `--dry-run` to preview without writing Kairo's files, or `--yes` / flags to skip prompts.
 Use `--dry-run` to preview without writing, or `--yes` / flags to skip prompts.

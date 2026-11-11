@@ -38,21 +38,24 @@ Setup lists every supported host with three separate facts:
 A host with a configuration folder but no command on PATH is listed as `configuration detected,
 executable not found`. It is not preselected in step 2; install the host, or type it explicitly.
 
-Detection runs only each host's version command and its sign-in status command, and only
-for hosts whose command was found on PATH. It never calls a model, never spends quota, and
-never uses the network on its own. The checks for all hosts run at the same time, and each
-command is limited to 10 seconds, so the longest the Detect step can wait is about 20 seconds
-(one version call plus one status call per host, in parallel). Step 4 detects once more, so a
-whole guided run can spend about 40 seconds in detection in the worst case. These are local
-commands only: version and sign-in status. The read-only preview you get off a terminal, and
-`--dry-run` inside a Git repository, also run the existing analyst discovery, which runs more
-host commands (for example `claude -p /usage --output-format json`, `codex app-server`,
+Detection runs each host's version command and its sign-in status command, and only
+for hosts whose command was found on PATH. For a signed-in Codex it also runs `codex app-server`
+once to read the model catalog. It never calls a model and never spends quota. The checks for all
+hosts run at the same time, and each command is limited to 10 seconds, so the longest the Detect
+step can wait is about 20 seconds (one version call plus one status call per host, in parallel).
+Step 4 detects once more, so a whole guided run can spend about 40 seconds in detection in the
+worst case.
+
+The read-only preview you get off a terminal, and `--dry-run`, run the Detect checks twice and, only
+inside a Git repository, also run the existing analyst discovery. That discovery runs more host
+commands (for example `claude -p /usage --output-format json`, `codex app-server`,
 `cursor-agent models`, `opencode models`, `opencode stats` and `pi --help`) and makes network
 requests (such as the Hugging Face leaderboard API). Setup also asks the local Ollama server
-(`http://127.0.0.1:11434/api/tags` by default) which models it has. With the default address the request
-stays on your machine; if `OLLAMA_HOST` points to another host, the request goes to that host. It also
-happens when setup applies, not only in the preview. A host command may create its own files
-when it is invoked. See the [CLI reference](cli-reference.md) for the full list.
+(`http://127.0.0.1:11434/api/tags` by default) which models it has; this happens in `--dry-run` and
+when setup applies, but not in the off-terminal preview. With the default address the request
+stays on your machine; if `OLLAMA_HOST` points to another host, the request goes to that host.
+A host command may create its own files when it is invoked. See the
+[CLI reference](cli-reference.md) for the full list.
 
 ### Step 2: Configure
 
