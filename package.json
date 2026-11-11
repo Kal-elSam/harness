@@ -1,6 +1,6 @@
 {
   "name": "@kal-elsam/kairo-runtime",
-  "version": "0.36.0",
+  "version": "0.37.0-beta.1",
   "description": "Kairo — the cost and quota layer for gentle-ai: picks the model and provider for every role across Claude, Codex, OpenCode and Cursor while keeping quota in view.",
   "type": "module",
   "homepage": "https://github.com/Kal-elSam/harness#readme",

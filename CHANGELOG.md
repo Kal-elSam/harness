@@ -5,6 +5,31 @@ Historical entries below may reference the legacy `@kal-elsam/harness` package n
 
 ## Unreleased
 
+## 0.37.0-beta.1 — 2026-11-10 (Kairo Runtime)
+
+Pre-release for a pilot. Not validated on real hosts.
+
+### Added
+
+- Routing and core hook: launch directives (`kairo.launch-directive/v1`) negotiated through `kairo team route`, `team exec` and the service route; per-task review admission with split teams and Reviewer independence, inactive until enabled with `kairo team admission activate`; a known-Reviewer snapshot that lets the router deny a Reviewer launch while the core is unreachable; routing and launch traces that record requested and observed model identity, Codex provider evidence, directive facts and enforcement.
+- Context budget and diagnosis: `kairo doctor` includes a static context diagnosis; Kairo's own static context footprint is measured and held to a budget.
+- Panel: the Claude Code Kairo pane shows quota age, remaining labels, relevant providers, verifiable roles, wait reasons and a verdict count, and names the plan state.
+- Onboarding and Artificial Analysis key: `kairo aa-key` stores and checks your own Artificial Analysis key.
+- Guided setup and change preview: `kairo setup` walks through detect, configure, review and verify, and previews every file it will create, modify, replace or keep before writing.
+- Documentation: guides for intelligence, the gentle-ai companion boundary, MCP servers (global and per project), the Kairo pane and the context budget now ship in the package.
+
+### Changed
+
+- Core hook: launch refusal happens at spawn only on confirmed provider exhaustion; auxiliary model prompts skip on confirmed exhaustion of the originating project; directive reuse is bound to role and original pair and revalidated with a fresh clock before spawn.
+
+### Fixed
+
+- Installer hardening: setup never writes through component links and fails when a step fails; `upgrade` and `sync` fail on a linked component and stop before asking; `doctor` flags links.
+- A corrupt contract no longer runs as inactive on run start, `team exec` or the service.
+- A missing project is classified only when Git exits 128 with non-repository text.
+- The package no longer declares the unused `ansi-escapes` dependency and no longer ships `scripts/fixtures`.
+- Relative links in the published documents resolve to published files or to the public repository.
+
 ## 0.36.0 — 2026-10-23 (Kairo Runtime)
 
 Kairo is now the cost and quota layer for gentle-ai: gentle-ai defines how the team works, Kairo decides who does the work and at what cost.
