@@ -191,7 +191,7 @@ Setup and repair commands support Kairo's adapter integration; they are not a re
 | [MCP servers per project](docs/mcp-per-project.md) | Configure MCP selectively per project for Claude Code and Codex |
 | [Kairo pane](docs/kairo-pane.md) | What each row of the Claude Code Kairo pane means and where its data comes from |
 | [Installation](docs/install.md) | Installation options |
-| [Contributing](docs/contributing.md) | Contribution and release guidance |
+| [Contributing](https://github.com/Kal-elSam/harness/blob/main/docs/contributing.md) | Contribution and release guidance |
 
 ## Links
 

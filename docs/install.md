@@ -12,7 +12,7 @@ npm install -g @kal-elsam/kairo-runtime
 kairo
 ```
 
-Contributors clone the repo and use **pnpm** — see [Contributing](contributing.md).
+Contributors clone the repo and use **pnpm** — see [Contributing](https://github.com/Kal-elSam/harness/blob/main/docs/contributing.md).
 
 Bare `kairo` starts a new session in the unified Ratatui workspace (the same path as
 `kairo start`) and needs an interactive terminal. Operations (Usage, Settings, recovery)
