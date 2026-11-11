@@ -63,7 +63,7 @@ test('F1 on the real state: once real evidence exists for the model in that role
 });
 
 // ---- the other gates, on the real state ----------------------------------------------------------------------------------------------------------
-import { writeRoutingInputCache, readRoutingInputCache } from '../../src/global/team/routing-input-cache.js';
+import { writeRoutingInputCache, readRoutingInputCache, readTeamRoute } from '../../src/global/team/routing-input-cache.js';
 import { appendOutcomeRecord } from '../../src/global/team/launch-ledger.js';
 import { drive, agentEvent, directivesOf } from './live/support.js';
 import { runCore } from './helpers.js';
@@ -119,13 +119,13 @@ test('R3 pilot on the real state: no contract, the generated agent explorer on t
 });
 
 /** One real team exec of the linked Quality Lead review on claude-haiku-5-5, with a stubbed spawn. Returns the exit code and the spawn count. */
-async function execQualityLead(w) {
+async function execQualityLead(w, model = 'claude-haiku-5-5') {
   const { runTeamExecCli } = await import('../../src/global/team/team-exec.js');
-  const spawns = [], errs = [];
-  const deps = { homeDir: w.h.home, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('Review it.\nKairo-Task-Id: task-1\n')], stderr: { write: m => errs.push(String(m)) }, stdout: { write() {} },
+  const spawns = [], errs = [], answers = [];
+  const deps = { homeDir: w.h.home, readTeamRoute: async args => { const answer = await readTeamRoute(args); answers.push(answer); return answer; }, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('Review it.\nKairo-Task-Id: task-1\n')], stderr: { write: m => errs.push(String(m)) }, stdout: { write() {} },
     spawn: (command) => { spawns.push(command); const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); setImmediate(() => c.emit('close', 0, null)); return c; } };
-  const code = await runTeamExecCli({ provider: 'claude', model: 'claude-haiku-5-5', role: 'Quality Lead', cwd: w.h.root }, deps);
-  return { code, spawns: spawns.length, ...(code ? { errs } : {}) };
+  const code = await runTeamExecCli({ provider: 'claude', model, role: 'Quality Lead', cwd: w.h.root }, deps);
+  return { code, spawns: spawns.length, answers, ...(code ? { errs } : {}) };
 }
 const execLaunchRows = async w => (await rowsOf(w.ledgerPath)).filter(r => r.source === 'launch' && r.modelId === 'claude-haiku-5-5');
 const execTraceRows = async w => (await rowsOf(routingTracePath(w.h.home, w.h.root))).filter(r => r.source === 'exec');
@@ -135,7 +135,7 @@ test('R1 on the real state through team exec: the P12u review runs and its ledge
   const w = await realFlowWorld(t, { assignments: ASSIGN });
   await w.writer('codex', 'cx-lead');
   const ran = await execQualityLead(w);
-  assert.deepEqual(ran, { code: 0, spawns: 1 });
+  assert.deepEqual({ code: ran.code, spawns: ran.spawns }, { code: 0, spawns: 1 });
   const launch = await execLaunchRows(w);
   assert.equal(launch.length, 1);
   assert.deepEqual(markers(launch[0]), MARKED);
@@ -183,4 +183,37 @@ test('R4: kairo team route --json prints the unverified label and the manual fla
   assert.equal(ran.json.capability, 'unverified');
   assert.equal(ran.json.manualAssignment, true);
   assert.match(ran.json.why, /Capability is unverified for claude-haiku-5-5 in Quality Lead/);
+});
+
+test('R1 on the real state through team exec under an effective contract: once owned evidence verifies the acknowledged seat model the review is P12 like the hook path, not P6', async t => {
+  const w = await realFlowWorld(t, { assignments: ASSIGN });
+  await w.writer('codex', 'cx-lead');
+  await verifyQualityLeadModel(w);
+  await w.refreshRouting();
+  assert.equal((await w.route('Quality Lead')).capability, undefined, 'verified by real evidence: no unverified label');
+  const hook = await w.decide('kairo-quality-lead', { originalProvider: 'claude' });
+  assert.equal(hook.row, 'P12', JSON.stringify(hook).slice(0, 300));
+  const ran = await execQualityLead(w);
+  assert.deepEqual({ code: ran.code, spawns: ran.spawns }, { code: 0, spawns: 1 }, JSON.stringify(ran));
+  const launch = await execLaunchRows(w);
+  assert.equal(launch.length, 1);
+  assert.deepEqual(markers(launch[0]), NO_MARKS, JSON.stringify(launch[0]));
+  assert.equal(launch[0].launchClass, undefined, 'a P12 launch is not recorded in the operational class');
+  assert.equal(ran.answers.length, 1);
+  assert.equal(ran.answers[0].row, 'P12', JSON.stringify(ran.answers[0]).slice(0, 300));
+  assert.deepEqual(ran.answers[0].credit, hook.credit, 'same credit as the hook path');
+  const traces = await execTraceRows(w);
+  assert.ok(traces.length >= 1);
+  for (const row of traces) { assert.notEqual(row.capabilityUsed, 'unverified', JSON.stringify(row).slice(0, 300)); assert.notEqual(row.override, true); }
+});
+
+test('R1 on the real state through team exec: after the evidence an explicit model that is not the seat model is still P6 for a linked reviewer', async t => {
+  const w = await realFlowWorld(t, { assignments: ASSIGN });
+  await w.writer('codex', 'cx-lead');
+  await verifyQualityLeadModel(w);
+  await w.refreshRouting();
+  const ran = await execQualityLead(w, 'claude-opus-9-9');
+  assert.equal(ran.spawns, 0, JSON.stringify(ran));
+  assert.notEqual(ran.code, 0);
+  assert.match(ran.errs.join(''), /P6|MODEL_UNREPRESENTABLE/, JSON.stringify(ran));
 });

@@ -252,10 +252,15 @@ export function resolveProjectRoute({ contextRemainingPercent, activeHost, ...ar
     why: `${route.why} ${formatReapprovalNotice([trace.tierMigration])}` };
   if (host.id) route = { ...route, host };
   const seat = args.strategy?.status === 'active' ? args.strategy.projectTeam?.find(row => row.role === args.role) : null;
-  if (route.decision === PROJECT_ROUTE_DECISION.ROUTED && isCapabilityAcknowledged(seat) && trace.seatCapabilityVerified !== true && route.model
+  if (route.decision === PROJECT_ROUTE_DECISION.ROUTED && isCapabilityAcknowledged(seat) && route.model
       && route.model.adapterId === seat.model.adapterId && route.model.modelId === seat.model.modelId) {
-    route = { ...route, capability: 'unverified', manualAssignment: true,
-      why: `${route.why} Capability is unverified for ${route.model.displayName ?? route.model.modelId} in ${args.role}: this is your manual assignment and it gives no capability credit.` };
+    // The seat match is the same whether the capability is still unverified or already verified by owned evidence: the launch decision needs it in both states
+    // (the cache pool holds no unscored model, so only this fact makes the seat's own model representable).
+    route = { ...route, acknowledgedSeat: true };
+    if (trace.seatCapabilityVerified !== true) {
+      route = { ...route, capability: 'unverified', manualAssignment: true,
+        why: `${route.why} Capability is unverified for ${route.model.displayName ?? route.model.modelId} in ${args.role}: this is your manual assignment and it gives no capability credit.` };
+    }
   }
   if (trace.bandNote) route = { ...route, why: `${route.why} ${trace.bandNote}` };
   if (trace.manualNote) route = { ...route, manualNote: trace.manualNote, why: `${route.why} ${trace.manualNote}.` };

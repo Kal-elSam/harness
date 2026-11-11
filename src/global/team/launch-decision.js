@@ -156,8 +156,9 @@ async function readQualification({ scoringTarget, cwd, homeDir, activeHost, snap
       // Set by the shared route only for the seat's own model under an acknowledgement that matches its role, provider and model (isCapabilityAcknowledged).
       unverifiedSeat: q.route.capability === 'unverified' && q.route.manualAssignment === true })),
       // The cache pool holds only models with a capability evaluation, so the user's acknowledged manual seat is never in it: its own routed model is the candidate
-      // an explicit model naming it maps to (team exec always declares its model). Only for that seat, and only its own model.
-      poolModels: [...pool.map(r => r.modelId), ...(base.capability === 'unverified' && base.manualAssignment === true ? [base.model?.modelId] : [])].filter(Boolean), rerank: async excluded => {
+      // an explicit model naming it maps to (team exec always declares its model), while its capability is unverified and once owned evidence verified it.
+      // Only for that seat, and only its own model.
+      poolModels: [...pool.map(r => r.modelId), ...(base.acknowledgedSeat === true ? [base.model?.modelId] : [])].filter(Boolean), rerank: async excluded => {
         const r = await scorer({ ...scoringTarget, cwd, homeDir, activeHost }, { snapshot, readExhaustionMarkers: async () => ({}),
           evaluateReviewAdmission: async () => ({ applicable: true, excludedProviders: excluded, contract: { state: 'active', reason: 'scorer_only' } }) });
         return r?.decision === 'ROUTED' ? r.provider : null;
