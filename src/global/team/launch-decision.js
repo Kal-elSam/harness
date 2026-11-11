@@ -25,11 +25,13 @@ export const DIRECTIVE_TTL_MS = 5 * 60_000;
 export const ATTEMPT_KINDS = Object.freeze(['initial', 'handover', 'fallback', 'retry']);
 const MAX_MARKER_WINDOW_MS = 5 * 3600000;
 const CAPACITY_FAILURES = new Set(['capacity', 'rate_limit', 'quota', 'exhausted']);
+// The qualification failures that mean "no authorized route": the agent is not in the project role catalog, or its role has no entry with a model in the approved team.
+const NO_ROUTE_REASONS = new Set(['unknown_agent', 'unknown_role']);
 
 /** The closed reason list. */
 export const REASON_CODES = Object.freeze(['CONTRACT_INACTIVE', 'ENVELOPE_NO_DIRECTIVE', 'WAIT_FOR_AVAILABLE_PROVIDER', 'GENTLE_NAME_CLAIM',
   'ADMISSION_UNAVAILABLE', 'MODEL_UNREPRESENTABLE', 'ELIGIBILITY_FAILURE', 'WAIT_FOR_INDEPENDENT_REVIEW', 'ROUTED_LINKED', 'EXHAUSTION_UNKNOWN',
-  'ROUTED_OPERATIONAL', 'CONTINUITY_KEEP']);
+  'ROUTED_OPERATIONAL', 'CONTINUITY_KEEP', 'NO_AUTHORIZED_ROUTE']);
 
 const row = (action, reasonCode, ledger, trace, credit = 'none') => Object.freeze({ action, reasonCode, ledger, trace, credit });
 /** The core owns the only list of valid combinations. Routing class (ledger, trace) and credit are separate columns. */
@@ -50,6 +52,8 @@ export const MATRIX = Object.freeze({
   P14: row('redirect', 'ROUTED_OPERATIONAL', 'operational', 'operational'),
   P15: row('keep', 'CONTINUITY_KEEP', 'continuity', 'continuity'),
   P16: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
+  // MA31: decided after P12 and before P13a, see decideLaunch.
+  P17: row('deny', 'NO_AUTHORIZED_ROUTE', 'none', 'denied'),
 });
 export const MATRIX_ROWS = Object.freeze(Object.keys(MATRIX));
 
@@ -264,7 +268,7 @@ export function deriveLaunchClass(facts, evidence) {
 }
 
 /**
- * The ordered matrix P3 to P16. P1 and P2 are channel rows: the core answers P1 as an envelope before this function runs,
+ * The ordered matrix P3 to P17 (P17 sits after P12, before P13a). P1 and P2 are channel rows: the core answers P1 as an envelope before this function runs,
  * and P2 exists only on the hook side. Returns the first matching row with the sets that decided it.
  */
 export function decideLaunch(facts, evidence) {
@@ -293,6 +297,9 @@ export function decideLaunch(facts, evidence) {
   if (cls.linkedReviewer && (sets.eligible.length === 0 || (cls.gentle && originalOutOfEligible))) return pick('P11');
   if (cls.linkedReviewer && cls.gentle) return pick('P12g');
   if (cls.linkedReviewer) return pick('P12');
+  // MA31: a task that requires governance is one with a linked identity (the identity every linked Reviewer denial P9 to P11 needs). A
+  // non-Reviewer launch of it with no authorized route is denied, never kept: a keep would run it outside governance and unannounced.
+  if (cls.identity === 'linked' && evidence.qualification.state === 'failed' && NO_ROUTE_REASONS.has(evidence.qualification.reason)) return pick('P17');
   if (unreadable && originalExhausted) return pick('P13a');
   if (unreadable) return pick('P13');
   if (sets.eligible && sets.eligible.length > 0) return pick('P14');
@@ -381,6 +388,7 @@ const ROW_RULES = Object.freeze({
   P13a: d => d.restrictions.exhaustionRead === 'unreadable' && d.restrictions.confirmed.length > 0,
   P13: d => d.restrictions.exhaustionRead === 'unreadable',
   P14: d => d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
+  P17: d => d.identity.state === 'linked' && !d.identity.admissionBound && d.qualification.state === 'scorer_failed',
 });
 
 /** Deep schema check plus the closed combination list and the per-row invariants. Returns { valid, errors }. */

@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { matrixWorld, V1, WORKTREE, runCore } from './helpers.js';
+import { matrixWorld, V1, WORKTREE, runCore, SOL, SONNET } from './helpers.js';
 import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
 
 guardActiveCheckouts();
@@ -66,18 +66,19 @@ async function launch(w, extra = {}) {
 }
 const realDirective = (w, attemptId, facts = {}) => runCore(w.dirs, ['team', 'route', '--role', 'Reviewer', '--cwd', w.dirs.project, '--json', '--host', 'claude-code', '--launch-protocol', V1,
   '--launch-facts', JSON.stringify({ role: 'Reviewer', originalProvider: 'claude', model: 'sonnet', task: { id: 'task-1' }, attemptId, ...facts })]).json;
-const reviewerWorld = async label => { const w = await effective(label); await w.writer('codex', 'sol'); return w; };
+const reviewerWorld = async (label, options) => { const w = await effective(label, options); await w.writer('codex', 'sol'); return w; };
 /** After the directive is issued the world changes: a fresh core decision for the claude reviewer is now P10. */
 const conflict = w => w.writer('claude', 'sonnet');
 
 test('1. F1: a reused directive issued for another role or another original provider/model is rejected and the fresh core decision is used', async () => {
   const cases = {
-    'another role': { directive: { role: 'Architect' }, launch: {} },
+    // Builder has an authorized route in this team (a role with no seat would now be denied P17, see the test after this one).
+    'another role': { directive: { role: 'Builder' }, launch: {}, world: { team: [['Reviewer', SONNET], ['Builder', SOL]] } },
     'another original model': { directive: { model: null }, launch: {} },
     'another original provider': { directive: { originalProvider: 'codex', model: 'sol' }, launch: {} },
   };
   for (const [name, c] of Object.entries(cases)) {
-    const w = await reviewerWorld(`ma1-1-${name.replace(/\W/g, '')}`);
+    const w = await reviewerWorld(`ma1-1-${name.replace(/\W/g, '')}`, c.world);
     const directive = realDirective(w, 'att-1', c.directive);
     assert.notEqual(directive.action, 'deny', `${name}: ${directive.row}`);
     await conflict(w);
@@ -92,6 +93,18 @@ test('1. F1: a reused directive issued for another role or another original prov
     assert.deepEqual(await runsOn(w), [], `${name}: no run was prepared`);
     assert.equal(await ledgerText(w), ledgerBefore, `${name}: no ledger row was written`);
   }
+});
+
+test('1b. F1 with MA31: a role with no authorized route is denied P17 for a linked task, and that deny cannot be replayed for another launch', async () => {
+  const w = await reviewerWorld('ma1-1b');
+  const directive = realDirective(w, 'att-1', { role: 'Architect' });
+  assert.deepEqual({ row: directive.row, action: directive.action, reasonCode: directive.reasonCode }, { row: 'P17', action: 'deny', reasonCode: 'NO_AUTHORIZED_ROUTE' });
+  await conflict(w);
+  const route = countingRoute();
+  const result = await launch(w, { launchDirective: directive, attemptId: 'att-1', admissionDeps: { readTeamRoute: route.readTeamRoute } });
+  assert.equal(result.spawns.length, 0);
+  assert.equal(route.calls.length, 1, 'the directive for another role was discarded and the core asked again');
+  assert.match(result.error.message, /WAIT_FOR_INDEPENDENT_REVIEW, P10/);
 });
 
 test('2. F2: a directive that expires between the gate and the spawn launches nothing and the refusal is typed', async () => {

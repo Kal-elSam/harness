@@ -94,6 +94,18 @@ for (const [reason, response, failure] of [
   expect(w.toasts[0]).toContain('kairo-router:')
 })
 
+test('the no-route notice reaches the session once per distinct agent name, not once per session', async ($, on) => {
+  const w = world(on, { decision: 'ERROR', code: 'unknown_role', message: 'Unknown role "Builder" in the approved team.' }, 'exit')
+  const other = { ...agent(), subagent_type: 'kairo-builder' }
+  for (const input of [agent(), agent(), other, other, agent()]) expect((await $.tool.call(input)).deny).toBeUndefined()
+  expect(w.calls).toEqual([agent(), agent(), other, other, agent()])
+  expect(w.toasts).toHaveLength(2)
+  expect(w.toasts.every(text => text.includes('launching unchanged'))).toBe(true)
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  await $.tool.call(agent())
+  expect(w.toasts).toHaveLength(3)
+})
+
 const routeProcesses = (w: { processes: Array<Record<string, unknown>> }) => w.processes.filter(p => (p.argv as string[])[2] === 'route')
 
 // U1 / S91: the bracketed no-redirect text has no authority anywhere in a launch.

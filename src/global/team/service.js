@@ -2663,6 +2663,8 @@ export function createConversationService(deps = {}) {
         }
         if (!validateLaunchDirective(answer).valid) return wait("WAIT_FOR_AVAILABLE_PROVIDER", "Launch refused (invalid launch directive).");
         if (answer.action === "deny") {
+          // MA31: waiting for a provider cannot resolve a missing authorized route; the team has to change.
+          if (answer.reasonCode === "NO_AUTHORIZED_ROUTE") return wait("WAIT_FOR_PROJECT_TEAM", `Launch denied (${answer.reasonCode}, ${answer.row}): the role has no authorized route in the approved team; nothing was launched. Run kairo team show.`);
           return wait(answer.reasonCode === "WAIT_FOR_INDEPENDENT_REVIEW" ? "WAIT_FOR_INDEPENDENT_REVIEW" : "WAIT_FOR_AVAILABLE_PROVIDER", `Launch denied (${answer.reasonCode}, ${answer.row}).`);
         }
         const candidate = await this.routeProjectExecution(role, projectRoot, legacyContext);

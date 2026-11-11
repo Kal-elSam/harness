@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, applyDirective, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, newSessionState, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
+import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, MATRIX, applyDirective, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, newSessionState, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
 import type { ChannelState, Directive, FileState } from './launch-protocol'
 
 const NOW = Date.parse('2026-11-09T12:00:00.000Z')
@@ -158,4 +158,29 @@ test('applyDirective: deny denies, keep returns the input, redirect rewrites exa
   const unrepresentable = applyDirective(p14(), input, () => undefined)
   expect(unrepresentable).toMatchObject({ action: 'deny', code: 'TARGET_UNREPRESENTABLE' })
   expect((unrepresentable as { text: string }).text).toContain('no other model was substituted')
+})
+
+// MA31: a linked task needs governance, and an agent with no authorized route is denied with its own reason, never kept silently.
+const p17 = (extra: Record<string, unknown> = {}): Directive => ({ ...p14(), row: 'P17', action: 'deny', reasonCode: 'NO_AUTHORIZED_ROUTE', routing: { ledger: 'none', trace: 'denied' }, traceClass: 'denied', target: undefined,
+  identity: { state: 'linked', taskId: 'task-1', admissionBound: false }, qualification: { state: 'scorer_failed', qualified: [], s5Excluded: [], eligible: [], candidates: [] }, ...extra }) as Directive
+
+test('P17: the no-authorized-route denial is a known row, valid only for a linked, non-reviewer identity with a failed qualification', () => {
+  expect(MATRIX.P17).toEqual({ action: 'deny', reasonCode: 'NO_AUTHORIZED_ROUTE', ledger: 'none', trace: 'denied', credit: 'none' })
+  expect(validateDirective(p17()).valid).toBe(true)
+  expect(classify(stdout(p17())).state).toBe('valid_directive')
+  for (const change of [{ identity: { state: 'unlinked', taskId: null, admissionBound: false } }, { identity: { state: 'linked', taskId: 'task-1', admissionBound: true } }, { action: 'keep' },
+    { reasonCode: 'CONTINUITY_KEEP' }, { credit: { selection: 'provisional', independence: 'provisional' } }, { qualification: { ...p14().qualification } }]) {
+    expect(validateDirective(p17(change)).valid).toBe(false)
+  }
+})
+
+test('P17 denial text names the agent, says it has no authorized route, and names the command that resolves it', () => {
+  const denied = applyDirective(p17(), { subagent_type: 'kairo-builder' }, () => undefined)
+  expect(denied).toMatchObject({ action: 'deny', code: 'NO_AUTHORIZED_ROUTE' })
+  const text = (denied as { text: string }).text
+  expect(text).toContain('(NO_AUTHORIZED_ROUTE, P17)')
+  expect(text).toContain('kairo-builder')
+  expect(text).toContain('no authorized route in the approved team')
+  expect(text).toContain('unknown agent, or a role without a route')
+  expect(text).toContain('kairo team show')
 })

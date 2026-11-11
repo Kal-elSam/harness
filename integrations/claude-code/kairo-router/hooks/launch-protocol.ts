@@ -45,9 +45,10 @@ export const MATRIX: Record<string, { action: string, reasonCode: string, ledger
   P14: row('redirect', 'ROUTED_OPERATIONAL', 'operational', 'operational'),
   P15: row('keep', 'CONTINUITY_KEEP', 'continuity', 'continuity'),
   P16: row('deny', 'WAIT_FOR_AVAILABLE_PROVIDER', 'none', 'denied'),
+  P17: row('deny', 'NO_AUTHORIZED_ROUTE', 'none', 'denied'),
 }
 const REASON_CODES = ['CONTRACT_INACTIVE', 'ENVELOPE_NO_DIRECTIVE', 'WAIT_FOR_AVAILABLE_PROVIDER', 'GENTLE_NAME_CLAIM', 'ADMISSION_UNAVAILABLE', 'MODEL_UNREPRESENTABLE',
-  'ELIGIBILITY_FAILURE', 'WAIT_FOR_INDEPENDENT_REVIEW', 'ROUTED_LINKED', 'EXHAUSTION_UNKNOWN', 'ROUTED_OPERATIONAL', 'CONTINUITY_KEEP']
+  'ELIGIBILITY_FAILURE', 'WAIT_FOR_INDEPENDENT_REVIEW', 'ROUTED_LINKED', 'EXHAUSTION_UNKNOWN', 'ROUTED_OPERATIONAL', 'CONTINUITY_KEEP', 'NO_AUTHORIZED_ROUTE']
 const ATTEMPT_KINDS = ['initial', 'handover', 'fallback', 'retry']
 const TOP_KEYS = ['schema', 'row', 'action', 'target', 'reasonCode', 'identity', 'qualification', 'restrictions', 'credit', 'routing', 'traceClass', 'attempt', 'activation', 'id', 'stamps']
 
@@ -70,6 +71,7 @@ const ROW_RULES: Record<string, (d: any) => boolean> = {
   P13a: d => d.restrictions.exhaustionRead === 'unreadable' && d.restrictions.confirmed.length > 0,
   P13: d => d.restrictions.exhaustionRead === 'unreadable',
   P14: d => d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
+  P17: d => d.identity.state === 'linked' && !d.identity.admissionBound && d.qualification.state === 'scorer_failed',
 }
 
 /** Deep schema check, the closed combination list and the per-row invariants. A failure is an invalid directive, never permission. */
@@ -307,6 +309,8 @@ const denyWords: Record<string, string> = {
   MODEL_UNREPRESENTABLE: 'the requested model cannot be mapped to a qualified candidate',
   ELIGIBILITY_FAILURE: 'eligibility could not be evaluated',
 }
+/** NO_AUTHORIZED_ROUTE (P17): the task requires governance and the agent has no route in the approved team. It names the agent and the command that resolves it. */
+const noAuthorizedRoute = (agent: unknown) => `${typeof agent === 'string' && agent ? `agent "${agent}"` : 'this agent'} has no authorized route in the approved team (unknown agent, or a role without a route); run \`kairo team show\` to see the team and each role's route`
 
 /**
  * The only function that changes a launch from a directive, for every attempt kind. deny denies; keep returns the input
@@ -316,7 +320,8 @@ const denyWords: Record<string, string> = {
  */
 export function applyDirective<I>(directive: Directive, launchInput: I, rewrite: (target: Target) => I | undefined): Applied<I> {
   if (directive.action === 'deny') {
-    return { action: 'deny', code: directive.reasonCode, text: `Kairo admission denied this launch (${directive.reasonCode}, ${directive.row}): ${denyWords[directive.reasonCode] ?? 'denied by the Router'}` }
+    const words = directive.reasonCode === 'NO_AUTHORIZED_ROUTE' ? noAuthorizedRoute((launchInput as { subagent_type?: unknown } | undefined)?.subagent_type) : denyWords[directive.reasonCode]
+    return { action: 'deny', code: directive.reasonCode, text: `Kairo admission denied this launch (${directive.reasonCode}, ${directive.row}): ${words ?? 'denied by the Router'}` }
   }
   if (directive.action === 'keep') return { action: 'keep', input: launchInput }
   const target = directive.target as Target

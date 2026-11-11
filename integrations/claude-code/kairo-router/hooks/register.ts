@@ -720,6 +720,8 @@ export const register: Register = (on, options = {}) => {
   })
   let cwd: string | undefined
   let warned = false
+  // Agent names whose "no route, launching unchanged" notice this session already showed: one notice per distinct agent name.
+  const unroutedNoticed = new Set<string>()
   let traceFailures = 0
   let firstPrompt = true
   // Agent name -> the model its definition runs, read from the file that launches.
@@ -735,6 +737,7 @@ export const register: Register = (on, options = {}) => {
     await setPane($, { quota: [], quotaMeta: null, plan: [], running: [], verdicts: null })
     loadedVersion ??= readOwnVersion($)
     warned = false
+    unroutedNoticed.clear()
     pacing = undefined
     running.clear()
     spinning.clear()
@@ -1192,7 +1195,10 @@ export const register: Register = (on, options = {}) => {
           effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
         return { deny: refusal.text }
       }
-      if (!warned) {
+      const noticeKey = e.subagent_type ?? ''
+      if (!unroutedNoticed.has(noticeKey)) {
+        unroutedNoticed.add(noticeKey)
+        if (unroutedNoticed.size > 64) unroutedNoticed.delete(unroutedNoticed.values().next().value as string)
         warned = true
         toast(`${error instanceof Error ? error.message : String(error)}; launching unchanged`)
       }

@@ -30,6 +30,7 @@ const MUTATIONS = {
   'stamps window inverted': d => ({ ...d, stamps: { ...d.stamps, expiresAt: d.stamps.issuedAt } }), 'stamps attempt number': d => ({ ...d, stamps: { ...d.stamps, attemptId: 7 } }),
   'stamps attempt null': d => ({ ...d, stamps: { ...d.stamps, attemptId: null } }), 'stamps session number': d => ({ ...d, stamps: { ...d.stamps, sessionId: 7 } }),
   'target model edited': d => (d.target ? { ...d, target: { ...d.target, model: 'opus' } } : d), 'candidates dropped': d => ({ ...d, qualification: { ...d.qualification, candidates: [] } }), 'candidate model edited': d => ({ ...d, qualification: { ...d.qualification, candidates: d.qualification.candidates.map(c => ({ ...c, model: 'opus' })) } }),
+  'identity unlinked': d => ({ ...d, identity: { ...d.identity, state: 'unlinked', taskId: null } }), 'identity admission bound': d => ({ ...d, identity: { ...d.identity, admissionBound: true } }),
   'id empty': d => ({ ...d, id: '' }), 'extra key': d => ({ ...d, injected: true }), 'schema': d => ({ ...d, schema: 'kairo.launch-directive/v2' }),
 };
 
@@ -53,12 +54,14 @@ test('the hook validator and the core validator agree on every real directive an
   corpus.push(reviewer.directive('jd-judge-a', { originalProvider: 'claude', sessionId: 's', attemptId: 'a' }).json); // P4
   corpus.push(reviewer.directive('team-reviewer-codex', { originalProvider: 'claude', task: { id: 'ghost' }, sessionId: 's', attemptId: 'a' }).json); // P14
   corpus.push(builder.directive('team-builder', { originalProvider: 'codex', sessionId: 's', attemptId: 'a' }).json); // P14
+  corpus.push(reviewer.directive('no-such-agent', { originalProvider: 'codex', task, sessionId: 's', attemptId: 'a' }).json); // P17: linked task, no authorized route
   await builder.exhaust('codex', 'sol');
   corpus.push(builder.directive('team-builder', { originalProvider: 'claude', sessionId: 's', attemptId: 'a' }).json); // P14 with a marker
   await builder.exhaust('claude', 'sonnet');
   corpus.push(builder.directive('team-builder', { originalProvider: 'claude', sessionId: 's', attemptId: 'a' }).json); // P16
   const rows = new Set(corpus.map(d => d.row));
   assert.ok(rows.size >= 6, `the corpus covers several rows: ${[...rows]}`);
+  assert.ok(rows.has('P17'), 'the corpus holds the no-authorized-route denial');
   let compared = 0;
   for (const directive of corpus) {
     assert.equal(directive.schema, core.LAUNCH_DIRECTIVE_SCHEMA, JSON.stringify(directive).slice(0, 200));
