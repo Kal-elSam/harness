@@ -84,3 +84,52 @@ test("runSelfUpdate without --yes does not install when behind", async () => {
   assert.equal(calls.length, 0);
   assert.match(report.nextAction, /update --yes|npm install -g/);
 });
+
+const ORDER = ["0.36.0", "0.37.0-beta.1", "0.37.0-beta.2", "0.37.0-beta.10", "0.37.0-rc.1", "0.37.0", "0.37.1"];
+
+function assertOrdering(compare) {
+  for (let i = 0; i < ORDER.length; i += 1) {
+    for (let j = 0; j < ORDER.length; j += 1) {
+      const expected = i === j ? 0 : i < j ? -1 : 1;
+      assert.equal(compare(ORDER[i], ORDER[j]), expected, `${ORDER[i]} vs ${ORDER[j]}`);
+    }
+  }
+  assert.equal(compare("0.37.0-alpha", "0.37.0-alpha.1"), -1);
+  assert.equal(compare("0.37.0-alpha.1", "0.37.0-alpha"), 1);
+  assert.equal(compare("0.37.0-alpha.1", "0.37.0-alpha.beta"), -1);
+  assert.equal(compare("0.37.0-beta.1+build.5", "0.37.0-beta.1+other"), 0);
+  assert.equal(compare("0.37.0+build", "0.37.0"), 0);
+}
+
+test("compareSemver orders prerelease versions per semver", () => {
+  assertOrdering(compareSemver);
+  assert.equal(compareSemver("0.13.1", "0.13.1"), 0);
+  assert.equal(compareSemver("0.13.1", "0.13.2"), -1);
+  assert.equal(compareSemver("0.14.0", "0.13.2"), 1);
+  assert.equal(compareSemver("bad", "0.1.0"), null);
+  assert.equal(compareSemver("0.1.0", "bad"), null);
+  assert.equal(compareSemver("", ""), null);
+});
+
+async function decide(cliVersion, latest) {
+  return runSelfUpdate({
+    packageName: "@kal-elsam/kairo-runtime",
+    cliVersion,
+    json: true,
+    fetchVersion: async () => latest,
+    detectManager: () => "npm",
+    runCommand: async () => ({ status: 0, stdout: "", stderr: "" })
+  });
+}
+
+test("runSelfUpdate decisions around a prerelease", async () => {
+  const behind = await decide("0.37.0-beta.1", "0.37.0");
+  assert.equal(behind.state, "behind");
+  assert.match(behind.nextAction, /Update available/);
+  const current = await decide("0.37.0-beta.1", "0.37.0-beta.1");
+  assert.equal(current.state, "current");
+  assert.equal(current.nextAction, "Already up to date.");
+  const ahead = await decide("0.37.0", "0.37.0-beta.1");
+  assert.equal(ahead.state, "ahead");
+  assert.doesNotMatch(ahead.nextAction, /Update available/);
+});

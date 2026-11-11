@@ -5,12 +5,37 @@ import { commandHeader } from "./brand/index.js";
 
 /**
  * @param {string} version
- * @returns {number[]}
+ * @returns {{ core: number[], pre: string[] }|null}
  */
 export function parseSemver(version) {
-  const match = String(version).trim().match(/^(\d+)\.(\d+)\.(\d+)/);
+  const match = String(version).trim().match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
   if (!match) return null;
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    pre: match[4] ? match[4].split(".") : []
+  };
+}
+
+function comparePrerelease(left, right) {
+  if (left.length === 0 && right.length === 0) return 0;
+  if (left.length === 0) return 1;
+  if (right.length === 0) return -1;
+  const shared = Math.min(left.length, right.length);
+  for (let i = 0; i < shared; i += 1) {
+    const l = left[i];
+    const r = right[i];
+    const lNum = /^\d+$/.test(l);
+    const rNum = /^\d+$/.test(r);
+    if (lNum && rNum) {
+      if (Number(l) !== Number(r)) return Number(l) < Number(r) ? -1 : 1;
+    } else if (lNum !== rNum) {
+      return lNum ? -1 : 1;
+    } else if (l !== r) {
+      return l < r ? -1 : 1;
+    }
+  }
+  if (left.length === right.length) return 0;
+  return left.length < right.length ? -1 : 1;
 }
 
 /**
@@ -23,10 +48,10 @@ export function compareSemver(a, b) {
   const right = parseSemver(b);
   if (!left || !right) return null;
   for (let i = 0; i < 3; i += 1) {
-    if (left[i] < right[i]) return -1;
-    if (left[i] > right[i]) return 1;
+    if (left.core[i] < right.core[i]) return -1;
+    if (left.core[i] > right.core[i]) return 1;
   }
-  return 0;
+  return comparePrerelease(left.pre, right.pre);
 }
 
 /**

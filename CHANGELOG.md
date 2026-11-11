@@ -30,6 +30,7 @@ Pre-release for a pilot. Not validated on real hosts.
 - Confirmations of `setup`, `sync` and `upgrade` apply only on `y`, `yes` or an empty line; any other answer, the end of input and an interrupt cancel and write nothing.
 - The package no longer declares the unused `ansi-escapes` dependency and no longer ships `scripts/fixtures`.
 - Relative links in the published documents resolve to published files or to the public repository.
+- The update checks (`update` and `updates`) order prerelease versions correctly, so a user on `0.37.0-beta.1` is told that `0.37.0` exists.
 
 ## 0.36.0 — 2026-10-23 (Kairo Runtime)
 

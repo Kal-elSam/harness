@@ -34,14 +34,45 @@ function whichAbsolute(command, env, probeCommand) {
   return isAbsolute(path) ? path : "";
 }
 
-function compareSemver(a, b) {
-  const parse = (v) => String(v).replace(/^v/, "").split(".").map((p) => Number.parseInt(p, 10) || 0);
+function comparePrerelease(left, right) {
+  if (left.length === 0 && right.length === 0) return 0;
+  if (left.length === 0) return 1;
+  if (right.length === 0) return -1;
+  const shared = Math.min(left.length, right.length);
+  for (let i = 0; i < shared; i += 1) {
+    const l = left[i];
+    const r = right[i];
+    const lNum = /^\d+$/.test(l);
+    const rNum = /^\d+$/.test(r);
+    if (lNum && rNum) {
+      if (Number(l) !== Number(r)) return Number(l) < Number(r) ? -1 : 1;
+    } else if (lNum !== rNum) {
+      return lNum ? -1 : 1;
+    } else if (l !== r) {
+      return l < r ? -1 : 1;
+    }
+  }
+  if (left.length === right.length) return 0;
+  return left.length < right.length ? -1 : 1;
+}
+
+export function compareSemver(a, b) {
+  const parse = (v) => {
+    const [withoutBuild] = String(v).replace(/^v/, "").split("+");
+    const dash = withoutBuild.indexOf("-");
+    const core = dash === -1 ? withoutBuild : withoutBuild.slice(0, dash);
+    const pre = dash === -1 ? "" : withoutBuild.slice(dash + 1);
+    return {
+      nums: core.split(".").map((p) => Number.parseInt(p, 10) || 0),
+      pre: pre ? pre.split(".") : []
+    };
+  };
   const aa = parse(a), bb = parse(b);
-  for (let i = 0; i < Math.max(aa.length, bb.length); i += 1) {
-    const d = (aa[i] ?? 0) - (bb[i] ?? 0);
+  for (let i = 0; i < Math.max(aa.nums.length, bb.nums.length); i += 1) {
+    const d = (aa.nums[i] ?? 0) - (bb.nums[i] ?? 0);
     if (d !== 0) return d > 0 ? 1 : -1;
   }
-  return 0;
+  return comparePrerelease(aa.pre, bb.pre);
 }
 
 export function parseGentleUpdateOutput(stdout) {

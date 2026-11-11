@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  compareSemver,
   loadEcosystemUpdates,
   parseGentleUpdateOutput,
   parseHermesUpdateCheck
@@ -158,4 +159,53 @@ test("companion surface + CLI parse (Slice 02)", async () => {
     () => runEcosystemUpdatesCheck({ updatesAction: "apply" }, {}),
     /Unknown updates action/
   );
+});
+
+const ORDER = ["0.36.0", "0.37.0-beta.1", "0.37.0-beta.2", "0.37.0-beta.10", "0.37.0-rc.1", "0.37.0", "0.37.1"];
+
+function assertOrdering(compare) {
+  for (let i = 0; i < ORDER.length; i += 1) {
+    for (let j = 0; j < ORDER.length; j += 1) {
+      const expected = i === j ? 0 : i < j ? -1 : 1;
+      assert.equal(compare(ORDER[i], ORDER[j]), expected, `${ORDER[i]} vs ${ORDER[j]}`);
+    }
+  }
+  assert.equal(compare("0.37.0-alpha", "0.37.0-alpha.1"), -1);
+  assert.equal(compare("0.37.0-alpha.1", "0.37.0-alpha"), 1);
+  assert.equal(compare("0.37.0-alpha.1", "0.37.0-alpha.beta"), -1);
+  assert.equal(compare("0.37.0-beta.1+build.5", "0.37.0-beta.1+other"), 0);
+  assert.equal(compare("0.37.0+build", "0.37.0"), 0);
+}
+
+test("compareSemver orders prerelease versions per semver", () => {
+  assertOrdering(compareSemver);
+  assert.equal(compareSemver("1.0.0", "1.0.0"), 0);
+  assert.equal(compareSemver("1.1.0", "1.0.0"), 1);
+  assert.equal(compareSemver("1.0.0", "1.0.1"), -1);
+  assert.equal(compareSemver("v1.2.0", "1.1.9"), 1);
+  assert.equal(compareSemver("1.2", "1.2.0"), 0);
+});
+
+test("compareSemver keeps lenient behavior for invalid input", () => {
+  assert.equal(compareSemver("bad", "0.1.0"), -1);
+  assert.equal(compareSemver("0.1.0", "bad"), 1);
+  assert.equal(compareSemver("bad", "worse"), 0);
+  assert.equal(compareSemver("", "0.0.0"), 0);
+});
+
+async function kairoUpdateAvailable(installedVersion, latest) {
+  const res = await loadEcosystemUpdates({
+    installedVersion, forceRefresh: true,
+    fetchVersion: async () => latest,
+    fetchJson: async () => ({ sha: "d2478bf0c73a6357df39a3ed6aff16acaa218843" }),
+    probeCommand: () => ({ ok: false, stdout: "", stderr: "", timedOut: false }),
+    pinnedSkillsRev: "d2478bf0c73a6357df39a3ed6aff16acaa218843"
+  });
+  return res.tools.kairo.updateAvailable;
+}
+
+test("kairo updateAvailable around a prerelease", async () => {
+  assert.equal(await kairoUpdateAvailable("0.37.0-beta.1", "0.37.0"), true);
+  assert.equal(await kairoUpdateAvailable("0.37.0-beta.1", "0.37.0-beta.1"), false);
+  assert.equal(await kairoUpdateAvailable("0.37.0", "0.37.0-beta.1"), false);
 });
