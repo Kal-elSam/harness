@@ -6,7 +6,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readTeamRoute } from './routing-input-cache.js';
 import { readExhaustionMarkers } from './launch-ledger.js';
-import { LAUNCH_ENVELOPE_SCHEMA, LAUNCH_DIRECTIVE_SCHEMA, validateLaunchDirective, stampBindingError } from './launch-decision.js';
+import { LAUNCH_ENVELOPE_SCHEMA, LAUNCH_DIRECTIVE_SCHEMA, DECLARABLE_ROWS, validateLaunchDirective, stampBindingError } from './launch-decision.js';
 import { spawnSync } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -34,7 +34,8 @@ export function directiveOutcome(answer) {
  * { kind: 'refuse' } or { kind: 'proceed', target }. Facts are declarations only; credit is the matrix row's.
  */
 export async function decideLaunchGate({ role, provider, model, taskId, attemptKind = 'initial', attemptId, handover, homeDir, projectRoot, launchProtocol = LAUNCH_DIRECTIVE_SCHEMA, deps = {} }) {
-  const facts = { role: role ?? 'task', originalProvider: provider, model, attemptKind, ...(attemptId ? { attemptId } : {}),
+  // rows: the core-owned callers can apply (and record without credit) every declarable row; team exec records P12u in the operational class.
+  const facts = { role: role ?? 'task', originalProvider: provider, model, attemptKind, rows: [...DECLARABLE_ROWS], ...(attemptId ? { attemptId } : {}),
     ...(taskId ? { task: { id: taskId } } : {}), ...(handover ? { handover } : {}) };
   const refuse = (reason, answer) => ({ kind: 'refuse', answer, reason });
   let answer;

@@ -255,14 +255,14 @@ test('N6: the row pattern of the trace still accepts every existing row name and
 });
 
 // ---- N4: the consumers that execute directives without the hook ---------------------------------------------------------------------
-// `kairo team exec` and the run launch gate both decide through decideLaunchGate (src/global/team/launch-gate.js), which builds its own facts and
-// does not declare P12u. A linked review of an acknowledged unverified seat therefore reaches them as the existing P9 refusal: nothing runs.
-test('N4: the shared launch gate (team exec, run launches) refuses the same launch with P9 because it does not declare P12u', async () => {
+// `kairo team exec`, the run launch gate and the service route decide through decideLaunchGate (launch-gate.js) or build facts of their own
+// (service.js), and they declare P12u: the same launch runs. Their execution and recording are covered in unverified-review-exec.test.js.
+test('N4: the shared launch gate (team exec, run launches) declares P12u: the same launch proceeds as the redirect to the seat', async () => {
   const w = await seatWorld('p12u-n4');
   await w.writer('claude', 'sonnet');
   const { decideLaunchGate } = await import('../../src/global/team/launch-gate.js');
   const decided = await decideLaunchGate({ role: ROLE, provider: 'codex', model: undefined, taskId: 'task-1', homeDir: w.dirs.harness, projectRoot: w.dirs.project });
-  assert.equal(decided.kind, 'refuse', JSON.stringify(decided).slice(0, 300));
-  assert.match(decided.reason, /ELIGIBILITY_FAILURE, P9/);
-  assert.equal(decided.answer.qualification.reason, 'capability_unverified');
+  assert.equal(decided.kind, 'proceed', JSON.stringify(decided).slice(0, 300));
+  assert.equal(decided.answer.row, 'P12u');
+  assert.deepEqual({ provider: decided.target.provider, model: decided.target.model }, { provider: 'codex', model: 'ql-unscored' });
 });

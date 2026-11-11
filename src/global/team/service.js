@@ -9,7 +9,7 @@ import { buildManualAnalystCatalog } from './bootstrap-analyst-profile.js';
 import { resolveAdmissionActive, resolveVetoRemoval, readNegotiationRequired } from "./admission-contract.js";
 import { exhaustionState } from "./launch-gate.js";
 import { evaluateReviewAdmission } from "./task-governance.js";
-import { validateLaunchDirective } from "./launch-decision.js";
+import { validateLaunchDirective, DECLARABLE_ROWS } from "./launch-decision.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
 import { createRoleAptitudeEvidenceStore } from "../intelligence/role-aptitude-evidence.js";
 import { createProviderConnections } from "../provider-connections/service.js";
@@ -2743,7 +2743,7 @@ export function createConversationService(deps = {}) {
       if (context.launchProtocol !== undefined) {
         const { launchProtocol, ...legacyBase } = context;
         const legacyContext = { ...legacyBase, legacyCandidate: true };
-        const facts = { role, originalProvider: context.originalProvider, model: context.model, attemptKind: context.attemptKind ?? "initial",
+        const facts = { role, originalProvider: context.originalProvider, model: context.model, attemptKind: context.attemptKind ?? "initial", rows: [...DECLARABLE_ROWS],
           ...(context.attemptId ? { attemptId: context.attemptId } : {}),
           ...(context.taskId ? { task: { id: context.taskId } } : {}), ...(context.handover ? { handover: context.handover } : {}) };
         const answer = await (deps.readTeamRoute ?? readTeamRoute)({ role, cwd: projectRoot, homeDir, activeHost: context.activeHost,

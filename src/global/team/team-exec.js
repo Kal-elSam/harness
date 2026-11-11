@@ -200,16 +200,19 @@ export async function runTeamExecCli(options, deps = {}) {
     // exec is core, so the project file alone decides here; inactive or invalid configuration changes nothing, with an explicit error when invalid.
     let reportedInvalid = false;
     const rawTaskId = options.taskId ?? extractTaskMarker(task);
-    let handoverFacts = null, degraded = null, governed = false;
+    let handoverFacts = null, degraded = null, governed = false, unverified = null;
     const admit = async attemptKind => {
       degraded = null;
       governed = false;
+      unverified = null;
       if (options.launchProtocol !== undefined) {
         // Negotiated V1: the directive is the only decision. An explicit contract_inactive envelope falls through to the legacy gate below.
         const decided = await decideExecV1({ options, rawTaskId, attemptKind, handover: handoverFacts, homeDir, projectRoot, deps });
         if (decided.kind === 'refuse') throw new Error(decided.reason);
         if (decided.kind === 'proceed') {
           governed = true;
+          // P12u (MA30-A): an acknowledged manual seat with capability unverified. It runs, and is recorded in the operational class with no credit.
+          unverified = decided.answer?.row === 'P12u' ? decided.answer : null;
           if (decided.target && (decided.target.provider !== options.provider || decided.target.model !== options.model)) {
             options = { ...options, provider: decided.target.provider, model: decided.target.model, effort: decided.target.effort ?? undefined };
             adapter = resolveExecutionAdapter(options.provider);
@@ -259,13 +262,17 @@ export async function runTeamExecCli(options, deps = {}) {
         if (verifiedCodex.executable) launch.command = verifiedCodex.executable;
       }
       // --no-record: the caller (kairo-router) already owns this launch's ledger rows.
-      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}) };
+      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}) };
       if (record) await (deps.appendLaunchRecord ?? appendLaunchRecord)(homeDir, projectRoot, record);
       childResult = undefined;
       traceInput = {
         source: 'exec', ...taskIdentity, taskIdentity, executionId, parentExecutionId: attempt === 0 ? null : firstExecutionId, role: options.role, agent: `kairo-${options.provider}`,
         selectedProvider: switchedFrom?.adapterId ?? options.provider, selectedModel: switchedFrom?.modelId ?? options.model,
-        routingDecision: degraded ? { kind: 'continuity', code: degraded.row, reason: `degraded continuity (${degraded.state}); no admission, no credit` } : { kind: 'caller_selected' }, selectionReason: switchReason, attempts: attempt + 1,
+        routingDecision: degraded ? { kind: 'continuity', code: degraded.row, reason: `degraded continuity (${degraded.state}); no admission, no credit` }
+          : unverified ? { kind: unverified.traceClass, code: unverified.reasonCode, reason: `directive ${unverified.row}: manual seat with unverified capability; recorded, no credit` } : { kind: 'caller_selected' },
+        ...(unverified ? { directive: { id: unverified.id, protocolVersion: unverified.stamps.protocolVersion, row: unverified.row, action: unverified.action, reasonCode: unverified.reasonCode,
+          traceClass: unverified.traceClass, credit: unverified.credit, attemptId: unverified.stamps.attemptId, identityState: unverified.identity.state, activation: unverified.activation } } : {}),
+        selectionReason: switchReason, attempts: attempt + 1,
         effectiveLaunch: { agent: `kairo-${options.provider}`, provider: options.provider, model: options.model },
       };
       // MA2b (B1): an admitted (negotiated or degraded) launch is rechecked against a confirmed exhaustion of the provider that will run, after

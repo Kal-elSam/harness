@@ -579,8 +579,10 @@ an acknowledgement for that exact role, provider and model) reaches row `P12u` w
 apply it (`rows: ["P12u"]` in the launch facts, which the 0.9.1 hook does): the launch is redirected to the seat's
 model and recorded in the operational class, with no governance credit, `override: true` and
 `capabilityUsed: "unverified"` in its trace rows, and the task's verification stays pending. A caller that does not
-declare the row, such as an older plugin, `kairo team exec` or the run launch gate, gets the existing `P9` denial with
-the qualification reason `capability_unverified`.
+declare the row, such as an older plugin, gets the existing `P9` denial with the qualification reason
+`capability_unverified`. `kairo team exec`, the run launch gate and the service route declare it, so a review wrapped for
+another provider also runs; `team exec` records it in the operational class with `override: true` and
+`capabilityUsed: "unverified"`.
 
 A gentle-ai actor name launched through the hook keeps its unchanged pass-through
 and writes one trace row with `nameClaim: unauthenticated` and governance
