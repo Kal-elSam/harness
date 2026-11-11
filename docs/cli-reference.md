@@ -42,6 +42,13 @@ use the row number or `PROVIDER::MODEL`. Rows are ordered by provider/model iden
 not quality or price; row numbers refer to the current inventory and may change.
 Without `--analyst`, a preview prints the list; `--yes` refuses and runs nothing.
 An unknown or unavailable analyst gives a one-line error naming `kairo team analysts`.
+When no analyst is available, the table is empty and `kairo team analysts` prints the cause. `--json` adds
+`emptyReason`: `access_unverified` when Kairo can run a model but nobody has verified its paid access yet, or
+`no_usable_provider` when no provider is usable. For `access_unverified` it also adds `unverified`, a list of
+`{modelId, provider}`, and the text output names `kairo team verify-access --refresh` with what that step
+consumes (one model call per Claude model, which counts against your plan or credits). The command itself
+verifies nothing. `kairo team analyze --analyst MODEL` refuses a model whose access is not verified with the code
+`analyst_access_unverified`, and its message names the same verification step.
 Use `--goal "TEXT"` to give the analyst the project purpose. Without it, Kairo reads
 `.kairo/goal.md` when present; otherwise it keeps today's analysis behavior unchanged.
 
@@ -54,6 +61,9 @@ verify model access, run analysis, or persist changes.
 Use `kairo team show` to review the host-session orchestrator above the role, model, provider, and draft/approved status
 in a read-only table before approval. Approval reuses the server-side integrity
 and availability checks; a rejected approval leaves the draft unchanged.
+When `kairo team approve --yes` is blocked, the failure lists each reason on its own line, and `--json` adds
+`reasons` (a list of strings) next to `code: "approval_blocked"`. `kairo team show` prints the reason of a blocked
+seat as a `ROLE: reason` line below the table, and `--json` carries it as `blockedReason` on that seat.
 
 The show output also includes `suggestedMasterOrchestrator: {advisory, model, reason}` in JSON
 and an explicitly advisory suggestion in text. It uses the existing non-frontier coordination
@@ -471,8 +481,9 @@ the route would pick a marked provider, the decision is
 `WAIT_FOR_AVAILABLE_PROVIDER` and no provider is named; an exhausted provider is
 never launched automatically. Inactive routes carry none of these keys.
 
-The kairo-router hook (0.9.0) denies a launch only on evidence: an active-contract
-answer that names a linked Reviewer with no route, a `WAIT_FOR_AVAILABLE_PROVIDER`
+The kairo-router hook (0.9.1) denies a launch only on evidence: an active-contract
+answer that names a linked Reviewer with no route, an answer that names an agent or
+role with no authorized route (`P17`), a `WAIT_FOR_AVAILABLE_PROVIDER`
 answer, or an unchanged launch that would reach a provider listed in
 `exhaustedProviders`. When the route read fails, times out or is invalid, it
 denies with `ADMISSION_UNAVAILABLE` only if it holds a fresh (two minute) memory of
@@ -484,6 +495,13 @@ Router decision is never reported as a block the host did not apply. A row also
 records `exhaustedProviderRisk` (provider and expiry only) when core's own read
 finds a current marker for the provider of a hook or exec launch, whatever the
 contract state.
+
+Launch governance for unrouted agents: with an effective admission contract and a launch linked to a
+task, a launch whose agent or role has no authorized route in the approved team is denied with row `P17` and
+reason `NO_AUTHORIZED_ROUTE`. The denial text names the agent and `kairo team show`; nothing is launched and no
+credit is given. On the service route the same denial returns `WAIT_FOR_PROJECT_TEAM`, because waiting for a
+provider does not resolve it. Without an active contract the launch goes on unchanged with no governance
+credit, and the session shows one notice per agent name.
 
 A gentle-ai actor name launched through the hook keeps its unchanged pass-through
 and writes one trace row with `nameClaim: unauthenticated` and governance
@@ -959,6 +977,11 @@ model as `provider/model`), `cursor` (`.cursor/agents/<id>.md`) and `gemini`
 report `unsupported`. Without `--host`, only detected hosts are used; `all`
 covers every host. Nothing is written without `--yes`.
 
+Each generated agent is named from its role id in lowercase kebab case with no prefix, for example `explorer`
+for the Explorer role. `kairo team route --agent NAME` resolves that name to the same role. If another role
+already claims the name, sync reports `name-conflict` for the role, names the current owner, and writes no
+file for it.
+
 The gentle-ai actors `review-risk`, `review-resilience`, `review-readability`,
 `review-reliability`, `review-refuter`, `jd-judge-a`, `jd-judge-b` and
 `jd-fix-agent` are excluded from init and sync. Sync reports `skipped` with
@@ -1152,6 +1175,12 @@ kairo uninstall
 kairo install --scope=workspace   # opt-in / legacy
 ```
 
+`kairo aa-key check` and the model reader use only the documented free endpoint,
+`https://artificialanalysis.ai/api/v2/language/models/free`. The free limit is 100 requests per 24 hours. A local
+snapshot younger than 6 hours is reused without a request. After a failed request no new request is made for
+1 hour, and the cached snapshot (or `unknown` when there is none) is returned with the same error text. The free
+endpoint carries no per-benchmark scores, so those fields stay empty.
+
 MCP details: [docs/mcp.md](mcp.md).
 
 Legacy CLI aliases (backward compatible): `harness`, `agentic-harness`, `sgs-harness`, `harness-sgs`
@@ -1302,7 +1331,10 @@ What setup runs on your machine depends on the path.
   `OLLAMA_HOST` environment variable points to another host, the request goes to that host.
 
 A host executable may create its own files in your home when it is invoked; Kairo does not control that. Kairo does not
-run the paid model-access check (`kairo team verify-access --refresh`) during setup. Use
+run the paid model-access check (`kairo team verify-access --refresh`) during setup.
+When no analyst can run, setup says why (model access not verified, or no usable provider) and, for unverified
+access, names `kairo team verify-access --refresh` with its potential consumption as the next step. Setup never
+calls a model and never runs that step itself. Use
 `--dry-run` to preview without writing Kairo's files, or `--yes` / flags to skip prompts.
 Use `--dry-run` to preview without writing, or `--yes` / flags to skip prompts.
 In the `[Y/n]` confirmations of `setup`, `sync` and `upgrade`, only `y` or `yes` (any letter case) or an empty

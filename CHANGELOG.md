@@ -34,6 +34,10 @@ Pre-release for a pilot. Not validated on real hosts.
 - `upgrade` prints a setup command pinned to the running version when the registry latest is older (or unknown for a prerelease), instead of an `@latest` command that would run an older setup, and notes that setup installs the Claude Code kit.
 - The documentation of what `setup` detection runs now lists the host commands and network requests that the preview and `--dry-run` really make.
 - A filesystem write that throws in `setup`, `upgrade --yes` or `sync --yes` (for example `EACCES`) is now reported as a failed step with the applied and not applied lists, the backups and the recovery commands, exits with code 1 and is recorded as failed, instead of printing only the raw error.
+- fix(aa): read the documented free endpoint, reuse the snapshot for 6 hours, pause 1 hour after a failed request, and correct the documented limit to 100 requests per 24 hours
+- fix(team): roles sync agent names are recognized by team route; name clashes reported as name-conflict
+- fix(router): deny launches of agents with no authorized route (P17 NO_AUTHORIZED_ROUTE) when governance is active and the task is linked; per-agent unrouted notice otherwise
+- fix(setup): setup states why no analyst is available and names the verification step with its consumption instead of running it; approve and show explain blocked seats
 
 ## 0.36.0 — 2026-10-23 (Kairo Runtime)
 
