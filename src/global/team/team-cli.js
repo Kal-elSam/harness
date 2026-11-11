@@ -5,6 +5,9 @@ import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readProjectStrategy, readTeamReform, unannouncedReform, reformNoticeLine, markReformAnnounced } from './project-strategy-store.js';
 import { reapprovalSeats, tierReapprovalDocument, ROLE_REGISTRY, formatReapprovalNotice } from '../intelligence/role-registry.js';
 import { currentTeamPhase } from './project-strategy.js';
+import { isCapabilityAcknowledged } from '../intelligence/role-aptitude-selection.js';
+import { roleIdsOnRead } from '../intelligence/role-registry.js';
+import { CAPABILITY_PREFIX } from './setup-operations.js';
 import { quotaPressure } from '../intelligence/quota-pacing.js';
 import { createConversationOperations, ConversationOperationError } from './operations.js';
 import { resolveActiveHost, hostAllowsProvider } from '../hosts/active-host.js';
@@ -18,8 +21,14 @@ const rowsOf = strategy => [
   // Legacy assigned orchestrators remain readable, but new strategies are host-owned.
   ...(strategy?.orchestrator?.source === 'host' ? [] : strategy?.orchestrator ? [{ role: 'Orchestrator', model: strategy.orchestrator }] : []),
   ...(strategy?.projectTeam ?? [])
-].map(({ role, model, assignmentState, reason }) => ({ role, model: model?.displayName ?? model?.modelId ?? '-', provider: model?.adapterId ?? '-', status: statusOf(strategy) + (assignmentState === 'degraded' ? ' (degraded)' : ''),
-  ...(assignmentState === 'blocked' && reason ? { blockedReason: reason } : {}) }));
+].map(entry => {
+  const { role, model, assignmentState, reason } = entry;
+  const manual = isCapabilityAcknowledged(entry);
+  return { role, model: model?.displayName ?? model?.modelId ?? '-', provider: model?.adapterId ?? '-',
+    status: statusOf(strategy) + (assignmentState === 'degraded' ? ' (degraded)' : '') + (manual ? ' (capability unverified, manual)' : ''),
+    ...(manual ? { capability: 'unverified', assignmentSource: 'override' } : {}),
+    ...(assignmentState === 'blocked' && reason ? { blockedReason: reason } : {}) };
+});
 
 const orchestratorLine = strategy => {
   const orchestrator = strategy?.orchestrator;
@@ -260,11 +269,13 @@ export async function runTeamRebuildCli(options, deps = {}) {
     const widths = cells[0].map((_, i) => Math.max(...cells.map(row => String(row[i]).length)));
     const grid = cells.map(row => row.map((cell, i) => String(cell).padEnd(widths[i])).join('  ').trimEnd()).join('\n');
     const why = out.roles.filter(r => r.why).map(r => `${r.role}: ${r.why}`).join('\n');
+    const manual = [...(out.manualAssignments?.kept ?? []).map(m => `Manual assignment kept: ${m.role}, ${m.model}.`),
+      ...(out.manualAssignments?.dropped ?? []).map(m => `Manual assignment not kept: ${m.role}, ${m.model}: ${m.reason}. The seat goes back to what formation produces.`)].join('\n');
     const tail = !out.changed ? 'Nothing changed; the stored team already matches today\'s logic.'
       : out.applied ? (out.pending ? `Draft saved as a pending proposal; the approved team stays until you approve. Run ${approveCommand(out.proposalId)}.` : 'Draft team saved. Run kairo team show, then kairo team approve --yes.')
       : 'Preview only. Run kairo team rebuild --yes to save a draft.';
     const result = { ok: true, action: 'rebuild', ...out };
-    log(options.json ? JSON.stringify(result) : [grid, why, tail].filter(Boolean).join('\n'));
+    log(options.json ? JSON.stringify(result) : [grid, why, manual, tail].filter(Boolean).join('\n'));
     return result;
   } catch (error) {
     const result = { ok: false, action: 'rebuild', code: error.code ?? 'rebuild_failed', error: error.code === 'no_analysis' ? error.message : 'Team rebuild failed. Run kairo team show or kairo doctor.' };
@@ -382,6 +393,120 @@ async function runVerifyAccessCli(options, deps) {
   }
 }
 
+const shellWord = word => /^[A-Za-z0-9._:\/-]+$/.test(word) ? word : JSON.stringify(word);
+const assignCommand = (role, model = 'MODEL') => `kairo team assign --role ${shellWord(role)} --model ${shellWord(model)}`;
+const modelLabel = m => `${m.modelId} (${m.provider})`;
+
+/**
+ * The models with verified access a seat can take, read through the service (the edit catalog already drops models whose
+ * access is denied or unverified), and the next step when there are none. Read-only; a service that cannot answer yields none.
+ */
+async function assignmentGuidance({ deps, homeDir, cwd, strategy, options }) {
+  const needing = [
+    ...(strategy.projectTeam ?? []).filter(entry => !entry.model).map(entry => ({ role: entry.role, kind: 'no_model', reason: entry.reason ?? null })),
+    ...(strategy.unseatedRoles ?? []).map(entry => ({ role: entry.role, kind: 'no_seat', reason: entry.reason ?? null }))
+  ];
+  if (!needing.length) return null;
+  let service = null;
+  try { service = await (deps.getService ? deps.getService() : buildService(homeDir, deps.env ?? process.env)); } catch { service = null; }
+  let facts = null;
+  try { facts = service?.readSetup ? await service.readSetup({ cwd }) : null; } catch { facts = null; }
+  const rows = [];
+  for (const need of needing) {
+    let models = [];
+    try { models = service?.getProjectTeamEditCatalog ? (await service.getProjectTeamEditCatalog({ cwd, role: need.role })).models : facts?.editCatalogs?.[need.role] ?? []; } catch { models = []; }
+    rows.push({ ...need, assignable: models.filter(m => m.available === true)
+      .map(m => ({ modelId: m.modelId, provider: m.adapterId, candidateKey: m.candidateKey }))
+      .sort((a, b) => a.provider.localeCompare(b.provider) || a.modelId.localeCompare(b.modelId)),
+      command: assignCommand(need.role) });
+  }
+  let nextStep = null;
+  if (rows.some(row => !row.assignable.length) && options.json !== true) {
+    const unverified = facts ? unverifiedModels(facts) : [];
+    nextStep = unverified.length
+      ? `To check model access: ${VERIFY_COMMAND}. ${await verifyAccessConsumption(unverified)}`.trim()
+      : 'No usable provider model was found. Run kairo team providers to see what is missing.';
+  }
+  return { rows, nextStep };
+}
+
+function assignmentLines(guidance, strategy) {
+  if (!guidance) return '';
+  const draft = strategy.status === 'suggested';
+  const blocks = guidance.rows.map(row => {
+    const lines = [`${row.role}: capability unverified (${row.kind === 'no_seat' ? 'no seat' : 'no model assigned'})${row.kind === 'no_seat' && row.reason ? `. ${row.reason}` : ''}`];
+    if (row.assignable.length) lines.push('Available models with verified access:', ...row.assignable.map(m => `- ${modelLabel(m)}`));
+    else lines.push(`No model with verified access can be assigned to ${row.role} yet.`);
+    lines.push('No capability evaluation is available for this role.');
+    lines.push(draft ? `Select a model manually with ${row.command}, or leave the role unassigned.` : 'Assignments change only while the team is a draft; this team is approved.');
+    return lines.join('\n');
+  });
+  return [...blocks, guidance.nextStep].filter(Boolean).join('\n');
+}
+
+const assignNextStep = {
+  no_strategy: 'Run kairo team analyze.',
+  no_project: 'Run kairo team analyze --cwd /path/to/project.',
+  strategy_not_draft: 'Run kairo team show.',
+  role_unknown: 'Run kairo team show to see the roles of this team.',
+  candidate_unavailable: 'Run kairo team show to see the models you can assign.',
+  access_denied: 'Run kairo team show to see the models you can assign.',
+  access_exhausted: 'Run kairo team show to see the models you can assign.',
+  confirmation_stale: 'The team changed while you confirmed. Run kairo team assign again without --yes.'
+};
+
+/** kairo team assign --role ROLE --model MODEL [--yes]: the existing assignment preview and confirmation, nothing else. */
+export async function runTeamAssignCli(options, deps = {}) {
+  const log = deps.log ?? console.log;
+  const fail = (code, error) => {
+    const result = { ok: false, action: 'assign', code, error };
+    log(options.json ? JSON.stringify(result) : error);
+    process.exitCode = 1;
+    return result;
+  };
+  let cwd;
+  try { cwd = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd); }
+  catch { return fail('no_project', nextSteps.no_project); }
+  try {
+    const homeDir = deps.homeDir ?? resolveHomeDir();
+    if (typeof options.role !== 'string' || !options.role || typeof options.model !== 'string' || !options.model) {
+      return fail('assign_arguments', 'Name the role and the model: kairo team assign --role ROLE --model MODEL [--yes]. Run kairo team show to see the roles and the models you can assign.');
+    }
+    if (!await readProjectStrategy(homeDir, cwd)) return fail('no_strategy', nextSteps.no_strategy);
+    const service = await (deps.getService ? deps.getService() : buildService(homeDir, deps.env ?? process.env));
+    const ops = createConversationOperations({ cwd, getService: async () => service });
+    const role = roleIdsOnRead(options.role)[0];
+    const facts = await service.readSetup({ cwd });
+    const matches = (facts.editCatalogs?.[role] ?? []).filter(m => m.modelId === options.model || m.candidateKey === options.model);
+    if (matches.length > 1) {
+      return fail('candidate_ambiguous', `${options.model} matches more than one candidate for ${role}: ${matches.map(m => m.candidateKey).join(', ')}. Pass one candidate key as --model.`);
+    }
+    const plan = await ops.planSetup({ action: 'set_assignment', role, candidateKey: matches[0]?.candidateKey ?? options.model });
+    if (plan.decision !== 'READY') {
+      const held = plan.reasonCode === 'access_unverified' ? (facts.knownCandidates ?? []).find(c => c.candidateKey === options.model || c.modelId === options.model) : null;
+      const verify = held ? ` To check it: ${VERIFY_COMMAND}. ${await verifyAccessConsumption([{ modelId: held.modelId, provider: held.adapterId }])}`.trimEnd() : '';
+      return fail(plan.reasonCode, [plan.why, held ? verify.trim() : assignNextStep[plan.reasonCode]].filter(Boolean).join(' '));
+    }
+    const { change, warnings } = plan;
+    const before = change.from?.model ? `${change.from.model} (${change.from.provider}${change.from.source ? `, ${change.from.source}` : ''})` : 'no model';
+    const after = `${change.to.model} (${change.to.provider})`;
+    if (options.yes !== true) {
+      const result = { ok: true, action: 'assign', applied: false, role, from: change.from, to: change.to, warnings, ...(change.capability ? { capability: change.capability } : {}) };
+      log(options.json ? JSON.stringify(result) : [`Assign ${after} to ${role} in the draft team.`, `Now: ${before}`, `New: ${after}`, ...warnings,
+        `Preview only. Run ${assignCommand(role, options.model)} --yes to apply.`].join('\n'));
+      return result;
+    }
+    const applied = await ops.setAssignment({ confirmationTarget: plan.confirmationTarget });
+    const result = { ok: true, action: 'assign', applied: true, role, from: change.from, to: change.to, warnings, ...(change.capability ? { capability: change.capability } : {}) };
+    log(options.json ? JSON.stringify(result) : [`Assigned ${after} to ${role}. This changed no other role.`, ...warnings.filter(w => w.startsWith(CAPABILITY_PREFIX)),
+      'Run kairo team show, then kairo team approve --yes.'].join('\n'));
+    return result;
+  } catch (error) {
+    const code = error.code ?? 'assign_failed';
+    return fail(code, `${error.code && assignNextStep[code] ? `${error.message ?? code} ${assignNextStep[code]}` : 'Team assign failed. Run kairo team show or kairo doctor.'}`);
+  }
+}
+
 /** Plain CLI over the same fresh plan/confirmation operations as MCP. */
 export async function runTeamCli(options, deps = {}) {
   if (options.teamAction === 'onboarding') return (await import('./onboarding.js')).runTeamOnboardingCli(options, deps);
@@ -412,6 +537,7 @@ export async function runTeamCli(options, deps = {}) {
   if (options.teamAction === 'plan') return runTeamPlanCli(options, deps);
   if (options.teamAction === 'routes') return (await import('./team-routes-view.js')).runTeamRoutesCli(options, deps);
   if (options.teamAction === 'rebuild') return runTeamRebuildCli(options, deps);
+  if (options.teamAction === 'assign') return runTeamAssignCli(options, deps);
   if (options.teamAction === 'reject') return runTeamRejectCli(options, deps);
   const log = deps.log ?? console.log;
   const action = options.teamAction;
@@ -433,6 +559,7 @@ export async function runTeamCli(options, deps = {}) {
     let reformLine = null;
     let reapprovalLine = null;
     let pendingReform = null;
+    let assignment = null;
     if (action === 'show') {
       let intelligence = {};
       try {
@@ -484,6 +611,8 @@ export async function runTeamCli(options, deps = {}) {
         ...(proposal ? { pendingProposal: { proposalId: proposal.proposalId, source: proposal.source } } : {}),
         reform: { latest: reformLog.entries.at(-1) ?? null, entries: reformLog.entries, announced: !pendingReform } };
       if (pendingReform && options.json !== true) reformLine = reformNoticeLine(pendingReform);
+      assignment = await assignmentGuidance({ deps, homeDir, cwd, strategy, options });
+      if (assignment) result.unassigned = assignment.rows;
       const seats = reapprovalSeats(strategy);
       if (seats.length) {
         result.reapproval = { required: true, seats };
@@ -576,7 +705,9 @@ export async function runTeamCli(options, deps = {}) {
       const proposalNote = result.pendingProposal
         ? `Pending team proposal ${result.pendingProposal.proposalId} (source ${result.pendingProposal.source}); the approved team stays until you approve.\n${proposalCommands(result.pendingProposal.proposalId)}` : '';
       const blockedNote = result.team.filter(row => row.blockedReason).map(row => `${row.role}: ${row.blockedReason}`).join('\n');
-      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`, table(result.team), blockedNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
+      const manualNote = result.team.filter(row => row.capability === 'unverified').map(row => `${row.role}: capability unverified for ${row.model}. You assigned it manually; no capability evaluation exists for this role and it gives no capability credit.`).join('\n');
+      const assignNote = options.json ? '' : assignmentLines(assignment, strategy);
+      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`, table(result.team), blockedNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
     }
     else if (!result.applied && action === 'analyze') {
       const goal = options.goal ? `Goal: ${options.goal}` : 'No project goal given. Add --goal "TEXT" or .kairo/goal.md.';

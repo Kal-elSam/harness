@@ -131,6 +131,32 @@ The order for a new user is:
 Without a key from [Artificial Analysis](artificial-analysis.md) Kairo has no benchmark scores, so some
 seats can stay empty. That is reported as a reason; no score is made up.
 
+### If you have no Artificial Analysis key
+
+You can still form and approve a team. Kairo does not pick a model for a seat it has no evaluation for;
+you pick it, and the product keeps saying that its capability is unverified.
+
+1. Verify access. Run `kairo team verify-access --refresh` if setup asked for it. A model is offered
+   for assignment only when its access is verified.
+2. Analyze. Choose an analyst with `kairo team analysts` and run
+   `kairo team analyze --analyst MODEL --yes`.
+3. Assign. `kairo team show` lists each empty seat (for example Technical Lead and Quality Lead), each
+   role the project needs that has no seat, and the models with verified access you can give them. Preview
+   with `kairo team assign --role "Technical Lead" --model MODEL`, then apply with `--yes`. The preview
+   says: `Capability is unverified for MODEL in ROLE: no capability evaluation is available for this
+   role. The assignment is your decision and gives no capability credit.`
+4. Approve. Run `kairo team approve --yes`. Your manual seats are accepted for the model you chose;
+   every other rule still applies (a Reviewer on a different provider than the Builders, availability and
+   access). `kairo team show` then marks those seats `capability unverified, manual`.
+
+Four things are kept apart. Verified access means the provider lets you use the model. An approved
+assignment means you authorized that model for that role. Verified capability means there is valid
+evidence, from Artificial Analysis or from a local role probe, that the model meets the role's
+requirements. A verified result means one specific run produced evidence and passed the required checks.
+Your assignment gives the first two, never the last two. `kairo team rebuild` keeps manual assignments
+that are still valid and tells you the role, the model and the reason for any it cannot keep. When you
+later add a key, Kairo can recommend better, and your manual decisions are not changed for you.
+
 ## 4. Start working
 
 Run the next command that setup printed. In a Git project with no approved team it is

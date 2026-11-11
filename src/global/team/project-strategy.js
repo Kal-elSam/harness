@@ -1,4 +1,4 @@
-import { isRoleCapabilityVerified } from "../intelligence/role-aptitude-selection.js";
+import { isRoleCapabilityVerified, isCapabilityAcknowledged } from "../intelligence/role-aptitude-selection.js";
 import { buildPhasePlan } from "../intelligence/phase-planner.js";
 import { ROLE_REGISTRY, withRoleCatalog, isModelCompatibleWithRole, currentRegistry } from "../intelligence/role-registry.js";
 // Combines a real ProjectProfile (project-profile.js), a real, already-
@@ -585,8 +585,9 @@ export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null
         reason = `${entry.role}: model is not compatible with the role class; rebuild the team before approving.`;
       }
       const evidenceModel = models.find(model => model.adapterId === entry.model.adapterId && model.modelId === entry.model.modelId) ?? entry.model;
+      // The seat's own acknowledged manual assignment is the only exception; it never covers another model.
       if (!isRoleCapabilityVerified(evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey,
-        evidence: entry.decisionEvidence?.ownedEvidence })) {
+        evidence: entry.decisionEvidence?.ownedEvidence }) && !isCapabilityAcknowledged(entry)) {
         code = "capability_unverified";
         reason = `${entry.role}: capability_unverified; a validated local role probe is required before approving this AA-unmatched model.`;
       }
@@ -633,6 +634,11 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
   const activeRoles = profile.roleRequirements
     .map((requirement) => requirement.role)
     .filter((role) => byRoleCapability.has(role));
+  // A required role that got no seat stays visible and assignable. It is a plain list next to projectTeam, not an
+  // assignment state: approval, routing and launch gates read projectTeam only, so listing a role here blocks nothing.
+  const unseatedRoles = [...new Set(profile.roleRequirements.map((requirement) => requirement.role))]
+    .filter((role) => !byRoleCapability.has(role))
+    .map((role) => ({ role, reason: UNSEATED_REASON }));
 
   const qualityTeam = activeRoles.map((role) => {
     const entry = byRoleCapability.get(role);
@@ -727,6 +733,7 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
     // Kairo assigns subagents only. The host session owns orchestration.
     orchestrator: orchestrator?.source === "host" ? { source: "host", model: orchestrator.model ?? null } : { source: "host", model: null },
     activeRoles,
+    ...(unseatedRoles.length ? { unseatedRoles } : {}),
     roleCapabilities,
     qualityTeam,
     efficientTeam: efficientRoles,
@@ -841,6 +848,23 @@ function sameModel(a, b) {
   return a.adapterId === b.adapterId && a.modelId === b.modelId;
 }
 
+const UNSEATED_REASON = "No model with a capability evaluation for this role is available.";
+
+/** The strategy with an unseated role turned into an empty, blocked seat the override can then fill. Other roles pass through. */
+function seatUnseatedRole(strategy, role) {
+  const unseated = (strategy?.unseatedRoles ?? []).find((row) => row.role === role);
+  if (!unseated || strategy.status !== "suggested" || !Array.isArray(strategy.projectTeam) || strategy.projectTeam.some((entry) => entry.role === role)) return strategy;
+  const frozen = { model: null, fallback: null, decisionEvidence: null, reason: unseated.reason ?? UNSEATED_REASON, assignmentState: "blocked", unseated: true };
+  const remaining = strategy.unseatedRoles.filter((row) => row.role !== role);
+  const { unseatedRoles: _dropped, ...rest } = strategy;
+  return {
+    ...rest, ...(remaining.length ? { unseatedRoles: remaining } : {}),
+    activeRoles: [...(strategy.activeRoles ?? []), role],
+    projectTeam: [...strategy.projectTeam, { role, model: null, fallback: null, decisionEvidence: null, reason: frozen.reason,
+      assignmentState: "blocked", assignmentSource: "recommended", recommendedAssignment: frozen, overrideEvidence: null }]
+  };
+}
+
 function findProjectTeamEntry(strategy, role) {
   if (!strategy) throw new Error("No project strategy to edit — run /project analyze first.");
   if (strategy.status !== "suggested") throw new Error(`Cannot edit a ${strategy.status?.toUpperCase() ?? "UNKNOWN"} project strategy — only a SUGGESTED one is editable.`);
@@ -868,6 +892,7 @@ function findProjectTeamEntry(strategy, role) {
  * @returns {object} the updated ProjectStrategy (still status: "suggested")
  */
 export function applyProjectTeamOverride(strategy, role, candidate) {
+  strategy = seatUnseatedRole(strategy, role);
   const index = findProjectTeamEntry(strategy, role);
   const entry = strategy.projectTeam[index];
   const recommendedAssignment = entry.recommendedAssignment
@@ -899,7 +924,10 @@ export function applyProjectTeamOverride(strategy, role, candidate) {
     overrideEvidence: {
       accessMode: candidate.accessMode ?? null, available: candidate.available ?? null,
       evidenceStatus: candidate.evidenceStatus ?? null, roleEvaluation: candidate.roleEvaluation ?? null,
-      entitlement: candidate.entitlement ?? null, entitlementReason: candidate.entitlementReason ?? null
+      entitlement: candidate.entitlement ?? null, entitlementReason: candidate.entitlementReason ?? null,
+      // Written only for an explicit assignment that accepted the missing capability evidence, for this role and this model.
+      ...(candidate.capabilityAcknowledged === true
+        ? { capabilityAcknowledged: true, acknowledgedModel: { adapterId: candidate.adapterId, modelId: candidate.modelId } } : {})
     }
   };
   const projectTeam = [...strategy.projectTeam];
@@ -921,6 +949,13 @@ export function resetProjectTeamAssignment(strategy, role) {
   const entry = strategy.projectTeam[index];
   const recommendedAssignment = entry.recommendedAssignment
     ?? { model: entry.model, fallback: entry.fallback ?? null, decisionEvidence: entry.decisionEvidence ?? null, reason: entry.reason ?? null, assignmentState: entry.assignmentState ?? "ready" };
+  if (recommendedAssignment.unseated === true) {
+    // A role that had no seat goes back to the list of roles without one; nothing of the manual choice stays behind.
+    const { activeRoles = [], unseatedRoles = [] } = strategy;
+    return { ...strategy, activeRoles: activeRoles.filter((id) => id !== role),
+      unseatedRoles: [...unseatedRoles, { role, reason: recommendedAssignment.reason ?? UNSEATED_REASON }],
+      projectTeam: strategy.projectTeam.filter((_, position) => position !== index) };
+  }
   const updatedEntry = {
     ...entry,
     recommendedAssignment,

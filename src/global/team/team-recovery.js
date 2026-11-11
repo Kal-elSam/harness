@@ -16,6 +16,7 @@
 import { recommendationQualifies } from "./analyst-qualification.js";
 import { availabilityFingerprint } from "./availability-fingerprint.js";
 import { computeProposalId } from "./pending-team-proposal-store.js";
+import { isCapabilityAcknowledged } from "../intelligence/role-aptitude-selection.js";
 import { applyProjectTeamOverride, structuralReasons, structuralSnapshot } from "./project-strategy.js";
 
 export { structuralReasons, structuralSnapshot };
@@ -151,8 +152,10 @@ export function carryOverOverrides(rebuilt, previous, allowedProviders = null) {
   for (const entry of previous?.projectTeam ?? []) {
     if (entry.assignmentSource !== "override" || !entry.model) continue;
     if (allowedProviders && !allowedProviders.includes(entry.model.adapterId)) continue;
-    if (!result.projectTeam?.some((candidate) => candidate.role === entry.role)) continue;
-    result = applyProjectTeamOverride(result, entry.role, { ...(entry.overrideEvidence ?? {}), ...entry.model });
+    if (!result.projectTeam?.some((candidate) => candidate.role === entry.role) && !result.unseatedRoles?.some((row) => row.role === entry.role)) continue;
+    // The acknowledgement travels only when the previous seat really carried it for this model; it is never created here.
+    const { capabilityAcknowledged: _flag, acknowledgedModel: _given, ...evidence } = entry.overrideEvidence ?? {};
+    result = applyProjectTeamOverride(result, entry.role, { ...evidence, ...entry.model, ...(isCapabilityAcknowledged(entry) ? { capabilityAcknowledged: true } : {}) });
   }
   return result;
 }

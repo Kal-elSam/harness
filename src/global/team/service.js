@@ -1,7 +1,7 @@
 import { appendRoutingTrace } from './routing-trace.js';
 import { resolveTaskIdentity, bindTaskExecution } from './task-identity.js';
 import { homedir } from "node:os";
-import { isRoleCapabilityVerified } from "../intelligence/role-aptitude-selection.js";
+import { isRoleCapabilityVerified, isCapabilityAcknowledged } from "../intelligence/role-aptitude-selection.js";
 import { readOutcomeRecords } from './launch-ledger.js';
 import { creditedOutcomes } from './model-identity.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
@@ -71,7 +71,7 @@ import {
 import { buildProjectProposal } from "./project-proposal.js";
 import { acquireProjectAnalysisLock } from "./project-analysis-lock.js";
 import { readAvailabilityRecovery, writeAvailabilityRecovery } from "./availability-recovery-store.js";
-import { approveRecoveryProposal, recoveryProposalId, rejectRecoveryProposal, runStructuralReform, runTeamRecovery, structuralSnapshot } from "./team-recovery.js";
+import { approveRecoveryProposal, carryOverOverrides, recoveryProposalId, rejectRecoveryProposal, runStructuralReform, runTeamRecovery, structuralSnapshot } from "./team-recovery.js";
 import { resolveProjectRoute } from "./project-router.js";
 import { readArtificialAnalysisModels } from "../observability/artificial-analysis-models.js";
 import { readHuggingFaceLeaderboard } from "../observability/huggingface-leaderboard.js";
@@ -82,7 +82,7 @@ import { loadProjectRoleCatalog } from "../intelligence/role-catalog.js";
 import { builderQuotaPool } from "../intelligence/price-tier.js";
 import { providersWithUnusedQuota } from "../intelligence/quota-pacing.js";
 import { roleTier } from "../intelligence/role-demand.js";
-import { isModelCompatibleWithRole, withRoleCatalog, currentRegistry, reconcileCatalogRoles, stripReapprovalMarkers } from "../intelligence/role-registry.js";
+import { isModelCompatibleWithRole, modelRoleCompatibility, withRoleCatalog, currentRegistry, reconcileCatalogRoles, stripReapprovalMarkers } from "../intelligence/role-registry.js";
 import { probeGentle } from "../observability/gentle-probe.js";
 import { buildRoleTelemetry, kairoRunToTelemetryRecord } from "../intelligence/role-telemetry.js";
 import {
@@ -1009,6 +1009,58 @@ export function createConversationService(deps = {}) {
     return { rebuilt, activated: roles.activated, deactivated: roles.deactivated };
   }
 
+  const MANUAL_BLOCKS = {
+    authority_requires_frontier: "this seat needs a frontier model",
+    frontier_non_authority: "cell leads never hold frontier models",
+    frontier_labor: "frontier models cannot hold labor roles"
+  };
+
+  /**
+   * Why a manual assignment cannot be kept by a rebuild, or null when it is still valid. Checked against today's access,
+   * provider eligibility and role class; nothing is assumed from the stored record.
+   */
+  function manualAssignmentProblem(entry, formed, intelligence, teamProviders, tiers, registry) {
+    const { adapterId, modelId } = entry.model;
+    if (!formed.projectTeam.some((row) => row.role === entry.role) && !formed.unseatedRoles?.some((row) => row.role === entry.role)) return "the role is no longer part of this team";
+    if (!teamProviders.includes(adapterId)) return `${adapterId} is no longer a team provider`;
+    const catalog = computeProjectTeamEditCatalog(entry.role, { ...intelligence, teamProviders }).models;
+    const offered = catalog.find((row) => row.adapterId === adapterId && row.modelId === modelId);
+    if (!offered) {
+      const known = [...(intelligence.manualSelectionScoredPool ?? intelligence.scoredAll ?? []), ...(intelligence.unscoredModels ?? [])]
+        .find((row) => row.adapterId === adapterId && row.modelId === modelId);
+      if (known && BLOCKED_ENTITLEMENTS.has(known.entitlement)) return `access to it is ${known.entitlement}${known.entitlementReason ? ` (${known.entitlementReason})` : ""}`;
+      return "it is no longer offered for this role";
+    }
+    const eligible = intelligence.eligibility?.[adapterId];
+    if (eligible?.ok === false && !["quota_exhausted", "quota_reserve"].includes(eligible.cause)) return `${adapterId} is not eligible now (${eligible.reason ?? "no reason given"})`;
+    const compatibility = modelRoleCompatibility(entry.model, entry.role, tiers, registry);
+    if (!compatibility.compatible) return MANUAL_BLOCKS[compatibility.reason] ?? "it does not fit the role class";
+    return null;
+  }
+
+  /**
+   * A rebuild keeps the user's manual assignments that are still valid, through the same carry-over recovery and reform use,
+   * and reports each one it cannot keep with its reason; that seat goes back to what formation produced. It never writes an
+   * acknowledgement: the carried record is the one the user's own assignment made, or none.
+   */
+  async function keepManualAssignments(service, projectRoot, stored, formed) {
+    const previous = (stored.projectTeam ?? []).filter((entry) => entry.assignmentSource === "override" && entry.model);
+    if (!previous.length) return { rebuilt: formed, manualAssignments: null };
+    const teamProviders = await teamProvidersFor(projectRoot);
+    const intelligence = (await service.snapshot({ cwd: projectRoot })).modelIntelligence ?? {};
+    const tiers = modelEvidenceCatalogFor(intelligence);
+    const registry = loadProjectRoleCatalogImpl({ projectRoot }).registry;
+    const kept = [];
+    const dropped = [];
+    for (const entry of previous) {
+      const name = entry.model.displayName ?? entry.model.modelId;
+      const reason = manualAssignmentProblem(entry, formed, intelligence, teamProviders, tiers, registry);
+      if (reason) dropped.push({ role: entry.role, model: name, reason });
+      else kept.push(entry);
+    }
+    return { rebuilt: carryOverOverrides(formed, { projectTeam: kept }, teamProviders), manualAssignments: { kept: kept.map((entry) => ({ role: entry.role, model: entry.model.displayName ?? entry.model.modelId })), dropped } };
+  }
+
   // runBootstrapAnalysis's body, run only while the project analysis lock
   // is held (see runBootstrapAnalysis). `persist: false` returns the
   // suggested strategy without writing it: automatic team recovery must not
@@ -1700,10 +1752,12 @@ export function createConversationService(deps = {}) {
       } = intelligence;
       const editCatalogs = {};
       if (strategy?.status === "suggested") {
-        for (const entry of strategy.projectTeam ?? []) {
+        for (const entry of [...(strategy.projectTeam ?? []), ...(strategy.unseatedRoles ?? [])]) {
+          // capabilityVerified is internal to the plan: it tells the preview whether choosing this model needs the user's acknowledgement.
           editCatalogs[entry.role] = computeProjectTeamEditCatalog(entry.role, {
             scoredAll, manualSelectionScoredPool, eligibility, registry, unscoredModels, teamProviders: setupProviders
-          }).models;
+          }).models.map((model) => ({ ...model,
+            capabilityVerified: isRoleCapabilityVerified(model, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey }) }));
         }
       }
       const record = await readAvailabilityRecoveryImpl(homeDir, snap.projectRoot).catch(() => null);
@@ -2209,7 +2263,8 @@ export function createConversationService(deps = {}) {
     async rebuildProjectTeam({ cwd, yes = false }) {
       const projectRoot = await root(cwd);
       const stored = await readProjectStrategyImpl(homeDir, projectRoot);
-      const { rebuilt } = await formFromStored(this, projectRoot, stored);
+      const formed = await formFromStored(this, projectRoot, stored);
+      const { rebuilt, manualAssignments } = await keepManualAssignments(this, projectRoot, stored, formed.rebuilt);
       const label = (entry) => ({ model: entry?.model ? (entry.model.displayName ?? entry.model.modelId) : null, provider: entry?.model?.adapterId ?? null, assignmentState: entry?.assignmentState ?? "ready" });
       const oldByRole = new Map((stored.projectTeam ?? []).map((entry) => [entry.role, entry]));
       const newByRole = new Map(rebuilt.projectTeam.map((entry) => [entry.role, entry]));
@@ -2220,7 +2275,7 @@ export function createConversationService(deps = {}) {
         return { role, old: before, new: after, changed, why: changed ? (newByRole.get(role)?.reason ?? null) : null };
       });
       const changed = roles.some((entry) => entry.changed);
-      const result = { applied: false, changed, strategyStatus: stored.status, roles, phasePlan: rebuilt.phasePlan };
+      const result = { applied: false, changed, strategyStatus: stored.status, roles, phasePlan: rebuilt.phasePlan, ...(manualAssignments ? { manualAssignments } : {}) };
       if (yes !== true || !changed) return result;
       const lock = await acquireProjectAnalysisLockImpl(homeDir, projectRoot, { owner: "manual" });
       if (!lock.acquired) throw new Error("A project analysis is already running for this project. Wait for it to finish, then try again.");
@@ -2418,8 +2473,9 @@ export function createConversationService(deps = {}) {
           reasons.push(`${role}: model is not compatible with the role class; rebuild the team before approving.`);
         }
         const evidenceModel = tiers.find(model => model.adapterId === entry.model.adapterId && model.modelId === entry.model.modelId) ?? entry.model;
+        // The seat's own acknowledged manual assignment is the only exception; it never covers another model.
         if (!isRoleCapabilityVerified(evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey,
-          evidence: entry.decisionEvidence?.ownedEvidence })) {
+          evidence: entry.decisionEvidence?.ownedEvidence }) && !isCapabilityAcknowledged(entry)) {
           reasons.push(`${role}: capability_unverified; a validated local role probe is required before approving this AA-unmatched model.`);
         }
         if (!admissionEnabled && new Set(teamProviders).size > 1 && roleCatalog.registry[role]?.independentReview && builderProviders.has(entry.model.adapterId)) {
@@ -2542,7 +2598,10 @@ export function createConversationService(deps = {}) {
       const catalog = await this.getProjectTeamEditCatalog({ cwd, role });
       const candidate = catalog.models.find((model) => model.candidateKey === candidateKey);
       if (!candidate) throw new Error(`"${candidateKey}" is not a real, current candidate for ${role} — it may be superseded or no longer available.`);
-      const updated = applyProjectTeamOverride(existing, role, candidate);
+      // Choosing a model that has no capability evaluation for this role is the explicit acknowledgement; no other
+      // operation writes it. The record belongs to this role and this model and is replaced by the next choice.
+      const acknowledged = !isRoleCapabilityVerified(candidate, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey });
+      const updated = applyProjectTeamOverride(existing, role, acknowledged ? { ...candidate, capabilityAcknowledged: true } : candidate);
       await assertStrategyUnchanged(projectRoot, existing);
       await writeProjectStrategyImpl(homeDir, projectRoot, updated);
       return updated;

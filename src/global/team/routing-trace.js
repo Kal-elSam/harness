@@ -16,6 +16,9 @@ import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-ca
 import { resolveTaskIdentity, isResolvedTaskIdentity, validExecutionId, bindTaskExecution } from './task-identity.js';
 import { readAdmissionContract, declaresAdmission } from './admission-contract.js';
 import { MATRIX } from './launch-decision.js';
+import { readProjectStrategy } from './project-strategy-store.js';
+import { roleIdsOnRead } from '../intelligence/role-registry.js';
+import { isCapabilityAcknowledged } from '../intelligence/role-aptitude-selection.js';
 
 const RETENTION_MS = 8 * 86400000;
 const STALE_LOCK_MS = 30000;
@@ -219,6 +222,17 @@ export async function appendRoutingTrace(home, root, input, deps = {}) {
   }
 }
 
+async function launchedThroughAcknowledgedSeat(home, root, row) {
+  if (row.routingDecision?.kind === 'denied' || !row.role || !row.selectedProvider || !row.selectedModel) return false;
+  try {
+    const strategy = await readProjectStrategy(home, root);
+    if (strategy?.status !== 'active') return false;
+    const role = roleIdsOnRead(row.role)[0];
+    const seat = (strategy.projectTeam ?? []).find(entry => entry.role === role);
+    return isCapabilityAcknowledged(seat) && seat.model.adapterId === row.selectedProvider && seat.model.modelId === row.selectedModel;
+  } catch { return false; }
+}
+
 async function appendRoutingTraceUnchecked(home, root, input, deps = {}) {
   const now = deps.now ?? Date.now, wait = deps.delay ?? delay;
   const path = routingTracePath(home, root), lock = path + '.lock';
@@ -258,6 +272,9 @@ async function appendRoutingTraceUnchecked(home, root, input, deps = {}) {
       } catch { /* A failed read leaves the risk unrecorded; the row is still written. */ }
     }
     const row = buildRoutingTrace(input, timestamp, taskIdentity, catalog, admissionContract, exhaustedMarker);
+    // A launch through the user's acknowledged manual seat is recorded as an override that claims no demonstrated capability.
+    // The seat is read here, from the approved team, never from the payload, so no caller can set or clear these two facts.
+    if (await launchedThroughAcknowledgedSeat(home, root, row)) Object.assign(row, { override: true, capabilityUsed: 'unverified' });
     const handle = await open(path, 'a');
     try { await handle.write(JSON.stringify(row) + '\n'); } finally { await handle.close(); }
     return row;

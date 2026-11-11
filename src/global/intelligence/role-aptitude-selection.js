@@ -190,3 +190,16 @@ export function isRoleCapabilityVerified(model, role, { store = null, accountKey
   return Boolean(isProductionEnablingEvidence(evidence)
     && evidence.adapterId === model.adapterId && evidence.modelId === model.modelId && sameProbe);
 }
+
+/**
+ * A seat the user filled by hand, knowing that no capability evaluation exists for that model in that role.
+ * The record lives in the seat's own `overrideEvidence`, written only by an explicit assignment, and it names the
+ * model it was given for: a record can never authorize a model other than the one it was written for.
+ * Gate sites use this for the seat's own model only, never for a fallback, a pool member or a replacement.
+ */
+export function isCapabilityAcknowledged(entry) {
+  const evidence = entry?.overrideEvidence;
+  const given = evidence?.acknowledgedModel;
+  return entry?.assignmentSource === "override" && evidence?.capabilityAcknowledged === true
+    && Boolean(entry.model) && given?.adapterId === entry.model.adapterId && given?.modelId === entry.model.modelId;
+}

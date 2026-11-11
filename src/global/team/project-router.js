@@ -1,5 +1,5 @@
 import { TEAM_PROVIDERS } from "../intelligence/role-demand.js";
-import { isRoleCapabilityVerified } from "../intelligence/role-aptitude-selection.js";
+import { isRoleCapabilityVerified, isCapabilityAcknowledged } from "../intelligence/role-aptitude-selection.js";
 const FRONTIER_LABOR_REASON = "Frontier AA capability models cannot perform labor roles.";
 import { modelRoleCompatibility, tierReapprovalDocument, reapprovalSeats, formatReapprovalNotice, isModelCompatibleWithRole, withRoleCatalog, currentRegistry, roleIdsOnRead, normalizeRoleDocument, normalizeRoleCapabilities } from '../intelligence/role-registry.js';
 import { currentTeamPhase } from './project-strategy.js';
@@ -251,6 +251,12 @@ export function resolveProjectRoute({ contextRemainingPercent, activeHost, ...ar
   if (trace.tierMigration) route = { ...route, reapprovalRequired: true, migration: trace.tierMigration,
     why: `${route.why} ${formatReapprovalNotice([trace.tierMigration])}` };
   if (host.id) route = { ...route, host };
+  const seat = args.strategy?.status === 'active' ? args.strategy.projectTeam?.find(row => row.role === args.role) : null;
+  if (route.decision === PROJECT_ROUTE_DECISION.ROUTED && isCapabilityAcknowledged(seat) && route.model
+      && route.model.adapterId === seat.model.adapterId && route.model.modelId === seat.model.modelId) {
+    route = { ...route, capability: 'unverified', manualAssignment: true,
+      why: `${route.why} Capability is unverified for ${route.model.displayName ?? route.model.modelId} in ${args.role}: this is your manual assignment and it gives no capability credit.` };
+  }
   if (trace.bandNote) route = { ...route, why: `${route.why} ${trace.bandNote}` };
   if (trace.manualNote) route = { ...route, manualNote: trace.manualNote, why: `${route.why} ${trace.manualNote}.` };
   if (trace.admission) route = { ...route, admission: trace.admission, why: `${route.why} ${trace.admission.reason}` };
@@ -292,6 +298,10 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
   const compatibilityCatalog = catalog;
   // Only the newly forbidden frontier/non-authority combination was valid
   // under the previous gate. Preserve that approved identity, not alternatives.
+  // The user's acknowledged manual assignment: its own model passes the capability gate and nothing else does because of it.
+  // The seat then routes to that model alone: no pool, phase, tier-band, fallback or quota substitute replaces it.
+  const lockedSeat = isCapabilityAcknowledged(entry);
+  const isSeatModel = candidate => candidate?.adapterId === approvedModel.adapterId && candidate?.modelId === approvedModel.modelId;
   const tierGrandfathered = candidate => candidate?.adapterId === approvedModel.adapterId
     && candidate?.modelId === approvedModel.modelId
     && modelRoleCompatibility(candidate, role, compatibilityCatalog).reason === 'frontier_non_authority';
@@ -316,7 +326,8 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
     return (!builderProvider || candidate?.adapterId === builderProvider)
       && !excluded.has(candidate?.adapterId)
       && (isModelCompatibleWithRole(candidate, role, compatibilityCatalog) || tierGrandfathered(candidate))
-      && isRoleCapabilityVerified(evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence });
+      && (isRoleCapabilityVerified(evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
+        || (lockedSeat && isSeatModel(candidate)));
   };
   trace.priceBandExclusions = [...new Map(catalog.filter(candidate => !bandAllowed(candidate))
     .map(candidate => [modelKey(candidate), { provider: candidate.adapterId, modelId: candidate.modelId }])).values()];
@@ -354,6 +365,11 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
   const independentAllowed = candidate => candidate && !builderProviders.has(candidate.adapterId);
   const outsideFirst = (rows, of = row => row) => { const outside = rows.filter(row => independentAllowed(of(row))); return outside.length ? outside : rows; };
   if (independent) trace.independence = { builderProviders, waitUntil: null };
+  if (lockedSeat && independent && !independentAllowed(model)) {
+    return blocked(role, strategyFingerprint,
+      `${role} keeps your manual assignment ${model.displayName ?? model.modelId}, but ${role} needs a different provider than every Builder (${[...builderProviders].join(", ")}); it is not replaced by another model.`,
+      { blockedAssignment: assignmentRef(model, assignmentSource) });
+  }
   // Every later path (admission, manual, phase, distribution and fallback) sees
   // only compatible independent candidates. Quota cannot reopen this gate.
   models = models.filter(candidate => bandAllowed(candidate) && (!independent || independentAllowed(candidate)));
@@ -367,7 +383,7 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
     models = outsideFirst(models);
     if (outside.length) {
       if (Array.isArray(pool)) pool = keyed([...pool.filter(independentAllowed), ...outside]);
-      if (model && !independentAllowed(model)) { model = outside[0]; assignmentSource = 'independent-review'; }
+      if (model && !independentAllowed(model) && !lockedSeat) { model = outside[0]; assignmentSource = 'independent-review'; }
       if (fallback && !independentAllowed(fallback)) fallback = outside.find(candidate => modelKey(candidate) !== modelKey(model)) ?? null;
     } else if (Array.isArray(pool)) pool = outsideFirst(pool);
   }
@@ -380,6 +396,8 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
     }
 
   }
+
+  if (lockedSeat && Array.isArray(pool)) pool = [model];
 
   // A manual gentle-ai pick pins this role: it joins the pool so admission assesses
   // it, and it is kept unless admission rejects it for quota.
@@ -400,7 +418,7 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
   // builder cohort or a quota-filtered subset. Approved pool members retain
   // their qualification; new catalog alternatives must pass the shared scorer.
   const alternatives = [...new Map([...catalog, ...qualificationModels, manualModel].filter(Boolean)
-    .map(candidate => [modelKey(candidate), candidate])).values()];
+    .map(candidate => [modelKey(candidate), candidate])).values()].filter(candidate => !lockedSeat || isSeatModel(candidate) || candidate === manualModel);
   const qualified = new Set([model, fallback, ...(pool ?? []), manualModel].filter(Boolean).map(modelKey));
   cheapestQualifiedAlternative(qualificationModels, Object.fromEntries(teamProviders.map(provider => [provider, { ok: true }])), registry, {
     role, roleCapabilities, priceCatalog: catalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey,
@@ -526,7 +544,7 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
   const phase = currentTeamPhase(strategy.phasePlan, now ?? Date.now()).phase;
   const planned = phase?.team?.find(row => row.role === role)?.model;
   const ideal = strategy.phasePlan?.idealTeam?.find(row => row.role === role)?.model;
-  const phaseModel = !pinned && planned && modelKey(planned) !== modelKey(ideal ?? approvedModel)
+  const phaseModel = !pinned && !lockedSeat && planned && modelKey(planned) !== modelKey(ideal ?? approvedModel)
     ? (Array.isArray(pool) ? pool : models).find(candidate => bandAllowed(candidate) && modelKey(candidate) === modelKey(planned)
       && routableAlternative(candidate, eligibility, modelEntitlement)
       && providerCapacity[candidate.adapterId]?.quotaRemainingPercent !== 0
@@ -581,7 +599,7 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
     const hint = entitlementBlock.status === ENTITLEMENT.UNVERIFIED && !entitlementBlock.temporary
       ? ` ${REPROBE_HINT}` : "";
     // Rank substitutes with the same quota/task-cost policy as normal selection.
-    const replacement = cheapestQualifiedAlternative(models, eligibility, registry, {
+    const replacement = lockedSeat ? null : cheapestQualifiedAlternative(models, eligibility, registry, {
       role, roleCapabilities, providerCapacity, priceCatalog: catalog,
       accept: candidate => !rejection(candidate)
     }) ?? allRoutable()[0];
@@ -604,7 +622,7 @@ function resolveRoute({ ownedEvidenceStore = null, ownedEvidenceAccountKey = "de
   const unknownQuota = !Number.isFinite(capacity?.quotaRemainingPercent);
   // Missing readings alone are not pressure; preserve the chosen provider.
   if (!distributed && !trace.admission && underQuotaPressure(capacity)) {
-    const alternative = cheapestQualifiedAlternative(models, eligibility, registry, {
+    const alternative = lockedSeat ? null : cheapestQualifiedAlternative(models, eligibility, registry, {
       role, roleCapabilities, providerCapacity, priceCatalog: catalog,
       accept: candidate => candidate.adapterId !== model.adapterId
         && bandAllowed(candidate) && (!independent || independentAllowed(candidate))
