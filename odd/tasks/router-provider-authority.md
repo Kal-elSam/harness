@@ -1,7 +1,7 @@
 Objective: the Router has effective authority over provider selection, independence is per task, no silent fallback.
 Branch: feat/router-provider-authority.
 Delivery: ask-on-risk. Test runner: `npm test` (node --test); plugin tests under `integrations/claude-code/kairo-router`.
-Status: T1 closed; T2 ACCEPTED WITH KNOWN LIMITATIONS; T3 design authorized, T3-R1 ACCEPTED, T3-R2a ACCEPTED, R2b STOPPED, not accepted; provenance kept; Codex credit disabled, R3/T4 authority contract approved as design (S85, S86), OD-R3-1 resolved (L57), level semantics open (L58), R3 code not authorized; OD-R3-2 canary recorded (L59), OBSERVED design approved (S87, L60) and written, native Claude OBSERVED approved (S88, L61), implementation not authorized, independent design review CONDITIONAL_PASS, FINDINGS_ADDRESSED_IN_DESIGN (S90, L63); OBSERVED authority policy approved (S91, L64), UNLINKED execution approved (S92, L65), minimal cut approved as sequence, U1_IMPLEMENTED_REVIEWED_REPO (S93, L66), not validated in the installed plugin, U2 to U5 not authorized; T5 specified, not implemented (S95, L68); plugin installation not authorized (S64); T4-T10 not authorized; T11 design approved, implementation pending; pilot suspended, including the Luna run. U2-U5 specified per S96, not implemented.
+Status: T1 closed; T2 ACCEPTED WITH KNOWN LIMITATIONS; T3 design authorized, T3-R1 ACCEPTED, T3-R2a ACCEPTED, R2b STOPPED, not accepted; provenance kept; Codex credit disabled, R3/T4 authority contract approved as design (S85, S86), OD-R3-1 resolved (L57), level semantics open (L58), R3 code not authorized; OD-R3-2 canary recorded (L59), OBSERVED design approved (S87, L60) and written, native Claude OBSERVED approved (S88, L61), implementation not authorized, independent design review CONDITIONAL_PASS, FINDINGS_ADDRESSED_IN_DESIGN (S90, L63); OBSERVED authority policy approved (S91, L64), UNLINKED execution approved (S92, L65), minimal cut approved as sequence, U1_IMPLEMENTED_REVIEWED_REPO (S93, L66), not validated in the installed plugin, U2 to U5 not authorized; T5 specified, not implemented (S95, L68); plugin installation not authorized (S64); T4-T10 not authorized; T11 design approved, implementation pending; pilot suspended, including the Luna run. U2-U5 specified per S96, not implemented; S125 scope fixed: governable execution scope, MVP release contract, T6-T11 not release-blocking, D's 13 files historical backup only; MVP plan in odd/tasks/kairo-runtime-mvp.md; no implementation authorized.
 
 ## Specs
 
@@ -106,6 +106,1003 @@ Status: T1 closed; T2 ACCEPTED WITH KNOWN LIMITATIONS; T3 design authorized, T3-
 - S95 (OD-T5-1, DESIGN_UPDATE_APPROVED, design only): T5 is specified with four points, and "No autorizo ajustar los puntajes, el umbral 54.5 ni el requisito de capacidad 0.55 para conseguir artificialmente un Builder elegible." The Luna comparison seeks "el primer punto donde dos evaluaciones del mismo candidato dejan de coincidir, incluyendo versión de datos y configuración efectiva." "Tampoco autorizo todavía reconstruir el equipo ni invalidar la caché." For unselected executions, "la traza debe conservar el hecho del lanzamiento sin incorporarlo como una selección válida al ledger de distribución." "evita que U2 interprete la ausencia de una fila como prueba de que no hubo Builder." "No autorizo crear otro archivo de procedencia." "T5 no debe convertirse en un requisito para implementar la admisión mínima por tarea." Order: U2 to U5 first, then T5. Next criterion: "demostrar por qué las rutas de cálculo discrepan utilizando datos equivalentes, no ajustar reglas hasta que el resultado parezca correcto." Not authorized: code, hooks, wrappers, configuration, assignments, caches, entitlements, model probes, plugin changes, push or merge.
 - S96 (OD-R3-U2-U5, specification only): "Autorizo avanzar con la especificación coordinada de U2–U5." "U2 — Autoría: Consultar ledger y traza por `taskId`. La ausencia de registro nunca demuestra ausencia de ejecución. Distinguir autoría declarada, observada y no vinculada." "U3 — Admisión: Evaluar cada Reviewer por tarea, antes de lanzarlo y antes de aceptar su resultado. Excluir conflictos conocidos según S5." "U4 — Estado provisional: Permitir `REVIEWED_PENDING_PROVENANCE`, sin acreditar independencia ni aceptación definitiva." "U5 — Eliminación del veto global: Retirar los bloqueos globales únicamente cuando la admisión por tarea esté conectada y probada." "No aceptaría implementar U5 antes de que U2–U4 estén conectadas y sus controles estén probados." "Las tareas `UNLINKED` pueden seguir ejecutándose, pero no obtienen crédito de contribución o independencia. No se inventará un `taskId` automáticamente." "Los 32 veredictos pendientes no deben convertirse en aprobaciones retroactivas para facilitar la entrega." "No autorizados: modificaciones de código, hooks, wrappers, configuración global, instalación del plugin, refresh de modelos, push, merge, rebase ni registro de veredictos."
 - S97 (OD-U-1 to OD-U-4 resolved, slice A authorized): "Kairo Runtime es el sistema; kairo es su interfaz de línea de comandos." "El CLI debe ser una interfaz de operación, no la única manera de acceder a las capacidades internas." OD-U-1: "Permitir continuidad de trabajo no gobernado, pero no declararla excepción automática S23". "Ejecución no gobernada: el host puede continuar trabajando, con diagnóstico y sin crédito de routing o independencia." "Admisión gobernada: exige identidad de tarea y validaciones correspondientes." "Proveedor agotado: no debe recibir un fallback automático de Kairo que contradiga el agotamiento registrado." "Reviewer vinculado con conflicto conocido: no puede superar la admisión ni producir un veredicto acreditado." "Si el hook no puede impedir efectivamente un lanzamiento, debe registrar esa limitación. No debe comunicar que el Router lo bloqueó cuando el host realmente lo ejecutó." OD-U-2: "Apruebo kairo team task open como interfaz operativa, no como un sistema nuevo de gestión de tareas." "registrar una tarea nunca concede autoría retroactiva por sí mismo." "El nombre del agente no es una clave de correlación suficiente." OD-U-3: "el orden de lanzamientos no demuestra qué archivos cambiaron, ni resuelve escrituras concurrentes o no vinculadas." "No adelantaremos S82 únicamente para este corte." OD-U-4: "Un nombre elegible para bypass puede evitar la reescritura, pero no debe evitar la admisión por tarea, las restricciones de herramientas del host ni los controles de aceptación." "evitar la selección del Router ya puede alterar el proveedor, el consumo de recursos o las herramientas disponibles." "esta ruta debe quedar registrada como no autenticada, sin crédito y como deuda explícita de procedencia." Deployment: "Apruebo utilizar un worktree aislado para la implementación." "El flag --admission-contract 1 puede servir como mecanismo transitorio de activación, siempre que su valor provenga de configuración operativa confiable y no se interprete como autorización para saltar controles." "No aprobaría mover código del worktree al checkout activo solamente porque el flag esté apagado. Primero debemos demostrar la compatibilidad con el plugin antiguo, especialmente ante errores y fallbacks." "La instalación del plugin permanece como una autorización distinta." Backup: "recomiendo respaldarla en un remoto privado." "No autorizo todavía el push, pero ya no lo dejaría para la última fase." Authorized: "Autorizo actualizar S96 con las cuatro decisiones anteriores y comenzar el corte A — lector de autoría — en un worktree aislado." "Este primer corte debe limitarse a lectura y correlación de evidencia existente. No debe activar admisión, cambiar el Router, modificar hooks instalados ni otorgar crédito nuevo a ningún proveedor." "Los cortes B, C y D quedan pendientes de revisar después de A".
+- S98 (OD-BACKUP-1, OD-BACKUP-2, slice B preconditions): "Autorizo crear `Kal-elSam/harness-backup` como repositorio privado y respaldar allí las dos ramas." "`harness-backup` será exclusivamente un respaldo privado, no un segundo repositorio de desarrollo ni una nueva fuente de verdad." "S22 en ese documento corresponde a `FAIL_CLOSED_WITH_HUMAN_OVERRIDE`, no a la elección del host. No volveremos a usar ese identificador para justificar la arquitectura del Master." "Anomalías de autoría: no permitir que una fila anómala con `taskId: null` bloquee indiscriminadamente tareas ajenas. La afectación debe justificarse por una relación o solapamiento concreto." "Activación de admisión: establecer una configuración confiable que no pueda ser manipulada mediante el prompt, sin activar cambios prematuramente en el core global enlazado al checkout." "No autorizo todavía implementar B ni activar `--admission-contract 1`." "Mantener T5 y la instalación del plugin como trabajos independientes."
+- S99 (OD-R3-U2U5-B, IMPLEMENTATION_APPROVED): "Apruebo los dos contratos de S98 y autorizo implementar el corte B exclusivamente en el worktree `feat/router-u2-u5`, sin activarlo." "`claimedTaskId` puede utilizarse para negar crédito, nunca para otorgarlo." "`withoutTaskIdentity` debe eliminar también `claimedTaskId`." "El solapamiento debe conservarse como evidencia de ambigüedad para una futura aceptación, aunque hoy no retenga." "La ausencia de una fila en la traza no demuestra que una ejecución no ocurrió." Three configuration states: "Configuración ausente: Contrato inactivo; compatibilidad anterior". "Configuración válida y deshabilitada: Contrato inactivo". "Configuración corrupta o ilegible: Contrato inactivo, error explícito y ningún crédito de aceptación por esa ruta". "Una configuración inválida no debe confundirse silenciosamente con una desactivación voluntaria." "el flag es una declaración de compatibilidad, no una prueba de identidad del host. La ubicación del archivo debe resolverse desde el proyecto confiable, nunca desde una ruta inyectada en el prompt." "Acepto explícitamente que esto no proporciona aislamiento frente a procesos con acceso a la misma cuenta del sistema operativo." "la traza debe registrar si la admisión estaba activa, inactiva o tenía configuración inválida, sin convertir esa declaración en evidencia suficiente para acreditar proveedor o autoría." "La admisión debe volver a comprobarse al evaluar el veredicto, no únicamente antes de lanzar el Reviewer." "No autorizo activar el contrato, cambiar los hooks instalados ni retirar todavía los vetos globales." "basta una revisión cruzada del diff final, acompañada de pruebas deterministas." "No autorizo un nuevo push en este paso." "El estado esperado será `B_IMPLEMENTED_INACTIVE`, no `B_DEPLOYED` ni `ACCEPTED_OPERATIONAL`."
+- S100 (OD-R3-C, CONDITIONAL_DENIAL_APPROVED): "Apruebo aplicar la denegación automática por proveedor agotado únicamente cuando el contrato de admisión esté activo." "la denegación por agotamiento requiere evidencia vigente del Router. Un dato `STALE`, una respuesta ausente o una declaración del prompt no equivalen a un agotamiento confirmado." "La continuidad legacy no constituye una excepción S23 ni concede aceptación." "`explicitModelVerdict` no debe convertir `keep` en autorización para saltar una exclusión aplicable." "que una sesión haya visto anteriormente el contrato activo no basta por sí solo para bloquear. Debe existir estado confiable del hook, vigente y asociado al Reviewer y la tarea correspondientes." "sus nombres no constituyen identidad autenticada de Reviewer." "La activación debe exigir confirmación explícita desde una interfaz confiable, no desde un subagente ni mediante instrucciones en el prompt. El requisito TTY es una protección contra activaciones accidentales, no una barrera frente a procesos con acceso al mismo usuario del sistema." "comprobar mediante tests qué ocurre cuando recibe `--admission-contract 1`. No asumir que ignora el argumento." "Un timeout no debe producir una denegación falsa, un bypass acreditado ni un lanzamiento duplicado." "el sistema debe distinguir entre una denegación realmente aplicada al lanzamiento y un simple veredicto del Router que el host no hizo cumplir." "Autorizo implementar C1–C4 en commits separados dentro del worktree aislado, con pruebas focalizadas por unidad y una revisión cruzada del conjunto final." "No debemos activar B+C como sustitutos incompletos de D."
+- S101 (OD-R3-C, PROCEED_WITH_RECORDED_RISK): "Registrar como `FLAKY_UNATTRIBUTED`". "Si el fallo reaparece en la versión final durante la validación de D, debemos conservar el log completo, el código de salida, la prueba afectada y las condiciones de ejecución. En ese momento sí correspondería una investigación focalizada antes del merge." "El guard es una protección operativa contra activaciones o desactivaciones accidentales, no un límite de seguridad frente a procesos que ya ejecutan comandos con los permisos del usuario." "Documentamos que `disable` puede invocarse indirectamente." "No concedemos autoridad de aceptación basándonos exclusivamente en el guard." "`enforcement: prevented` continúa siendo una declaración falsificable, no una prueba independiente de bloqueo." "el recheck final no fue un PASS completo sin reservas." Invariants for D: "Independencia: el filtro global de Reviewer desaparece sin permitir que un Reviewer con conflicto S5 obtenga crédito." "Continuidad: Builder puede trabajar normalmente con el contrato inactivo; las ejecuciones `UNLINKED` no obtienen crédito." "Activación: con el contrato activo, los proveedores agotados y los Reviewers vinculados con conflicto conocido reciben la respuesta correspondiente sin fallback indebido." "Consistencia: ningún error, timeout, configuración corrupta o payload de traza falsificado puede elevar el resultado por encima de `REVIEWED_PENDING_PROVENANCE`." "D también debe retirar los vetos de `project-strategy.js` y `project-router.js` de manera coordinada." "Después autorizaremos el código de D como último corte de U2–U5."
+- S102 (OD-R3-D, IMPLEMENTATION_APPROVED): "Autorizo implementar D1–D3 en el worktree `feat/router-u2-u5`, sin activar el contrato ni modificar el checkout activo." "Apruebo que `resolveProjectRoute` reciba `admissionActive = false` por defecto, pero ese valor debe derivarse de una fuente confiable, no de argumentos del modelo." "Admisión efectiva: requiere ambas condiciones en las rutas donde interviene el hook." "La aprobación de un equipo y la acreditación de su ejecución son operaciones distintas." "Apruebo que `disable` restaure el comportamiento legacy, incluso si anteriormente se aprobó un equipo dividido." "Pero no debe borrar ni modificar silenciosamente esa aprobación." "La advertencia debe explicar que el equipo sigue registrado, aunque determinadas rutas volverán a bloquearse bajo las reglas anteriores." "La eliminación de vetos globales no significa que cualquier Reviewer pueda revisar cualquier tarea. El predicado U3 conserva la responsabilidad de excluir conflictos conocidos por tarea." "Un proyecto con archivo habilitado pero hook incompatible nunca debe producir crédito de admisión aplicada." "El Router no debe permitir que un caller fuerce `admissionActive: true` mediante parámetros no confiables." "Si aparece un defecto que exige modificar la formación de equipos, los filtros de calificación o el sistema de tareas de Architect, detén esa ampliación y repórtala."
+- S103 (OD-R3-D, SECOND_CORRECTION_APPROVED): "Autorizo una segunda y última corrección en el worktree `feat/router-u2-u5`, seguida de un recheck independiente limitado y la suite completa." "D permanece en estado `BLOCKED` hasta superar esa validación." "Todos los candidatos, incluidos modelo aprobado y fallback, deben superar la calificación compartida" "Un error de admisión no puede permitir lanzar un Reviewer vinculado con contrato activo" "Espiar `deps.startRun` y verificar que realmente no se ejecutó" "Si no existe Reviewer apto, devolver `WAIT_FOR_INDEPENDENT_REVIEW`. No alterar el umbral ni introducir excepciones por modelo." "No apruebo tratarlo como una excepción permanente." "La admisión evaluada por el core y la aplicación efectiva del hook son hechos distintos." "`admissionActive`: configuración efectiva." "`ADMITTED`: decisión favorable del predicado de admisión, con su origen identificable." "`enforcement`: evidencia diferenciada de si el control se aplicó realmente, por qué mecanismo o si no puede demostrarse." "Sin evidencia de aplicación suficiente, ninguna elevación de autoridad por encima de `REVIEWED_PENDING_PROVENANCE`." "Lo registramos como requisito de integración previo a una activación operativa con acreditación. No debe presentarse el sello actual como prueba de enforcement del hook." "No autorizo nuevas rondas automáticas de correcciones. Si aparece otro bloqueante, debe quedar identificado para una decisión nueva, no ocultarse bajo un `CONDITIONAL_PASS`." "podremos clasificar D como `D_IMPLEMENTED_INACTIVE_REVIEWED`, manteniendo G2 y los límites de procedencia explícitamente pendientes antes del despliegue."
+- S104 (OD-R3-D, UNLINKED_CONTINUITY_APPROVED): "Un Reviewer `UNLINKED` sin candidato calificado debe conservar la continuidad, no quedarse esperando." "Pero con una condición fundamental: Kairo no puede presentar ese modelo como seleccionado, calificado o admitido por su sistema de gobernanza." "La continuidad `UNLINKED` no puede eludir restricciones duras, especialmente el agotamiento confirmado de un proveedor." "Todo Reviewer que Kairo seleccione o admita para una tarea vinculada debe superar el scorer compartido y las exclusiones S5." "`absent`: no existe identidad de tarea; continuidad sin crédito." "`not_found`: se declaró una identidad, pero no se pudo vincular; sin admisión ni crédito." "`task_unreadable`: existe una identidad real, pero la evidencia no puede leerse; fallo de admisión, no permiso." "Un error de lectura transitorio no puede convertirse en autorización para ejecutar un Reviewer vinculado con conflicto potencial." "No autorizo refactors, ajustes del scorer, cambios de umbral ni modificaciones fuera de este alcance." "Si aparece un nuevo bloqueante, detenerse sin iniciar otra corrección automática." "El diff sin commit debe permanecer intacto hasta superar la validación." "Una ejecución permitida por compatibilidad nunca debe confundirse con una selección válida de Kairo." Policy table rows: Reviewer `UNLINKED`, sin candidato calificado: "Continuar con el lanzamiento original del host, sin crédito". Reviewer `UNLINKED`, modelo aprobado pero no calificado: "Continuidad legacy; no selección acreditada de Kairo". Reviewer vinculado, candidato no calificado: `WAIT_FOR_INDEPENDENT_REVIEW`. Reviewer vinculado, scorer devuelve error: "No seleccionar candidato; informar fallo de elegibilidad". Reviewer vinculado, `task_unreadable`: "`ADMISSION_UNAVAILABLE`, sin lanzamiento". `taskId` ausente: "Continuidad `UNLINKED`, sin crédito". `taskId` declarado pero `not_found`: "Sin admisión ni crédito; continuidad legacy únicamente si no existe otra restricción aplicable". Proveedor agotado confirmado, contrato activo: "No lanzar automáticamente al proveedor agotado".
+- S105 (OD-R3-D, INTEGRATION_BRIDGE_APPROVED): "Autorizo una última unidad correctiva acotada, ampliando el alcance a `integrations/claude-code/kairo-router/src/register.ts` y los tests correspondientes." "El core decide; el hook aplica la decisión." "Si el resultado del core es contradictorio o incompleto, no debe interpretarse como una selección válida." "Un error obteniendo telemetría no invalida una restricción de agotamiento previamente confirmada y vigente." "Si el contrato está activo y no puede determinarse de forma confiable si un proveedor previamente restringido volvió a estar disponible, Kairo no debe seleccionar automáticamente ese proveedor." "Las pruebas deben inspeccionar el punto real de lanzamiento, no únicamente el resultado calculado por el Router." "Si el recheck encuentra otro bloqueante, no autorizo una nueva corrección automática. En ese caso cambiaremos de estrategia: revisaremos el contrato completo core–hook como una sola frontera de ejecución, en vez de seguir corrigiendo síntomas individuales." Note: the file named in the decision is at hooks/register.ts.
+- S106 (OD-R3-D, UNLINKED_ROUTING_WITHOUT_CREDIT): "Apruebo que Kairo enrute un Reviewer `UNLINKED` hacia un candidato calificado, pero sin acreditar selección gobernada, autoría ni independencia." "Routing operativo ≠ admisión gobernada ≠ independencia acreditada." "Importante: enrutar un `UNLINKED` no debe persistirse como `kind: valid` o `governed` si esos valores implican una selección acreditada." "Sí podemos registrar qué proveedor y modelo ejecutaron realmente la ruta, junto con el motivo operativo de selección. Esa telemetría no constituye crédito de gobernanza." "El core toma una decisión, pero cada punto de lanzamiento del hook vuelve a interpretarla." "Autorizo una especificación única del contrato core–hook, sin modificar código todavía." "El contrato será idéntico para lanzamiento inicial, handover, fallback y reintentos." "Una respuesta incompleta nunca se transforma implícitamente en permiso para un Reviewer vinculado bajo contrato activo." "Un proveedor con agotamiento confirmado y vigente no reaparece por una lectura posterior fallida." "Un `UNLINKED` puede recibir routing operativo, pero nunca crédito de independencia." "El hook no recalcula la autoridad de routing: aplica la decisión del core." "Una fila declarada o falsificable en `record-trace` no constituye evidencia de enforcement." "Cuando la evidencia es insuficiente, el resultado debe describir lo que realmente ocurrió, sin afirmar que se impidió un lanzamiento si no ocurrió tal bloqueo." "La aplicación del contrato también debe contemplar el caso de evidencia de agotamiento ilegible." "La validación futura deberá utilizar el código real del core desde una ejecución de prueba aislada y comprobar la decisión aplicada por el hook, sin lanzar modelos ni alterar sesiones activas." "No autorizo todavía otra implementación correctiva. Los 13 archivos sin commit y sus copias verificadas deben conservarse intactos."
+- S107 (OD-C1, CONDITIONAL_FAIL_CLOSED): "No apruebo denegar siempre, porque bloquearíamos proyectos que nunca habilitaron la admisión. Tampoco apruebo conservar siempre el lanzamiento, porque permitiríamos que un Reviewer vinculado esquive U3 durante una caída." "Cuando falla el transporte y no existe una directiva válida, el hook debe resolver el estado de admisión mediante evidencia local confiable y limitada al proyecto." "Para lanzamientos sin marca de tarea, se conserva la continuidad permitida, salvo restricciones duras cuya vigencia pueda establecerse localmente." "Origen confiable: el hook lee el archivo directamente desde la ubicación canónica del proyecto. Nunca utiliza rutas proporcionadas por el prompt." "TTL estricto: una respuesta antigua no puede mantener indefinidamente el sistema activo o desactivado." "Aislamiento: el estado observado se vincula como mínimo al proyecto y a la sesión correspondiente; no se reutiliza entre proyectos." "Sin autoridad positiva por caché: el último estado conocido puede justificar una denegación conservadora, pero nunca conceder admisión o independencia." "Desactivación válida: una configuración actual, íntegra y explícitamente deshabilitada tiene prioridad sobre un estado `active` anterior." "Sin infraestructura adicional: no crear una segunda base de datos ni un servicio de estado para resolver este problema." "La mera existencia de un archivo válido con `enabled: false` no debe bloquear." "La comprobación local tampoco autentica a un proceso que comparte los permisos del usuario; conservamos ese límite de seguridad explícito." "No apruebo todavía una denegación universal para cualquier ejecución `UNLINKED`." "Debemos distinguir un agotamiento confirmado que no puede descartarse de una fuente que simplemente no pudo leerse." "Cuando exista una restricción confirmada y vigente, un error posterior no puede eliminarla. Si únicamente tenemos una lectura fallida, la política debe determinar qué proveedor está afectado y si realmente se requiere denegación." "De lo contrario, un EIO temporal podría detener todos los Builders de un proyecto." "Apruebo registrar las ejecuciones `UNLINKED` y de continuidad para mejorar la distribución y la trazabilidad, pero no llamaría proveedor real al proveedor declarado por la directiva." "Proveedor solicitado o seleccionado operativamente." "Lanzamiento intentado." "Proveedor efectivamente observado, cuando exista evidencia." "Ninguno de estos registros concede por sí mismo crédito S5." "La lógica local de OD-C1 será exclusivamente un mecanismo conservador ante fallos de transporte, no un segundo Router."
+- S108 (OD-R3-S106-V2, DESIGN_REVISION_APPROVED): "## Decisión: `OD-R3-S106-V2 — DESIGN_REVISION_APPROVED`" "Autorizo una segunda versión de la especificación y un recheck independiente limitado a los ocho bloqueantes." "Sobre el handover, elijo desactivar el handover automático para Reviewers cuando el contrato de admisión esté activo." "Esta vez priorizo reducir la complejidad. Después de varias rondas de corrección, el problema ya no es agregar otra protección: necesitamos disminuir los caminos de ejecución que pueden contradecir la autoridad del core." Handover policy table: Reviewer, contrato inactivo: "Mantener comportamiento legacy". Reviewer `UNLINKED`, contrato activo: "Routing inicial permitido, sin crédito; ante fallo, no hacer handover automático". Reviewer vinculado, contrato activo: "Aplicar admisión U3; ante fallo, terminar el intento sin handover". Reviewer relanzado manualmente: "Nueva evaluación completa, nuevo `executionId`". Builder: "Conservar la política correspondiente a su rol". Proveedor agotado confirmado: "No seleccionarlo automáticamente". "Esto no elimina la posibilidad de cambiar de proveedor." "Un Reviewer puede seleccionarse inicialmente mediante Kairo y volver a ejecutarse después con otro proveedor. Lo que eliminamos es la cadena automática de reemplazos tras un fallo." "La revisión independiente S5 sigue siendo obligatoria para acreditar una revisión vinculada." Resolutions of the eight blockers: 1 "Predicados ordenados, mutuamente excluyentes y con resultado definido para conjuntos vacíos". 2 "Negociación de versión antes de aplicar reglas X1–X3; nunca degradar una restricción conocida". 3 "Desactivar handover automático de Reviewers con contrato activo; conservar identidad de intento y fallo". 4 "Esquema explícito con origen, proyecto, proveedor, vigencia y estado". 5 "Incorporar pacing, alias/modelo no representable y restantes consumidores al inventario". 6 "Estados diferentes, sin deducir `inactive` de errores de transporte". 7 "Separar registros operativos de evidencia válida para autoría, admisión e independencia". 8 "Definir comportamiento por rol y una activación coordinada de consumidores". Condition A: "Acepto conservar sus reglas de compatibilidad previas al routing, pero no dejarlos completamente fuera de las restricciones de autoridad." "Una excepción de reescritura no puede conceder crédito, saltar un agotamiento confirmado ni invalidar la admisión de un Reviewer vinculado." Condition B: "Apruebo utilizarla para restringir, nunca para conceder permisos." "La vigencia debe provenir de información verificable del core. Una declaración falsificable del hook no puede establecer por sí misma que una restricción sigue vigente indefinidamente." Condition C: "Apruebo el valor propuesto: no sustituirlos silenciosamente." "Para un Reviewer vinculado, denegar cuando no se pueda evaluar su elegibilidad. Para `UNLINKED`, conservar el lanzamiento original únicamente si no contradice una restricción dura conocida." Architecture: "Core — `decideLaunch()`" "Única autoridad para seleccionar, conservar o denegar" "Directiva versionada — `kairo.launch-directive/v1`" "`redirect` · `keep` · `deny`" "Integración — `applyDirective()`" "Aplica la decisión sin recalcular elegibilidad ni autoridad" "Registro y evaluación de evidencia" "Contabilidad operativa separada del crédito S5" "Esta debe ser una evolución del core existente, no la creación de otro runtime o framework de agentes." "No autorizo implementar T0–T4 todavía." "Primero necesitamos demostrar que la segunda versión tiene un contrato completo, pero debemos evitar otra revisión abierta que agregue indefinidamente nuevos requisitos." Closure criteria: "Las ocho deficiencias identificadas deben estar resueltas o explícitamente fuera del alcance con una razón comprobable." "Cada decisión debe producir una única acción para las mismas entradas." "No pueden existir estados intermedios que otorguen autoridad." "La activación debe preservar compatibilidad hasta que todos los consumidores relevantes estén preparados." "Si el recheck identifica una nueva contradicción estructural, no haremos una tercera reescritura automática. Evaluaremos reducir aún más el protocolo y su alcance." Astra: "No autorizo nuevas revisiones con Astra mientras esa discrepancia siga sin explicar. Para el recheck de esta especificación, utilizar un Reviewer independiente elegible que respete los límites actuales, sin forzar modelos frontera." "Registraremos el defecto por separado; no ampliaremos S106 para solucionarlo." Authorization: "Actualizar S106 a V2 — Autorizado" "Un recheck focalizado de los ocho hallazgos — Autorizado" "Implementar T0–T4 — Sin autorizar" "Modificar los 13 archivos del worktree — Sin autorizar" "Merge, instalación, activación o push — Sin autorizar" "Conservamos el diff y las copias verificadas." "La dirección es simplificar y cerrar. El routing adaptativo puede seguir siendo sofisticado, pero la admisión y el enforcement tienen que ser pequeños, deterministas y comprobables." "Prefiero un Reviewer que falle y pueda reintentarse explícitamente a una cadena de handovers que termine ejecutando un modelo distinto del autorizado sin que Kairo pueda demostrarlo."
+- S109 (OD-R3-S106-V2.1, TARGETED_CORRECTION_APPROVED): Sam's decision, verbatim, applies to S106 V2 and nothing else. One scoped correction of three defects and one independent recheck limited to them. T0-T4, code, the 13 worktree files, merge, install, activation and push stay unauthorized.
+
+> ## Decisión: `OD-R3-S106-V2.1 — TARGETED_CORRECTION_APPROVED`
+>
+> Elijo la opción 1. Autorizo una corrección acotada de los tres defectos y un único recheck independiente limitado a ellos.
+>
+> No necesitamos reducir el protocolo ni iniciar una V3 completa. La revisión confirmó que B3–B8 están resueltos y que los problemas restantes son de precedencia, definición de predicados y exclusividad de resultados.
+>
+> ### 1. Correcciones autorizadas
+>
+> | Defecto    | Decisión |
+> | ---------- | -------- |
+> | B1 — P8    | `exhaustion-unknown` aplica cuando la fuente necesaria es ilegible, aunque existan restricciones cacheadas sobre otros proveedores. |
+> | B1 — P4    | Un actor `review-*` con tarea vinculada no puede saltarse U3. P4 sólo conserva la compatibilidad para actores Gentle AI sin semántica de Reviewer. |
+> | B2 — X2–X7 | Definir precedencia estricta y resultados mutuamente excluyentes, incluidos contrato corrupto, directiva malformada y negociación incompleta. |
+>
+> ### 2. Condiciones de seguridad
+>
+> P8 — Evidencia incompleta
+>
+> Si el ledger es ilegible, una restricción conocida sobre Codex no demuestra que Claude esté disponible.
+>
+> Para un Reviewer vinculado, la ausencia de evidencia suficiente debe impedir que el sistema conceda admisión o crédito provisional. No debemos convertir una restricción parcial en autorización sobre los proveedores restantes.
+>
+> P4 — Identidad del Reviewer
+>
+> El nombre `review-*` puede servir para aplicar controles conservadores, pero no constituye una identidad autenticada ni concede crédito de Reviewer.
+>
+> Si existe una tarea vinculada y la operación tiene semántica de revisión, debe pasar por U3 antes de cualquier excepción de compatibilidad. Un actor Gentle AI no puede utilizar su nombre para eludir esa comprobación.
+>
+> X2–X7 — Transporte
+>
+> El orden debe distinguir primero la compatibilidad del protocolo y el estado efectivo de activación; después, aplicar las reglas de transporte.
+>
+> En particular:
+>
+> - Archivo corrupto no equivale a contrato desactivado.
+> - Directiva malformada equivale a ausencia de directiva válida, nunca a permiso.
+> - X5 debe definir exactamente qué significa una respuesta válida y vigente, incluidos origen, versión y TTL.
+> - La mera existencia del archivo no demuestra que todos los consumidores estén preparados.
+> - Para una misma entrada debe existir exactamente una acción final.
+>
+> No introduciremos otra lógica de routing dentro del hook para resolver estos casos.
+>
+> ## 3. Validación autorizada
+>
+> El recheck debe comprobar las entradas concretas que reprodujeron los defectos y verificar que no reaparecen contradicciones en sus intersecciones.
+>
+> El resultado esperado es:
+>
+> - P8 no concede crédito ante evidencia de agotamiento ilegible.
+> - P4 no permite eludir U3.
+> - X2–X7 tienen precedencia única y resultados completos.
+> - No aparecen estados intermedios que concedan autoridad.
+> - B3–B8 conservan los contratos ya aprobados.
+>
+> No autorizo repetir una revisión general de toda la arquitectura. Un Reviewer independiente elegible puede revisar las modificaciones concretas, sin utilizar Astra mientras la discrepancia de cuota siga abierta.
+>
+> ## 4. Alcance de esta autorización
+>
+> | Operación                             | Estado        |
+> | ------------------------------------- | ------------- |
+> | Corregir S106 V2 → V2.1               | Autorizado    |
+> | Commit documental local               | Autorizado    |
+> | Un recheck focalizado                 | Autorizado    |
+> | Modificar código del worktree         | No autorizado |
+> | Implementar T0–T4                     | No autorizado |
+> | Merge, instalación, activación o push | No autorizado |
+>
+> El diff de 13 archivos y sus copias verificadas deben permanecer intactos.
+>
+> ### Qué haremos después
+>
+> Si V2.1 supera el recheck, cerramos la fase de diseño y pasamos a T0, cuyo objetivo es demostrar el mecanismo de integración core–hook antes de seguir modificando el producto.
+>
+> Si vuelve a fallar por un defecto menor de especificación, evaluaremos su impacto real sin reiniciar automáticamente otra ronda de correcciones.
+>
+> La prioridad ahora es terminar. Tenemos suficientes decisiones arquitectónicas; necesitamos convertirlas en un contrato determinista y comenzar a validarlo con código real, sin seguir ampliando indefinidamente el alcance.
+
+- S110 (OD-R3-S109, REVIEW_IDENTITY_CONSERVATIVE): Sam's decision, verbatim, applies to S109 and S106 V2.1 and nothing else. A documentation-only correction so that S109 and V2.1 state one policy: any review-* actor with a linked task passes through U3, and so does any declared review operation with a linked task. One focused check follows. T0-T4 and worktree code stay unauthorized.
+
+> ## Decisión: `OD-R3-S109 — REVIEW_IDENTITY_CONSERVATIVE`
+>
+> Elijo la opción 2. Cualquier actor `review-*` con una tarea vinculada debe pasar por U3, aunque no declare explícitamente semántica de revisión.
+>
+> La razón es que la ausencia de una declaración de revisión no puede utilizarse para evitar la admisión por tarea.
+>
+> ### Contrato definitivo
+>
+> | Situación                                         | Comportamiento                                                       |
+> | ------------------------------------------------- | -------------------------------------------------------------------- |
+> | `review-*` + tarea vinculada                      | Pasa obligatoriamente por U3 (P5–P12)                                |
+> | Operación de revisión declarada + tarea vinculada | Pasa obligatoriamente por U3                                         |
+> | `review-*` + `UNLINKED`                           | Continuidad según política, sin crédito                              |
+> | Actor Gentle AI sin semántica de revisión         | Conserva compatibilidad P4, sujeto a restricciones aplicables        |
+> | Identidad de tarea ilegible                       | No se interpreta como `UNLINKED` legítimo; aplicar política de error |
+>
+> ### Distinción fundamental
+>
+> El nombre `review-*` constituye una señal conservadora para aplicar restricciones, nunca una prueba de identidad.
+>
+> Por tanto:
+>
+> - Puede activar controles adicionales.
+> - No acredita que el agente sea un Reviewer legítimo.
+> - No demuestra independencia S5.
+> - No concede permisos ni autoridad.
+> - No permite emitir un veredicto acreditado por sí solo.
+>
+> Esto también evita que un agente omita su declaración de rol para eludir U3.
+>
+> ### Qué autorizo ahora
+>
+> Apruebo una corrección documental mínima para que S109 y V2.1 expresen exactamente la misma política.
+>
+> No hace falta rediseñar el protocolo ni reabrir B3–B8. Basta con ajustar el predicado de P4/P5 y agregar el caso concreto a la matriz de validación.
+>
+> La V2.1 conserva su resultado `READY` respecto de los defectos ya revisados, pero este ajuste debe comprobarse de forma focalizada antes de considerar cerrada la especificación.
+>
+> No autorizo todavía modificar el código del worktree ni implementar T0–T4.
+>
+> ### Siguiente etapa
+>
+> Una vez validada esta precisión, cerramos el diseño del protocolo core–hook y pasamos a T0: demostrar que podemos ejecutar el core real y aplicar su directiva desde el arnés de pruebas, sin modelos ni modificaciones de producto.
+>
+> No necesitamos más rondas de arquitectura si no aparecen contradicciones materiales.
+>
+> Decisión final: opción 2. El nombre puede restringir, pero jamás acreditar.
+- S111 (OD-R3-S106-V2.2, MINIMAL_CLOSURE_APPROVED): Sam's decision, verbatim, applies to S106 V2.2 and nothing else:
+>
+> ## Decisión: `OD-R3-S106-V2.2 — MINIMAL_CLOSURE_APPROVED`
+>
+> Elijo la opción 1. Autorizo el cierre mínimo de la especificación, sin otra revisión independiente.
+>
+> El defecto restante es una inconsistencia documental entre la tabla B8 y la matriz P1–P16, no una contradicción nueva en la política. No justifica otra ronda completa.
+>
+> ### 1. Decisiones definitivas
+>
+> | Elemento                      | Decisión                                                                                 |
+> | ----------------------------- | ---------------------------------------------------------------------------------------- |
+> | P12g                          | Se mantiene sin crédito, incluso si el actor Gentle AI declara una operación de revisión |
+> | Actores `review-*` vinculados | Deben pasar por U3; el nombre sólo activa restricciones                                  |
+> | Tabla B8                      | Limitar filas 1–3 a actores `non-gentle-owned`                                           |
+> | Encabezado                    | Actualizar V2.1 → V2.2                                                                   |
+> | P11                           | Aclarar precedencia con P3, sin cambiar comportamiento                                   |
+> | Revisión                      | Verificación estructural del diff, sin nuevo Reviewer                                    |
+>
+> ### 2. Por qué P12g permanece sin crédito
+>
+> Un actor Gentle AI puede efectuar una revisión válida como parte de su workflow, pero eso no significa que Kairo haya acreditado su independencia.
+>
+> Debemos distinguir:
+>
+> - Revisión ejecutada: puede existir.
+> - Admisión U3: puede aplicar restricciones.
+> - Independencia S5 acreditada: requiere evidencia suficiente.
+> - Autoridad de aceptación: no se obtiene automáticamente.
+>
+> Como Kairo no controla ni verifica completamente ese lanzamiento, P12g no puede otorgar crédito de independencia, aunque el actor declare semántica de revisión.
+>
+> Esto preserva nuestra separación entre ejecución, evidencia y autoridad.
+>
+> ### 3. Advertencia importante para T0
+>
+> El estado `governed-provisional/ROUTED_LINKED` de P12g sigue siendo potencialmente ambiguo.
+>
+> No autorizo cambiarlo ahora sólo por su nombre. Pero T0 deberá verificar que ningún consumidor lo interprete como autorización, independencia o crédito positivo cuando `credit = none`.
+>
+> Si algún consumidor concede crédito basándose exclusivamente en ese estado, será un bloqueante para la implementación, no una advertencia menor.
+>
+> ## 4. Autorización de T0
+>
+> Autorizo iniciar T0 una vez que la corrección documental mínima supere la lectura estructural.
+>
+> El alcance será estrictamente experimental:
+>
+> 1. Construir un arnés aislado que invoque el core real, sin modelos.
+> 2. Confirmar que puede capturar la salida y los errores sin modificar el checkout activo.
+> 3. Probar inicialmente los escenarios D2 y D6 previstos.
+> 4. Verificar cómo se resuelven la raíz canónica, `HARNESS_HOME`, el `commondir` del worktree y la identidad del proyecto.
+> 5. Comprobar si el esquema permite representar la versión del protocolo, los sellos y el estado de activación sin atribuir crédito accidental.
+>
+> Como `decideLaunch` y `kairo.launch-directive/v1` aún no están implementados, T0 debe demostrar la viabilidad del arnés, no afirmar que el core ya produce directivas de ese protocolo.
+>
+> Si hace falta simular una directiva, deberá identificarse explícitamente como fixture. No se aceptará como prueba de enforcement real.
+>
+> ### 5. Límites
+>
+> Corrección documental y commit local — Autorizado
+> T0 — Arnés experimental aislado — Autorizado
+> T1–T4 — Implementación del protocolo — Sin autorizar
+> Modificar los 13 archivos pendientes de D — Sin autorizar
+> Instalación, activación, merge o push — Sin autorizar
+>
+> El resultado esperado es `PROTOCOL_DESIGN_CLOSED`, condicionado a verificar las correcciones mecánicas, y posteriormente un reporte `T0_PASS` o `T0_BLOCKED` con evidencia.
+>
+> No seguiremos reabriendo la arquitectura por diferencias de redacción que no cambian el comportamiento definido.
+>
+> Cerramos el diseño y comenzamos la validación técnica.
+- S112 (OD-R3-T0, ACCEPTED / T1 AUTHORIZED): Sam's decision, verbatim, applies to T0 closure, T1 and the administrative cleanup and nothing else:
+>
+> ## Decisión: `OD-R3-T0 — ACCEPTED / T1 — AUTHORIZED`
+>
+> Acepto T0 como validación del arnés y autorizo avanzar con T1, exclusivamente en un worktree aislado. T2–T4 continúan sin autorización.
+>
+> Los 19/19 tests repetidos son evidencia suficiente para cerrar el objetivo experimental de T0. Sin embargo, T0 no demuestra todavía que el protocolo core–hook funcione de extremo a extremo. Eso sigue pendiente.
+>
+> ### 1. Cierre de T0
+>
+> | Elemento                                | Decisión                                            |
+> | --------------------------------------- | --------------------------------------------------- |
+> | Arnés aislado y ejecución del core real | PASS                                                |
+> | Escenarios D2 y D6                      | PASS                                                |
+> | Identidad canónica desde el core        | PASS                                                |
+> | Identidad canónica desde el hook        | Parcial; pendiente de T2                            |
+> | Esquema de directivas y persistencia    | Parcial; pendiente de T1/T3                         |
+> | Consumo indebido de crédito P12g        | Sin defecto detectado en los consumidores revisados |
+> | Estado final                            | `T0_PASS_HARNESS_ONLY`                              |
+>
+> Autorizo corregir la ruta de `register.ts` en la documentación, registrar el estado final y realizar un commit documental local.
+>
+> También autorizo retirar los directorios temporales identificados como pertenecientes exclusivamente a T0, después de comprobar que no estén en uso y que sus rutas sean las esperadas. No autorizo borrar indiscriminadamente `tmp.*` ni otros archivos temporales.
+>
+> No necesitas crear una célula nueva para estas tareas administrativas.
+>
+> ## 2. Decisiones técnicas necesarias para T1–T3
+>
+> ### A. Activación: el core es la fuente de verdad
+>
+> El hook no debe calcular por su cuenta dónde está el proyecto ni interpretar los archivos de configuración.
+>
+> Decisión: utilizar `kairo team admission status --json` para obtener la identidad y el estado confiable de activación cuando sea necesario.
+>
+> En el flujo normal, la directiva del core incluirá la información de activación relevante. No haremos una segunda consulta de estado por cada lanzamiento si ya existe una respuesta válida y completa.
+>
+> En fallos de transporte se aplica OD-C1, sin conceder autoridad positiva a información cacheada.
+>
+> ### B. Identidad de tareas en worktrees
+>
+> La identidad de la tarea y la evidencia del ledger deben resolverse mediante un mismo proyecto canónico.
+>
+> Para repositorios Git con worktrees vinculados, utilizaremos la identidad compartida derivada del `commondir` real, respetando el contrato de S111.
+>
+> No quiero que una tarea pase a `not_found` únicamente porque el agente trabaja desde otro worktree del mismo repositorio.
+>
+> Esto requiere pruebas de aislamiento entre repositorios diferentes y de correlación entre worktrees. No autoriza migrar ni mezclar automáticamente los registros existentes sin verificar sus claves.
+>
+> ### C. Tests del arnés
+>
+> Antes de integrar T0, debe separarse su ejecución de la suite general de producto.
+>
+> Autorizo ajustar la ubicación o el patrón de descubrimiento para que:
+>
+> - `npm test` ejecute las pruebas de producto previstas.
+> - T0 tenga su comando de prueba explícito.
+> - Ninguna prueba experimental se ejecute accidentalmente con el producto instalado.
+>
+> No necesitamos eliminar las pruebas de T0: serán útiles para T1–T4.
+>
+> ## 3. Implementación T1 autorizada
+>
+> Objetivo: hacer que el core produzca una directiva versionada real mediante una única función de decisión, sin cambiar todavía el comportamiento del hook instalado.
+>
+> Entradas normalizadas
+>
+> Intento · Tarea · Elegibilidad · Evidencia · Restricciones
+>
+> `decideLaunch()`
+>
+> Autoridad central basada en S106 V2.2
+>
+> `kairo.launch-directive/v1`
+>
+> `redirect` · `keep` · `deny`
+>
+> La implementación debe conservar la salida legacy para consumidores que no hayan negociado explícitamente V1.
+>
+> Los criterios mínimos serán:
+>
+> 1. Cada entrada válida produce una única directiva conforme a la matriz aprobada.
+> 2. Los errores de evidencia y calificación no generan permisos implícitos.
+> 3. La directiva distingue routing operativo de crédito.
+> 4. El core no depende de campos inventados por el hook.
+> 5. El arnés ejecuta el core real y valida respuestas reales, no fixtures duplicados.
+> 6. Las rutas legacy mantienen su compatibilidad.
+>
+> No autorizo que T1 modifique `register.ts` ni sustituya todavía sus decisiones existentes. Esa integración corresponde a T2.
+>
+> ## 4. Alcance operativo
+>
+> | Operación                                       | Autorización  |
+> | ----------------------------------------------- | ------------- |
+> | Cerrar documentalmente T0                       | Autorizada    |
+> | Limpieza controlada del scratch T0              | Autorizada    |
+> | Separar pruebas experimentales                  | Autorizada    |
+> | Implementar T1 en worktree aislado              | Autorizada    |
+> | Tests deterministas y revisión focalizada de T1 | Autorizados   |
+> | Modificar los 13 archivos pendientes de D       | No autorizado |
+> | Implementar T2–T4                               | No autorizado |
+> | Actualizar plugin instalado                     | No autorizado |
+> | Activar admisión, merge o push                  | No autorizado |
+>
+> ### 5. Qué espero al finalizar T1
+>
+> Quiero un reporte breve que responda tres preguntas:
+>
+> - ¿El core produce correctamente todas las directivas de la matriz?
+> - ¿Los consumidores legacy siguen funcionando sin cambios?
+> - ¿Qué integración exacta necesita T2 para aplicar esas directivas desde el hook?
+>
+> Si T1 cumple esos criterios, pasaremos directamente a T2 sin reabrir la arquitectura.
+>
+> La meta inmediata es dejar de corregir interpretaciones distintas del Router y conseguir que todos los puntos de ejecución utilicen una misma decisión verificable.
+
+- S113 (OD-R3-T2, IMPLEMENTATION_APPROVED): Sam's decision, verbatim, applies to T2 and nothing else:
+>
+> ## Decisión: `OD-R3-T2 — IMPLEMENTATION_APPROVED`
+>
+> Sí. Autorizo implementar T2 en un worktree aislado. Acepto los cuatro valores propuestos, con condiciones de seguridad para evitar que introduzcan autoridad implícita.
+>
+> T1 tiene evidencia suficiente para avanzar: 138/138 pruebas del protocolo, 19/19 del arnés y revisión cruzada favorable. No necesitamos repetir el diseño.
+>
+> ### 1. Las cuatro decisiones
+>
+> | Decisión                                   | Resolución                                                |
+> | ------------------------------------------ | --------------------------------------------------------- |
+> | TTL de directiva: 5 minutos                | Aprobado como vigencia máxima                             |
+> | `team task open` desde worktree            | Aprobado: usa el registro canónico del checkout principal |
+> | Servicio: proveedor + modelo exactos       | Aprobado; discrepancia implica espera, nunca sustitución  |
+> | Restricción cacheada: horizonte de 5 horas | Aprobado como límite máximo de vigencia admitida          |
+>
+> Condiciones:
+>
+> TTL: la directiva debe estar vinculada al proyecto, sesión e intento correspondientes. Cinco minutos no significan que pueda reutilizarse para otro lanzamiento. Una directiva expirada, alterada o correspondiente a otra ejecución no autoriza nada.
+>
+> Worktrees: reutilizar `.ai/tasks` del checkout principal evita identidades divergentes. Sin embargo, las pruebas de T2 deben realizarse en repositorios temporales. No autorizo escribir tareas experimentales en el proyecto activo.
+>
+> Servicio: si el par proveedor/modelo no coincide exactamente con la directiva, no debe ejecutar otro modelo por conveniencia. Debe informar el motivo y conservar el estado de espera correspondiente.
+>
+> Caché: sólo se acepta evidencia negativa vigente, vinculada al proyecto y sesión, con vencimiento verificable dentro del horizonte máximo de cinco horas. No se renueva su TTL simplemente porque se volvió a leer. Cuando el ledger sea ilegible, la ausencia de una restricción cacheada no demuestra disponibilidad ni permite conceder admisión a un Reviewer vinculado.
+>
+> ## 2. Alcance autorizado de T2
+>
+> La meta es que el hook deje de interpretar por su cuenta las decisiones del Router.
+>
+> Kairo Core — T1
+>
+> `decideLaunch()` produce una directiva versionada
+>
+> T2 — Hook
+>
+> Negocia protocolo, valida y ejecuta `applyDirective()`
+>
+> Resultado
+>
+> `redirect` · `keep` · `deny`, sin reinterpretar autoridad
+>
+> Autorizo:
+>
+> 1. Invocar el core real mediante `--launch-protocol kairo.launch-directive/v1` y `--launch-facts`.
+> 2. Implementar un único `applyDirective()` para lanzamiento inicial y las demás rutas aplicables.
+> 3. Implementar las reglas X1–X7, incluida la negociación con versiones anteriores.
+> 4. Conservar las excepciones y restricciones aprobadas para actores Gentle AI, Reviewers vinculados y `UNLINKED`.
+> 5. Agregar pruebas integradas core → hook → lanzamiento simulado, sin ejecutar modelos.
+> 6. Corregir el arnés para limpiar automáticamente los recursos temporales que cree, incluso cuando falle una prueba.
+>
+> El hook no debe recalcular scores, independencia, agotamiento ni selección de proveedor. Esas decisiones pertenecen al core.
+>
+> ## 3. Criterios de aceptación
+>
+> | Caso                                                   | Resultado obligatorio                                                     |
+> | ------------------------------------------------------ | ------------------------------------------------------------------------- |
+> | Directiva válida y vigente                             | Se aplica exactamente una vez                                             |
+> | Directiva incompleta, malformada o expirada            | Se aplica la política X correspondiente; nunca se interpreta como permiso |
+> | Reviewer vinculado, contrato activo y core inaccesible | Se aplica OD-C1 sin conceder crédito                                      |
+> | Reviewer `UNLINKED` calificado                         | Puede redirigirse operativamente, sin crédito                             |
+> | Actor Gentle AI                                        | Sin reescritura prohibida ni crédito implícito                            |
+> | Proveedor agotado confirmado                           | No reaparece mediante fallback                                            |
+> | Core antiguo o contrato inactivo                       | Compatibilidad legacy conforme a la matriz                                |
+> | Handover de Reviewer con contrato activo               | No hay reemplazo automático                                               |
+>
+> Las pruebas deben comprobar el lanzamiento efectivo y no únicamente la directiva recibida.
+>
+> ## 4. Un límite importante
+>
+> El trabajo pendiente de D contiene 13 archivos sin commit. T2 no debe reemplazar, limpiar ni sobrescribir ese diff.
+>
+> Debe desarrollarse sobre la base apropiada en un worktree separado, reutilizando T1 y los contratos aprobados. Si alguna modificación requiere reconciliar código de D, se documenta la dependencia antes de modificarlo.
+>
+> Tampoco autorizo implementar por adelantado los cambios de persistencia de T3. Hasta entonces, las directivas y la traza no deben conferir autoridad adicional.
+>
+> ## 5. Estado de autorización
+>
+> | Operación                                           | Estado        |
+> | --------------------------------------------------- | ------------- |
+> | Implementar T2 en worktree                          | Autorizado    |
+> | Pruebas deterministas y revisión cruzada focalizada | Autorizadas   |
+> | Commits locales tras validación                     | Autorizados   |
+> | Corregir limpieza del arnés                         | Autorizado    |
+> | Modificar el plugin instalado 0.7.5                 | No autorizado |
+> | Implementar T3–T4                                   | No autorizado |
+> | Activar admisión                                    | No autorizado |
+> | Merge o push                                        | No autorizado |
+> | Registrar veredictos pendientes                     | No autorizado |
+>
+> Al terminar, el resultado esperado es `T2_IMPLEMENTED_INACTIVE`, condicionado a las pruebas y a la revisión.
+>
+> Mi prioridad para T2 es comprobar que el core decide y el hook obedece. Si logramos esa garantía sin rutas paralelas de decisión, habremos resuelto la causa estructural que mantuvo bloqueado D durante tantas iteraciones.
+- S114 (OD-R3-T2, KNOWN_REVIEWER_FAIL_CLOSED): Sam's decision, verbatim, applies to T2 and nothing else:
+>
+> ## Decisión: `OD-R3-T2 — KNOWN_REVIEWER_FAIL_CLOSED`
+>
+> Elijo la opción 2: denegación conservadora para Reviewers conocidos del equipo cuando el core esté inaccesible.
+>
+> Un Reviewer vinculado a una tarea no debe ejecutarse sin admisión U3 simplemente porque su nombre no comience por `review-*`.
+>
+> Pero tampoco debemos bloquear a todos los agentes con `taskId`, porque eso afectaría a Builders y otros roles que tienen una política de continuidad diferente.
+>
+> ### 1. Comportamiento aprobado
+>
+> | Situación                                                               | Acción                                      |
+> | ----------------------------------------------------------------------- | ------------------------------------------- |
+> | Reviewer reconocido en el equipo aprobado + `taskId` + core inaccesible | `DENY — ADMISSION_STATE_UNKNOWN`            |
+> | Reviewer `review-*` + `taskId` + core inaccesible                       | `DENY — ADMISSION_STATE_UNKNOWN`            |
+> | Reviewer con directiva válida                                           | Aplicar `applyDirective()`                  |
+> | Builder + `taskId` + core inaccesible                                   | Mantener continuidad permitida, sin crédito |
+> | Agente de rol desconocido, sin evidencia previa de revisión             | X7: continuidad sin crédito                 |
+> | Contrato explícitamente desactivado                                     | Comportamiento legacy                       |
+>
+> La restricción debe aplicarse únicamente cuando el contrato corresponda a una activación efectiva o exista evidencia confiable y vigente que justifique una denegación conservadora. No debe afectar proyectos que nunca habilitaron la admisión.
+>
+> ### 2. Fuente local de identidad
+>
+> No quiero crear otra base de datos de roles.
+>
+> Primero debemos reutilizar la estrategia de equipo aprobada que ya persiste Kairo. Si el hook no puede consultarla de forma confiable durante una caída del core, autorizo especificar un snapshot local mínimo generado por el core.
+>
+> Ese snapshot deberá:
+>
+> - Identificar el proyecto canónico y los Reviewers del equipo aprobado.
+> - Tener versión, vínculo a la aprobación y vigencia definida.
+> - Generarse mediante escritura atómica.
+> - Utilizarse exclusivamente para restringir ejecuciones.
+> - No conceder selección, independencia ni aceptación.
+>
+> El nombre del agente puede activar una restricción, pero nunca acreditar que una revisión fue ejecutada por un proveedor determinado.
+>
+> Si el hook no puede identificar de forma confiable el proyecto o el Reviewer, no debe inventar esa identidad. Ese caso conserva el límite de X7 y debe registrarse como cobertura incompleta, no como una denegación exitosa.
+>
+> ### 3. Qué autorizo
+>
+> Apruebo una corrección focalizada de T2 para cubrir esta decisión, si puede reutilizarse una fuente local existente sin introducir otro subsistema.
+>
+> Si requiere crear el snapshot nuevo, primero debe quedar especificado su contrato mínimo y su ciclo de vida; no autorizo implementarlo todavía sin revisar esa dependencia.
+>
+> Las pruebas deben demostrar el comportamiento ante primera ejecución, caída del core, proyecto equivocado, estado desactualizado y contrato desactivado. Deben verificar si ocurrió realmente un lanzamiento.
+>
+> ## 4. Estado de T2
+>
+> T2 continúa como `IMPLEMENTED_INACTIVE`, pero no está aceptado.
+>
+> La corrección `8d1a95378` todavía necesita un recheck independiente favorable. Además, la suite completa reportó 4902/4903, aunque el test fallido haya pasado aisladamente. Debemos conservarlo como fallo intermitente no atribuido hasta obtener una validación final satisfactoria.
+>
+> No autorizo instalación, activación, merge, push ni T3.
+>
+> Objetivo: cerrar la brecha del primer lanzamiento sin ampliar indiscriminadamente el bloqueo, ni volver a distribuir lógica de gobernanza entre el core y el hook.
+
+- S115 (OD-R3-T2, REVIEWED_INACTIVE / SNAPSHOT_APPROVED): Sam's decision, verbatim, applies to T2, the snapshot unit and the /tmp/x cleanup and nothing else:
+>
+> ## Decisión: `OD-R3-T2 — REVIEWED_INACTIVE / SNAPSHOT_APPROVED`
+>
+> Acepto la implementación actual de T2 como revisada e inactiva, con una limitación pendiente: la protección del primer lanzamiento de un Reviewer conocido cuando el core está inaccesible.
+>
+> El recheck favorable, las dos ejecuciones completas limpias y la reproducción de los fallos bajo carga son evidencia suficiente para no seguir bloqueando T2 por esos tests. Sin embargo, la implementación del snapshot sigue siendo necesaria antes de activar el protocolo.
+>
+> ## 1. Los tres valores quedan aprobados
+>
+> | Decisión | Resolución |
+> |---|---|
+> | Vigencia del snapshot | 24 horas como máximo |
+> | Ubicación | `<HARNESS_HOME || HOME>/.harness/reviewer-snapshots.json` |
+> | Worktree desconocido por el core | X7: continuidad sin crédito, con cobertura incompleta registrada |
+>
+> ### Vigencia de 24 horas
+>
+> Apruebo las 24 horas porque el snapshot sólo permite denegar, nunca autorizar una ejecución.
+>
+> Condiciones: el TTL comienza cuando el core genera evidencia válida, nunca cuando el hook lee el archivo; un cambio de aprobación o una desactivación explícita debe actualizar o invalidar el estado correspondiente; y el hook no puede renovar la vigencia por su cuenta.
+>
+> Una entrada vencida deja de ser autoridad para denegar. No se interpreta como una autorización positiva.
+>
+> ### Ubicación global
+>
+> Apruebo el archivo compartido, con entradas separadas por `projectKey`.
+>
+> Hay una precaución importante: la escritura atómica con rename no evita que dos procesos sobrescriban actualizaciones entre sí. El contrato debe definir cómo serializar escrituras concurrentes o detectar conflictos sin perder entradas de otros proyectos.
+>
+> Además, el hook debe utilizar la misma precedencia de `HARNESS_HOME` que el core. Si no puede resolver una entrada de manera inequívoca, no debe adivinar el proyecto basándose en una coincidencia parcial del directorio.
+>
+> No necesitamos introducir una base de datos adicional.
+>
+> ### Worktrees desconocidos
+>
+> Apruebo X7 cuando el core todavía no conoce ese worktree.
+>
+> Esto significa:
+>
+> - El lanzamiento puede continuar según la política de compatibilidad.
+> - No obtiene crédito de admisión o independencia.
+> - Se registra `REVIEWER_SNAPSHOT_COVERAGE_INCOMPLETE`.
+> - No se afirma que U3 haya protegido ese lanzamiento.
+>
+> Es una degradación de cobertura aceptada temporalmente, no un bypass acreditado. Antes de elevar la autoridad operativa habrá que incorporar el registro de nuevas raíces de worktree.
+>
+> ## 2. Estado real de T2
+>
+> Core → hook y aplicación de directivas — Implementado y revisado en el entorno aislado
+> Recheck de cinco bloqueantes — PASS reportado en 8d1a95378
+> Suite completa — Dos corridas finales de 4903/4903, exit 0
+> Tests sandbox bajo concurrencia — Interferencia observada en COMMIT_EDITMSG; no está demostrado que sea preexistente
+> Snapshot del primer lanzamiento — Especificado, todavía no implementado
+>
+> Por tanto, el estado correcto es `T2_REVIEWED_INACTIVE_WITH_KNOWN_GAP`, no `T2_DEPLOYED` ni `T2_OPERATIONALLY_ACCEPTED`.
+>
+> ## 3. Siguiente trabajo autorizado
+>
+> Autorizo una unidad acotada para implementar `kairo.reviewer-snapshot/v1` en un worktree aislado, sin activar el protocolo. Debe reutilizar la aprobación existente del equipo, validar su vinculación al proyecto, comprobar expiración y concurrencia entre escrituras, y probar el primer lanzamiento con el core inaccesible.
+>
+> La validación debe cubrir especialmente que un snapshot de otro proyecto, vencido, corrupto o con raíces ambiguas nunca conceda autoridad, y que un Reviewer conocido con snapshot vigente y admisión efectiva sea efectivamente denegado cuando falle el core.
+>
+> Una revisión independiente focalizada es suficiente.
+>
+> También autorizo borrar `/tmp/x` si se confirma que es el archivo temporal creado por el test-runner, no es un symlink y no está en uso.
+>
+> No autorizo todavía T3–T4, modificar el plugin instalado, merge, push, activación ni registrar veredictos pendientes.
+>
+> Conclusión: T2 ya tiene una base implementada y revisada. Nos falta cerrar una protección concreta, no rediseñar el protocolo. Después de validar el snapshot podremos pasar a T3 y completar la persistencia de evidencia sin seguir ampliando T2.
+
+- S116 (OD-R3-T3, IMPLEMENTATION_APPROVED): Sam's decision, verbatim, applies to the snapshot renewal policy and T3 in an isolated worktree and nothing else:
+>
+> ## Decisión: `OD-R3-T3 — IMPLEMENTATION_APPROVED`
+>
+> Confirmo la política de renovación del snapshot y autorizo implementar T3 en un worktree aislado.
+>
+> El snapshot superó su revisión independiente sin bloqueantes. Podemos dar por cerrada esa unidad como `SNAPSHOT_REVIEWED_INACTIVE` y avanzar hacia la persistencia del protocolo core–hook.
+>
+> ## 1. Renovación del snapshot — Aprobada
+>
+> Confirmo el comportamiento propuesto.
+>
+> | Situación                                       | Comportamiento                           |
+> | ----------------------------------------------- | ---------------------------------------- |
+> | Entrada vigente e idéntica                      | No se reescribe                          |
+> | Entrada inexistente                             | Se crea con evidencia válida del core    |
+> | Entrada vencida                                 | Se regenera tras obtener nueva evidencia |
+> | Cambia la aprobación, el equipo o la activación | Se actualiza con evidencia nueva         |
+> | El hook consulta el snapshot                    | Sólo lectura, sin renovación             |
+> | Falla la actualización                          | No se extiende la vigencia anterior      |
+>
+> El TTL máximo continúa siendo de 24 horas.
+>
+> Una precisión: habilitar o deshabilitar la admisión debe actualizar o invalidar el snapshot como parte de esa operación exitosa. No debemos depender de una consulta posterior para reflejar una desactivación explícita.
+>
+> La carrera residual del lock y la llamada Git sin timeout quedan registradas como deuda de robustez. No bloquean T3 porque el snapshot no concede permisos ni crédito.
+>
+> ## 2. T3 — Alcance autorizado
+>
+> Objetivo: integrar las directivas de T1/T2 con las estructuras existentes de traza y ledger sin introducir autoridad que todavía no podemos acreditar.
+>
+> | Unidad                        | Implementación                                                                                                 |
+> | ----------------------------- | -------------------------------------------------------------------------------------------------------------- |
+> | T3.1 — Routing trace          | Persistir la identidad de la directiva, su versión, decisión, contexto de activación y resultado de aplicación |
+> | T3.2 — Launch ledger          | Distinguir selección operativa, intento de lanzamiento y evidencia disponible de ejecución                     |
+> | T3.3 — Consumidores           | Separar registros contables de evidencia válida para autoría, revisión e independencia                         |
+> | T3.4 — Cobertura del snapshot | Registrar `REVIEWER_SNAPSHOT_COVERAGE_INCOMPLETE` como campo estructurado                                      |
+> | T3.5 — Compatibilidad         | Admitir registros antiguos sin otorgarles crédito nuevo                                                        |
+>
+> No autorizo crear otra base de datos, otro archivo de procedencia ni un segundo sistema de observabilidad.
+>
+> ### 3. Invariantes obligatorios
+>
+> A. La traza registra hechos; no concede autoridad.
+>
+> Un registro como `ROUTED_LINKED` o `governed-provisional` no debe conferir crédito si el estado de gobernanza indica `credit: none`.
+>
+> B. Ledger operativo y autoría acreditada son conceptos distintos.
+>
+> Una ejecución `UNLINKED` puede registrarse para distribución de trabajo y telemetría, pero no se convierte automáticamente en autoría válida para S5.
+>
+> Los consumidores deben distinguir explícitamente ambas categorías.
+>
+> C. La persistencia no demuestra enforcement.
+>
+> Un payload falsificado de `record-trace`, incluso si declara `prevented`, no demuestra que el hook impidió físicamente un lanzamiento.
+>
+> D. Los fallos de escritura no desaparecen.
+>
+> Si un append falla por lock, timeout o archivo ilegible, no debe interpretarse como ausencia de ejecución. La pérdida debe quedar identificada cuando sea observable, y nunca producir crédito positivo.
+>
+> E. La revisión y la aceptación siguen limitadas.
+>
+> Ninguna modificación de T3 puede elevar automáticamente una tarea a `ACCEPTED` o `VERIFIED`.
+>
+> El máximo continúa siendo `REVIEWED_PENDING_PROVENANCE`, bajo las condiciones que ya aprobamos.
+>
+> ## 4. Validación requerida
+>
+> T3 deberá demostrar mediante pruebas deterministas que los registros operativos no alteran indebidamente `task-authorship`, que las trazas antiguas conservan su interpretación, que los campos de cobertura no se pierden y que los errores de persistencia no conceden autoridad.
+>
+> También quiero una prueba explícita de P12g: aunque aparezca `governed-provisional/ROUTED_LINKED`, ningún consumidor debe convertirlo en crédito cuando el estado declarado es `none`.
+>
+> Será suficiente una revisión independiente focalizada del diff final. Si encuentra bloqueantes, se corrige un lote y se solicita autorización antes de cualquier ampliación adicional.
+>
+> ## 5. Límites de la autorización
+>
+> Implementación T3 en worktree aislado — Autorizada
+> Tests y revisión cruzada — Autorizados
+> Commits locales tras validación — Autorizados
+> T4 — Sin autorizar
+> Plugin instalado y activación — Sin autorizar
+> Merge, push y registro de veredictos — Sin autorizar
+>
+> Los 13 archivos pendientes de D deben mantenerse intactos, junto con sus copias verificadas.
+>
+> ## 6. Qué sigue después de T3
+>
+> Si T3 supera la revisión, avanzaremos a T4: validación integrada y consolidación de A+B+C+D con T1–T3.
+>
+> Ahí será necesario demostrar que la ejecución completa conserva el mismo contrato desde la decisión del core hasta el registro de evidencia, sin que ningún consumidor vuelva a reinterpretar la autoridad.
+>
+> Autorización concedida. La prioridad es terminar la integración de las piezas existentes, no ampliar nuevamente la arquitectura.
+- S117 (OD-R3-T3, CONDITIONAL_PASS / FINAL_CORRECTION_APPROVED): Sam's decision, verbatim, applies to the 24 h snapshot window, findings F1 and F2 of T3 and nothing else:
+>
+> ## Decisión: `OD-R3-T3 — CONDITIONAL_PASS / FINAL_CORRECTION_APPROVED`
+>
+> Elijo la opción 1. Aceptamos la ventana residual del snapshot de hasta 24 horas y autorizo corregir las dos advertencias en un único lote, seguido de una revisión independiente focalizada.
+>
+> No considero necesario ampliar el mecanismo de locks ni introducir otra estrategia de invalidación.
+>
+> ### 1. Snapshot: ventana de 24 horas aceptada
+>
+> Si la invalidación falla después de deshabilitar la admisión:
+>
+> - El contrato deshabilitado sigue siendo la fuente de verdad.
+> - El comando informa `exit 1` y el fallo parcial de sincronización.
+> - El snapshot anterior puede permanecer vigente hasta 24 horas, pero solo puede restringir, nunca conceder autoridad.
+> - Una desactivación válida comprobada debe prevalecer sobre el snapshot, conforme a OD-C1.
+> - Si el core está inaccesible y no puede comprobarse la desactivación, aceptamos una posible denegación conservadora temporal.
+>
+> Esta es una degradación de disponibilidad conocida, no una vulneración de independencia S5.
+>
+> No autorizo añadir reintentos adicionales al lock ni modificar el esquema del snapshot.
+>
+> ### 2. Dos correcciones autorizadas
+>
+> | Hallazgo                      | Corrección requerida                                                                                                                         |
+> | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+> | F1 — Autoría y exclusiones    | Una fila operativa `UNLINKED` no debe provocar la pérdida de una exclusión cuando exista una relación concreta R1/R2 con una tarea vinculada |
+> | F2 — Fallo de `record-launch` | El hook debe comprobar el exit code y registrar o comunicar la pérdida del ledger sin tratarla como persistencia exitosa                     |
+>
+> F1: La evidencia operativa puede restringir cuando existe vinculación comprobable, pero nunca acreditar autoría. No debemos convertir todas las filas `UNLINKED` en exclusiones globales.
+>
+> F2: Un fallo de escritura no debe detener automáticamente cualquier lanzamiento legítimo ni transformarse en crédito. El resultado debe distinguir lanzamiento intentado, persistencia exitosa y persistencia fallida.
+>
+> El hook tampoco debe afirmar que existe una fila de ledger cuando el append falló.
+>
+> ### 3. Validación requerida
+>
+> Una revisión independiente limitada a:
+>
+> 1. Exclusiones R1/R2 conservadas ante filas operativas relacionadas.
+> 2. Ausencia de exclusiones falsas para tareas ajenas.
+> 3. Fallos inyectados de `record-launch` detectados correctamente.
+> 4. Ningún crédito nuevo por evidencia incompleta.
+> 5. Compatibilidad con los consumidores legacy.
+>
+> Después, ejecutar los tests focalizados y una suite completa, comprobando el exit code real.
+>
+> Los cinco fallos de sandbox reportados permanecen como riesgo de concurrencia. No autorizo investigarlos dentro de este lote salvo que aparezca evidencia de una regresión propia de T3.
+>
+> ## 4. Estado de T3
+>
+> Implementación T3 — Completada
+> Revisión independiente inicial — PASS
+> Corrección de dos advertencias — Pendiente
+> Aceptación final de T3 — Condicionada
+> T4 — Sin autorizar
+>
+> Autorizo el commit local de este lote únicamente después de su validación favorable. No autorizo merge, push, instalación del plugin, activación del contrato ni registro de veredictos pendientes.
+>
+> ### 5. Qué haremos después
+>
+> Si el lote pasa, cerraremos T3 sin otra ronda de diseño y pasaremos a evaluar T4 como integración completa del protocolo.
+>
+> T4 tendrá que comprobar el flujo real de extremo a extremo, desde la identidad de tarea y la directiva del core hasta el hook, el lanzamiento, la traza, el ledger y el veredicto.
+>
+> La prioridad ahora es consolidar T1–T3 y dejar de acumular correcciones aisladas. No necesitamos más infraestructura para cerrar los dos hallazgos actuales.
+
+- S118 (OD-R3-T4, INTEGRATION_APPROVED): Sam's decision, verbatim, applies to T4 integration in an isolated worktree and nothing else:
+>
+> ## Decisión: `OD-R3-T4 — INTEGRATION_APPROVED`
+>
+> Sí. Autorizo T4: integrar T0–T3, el snapshot y las partes necesarias del corte D en un worktree aislado, con pruebas reales de extremo a extremo.
+>
+> El objetivo es cerrar U2–U5 y demostrar que el sistema funciona como una unidad. No autorizo trasladar automáticamente los 13 archivos de D, porque ese código quedó bloqueado y parte de su lógica fue sustituida por el protocolo core–hook.
+>
+> ### 1. Estrategia de integración
+>
+> T4.0 — Reconciliación
+>
+> Crear un worktree nuevo basado en `feat/core-hook-t3`. Comparar los 13 archivos pendientes de D con T1–T3 e identificar qué lógica sigue siendo necesaria, cuál fue reemplazada y cuál entra en conflicto.
+>
+> T4.1 — Consolidación
+>
+> Integrar únicamente los cambios de D que todavía tengan valor: eliminación coordinada de vetos V1–V6, compatibilidad legacy y admisión por tarea. Toda decisión de lanzamiento debe permanecer centralizada en `decideLaunch()`.
+>
+> T4.2 — Validación end-to-end
+>
+> Ejecutar el core real y el hook real con un host simulado. Verificar desde la identidad de tarea hasta la aplicación de la directiva y su persistencia, sin consumir modelos.
+>
+> T4.3 — Revisión de integración
+>
+> Ejecutar suites completas, verificar compatibilidad y realizar una revisión cruzada independiente focalizada del diff consolidado.
+>
+> ### 2. Qué debe demostrar T4
+>
+> | Escenario                                       | Resultado exigido                                                       |
+> | ----------------------------------------------- | ----------------------------------------------------------------------- |
+> | Builder y Reviewer en proveedores distintos     | Permitido cuando el contrato esté activo y se cumplan sus restricciones |
+> | Reviewer vinculado con conflicto S5             | `DENY` o espera; cero lanzamientos no autorizados                       |
+> | Reviewer `UNLINKED`                             | Routing operativo permitido, sin crédito                                |
+> | Proveedor agotado confirmado                    | No reaparece mediante fallback                                          |
+> | Core inaccesible                                | Se aplica OD-C1 y el snapshot cuando corresponde                        |
+> | Directiva alterada, expirada o de otro proyecto | No se ejecuta como directiva válida                                     |
+> | Actor Gentle AI                                 | Sin reescritura indebida ni crédito implícito                           |
+> | Traza y ledger                                  | Registran el resultado sin inventar ejecución o independencia           |
+> | Contrato inactivo                               | Compatibilidad legacy                                                   |
+> | Contrato activo y hook incompatible             | No se acredita admisión aplicada                                        |
+> | Desactivación                                   | Restaura comportamiento legacy y conserva evidencia histórica           |
+>
+> La prueba más importante: una decisión de denegación debe llegar hasta el punto efectivo de lanzamiento. No basta con que `decideLaunch()` devuelva el resultado correcto.
+>
+> ### 3. Qué hacer con D
+>
+> El diff de 13 archivos debe tratarse como material de reconciliación, no como una unidad aprobada.
+>
+> Autorizo recuperar sus cambios cuando todavía sean necesarios, pero cada uno debe tener una justificación concreta frente al protocolo actual.
+>
+> No debemos reintroducir `routeAuthority`, `explicitModelVerdict`, handovers u otras rutas paralelas de decisión en el camino gobernado.
+>
+> Los 13 archivos originales y sus copias verificadas permanecen intactos. Si surge un conflicto que obliga a cambiar una política ya aprobada, detener esa parte y reportarlo.
+>
+> ### 4. Validación y criterios de cierre
+>
+> Para considerar T4 listo:
+>
+> - Tests focalizados del protocolo y del hook, usando respuestas del core real.
+> - Suite completa con código de salida capturado correctamente.
+> - Pruebas de compatibilidad legacy con el contrato desactivado.
+> - Pruebas de fallos de transporte, persistencia y estado de activación.
+> - Verificación del presupuesto de ejecución del hook con el tamaño actual de ledger y traza.
+> - Una revisión independiente del diff final, usando un proveedor distinto del Builder.
+>
+> No necesitamos repetir indefinidamente suites ni lanzar múltiples revisores. Si aparece un bloqueante nuevo, debe quedar reproducido y atribuido antes de autorizar una ampliación.
+>
+> Los fallos conocidos de sandbox bajo concurrencia no deben ocultarse, pero tampoco obligan a detener T4 sin evidencia de regresión.
+>
+> ### 5. Límites
+>
+> | Operación                             | Estado        |
+> | ------------------------------------- | ------------- |
+> | Crear worktree T4 aislado             | Autorizado    |
+> | Reconciliar D con T1–T3               | Autorizado    |
+> | Implementar integración y tests       | Autorizado    |
+> | Commits locales de unidades validadas | Autorizados   |
+> | Revisión cruzada focalizada           | Autorizada    |
+> | Modificar los worktrees originales    | No autorizado |
+> | Instalar o activar el plugin          | No autorizado |
+> | Merge al checkout principal           | No autorizado |
+> | Push al remoto                        | No autorizado |
+> | Registrar veredictos pendientes       | No autorizado |
+>
+> ## 6. Qué espero al terminar
+>
+> El entregable debe ser una sola integración coherente, no otra colección de funcionalidades aisladas.
+>
+> Quiero que el reporte final indique qué partes de D se conservaron o descartaron, las pruebas realizadas, los defectos encontrados y la evidencia de que los consumidores del protocolo coinciden.
+>
+> El estado esperado es `T4_INTEGRATED_INACTIVE_REVIEWED`, únicamente si supera las validaciones.
+>
+> Después de T4, el siguiente paso será preparar un despliegue controlado, con compatibilidad de versiones, instalación del plugin, activación limitada a un proyecto y un procedimiento de reversión.
+>
+> Autorización concedida. A partir de aquí, la prioridad es integración y estabilidad, no seguir ampliando la arquitectura de Kairo Runtime.
+- S119 (OD-R3-T4, REVIEW_DEFERRED_UNTIL_QUOTA_RESET): Sam's decision, verbatim, applies to the deferred independent review of T4 and nothing else:
+>
+> ## Decisión: `OD-R3-T4 — REVIEW_DEFERRED_UNTIL_QUOTA_RESET`
+>
+> Elijo la opción 1: utilizar `gpt-6.1-sol` de Codex después del reinicio de cuota del 10 de noviembre de 2026.
+>
+> No gastaremos el 6% semanal restante ni utilizaremos Astra. Tampoco cambiaremos a un proveedor cuya capacidad para esta revisión todavía no hemos validado.
+>
+> T4 permanece en `T4_INTEGRATED_INACTIVE — PENDING_INDEPENDENT_REVIEW`.
+>
+> ### 1. Qué debe revisar Codex
+>
+> La revisión debe enfocarse en los tres hallazgos de integración, no en volver a examinar toda la arquitectura.
+>
+> | Hallazgo                              | Prioridad | Criterio                                                                                                 |
+> | ------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------- |
+> | T4-F1 — Decisiones diferentes         | Alta      | `route`, `exec` y servicio deben interpretar coherentemente la misma directiva y sus restricciones       |
+> | T4-F2 — Consumidores sin negociación  | Crítica   | Ningún consumidor debe ejecutar una tarea gobernada eludiendo `decideLaunch()`                           |
+> | T4-F3 — Activación prematura de vetos | Crítica   | V1–V6 sólo deben retirarse cuando la admisión sea efectivamente operativa, conforme al contrato aprobado |
+>
+> Especialmente F2 y F3 podrían impedir el despliegue aunque los 5016 tests hayan pasado.
+>
+> No aceptaremos T4 simplemente porque los defectos sean conservadores. Un consumidor que espera mientras otro ejecuta evidencia una inconsistencia operativa que debemos comprender.
+>
+> ### 2. Alcance autorizado de la revisión
+>
+> Autorizo una revisión independiente de Codex sobre el diff real de `feat/core-hook-t4`, incluyendo las rutas de ejecución relevantes.
+>
+> Debe comprobar:
+>
+> - Compatibilidad del core con el hook y los consumidores.
+> - Comportamiento legacy cuando la admisión está configurada pero todavía no activada.
+> - Riesgos de bypass de autoridad y de acreditación indebida.
+> - Los tres hallazgos F1–F3, con casos reproducibles.
+> - Comportamiento ante errores y latencia del hook.
+>
+> El resultado debe clasificar cada hallazgo como `BLOCKER`, `ADVISORY` o `NOT_REPRODUCED`, indicando la evidencia correspondiente.
+>
+> No autorizo correcciones automáticas durante esta revisión.
+>
+> ### 3. Dos precauciones adicionales
+>
+> Rendimiento: los 1357 ms observados bajo carga están por debajo del límite de 2000 ms, pero dejan un margen limitado. Quiero que Codex evalúe el comportamiento ante timeout, no solamente la mediana.
+>
+> Cambios en `~/.harness`: todavía no tenemos evidencia de que los archivos modificados se deban al refresh de la sesión. Deben quedar registrados como observación no atribuida; no ejecutaremos `kairo sync` ni refrescos adicionales por ahora.
+>
+> ### 4. Qué sigue
+>
+> T4 implementado en worktree aislado
+>
+> Revisión con Codex Sol tras el reset de cuota
+>
+> Clasificación y resolución de F1–F3
+>
+> Despliegue, instalación y activación aún bloqueados
+>
+> Los 11 commits de T4 y los 13 archivos pendientes de D deben permanecer intactos.
+>
+> Objetivo: conseguir una revisión independiente concluyente de T4, resolver únicamente los bloqueantes demostrados y preparar la consolidación. No iniciaremos otra expansión arquitectónica ni consumiremos cuota adicional antes de esa revisión.
+- S125 (OD-R3-T4, GOVERNABLE_EXECUTION_SCOPE / MVP_RELEASE_CONTRACT): Sam's decision, verbatim, applies to T4 boundary scope, the MVP release contract and the MVP delivery plan, and nothing else:
+> Coincido con el problema que estás señalando: estamos avanzando técnicamente, pero no estamos convirtiendo ese avance en un producto terminado y utilizable.
+>
+> Hemos construido bastante infraestructura, encontrado defectos reales y definido buenas reglas. Sin embargo, cada revisión descubre otro escenario, ampliamos el alcance y terminamos revisando las mismas fronteras desde ángulos diferentes.
+>
+> Necesitamos cambiar el criterio de éxito: dejar de buscar una arquitectura exhaustiva y empezar a cerrar una versión publicable de Kairo Runtime.
+>
+> ## 1. Mi decisión: opción 1, con alcance delimitado
+>
+> `OD-R3-T4 — GOVERNABLE_EXECUTION_SCOPE`
+>
+> Todo lanzamiento que ejecute trabajo delegado para una tarea o un rol gestionado por Kairo debe pasar por la frontera de ejecución.
+>
+> Pero no toda interacción con un modelo constituye trabajo gobernable.
+>
+> | Tipo de ejecución                                     | ¿Frontera obligatoria?               |
+> | ----------------------------------------------------- | ------------------------------------ |
+> | Builder, Reviewer, Architect con trabajo delegado     | Sí                                   |
+> | `team exec`, servicio, `startRun` y hooks compatibles | Sí                                   |
+> | Planning asociado a una tarea gestionada              | Sí                                   |
+> | Review-runner y minions gestionados por Kairo         | Sí, cuando ejecuten trabajo delegado |
+> | Continuación de una tarea gestionada                  | Sí                                   |
+> | Continuación normal de una conversación interactiva   | No                                   |
+> | `quick-ask`                                           | No                                   |
+> | Sondas de entitlement y autenticación                 | No                                   |
+> | Consultas de metadatos o capacidades                  | No                                   |
+>
+> Las sondas y consultas auxiliares no necesitan recorrer `decideLaunch()`, pero deben respetar las restricciones de agotamiento confirmadas que sean aplicables. No vamos a construir otro sistema de admisión para ellas.
+>
+> La frontera gobierna trabajo delegado, no cada llamada a un LLM.
+>
+> Y hay otra regla: si un adaptador todavía no implementa esa frontera, no puede anunciarse como integración gobernada. Puede seguir funcionando en modo de compatibilidad sin crédito, o quedar fuera de las capacidades habilitadas de esa versión.
+>
+> Esto evita que T4 se convierta en una reescritura de todas las integraciones.
+>
+> ## 2. Debemos definir el producto mínimo publicable
+>
+> Para mí, el primer objetivo debería ser:
+>
+> ## Kairo Runtime — Primera versión pública funcional
+>
+> Un runtime de orquestación que pueda instalarse en un proyecto nuevo o existente, utilizar proveedores compatibles, coordinar trabajo delegado y aplicar gobernanza sin reemplazar el host elegido.
+>
+> Capacidades mínimas
+>
+> - Instalación y configuración inicial reproducibles.
+> - Funcionamiento en proyectos con y sin configuración previa de Kairo.
+> - Routing multi-proveedor con disponibilidad y motivos de exclusión explícitos.
+> - Delegación de Builders y Reviewers mediante las integraciones soportadas.
+> - Independencia por tarea, con estados provisionales cuando falte evidencia.
+> - Compatibilidad cuando Kairo esté deshabilitado.
+> - Diagnóstico, recuperación y desinstalación sin romper el host.
+>
+> No incluye acreditación remota `VERIFIED`, compatibilidad universal con todos los hosts ni todas las capacidades avanzadas del roadmap.
+>
+> Ese sería nuestro MVP publicable. Después podemos mejorar rendimiento, introducir nuevos modelos, agregar adaptadores y fortalecer la procedencia.
+>
+> No es necesario terminar T6–T11 para publicar, a menos que alguna capacidad de esas etapas resulte indispensable para cumplir el contrato mínimo.
+>
+> ## 3. Cómo cerrar los defectos actuales sin otra espiral
+>
+> La auditoría produjo ocho defectos reproducidos dentro de la frontera y otros puntos de ejecución externos.
+>
+> Propongo clasificarlos así:
+>
+> | Grupo                            | Hallazgos          | Decisión                                                                 |
+> | -------------------------------- | ------------------ | ------------------------------------------------------------------------ |
+> | Identidad y reutilización        | F1, F2, F3, F4, F8 | Bloqueantes para activar el protocolo                                    |
+> | Fallos de contrato y agotamiento | F5, F6             | Bloqueantes para la gobernanza soportada                                 |
+> | Resolución de proyecto           | F7                 | Confirmar en el flujo real; el helper solo no demuestra impacto completo |
+> | Otras rutas de ejecución         | F9                 | Clasificar por operación: gobernable o auxiliar                          |
+> | Rutas no reproducidas            | F10, F11           | No bloquear publicación únicamente por hipótesis                         |
+> | Reportes y rendimiento           | F12, F13           | Corregir afirmaciones y establecer pruebas de rendimiento                |
+>
+> Esto nos permite distinguir entre fallos de seguridad o comportamiento del producto y mejoras que pueden realizarse después.
+>
+> También debemos resolver el recorrido del hook que acumuló 3612 ms. No podemos publicar una integración que supere habitualmente su presupuesto de ejecución; pero la solución debe ser reducir consultas redundantes, no crear otro protocolo completo.
+>
+> ## 4. El punto que debemos evitar: requisitos infinitos
+>
+> A partir de ahora propongo aplicar una regla de cierre.
+>
+> Un hallazgo sólo bloquea la primera versión si demuestra una de estas consecuencias:
+>
+> - Ejecuta un modelo o una tarea en contradicción con una restricción obligatoria del producto.
+> - Acredita independencia, admisión o ejecución sin evidencia suficiente.
+> - Rompe una ruta principal soportada de instalación, trabajo o recuperación.
+> - Provoca una regresión reproducible de compatibilidad, estabilidad o rendimiento que impide el uso normal.
+>
+> Si no cumple alguna de esas condiciones, se clasifica como deuda conocida, se documenta y no impide publicar.
+>
+> Esto no significa ignorar defectos de seguridad; significa no convertir cada caso hipotético, cada integración futura y cada mejora posible en un requisito de lanzamiento.
+>
+> ## 5. Nueva estrategia de entrega
+>
+> Hito A — Cerrar la frontera mínima
+>
+> Corregir los defectos reproducidos de las rutas gobernables soportadas. Validar contra entradas reales y un conjunto fijo de pruebas de aceptación. No ampliar automáticamente el alcance ante nuevas hipótesis.
+>
+> Hito B — Integración instalable
+>
+> Consolidar worktrees, preparar el paquete y comprobar instalación desde cero, actualización, desactivación y funcionamiento sin Kairo en proyectos existentes.
+>
+> Hito C — Piloto real
+>
+> Probar proyectos temporales nuevos y existentes, al menos con las rutas Claude Code y Codex que se anuncien como soportadas. Medir el routing, la independencia, los fallbacks y la latencia con activación controlada.
+>
+> Hito D — Publicación
+>
+> Documentación de instalación, compatibilidad, limitaciones, troubleshooting, versión etiquetada y paquete publicado. Después, roadmap de mejoras separado.
+>
+> ## 6. Qué autorizo ahora
+>
+> Autorizo registrar esta decisión de alcance y preparar un plan cerrado de entrega del MVP, pero todavía no otra implementación.
+>
+> El plan debe utilizar los defectos F1–F13 y el código ya construido. Debe identificar qué bloquea realmente la publicación, qué puede quedar fuera, qué integraciones vamos a anunciar inicialmente y qué evidencia necesitamos para declarar cada hito completo.
+>
+> No quiero más rondas de diseño generales, nuevos subsistemas de seguridad ni infraestructura de observabilidad por anticipado.
+>
+> Tampoco quiero que los 13 archivos abandonados de D sigan siendo un objetivo de integración. Ya determinamos que el protocolo nuevo reemplaza aquella implementación; deben conservarse como respaldo histórico, no como otra deuda de código que obligatoriamente haya que fusionar.
+>
+> ## Mi conclusión
+>
+> Estamos cerca de tener piezas suficientes para un producto funcional, pero no necesariamente cerca de publicarlo mientras no fijemos un alcance y una definición de terminado.
+>
+> Lo que debemos construir no es un sistema perfecto que gobierne absolutamente todos los procesos de IA.
+>
+> Es Kairo Runtime: instalable, multi-proveedor, adaptable al proyecto y al host, capaz de trabajar con seguridad y explicar claramente sus límites.
+>
+> Después vendrán las capacidades avanzadas.
+>
+> Mi prioridad a partir de ahora sería cerrar el MVP, probarlo, publicarlo y continuar evolucionándolo mediante versiones, en lugar de mantener el producto indefinidamente dentro de una sola feature.
+>
+> Y sí: debemos dejar de dar vueltas sobre las mismas decisiones. Una vez fijado el contrato de publicación, cada nueva observación deberá evaluarse contra él, no convertirse automáticamente en una ampliación del roadmap.
 
 ## Diagnosis
 
@@ -726,7 +1723,7 @@ Computed, never stored, by a read-only kairo team task-state --task-id ID --json
 
 | State | Condition |
 |---|---|
-| WAIT_FOR_TASK_IDENTITY | writers empty, unknownProviderWriters above zero, or coverage not window. Whether anomaliesInInterval also holds a task here is decided in the slice B review, because a bad marker elsewhere in the project would hold unrelated tasks |
+| WAIT_FOR_TASK_IDENTITY | writers empty, unknownProviderWriters above zero, coverage not window, or a related anomaly per the section Slice B contracts (S98) |
 | WAIT_FOR_INDEPENDENT_REVIEW | Writers known and no effective review, or the latest review failed its verdict or admission, or a writer launched after the review started |
 | REVIEWED_PENDING_PROVENANCE | At least one declared writer; a review launched after the latest writer ended; independentReview role; provider outside excludedProviders; admitted at launch and at verdict; outcome completed; pass verdict bound by executionId |
 
@@ -739,7 +1736,7 @@ Computed, never stored, by a read-only kairo team task-state --task-id ID --json
 
 Remove the split-provider and different-from-every-Builder checks at project-strategy.js:570-572 and 587-590, and at service.js:2390-2392 and 2416-2418. Remove the Builder reservation at project-router.js:325-336 and the builderProvider branch at 314. Make the Reviewer filter at project-router.js:337-349 task scoped.
 
-Coexistence gate: the route changes apply only when core reads the admission contract as enabled from trusted operational configuration, with --admission-contract 1 as the transitional form (S97). A prompt, an agent input or a model cannot enable it. Disabled is the default, and route then behaves byte-identically, so an old hook on the live core keeps today's protection. The value grants nothing and cannot skip a control, so it is not the override S93 rejects. The configuration source is specified in the slice B review, and the gate is removed once no supported hook needs it.
+Coexistence gate: the route changes apply only when both conditions in the section Slice B contracts (S98) hold. Otherwise route behaves byte-identically, so an old hook on the live core keeps today's protection. The gate grants nothing and cannot skip a control, so it is not the override S93 rejects. It is removed once no supported hook needs it.
 
 UNLINKED Reviewers: the strategy's Builder providers stay a preference. They are excluded while a candidate remains, otherwise the pool stays open. No denial and no credit follow.
 
@@ -766,13 +1763,106 @@ OD-U-3, artifact binding, approved. Launch order is a provisional control: a wri
 OD-U-4, gentle-ai name exception (register.ts:668), modified, temporary and for compatibility only. A bypass-eligible name may avoid the rewrite. It does not avoid per-task admission, host tool restrictions or acceptance controls:
 - The route is recorded as unauthenticated, with no credit, and as explicit provenance debt.
 - Avoiding Router selection is itself a gain, since it can change the provider, resource consumption or available tools. The earlier statement that a forged agent gains nothing is withdrawn.
-- A launch with such a name and a linked task goes through the U3 predicate and counts as a writer. A real gentle-ai launch is not expected to carry a task marker; slice C must verify this.
+- A launch with such a name and a linked task counts as a writer, deny only. The name is not an authenticated Reviewer identity, so the U3 predicate does not treat it as a review (corrected by S100).
 - The name never counts as a Reviewer for U3 or U4. This matches task-result.js, where a gentle receipt never proves a task was reviewed.
 - Provenance from gentle-ai beyond the name was not found in this reading and is not assumed.
 
 Runtime boundary: Kairo Runtime is the system and kairo is its command-line interface. New capabilities live in core modules usable by hosts, with the CLI as one interface over them. No second master orchestrator is added.
 
 Backup: before implementation accumulates further on this branch, a private remote backup is recommended by the user. Push is not yet authorized.
+
+### Slice B contracts (S98)
+
+Approved by S99. Slice B is authorized in the worktree only; activation is not.
+
+Anomaly scope. Persisted anomaly rows hold taskId null, so today only a link between executions can relate them to a task. A row affects a task only through one of these concrete relations:
+
+| Relation | Condition | Effect on that task |
+|---|---|---|
+| R1 execution link | The row's executionId or parentExecutionId matches an execution linked to this task | WAIT_FOR_TASK_IDENTITY. A writing role also adds its provider to excludedProviders, since this can only deny |
+| R2 claimed task | A new optional row field claimedTaskId equals this taskId | Same as R1 |
+| O overlap | No R1 or R2, and a writing launch that is anomalous or UNLINKED overlaps the interval from the first writer start to the review start. A launch with no outcome counts as still open | Reported as overlappingUnattributed. No hold in this cut, because the REVIEWED_PENDING_PROVENANCE cap already prevents acceptance. S92 requires treating it as ambiguous before any later slice grants acceptance |
+| None | Anything else | Counted in anomaliesInInterval only. Never holds a task |
+
+- claimedTaskId is written only for status not_found or unreadable, where the value already passed assertTaskId. It is never written for status invalid, so no arbitrary marker text is persisted. Rows written before this field exist can relate through R1 only.
+- withoutTaskIdentity in launch-ledger.js must also strip claimedTaskId, otherwise outcome keys change and existing verdict attribution breaks. A test pins the keys.
+- Registering a task later can create a hold through R2, never credit, consistent with S97.
+
+Trusted activation. Two independent conditions, both required:
+
+| Condition | Source | Meaning |
+|---|---|---|
+| Capability | The hook sends --admission-contract 1 on route | This hook can honor admission. It authorizes nothing, and an old hook never sends it |
+| Authorization | A per-project file admission-contract.json beside the launch ledger, under the harness home | A human chose to activate this project |
+
+- File content: schema, contract 1, enabled, activatedAt, coreCommit, pluginVersion. Three states, never merged: absent gives inactive with earlier behavior; valid with enabled not true gives inactive; corrupt, unreadable, or an unknown schema or contract gives inactive with an explicit error and no acceptance credit through that route. Its location resolves from the trusted project root, never from a path in a prompt.
+- Prompts and Agent inputs have no path to it: core reads the file itself and never accepts the value from a prompt, an Agent input or an environment variable.
+- It lives outside the repository, so no worktree, merge or checkout can carry it. Merging code into the linked checkout activates nothing, and the file does not exist until a separately authorized activation creates it.
+- Writing it: kairo team admission enable requires --yes, previews otherwise, and records coreCommit and pluginVersion. kairo team admission disable is the rollback. The commands are built in slice B and never run by it. The orchestrator guard that denies them from the main session lives in register.ts, so it moves to slice C, since S99 excludes hook changes from B.
+- Rejected sources: an environment variable, because it varies per process and any launcher can set it; a repository file, because agents edit it and git carries it; the global policy.json, because it is not per project.
+- Limit, accepted by S99: this is no isolation against processes under the same operating system account, and no containers, artificial permissions or control service are added for it. The trace records whether admission was active, inactive or invalid on each governed route. That record is not evidence sufficient to credit a provider or authorship.
+
+### Slice C contract (S100)
+
+Authorized in the worktree only. Expected state C_IMPLEMENTED_INACTIVE.
+
+| Situation | Behavior |
+|---|---|
+| Contract inactive | Legacy behavior; the risk is recorded when possible |
+| Contract active, confirmed exhausted provider | Launch to that provider denied |
+| Contract active, eligible alternative | Redirected through the Router |
+| Contract active, no eligible alternative | WAIT_FOR_AVAILABLE_PROVIDER; the exhausted provider is not launched automatically |
+| Contract active, linked Reviewer with an S5 conflict | Admission denied |
+| CLI fails and state cannot be established | not_prevented unless reliable evidence suffices to deny; never credit |
+
+- Confirmed exhaustion means a current Router marker. Stale data, an absent response or a prompt statement never confirm it.
+- A hook may deny on a failed route only with fresh hook-held state from a route response for the same Reviewer and task while the contract was active. Having once seen an active contract is not enough, and nothing from the model counts.
+- The trace distinguishes a denial actually applied to the launch (prevented) from a Router decision the host did not enforce (not_prevented).
+- C0 proves compatibility before C1: the prior core receiving --admission-contract 1, hooks 0.7.5 and 0.8.0 against the new core including errors and fallbacks, and the route budget against the 2-second hook limit. A timeout must not cause a false denial, a credited bypass or a duplicate launch.
+- Parts: C0 compatibility evidence, C1 task on route and handover plus explicit model guard, C2 denials and ADMISSION_UNAVAILABLE, C3 gentle-ai trace, C4 enable guard and TTY. One commit per part.
+- D removes the global vetoes. B and C must not be activated as incomplete substitutes for D.
+
+### Slice D contract (S101)
+
+Specified, code not authorized. Line anchors read at cd531a250 on feat/router-u2-u5. This corrects the U5 contract above, whose line list is older and incomplete.
+
+Vetoes to retire, only when the contract is active:
+
+| ID | Site | Today |
+|---|---|---|
+| V1 | project-strategy.js:570-572 | Approval refuses Builders on two providers |
+| V2 | project-strategy.js:587-590 | Approval refuses a Reviewer on any Builder provider |
+| V3 | service.js:2390-2392 | Approval readiness repeats V1 |
+| V4 | service.js:2416-2418 | Approval readiness repeats V2 |
+| V5 | project-router.js:333-344, with builderProvider at 312 and 321 | Pins Builders to one provider, blocks a split team |
+| V6 | project-router.js:345-357, 366, 394, 419, 466-471, 587 | Team-wide Reviewer filter across pool, model, manual pick, rejection, frontier and wait paths |
+
+Not touched: formation errors at project-strategy.js:606-616 and model-intelligence.js, so suggested teams do not change; entitlement, capability, band and price gates; legacy strategy bytes.
+
+Coordination:
+- resolveProjectRoute gains one input, admissionActive, default false. With false, every path stays byte-identical. V5 and V6 consult only it.
+- All callers supply it from one reader: readTeamRoute by file and capability; team exec, the service paths at service.js:2667 and 2674, and read-only team routes by file alone, since they are core-owned. Otherwise Architect and hook routes would contradict each other under one contract.
+- V1 to V4 read the file alone, because approval has no hook caller.
+- V6 becomes: a linked Reviewer excludes excludedProviders, already present from slice B; an UNLINKED Reviewer prefers providers outside the strategy's Builder providers while a candidate remains, otherwise the pool stays open, with no denial and no credit.
+
+Findings:
+- Rollback: formation never seats a split team, so V5 removal stores nothing and disabling restores today's routes. Only a split team approved by hand under an active contract persists. After disable, V5 returns All Builders must use one provider, which is ungoverned continuity. team admission disable must name that case and advise a rebuild.
+- Reviewer pool: the stored pool holds only the provider formation reserved. A Codex-written task needs a Claude Reviewer, which enters only if the shared scorer qualifies one (project-router.js:381-385). Unverified against live data; without one the task honestly stops at WAIT_FOR_INDEPENDENT_REVIEW. D must not relax any score to avoid this, per S95.
+- WAIT_FOR_AVAILABLE_PROVIDER stops over-blocking Builders once V5 is gone, which is why B and C must not be activated without D.
+- Documentation: test/team-compatibility.test.js:140 pins the sentence that Reviewers must use a different provider than every Builder. It stays true with the contract inactive, so the document gains the active case rather than losing it. Corrected inventory, observed at cd531a250 with git grep -lE "every Builder|different provider than|reviewer_independence|use one provider" cd531a250 -- "test/*.js": the literal sentence is pinned only in test/team-compatibility.test.js, and 11 test files match that pattern by code including it, so 10 others. The match is a line match of any of those four alternatives in a test/*.js file; it is not a count of files pinning the sentence. The 10 others pin formation or legacy behavior and must stay green unchanged.
+- D also documents that disable can be invoked indirectly, and that the guard and enforcement prevented are operational declarations, not proof (S101).
+
+Acceptance tests, without models:
+| Invariant | Test |
+|---|---|
+| Independence | Active: a Builder-on-Claude team reviews a Codex-written task with Claude when one qualifies; same-provider Reviewer still denied per task; both providers give WAIT_FOR_INDEPENDENT_REVIEW; no qualified candidate gives WAIT_FOR_INDEPENDENT_REVIEW with no fallback |
+| Continuity | Inactive, disabled and corrupt: route and approval byte-identical to cd531a250 across the role catalog, compared in a mktemp copy; two-provider team refused as today; UNLINKED launches run and earn nothing |
+| Activation | Active: a Builder routes to either provider; split team approved and routed; exhausted provider denied or redirected; no eligible provider gives WAIT_FOR_AVAILABLE_PROVIDER; conflicted Reviewer never reaches the original fallback, explicit model or handover |
+| Consistency | For errors, timeouts, corrupt configuration and forged trace payloads, computeTaskState never leaves its three states; ACCEPTED unreachable |
+| Coordination | With one contract state, team route, team exec, service route and team routes agree on the same inputs; a legacy strategy file is byte-identical after a read |
+| Rollback | Enable, approve split, disable: routes return to legacy, disable names the split team |
+
+Planned parts, about 150, 80 and 100 lines, one commit each: D1 router with admissionActive and its callers; D2 approval sites; D3 rollback message and documents. One cross review of the final set. Activation, merge and install stay separately authorized.
 
 ### Implementation slices
 
@@ -810,6 +1900,293 @@ None of this is authorized yet, and no plugin is installed by it.
 
 Excluded from this cut, per S96: T5, advanced OBSERVED implementation, team-builder-codex migration, context optimization, the knowledge Gateway, and reopening R2b. Codex verified credit stays disabled.
 
+### Core-hook decision protocol (S106, V2.2 per S108-S110)
+
+Specified, code not authorized. Line anchors read on feat/router-u2-u5 at 62a9dd6f8 plus 13 uncommitted files. Facts apart from design below. V2 replaces the version at 7e1d69430. V2.1 (S109) corrects three defects found by the recheck of V2 at 8a2944523 and changes nothing else; B3 to B8 keep their approved contracts. Its goal is fewer execution paths: the core decides, and every launch point applies.
+
+Why this exists. Recheck four found four P1 blockers with one cause: the core decides and each launch point reinterprets. Later ledger read errors lose exhaustion (routing-input-cache.js:271, :290). Handovers bypass routeAuthority (register.ts:1103-1137). A qualified UNLINKED route regains credited selection (project-router.js:255-260). A task-bound answer without an excludedProviders array fails open (register.ts:884-894). All full suites were green while these existed.
+
+Review findings at 7e1d69430. An independent review returned NOT_READY with eight specification blockers.
+
+- B1. The matrix lacks ordered predicates: mixed S5 and exhaustion sets match no row, D6 and D8 overlap, and D10b can bypass D9. Resolution: Ordered predicate matrix.
+- B2. Transport rows X1, X2 and C1 conflict with S107 and omit task-marked non-Reviewers. Resolution: Protocol negotiation and no-directive rows.
+- B3. Handover needs failure category, budget, prior target, and a meaning for keep after a finished attempt. Resolution: Handover.
+- B4. Cached restrictions need expiry, stamp and binding on the wire. Resolution: Cached restrictions.
+- B5. The reinterpretation list misses the pacing downgrade, the unmappable Claude model fallback, the gentle-owned bypass, agent enforcement and service candidate checks. Resolution: Reinterpretation sites, with rule A and rows P6 and P7.
+- B6. Inactive legacy output cannot be told from malformed output, so protocol version negotiation is required. Resolution: Protocol negotiation and no-directive rows.
+- B7. Authorship reads every ledger row by adapterId, so operational rows can create false exclusions and mixed traces can satisfy credit. Resolution: Persistence split.
+- B8. Non-Reviewer outcomes and staged activation are undefined. Resolution: Outcomes per role and Coordinated activation.
+
+V2.1 changes (S109). The recheck of V2 at 8a2944523 found NOT_READY with no new structural contradiction and three defects. Each changed row, term or table, and the defect it fixes:
+
+- P8 and the term Exhaustion-unknown (hole 1). A linked Reviewer with an unreadable ledger, a verified cached restriction on codex and qualified {claude-x, codex-y} matched no row before P12, which redirected to claude-x with provisional credit. Exhaustion-unknown is now defined per required provider, so the unreadable source decides whatever is cached on other providers. P8 is unchanged in order and still precedes P12.
+- P13a (new) and P13. P13 is now stated as source unreadable only. P13a, placed before it, denies when the original provider has a known restriction, so no redirect and no keep on a known-restricted provider. This writes down the existing rule that a known restriction on the original provider itself denies.
+- P4 and the terms gentle-owned actor, review semantics and admission-bound (hole 2). A review-* actor with a linked task marker and a known S5 conflict got P4 keep and launched without U3 admission. P4 now excludes admission-bound actors, which go through P5 to P12. P3 stays first.
+- P2 (advisory). It now lists every no-directive state, including transport_error and negotiation_incomplete.
+- Channel states, Cached last valid directive, Effective activation, stage 1 states S1 to S7 and stage 2 rows X1 to X7 (B2). X rows were not exclusive with the role table, X5 had undefined predicates, and X2 denied on the file alone. They are now one ordered two-stage table. Stage 1 gives exactly one local state; stage 2 gives exactly one action.
+- X2 now needs an activation record (S3); a configured file alone is S5 and keeps legacy. X3 stays deny for corrupt (S107 C3), now defined by S2. X4 (S6) and X5 (S4) have exact predicates.
+- Role table and Compatibility. The role table lists the exact rows each set of hook facts selects. The Compatibility sentence now matches X3 to X6.
+- Directive schema, Coordinated activation and the test matrix. The directive carries the stamps projectKey, sessionId, protocolVersion, issuedAt and expiresAt. Activation writes the record. The matrix adds the concrete recheck inputs and state exclusivity.
+- Terms (advisory). task_unreadable is named as a third identity class, and P5 is listed in the role table for Reviewers.
+
+V2.2 changes (S110, with an orchestrator reconciliation of S20 pending Sam's confirmation). Documentation only; B3 to B8 and the order of the rows are unchanged. Rows and terms touched:
+
+- Term admission-bound. It is now exactly the S110 table: a review-* name with a linked task, or a declared review operation (role independentReview or marker kind review) with a linked task, and task_unreadable under the same name or declared operation. The name alone is enough, so omitting the role declaration cannot skip U3 (point 4).
+- P4. It covers only gentle-owned actors that are not admission-bound, still after P3 and subject to every restriction that applies.
+- P5 to P12, and the terms Reviewer and linked Reviewer (A1). They are keyed on admission-bound, not on the declared role, so every admission-bound launch reaches U3 whatever role it declares.
+- P12, plus rows P10 and P11 for gentle-owned actors, and the new row P12g (orchestrator reconciliation of S20 with S108 to S110, pending Sam's confirmation). See Gentle-owned actors under U3.
+- Stage 2 term TR and the role table rows for Reviewers, Builders and gentle-owned actors use the same admission-bound facts.
+- Test matrix. Five cases added.
+
+Reinterpretation sites, all to be removed as decision points:
+
+| Site | Decision the hook makes today |
+|---|---|
+| register.ts:36-45 routeAuthority | Validates continuity, independence and exclusion fields |
+| register.ts:72-85 explicitModelVerdict, :912-920 | Decides whether an explicit Claude model qualifies |
+| register.ts:870-898 admissionRefusal | Infers linked denial and exhaustion from field shapes |
+| register.ts:926-945 | Rejects a selected provider listed as excluded or exhausted |
+| register.ts:1103-1116 nextCandidate | Orders alternates and chooses a replacement |
+| team-exec.js:111-134, :180-215 nextExecRoute and capacity switch | Own acceptance rules over readTeamRoute, with no hook authority check |
+| service.js:2628-2687 routeProjectExecution | Own admission and exhaustion handling |
+| register.ts:9, :102-103, :941 (read at the u2-u5 worktree) | Pacing downgrade: opus becomes sonnet under CONSERVE or CRITICAL, applied by the hook outside the core |
+| register.ts:63-68 claudeModelAlias | Maps a model id to an alias by substring; an id with no alias has no defined result, so the launch may continue on an unmapped model |
+| register.ts:8, :736-740, :935 | Gentle-owned actor names (review-*, jd-*) bypass routing, rewrite and accounting before any restriction is read |
+| check-agent and agent enforcement | Compatibility rules before routing; file and anchor to verify in T0 |
+| service.js candidate checks beyond routeProjectExecution | Service-side candidate validation; anchors to verify in T0 |
+
+Design.
+
+1. One decision function in the core. decideLaunch(facts, evidence) is the only authority. readTeamRoute, team exec and the service route all call it. No caller interprets a route's fields to decide.
+2. One evidence snapshot per decision. Identity, authorship, exhaustion markers, qualification inputs and contract state are read once, before deciding, each with a typed state: ok, absent or unreadable. Optional telemetry can only add information. It cannot remove a restriction, and no later read in the same decision can change it. This closes blocker 1 of recheck four by construction.
+3. Facts in, directive out. The launch point declares facts and never conclusions: role, agent, original provider, explicit model if any, task marker, attempt kind (initial, handover, fallback, retry), and, on a handover, the Handover facts below. The attempt kind changes the inputs, never the rules, so handovers and retries follow the same table. This closes blocker 2 of recheck four by construction.
+4. A closed directive. The core answers one versioned object, kairo.launch-directive/v1, with: action, one of redirect, keep or deny; target provider, model and agent, only on redirect; reasonCode from a closed list; identity state; qualification state; restriction evidence; credit, separately for selection and independence, each none or provisional; and traceClass; plus the stamps projectKey, sessionId, protocolVersion, issuedAt and expiresAt, all set by the core and used by the hook only in rows X4 and X5. Any answer failing the schema, or carrying a combination the matrix does not list, is an invalid directive. The core owns the only list of valid combinations.
+5. One hook applicator. applyDirective(directive, launchInput) is the single path that changes a launch, for every attempt kind: redirect rewrites, keep returns the input unchanged, deny denies. It holds no provider, score, exclusion or exhaustion logic. Ledger and trace writes follow from the directive alone.
+6. Credit stays apart. Credit is computed only by computeTaskState from core-owned evidence, never from a hook-declared field. A hook row is a declaration (S101, S106 rule 5), so the REVIEWED_PENDING_PROVENANCE cap holds and ACCEPTED stays unreachable. The G2 vocabulary applies: admissionActive is effective configuration; ADMITTED is a favorable predicate decision with an identifiable origin; enforcement is separate evidence of whether and how control applied.
+7. Rule A, compatibility rewrites (S108). Gentle AI and check-agent keep their compatibility rules before routing, but such a rule cannot grant credit, skip a confirmed exhaustion, or invalidate the admission of a linked Reviewer. Rows P3 and P4 apply this rule to gentle-owned actors, and P4 never covers an admission-bound actor (Terms, S110); any other compatibility rewrite is covered by the same sentence and is checked in T0.
+
+Ordered predicate matrix (B1). Active contract unless the row says otherwise. The same matrix applies to every attempt kind. First match wins, so each row implicitly carries the negation of every earlier row; the rows are mutually exclusive by order, and every input reaches exactly one row. Derived sets, all computed from the single evidence snapshot:
+
+| Set | Definition | Empty result |
+|---|---|---|
+| qualified | Candidates the shared scorer qualifies for this role. A scorer failure gives qualified empty for non-linked launches and row P9 for linked Reviewers | No candidate |
+| S5-excluded | Qualified candidates excluded by S5 for the linked task. Always empty for non-linked launches | Excludes nothing |
+| confirmed-exhausted | Providers with a confirmed, current restriction, from the snapshot markers or from a verified cached restriction (Cached restrictions) | No restriction |
+| eligible | qualified minus S5-excluded minus confirmed-exhausted | No candidate |
+
+Terms: linked Reviewer means an admission-bound launch with identity linked, whatever role it declares (S110, A1); "Reviewer" in P5 to P12 names the admission policy, not the declared role. Non-linked means every other launch: an UNLINKED launch (identity absent, not_found or invalid), including a review-* actor with such an identity, Builders and other roles. An admission-bound launch with identity task_unreadable is neither: only P5 applies to it. A task marker on a launch that is not admission-bound is recorded and never evaluated for admission or credit. Unrepresentable means condition C: an explicit model or alias the core cannot map to a scored candidate.
+
+Exhaustion-unknown (V2.1), per required provider. A provider's availability is established only by a readable exhaustion source that shows no restriction on it. A restriction removes the provider it names and never shows another provider to be available. The required providers of a linked Reviewer are the providers of the members of qualified minus S5-excluded minus confirmed-exhausted, that is, every candidate the decision could still select. Exhaustion-unknown holds for a linked Reviewer when the exhaustion source is unreadable and that required set is not empty, whatever restrictions are cached on other providers. When the required set is empty, S5 exclusions and known restrictions already decide, through P10 or P11. When the scorer failed, the set is undefined and P9 applies. For a non-linked launch, exhaustion-unknown holds whenever the exhaustion source is unreadable. No row grants admission or provisional credit while any exhaustion read needed for the decision is unreadable: under an unreadable source P12 and P14 are unreachable, and the rows that can still launch (P4, P7, P13) grant no credit.
+
+Gentle-owned actor means an agent named review-* or jd-*. The name is not an authenticated identity and never grants Reviewer credit. Review operation is a fact the launch point declares: role independentReview, or a task marker whose declared kind is review. Admission-bound (S110) means a launch with a task marker, whose identity state in the core snapshot is linked or task_unreadable, and that has either a review-* name or a declared review operation. Equivalently, exactly the S110 table: (a) gentle actor named review-* with a linked task, (b) declared review operation with a linked task, and in both cases an unreadable task identity. An admission-bound launch passes through U3 admission (P5 to P12) before any compatibility exception, whatever role it declares and whether or not it declares a review operation. The review-* name is a conservative signal only: it can add controls (U3, P3, X6), and it never credits a Reviewer, proves S5 independence, grants authority, or alone allows a credited verdict. A review-* actor with identity UNLINKED is not admission-bound and keeps continuity under the existing UNLINKED policy (P3, then P4), with no credit. A gentle-owned actor with no review-* name and no declared review operation is not admission-bound and keeps P4, subject to P3 and X6 and every other restriction that applies.
+
+Task identity unreadable (S110). An unreadable task identity is never read as UNLINKED. Order check: the task_unreadable row P5 (the D9 equivalent) precedes every UNLINKED continuity row, namely P4, P7, P13a, P13, P14, P15 and P16, and every exhaustion-unknown row. P4 carries the negation of admission-bound, so an unreadable identity with a review-* name or declared review operation never reaches P4. P3 alone precedes P5, and it also denies. A task marker whose identity is unreadable on a launch with neither a review-* name nor a declared review operation is not admission-bound, is recorded only and follows its non-admission row.
+
+Gentle-owned actors under U3 (orchestrator reconciliation of S20 with S108 to S110, pending Sam's confirmation). S20 (model-diversification, 2026-10-23) says Kairo must not route gentle-ai actors whose launch contract gentle owns (review-*, review-refuter, jd-judge-a, jd-judge-b, jd-fix-agent), and S108 condition A keeps their compatibility rules but subjects them to authority restrictions. Reconciliation, no new logic: for an admission-bound gentle-owned actor, U3 (P5 to P12) acts only as an admission gate and never as a provider rewrite. If its original provider and model are in the eligible set, the result is keep with the original launch unchanged (row P12g). If they are not, a deny row applies in order: P10 WAIT_FOR_INDEPENDENT_REVIEW when the original is S5-excluded or qualified minus S5-excluded is empty, P11 WAIT_FOR_AVAILABLE_PROVIDER when the original is confirmed-exhausted or otherwise not eligible, P8 and P9 as already ordered. A gentle-owned actor is never redirected. The review-* name never grants credit by itself (S110), and P12g grants none. A launch that is not gentle-owned follows P12 unchanged.
+
+| # | Predicate | Action | reasonCode | Ledger | Trace | Credit |
+|---|---|---|---|---|---|---|
+| P1 | contract_inactive | keep, legacy, envelope only | CONTRACT_INACTIVE | legacy | legacy | none |
+| P2 | no valid directive and no contract_inactive envelope: contract_corrupt, protocol_unsupported, negotiation_incomplete, malformed directive or transport_error (Channel states) | no directive; X1 to X7 decide | ENVELOPE_NO_DIRECTIVE | per X row | per X row | none |
+| P3 | gentle-owned actor, original provider confirmed-exhausted | deny | WAIT_FOR_AVAILABLE_PROVIDER | none | denied | none |
+| P4 | gentle-owned actor, not admission-bound (S110) | keep, unchanged | GENTLE_NAME_CLAIM | none | legacy | none |
+| P5 | admission-bound launch with identity task_unreadable | deny | ADMISSION_UNAVAILABLE | none | denied | none |
+| P6 | linked Reviewer, unrepresentable | deny | MODEL_UNREPRESENTABLE | none | denied | none |
+| P7 | non-linked, unrepresentable, original provider not confirmed-exhausted | keep, unchanged, no silent substitution | MODEL_UNREPRESENTABLE | continuity | continuity | none |
+| P8 | linked Reviewer, exhaustion-unknown (source unreadable, required set not empty) | deny | ADMISSION_UNAVAILABLE | none | denied | none |
+| P9 | linked Reviewer, scorer failed | deny | ELIGIBILITY_FAILURE | none | denied | none |
+| P10 | linked Reviewer, qualified minus S5-excluded is empty; for a gentle-owned actor also when its original provider or model is S5-excluded | deny | WAIT_FOR_INDEPENDENT_REVIEW | none | denied | none |
+| P11 | linked Reviewer, eligible is empty (P3 precedes P11, so a gentle-owned actor whose original provider is confirmed-exhausted is already denied by P3); for a gentle-owned actor, P11 covers the remaining cases where its original provider or model is not in eligible | deny | WAIT_FOR_AVAILABLE_PROVIDER | none | denied | none |
+| P12g | linked Reviewer that is a gentle-owned actor, original provider and model in eligible | keep, unchanged, never redirect (S20 reconciliation) | ROUTED_LINKED | linked, with the original as selected and attempted provider | governed-provisional | none |
+
+P12g credit (S111): credit none is definitive, even when the gentle-owned actor declares a review operation. Review executed, U3 admission, S5 independence and acceptance authority are distinct; P12g establishes admission restrictions only. The governed-provisional state and reasonCode ROUTED_LINKED are kept as they are for now, and T0 must verify (S111 section 3) that no consumer reads either as authorization, independence or positive credit when credit is none. Any consumer granting credit from that state alone is an implementation blocker, not a minor warning.
+| P12 | linked Reviewer, not a gentle-owned actor | redirect to the top eligible candidate, which may equal the original | ROUTED_LINKED | linked, with selected and attempted provider; observed provider only with evidence | governed-provisional | provisional, capped |
+| P13a | non-linked, exhaustion source unreadable, original provider confirmed-exhausted | deny, never redirect | WAIT_FOR_AVAILABLE_PROVIDER | none | denied | none |
+| P13 | non-linked, exhaustion source unreadable | keep, unchanged, no redirect | EXHAUSTION_UNKNOWN | continuity | continuity | none |
+| P14 | non-linked, eligible is not empty | redirect to the top eligible candidate | ROUTED_OPERATIONAL | operational, with selected and attempted provider; observed provider only with evidence | operational | none |
+| P15 | non-linked, original provider not confirmed-exhausted | keep, unchanged | CONTINUITY_KEEP | continuity | continuity | none |
+| P16 | non-linked | deny | WAIT_FOR_AVAILABLE_PROVIDER | none | denied | none |
+
+Order constraints, each satisfied above: contract state rows first (P1, P2, inactive and corrupt as distinct states); P5 task_unreadable before every exhaustion-unknown row (P8, P13a, P13), so it cannot be bypassed; P4 excludes admission-bound actors, so they reach P5 to P12 and the name never skips U3; P5 precedes every UNLINKED continuity row (S110); P12g precedes P12 and applies only to gentle-owned actors, which are never redirected; P6 and P7 for condition C before any linked or non-linked routing row; linked rows P8 to P12 before non-linked rows P13a to P16; P8 before P9 to P12, and P8, P13a and P13 before every redirect row (P12, P14), so an unreadable exhaustion source never reaches a redirect. Mixed case: when qualified minus S5-excluded is empty, P10 gives WAIT_FOR_INDEPENDENT_REVIEW; otherwise, when eligible is empty because of exhaustion, P11 gives WAIT_FOR_AVAILABLE_PROVIDER. Condition C holds as P6 and P7: for a linked Reviewer, deny when eligibility cannot be evaluated; for UNLINKED, keep the original launch only if no known hard restriction contradicts it, and otherwise fall to P14 or P16. A manual pick or explicit model is a fact, not a bypass: under P12 and P14 it must pass as any candidate.
+
+Unreadable exhaustion (S107, carried over). Markers live in one launch ledger file, so a failed read reveals nothing about any single provider and cannot name an affected provider. A known restriction has two sources, both conservative: the snapshot of the same decision, and a verified cached restriction. A restriction can only be added by these sources, never lifted. This does not stop all Builders on a temporary EIO: P13 accepts one launch attempt on a possibly exhausted provider, recorded as attempted with reason EXHAUSTION_UNKNOWN and never described as admitted; P13a denies when the original provider itself has a known restriction. This replaces the unreleased behavior in the uncommitted diff, which denies every launch when the ledger is unreadable. P8 keeps the S107 D10b rule for linked Reviewers, per required provider: a known restriction on one provider never shows that another is available, so with an unreadable source a linked Reviewer is denied ADMISSION_UNAVAILABLE even when a verified cached restriction exists on another provider, with no redirect and no provisional credit.
+
+Protocol negotiation and no-directive rows (B2, B6, V2.1). The launch point sends the protocol versions it supports with every request. The core answers a valid kairo.launch-directive/v1 directive, or an envelope stating contract_inactive, or an envelope stating contract_corrupt or protocol_unsupported. contract_inactive comes only from an explicit core envelope. It is never inferred from a transport error, a timeout, a crash, a non-zero exit, malformed output, or an older core rejecting the flag as Unknown option. Only P1 yields legacy by itself.
+
+Channel states. Each reply is classified once, first match wins, so the states are exclusive and exhaustive:
+
+| # | Channel state | Definition | Route |
+|---|---|---|---|
+| H1 | transport_error | No reply obtained: timeout, crash, non-zero exit or no output | P2 |
+| H2 | malformed | A reply that cannot be parsed, fails the schema, or carries a directive combination the matrix does not list | P2 |
+| H3 | protocol_unsupported | An older core rejecting the flag (Unknown option), or an envelope stating protocol_unsupported | P2 |
+| H4 | negotiation_incomplete | A well-formed envelope that names no negotiated version, or a version the launch point did not offer | P2 |
+| H5 | envelope_corrupt | An envelope stating contract_corrupt | P2 |
+| H6 | envelope_inactive | An envelope stating contract_inactive | P1 |
+| H7 | valid_directive | A schema-valid kairo.launch-directive/v1 directive | P3 to P16 |
+
+A malformed or schema-invalid directive (H2) is treated exactly as no valid directive. It is never permission.
+
+Cached last valid directive (S107 C4). Valid means a schema-valid kairo.launch-directive/v1 returned by the core, whose projectKey equals the key the hook derives from the canonical project location, whose sessionId equals the launch's session, and which records its protocolVersion. Current means now is before the expiresAt the core stamped in it; the hook never sets or extends that value. Anything else is not valid and current. The hook keeps it only in its existing per-session state, and where it has none the cache is absent. It can justify a conservative denial and never admission.
+
+Effective activation. The canonical contract file alone is configuration. Its existence, or enabled true, does not show that the hook, team exec and the service route all support the protocol. Effective activation is the file plus an activation record in the same canonical contract: schema-valid, with a protocolVersion that includes kairo.launch-directive/v1 and a consumer set that includes the hook. The core writes it only after the coordinated activation gate passes (below) and clears it when the gate stops passing. The hook only reads it, writes nothing and adds no routing logic. A forged record can only over-restrict (same limit as Security conditions). Until the record exists the contract is configured but not effective and every path stays legacy. Open point: whether the existing contract schema can carry this record without a new file or service is unproven, and T0 must check it. If it cannot, the hook cannot tell S3 from S5 below and would have to treat every enabled file as not effective, so no denial would come from the file alone and only S4 and S6 would remain. That is a product decision, not decided here.
+
+Stage 1, local effective state. It runs when row P2 applies: no valid directive and no contract_inactive envelope. The hook reads the canonical file itself in this decision, never a cached copy, so "current" for the file means read in this decision. File states: absent (ENOENT only); corrupt (present but any other read error, or failing the schema); disabled (schema-valid, enabled false); enabled-effective (schema-valid, enabled true, valid activation record); enabled-not-effective (schema-valid, enabled true, activation record missing or invalid). First match wins:
+
+| # | State | Predicate |
+|---|---|---|
+| S1 | DISABLED | File disabled and the channel is not H5 |
+| S2 | CORRUPT | Channel is H5, or file corrupt |
+| S3 | ACTIVE_FILE | File enabled-effective |
+| S4 | CONFLICT | File enabled-not-effective, and the cached directive is valid and current |
+| S5 | CONFIGURED_ONLY | File enabled-not-effective, and the cached directive is absent or not current |
+| S6 | ACTIVE_CACHED | File absent, and the cached directive is valid and current |
+| S7 | NO_EVIDENCE | File absent, and the cached directive is absent or not current |
+
+Corrupt is never disabled: S2 precedes S3 and a disabled file with an H5 envelope is S2, because only a consistent, valid disablement may drop a restriction. Channel states other than H5 do not change the state, since they carry no information about the contract.
+
+Stage 2, transport rows. They use only facts the hook has and make no provider or score decision. TR (task-marked Reviewer) means a task marker is present and the launch has either a review-* name or a declared review operation (Terms), the same admission-bound facts the hook has, minus the identity state it cannot know. K means the original provider has a known confirmed restriction: a verified cached restriction (Cached restrictions) before its stored expiresAt. The hook cannot know identity state without a directive, so a TR is treated the same whether the core would link it, find it UNLINKED or find it unreadable. First match wins:
+
+| # | Predicate | Action | Trace |
+|---|---|---|---|
+| X1 | S1, any role, any marker, any K | keep, legacy, no credit | absent, not_prevented |
+| X2 | TR and S3 | deny ADMISSION_UNAVAILABLE | denied; never claims the core evaluated the task |
+| X3 | TR and S2 | deny ADMISSION_STATE_UNKNOWN | denied; same wording |
+| X4 | TR and S6 | deny ADMISSION_STATE_UNKNOWN | denied; same wording |
+| X5 | TR and S4 | deny ADMISSION_STATE_UNKNOWN | denied; same wording |
+| X6 | K | deny WAIT_FOR_AVAILABLE_PROVIDER, never redirect | denied |
+| X7 | everything else, including every launch in S5 or S7, every non-TR, and every TR in S1 | keep, unchanged, no credit | invalid or absent, not_prevented, no selected fields |
+
+Precedence. Stage 1 runs before stage 2. X1 is the only row that may drop a known confirmed restriction, because a valid, current, explicit disablement makes the contract inactive and S100 limits exhaustion denial to an active contract. X2 to X5 precede X6, so a TR with K gets an admission denial; both deny and neither redirects. X6 precedes X7. Every input reaches exactly one stage 1 state and then exactly one stage 2 row. No transport row other than X1 may drop a known confirmed restriction.
+
+Precedence against S107. X1 to X5 and X7 reproduce S107 C1 to C6 in order with the same results, with X6 added for the S107 sentence that unmarked launches keep continuity except hard restrictions known locally. Changes forced by S109: X2 now needs the activation record, because S109 says the file alone does not show every consumer ready and S108 requires compatibility until they are; a configured-only file falls to X7. A corrupt file stays a denial for a TR (S107 C3, S109 "archivo corrupto no equivale a contrato desactivado"). X5 no longer reads "other contradictory evidence": it is exactly S4 for a TR. The old X1 (older core, keep unchanged) no longer overrides S107 for a TR, because an older core is H3 and goes through stage 1. The old X2 and X3 covered only no marker and independentReview, so Builders and other roles reach X6 and X7 explicitly.
+
+Security conditions, all required. Origin: the hook reads the contract only from the canonical project location, never from a path in the prompt. TTL: a cached state expires, in both directions. Isolation: cached state is bound at least to project and session. No positive authority: cached state can only justify a conservative denial, never admission or independence. Valid disablement: a current, intact, explicit disablement outranks an earlier active state. No added infrastructure: no second database or state service. Boundary: this check does not authenticate a process sharing the user's permissions. Scope: this logic exists only when no valid directive exists and is not a second Router; with a valid directive it never runs.
+
+Feasibility, not verified: the canonical path comes from admissionContractPath, which derives a project key in the core. The hook can compute it only if it reproduces HARNESS_HOME resolution, root canonicalization, the worktree commondir, and the SHA-256 key. A cwd approximation is unsafe, because a different worktree or symlinked root yields a different key, so it would read another project's state. The hook may also lack the imports its sandbox allows, or a file API for that location. T0 must prove the exact derivation, or prove it impossible. If it cannot, a user decision is needed before T2.
+
+Rule 6 of S106 governs the trace: prevented is written only for a denial the host applied; a launch that ran is never described as prevented.
+
+Handover (B3). Attempt identity and failure are recorded for every attempt: executionId, attempt number, failure category, and the provider and model that failed. Outcomes:
+
+| Scenario | Behavior |
+|---|---|
+| Reviewer, contract inactive | Legacy handover, unchanged |
+| Reviewer, contract active, linked or UNLINKED | No automatic handover. A failure ends the attempt, recording the fields above, with no replacement launch |
+| Reviewer relaunched manually | A new evaluation through decideLaunch with a new executionId |
+| Builder and other roles | Keep the role's existing handover policy, but every replacement goes through decideLaunch with attempt kind handover and the facts: prior provider and model, failure category, attempt number, and the role's existing handover budget |
+| Confirmed exhausted provider | Never selected automatically, for any role |
+
+On a handover attempt, keep means no replacement launch. It never re-runs a finished attempt. This does not remove the ability to change provider: a Reviewer first selected by Kairo may be run again later with another provider by an explicit relaunch. What is removed is the automatic chain of replacements after a failure. The budget is the role's existing one; V2 adds no new budget or limit.
+
+Cached restrictions (B4, condition B). A cached restriction travels on the wire as a hook-declared fact with this schema:
+
+| Field | Content |
+|---|---|
+| origin | Directive id and protocol version that produced it |
+| projectKey | Canonical project key |
+| sessionId | Session it was observed in |
+| provider | Restricted provider |
+| kind | Restriction kind, for example confirmed exhaustion |
+| confirmedAt | When the core confirmed it |
+| expiresAt | Taken from the core marker's own expiry, never set by the hook |
+| state | confirmed or expired |
+
+A cached restriction can only restrict. The core accepts it only when its expiry verifies against core data, meaning origin and expiresAt match a core marker or directive. A hook value without a core-verifiable expiry is ignored as authority for continued restriction beyond the same decision, and it never grants anything. While the core is unreachable the hook honors a record only until its stored expiresAt, copied from the last valid directive, and never extends it; a forged record can only over-restrict.
+
+Persistence split (B7). The kind vocabulary (routing-trace.js:50-55) needs operational and continuity, which today coerce to absent. Rows split into two classes. Operational launch rows (operational, continuity, legacy) record the provider requested or operationally selected, the launch attempted, and the provider effectively observed when evidence exists; the directive's provider is never recorded as the provider that ran. Evidence rows (linked, governed-provisional) are the only rows valid for authorship, admission and independence. The authorship reader and computeTaskState read only evidence rows, so an operational row can never create an authorship exclusion. Operational rows must not map to governed (routing-trace.js:57-65) and feed no credit (task-governance.js:115-122). Credit requires one consistent trace for the attempt: a row mixing operational and evidence fields cannot satisfy credit. Distribution and account samples read the ledger (launch-ledger.js:355-375), and today continuity writes no row. No row grants S5 credit by itself.
+
+Outcomes per role (B8, V2.2). Contract inactive means P1 for every row below. With a valid directive the rows follow the core's identity state. With no valid directive the hook knows only its facts, and each fact set selects exactly the X rows listed, first match wins. Rows 1 to 3 apply to non-gentle-owned launches only (S111); gentle-owned launches use the last two rows. No row outcome changes.
+
+| Role and hook facts | Valid directive | No valid directive | Credit | Handover |
+|---|---|---|---|---|
+| Non-gentle-owned admission-bound launch (review-* name or declared review operation, with task marker) | linked or task_unreadable: P5, P6, P8 to P12; UNLINKED: P7, P13a, P13 to P16 | X1 to X7 (TR) | provisional, capped, only on P12 and S5 | none |
+| Non-gentle-owned Reviewer role without task marker | P7, P13a, P13 to P16 | X1, X6, X7 | none | none |
+| Non-gentle-owned Builder and other roles, any marker not admission-bound | P7, P13a, P13 to P16 | X1, X6, X7 | none | role policy via decideLaunch |
+| gentle-owned actor, review-* name or declared review operation, and task marker (admission-bound when identity is linked or task_unreadable) | admission-bound: P3, then P5, P6, P8 to P11, P12g (gate only, never redirect); otherwise P3, P4 | X1 to X7 (TR) | none, including P12g (the name never credits) | not applicable |
+| gentle-owned actor, not admission-bound (no review-* name and no declared review operation, or no task marker, or UNLINKED) | P3, P4 | X1, X6, X7 | none | not applicable |
+
+Coordinated activation (B8). The contract becomes effective only when the contract file is enabled and every relevant consumer (hook, team exec, service route) reports support for kairo.launch-directive/v1. Until then the core answers contract_inactive with a detail naming the pending consumers, and every path stays legacy. No intermediate state grants authority: a partial activation is the inactive state. The gate passing is what makes the core write the activation record (Effective activation); the file alone never does. A consumer that falsely claims support enables enforcement, which only restricts; a consumer that falsely claims none leaves the legacy behavior, the same limit as the existing capability flag (routing-input-cache.js:171-180).
+
+Compatibility. With the contract inactive (P1), disabled (X1), configured but not effective (S5), or without evidence (S7) every path stays byte-identical to legacy, shown by the route and approval differentials against cd531a250, except that confirmed restrictions follow X6 in every no-directive state other than disabled. A corrupt contract (S2) is not disabled: it is legacy only for launches that are not a TR and have no K, and a TR is denied by X3. X2 to X6 are the only no-directive departures from legacy. A hook without the capability flag activates nothing (routing-input-cache.js:171-180). Older hook behavior against this core is not verified beyond that, and the matrix covers it.
+
+Test matrix.
+
+- One data table, the rows P1 to P16 with P13a, the channel states H1 to H7, the states S1 to S7 and the rows X1 to X7, crossed with attempt kinds initial, handover, fallback and retry, and with consumers hook, team exec and service. Core and launch points read this same table, so no answer is copied by hand.
+- Each case runs the real core from this tree's bin/kairo.js in an isolated HOME and HARNESS_HOME, and asserts at the real launch point: the input reaching the host launch, spawn, or deps.startRun. It also asserts the ledger, the trace and computeTaskState. No model is launched and no active session is touched.
+- Forged and malformed answers come from mutating real directives, for X rows and invalid combinations; protocol_unsupported, contract_corrupt and transport_error are separate cases, and inactive is never produced by any of them.
+- Evidence faults are injected per read: every reader failing at every position, which is the class that found blocker 1 of recheck four. Also a failed read combined with a known restriction, and with none, per role.
+- X1 to X7 run in order against a real canonical file, including an enabled false file over a cached active state, a cached state from another project or session, an expired cached state, and a task-marked Builder.
+- Mixed sets: S5-excluded and confirmed-exhausted together, checking P10 before P11.
+- The recheck inputs of V2.1: a linked Reviewer with an unreadable ledger, a verified cached restriction on codex and qualified {claude-x, codex-y} gives P8 and no credit; a gentle-owned review-* actor with a task marker and a known S5 conflict gives P5 to P12 and never P4; a gentle-owned actor with a task marker and no directive gives X1 to X7 by its facts; an older core with an enabled file that has no activation record, a task-marked Reviewer and consumers not ready gives S5 and X7.
+- The S110 cases (V2.2), each run through the real core with a healthy ledger unless stated:
+  - review-* name, linked task marker, no declared review operation: reaches P5 to P12 and never P4. As a gentle-owned actor it gets P12g when its original is eligible and P10 or P11 when it is not; it is never redirected and never credited.
+  - review-* name with identity UNLINKED: P3, then P4, keep with no credit.
+  - review-* name with task identity unreadable: P5 denies ADMISSION_UNAVAILABLE, never P4 and never an UNLINKED row.
+  - gentle-owned actor with no review-* name and no declared review operation, with or without a task marker: P4, subject to P3 and X6.
+  - non-gentle launch with role Builder (not independentReview) and marker kind review, identity linked: admission-bound, reaches P5 to P12 and gets P12 (redirect) when eligible, or P10 and P11 otherwise.
+  - S20 reconciliation: review-* actor, linked, original provider S5-excluded gives P10; original eligible gives P12g keep with the launch unchanged; original confirmed-exhausted gives P3.
+- Exclusivity: every combination of channel state, file state, cached state, TR and K reaches exactly one S state and one X row; every no-directive reply, including a malformed directive and a truncated negotiation, never produces permission or a credit.
+- Persistence: an operational row never creates an authorship exclusion, and a mixed trace never earns credit.
+- Invariants across the whole matrix: no row grants admission or credit while an exhaustion read needed for the decision is unreadable; nothing runs on a denied row; a confirmed exhausted provider never runs, except under X1; no linked launch without a qualified admissible candidate; no credit on any row except P12, and never above REVIEWED_PENDING_PROVENANCE; no row claims prevented unless a denial was applied; one action per input.
+
+Harness feasibility, observed. The plugin test sandbox allows only relative imports and claude-code, and register.test.ts mocks process.run, so a plugin test cannot spawn the core. Probed: register.ts does not load under plain node --experimental-strip-types, because pane.ts imports claude-code at runtime and imports use no file extension. A Node test therefore needs a module resolver and a minimal stub of claude-code (atom, read, update) and of the injected host object. This is unproven and is the first task. If it fails, the fallback is a Node test that generates the core answers into a file the plugin tests read, with a test that fails on any difference; this keeps real core answers but tests the host stub less, and would need a user decision.
+
+Recheck closure criteria (S108, S109). The V2.1 recheck is limited to the three S109 defects, the concrete inputs that reproduced them, and the intersections of their rows. It closes only when all hold:
+
+- "Las ocho deficiencias identificadas deben estar resueltas o explícitamente fuera del alcance con una razón comprobable."
+- "Cada decisión debe producir una única acción para las mismas entradas."
+- "No pueden existir estados intermedios que otorguen autoridad."
+- "La activación debe preservar compatibilidad hasta que todos los consumidores relevantes estén preparados."
+
+A new structural contradiction leads to reducing the scope of the protocol, not to a third rewrite; a further minor specification defect is assessed for impact with no automatic correction round (S109). The recheck uses one independent eligible Reviewer within current limits, with no frontier model forced (S108).
+
+Implementation order. Design status: PROTOCOL_DESIGN_CLOSED, subject to the structural readback of the S111 fixes. Per S111, T0 is authorized once that readback passes, with a strictly experimental scope (verbatim from S111 section 4): "1. Construir un arnés aislado que invoque el core real, sin modelos. 2. Confirmar que puede capturar la salida y los errores sin modificar el checkout activo. 3. Probar inicialmente los escenarios D2 y D6 previstos. 4. Verificar cómo se resuelven la raíz canónica, `HARNESS_HOME`, el `commondir` del worktree y la identidad del proyecto. 5. Comprobar si el esquema permite representar la versión del protocolo, los sellos y el estado de activación sin atribuir crédito accidental." Fixture rule (S111): decideLaunch and kairo.launch-directive/v1 are not implemented, so T0 demonstrates harness feasibility and must not claim the core already produces directives of this protocol; any simulated directive is identified explicitly as a fixture and is not accepted as proof of real enforcement. T0 also carries the P12g check above (no consumer reads governed-provisional or ROUTED_LINKED as authorization, independence or positive credit when credit is none; a consumer granting credit from that state alone is an implementation blocker). Expected report: T0_PASS or T0_BLOCKED with evidence. T1 to T4 are not authorized, and the 13 uncommitted files in the worktree stay untouched. The earlier T0 outline (rows P1, P10, the canonical contract read and the activation record, for S1 to S7 and X1 to X7, with the path derivation above, no product change) stays a candidate scope only where it fits S111 section 4. When T1 to T4 are authorized: T1 decideLaunch and the evidence snapshot in the core, wired to the service and team exec. T2 directive output and applyDirective in the hook, removing the sites above. T3 trace vocabulary, ledger rows and the persistence split, which touches routing-trace.js, task-governance.js and the authorship reader. T4 the full matrix and the coordinated activation check. Each is its own commit and recheck against this matrix, not a sweep. The 13 uncommitted files stay intact until the user decides how they feed T1 and T2.
+
+T0 result and T1 inputs (S112). T0_PASS_HARNESS_ONLY: the isolated harness runs the real core, D2 and D6 pass, canonical identity passes from the core and is partial from the hook (T2), and the directive and persistence schema are partial (T1/T3). Activation source is the core: kairo team admission status --json when needed; the directive carries activation in the normal flow, with no second status query per launch when a valid complete answer exists; transport failures follow OD-C1 and give no positive authority from cache. Task identity and ledger evidence resolve through one canonical project derived from the real commondir, with isolation tests across different repositories and correlation tests across worktrees of one repository, and no automatic migration or merging of existing records. T0 tests are separated from npm test and get an explicit command. T1 must not modify register.ts. T2-T4 are not authorized. Path note: register.ts lives at integrations/claude-code/kairo-router/hooks/register.ts (there is no src/ directory); S105 keeps the earlier src/register.ts string only because it quotes Sam verbatim.
+
+#### Known-reviewer snapshot (S114), approved per S115, reviewed inactive per S116
+
+Status. T2 remains T2_IMPLEMENTED_INACTIVE and is not accepted. The focused recheck of 8d1a95378 returned PASS (Sonnet, L92). The full-suite failure (4902/4903, test/claude-hooks.test.js, test 'team prompt-context CLI ... fails open without it', which passed alone) stays recorded as an unattributed intermittent failure until a final satisfactory validation. Nothing below is implemented, and S114 does not authorize implementing it.
+
+Why the existing source cannot be reused. The approved team strategy persists at ~/.harness/sessions/<projectKey>/project-strategy.json (src/global/team/project-strategy-store.js:21-23) and the routing input cache at the same sessions/<projectKey>/ directory (src/global/team/routing-input-cache.js:36-37). projectKey is projectKeyForPath, a SHA-256 of the lowercased realpath of the commondir parent (T0). The hook cannot compute it (no realpath or crypto in its sandbox, T0 finding), and S112 2A forbids the hook from computing project location or interpreting configuration files. Since 8d1a95378 the hook receives projectKey from the core (team admission status --launch-protocol) once per session, so on a first launch with the core unreachable it has no key and cannot locate the existing strategy. .kairo/roles.json is a role catalog, not the approved team: it has no version, no approval link and no expiry, and it may be absent in linked worktrees. Conclusion: the persisted strategy cannot be read reliably by the hook during a core outage on a first launch, so a minimal core-generated snapshot is needed and, per S114, must be specified before any implementation.
+
+Minimal contract. File kairo.reviewer-snapshot/v1, written only by the core, atomically (temp file in the same directory, then rename). Fields, and nothing else (no providers, models, scores or credit):
+- schema: "kairo.reviewer-snapshot/v1".
+- projectKey: the core's canonical key.
+- roots: the exact absolute paths the core observed for this canonical project (main checkout toplevel and each known linked worktree toplevel, as the core resolved them). The hook matches its launch cwd by exact string or by exact path prefix at a directory boundary (/a/repo matches /a/repo and /a/repo/x, never /a/repo2). The hook never computes realpath or hashes.
+- approvalRef: the approved strategy's approvedAt, and its id if present.
+- reviewers: agent names whose approved role is a Reviewer or independentReview role.
+- admissionEffective: whether the admission contract was effective (activation record) at write time.
+- issuedAt and expiresAt.
+
+Location (proposal). One fixed file the hook can open without computing a key: <HARNESS_HOME or HOME>/.harness/reviewer-snapshots.json, holding one entry per projectKey (alternative: the plugin data directory). Requirement: the hook resolves HARNESS_HOME and HOME exactly the way it already does for its other reads (env get). If that resolution is uncertain inside the hook sandbox, it is a T0-style feasibility item to prove before implementation.
+
+Lifecycle.
+- Written on team approval, on admission enable or disable, and on activation record changes.
+- Refreshed by every successful core route answer for the project. Rewrite only when content changes. expiresAt is never extended merely because the snapshot was read, consistent with S113.
+- Default validity proposal: 24 hours (a value for Sam to confirm).
+- On explicit disablement the entry is removed or marked admissionEffective false.
+- Never written for a project that never enabled admission.
+
+Hook use (restrict-only). Consulted only when there is no valid directive and the core is unreachable (the X rows). The hook denies ADMISSION_STATE_UNKNOWN only when all hold: the launch cwd matches exactly one entry's roots, the entry is not expired, admissionEffective is true, the task marker is present, and the agent name is in reviewers. Other cases:
+- review-* with a task marker keeps the existing deny.
+- Builder and other roles keep continuity without credit.
+- Any doubt (no match, multiple matches, expired, unreadable, malformed, admissionEffective false) gives X7, and the hook records it as incomplete coverage with a distinct trace reason, never as a successful denial.
+- Explicit valid disablement keeps legacy behavior (S107 C1 wins).
+- The snapshot never grants selection, independence or acceptance, and the agent name never credits a provider.
+
+Threat note. A forged or stale snapshot can only over-restrict a Reviewer launch in a project whose roots it names, or fail to restrict (X7). It cannot admit or credit. The same-user process boundary is unchanged.
+
+Test plan required by S114. Each case asserts whether a host launch actually happened: first launch (no session key), core down, wrong project (cwd of another repository, and a path-prefix sibling such as /a/repo versus /a/repo2), stale (expired) snapshot, contract disabled, plus Builder continuity and unknown-role X7.
+
+Approved values (S115). Validity: 24 hours maximum; the TTL starts when the core generates valid evidence, never when the hook reads the file; an approval change or explicit disablement updates or invalidates the entry; the hook never renews it; an expired entry is no authority to deny and never a positive authorization. Location: <HARNESS_HOME || HOME>/.harness/reviewer-snapshots.json with one entry per projectKey and no additional database; concurrent writes must be serialized or conflicts detected without losing other projects' entries (atomic rename alone does not prevent lost updates); the hook uses the core's HARNESS_HOME precedence and never guesses a project from a partial directory match. Unknown worktree: a worktree the core does not yet know gives X7 continuity without credit, REVIEWER_SNAPSHOT_COVERAGE_INCOMPLETE is recorded, and no claim is made that U3 protected the launch; this is a temporary accepted coverage degradation, not an accredited bypass, and registering new worktree roots is required before raising operational authority.
+
+Renewal policy (S116, approved). A live identical entry is not rewritten. A missing entry is created, and an expired entry is regenerated, only from new core evidence. A change of approval, team or activation updates the entry with new evidence. A hook read never renews. A failed update never extends the previous validity. The TTL stays at 24 hours maximum. Enabling or disabling admission updates or invalidates the snapshot within that same successful operation, never through a later query. The residual lock race and the git call without a timeout are recorded robustness debt and do not block T3, because the snapshot grants no permission and no credit.
+
+Debt status. Routing cache TTL and schema validation in team exec fall under evidence freshness in design point 2, so T1 absorbs them. G2 is resolved by the credit and trace rules once T3 lands, and stays open until then. The why text comparison stays as test debt. The statusline.test.js flake stays registered and unexplained.
+
+
 ## Tasks
 
 - T1 | S8, S11, S24, S26, S27-S30, S31-S53, A2 | none | delegated Explorer plus Test Repro Runner | complete the override inventory and measure which floor rejects each Builder candidate. Acceptance: every inventory row re-verified at its path and new rows added; a table gives each of the 8 Builder candidates its rejecting gate, floor, required value, actual value and verdict (miscalibrated or genuinely below); proposed task limits with evidence; no code changed; override and frontier exception paths are checked for governance bypass, with findings; the escalation budget is checked against repeated attempts; the user validates the T1 result before any code change; output includes an eligibility matrix by task type and observable subscription consumption, with unknown kept as unknown; the pilot runs only after automatic refresh is isolated and the user approves. Superseded: local model evaluation is no longer part of the T1 acceptance (S50). | done, validated by the user (S59) | none
@@ -827,7 +2204,18 @@ Excluded from this cut, per S96: T5, advanced OBSERVED implementation, team-buil
 
 Risk note: T4, T6 and T7 touch item 3 (contracts others consume); T4 also item 1 (persisted format); T6 item 5 (delivery path of every delegation). These need an independent verifier. T5 touches item 3 and item 2 style guard behavior through quality floors; verify independently. Forecast exceeds 400 authored lines; apply ask-on-risk before the second slice.
 - T-U2U5 | S1, S5, S14, S23, S85, S91-S93, S96 | U1 | inline reading, delegated write | coordinated U2 to U5 cut per the section U2 to U5 implementable specification. Where they differ, its acceptance criteria replace the T3 line (S92 already superseded missing identity and the still-active team-wide checks) and the T4 rebuild sentence (finding F-C). | specified, implementation not authorized; OD-U-1 to OD-U-4 open | none
-- T-U2U5-A | S85, S92, S96, S97 | U1 | delegated, because the orchestrator never writes | slice A, authorship reader in worktree agentic-harness-worktrees/u2-u5. Acceptance: criterion 1 of the section; reads only; no command, route, hook, verdict or credit changes. | authorized, pending | none
+- T-U2U5-A | S85, S92, S96, S97 | U1 | delegated, because the orchestrator never writes | slice A, authorship reader in worktree agentic-harness-worktrees/u2-u5. Acceptance: criterion 1 of the section; reads only; no command, route, hook, verdict or credit changes. | done in worktree, not merged, native review declined by the user | 2376769ff on feat/router-u2-u5
+- T-U2U5-B | S5, S14, S23, S85, S92, S96-S99 | T-U2U5-A | delegated, because the orchestrator never writes | slice B in worktree agentic-harness-worktrees/u2-u5. Global vetoes stay, the contract stays inactive, hooks unchanged. Expected state B_IMPLEMENTED_INACTIVE. | B_IMPLEMENTED_INACTIVE, cross review passed, not merged, not accepted | 6c36dd202, 3aa28b9f9 on feat/router-u2-u5
+- T-U2U5-C | S5, S14, S23, S85, S92, S96-S100 | T-U2U5-B | delegated, because the orchestrator never writes | slice C in worktree agentic-harness-worktrees/u2-u5. Contract inactive, plugin not installed, not merged. Expected state C_IMPLEMENTED_INACTIVE. | C_IMPLEMENTED_INACTIVE, cross review run, not merged, not accepted | 1c523ee39, 8d2cbd811, 091093ddd, a293ef319, 42b775d4e, 0cc87f029, cd531a250 on feat/router-u2-u5
+- T-U2U5-D | S1, S5, S14, S92, S95-S104 | T-U2U5-C | delegated, because the orchestrator never writes | slice D per the section Slice D contract (S101). Contract inactive by default. | BLOCKED, not accepted, contract inactive, not merged | 6174cf8ed, 21019189b, 1d518ff78, 62a9dd6f8 on feat/router-u2-u5, plus a second correction left uncommitted in the worktree on top of 62a9dd6f8 because local commit was authorized only after validation; the third correction, still uncommitted on top of 62a9dd6f8, now holds 10 files (595 added, 58 deleted); status stays BLOCKED per S104
+- T-CORE-HOOK | S104-S119 | T-U2U5-D | delegated, because the orchestrator never writes | Core-hook decision protocol V2.2 per the section of that name, tasks T0 to T4. | PROTOCOL_DESIGN_CLOSED pending structural readback per S111; T0 authorized; T1-T4 not authorized | none
+- T-CORE-HOOK-T0 | S106-S112 | T-CORE-HOOK | delegated, because the orchestrator never writes | isolated experimental harness per S111 section 4; result T0_PASS or T0_BLOCKED | T0_PASS_HARNESS_ONLY per S112; 19/19 harness tests, rerun by orchestrator 19/19; hook canonical identity partial (T2); directive and persistence schema partial (T1/T3) | 748c243f0 on feat/core-hook-t0
+- T-CORE-HOOK-T1 | S106-S112 | T-CORE-HOOK-T0 | delegated, because the orchestrator never writes | decideLaunch and kairo.launch-directive/v1 in the core per S112 section 3, task identity via commondir per S112 2B, harness test separation per S112 2C, in worktree agentic-harness-worktrees/core-hook-t1 on feat/core-hook-t1 | T1_PASS: independent verification (Codex gpt-6.1-sol) FAIL with four blockers at 55be28f6f (shallow directive validator; P12g by provider only; service substituted model; unverified cached restriction); one correction batch da4056085; focused recheck (Sonnet) PASS on all four plus canonical task listing and exact exec deny assertion; npm test 4822 pass; test/core-hook 138/138; test:core-hook 19/19; legacy differential 270/270 identical vs 62a9dd6f8 | 748c243f0..da4056085 on feat/core-hook-t1 (9 commits)
+- T-CORE-HOOK-T2 | S106-S114 | T-CORE-HOOK-T1 | delegated, because the orchestrator never writes | hook applyDirective, X1-X7 and protocol negotiation per S113 section 2, harness scratch cleanup, directive bound to project, session and attempt, in worktree agentic-harness-worktrees/core-hook-t2 on feat/core-hook-t2 from da4056085; expected T2_IMPLEMENTED_INACTIVE | T2_REVIEWED_INACTIVE_WITH_KNOWN_GAP per S115 (first launch of a known Reviewer with core unreachable not yet protected); T2_IMPLEMENTED_INACTIVE: protocol off by default (register(on, { launchProtocol: true })); cross-review (Codex gpt-6.1-sol) FAIL at b057038fa with five blockers (declared Reviewer escaped OD-C1 on transport failure; first foreign directive set the project binding; schema-valid target edit applied; freshness used pre-request clock; --launch-protocol silently accepted on admission disable); one correction batch 8d1a95378; focused recheck (Sonnet) PASS on all five plus intersections; npm test 4902/4903 (one load flake in test/claude-hooks.test.js that passes alone); test/core-hook 217/217; test:core-hook 19/19; plugin tests 488/488 | da4056085..8d1a95378 on feat/core-hook-t2 (7 commits)
+- T-CORE-HOOK-SNAPSHOT | S114-S115 | T-CORE-HOOK-T2 | delegated, because the orchestrator never writes | kairo.reviewer-snapshot/v1 core writer with serialized writes and hook reader, protocol inactive, in worktree agentic-harness-worktrees/core-hook-snapshot on feat/core-hook-snapshot from 8d1a95378; focused independent review | SNAPSHOT_REVIEWED_INACTIVE per S116: launchProtocol off by default; known Reviewer with current effective snapshot denied ADMISSION_STATE_UNKNOWN with core down (0 launches); other project, sibling prefix, expired, corrupt, ambiguous, unknown worktree give X7 with REVIEWER_SNAPSHOT_COVERAGE_INCOMPLETE; independent review (Sonnet) PASS, no blockers; 12 concurrent writers x 30 rounds lost no entry; legacy byte-identical and no snapshot written for projects without admission; npm test 4938/4940 (known readonly sandbox flake, 10/10 alone); test/core-hook 254/254; test:core-hook 19/19; plugin 494/494 | 77f72eb1f, 05c51addb, fdadabeb6 on feat/core-hook-snapshot
+- T-CORE-HOOK-T3 | S106-S117 | T-CORE-HOOK-SNAPSHOT | delegated, because the orchestrator never writes | trace and ledger persistence per S116 units T3.0-T3.5 and invariants A-E, in worktree agentic-harness-worktrees/core-hook-t3 on feat/core-hook-t3 from fdadabeb6; focused independent review | T3_REVIEWED_INACTIVE per S117: F1 (related operational rows keep R1/R2 exclusions, never authorship) and F2 (hook checks record-launch exit code and timeout, counts loss into priorFailures, toast, launch proceeds, no credit) fixed in f9b881d1c; focused review PASS on Sam's five points; test/core-hook 289/289; plugin 494/494; npm test exit 1 only from the 6 readonly sandbox failures (two files 10/10 alone, known concurrency risk, not investigated per S117); T3_IMPLEMENTED_INACTIVE: independent review (Sonnet) PASS, no blockers; 16 forged record-trace/record-launch variants never exceed REVIEWED_PENDING_PROVENANCE (baseline forged P14 and P12g credit now withheld as review_trace_mixed); forged prevented tagged enforcementEvidence declared; unlinked operational/continuity rows add no exclusion; old rows byte-identical in task-state and show; injected lock/EISDIR/EACCES failures exit 1 with kairo.persistence-failure/v1 and never grant credit or clear exclusions; legacy 20-command differential identical except new persisted fields routingClass and enforcementEvidence; npm test 4965/4970 (readonly sandbox load flakes, 10/10 alone); test/core-hook 284/284; test:core-hook 19/19; plugin 494/494 | fdadabeb6..f9b881d1c on feat/core-hook-t3 (7 commits)
+- T-CORE-HOOK-T4 | S92-S118 | T-CORE-HOOK-T3 | delegated, because the orchestrator never writes | integration per S118 T4.0-T4.3: D reconciliation (13 files as material, keep/superseded/conflict), consolidation into decideLaunch, end-to-end tests at the effective launch point, hook budget, full suites, cross-provider review; in worktree agentic-harness-worktrees/core-hook-t4 on feat/core-hook-t4 from f9b881d1c; expected T4_INTEGRATED_INACTIVE_REVIEWED | T4_INTEGRATED_INACTIVE, PENDING_INDEPENDENT_REVIEW per S119 (Codex gpt-6.1-sol after the 2026-11-10 quota reset, no Astra, no automatic fixes); D reconciliation kept 0 code hunks and 1 docs sentence, all D scenarios reused as end-to-end tests; new kairo team admission activate writes the activation record only when every consumer reports kairo.launch-directive/v1; test/core-hook 331/331; plugin 494/494; npm test 5016/5017 (readonly sandbox flake, 10/10 alone); legacy differential 45/45 across 3 contract states; hook budget route 124-271 ms at real sizes, median 415 ms and up to 1357 ms under parallel load at 10k/50k rows (limit 2000 ms); findings T4-F1 service waits while route and exec proceed for a Builder (candidate codex/luna vs directive codex/sol), T4-F2 team exec and service startRun never negotiate in production, T4-F3 V1-V6 lifted on an enabled file without activation record | f9b881d1c..HEAD on feat/core-hook-t4 (11 commits)
+- T-ASTRA-QUOTA | S108 | none | not started | separate defect: gpt-6-astra routed with Codex at 24 percent while policy reserves it for quota of at least 50 percent; cause unknown; no Astra reviews until explained; out of S106 scope | none
 
 ## Log
 
@@ -911,3 +2299,39 @@ Risk note: T4, T6 and T7 touch item 3 (contracts others consume); T4 also item 1
 - L68 (2026-11-05), user decision verbatim in S95: OD-T5-1 DESIGN_UPDATE_APPROVED. T5 specified in the section T5 Builder eligibility design, with observed facts apart from hypotheses. Order: U2 to U5, then T5. New facts: installed plugin 0.7.5 has no record-trace call, so a launch after WAIT leaves neither a ledger nor a trace row in live sessions; the U2 reader must therefore read the trace, which needs 0.8.0. No code, hook, wrapper, configuration, assignment, cache, entitlement, probe, plugin, push or merge change was made.
 - L69 (2026-11-06), user decision verbatim in S96: OD-R3-U2-U5. Delivery inventory and U2 to U5 specification written with no code change. Findings: the global kairo CLI is a symlink to this checkout, so src edits go live at once; the U5 list omitted the team-wide Reviewer filter; formation still throws reviewer_independence; an explicit Claude model can bypass an exclusion; verdicts are not bound to a task. Simulation used throwaway object storage and ran no tests. OD-U-1 to OD-U-4 await the user. Next step: user decisions, then Level 2 validation of 0.8.0 if authorized.
 - L70 (2026-11-06), user decisions verbatim in S97: OD-U-1 and OD-U-4 modified, OD-U-2 and OD-U-3 approved, slice A authorized in an isolated worktree, slices B to D pending review. Slice A narrowed to reading, so task open moved to B. Correction to the specification: persisted rows hold taskId null for invalid, not_found and unreadable markers, so anomalies cannot be attributed per task. Open point for the user: the decision text cites S22 for keeping the chosen host, while S22 in this document is OD2 FAIL_CLOSED_WITH_HUMAN_OVERRIDE; no spec with that host wording was located by a bounded search of S1-S96. Next step: slice A.
+- L71 (2026-11-06): Slice A committed as 2376769ff on feat/router-u2-u5 in the isolated worktree, 338 added lines, src/global/team/task-authorship.js and its test, imported by nothing. Reader test 25 of 25. Full suite in the worktree 4552 of 4552, run from the main session with node_modules linked temporarily. RED observed before the module and before the correction. Parent review found a real defect, corrected before commit: the Codex wrapper calls team exec with no role, so a linked Reviewer on Codex counted as a Codex writer; roles now resolve across rows by executionId and parentExecutionId. Evidence notes: a suite run through the Codex-routed runner gave 69 sandbox failures (EPERM, ambiguous_host) and is not evidence; a worktree without node_modules gives 333 missing-package failures. gentle-ai assess returned high with process_boundary signal shell_process on the reader, which spawns no process. Native review of the commit was offered and declined by the user for this candidate. Slices B to D await their review.
+- L72 (2026-11-06), user decisions verbatim in S98: OD-BACKUP-1 stopped because origin Kal-elSam/harness is PUBLIC, nothing pushed there. OD-BACKUP-2: private repository Kal-elSam/harness-backup created, remote backup added, atomic push of both branches. Parent verified visibility PRIVATE after the push and remote SHAs equal to local: f41d81ab90d8cb7b038807de4887fa2793a42529 and 2376769ff9728b63d2a14fea775dc7cc1460cc18. origin untouched, no upstream set, no tags. No agent named Deliverer is installed, so team-builder ran the operation under that instruction. Fixtures sk-secret123456 and sk-live-secret-value-123 confirmed test-only; gitleaks and pattern searches are not an exhaustive audit. Slice B contracts proposed. This entry is newer than the backup.
+- L73 (2026-11-06), user decision verbatim in S99: slice B approved in the worktree without activation. One cross-review of the final diff suffices, with deterministic tests and checked suite exit codes. f4bea1da9 stays outside the private backup as a known difference; no new push authorized. The enable and disable guard moved to slice C because S99 excludes hook changes from B.
+- L74 (2026-11-06): Slice B committed as 6c36dd202 with corrections 3aa28b9f9 on feat/router-u2-u5. Cross-vendor review found four blockers: related-anomaly provider loss, gentle-owned names qualifying as Reviewers, governance failure refusing a verdict, and a silent invalid configuration on verdict output. One correction batch, then a recheck limited to them: all four fixed, no correction-caused finding. Full suite 4624 of 4624 three times with npm exit 0 from the main session. One earlier worker run gave npm exit 1 without captured output; it did not reproduce and stays unexplained. Part of the RED evidence was confirmed after writing the code, by swapping in the base files. Native review was not started because S99 states one cross review of the final diff suffices. Contract stays inactive, no hook changed, global vetoes stay. Advisories kept: forged record-trace declarations reach the provisional state, contained by the cap and the limit S99 accepted; admission at verdict is computed before the ledger lock; disabling the contract does not revoke an earlier provisional state. Known contradiction until slice D: team veto and per-task exclusion stack, so a Builder-on-Claude team cannot review a Codex-written task. Slice C holds explicitModelVerdict, exhaustion handover, ADMISSION_UNAVAILABLE denial and the enable guard. plans show calls a registered task a failed draft, which is misleading and left unchanged. A first recheck stalled on open stdin after a quoting problem and was stopped by the parent.
+- L75 (2026-11-06), user decision verbatim in S100: slice C authorized in the worktree with the exhaustion denial conditional on an active contract. OD-BACKUP-3 pushed bb756da4b and 3aa28b9f9 to the private backup, SHAs verified. Pending from the user's B assessment: slices must stay smaller, the post-correction recheck of B was limited rather than a full approval, and the rollback of provisional states, the pre-lock race and forgeable provenance must be resolved or explicitly limited before any acceptance above REVIEWED_PENDING_PROVENANCE. task open id duplication stays as debt; no Architect refactor for cleanliness.
+- L76 (2026-11-06): Slice C committed in parts C0 to C4 plus two corrections, final commit cd531a250. C0: the prior core rejects the new flags with Unknown option and exit 1, so a 0.9.0 hook degrades to an unchanged launch and merge must precede install; 14 argv forms of hooks 0.7.5 and 0.8.0 under 4 contract states gave identical stdout, stderr and exit code, with claimedTaskId and the admissionContract stamp as the additive persisted differences; route budget median 114 ms at real file sizes and 151 ms at ten times, against the 2000 ms limit. A full cross review of 2376769ff to 42b775d4e found four blockers, three of them in slice B code: conflicting Reviewer providers, not_prevented launches earning credit, and an active exec stamp overriding negative stamps, plus a wrapper bypass of the admission guard. Correction 0cc87f029 fixed the three. The guard regressed on quote concatenation and was fixed by cd531a250, the second and last permitted correction. Final recheck reported two items as still failing, classified by the parent, open for the user to overrule: a direct main-session disable being denied is S98 behavior, and printf piped to xargs assembles the command at run time, the same class S100 leaves outside the guard, and was already so before the commit. Reachability confirmed: legitimate exec and hook reviews reach REVIEWED_PENDING_PROVENANCE; ACCEPTED unreachable. Suite at cd531a250 from the main session: 4643 of 4643 in 5 of 5 runs with npm exit 0, plugin tests 479 pass and 0 fail. Flaky: the sandbox canary tests failed in 2 of 4 parent runs at earlier commits on this branch and in some builder runs; the baseline 60582b217 gave 5 of 5 clean and the final commit 5 of 5 clean. Cause unconfirmed, and it is not shown to be pre-existing. Advisories kept: a Claude route with no targetAgent keeps a fixed team-reviewer-codex agent, pre-existing; a record-trace payload can claim denied and thus prevented, within the limit S99 accepted. WAIT_FOR_AVAILABLE_PROVIDER applies to Builders with an active contract under the retained veto, so C must not be activated before D.
+- L77 (2026-11-06), user decision verbatim in S101: proceed to D with the sandbox failure registered as FLAKY_UNATTRIBUTED and its investigation deferred, the maintenance.lock hypothesis unconfirmed; if it reappears on the final version during D validation, keep the full log, exit code, affected test and conditions, and investigate before merge. Guard classification accepted provisionally: printf piped to xargs stays an existing bypass outside S100. The decision text cites S9 for the denied disable; S9 here is the specification-content rule, and the behavior comes from S98. Backup update of C authorized. Slice D contract specified read-only.
+- L78 (2026-11-06), user decision verbatim in S102: D1 6174cf8ed, D2 21019189b, D3 1d518ff78 on feat/router-u2-u5. Route differential 576 of 576 identical to cd531a250. Full suite on 1d518ff78: 4669 of 4669, npm exit 0. First cross review CONDITIONAL_PASS with two source-observed blocker candidates: F1 service routing without task identity, and F2 UNLINKED preference displaced by tier-band. First correction 62a9dd6f8; approval differential 20 of 20 in process, not through the CLI; full suite 4683 of 4683, npm exit 0. The recheck was BLOCKED: F2 reinserted an unqualified approved model, a score-1 Codex over a score-90 Claude. Advisories: service.js swallowed evaluator errors; the launch test spied on launchRun, which is not the dependency, the real one being deps.startRun at service.js:599. Part of the F2 defect came from the parent's correction prompt, which asked to include approved model and fallback without saying how to verify qualification.
+- L79 (2026-11-06), user decision verbatim in S103: second correction written and uncommitted, 7 files, 205 added and 37 deleted, on top of 62a9dd6f8. Writer reported route differential 576 of 576 and approval differential 20 of 20. G2 stays open per S103, with docs/cli-reference.md and test wording corrected so the stamp is not presented as hook enforcement proof.
+- L80 (2026-11-06): results of the final validation, verdict BLOCKED. Independent recheck, Codex gpt-6.1-sol, read-only, disk-free probes, native-filesystem suites not run by it. Blocker 1, src/global/team/project-router.js:329: strict qualification depends on a non-empty exclusion set, not on task linkage. A real linked task with no writers has excludedProviders empty, and score-1 approved, fallback and manual candidates can route; a service probe invoked startRun once. Blocker 2, src/global/team/service.js:2656: readTaskAuthorship catches read failures at task-authorship.js:82-84 and task-governance.js:52 returns task_unreadable, so the new exception handler never runs; reproduced with a transient admission-time EIO after successful verification, where both providers had written and Claude launched once. Also in D1: the later unguarded cheapestQualifiedAlternative call at project-router.js:422 rethrows qualification errors instead of giving WAIT_FOR_INDEPENDENT_REVIEW, reproduced. Evidence test 2 is an incomplete guarantee, since it misses linked empty-exclusion cases and its fallback equals the same model. Evidence test 3 misses swallowed task-read failures. Evidence test 4 does not launch or inspect resulting credit. D3 launch test PASS: startRun spy, genuine preview confirmation, exact admission error, positive control. Advisories: test/task-governance.test.js:445 deletes independence and why from the comparison, weakening detection of unexpected credit; team-exec.js:62 lets a STALE approval reach explicit execution, predating this diff. Open for a new decision: UNLINKED with no qualified candidate keeps the unqualified approved model, and an unqualified manual pick is honored when UNLINKED, which conflict with the wording that all candidates qualify. Parent spot check confirmed project-router.js:329 and task-governance.js:52 in source only. Interim wrapper output repeated the prior recheck text from a stale codex-review-last.md; the parent discarded it and read the real file. Full suite on the same uncommitted tree: first run 4690 of 4691, npm exit 1, failing test statusline explains missing Codex quota without inventing numbers at test/statusline.test.js:103, actual Kairo fallback, duration 2181 ms, while the recheck ran concurrently. Isolated test file 5 of 5 runs, 9 of 9 each. Second full run with no concurrent load: 4691 of 4691, npm exit 0. statusline-cli.js is not in the diff. Hypothesis unconfirmed: STDIN_TIMEOUT_MS 200 at statusline-cli.js:12 expires under load. This is a different failure from the registered FLAKY_UNATTRIBUTED, which did not reappear. No correction applied, per S103. No commit of the correction, no activation, no plugin, no merge, no push, no verdicts.
+- L81 (2026-11-06), user decision verbatim in S104: third correction, uncommitted on top of 62a9dd6f8, 10 files, 595 added and 58 deleted. Gate-derived literal linkedReview now requires shared qualification even with no writers; scorer errors give no candidate and eligibilityFailure; task_unreadable gives ADMISSION_UNAVAILABLE in service preview and execution, team route and team exec; active continuity routes carry additive legacyContinuity true and qualifiedKairoSelection false. Writer's sandbox reported 2 focused failures: the capacity-switch failure did not reproduce when run directly, and the byte comparison in test/task-governance.test.js came from the parent's restriction, so the two fields were listed explicitly with asserted values. Full suite then failed 4715 of 4717, npm exit 1, in two test/team-exec.test.js tests whose fixture had no scored cache after team exec began qualifying linked Reviewers; the parent had omitted that file from the writer's focused list. Fixture given a scored routing cache with assertions unchanged. Final full suite alone: 4717 of 4717, npm exit 0. Differentials against cd531a250 rerun by the parent: route 576 of 576, approval 20 of 20 in process after normalizing temporary paths, not through the CLI. Independent recheck, Codex gpt-6.1-sol, read-only, real functions over in-memory filesystem fixtures with mocked launch seams, no native-filesystem suites or installed hook runner, verdict BLOCKED. Blocker 1: integrations/claude-code/kairo-router/hooks/register.ts ignores the continuity fields; it acts only on decision ROUTED, rewrites the launch and records selectedProvider and selectedModel, so a score-1 UNLINKED Codex route rewrote an original Claude team-reviewer into kairo-codex and recorded it as selected; this fails policy row 1 and the fundamental condition of S104. Blocker 2: service.js routing falls back to arguments without exhaustion markers when a usage-sample read throws, because marker enrichment happens after sample reads at routing-input-cache.js:105-118; confirmed Claude exhaustion plus a usage-sample EIO gave ROUTED claude and one startRun, for linked and UNLINKED Reviewers; also reproduced at HEAD, so not a regression, but it fails policy row 8. Held by the recheck: rule 1 and rule 2 for route, service and exec, rows 3, 4 and 5, forgery attempts on the linked signal, the C3 startRun test, inactive differential probes. Advisories: team exec qualifies from the routing cache without TTL, schema or approval validation, while team route rejects the same stale inputs; a missing cache refuses, fail-closed; exact why equality is removed for active UNLINKED Reviewers in test/task-governance.test.js without replacement text validation. Parent confirmed both blockers in source only. Per S104 no further correction was started and the diff stays uncommitted. A new user decision is required. No activation, plugin install, merge, push or verdicts.
+- L82 (2026-11-06), user decision verbatim in S105: final bounded unit, uncommitted on 62a9dd6f8, 13 files, 1091 added and 91 deleted. Verified copies: slice-d-62a9dd6f8.patch with 10 files and slice-d-62a9dd6f8-unit4.patch with 13 of 13 matching, sha256 ef1fd22743ec4d5d383f158e44ad6f48d767db68047baab3fb422ebe002d0ec2, in agentic-harness-worktrees/u2-u5-private-backup. Parent narrowed legacyContinuity to unqualified routes to keep the S101 preference, which caused blocker 3 below. Focused 178 of 178, plugin 501 of 501, differentials route 576 of 576 and approval 20 of 20 in process. Independent recheck, Codex gpt-6.1-sol, read-only with in-memory fixtures, verdict BLOCKED with four P1 blockers listed in the section Core-hook decision protocol. Full suite alone 4726 of 4726, with npm exit 0 observed on a second run because the first did not capture the exit code. Hook tests replay duplicated core constants, so no real hook to core path exists yet. Per S105 no correction ran. D stays BLOCKED, uncommitted, not activated, plugin not installed, no merge, push or verdicts.
+- L83 (2026-11-06), user decision verbatim in S106: core-hook decision protocol specified with no code change. Mapped by a read-only explorer with parent probes. Not verified: older hook behavior against this core beyond the capability check, and an exhaustive audit of other integrations, where a bounded search found no other team route consumer. Whether record-trace can be invoked directly to forge a row was not verified, so the protocol treats hook rows as falsifiable. Next: user decision OD-C1, then authorization for T0.
+- L84 (2026-11-06), user decision verbatim in S107: OD-C1 resolved as conditional fail-closed. D10 split into D10a and D10b, with the policy for an unreadable source proposed by the parent and marked unreviewed, because one ledger file cannot name an affected provider. Ledger wording separates selected, attempted and observed provider. Independent review of the full protocol authorized; T0 to T4, code, installation, activation, merge and push not authorized. The 13 uncommitted files and verified copies stay intact.
+- L85 (2026-11-09), user decision verbatim in S108: core-hook protocol revised to V2 with no code change, targeting the eight blockers of the review at 7e1d69430 (B1 to B8). The decision table became ordered predicates P1 to P16 with defined sets and empty results; transport rows became X1 to X7 behind protocol negotiation, with inactive, corrupt, unsupported and transport error as distinct states; Reviewers under an active contract get no automatic handover; cached restrictions have an explicit schema and can only restrict; the reinterpretation inventory gained pacing, model alias, gentle bypass, check-agent and service checks; operational rows are split from evidence rows; per-role outcomes and a coordinated activation rule were added. Recheck of the eight blockers authorized, with one independent eligible Reviewer within current limits and no Astra. A new structural contradiction means reducing scope, not a third rewrite. T0 to T4, the 13 worktree files, merge, install, activation and push stay unauthorized. The Astra quota discrepancy is registered separately as T-ASTRA-QUOTA. Unreviewed V2 choices are listed in the final report, not decided here.
+- L86 (2026-11-09), user decision verbatim in S109: core-hook protocol corrected from V2 to V2.1 with no code change, limited to the three defects of the recheck at 8a2944523. P8 now defines exhaustion-unknown per required provider, so an unreadable ledger denies a linked Reviewer even when a restriction is cached on another provider; P13a was added so a known restriction on the original provider denies a non-linked launch. P4 now excludes admission-bound gentle-owned actors, so a review-* name with review semantics and a task marker goes through U3 first. The no-directive rows became one ordered two-stage table: channel states H1 to H7, local effective states S1 to S7 with an activation record written only by the core, and rows X1 to X7 with exact predicates for the cached directive and X5. Corrupt is never disabled, a malformed directive is never permission, and each input reaches one row. B3 to B8 are unchanged. One focused recheck limited to these defects is authorized, with no Astra. T0 to T4, the 13 worktree files, merge, install, activation and push stay unauthorized. Open points for Sam are listed in the final report, not decided here.
+- L87 (2026-11-09), user decision verbatim in S110: core-hook protocol adjusted from V2.1 to V2.2 as a documentation-only change. Admission-bound now follows the S110 table exactly: a review-* name with a linked task, or a declared review operation with a linked task, passes through U3 (P5 to P12) whatever role it declares, so a launch cannot skip admission by omitting its role declaration. P4 covers only gentle-owned actors that are not admission-bound, a review-* actor with identity UNLINKED keeps continuity without credit, and an unreadable task identity is never UNLINKED and is denied by P5 before every continuity row. The review-* name can add controls and never credits, proves independence or grants authority. The orchestrator also reconciled S20 with S108 to S110 (pending Sam's confirmation): U3 is an admission gate for gentle-owned actors, so the new row P12g keeps the original launch when it is eligible and P10 or P11 deny otherwise, with no redirect. B3 to B8 are unchanged. One focused check of this adjustment is pending. T0 to T4 and worktree code stay unauthorized.
+- L88 (2026-11-09), user decision verbatim in S111: core-hook protocol closed at V2.2 by a minimal documentation correction, with no behavior change and no new independent review. B8 rows 1 to 3 are scoped to non-gentle-owned launches and the heading moved to V2.2; P11 states that P3 precedes it; P12g keeps credit none definitively, and T0 must check that no consumer reads governed-provisional or ROUTED_LINKED as credit. Design status is PROTOCOL_DESIGN_CLOSED subject to the structural readback. T0 (isolated experimental harness, no models, directives only as labeled fixtures) is authorized; T1 to T4, the 13 worktree files, install, activation, merge and push stay unauthorized.
+- L89 (2026-11-09), user decision verbatim in S112: OD-R3-T0 accepted as T0_PASS_HARNESS_ONLY (19/19 harness tests, rerun 19/19) and T1 authorized in an isolated worktree only. Hook canonical identity stays partial until T2, directive and persistence schema until T1/T3. Activation source is the core, task identity resolves via the real commondir, T0 tests separate from npm test, and T1 builds decideLaunch and kairo.launch-directive/v1 in the core without touching register.ts. Controlled cleanup of T0-owned scratch authorized. T2-T4, the 13 pending D files, plugin update, admission activation, merge and push stay unauthorized.
+- L90 (2026-11-09), not a user decision: T1 outcome T1_PASS. Independent verification (Codex gpt-6.1-sol) found four blockers at 55be28f6f (shallow directive validator; P12g by provider only; service substituted model; unverified cached restriction); one correction batch da4056085; focused recheck (Sonnet) passed all four plus canonical task listing and exact exec deny assertion; npm test 4822 pass, test/core-hook 138/138, test:core-hook 19/19, legacy differential 270/270 identical vs 62a9dd6f8. Open product decisions: directive TTL of 5 minutes was chosen by the builder (spec fixes none); team task open from a linked worktree writes to the main checkout canonical .ai/tasks; the V1 service route accepts only the exact provider+model pair of the directive, else waits (agent not compared, service has no agent concept); with the marker source unreadable, a bound cached restriction counts only if it expires within 5 hours (longest marker window), and with the source readable unverifiable values are ignored even within the same decision (stricter than the V2.2 sentence, per S108 condition B); the activation record writer is T4, so the core answers contract_inactive configured_not_effective until then; P8 is reachable only via an injected reader because exhaustion and scorer read the same ledger file.
+- L91 (2026-11-09), user decision verbatim in S113: the four T1 product values are approved as maximums, with conditions. The directive is bound to project, session and attempt and is never reused; T2 tests run in temporary repos only; a service provider+model mismatch waits with a reason and never substitutes; cached negative evidence counts only if current, bound, with verifiable expiry within 5 hours, no TTL renewal on re-read, and an unreadable ledger never proves availability nor admits a linked Reviewer. T2 is authorized in an isolated worktree. Plugin 0.7.5, T3-T4, activation, merge, push and recording pending verdicts are not authorized.
+- L92 (2026-11-09), not a user decision: T2 outcome T2_IMPLEMENTED_INACTIVE. The hook applies the core directive (applyDirective, X1-X7, protocol negotiation) with the protocol off by default. Cross-review found five blockers at b057038fa; one correction batch 8d1a95378 fixed them and the focused recheck passed on all five plus intersections. Core bug found by the integrated test: directive target.agent used a descriptive agent name; fixed to the legacy targetAgent. Legacy decision sites (explicitModelVerdict, admissionRefusal, nextCandidate, pacing downgrade, alias fallback, gentle bypass) are kept only on the legacy path; none runs with a valid directive. Accepted residual: a same-user process can rewrite target, candidates and id consistently, outside the spec boundary. Open product decision: first launch of a non-review-* Reviewer with no prior directive while the core is unreachable stays X7 (unchanged, no credit) because the hook has no source for the declared review operation. Open advisory, pre-existing at baseline: a Claude target can keep a fixed Codex agent definition. Plugin version bump, activation switch and activation record writer remain T4. The hook-legacy-differential test reads git history and skips when absent.
+- L93 (2026-11-09), user decision verbatim in S114: known Reviewers of the approved team get a conservative deny (ADMISSION_STATE_UNKNOWN) when the core is unreachable, but only on evidence of an effective contract; Builders and unknown roles keep continuity without credit. The existing persisted strategy cannot be read reliably by the hook on a first launch, so a minimal core-written snapshot is specified (section Known-reviewer snapshot, S114) and not implemented. T2 stays IMPLEMENTED_INACTIVE and not accepted; the 8d1a95378 recheck is PASS (L92) and the 4902/4903 full-suite failure stays an unattributed intermittent failure. No install, activation, merge, push or T3.
+- L94 (2026-11-09), user decision verbatim in S115: T2 accepted as T2_REVIEWED_INACTIVE_WITH_KNOWN_GAP, not deployed and not operationally accepted. The three snapshot values are approved (24 hours maximum from core-generated evidence, <HARNESS_HOME || HOME>/.harness/reviewer-snapshots.json with serialized or conflict-detected writes, X7 with REVIEWER_SNAPSHOT_COVERAGE_INCOMPLETE for worktrees unknown to the core). One bounded unit implements kairo.reviewer-snapshot/v1 in an isolated worktree, protocol inactive, with a focused independent review; /tmp/x deletion authorized if it is the test-runner file. Full-suite validation gave runs 4901/4903 (two load-dependent sandbox failures: test/readonly-claude-sandbox.test.js:38 and test/readonly-codex-sandbox.test.js:36, a COMMIT_EDITMSG hash diff, passing 3/3 solo on T2 and T1), then 4903/4903 and 4903/4903; not proven pre-existing. No T3-T4, installed plugin change, merge, push, activation or pending verdicts.
+- L95 (2026-11-09), not a user decision: T-CORE-HOOK-SNAPSHOT implemented inactive on feat/core-hook-snapshot (commits 77f72eb1f, 05c51addb, fdadabeb6). launchProtocol is off by default; a known Reviewer with a current effective snapshot is denied ADMISSION_STATE_UNKNOWN with the core down (0 launches); other project, sibling prefix, expired, corrupt, ambiguous and unknown worktree give X7 with REVIEWER_SNAPSHOT_COVERAGE_INCOMPLETE. Independent review (Sonnet) PASS, no blockers; 12 concurrent writers x 30 rounds lost no entry; legacy output byte-identical and no snapshot written for projects without admission; npm test 4938/4940 (known readonly sandbox flake, 10/10 alone), test/core-hook 254/254, test:core-hook 19/19, plugin 494/494. Advisories and open items: residual stale-lock race with three or more waiters can lose an entry, degrading only to X7 (reviewer-snapshot.js:124-132); git call inside the lock has no timeout; hook tolerates issuedAt up to 60 s in the future; renewal happens only when the entry is missing, expired or changed (a live identical entry is left alone), reviewer classified consistent with S115, pending Sam's confirmation; real plugin sandbox reading HARNESS_HOME outside HOME unproven; incomplete-coverage marker is a free-text reason prefix until T3; admissionEffective false in real projects until the T4 activation-record writer; negotiated team route now writes the snapshot; symlinked cwd falls to X7; snapshot consulted only when the admission status query also fails.
+- L96 (2026-11-09), user decision verbatim in S116: the snapshot renewal policy is approved (live identical entry not rewritten; missing created and expired regenerated only from new core evidence; approval, team or activation change updates; hook read never renews; failed update never extends previous validity; 24 hours maximum; admission enable or disable updates or invalidates the snapshot within that successful operation). The snapshot unit closes as SNAPSHOT_REVIEWED_INACTIVE. The residual lock race and the git call without timeout are robustness debt, not T3 blockers. T3 units T3.1 to T3.5 with invariants A to E are authorized in an isolated worktree with focused independent review and local commits after validation; T4, installed plugin, activation, merge, push and verdict registration stay unauthorized; the 13 pending D files stay untouched.
+
+- L97 (2026-11-09), not a user decision: T-CORE-HOOK-T3 implemented inactive on feat/core-hook-t3 (fdadabeb6..HEAD, 6 commits) and independently reviewed by Sonnet with PASS and no blockers. Forged record-trace and record-launch variants (16) never exceed REVIEWED_PENDING_PROVENANCE; the baseline forged P14 and P12g credit is now withheld as review_trace_mixed. Persistence failures exit 1 with kairo.persistence-failure/v1 and never grant credit or clear exclusions. Reviewer classifications: a lost trace write is visible only on the next successful write, acceptable under invariant D; a surviving admissionEffective true snapshot entry after a failed disable-time invalidation lasts at most 24 h, is restrict-only, and the command exits 1, a product decision for Sam. Advisories: task-authorship.js around line 133 skips unlinked operational/continuity rows even when an R1/R2 relation (parentExecutionId to a linked writer) holds, so such a row loses the related-anomaly hold and exclusion (forged or CLI input only; the real hook keeps taskId on handover); the hook ignores record-launch exit codes (register.ts around line 936), so a ledger-only loss is never counted in priorFailures and the stderr marker has no consumer; a corrupt snapshot file makes admission disable exit 0; team exec rows stay legacy class and class-neutral.
+
+- L98 (2026-11-09), user decision verbatim in S117: the 24 h snapshot window left after a failed disable-time invalidation is accepted as a known availability degradation, not an S5 independence breach (the disabled contract stays source of truth, the command exits 1, the old snapshot is restrict-only, and a verified disablement prevails per OD-C1). Findings F1 and F2 were fixed in one batch (f9b881d1c) and independently reviewed with PASS on the five points. Advisory: the ledger-failure toast shares the traceFailures counter and the 1/5/25/125 cadence with trace failures, so a first ledger failure may not toast, though it is still counted in priorFailures. The reviewer did not run a byte-level legacy comparison for this batch (diff scope plus passing legacy tests). T4 is not authorized.
+
+- L99 (2026-11-09), user decision verbatim in S118: T4 integration approved in an isolated worktree (feat/core-hook-t4 from f9b881d1c); the 13 files of D are reconciliation material, not an approved unit, and no parallel decision path (routeAuthority, explicitModelVerdict, handovers) may return to the governed path. The cross-provider review must use a provider other than the Builder (Builder is Claude Sonnet). Codex weekly quota is about 6% until it resets on 2026-11-10, so the review may wait for the reset or use another eligible non-Claude provider without Astra. Expected state T4_INTEGRATED_INACTIVE_REVIEWED only if validations pass.
+- L100 (2026-11-09), user decision verbatim in S119: the independent T4 review is deferred until the Codex quota reset on 2026-11-10 and will use gpt-6.1-sol, no Astra, no other provider, no automatic fixes. Review scope is the real diff of feat/core-hook-t4 and its execution paths: F1 (high), F2 (critical) and F3 (critical), each classified BLOCKER, ADVISORY or NOT_REPRODUCED with evidence; hook timeout behavior and not only the median latency (1357 ms observed under load against the 2000 ms limit); legacy behavior with admission configured but not activated; authority bypass and improper credit risks. Unattributed observation, not a finding: during T4 the real ~/.harness top-level mtime changed because huggingface-leaderboard.json and codex-models-last-good.json were rewritten while tests ran under a scratch HOME; sessions/ and reviewer-snapshots.json are unchanged; this may be a live-session background refresh but is not proven. No kairo sync and no extra refresh will be run. Deployment, install and activation remain blocked; the 11 T4 commits and the 13 D files stay intact.
+- L101 (2026-11-09), user decision verbatim in S125: T4 boundary scope is limited to governable execution (delegated work for managed tasks and roles passes the execution boundary; quick-ask, entitlement/auth probes, metadata queries and normal interactive continuation do not, but respect confirmed exhaustion). An adapter that does not implement the boundary cannot be announced as governed and runs in compatibility mode without credit or stays out of the version. The MVP is defined by seven minimum capabilities and excludes remote VERIFIED attestation and universal host compatibility; T6-T11 are not required unless indispensable. A finding blocks release only if it meets one of four closure consequences, otherwise it is known debt; F1-F13 are grouped accordingly and milestones A-D define delivery. The 13 D files are historical backup only. Implementation remains unauthorized; the next decision is approval of the MVP plan.
+- L102 (2026-11-09): OD-MVP-1 approved the MVP plan, added M16 (context) and M17 (panel), fixed release/v0.3.0 and version 0.3.0 (0.3.0-beta.1 pilot), and authorized Milestone A MA1-MA7 plus baselines; the MVP plan is tracked in odd/tasks/kairo-runtime-mvp.md.
+- L103 (2026-11-09): OD-MVP-VERSION replaced the invalid 0.3.0 target (already published in July 2026; current 0.36.0) with 0.37.0, branch release/v0.37.0, pilot 0.37.0-beta.1; tracked in odd/tasks/kairo-runtime-mvp.md.

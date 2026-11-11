@@ -1,0 +1,1373 @@
+Objective: Kairo Runtime 0.37.0, first governed release, under the release contract fixed by S125 of odd/tasks/router-provider-authority.md and approved as OD-MVP-1 (L2).
+Branch: release/v0.37.0 approved as future integration target (not created; no automatic worktree merge, no contract activation, no plugin install, no publish authorized). Versions: 0.37.0-beta.1 for the pilot, 0.37.0 after exit criteria (OD-MVP-VERSION, L4; replaces the invalid 0.3.0 target of OD-MVP-1). Release branch creation, package version change, npm publish, merge and push are NOT authorized. Source decisions: S125 / L101 in odd/tasks/router-provider-authority.md, OD-MVP-1 (L2 below), OD-MVP-VERSION (L4 below).
+Delivery: ask-on-risk. Test runner: `npm test` (node --test); plugin tests under `integrations/claude-code/kairo-router`.
+
+## Specs
+
+Quotes are Sam's exact strings from S125 and OD-MVP-1. Anything not stated by Sam is marked "Assumption".
+
+- M1 (governable execution scope): "Todo lanzamiento que ejecute trabajo delegado para una tarea o un rol gestionado por Kairo debe pasar por la frontera de ejecución." and "Pero no toda interacción con un modelo constituye trabajo gobernable."
+
+  | Tipo de ejecución                                     | ¿Frontera obligatoria?               |
+  | ----------------------------------------------------- | ------------------------------------ |
+  | Builder, Reviewer, Architect con trabajo delegado     | Sí                                   |
+  | `team exec`, servicio, `startRun` y hooks compatibles | Sí                                   |
+  | Planning asociado a una tarea gestionada              | Sí                                   |
+  | Review-runner y minions gestionados por Kairo         | Sí, cuando ejecuten trabajo delegado |
+  | Continuación de una tarea gestionada                  | Sí                                   |
+  | Continuación normal de una conversación interactiva   | No                                   |
+  | `quick-ask`                                           | No                                   |
+  | Sondas de entitlement y autenticación                 | No                                   |
+  | Consultas de metadatos o capacidades                  | No                                   |
+
+- M2 (auxiliary probes): "Las sondas y consultas auxiliares no necesitan recorrer `decideLaunch()`, pero deben respetar las restricciones de agotamiento confirmadas que sean aplicables. No vamos a construir otro sistema de admisión para ellas." and "La frontera gobierna trabajo delegado, no cada llamada a un LLM."
+- M3 (non-governed adapters): "si un adaptador todavía no implementa esa frontera, no puede anunciarse como integración gobernada. Puede seguir funcionando en modo de compatibilidad sin crédito, o quedar fuera de las capacidades habilitadas de esa versión." and "Esto evita que T4 se convierta en una reescritura de todas las integraciones."
+- M4 (MVP definition): "Kairo Runtime — Primera versión pública funcional": "Un runtime de orquestación que pueda instalarse en un proyecto nuevo o existente, utilizar proveedores compatibles, coordinar trabajo delegado y aplicar gobernanza sin reemplazar el host elegido."
+
+  Capacidades mínimas
+  - "Instalación y configuración inicial reproducibles."
+  - "Funcionamiento en proyectos con y sin configuración previa de Kairo."
+  - "Routing multi-proveedor con disponibilidad y motivos de exclusión explícitos."
+  - "Delegación de Builders y Reviewers mediante las integraciones soportadas."
+  - "Independencia por tarea, con estados provisionales cuando falte evidencia."
+  - "Compatibilidad cuando Kairo esté deshabilitado."
+  - "Diagnóstico, recuperación y desinstalación sin romper el host."
+
+  "No incluye acreditación remota `VERIFIED`, compatibilidad universal con todos los hosts ni todas las capacidades avanzadas del roadmap."
+- M5 (T6-T11): "No es necesario terminar T6–T11 para publicar, a menos que alguna capacidad de esas etapas resulte indispensable para cumplir el contrato mínimo."
+- M6 (finding grouping): "Identidad y reutilización" F1, F2, F3, F4, F8: "Bloqueantes para activar el protocolo". "Fallos de contrato y agotamiento" F5, F6: "Bloqueantes para la gobernanza soportada". "Resolución de proyecto" F7: "Confirmar en el flujo real; el helper solo no demuestra impacto completo". "Otras rutas de ejecución" F9: "Clasificar por operación: gobernable o auxiliar". "Rutas no reproducidas" F10, F11: "No bloquear publicación únicamente por hipótesis". "Reportes y rendimiento" F12, F13: "Corregir afirmaciones y establecer pruebas de rendimiento".
+- M7 (hook budget): "También debemos resolver el recorrido del hook que acumuló 3612 ms. No podemos publicar una integración que supere habitualmente su presupuesto de ejecución; pero la solución debe ser reducir consultas redundantes, no crear otro protocolo completo."
+- M8 (closure rule): "Un hallazgo sólo bloquea la primera versión si demuestra una de estas consecuencias:"
+  - "Ejecuta un modelo o una tarea en contradicción con una restricción obligatoria del producto."
+  - "Acredita independencia, admisión o ejecución sin evidencia suficiente."
+  - "Rompe una ruta principal soportada de instalación, trabajo o recuperación."
+  - "Provoca una regresión reproducible de compatibilidad, estabilidad o rendimiento que impide el uso normal."
+
+  "Si no cumple alguna de esas condiciones, se clasifica como deuda conocida, se documenta y no impide publicar." and "Esto no significa ignorar defectos de seguridad; significa no convertir cada caso hipotético, cada integración futura y cada mejora posible en un requisito de lanzamiento."
+- M9 (milestone A): "Hito A — Cerrar la frontera mínima": "Corregir los defectos reproducidos de las rutas gobernables soportadas. Validar contra entradas reales y un conjunto fijo de pruebas de aceptación. No ampliar automáticamente el alcance ante nuevas hipótesis."
+- M10 (milestone B): "Hito B — Integración instalable": "Consolidar worktrees, preparar el paquete y comprobar instalación desde cero, actualización, desactivación y funcionamiento sin Kairo en proyectos existentes."
+- M11 (milestone C): "Hito C — Piloto real": "Probar proyectos temporales nuevos y existentes, al menos con las rutas Claude Code y Codex que se anuncien como soportadas. Medir el routing, la independencia, los fallbacks y la latencia con activación controlada."
+- M12 (milestone D): "Hito D — Publicación": "Documentación de instalación, compatibilidad, limitaciones, troubleshooting, versión etiquetada y paquete publicado. Después, roadmap de mejoras separado."
+- M13 (plan content and exclusions): "El plan debe utilizar los defectos F1–F13 y el código ya construido. Debe identificar qué bloquea realmente la publicación, qué puede quedar fuera, qué integraciones vamos a anunciar inicialmente y qué evidencia necesitamos para declarar cada hito completo." and "No quiero más rondas de diseño generales, nuevos subsistemas de seguridad ni infraestructura de observabilidad por anticipado."
+- M14 (D files): "Tampoco quiero que los 13 archivos abandonados de D sigan siendo un objetivo de integración. Ya determinamos que el protocolo nuevo reemplaza aquella implementación; deben conservarse como respaldo histórico, no como otra deuda de código que obligatoriamente haya que fusionar."
+- M15 (authorization, S125): "Autorizo registrar esta decisión de alcance y preparar un plan cerrado de entrega del MVP, pero todavía no otra implementación." Superseded for Milestone A by OD-MVP-1 (see M18-M20 and L2).
+- M16 (context optimization, OD-MVP-1 section 2):
+
+  "## 2. Nuevo requisito M16 — Optimización del contexto"
+
+  "La pérdida de contexto que describes merece prioridad."
+
+  "Ejemplo reportado: primera tarea tras iniciar sesión" "100% → 86%" "−14 puntos"
+
+  "Es una caída de contexto disponible, no necesariamente 14% de cuota de suscripción consumida ni 14% atribuible a Kairo."
+
+  "Sabemos que anteriormente C1 consiguió reducir una carga inicial de aproximadamente 63k a 7.8k tokens para una ruta de Builder. Eso demuestra que existen oportunidades importantes."
+
+  "Ahora debemos medir el costo de arranque de una sesión completa, no sólo el de un subagente."
+
+  "M16 debe cubrir:"
+  - "Instrucciones globales y archivos `CLAUDE.md` / `AGENTS.md`."
+  - "Contexto añadido por Kairo y Gentle AI."
+  - "Duplicación de instrucciones entre host, agentes y plugins."
+  - "Descripciones de herramientas, MCP y capacidades cargadas inicialmente."
+  - "Contexto necesario para iniciar una tarea frente a contexto que puede recuperarse bajo demanda."
+  - "Comparación con Kairo habilitado, deshabilitado y sin instalar."
+
+  "La medición debe separar el contexto inicial del consumo propio de la primera tarea. Propongo buscar una reducción de al menos el 50% de la sobrecarga inicial atribuible a Kairo, sin eliminar controles esenciales. Si el 14% proviene mayoritariamente de otros componentes, debemos reportarlo, no atribuírselo artificialmente al runtime."
+
+  "No necesitamos inventar otro sistema de memoria ni un nuevo mecanismo de compactación."
+
+  Closure for the MVP: defined by M34 (OD-MVP-M16 PRODUCT_OPTIMIZATION_SCOPE_APPROVED).
+
+- M17 (panel redesign, OD-MVP-1 section 3):
+
+  "## 3. Nuevo requisito M17 — Rediseño del panel"
+
+  "La captura confirma que el panel actual no funciona como un resumen operativo."
+
+  "Sus problemas visibles son concretos: muestra un rol `Unknown`, tiempos de espera desconocidos, `opencode-go: unavailable`, modelos asignados a varios roles y después una lista de 73 veredictos que ocupa prácticamente toda la pantalla."
+
+  "Un panel de estado no debe comportarse como un volcado de logs."
+
+  "### Propuesta visual para la primera versión"
+
+  Proposed view (Sam's mockup, quoted): "KAIRO RUNTIME" "Vista propuesta"; "CLAUDE · 5H" "80%" "Semana 92%"; "CODEX · 5H" "31%" "Semana 89%"; "Agentes y routing" "Vista resumida": "Technical Lead" "Astra · Codex", "Builder" "Sin ruta elegible", "Reviewer" "Astra · Codex"; "Veredictos pendientes" "73"; "Los detalles, historiales y errores completos se consultan bajo demanda." "Mockup basado en los valores de la captura, no en una lectura actual del sistema."
+
+  "Este panel debe tener dos niveles: una vista compacta que informe lo esencial y una vista detallada para diagnóstico."
+
+  "M17 también debe corregir la semántica: `Unknown` no puede presentarse como si fuera un rol asignado; `waiting until unknown` debe convertirse en una razón comprensible; los roles no deben multiplicarse por cada ejecución histórica; y las cuotas deben mostrar su fecha de actualización y si el dato está vencido."
+
+  "El panel debe consumir una fuente de estado existente. No construiremos otro motor de monitoreo para dibujarlo."
+
+- M18 (work rule, OD-MVP-1 section 6):
+
+  "## 6. La nueva regla de trabajo"
+
+  "A partir de ahora quiero que cada tarea tenga tres elementos obligatorios: resultado funcional, prueba de aceptación y condición de cierre."
+
+  "Una vez que esos tres se cumplen, la tarea se cierra. Si aparece una mejora no bloqueante, va al backlog de una versión posterior."
+
+  "No quiero que una revisión de seguridad o arquitectura genere automáticamente cinco nuevos requisitos y retrase indefinidamente la publicación."
+
+  Every task below carries Result, Acceptance and Closure. Non-blocking improvements go to the later-version backlog, never into this list.
+
+- M19 (updated release priority, OD-MVP-1 section 4):
+
+  "## 4. MVP actualizado: qué sí y qué no bloquea publicar"
+
+  | Bloque                                                     | Prioridad de release                               |
+  | ---------------------------------------------------------- | -------------------------------------------------- |
+  | Instalación limpia, actualización y desinstalación         | Obligatorio                                        |
+  | Uso en proyectos nuevos y existentes                       | Obligatorio                                        |
+  | Continuidad cuando Kairo está deshabilitado o no instalado | Obligatorio                                        |
+  | Routing funcional Claude/Codex y Builder elegible          | Obligatorio                                        |
+  | Gobernanza de las rutas oficialmente soportadas            | Obligatorio                                        |
+  | Contexto inicial controlado — M16                          | Obligatorio                                        |
+  | Panel compacto, correcto y legible — M17                   | Obligatorio                                        |
+  | Proveedores adicionales                                    | Evolución posterior                                |
+  | Acreditación remota `VERIFIED`                             | Evolución posterior                                |
+  | Todas las tareas T6–T11                                    | Sólo las indispensables para los contratos del MVP |
+  | Optimizaciones adicionales y nuevas interfaces             | Evolución posterior                                |
+
+  "No prometeremos que Kairo gobierna todos los hosts si todavía sólo hemos validado dos. Pero un proyecto que no utilice Kairo debe seguir funcionando normalmente, y uno que lo instale debe poder empezar sin configurar manualmente toda nuestra arquitectura."
+
+- M20 (resolved points, OD-MVP-1 section 1):
+
+  "## 1. Los tres puntos pendientes"
+
+  | Decisión                  | Resolución                                                                                              |
+  | ------------------------- | ------------------------------------------------------------------------------------------------------- |
+  | Rendimiento del hook      | Aprobado: p95 inferior a 2000 ms en el recorrido completo                                               |
+  | Rama de release           | `release/v0.3.0`                                                                                        |
+  | Integraciones gobernadas  | Claude Code y Codex CLI, condicionadas a superar sus pruebas reales                                     |
+  | Integraciones compatibles | OpenCode, Pi, Cursor, Gemini y adaptadores genéricos, únicamente donde exista compatibilidad comprobada |
+
+  "Como Kairo ya tiene una versión pública 0.2.2, propongo que la primera versión con gobernanza sea 0.3.0, comenzando con `0.3.0-beta.1` para el piloto y publicando `0.3.0` al superar los criterios de salida."
+
+  "Una precisión sobre el rendimiento: el presupuesto de 2000 ms debe abarcar la operación completa, no 2000 ms por cada consulta. Los timeouts internos deben reservar margen para que la operación termine de manera controlada."
+
+  "Superseded by OD-MVP-VERSION (M22): version 0.37.0, branch release/v0.37.0." The version and branch rows above are Sam's words at the time and are kept verbatim; the published 0.3.0 and 0.3.1 (July 2026) made 0.3.0 invalid.
+
+  Pointer: the 2000 ms threshold above is qualified by M28 (M20 exception and MA5 rollback).
+
+- M21 (M16 knowledge-tool addendum, Sam's follow-up, L3):
+
+  Tool roles:
+
+  | Herramienta | Responsabilidad                                                      | Prioridad para MVP                           |
+  | ----------- | -------------------------------------------------------------------- | -------------------------------------------- |
+  | Engram      | Memoria persistente de decisiones, avances y contexto entre sesiones | Alta — ya lo utilizamos                      |
+  | CodeGraph   | Comprensión estructural del código, dependencias y relaciones        | Alta — aprovechar la integración existente   |
+  | Graphify    | Representación y exploración de relaciones del proyecto              | Evaluar si aporta algo adicional a CodeGraph |
+  | Context7    | Documentación técnica actualizada, recuperada bajo demanda           | Alta — integración selectiva                 |
+  | Obsidian    | Base de conocimiento legible y organizada a largo plazo              | Posterior — opcional                         |
+
+  "La regla es sencilla: primero identificar qué necesitamos; después recuperar el contexto. No cargar toda la documentación, todos los grafos y todas las memorias al iniciar la sesión."
+
+  "Para el MVP definiría cuatro medidas:"
+  1. "Bootstrap mínimo: auditar `CLAUDE.md`, `AGENTS.md`, agentes, skills y herramientas MCP para eliminar instrucciones duplicadas y carga innecesaria."
+  2. "Engram compacto: guardar decisiones y punteros a documentos, no copias completas de las especificaciones ODD."
+  3. "Recuperación bajo demanda: CodeGraph para navegar código y Context7 para documentación externa, cuando la tarea lo justifique."
+  4. "Presupuesto por tarea: medir cuánto contexto se añadió, de dónde provino y si se utilizó."
+
+  "Y mediría tres momentos por separado: contexto inmediatamente después de iniciar, después de preparar la primera tarea y al terminarla. Así podremos saber si esa caída de 100% a 86% proviene de instrucciones iniciales, herramientas o trabajo real."
+
+  "Para declarar M16 terminado no necesitamos integrar todas las herramientas. Necesitamos demostrar que Kairo:"
+  - "No carga información innecesaria en cada sesión."
+  - "Recupera contexto relevante cuando hace falta."
+  - "No duplica masivamente instrucciones y memorias."
+  - "Mantiene sus controles de seguridad al optimizar."
+  - "Reduce de forma medible la sobrecarga de contexto respecto a una línea base comparable."
+
+  "Mi decisión para el MVP 0.3.0: conservar las cinco opciones en la estrategia de conocimiento, pero hacer obligatorio el resultado de optimización, no la instalación de todas."
+
+- M22 (version, OD-MVP-VERSION, L4): current published version is 0.36.0 (package @kal-elsam/kairo-runtime, tag kairo-runtime-v0.36.0). 0.3.0 and 0.3.1 were already published in July 2026, so the 0.3.0 target was invalid. Not authorized by this decision: release branch creation, package version change, npm publish, merge and push.
+
+  "Elegimos `0.37.0`, con `release/v0.37.0` como rama y `0.37.0-beta.1` como primera versión piloto."
+
+  | Elemento                 | Decisión                                     |
+  | ------------------------ | -------------------------------------------- |
+  | Versión actual reportada | `0.36.0`                                     |
+  | Próxima versión objetivo | `0.37.0`                                     |
+  | Rama de integración      | `release/v0.37.0`                            |
+  | Primer prerelease        | `0.37.0-beta.1`                              |
+  | Versión pública estable  | `0.37.0`, tras superar los criterios del MVP |
+  | `1.0.0`                  | Se evaluará posteriormente                   |
+
+  "### Condiciones para publicar"
+
+  "La versión `0.37.0` debe entregar un producto instalable y funcional, con:"
+  - "Routing y gobernanza comprobados para Claude Code y Codex CLI."
+  - "Funcionamiento en proyectos nuevos, existentes y sin configuración previa."
+  - "Optimización de contexto medible (M16)."
+  - "Panel operativo claro y legible (M17)."
+  - "Instalación, actualización, recuperación y desinstalación verificadas."
+  - "Limitaciones documentadas para integraciones todavía no gobernadas."
+
+  "La versión no tiene que ser perfecta, pero las capacidades anunciadas deben funcionar."
+
+  "### Qué autorizo ahora"
+
+  "Autorizo actualizar el plan MVP, sus referencias de release y la documentación para sustituir `0.3.0` por `0.37.0`."
+
+  "También autorizo continuar MA1 cuando termine la validación de la línea base, según el alcance previamente aprobado."
+
+  "No autorizo todavía crear la rama de release, cambiar la versión del paquete, publicar en npm ni realizar merge o push. Eso corresponde a los hitos de integración y entrega."
+
+- M23 (OD-MVP-MA1b, L5): "Confirmo que la Regla B de S124 exige tolerancia cero para directivas emitidas en el futuro." Condition:
+
+  ```
+  issuedAt <= now &&
+  now < expiresAt &&
+  expiresAt - issuedAt <= 300_000
+  ```
+
+  Conditions of the MA1b batch (limited to F3 and F8):
+
+  "- Eliminar la tolerancia de 60 segundos tanto del core como del validador del hook.
+  - Actualizar los tests de paridad y añadir el caso `issuedAt = now + 1 ms`.
+  - Evitar reutilizar una directiva cuando haya surgido una restricción de agotamiento nueva y vigente que la contradiga.
+  - No extender la corrección a otros componentes ni modificar la arquitectura del protocolo."
+
+  Review: "Para la siguiente revisión, autorizo utilizar la invocación directa de Codex, sin ese wrapper, y exigir que el informe identifique el commit y los archivos exactos inspeccionados. Si no coincide, el resultado se descarta."
+- M24 (BYOK Artificial Analysis onboarding, release-mandatory, L5): "Confirmo que el onboarding inicial debe permitir que cada usuario configure su propia API key de Artificial Analysis (AA)."
+
+  "Esto debe funcionar tanto en una instalación limpia como al configurar Kairo posteriormente:
+  - Clave personal opcional, sin credenciales compartidas incluidas en el paquete.
+  - Almacenamiento local seguro, nunca dentro del repositorio ni de las trazas.
+  - Comprobación explícita de la clave y explicación de errores de acceso.
+  - Funcionamiento degradado si no existe clave, sin inventar rankings o datos actuales.
+  - Separación entre la API de evaluación de modelos y las suscripciones de Claude/Codex utilizadas para ejecutar trabajo."
+
+  "La ausencia de una API key de AA no debe impedir instalar ni utilizar las funciones básicas de Kairo."
+- M25 (external references, not dependencies, L5): Sam's table:
+
+  | Proyecto | Qué podemos aprovechar | Decisión MVP |
+  | -------- | ---------------------- | ------------ |
+  | Ponytail (https://github.com/DietrichGebert/ponytail) | Minimización de código, medición de tokens, tests y revisión enfocada | Referencia prioritaria para M16 y calidad |
+  | Taste Skill (https://github.com/Leonxlnx/taste-skill) | Criterios de diseño visual y validación en navegador | Referencia para el panel M17 |
+  | pstack (https://github.com/cursor/plugins/blob/main/pstack/README.md) | Playbooks de ingeniería, verificaciones y flujo multi-modelo | Reutilizar ideas; evitar duplicar Gentle AI |
+  | MCP Gateway (https://github.com/Samuel-Mencke/mcp-gateway) | Capacidades MCP bajo demanda y acceso unificado | Evaluación posterior; no introducir otro servicio obligatorio |
+
+  "Ponytail publica resultados de reducción de tokens y código en sus benchmarks, pero esas cifras son propias de sus pruebas: no debemos asumir el mismo ahorro en Kairo sin medirlo."
+
+  "No autorizo instalar automáticamente los cuatro proyectos externos ni añadirlos como dependencias del runtime."
+- M26 (execution order, L5):
+
+  "1. Cerrar MA1b — F3/F8, con tests deterministas.
+  2. Obtener una revisión independiente auténtica de MA1/MA1b sobre el commit correcto.
+  3. Continuar MA2 y los bloqueantes restantes del runtime.
+  4. Incluir onboarding BYOK, ahorro de contexto, calidad de tests y panel compacto en los criterios de salida del MVP.
+  5. Mantener las herramientas externas como referencias hasta demostrar que incorporarlas aporta valor medible."
+
+- M27 (orchestration strategies, OD-MVP-ORCHESTRATION, L8):
+
+  "`OD-MVP-ORCHESTRATION — THREE_PATTERNS_REQUIRED`"
+
+  "Las tres estrategias serán capacidades verificables de Kairo Runtime 0.37.0, usando los mecanismos existentes:"
+
+  - "No crear un nuevo workflow engine."
+  - "No duplicar la selección de proveedores."
+  - "No requerir paralelismo cuando las tareas tienen dependencias."
+  - "No permitir que la ejecución paralela eluda cuotas, admisión o revisión por tarea."
+
+  "El objetivo es que Kairo seleccione cómo organizar el trabajo según las dependencias reales y cómo asignarlo según los recursos disponibles. Eso es más importante que agregar más modelos o más agentes."
+
+  "No deberíamos obligar al usuario a elegir un modo global. Kairo debe poder combinar las tres estrategias dentro de una misma ejecución."
+
+  "Por ejemplo:"
+
+  1. "Secuencial: Architect define tres tareas."
+  2. "Paralelo: tres Builders trabajan en tareas independientes."
+  3. "Routing: cada Builder se asigna al proveedor/modelo elegible."
+  4. "Secuencial por tarea: cada implementación pasa por su Reviewer independiente, respetando S5."
+  5. "Integración: se consolidan los resultados y se validan las dependencias."
+
+  "El orquestador host conserva el control. Kairo gestiona decisiones operativas y admisión, sin introducir un segundo orquestador maestro."
+
+  "Propongo añadir una matriz de aceptación al MVP, no un motor nuevo de workflows. Tres escenarios de integración bastan para demostrar estas estrategias inicialmente, incluyendo fallos, cuotas y revisión cruzada."
+
+- M28 (M20 exception and MA5 rollback, OD-MVP-MA5 ROLLBACK_APPROVED, L11): Sam's section 3, verbatim:
+
+  "No podemos declarar M20 cumplido si su contrato exige que todos los recorridos terminen antes de 2000 ms."
+
+  "Sin embargo, un p95 inferior a 2000 ms tampoco exige que absolutamente todas las ejecuciones individuales estén debajo de ese límite."
+
+  "Para el MVP establezco esta distinción:"
+
+  - "Rendimiento normal: debe cumplir el p95 inferior a 2000 ms, medido con una carga representativa y muestras suficientes."
+  - "Degradación por core lento: queda como excepción documentada F13, con tiempos observados de hasta 4331 ms."
+  - "Seguridad: cualquier fallo de comunicación debe conservar las restricciones de admisión y no producir lanzamientos indebidos."
+
+  "El plan deberá reflejar expresamente esta excepción; no debemos presentar el límite de 2000 ms como una garantía universal. Si el p95 representativo falla o la degradación provoca problemas operativos importantes, M20 seguirá bloqueando la publicación."
+
+  Sam's section 2 table:
+
+  | Elemento                           | Decisión             |
+  | ---------------------------------- | -------------------- |
+  | Optimización MA5                   | Revertida            |
+  | Transporte serializado             | Sin cambios          |
+  | Consulta redundante                | Se conserva          |
+  | Latencia degradada de 3612–4331 ms | Problema conocido    |
+  | Nueva concurrencia en el runner    | No autorizada        |
+  | Modificación del protocolo         | Fuera del MVP actual |
+
+- M29 (MA4b targeted completion, OD-MVP-MA4b, L13): Sam's "Alcance autorizado" table, verbatim:
+
+  | Hallazgo                                           | Decisión  | Criterio de cierre                                                                            |
+  | -------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------- |
+  | 1. Cursor Auto y bootstrap ASK pierden el proyecto | Corregir  | Las ejecuciones auxiliares reciben el proyecto de origen y respetan su agotamiento confirmado |
+  | 3. Fallo del lazy import                           | Corregir  | Devuelve un resultado tipado, sin excepción inesperada ni lanzamiento que evada restricciones |
+  | 4. Tests incompletos                               | Completar | Cubrir Cursor con su marcador correcto, OpenCode Zen y los callers reales de bootstrap        |
+  | 2. Detección Git frágil                            | `KD12`    | Documentar limitación y reproducción; no modificar MA3                                        |
+
+  Sam's "Restricciones de MA4b" list, verbatim:
+
+  - "No introducir un nuevo Router ni otro sistema de gobernanza."
+  - "No convertir `quick-ask` o las sondas en lanzamientos gobernados por V1."
+  - "No añadir consultas adicionales al core para cada ejecución auxiliar si la evidencia vigente ya está disponible."
+  - "No modificar las reglas de agotamiento, crédito o clasificación."
+  - "No instalar dependencias nuevas."
+
+  "La propagación de identidad debe utilizar los mecanismos existentes y no permitir que el llamador falsifique un proyecto distinto para eludir una restricción."
+
+  Sam's "Validación y cierre" section, verbatim:
+
+  "Exijo tests específicos que demuestren que Cursor Auto, bootstrap ASK y OpenCode Zen respetan los marcadores correspondientes, además de comprobar que los errores de importación se manejan de forma tipada."
+
+  "Después:"
+
+  1. "Ejecutar pruebas focalizadas y suite completa fuera del sandbox restrictivo."
+  2. "Obtener una revisión cruzada independiente y acotada al diff de MA4b."
+  3. "Si no hay bloqueantes, registrar el commit local y cerrar MA4."
+  4. "Continuar inmediatamente con M16 — Optimización de contexto y tokens."
+
+  "Los tests intermitentes preexistentes se registrarán separadamente; no reabriremos MA4 por hallazgos ajenos a su contrato."
+
+  Sam's "Sobre el ritmo del MVP" paragraph, verbatim:
+
+  "Quiero establecer un límite adicional: MA4b es el último lote correctivo autorizado para esta unidad. Si la revisión descubre un nuevo problema, deberá demostrar que incumple directamente un criterio de publicación para bloquear el cierre. Las mejoras de robustez no críticas irán al backlog."
+
+- M30 (M16 measurement method and success criteria, OD-MVP-M16, L17, L18): two decisions by Sam, quoted fragments verbatim. From `OD-MVP-M16 — MEASUREMENT_PILOT_APPROVED`:
+
+  "Además, la medición debe distinguir entre tokens de entrada, caché creada, caché reutilizada y tokens de salida. El `usage` del JSON puede ser útil, pero no debemos confundirlo automáticamente con el tamaño total de la ventana de contexto."
+
+  "La comparación debe separar:"
+
+  - "Host base, sin Kairo."
+  - "Kairo instalado pero deshabilitado."
+  - "Kairo habilitado."
+
+  "Después podremos realizar ablaciones de Gentle AI, Engram, CodeGraph y MCP, manteniendo constante la tarea. Obsidian, Graphify y Context7 sólo deben incluirse cuando realmente estén cargados en la configuración medida."
+
+  "Para distinguir el arranque del costo de la primera tarea, tendremos que preservar una misma sesión entre los momentos de medición, no tratar tres ejecuciones independientes como si fueran una continuación."
+
+  Success criteria table:
+
+  | Métrica                  | Objetivo                                    |
+  | ------------------------ | ------------------------------------------- |
+  | Tokens iniciales         | Reducir la sobrecarga innecesaria           |
+  | Tokens añadidos por Kairo | Medirlos y minimizarlos                    |
+  | Duplicación de instrucciones | Eliminar contenido redundante comprobado |
+  | Calidad de ejecución     | Mantener tests y comportamiento             |
+  | Continuidad entre sesiones | Recuperar sólo el contexto relevante      |
+  | Cuota consumida          | Comparar costo real y uso de caché          |
+
+  "No debemos optimizar únicamente para consumir menos tokens. Si eliminamos información esencial y los agentes necesitan más intentos para terminar una tarea, la optimización habrá fracasado."
+
+  "No autorizo todavía modificar `CLAUDE.md`, `AGENTS.md`, los hooks de Gentle AI, Engram ni la configuración de MCP."
+
+  From `OD-MVP-M16 — CONTROLLED_LIVE_PILOT_APPROVED`:
+
+  "Autorizo una única corrida piloto con la configuración real de Claude Code, incluyendo los hooks normales de Kairo y Engram."
+
+  "Acepto expresamente las escrituras operativas habituales: registro de sesión de Engram y trazas de Kairo."
+
+  "El resultado será una línea base instrumental, no una medición definitiva del ahorro de tokens."
+
+  "No autorizo todavía la matriz de 27 corridas ni la eliminación de instrucciones."
+
+- M31 (M16 controlled comparison, OD-MVP-M16, L19): decision by Sam, quoted fragments verbatim. From `OD-MVP-M16 — CONTROLLED_COMPARISON_APPROVED`:
+
+  "Elijo fijar explícitamente Sonnet 5.5 y utilizar un modo de permisos restrictivo para la comparación controlada."
+
+  State definitions:
+
+  - "A — Kairo habilitado": "Host + Gentle AI + Engram + MCP + Kairo operativo."
+  - "B — Kairo deshabilitado": "Configuración equivalente, pero sin ejecución de Kairo."
+  - "C — Sin Kairo": "Sin plugin ni instrucciones gestionadas por Kairo, comprobado mediante el evento `init`."
+
+  "Los estados B y C sólo son válidos si los flags realmente producen esas diferencias. Si simularlos requiere modificar la instalación real, detener esa configuración en lugar de etiquetar una medición incorrectamente."
+
+  "No sumar indiscriminadamente tokens de caché y tokens de salida para representar la ocupación de contexto. Tampoco presentar una sola corrida por estado como ahorro estadísticamente demostrado."
+
+  "Autorizo únicamente estas tres mediciones iniciales. Sin cambios permanentes de configuración, instalaciones ni optimizaciones todavía."
+
+  "El criterio de M16 será demostrar un ahorro reproducible, manteniendo calidad y funcionalidad. No quiero que optimicemos un benchmark artificial y empeoremos el trabajo diario con Kairo."
+
+- M32 (M16 MCP ablation and direction, OD-MVP-M16, L20): decision by Sam, quoted fragments verbatim. From `OD-MVP-M16 — MCP_ABLATION_APPROVED`:
+
+  "Sí. Autorizo una única corrida de ablación de MCP utilizando `--strict-mcp-config`, sin modificar archivos ni la configuración productiva."
+
+  "No basta con pasar el flag. El evento `init` debe confirmar que efectivamente se redujeron los servidores y herramientas MCP."
+
+  "Importante: no podemos atribuir toda la diferencia de tokens a MCP si también cambian plugins, instrucciones o hooks. Tampoco debemos confundir tokens procesados con la ocupación exacta de la ventana de contexto."
+
+  "Si confirmamos que MCP representa una parte importante del arranque, la solución que evaluaremos para M16 será descubrimiento y activación selectiva de capacidades, no eliminar herramientas arbitrariamente."
+
+  "Aquí también debemos considerar Engram, CodeGraph, Graphify y Context7: recuperar sus capacidades cuando la tarea las necesite, evitando cargar esquemas e instrucciones redundantes."
+
+  "No autorizo construir todavía un MCP Gateway propio ni incorporar otro servidor obligatorio."
+
+  "Nuestro objetivo no es sólo reducir el contexto inicial: es hacer que Kairo utilice menos tokens sin perder capacidades, calidad de ejecución ni continuidad entre sesiones."
+
+- M33 (M16 instruction deduplication measurement, OD-MVP-M16, L21): decision by Sam, quoted fragments verbatim. From `OD-MVP-M16 — INSTRUCTION_DEDUPLICATION_APPROVED`:
+
+  "Elijo la opción 1: medir primero la duplicación de `AGENTS.md`. Autorizo una prueba controlada mediante copias temporales, sin modificar tu instalación real."
+
+  "Antes de interpretar la diferencia, verificar que ambas corridas carguen realmente el archivo temporal previsto y no el `AGENTS.md` del home."
+
+  "Si no podemos garantizarlo, cancelar el experimento. No autorizo editar ni renombrar los archivos originales, aunque sea temporalmente."
+
+  "No debemos extrapolar el ahorro a todos los subagentes a partir de estas dos ejecuciones."
+
+  "Optimizar tu entorno: eliminar duplicaciones entre Gentle AI, `CLAUDE.md` y `AGENTS.md`."
+
+  "Optimizar Kairo Runtime 0.37.0: evitar que Kairo introduzca cargas innecesarias y asegurar que su instalación funcione eficientemente para cualquier usuario, incluso sin Gentle AI."
+
+  "No quiero que el MVP dependa de modificar archivos personales de cada desarrollador."
+
+  "Si se confirma un ahorro importante, prepararemos una propuesta mínima de deduplicación con respaldo y verificación de que no desaparecen reglas necesarias. La aplicación sobre tu instalación real requerirá autorización separada."
+
+  "Por ahora, no autorizo repetir A/B/M, implementar activación selectiva de MCP ni modificar el runtime."
+
+- M34 (M16 product optimization scope and closure, OD-MVP-M16 PRODUCT_OPTIMIZATION_SCOPE_APPROVED, L24, L25): decision by Sam, quoted fragments verbatim. Registers MA20 to MA22 for planning only; implementation is not authorized. Defines the criteria under which M16 can be closed for the MVP (below); M16 is not closed by this decision.
+
+  "Apruebo B1 y B2 como tareas del MVP 0.37.0, con un alcance limitado. Autorizo registrarlas en el plan y definir sus criterios de aceptación, pero todavía no implementarlas."
+
+  "Hay algo importante en los resultados: Kairo no debería intentar resolver todos los problemas de contexto del ecosistema. Debe controlar su propio consumo y ayudar al usuario a identificar oportunidades de ahorro."
+
+  Scope table:
+
+  | Unidad | Decisión | Prioridad |
+  | ------ | -------- | --------- |
+  | B1 — `kairo doctor` | Aprobado, como diagnóstico ligero | MVP |
+  | B2 — Presupuesto de contexto de Kairo | Aprobado, con tests automatizados | MVP, primero |
+  | B3 — Guía de MCP selectivos | Aprobado, sólo documentación | MVP |
+  | A1 — `CLAUDE.md` local | No implementar todavía | Entorno personal |
+  | A2 — MCP por proyecto | Recomendación, no automatización | Posterior |
+
+  B1:
+
+  "Quiero aprovechar `kairo doctor` sin convertirlo en otro sistema de observabilidad."
+
+  "Debe identificar, cuando sea posible, archivos de instrucciones potencialmente cargados, duplicaciones detectables y servidores MCP configurados. También debe ofrecer recomendaciones concretas."
+
+  "Distinción obligatoria: el diagnóstico estático no puede afirmar que conoce los tokens reales procesados ni todas las herramientas efectivamente cargadas. Esos datos sólo deben mostrarse cuando exista una fuente de medición válida."
+
+  "No autorizo nuevos procesos de modelos, un gateway, un indexador permanente ni lecturas de credenciales."
+
+  B2:
+
+  "Debemos medir por separado el bloque `harness:managed`, las instrucciones y descripciones de agentes `kairo-*` y la salida dinámica del router."
+
+  "El criterio no debe ser simplemente reducir tokens. Debemos demostrar que una optimización no elimina información necesaria para routing, admisión, revisión o continuidad."
+
+  "El presupuesto se fijará a partir de la línea base medida, con tests que detecten incrementos injustificados. No impondría todavía un umbral arbitrario que obligue a recortar instrucciones útiles."
+
+  Interpretation:
+
+  "Una corrección a la interpretación: los 481 tokens representan el efecto observado al deshabilitar el router, no todo el costo de Kairo. Todavía faltan componentes como las descripciones de agentes y otros elementos instalados."
+
+  Personal environment:
+
+  "No autorizo añadir todavía un `CLAUDE.md` al repositorio para evitar que se cargue `AGENTS.md`."
+
+  "El comportamiento de precedencia del plugin es una hipótesis basada en logs, no una garantía comprobada. Además, los archivos contienen reglas distintas que podrían perderse."
+
+  "Respecto a `~/.claude/projects/-private-tmp`, como contiene un subdirectorio `memory`, aunque esté vacío, no cumple literalmente la condición anterior de directorio completamente vacío. Déjalo intacto por ahora. No necesitamos más trabajo de limpieza."
+
+  Closure:
+
+  "M16 podrá cerrarse para el MVP cuando exista evidencia de que:"
+
+  "- Kairo tiene un presupuesto de contexto medido y protegido mediante tests."
+
+  "- `kairo doctor` ofrece diagnóstico útil sin sobrecarga importante."
+
+  "- El onboarding documenta cómo configurar MCP de forma selectiva."
+
+  "- No se sacrifican capacidades funcionales para reducir tokens."
+
+  "- Las limitaciones y los resultados de medición se reportan sin atribuciones exageradas."
+
+  "No haría obligatorio optimizar automáticamente el entorno personal de cada usuario, ni alcanzar una reducción porcentual global que Kairo no puede controlar."
+
+  Order:
+
+  "Orden de implementación posterior: B2 → B1 → B3."
+
+- M35 (MA20 implementation, MA15 rule, milestones and MA13 closure, OD-MVP-M16 IMPLEMENTATION_AND_CLOSURE_APPROVED, L26): decision by Sam, quoted fragments verbatim. Authorizes the implementation of MA20 only, assigns milestones, makes MA15 non-blocking and closes MA13 with limitations; M16 is not closed by this decision.
+
+  MA20:
+
+  "MA20 debe establecer un presupuesto de contexto propio de Kairo, con mediciones y tests que detecten aumentos injustificados."
+
+  "- Medir `harness:managed`, descripciones de agentes `kairo-*` y salida dinámica del router."
+
+  "- Establecer un baseline reproducible por componente, sin sumar indiscriminadamente métricas diferentes."
+
+  "- Añadir tests que detecten crecimiento injustificado y cambios en contenido obligatorio."
+
+  "- Mantener routing, admisión, revisión y continuidad."
+
+  "- No instalar herramientas, cambiar proveedores ni modificar instrucciones personales."
+
+  "Criterio de cierre: presupuesto documentado, tests aprobados y ausencia de regresiones funcionales atribuibles a MA20."
+
+  "No autorizo todavía MA21 ni MA22."
+
+  MA15:
+
+  "El 50% deja de ser un requisito obligatorio de publicación."
+
+  "Ese objetivo se definió antes de medir el consumo real. Ahora sabemos que deshabilitar el router produjo una diferencia de aproximadamente 481 tokens sobre 104,200 procesados en aquella muestra."
+
+  "Minimizar el contexto atribuible a Kairo sin sacrificar funcionalidad ni imponer reducciones porcentuales artificiales."
+
+  "MA15 debe actualizarse como objetivo experimental no bloqueante y quedar subordinado al presupuesto y los tests de MA20. Esto no elimina M16 del MVP."
+
+  Milestones:
+
+  | Tarea | Milestone | Entregable |
+  | ----- | --------- | ---------- |
+  | MA19 — Tres patrones de orquestación | C — Piloto real | Validación E2E secuencial, paralela y routing |
+  | MA20 — Presupuesto de contexto | A — Runtime verificable | Baseline, límites y tests |
+  | MA21 — `kairo doctor` | B — Integración instalable | Diagnóstico funcional en proyectos nuevos y existentes |
+  | MA22 — Guía MCP | B — Integración instalable | Documentación de activación selectiva por proyecto |
+
+  "MA19 podrá preparar pruebas antes del Hito C, pero su aceptación final requiere evidencia de ejecución real con las integraciones que vamos a anunciar."
+
+  MA13:
+
+  "Autorizo cerrar MA13 como `BASELINE_COMPLETE_WITH_LIMITATIONS`, ajustando explícitamente su alcance documental."
+
+  | Comparación | Diferencia observada | Estado |
+  | ----------- | -------------------- | ------ |
+  | Kairo habilitado vs. router deshabilitado | −481 tokens | Medido una vez |
+  | MCP habilitado vs. deshabilitado | −16,796 tokens | Medido una vez |
+  | Instrucciones duplicadas vs. depuradas | −22,242 tokens | Medido una vez, con contaminación documentada |
+  | Estado C — Sin Kairo | — | No medido |
+
+  "No autorizo más corridas de ablación por ahora."
+
+  "Los tres momentos dentro de una misma sesión y la validación estadística siguen pendientes, pero no serán condiciones adicionales de MA13. Tampoco debemos presentar estos resultados como ahorro reproducible o como medición exacta de ocupación de contexto."
+
+  "MA13 puede cerrarse; M16 permanece abierto hasta completar MA20–MA22 y sus criterios funcionales."
+
+  Engram:
+
+  "Respecto a Engram, mantenemos `KD6` como deuda conocida. Las decisiones registradas por CLI son suficientes para continuar, siempre que puedan recuperarse y verificarse."
+
+  Priority:
+
+  "MA20 → revisión y cierre → MA21 → MA22 → cerrar M16."
+
+## Release contract
+
+The closure rule (M8) is the single release gate. Every future finding is classified exactly once:
+
+- BLOCKER: it demonstrates at least one of the four consequences in M8 (mandatory-constraint violation at execution; independence, admission or execution accredited without enough evidence; main supported install/work/recovery route broken; reproducible compatibility, stability or performance regression that prevents normal use). M16 and M17 are mandatory release items (M19); a missed M16 or M17 acceptance criterion blocks.
+- KNOWN_DEBT: it meets none of the four. It is documented in the known-limitations section of the Milestone D docs and does not block publication. Non-blocking improvements go to the later-version backlog (M18).
+
+New observations are evaluated against this contract; they do not expand the roadmap automatically. Security defects are not ignored: they are BLOCKER when they meet a consequence, otherwise KNOWN_DEBT with a written record.
+
+## Findings triage
+
+Per-number table recovered from the read-only audit of worktree core-hook-t4 at 2d5a766bf (plus uncommitted S121-S123 batches). Evidence class: effective = reproduced through the real flow; helper-only = reproduced only in a helper; source-only = read in source, not reproduced; not reproduced.
+
+| Finding | Defect | Evidence class | Release decision | Task | Status |
+| ------- | ------ | -------------- | ---------------- | ---- | ------ |
+| F1 | reusableDirective never compares role (Builder directive authorized a Reviewer) | effective repro | BLOCKER | MA1 | done, independently reviewed (65bfe5c1a, MA1) |
+| F2 | keep directive not bound to original provider/model | effective | BLOCKER | MA1 | done, independently reviewed (65bfe5c1a, MA1) |
+| F3 | future-issued directive accepted (+1 ms; core skew 60 s, hook copy) | effective hook | BLOCKER per Rule B zero tolerance | MA1b | done, independently reviewed (fae107434, MA1b) |
+| F4 | directive expired during preparation still spawned; no spawn-time revalidation | effective | BLOCKER | MA1 | done, independently reviewed (65bfe5c1a MA1; 4d226db14 MA1c race fix; a085f99c8 MA1d spawn refuses only on a confirmed marker) |
+| F5 | corrupt contract on unmarked launch classified legacy; exhaustion marker reader never called | effective | BLOCKER | MA2 | done, independently reviewed. Evidence: worktree core-hook-t4 commits e63f074a9 (MA2: a corrupt contract is never inactive on startRun, team exec and the service route; task-marked gets X3, unmarked with a confirmed marker gets X6, otherwise degraded X7 continuity without credit, persisted in run state and rechecked at spawn; new readNegotiationRequired; veto removal unchanged) and 94dcffc85 (MA2b: team exec rechecks exhaustion right before the spawn for governed launches; directive reuse is skipped when the current contract is invalid). Review: direct Codex review of a085f99c8..e63f074a9 (verified header) found 8 of 10 rules HOLD and two BLOCKERS (team exec spawned despite a marker appearing during launch-record persistence, M8(a); a reusable directive bypassed the corrupt-contract X3 denial, M8(a)/(b), a gap that pre-existed MA2); one correction batch MA2b; Codex recheck of e63f074a9..94dcffc85 (verified header): both RESOLVED. Suite at 94dcffc85 under clean env: npm test 5073 pass, 0 fail; core-hook 389 pass. |
+| F6 | team exec with corrupt contract: activation reader false, shared gate skipped, exit 0, "inactive" diagnostic | effective | BLOCKER | MA2 | done, independently reviewed. Evidence: worktree core-hook-t4 commits e63f074a9 (MA2: a corrupt contract is never inactive on startRun, team exec and the service route; task-marked gets X3, unmarked with a confirmed marker gets X6, otherwise degraded X7 continuity without credit, persisted in run state and rechecked at spawn; new readNegotiationRequired; veto removal unchanged) and 94dcffc85 (MA2b: team exec rechecks exhaustion right before the spawn for governed launches; directive reuse is skipped when the current contract is invalid). Review: direct Codex review of a085f99c8..e63f074a9 (verified header) found 8 of 10 rules HOLD and two BLOCKERS (team exec spawned despite a marker appearing during launch-record persistence, M8(a); a reusable directive bypassed the corrupt-contract X3 denial, M8(a)/(b), a gap that pre-existed MA2); one correction batch MA2b; Codex recheck of e63f074a9..94dcffc85 (verified header): both RESOLVED. Suite at 94dcffc85 under clean env: npm test 5073 pass, 0 fail; core-hook 389 pass. |
+| F7 | git exit 1 "not a git repository" classified NO_PROJECT | helper-only | confirm in real flow per M6 | MA3 | authorized |
+| F8 | directive reused after a new current exhaustion (P16) | effective | BLOCKER | MA1b | done, independently reviewed (fae107434 MA1b no reuse after current exhaustion; a085f99c8 MA1d unreadable source keeps P13 continuity while still blocking reuse) |
+| F9 | quick-ask and Claude/Cursor entitlement and Cursor auth probes spawn model prompts outside the gate | effective | auxiliary per M2: no decideLaunch, must respect confirmed exhaustion | MA4 | authorized |
+| F10 | review, architect, OpenCode backend, bootstrap sandboxes, Pi minion, continuation, capability adapter bypass the gate | source-only | HYPOTHESIS, KNOWN_DEBT unless reproduced; classify per M1 | MA4/MA6 | authorized |
+| F11 | non-hook launches carry null session and possibly null attempt identity | not reproduced | HYPOTHESIS, KNOWN_DEBT | MA6 | authorized |
+| F12 | core-hook-t4-report.md S123 claims exceed implemented validation | n/a (report) | ADVISORY: correct claims | MA6 | authorized |
+| F13 | inactive hook path: two reads each with a 2000 ms deadline, 3612 ms observed | effective | must meet hook p95 < 2000 ms full operation (M20) | MA5 | KNOWN_DEBT (KD11), MA5 rolled back (M28) |
+
+Review evidence for F1-F4 and F8 (worktree core-hook-t4): commits 65bfe5c1a (MA1: F1 role, F2 original pair, F4 spawn revalidation and handoff admission), fae107434 (MA1b: F3 zero skew in core and hook, F8 no reuse after current exhaustion), 4d226db14 (MA1c: F4 race, marker read awaited before the binding check with a fresh clock, no await before spawn), a085f99c8 (MA1d: spawn refuses only on a confirmed marker, unreadable source keeps P13 continuity while still blocking reuse). Direct Codex review of 7d11e9a74..4d226db14 (verified header): F1-F4 HOLDS and one F8 BLOCKER (unreadable source broke fresh P13 continuity, M8(c)). One correction batch (MA1d). Codex recheck of 4d226db14..a085f99c8 (verified header): BLOCKER RESOLVED. Suite at a085f99c8 under clean env: npm test 5058 pass, 0 fail; core-hook 374 pass.
+
+Source: audit report returned (stale) by the codex reviewer wrapper on 2026-11-09, matching the original audit of 2d5a766bf; recovered here because the original table was chat-only.
+
+F9 operation classification follows S125 (M1, M2): quick-ask, entitlement/auth probes and metadata queries are auxiliary (no decideLaunch, but must respect confirmed exhaustion); review-runner, architect, Kairo-managed minions and managed-task continuation are governable when they run delegated work; OpenCode, Pi and generic adapters stay in compatibility mode without credit unless they implement the boundary.
+
+## Milestones
+
+Each milestone is complete only when its exit evidence is observed. Scope does not grow on new hypotheses (M9); new findings go through the Release contract.
+
+### A - Close the minimum boundary (M9, M6, M7, M16, M17)
+
+Exit evidence:
+- Reproduced defects of the supported governable routes (F1-F6, F8, and F7 if reproduced in the real flow) fixed, each with a regression test that failed first.
+- A fixed acceptance test set exists, runs through real inputs (real startRun plus supervisor, real hook, `team exec`), and passes under `npm test` and the plugin tests.
+- Zero launches on rejected, expired or foreign directives, asserted in that set.
+- F9 classification written per operation; governable operations on announced routes pass the boundary.
+- Hook redundant reads removed; a performance test covers the normal path and the timeout path. Threshold (approved, OD-MVP-1 / M20): hook p95 under 2000 ms over the full operation. Internal timeouts must leave margin so the whole operation ends in a controlled way; the budget is not 2000 ms per query. The threshold applies to normal performance measured with a representative load and enough samples; slow-core degradation is the documented exception F13 (observed up to 4331 ms, KD11), and the threshold is not a universal guarantee (M28).
+- F12/F13 claims corrected and performance tests committed.
+- M16 baseline recorded: measured session-start context for three states (Kairo enabled, Kairo disabled, Kairo not installed), separating initial context from first-task consumption, and broken down by source: global instructions and CLAUDE.md/AGENTS.md; Kairo and Gentle AI additions; host/agent/plugin duplication; tool/MCP/capability descriptions; needed-at-start versus on-demand. The M16 target (at least 50% reduction of Kairo-attributable startup overhead without removing essential controls) is implemented in a later milestone (MA15), not here; per M35 that target is a non-blocking experimental objective. Non-Kairo sources are reported as such and not attributed to Kairo. No new memory system, no new compaction mechanism, no new monitoring engine.
+- MA20 (M35): Kairo's own context budget with baseline, limits and tests (Runtime verifiable).
+- M17 baseline recorded: current panel inventory of the defects Sam lists (Unknown role shown as assigned, "waiting until unknown", opencode-go unavailable noise, roles multiplied per historical run, 73-verdict list flooding the panel, quota without update time or staleness) and identification of the existing state source the panel must consume.
+
+### B - Installable integration (M10, M17)
+
+Exit evidence:
+- Worktrees core-hook-t0..t4, core-hook-snapshot and u2-u5 consolidated into release/v0.37.0 (approved as integration target; not created yet; no automatic merge authorized). The 13 D files are not merged (M14).
+- Package built; fresh install in a clean scratch project passes.
+- Upgrade from the previous installed state passes.
+- Disable passes and Kairo-off behaviour in existing projects is unchanged for the host (no Kairo launch gating, no errors).
+- Diagnosis, recovery and uninstall leave the host working (M4 last capability).
+- Compact plus detailed panel (M17) consuming an existing state source with the semantic fixes (MA16), if not authorized earlier.
+- MA21 and MA22 (M35): `kairo doctor` functional diagnosis in new and existing projects (MA21); documentation of selective per-project MCP activation (MA22).
+- BYOK AA onboarding (M24, MA18): a fresh install without an AA key works; a key set later is validated with explicit error messages; the key is stored locally outside the repository and never appears in traces; degraded mode (no key) shows no invented rankings or current data.
+
+### C - Real pilot (M11, M16)
+
+Exit evidence, on new and existing scratch projects, via Claude Code (kairo-router hook) and Codex (team exec/service/startRun), published as 0.37.0-beta.1 for the pilot:
+- Routing observed with availability and explicit exclusion reasons.
+- Per-task independence observed, with provisional states when evidence is missing.
+- Fallbacks observed and explained, none silent.
+- Hook and launch latency measured under controlled activation. Pass threshold: hook p95 under 2000 ms over the full operation (approved, M20).
+- M16 target measured against the Milestone A baseline (MA15 scope). Per M35 this target is a non-blocking experimental objective, not a publication requirement.
+- MA19 (M35): three orchestration patterns validated end to end (sequential, parallel and routing), with real execution evidence using the integrations to be announced.
+- BYOK AA onboarding (M24) covered by the pilot both with and without an AA key.
+- Any finding classified BLOCKER or KNOWN_DEBT; BLOCKERs return to Milestone A scope only if they meet M8.
+
+### D - Publication (M12)
+
+Exit evidence:
+- Documentation published for install, compatibility, limitations (including KNOWN_DEBT list), and troubleshooting.
+- Version 0.37.0 tagged and package published, after the exit criteria are met.
+- Improvement roadmap kept in a separate document, not in this feature.
+
+## Announced integrations
+
+Approved per OD-MVP-1 (M20; derived from M3, M11):
+
+- Governed: Claude Code and Codex CLI, conditional on passing their real tests. Claude Code via the kairo-router hook; Codex via `team exec`, service and `startRun`.
+- Compatible: OpenCode, Pi, Cursor, Gemini and generic adapters, only where compatibility is proven.
+
+## Out of scope
+
+Aligned with M19 (later evolution):
+
+- Additional providers (M19).
+- Remote `VERIFIED` attestation (M4, M19).
+- Extra optimizations and new interfaces beyond M16 and M17 (M19).
+- T6-T11 of router-provider-authority, except those indispensable for the MVP contracts (M5, M19). Assumption: no T6-T11 capability is identified as indispensable yet; if Milestone A or C evidence shows one is, it is raised to Sam as a decision and not added silently.
+- Universal host compatibility and the advanced roadmap capabilities (M4).
+- Obsidian integration: later and optional (M21).
+- The 13 D files: historical backup only, not an integration target and not mandatory debt to merge (M14).
+- New general design rounds, new security subsystems, anticipatory observability infrastructure (M13), another governance framework or new subsystems (OD-MVP-1 section 5).
+
+## Known debt (non-blocking, per M8)
+
+- KD1: cockpit path src/global/service.js (~2645-2649, ~2806, ~2855-2866) passes no original pair, so cockpit redirect reuse falls back to a fresh core decision (extra core read, no functional break). Source: Codex review 7d11e9a74..4d226db14.
+- KD2: t3-hook "F2 record-launch crash/timeout" tests fail intermittently under full-suite load and pass alone (9/9 x3). Sam's condition, verbatim: "antes de publicar `0.37.0` necesitaremos comprobar que no representan pérdida de registros, lanzamientos indebidos ni un fallo real de gobernanza." Pre-release check required (Milestone C).
+- KD3: the real hook entry test for future issuance uses a 5 s offset; the exact +1 ms is pinned only in the core-level test (needs a hook clock seam).
+- KD4: SNAPSHOT_CLOCK_SKEW_MS in reviewer-snapshot.ts is still 60 s (different component, out of MA1b scope).
+- KD5: t4-ma1c test detects the marker read through the function name readExhaustionMarkers in the stack trace; a rename breaks the test.
+- KD6: Engram marked the live session ended (SessionEnd at 2026-11-10 00:22:43); root cause not determined; hypothesis: a child process inherited CLAUDE_CODE_SESSION_ID; verified recovery: POST /sessions with resume: true; pending: identify the SessionEnd emitter; focused diagnosis only if it recurs and blocks work (OD-MVP-ENGRAM).
+- KD7: team-reviewer-codex wrapper returns a stale codex-review-last.md; reviews must use direct Codex with a verified header (M23).
+- KD8: the Pacing line shows remaining quota without saying "remaining"; it was misread as used. M17 label fix.
+- KD9: with a corrupt contract and a task-marked launch, X3 takes precedence over X6 even when a confirmed exhaustion marker exists; the launch is denied either way (no restriction bypass). Source: Codex recheck e63f074a9..94dcffc85.
+- KD10: parity between the hook's learned-restriction memory and the shared gate's direct marker read (hook only knows restrictions it has learned). Source: MA2 builder backlog.
+- KD11: F13, slow-core hook latency. The inactive hook path makes two core reads, each with its own 2000 ms deadline; observed 3612 ms wall and 4331 ms critical path with a slow core. Cause identified: the redundant second read cannot be removed without a new field in the core reply, and a shared 1800 ms budget (MA5) regressed classification because the status read inherited at most 400 ms while one status call costs about 330 to 690 ms. Evidence: outside any sandbox on AC power, full suite with MA5 5112 of 5114 against baseline `b82eff1fb` 5108 of 5108; under load only with MA5, launches denied with `ADMISSION_STATE_UNKNOWN, X3` instead of X2 and, on projects with the contract disabled or not effective, one X3 denial and unrouted launches in `hook-legacy-differential`; baseline 0 failures in three parallel `test/core-hook` runs at load average 7 to 12. The speculative status read was not applied: the live runner transport queues core calls one at a time, so it cannot overlap, and concurrent core calls would add lock contention; Sam did not authorize runner changes. Future alternatives, not mandatory in this cycle: a protocol extension that removes the second read, or a better transport. Safety rule that stays: any communication failure must keep admission restrictions and produce no undue launch. Patch kept at `odd/t4/ma5-hook-budget.patch` in the `core-hook-t4` worktree (branch `feat/core-hook-t4`). Source: M28, L11.
+- KD12: fragile git repository detection in MA3 (`src/global/team/launch-gate.js` lines 127 to 134 at commit `c14301b75`). Exit 128 plus English diagnostic text does not prove repository absence. Reproduction, identical at the baseline `94dcffc85` and at `b82eff1fb`: from a valid repository, `GIT_DIR=/does-not-exist` yields legacy `NO_PROJECT`; with Spanish git diagnostics the same case yields `PROJECT_RESOLUTION_FAILED`. So broken repositories are not uniformly fail-closed and the match is locale-dependent. Pre-existing, found by the independent review of MA3 and MA4. Decision: documented limitation, MA3 not modified (OD-MVP-MA4b). Future fix, not in this cycle: stabilize the diagnostic locale and distinguish broken git metadata or configuration from real absence. Source: M29, L13, L14.
+- KD13: intermittent hook tests under machine load, pre-existing and recorded separately from MA4. Sam: "Los tests intermitentes preexistentes se registrarán separadamente; no reabriremos MA4 por hallazgos ajenos a su contrato." Evidence with MA4b applied and hook code byte-identical to `eb1276cb8` (`git diff HEAD --quiet -- integrations` exit 0): full suite run 1, 5108 of 5118, 10 failures, all in `hook-acceptance`, `hook-crossreview`, `hook-legacy-differential` and the F2 record-launch tests, load average 10 to 14 with a Codex review running in parallel, 435 s against about 300 s normally; full suite run 2, 5117 of 5118, one failure (`a directive is never reused: replaying the first answer for a second launch authorizes nothing and the launch stays unchanged`, in `hook-acceptance`), load average 7 to 15; then `hook-acceptance` 18 of 18, `hook-crossreview` 7 of 7 and `hook-legacy-differential` 6 of 6, each alone three times, and `test/core-hook` in parallel twice, 434 pass and 0 fail both times (load average 4.7 and 10.3). No failure reproduced in isolation or in the core-hook set. Not established: a clean full-suite run with MA4b, and the cause of the load (three unidentified node processes near 100 percent CPU were seen once; later only a `kairo team route --refresh` of the main checkout). Related: the same family failed intermittently on battery with macOS low power mode (L9), and KD2 (F2 record-launch tests failing under full-suite load). Operational rules learned: run timing-sensitive suites with nothing heavy in parallel; never commit in any checkout while `hook-legacy-differential` runs, because `test/core-hook-t0/guard.js` fails when a HEAD moves.
+- KD14: non-blocking improvements from the MA4 reviews (the document has no separate later-version backlog section, so they are recorded here): (a) no test pins the case of a nonexistent `projectRoot` with an exhausted `cwd` (`test/core-hook/t4-ma4.test.js` around lines 156 to 168; the code already refuses); (b) `runCursorSandboxedBootstrap` and `runCodexSandboxedBootstrap` spawn their provider without `askProvider`, so the MA4 guard does not cover them (relates to F10); (c) other `askProvider` callers that pass a snapshot cwd, such as conversation ASK, do not yet pass `projectRoot`.
+
+## Tasks
+
+Closed list (MA1-MA18 plus MA1b; MA19 added by OD-MVP-ORCHESTRATION; MA20 to MA22 added by OD-MVP-M16 PRODUCT_OPTIMIZATION_SCOPE_APPROVED). Route TBD for all. Every task carries Result, Acceptance and Closure (M18); once the three hold the task closes and non-blocking improvements go to the later-version backlog. Milestone A MA1-MA7 plus MA13-MA14 are authorized by OD-MVP-1 (MA14 is done); MA1b is authorized by OD-MVP-MA1b (L5); MA8-MA12 and MA15-MA18 are not authorized yet.
+
+- MA1 (M6, M8; Milestone A). Status: done (closed per M18): 65bfe5c1a (MA1), fae107434 (MA1b), 4d226db14 (MA1c), a085f99c8 (MA1d); authentic direct-Codex review obtained (M23), one F8 blocker fixed in MA1d, recheck BLOCKER RESOLVED; F3 and F8 are done under MA1b. Result: identity and reuse fixes for F1, F2, F3, F4, F8 on startRun, supervisor, launch gate and hook. Acceptance: real startRun plus supervisor and real hook reject reused, expired, foreign and future-issued directives with zero launches; each regression test failed first. Closure: tests pass in the fixed acceptance set (MA7) under `npm test` and plugin tests.
+- MA1b (M23; Milestone A). Status: done (closed per M18): fae107434 (MA1b), with follow-ups 4d226db14 (MA1c) and a085f99c8 (MA1d); authorized by OD-MVP-MA1b, L5. Result: F3 zero clock skew in core and hook (condition issuedAt <= now && now < expiresAt && expiresAt - issuedAt <= 300_000) plus F8 no directive reuse after a new current exhaustion that contradicts it; no other component touched, protocol architecture unchanged. Acceptance: t4-ma1b tests including the case issuedAt = now + 1 ms, core/hook parity tests updated, and full suites green. Closure: closure report section MA1b plus an authentic review by direct Codex invocation (no wrapper) whose report names the exact commit and files inspected; a mismatch discards the review.
+- MA2 (M6, M8; Milestone A). Status: done (closed per M18; commits e63f074a9, 94dcffc85). Result: contract and exhaustion fixes for F5, F6 (fail closed on corrupt contract, `team exec` gate). Acceptance: corrupt or unmarked contract fails closed on every supported governable route and exhaustion is respected; regression test failed first. Closure: tests pass in the fixed acceptance set (MA7).
+- MA3 (M6; Milestone A). Status: in progress (authorized by OD-MVP-1). Result: F7 confirmed or ruled out in the real hook and `team exec` flow; fix only if reproduced. Acceptance: reproduction attempt through the real flow recorded; if reproduced, fix with failing-first test, else KNOWN_DEBT record. Closure: outcome (BLOCKER fixed or KNOWN_DEBT) recorded in the findings table. Independent review: PASS, no blocker; residual limitation recorded in KD12.
+- MA4 (M1, M2, M3, M6; Milestone A). Status: authorized (OD-MVP-1). Result: F9 operations classified governable or auxiliary; governable ones routed through the boundary; auxiliary ones respect confirmed exhaustion. Acceptance: written per-operation classification exists; governable operations on announced routes pass the boundary and auxiliary ones respect confirmed exhaustion, each asserted by a test. Closure: classification committed and tests pass in the acceptance set (MA7). Independent review (Codex, read-only, commits `c14301b75` and `b82eff1fb`): no blockers, four advisories; MA4b is authorized for advisories 1, 3 and 4 (M29, OD-MVP-MA4b) and advisory 2 went to KD12. MA4b landed as commit `202f5a1ca` in the `core-hook-t4` worktree (branch `feat/core-hook-t4`): the originating project travels beside the execution cwd through the bootstrap adapters, the ASK call and the Cursor Auto auth probe, and `service.js` passes it at the production call site; a confirmed marker on either scope refuses the prompt; a guard that cannot load returns each caller's typed could-not-verify result; `t4-ma4` went from 22 to 32 tests. Cross review of the MA4b diff (Codex, read-only): PASS, no blockers, items A to E PASS. Status now: closed (2026-11-10).
+- MA5 (M7; Milestone A). Status: rolled back (OD-MVP-MA5 ROLLBACK_APPROVED, 2026-11-10), not committed; F13 moved to KD11. Result: redundant core reads removed from the hook path; no new protocol. Acceptance: performance test covers normal and timeout paths and shows hook p95 under 2000 ms over the full operation, with internal timeouts leaving margin. Closure: performance test committed and passing.
+- MA6 (M6; Milestone A). Status: authorized (OD-MVP-1). Result: F10 and F11 recorded as KNOWN_DEBT unless reproduced; F12 claims corrected; F13 performance tests added. Acceptance: records exist for F10/F11; reports match observed evidence; F13 tests run and pass, including the hook timeout path. Closure: records and tests committed.
+- MA7 (M9; Milestone A). Status: authorized (OD-MVP-1). Result: fixed acceptance test set built and run on real inputs. Acceptance: set covers real startRun plus supervisor, real hook and `team exec`, asserts zero launches on rejected directives, and passes under `npm test` and plugin tests. Closure: set committed with a passing run recorded.
+- MA8 (M10, M14; Milestone B). Status: not authorized. Result: worktrees consolidated into release/v0.37.0, excluding the 13 D files. Acceptance: branch builds and `npm test` plus plugin tests pass; no D file present. Closure: branch state and test run recorded.
+- MA9 (M10, M4; Milestone B). Status: not authorized. Result: package, fresh install, upgrade, disable, Kairo-off, diagnosis, recovery and uninstall verified. Acceptance: each check passes in a clean scratch project and the host keeps working after disable and uninstall. Closure: check results recorded.
+- MA10 (M11; Milestone C). Status: not authorized. Result: pilot of 0.37.0-beta.1 on new and existing scratch projects via Claude Code and Codex. Acceptance: Milestone C exit evidence observed, including hook p95 under 2000 ms over the full operation. Closure: pilot report recorded with every finding classified BLOCKER or KNOWN_DEBT.
+- MA11 (M12; Milestone D). Status: not authorized. Result: install, compatibility, limitations and troubleshooting docs. Acceptance: a reader can install, diagnose and uninstall by the docs alone; KNOWN_DEBT list included. Closure: docs committed.
+- MA12 (M12; Milestone D). Status: not authorized. Result: 0.37.0 tagged, package published, separate roadmap document opened. Acceptance: tag and published package match the pilot-validated build; roadmap lives outside this feature. Closure: tag, publication and roadmap document recorded.
+- MA13 (M16; Milestone A). Status: authorized (OD-MVP-1). Result: session-start context baseline measured for Kairo enabled, disabled and not installed, by source, separating initial context from first-task consumption. Acceptance: context measured at three moments (right after session start, after preparing the first task, after finishing it) for Kairo enabled, disabled and not installed (M21); a recorded table per state with the source breakdown in the Milestone A exit evidence, non-Kairo sources reported as such, no new memory or compaction mechanism built. Closure: baseline recorded in this document. In progress (2026-11-10): instrumental baseline of one live run recorded in the Log (L18, M30); the three-state comparison and the three moments within one preserved session are still pending and not yet authorized beyond the pilot. Controlled comparison (2026-11-10): states A and B measured once each, recorded in the Log (L19, M31); state C is blocked on file changes, which are not authorized. MCP ablation (2026-11-10): measured once with `--strict-mcp-config`, recorded in the Log (L20, M32). Instruction deduplication (2026-11-10): the pair was measured once per variant, recorded in the Log (L21, M33). Closed (2026-11-10) as `BASELINE_COMPLETE_WITH_LIMITATIONS` per M35; documentary scope adjusted: the three moments within one session, the statistical validation and state C (without Kairo) were not measured and are not additional conditions of MA13; the results are one sample each and are not a reproducible saving nor an exact measurement of context occupancy.
+- MA14 (M17; Milestone A). Status: done. Result: current panel defect inventory and mapping of the existing state source the panel must consume. Acceptance: each defect Sam lists is confirmed or marked not reproduced with evidence, and the existing state source is named with its file path. Closure: inventory and mapping recorded in this document. Result inventory: "unknown (unknown)" shown as an assigned role at integrations/claude-code/kairo-router/hooks/register.ts:338-343 (planTable); "waiting until unknown" at register.ts:340-341; "No quota data: opencode-go" noise at register.ts:168-172 (providers with empty windows are listed); roles multiplied via src/global/team/routing-input-cache.js:253-273 (run records and launch history); verdict list flood at integrations/claude-code/kairo-router/hooks/pane.ts:18-24 (renders every verdict string); quota shown without generatedAt or stale although the Pacing type has both (register.ts:7, 167-172). State sources for the compact view: `kairo team pacing --json --no-wait` (quota windows, generatedAt) plus `kairo team routes --json` (role routes, wait reasons); verdict producer not yet located. Seventh panel defect (KD8): the Pacing line shows remaining quota without saying "remaining", so it was misread as used; label fix belongs to M17.
+- MA15 (M16; Milestone B or C). Status: not authorized. Result: context reduction implemented to the target of at least 50% reduction of Kairo-attributable startup overhead without removing essential controls, through the four M21 measures: (1) minimal bootstrap audit of CLAUDE.md, AGENTS.md, agents, skills and MCP tools; (2) compact Engram storing decisions and pointers to documents, not ODD spec copies; (3) on-demand CodeGraph and selective Context7; (4) per-task context budget showing source and use. Acceptance: re-measurement against the MA13 baseline shows the target met and essential controls still enforced. Closure: the five M21 demonstrations (no unnecessary load every session; relevant context retrieved when needed; no massive duplication of instructions and memories; security controls kept while optimizing; measurable reduction against a comparable baseline) are recorded with the before/after measurement; installing all five tools is NOT required. M34 (OD-MVP-M16 PRODUCT_OPTIMIZATION_SCOPE_APPROVED) defines M16 closure through a measured budget protected by tests instead of a mandatory percentage, Per M35 (OD-MVP-M16 IMPLEMENTATION_AND_CLOSURE_APPROVED), the 50 percent target is no longer a mandatory publication requirement; MA15 is a non-blocking experimental objective subordinate to the budget and tests of MA20; rule: "Minimizar el contexto atribuible a Kairo sin sacrificar funcionalidad ni imponer reducciones porcentuales artificiales."
+- MA16 (M17; Milestone B). Status: IMPLEMENTATION_CLOSED / HOST_VALIDATION_PENDING (formally confirmed by Sam, OD-MVP-RELEASE-HARDENING APPROVED, L41; final adjustment commit 26ac5504e on feat/core-hook-t4, L36); the real panel is validated during the Milestone C pilot; incremental: (1) compact view, (2) operational information, (3) visual and functional validation. Result: compact plus detailed two-level panel consuming an existing state source, with the semantic fixes (Unknown not shown as a role, understandable wait reasons, no roles multiplied per historical run, quota with update time and staleness). Acceptance: the MA14 defect inventory is re-checked and every defect is gone; no new monitoring engine added. Closure: panel tests pass and before/after captured. Increment 1 (compact view): done, commit 4d4eb37e9 on feat/core-hook-t4 (L32). Increment 2 (operational information): done, commit f2b40817b on feat/core-hook-t4 (L33). Increment 3 (visual and functional validation): done on rendered text, commit 928094dbe on feat/core-hook-t4 (L34); validation on a real host is pending because install is not authorized.
+- MA17 (M21; Milestone B). Status: not authorized. Result: Graphify evaluated against CodeGraph before any dependency is added. Acceptance: a written comparison on the same project shows what Graphify adds beyond CodeGraph, its context cost and its duplication risk with Engram and CodeGraph, ending in adopt or reject. Closure: decision recorded; no Graphify dependency added unless the comparison shows added value.
+- MA18 (M24; Milestone B). Status: implementation done, commit a87b81083 on feat/core-hook-t4 (L38), independent security review PASS after one correction batch; the Milestone C exit evidence for M24 is pending the integration pilot. Result: BYOK Artificial Analysis onboarding: optional personal AA key configurable at clean install and when configuring Kairo later; no shared credentials in the package; local secure storage outside the repository and traces; explicit key check with explained access errors; degraded mode without a key that invents no rankings or current data; model-evaluation API kept separate from the Claude/Codex subscriptions used to run work. Acceptance: fresh install without an AA key installs and runs basic Kairo functions; a key set later is validated with explicit error messages; the key is absent from the repository and from traces; degraded mode shows no invented rankings. Closure: tests pass and the Milestone B and C exit evidence for M24 is recorded.
+
+- MA19 (M27; Milestone C - real pilot, M35). Status: authorized (OD-MVP-ORCHESTRATION). Result: an acceptance matrix of three integration scenarios showing sequential, parallel and routing execution as verifiable capabilities of Kairo Runtime 0.37.0 using the existing mechanisms, including failures, quotas and cross review. Acceptance: the three scenarios are defined in this document and each one is observed passing end to end; no new workflow engine; provider selection is not duplicated; parallelism is not required when tasks have dependencies; parallel execution does not bypass quotas, admission or per-task review. Closure: matrix recorded with observed evidence per scenario. First step: define the three scenarios. Per M35, tests may be prepared before Milestone C, but final acceptance needs real execution evidence with the integrations to be announced.
+
+- MA20 (M34, M16; Milestone A - verifiable runtime, M35). Status: done (OD-MVP-MA20 FINAL_VALIDATION, L27), commit 620c9eb1c on feat/core-hook-t4. Implementation order: first (B2). Result: Kairo's own context budget measured and protected by automated tests, with separate figures for the `harness:managed` block, the instructions and descriptions of the `kairo-*` agents, and the dynamic output of the router. Acceptance: the three components are measured separately and recorded as the baseline; automated tests fail on an unjustified increase over that baseline; the budget is set from the measured baseline, with no arbitrary threshold that forces cutting useful instructions; any optimization shows that information needed for routing, admission, review or continuity is not removed; the 481 tokens observed when disabling the router are reported as that effect only, not as Kairo's total cost. Closure: baseline and tests recorded in this document with observed evidence. Evidence: baseline of 71 components in docs/context-budget.md and test/fixtures/context-budget.json; full suite 5122 pass, 0 fail; router plugin 498 pass, 0 fail; independent Codex review of the three corrected blockers PASS with no regressions and no new blockers. Recorded limit: the CodeGraph addition cap counts characters, not bytes, so it is not an absolute byte guarantee; converting it to bytes is a later improvement, not an MA20 requirement.
+- MA21 (M34, M16; Milestone B - installable integration, M35). Status: done, closed with known debt (L28, OD-MVP-MA21 CLOSED_WITH_KNOWN_DEBT, L29), commit 2a46a691b on feat/core-hook-t4. Implementation order: second (B1). Result: `kairo doctor` gives a light context diagnosis: instruction files potentially loaded, detectable duplications, configured MCP servers, and concrete recommendations. Acceptance: the diagnosis is static and says so; it never claims to know the real processed tokens or every tool actually loaded, and shows such data only when a valid measurement source exists; it starts no model process, no gateway and no permanent indexer, and reads no credentials; it adds no important overhead; help text and docs updated. Closure: behavior covered by tests and recorded here. Evidence: test/context-diagnosis.test.js 15 pass, 0 fail; router plugin 498 pass, 0 fail; independent Codex review found two security blockers, both fixed in one correction batch and confirmed FIXED by a recheck limited to them; full suite 5136 of 5137 pass in two runs, the single failure being a different core-hook subprocess test each time that passes alone (see L28). Recorded limits: static estimate in bytes, no token figures; exact duplicate detection only; MCP locations for OpenCode and Pi not read; Windows paths untested.
+- MA22 (M34, M16; Milestone B - installable integration, M35). Status: done (L30), commit ef4e28508 on feat/core-hook-t4. Implementation order: third (B3). Result: onboarding documentation on configuring MCP servers selectively per project. Acceptance: documentation only, no automation; it reports the measured MCP ablation with its limits (one sample) and without exaggerated attribution. Closure: document published in the repository docs and referenced here. Evidence: docs/mcp-per-project.md on feat/core-hook-t4; independent fact check against the official Claude Code and Codex documentation found 31 items correct and one wrong, corrected in one batch (see L30); documentation only, no automation, no gateway, no secret or personal path.
+- MA23 (onboarding, OD-MVP-ONBOARDING FULL_SCOPE_APPROVED; Milestone B). Status: implementation done, commit bb52284b3 on feat/core-hook-t4 (L39); independent review PASS on six of seven blockers after one correction, the seventh closed by a second correction verified by tests only; not exercised with real hosts, credentials or a real terminal. Result: guided first-install experience through the existing setup, doctor and provider commands, in four steps: detect (installed hosts, existing configuration, available providers, and authentication when it can be verified), configure (choose compatible integrations, review options, optionally configure Artificial Analysis), review and apply (what will change, what is kept, what needs confirmation), verify (final diagnosis, capabilities really available, next command to start). Acceptance: detection distinguishes an installed host, a detected configuration and a verified authentication; the existing CLI stays compatible; tests use a temporary home and no real credentials and cover first install and reinstall; the user is not forced to select every model, enable advanced governance or understand Kairo's internal contracts. Closure: tests pass and the flow install, review, configure, verify, start working is demonstrated and recorded here.
+- MA24 (onboarding, OD-MVP-ONBOARDING FULL_SCOPE_APPROVED; Milestone B). Status: implementation done, commit aa689a539 on feat/core-hook-t4 (L40); independent review: one blocker closed by the first correction and confirmed, the other closed by a second correction verified by tests only; not exercised with real hosts or a real terminal. Result: before installing or modifying anything, a preview lists the files Kairo intends to create, modify or keep. Acceptance: no foreign configuration is overwritten silently; it works with a previous Kairo install, a project without Kairo and configuration from other plugins, without requiring the removal of Gentle AI, Engram, CodeGraph or other tools; the user can cancel without leaving partial modifications; tests use a temporary home and cover existing configuration and recovery after a failed operation. Closure: tests pass and the preview and cancel behavior are recorded here.
+- MA25 (release hardening, OD-MVP-RELEASE-HARDENING APPROVED; Milestone A). Status: closure criteria of L44 met with MA25b, subject to Sam's confirmation (L45); implementation committed as fcd0f8d8e on feat/core-hook-t4 (L42); independent review: one blocker confirmed fixed, two closed by a second correction verified by tests only, one of them narrowed and not fully closable (L42); open decisions for Sam listed in L42. Result: two release blockers of the installer fixed. (A) When a destination under the Kairo home components directory is an existing symbolic link, Kairo does not overwrite it, even with the yes flag: it identifies the link without following it, reports the conflict, keeps the link and its target, and may stop that operation with a manual resolution hint; no advanced symlink management. (B) A nested failed receipt in `kairo setup --yes` produces a failed global result, a non-zero exit code and a diagnostic naming the affected operation; `Setup complete` is not shown and no successful installation is recorded; a partial modification is reported with what was applied and how to recover, reusing the existing backup and rollback mechanisms. Acceptance: for A, a test shows that a link pointing outside the installation stays intact, including the bytes of the target file; for B, tests show the failed result, the exit code, the diagnostic and the absence of a success record; both are tested with a temporary HOME. Closure: tests pass, independent review recorded here.
+- MA25b (release hardening, OD-MVP-RELEASE INTEGRATION_PREPARATION_APPROVED; Milestone A). Status: implementation done, commit 8d30987d4 on feat/core-hook-t4 (L45); closure criteria of L44 met, subject to Sam's confirmation: installer security tests pass, independent review done with a second correction verified by tests only, no reproducible regression attributable to the batch, final full suite 5361 of 5362 with the single failure classified as a pre-existing infrastructure test. Result: three installer defects fixed by reusing the existing checks and typed results, with no new security subsystem: (2) `kairo upgrade` and `kairo sync` return a failure or an explicit partial status and a non-zero exit code when a component that had to be updated is skipped because of a symbolic link; (3) the wizard detects conflicts before asking for confirmation and revalidates them before applying changes; (4) `kairo doctor` reports CONFLICT or UNSAFE_TARGET, never healthy, for a linked component that is not allowed. The yes flag accepts permitted changes only: it never authorizes overwriting an unsafe destination nor ignoring errors. Acceptance: installer security tests pass; independent review of the MA25b changes; no reproducible regression attributable to the batch; a final full-suite run on an idle machine after MA25b that is clean, or comparable evidence sufficient to classify the failures as pre-existing infrastructure failures. Closure: MA25 and MA25b close together when those hold, recorded here.
+
+## Log
+
+- L1: see S125 in odd/tasks/router-provider-authority.md (verbatim). Authorization quote: "Autorizo registrar esta decisión de alcance y preparar un plan cerrado de entrega del MVP, pero todavía no otra implementación."
+- L2 (2026-11-09): OD-MVP-1, Sam's decision verbatim:
+
+> ## Decisión: `OD-MVP-1 — SCOPE_AND_DELIVERY_APPROVED`
+>
+> Sí, apruebo el plan MVP y autorizo iniciar el Hito A (MA1–MA7), pero incorporando dos requisitos fundamentales que faltaban: optimización del contexto y rediseño del panel de Kairo.
+>
+> Ambos deben formar parte de la primera versión estable con gobernanza. No son mejoras opcionales para después.
+>
+> También quiero cambiar nuestra forma de trabajar: a partir de ahora, una mejora no debe bloquear la publicación salvo que incumpla un criterio explícito del MVP.
+>
+> ## 1. Los tres puntos pendientes
+>
+> | Decisión                  | Resolución                                                                                              |
+> | ------------------------- | ------------------------------------------------------------------------------------------------------- |
+> | Rendimiento del hook      | Aprobado: p95 inferior a 2000 ms en el recorrido completo                                               |
+> | Rama de release           | `release/v0.3.0`                                                                                        |
+> | Integraciones gobernadas  | Claude Code y Codex CLI, condicionadas a superar sus pruebas reales                                     |
+> | Integraciones compatibles | OpenCode, Pi, Cursor, Gemini y adaptadores genéricos, únicamente donde exista compatibilidad comprobada |
+>
+> Como Kairo ya tiene una versión pública 0.2.2, propongo que la primera versión con gobernanza sea 0.3.0, comenzando con `0.3.0-beta.1` para el piloto y publicando `0.3.0` al superar los criterios de salida.
+>
+> Una precisión sobre el rendimiento: el presupuesto de 2000 ms debe abarcar la operación completa, no 2000 ms por cada consulta. Los timeouts internos deben reservar margen para que la operación termine de manera controlada.
+>
+> ## 2. Nuevo requisito M16 — Optimización del contexto
+>
+> La pérdida de contexto que describes merece prioridad.
+>
+> Ejemplo reportado: primera tarea tras iniciar sesión
+>
+> # 100% → 86%
+>
+> −14 puntos
+>
+> Es una caída de contexto disponible, no necesariamente 14% de cuota de suscripción consumida ni 14% atribuible a Kairo.
+>
+> Sabemos que anteriormente C1 consiguió reducir una carga inicial de aproximadamente 63k a 7.8k tokens para una ruta de Builder. Eso demuestra que existen oportunidades importantes.
+>
+> Ahora debemos medir el costo de arranque de una sesión completa, no sólo el de un subagente.
+>
+> M16 debe cubrir:
+>
+> - Instrucciones globales y archivos `CLAUDE.md` / `AGENTS.md`.
+> - Contexto añadido por Kairo y Gentle AI.
+> - Duplicación de instrucciones entre host, agentes y plugins.
+> - Descripciones de herramientas, MCP y capacidades cargadas inicialmente.
+> - Contexto necesario para iniciar una tarea frente a contexto que puede recuperarse bajo demanda.
+> - Comparación con Kairo habilitado, deshabilitado y sin instalar.
+>
+> La medición debe separar el contexto inicial del consumo propio de la primera tarea. Propongo buscar una reducción de al menos el 50% de la sobrecarga inicial atribuible a Kairo, sin eliminar controles esenciales. Si el 14% proviene mayoritariamente de otros componentes, debemos reportarlo, no atribuírselo artificialmente al runtime.
+>
+> No necesitamos inventar otro sistema de memoria ni un nuevo mecanismo de compactación.
+>
+> ## 3. Nuevo requisito M17 — Rediseño del panel
+>
+> La captura confirma que el panel actual no funciona como un resumen operativo.
+>
+> Sus problemas visibles son concretos: muestra un rol `Unknown`, tiempos de espera desconocidos, `opencode-go: unavailable`, modelos asignados a varios roles y después una lista de 73 veredictos que ocupa prácticamente toda la pantalla.
+>
+> Un panel de estado no debe comportarse como un volcado de logs.
+>
+> ### Propuesta visual para la primera versión
+>
+> KAIRO RUNTIME
+>
+> Vista propuesta
+>
+> CLAUDE · 5H
+>
+> ## 80%
+>
+> Semana 92%
+>
+> CODEX · 5H
+>
+> ## 31%
+>
+> Semana 89%
+>
+> Agentes y routing
+>
+> Vista resumida
+>
+> Technical Lead
+>
+> Astra · Codex
+>
+> Builder
+>
+> Sin ruta elegible
+>
+> Reviewer
+>
+> Astra · Codex
+>
+> Veredictos pendientes
+>
+> ### 73
+>
+> Los detalles, historiales y errores completos se consultan bajo demanda.
+>
+> Mockup basado en los valores de la captura, no en una lectura actual del sistema.
+>
+> Este panel debe tener dos niveles: una vista compacta que informe lo esencial y una vista detallada para diagnóstico.
+>
+> M17 también debe corregir la semántica: `Unknown` no puede presentarse como si fuera un rol asignado; `waiting until unknown` debe convertirse en una razón comprensible; los roles no deben multiplicarse por cada ejecución histórica; y las cuotas deben mostrar su fecha de actualización y si el dato está vencido.
+>
+> El panel debe consumir una fuente de estado existente. No construiremos otro motor de monitoreo para dibujarlo.
+>
+> ## 4. MVP actualizado: qué sí y qué no bloquea publicar
+>
+> | Bloque                                                     | Prioridad de release                               |
+> | ---------------------------------------------------------- | -------------------------------------------------- |
+> | Instalación limpia, actualización y desinstalación         | Obligatorio                                        |
+> | Uso en proyectos nuevos y existentes                       | Obligatorio                                        |
+> | Continuidad cuando Kairo está deshabilitado o no instalado | Obligatorio                                        |
+> | Routing funcional Claude/Codex y Builder elegible          | Obligatorio                                        |
+> | Gobernanza de las rutas oficialmente soportadas            | Obligatorio                                        |
+> | Contexto inicial controlado — M16                          | Obligatorio                                        |
+> | Panel compacto, correcto y legible — M17                   | Obligatorio                                        |
+> | Proveedores adicionales                                    | Evolución posterior                                |
+> | Acreditación remota `VERIFIED`                             | Evolución posterior                                |
+> | Todas las tareas T6–T11                                    | Sólo las indispensables para los contratos del MVP |
+> | Optimizaciones adicionales y nuevas interfaces             | Evolución posterior                                |
+>
+> No prometeremos que Kairo gobierna todos los hosts si todavía sólo hemos validado dos. Pero un proyecto que no utilice Kairo debe seguir funcionando normalmente, y uno que lo instale debe poder empezar sin configurar manualmente toda nuestra arquitectura.
+>
+> ## 5. Autorización del Hito A
+>
+> Autorizo MA1–MA7, con la siguiente condición: actualizar primero `odd/tasks/kairo-runtime-mvp.md` para incluir M16 y M17 y la definición de versión 0.3.0.
+>
+> El Hito A debe cerrar los bloqueantes demostrados de las rutas que vamos a publicar y establecer mediciones de referencia para contexto y panel. No autorizo introducir otro framework de gobernanza ni nuevos subsistemas.
+>
+> La rama `release/v0.3.0` queda aprobada como destino de integración futura. Crear o preparar esa rama es válido, pero todavía no autorizo fusionar automáticamente los worktrees, activar el contrato, instalar el plugin ni publicar el paquete.
+>
+> Los siguientes hitos serán integración instalable, piloto y publicación. Cada uno tendrá sus pruebas de salida; no volveremos al inicio por cada advisory.
+>
+> ## 6. La nueva regla de trabajo
+>
+> A partir de ahora quiero que cada tarea tenga tres elementos obligatorios: resultado funcional, prueba de aceptación y condición de cierre.
+>
+> Una vez que esos tres se cumplen, la tarea se cierra. Si aparece una mejora no bloqueante, va al backlog de una versión posterior.
+>
+> No quiero que una revisión de seguridad o arquitectura genere automáticamente cinco nuevos requisitos y retrase indefinidamente la publicación.
+>
+> Objetivo confirmado: lanzar Kairo Runtime 0.3.0 como un producto real, instalable, eficiente y útil para otros desarrolladores. El routing, la gobernanza, el contexto y la experiencia de uso deben funcionar conjuntamente. No necesitamos resolver todos los problemas imaginables para llegar a esa primera versión.
+- L3 (2026-11-09): M16 knowledge-tool addendum, Sam's text verbatim:
+
+> Sí. Seguimos considerando Engram, CodeGraph, Graphify, Obsidian y Context7, pero debemos integrarlos estratégicamente. La idea no es instalar más herramientas esperando que automáticamente reduzcan tokens, sino conseguir que Claude Code, Codex y Kairo carguen únicamente el contexto necesario para cada tarea.
+>
+> Esto forma parte de M16 — Optimización del contexto, pero no todas las herramientas deben convertirse en requisitos obligatorios del MVP 0.3.0.
+>
+> ## 1. Qué papel tendría cada herramienta
+>
+> | Herramienta | Responsabilidad                                                      | Prioridad para MVP                           |
+> | ----------- | -------------------------------------------------------------------- | -------------------------------------------- |
+> | Engram      | Memoria persistente de decisiones, avances y contexto entre sesiones | Alta — ya lo utilizamos                      |
+> | CodeGraph   | Comprensión estructural del código, dependencias y relaciones        | Alta — aprovechar la integración existente   |
+> | Graphify    | Representación y exploración de relaciones del proyecto              | Evaluar si aporta algo adicional a CodeGraph |
+> | Context7    | Documentación técnica actualizada, recuperada bajo demanda           | Alta — integración selectiva                 |
+> | Obsidian    | Base de conocimiento legible y organizada a largo plazo              | Posterior — opcional                         |
+>
+> La principal precaución es evitar que Engram, Obsidian, CodeGraph y Graphify terminen almacenando o recuperando cuatro veces la misma información.
+>
+> ## 2. Arquitectura de contexto que buscamos
+>
+> Nueva sesión — Claude Code / Codex
+>
+> Instrucciones mínimas · Estado compacto · Capacidades disponibles
+>
+> Kairo + Gentle AI
+>
+> Identifican la tarea y el contexto realmente necesario
+>
+> Engram
+>
+> Decisiones y memoria
+>
+> CodeGraph / Graphify
+>
+> Estructura y dependencias
+>
+> Context7
+>
+> Documentación externa
+>
+> Obsidian
+>
+> Conocimiento opcional
+>
+> Contexto específico de la tarea
+>
+> Sólo fragmentos relevantes, con referencias y límites de tamaño
+>
+> La regla es sencilla: primero identificar qué necesitamos; después recuperar el contexto. No cargar toda la documentación, todos los grafos y todas las memorias al iniciar la sesión.
+>
+> ## 3. Qué optimizaría primero
+>
+> Tenemos antecedentes concretos: C1 redujo significativamente la carga inicial de un Builder, pero eso no significa que hayamos optimizado la sesión principal.
+>
+> Para el MVP definiría cuatro medidas:
+>
+> 1. Bootstrap mínimo: auditar `CLAUDE.md`, `AGENTS.md`, agentes, skills y herramientas MCP para eliminar instrucciones duplicadas y carga innecesaria.
+> 2. Engram compacto: guardar decisiones y punteros a documentos, no copias completas de las especificaciones ODD.
+> 3. Recuperación bajo demanda: CodeGraph para navegar código y Context7 para documentación externa, cuando la tarea lo justifique.
+> 4. Presupuesto por tarea: medir cuánto contexto se añadió, de dónde provino y si se utilizó.
+>
+> Y mediría tres momentos por separado: contexto inmediatamente después de iniciar, después de preparar la primera tarea y al terminarla. Así podremos saber si esa caída de 100% a 86% proviene de instrucciones iniciales, herramientas o trabajo real.
+>
+> ## 4. ¿Debemos implementar las cinco herramientas para publicar?
+>
+> No. Mi recomendación es mantener Engram y CodeGraph como capacidades existentes, usar Context7 selectivamente y evaluar Graphify frente a CodeGraph antes de introducir otra dependencia. Obsidian puede esperar.
+>
+> Para declarar M16 terminado no necesitamos integrar todas las herramientas. Necesitamos demostrar que Kairo:
+>
+> - No carga información innecesaria en cada sesión.
+> - Recupera contexto relevante cuando hace falta.
+> - No duplica masivamente instrucciones y memorias.
+> - Mantiene sus controles de seguridad al optimizar.
+> - Reduce de forma medible la sobrecarga de contexto respecto a una línea base comparable.
+>
+> Mi decisión para el MVP 0.3.0: conservar las cinco opciones en la estrategia de conocimiento, pero hacer obligatorio el resultado de optimización, no la instalación de todas.
+>
+> Así evitamos convertir M16 en otro proyecto interminable. El objetivo es que Kairo aproveche el contexto de manera inteligente, independientemente del host y del proyecto, y que el desarrollador pueda comenzar una sesión sin gastar una parte importante de su ventana antes de trabajar.
+- L4 (2026-11-09): OD-MVP-VERSION, Sam's decision verbatim:
+
+> ## Decisión: `OD-MVP-VERSION — v0.37.0 APPROVED`
+>
+> Elegimos `0.37.0`, con `release/v0.37.0` como rama y `0.37.0-beta.1` como primera versión piloto.
+>
+> Coincido en que todavía no corresponde publicar Kairo Runtime como 1.0.0. Primero necesitamos validar la gobernanza, las integraciones soportadas y la instalación en proyectos reales.
+>
+> | Elemento                 | Decisión                                     |
+> | ------------------------ | -------------------------------------------- |
+> | Versión actual reportada | `0.36.0`                                     |
+> | Próxima versión objetivo | `0.37.0`                                     |
+> | Rama de integración      | `release/v0.37.0`                            |
+> | Primer prerelease        | `0.37.0-beta.1`                              |
+> | Versión pública estable  | `0.37.0`, tras superar los criterios del MVP |
+> | `1.0.0`                  | Se evaluará posteriormente                   |
+>
+> ### Condiciones para publicar
+>
+> La versión `0.37.0` debe entregar un producto instalable y funcional, con:
+>
+> - Routing y gobernanza comprobados para Claude Code y Codex CLI.
+> - Funcionamiento en proyectos nuevos, existentes y sin configuración previa.
+> - Optimización de contexto medible (M16).
+> - Panel operativo claro y legible (M17).
+> - Instalación, actualización, recuperación y desinstalación verificadas.
+> - Limitaciones documentadas para integraciones todavía no gobernadas.
+>
+> La versión no tiene que ser perfecta, pero las capacidades anunciadas deben funcionar.
+>
+> ### Qué autorizo ahora
+>
+> Autorizo actualizar el plan MVP, sus referencias de release y la documentación para sustituir `0.3.0` por `0.37.0`.
+>
+> También autorizo continuar MA1 cuando termine la validación de la línea base, según el alcance previamente aprobado.
+>
+> No autorizo todavía crear la rama de release, cambiar la versión del paquete, publicar en npm ni realizar merge o push. Eso corresponde a los hitos de integración y entrega.
+>
+> Objetivo confirmado: Kairo Runtime v0.37.0, primera versión de esta etapa con gobernanza integrada, contexto optimizado y experiencia de uso mejorada.
+- L5 (2026-11-09): OD-MVP-MA1b, Sam's decision verbatim:
+
+> ## Decisión: `OD-MVP-MA1b — ZERO_CLOCK_SKEW_CONFIRMED`
+>
+> Sí. Confirmo que la Regla B de S124 exige tolerancia cero para directivas emitidas en el futuro.
+>
+> La decisión ya estaba establecida: core y hook se ejecutan en el mismo host, por lo que no necesitamos aceptar directivas cuyo `issuedAt` sea posterior al momento de validación.
+>
+> La condición es:
+>
+> ```
+> issuedAt <= now &&
+> now < expiresAt &&
+> expiresAt - issuedAt <= 300_000
+> ```
+>
+> Por tanto:
+>
+> | Hallazgo                                    | Estado                                     |
+> | ------------------------------------------- | ------------------------------------------ |
+> | F1 — Reutilización entre roles              | Implementado en MA1; falta revisión válida |
+> | F2 — Reutilización entre modelos originales | Implementado en MA1; falta revisión válida |
+> | F3 — Directiva emitida en el futuro         | BLOCKER: corregir                          |
+> | F4 — Directiva vencida antes del spawn      | Implementado en MA1; falta revisión válida |
+> | F8 — Agotamiento posterior a la directiva   | Pendiente de comprobar y corregir          |
+>
+> Autorizo un lote MA1b limitado a F3 y F8, con estas condiciones:
+>
+> - Eliminar la tolerancia de 60 segundos tanto del core como del validador del hook.
+> - Actualizar los tests de paridad y añadir el caso `issuedAt = now + 1 ms`.
+> - Evitar reutilizar una directiva cuando haya surgido una restricción de agotamiento nueva y vigente que la contradiga.
+> - No extender la corrección a otros componentes ni modificar la arquitectura del protocolo.
+>
+> Hay otro problema que debemos corregir antes de declarar MA1 cerrado: la revisión de Codex no es válida. Dos veces devolvió `codex-review-last.md` de una ejecución anterior. No podemos interpretar esos resultados como revisión de `65bfe5c1a`.
+>
+> Para la siguiente revisión, autorizo utilizar la invocación directa de Codex, sin ese wrapper, y exigir que el informe identifique el commit y los archivos exactos inspeccionados. Si no coincide, el resultado se descarta.
+>
+> ## Además: dos requisitos importantes para el MVP 0.37.0
+>
+> ### Onboarding y API propia de Artificial Analysis
+>
+> Confirmo que el onboarding inicial debe permitir que cada usuario configure su propia API key de Artificial Analysis (AA).
+>
+> Esto debe funcionar tanto en una instalación limpia como al configurar Kairo posteriormente:
+>
+> - Clave personal opcional, sin credenciales compartidas incluidas en el paquete.
+> - Almacenamiento local seguro, nunca dentro del repositorio ni de las trazas.
+> - Comprobación explícita de la clave y explicación de errores de acceso.
+> - Funcionamiento degradado si no existe clave, sin inventar rankings o datos actuales.
+> - Separación entre la API de evaluación de modelos y las suscripciones de Claude/Codex utilizadas para ejecutar trabajo.
+>
+> La ausencia de una API key de AA no debe impedir instalar ni utilizar las funciones básicas de Kairo.
+>
+> ### Referencias externas revisadas en GitHub
+>
+> | Proyecto                                                                                      | Qué podemos aprovechar                                                | Decisión MVP                                                  |
+> | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------- |
+> | [Ponytail](https://github.com/DietrichGebert/ponytail?utm_source=chatgpt.com)                 | Minimización de código, medición de tokens, tests y revisión enfocada | Referencia prioritaria para M16 y calidad                     |
+> | [Taste Skill](https://github.com/Leonxlnx/taste-skill?utm_source=chatgpt.com)                 | Criterios de diseño visual y validación en navegador                  | Referencia para el panel M17                                  |
+> | [pstack](https://github.com/cursor/plugins/blob/main/pstack/README.md?utm_source=chatgpt.com) | Playbooks de ingeniería, verificaciones y flujo multi-modelo          | Reutilizar ideas; evitar duplicar Gentle AI                   |
+> | [MCP Gateway](https://github.com/Samuel-Mencke/mcp-gateway?utm_source=chatgpt.com)            | Capacidades MCP bajo demanda y acceso unificado                       | Evaluación posterior; no introducir otro servicio obligatorio |
+>
+> Ponytail publica resultados de reducción de tokens y código en sus benchmarks, pero esas cifras son propias de sus pruebas: no debemos asumir el mismo ahorro en Kairo sin medirlo.
+>
+> ## Orden de ejecución
+>
+> Para evitar extender otra vez el roadmap:
+>
+> 1. Cerrar MA1b — F3/F8, con tests deterministas.
+> 2. Obtener una revisión independiente auténtica de MA1/MA1b sobre el commit correcto.
+> 3. Continuar MA2 y los bloqueantes restantes del runtime.
+> 4. Incluir onboarding BYOK, ahorro de contexto, calidad de tests y panel compacto en los criterios de salida del MVP.
+> 5. Mantener las herramientas externas como referencias hasta demostrar que incorporarlas aporta valor medible.
+>
+> No autorizo instalar automáticamente los cuatro proyectos externos ni añadirlos como dependencias del runtime.
+>
+> La prioridad sigue siendo publicar Kairo Runtime 0.37.0 como un producto funcional. Las herramientas y técnicas externas deben ayudarnos a llegar a ese objetivo, no convertirse en otros cuatro proyectos que terminar antes.
+
+- L6 (2026-11-10): MA1 closed: MA1-MA1d landed (65bfe5c1a, fae107434, 4d226db14, a085f99c8); direct Codex review found one F8 blocker, fixed in one correction batch, recheck BLOCKER RESOLVED. OD-MVP-ENGRAM recorded the Engram premature SessionEnd as known debt (KD6). MA2 started.
+- L7 (2026-11-10): MA2 closed: e63f074a9 and 94dcffc85; direct Codex review found two blockers, fixed in one correction batch (MA2b), recheck both RESOLVED. MA3 (F7) started.
+
+- L8 (2026-11-10): OD-MVP-ORCHESTRATION, Sam's decision verbatim:
+
+> Sí. Las tres estrategias deben formar parte de Kairo Runtime: ejecución secuencial, ejecución paralela y enrutamiento dinámico. Pero hay una distinción importante: las hemos considerado en la arquitectura, aunque todavía no tenemos evidencia suficiente de que las tres funcionen de extremo a extremo con las mismas garantías.
+>
+> ## 1. Las tres estrategias de orquestación
+>
+> 1. Secuencial — Pipeline
+>
+> Cada etapa depende de la anterior. Útil para diseño, implementación y revisión.
+>
+> 2. Paralelo — Fan-out / Fan-in
+>
+> Tareas independientes se ejecutan simultáneamente y luego se integran sus resultados.
+>
+> 3. Enrutamiento — Routing
+>
+> Se selecciona un ejecutor elegible según tarea, capacidades, cuota, riesgo y restricciones.
+>
+> ## 2. Cómo deben coexistir en Kairo
+>
+> No deberíamos obligar al usuario a elegir un modo global. Kairo debe poder combinar las tres estrategias dentro de una misma ejecución.
+>
+> Por ejemplo:
+>
+> 1. Secuencial: Architect define tres tareas.
+> 2. Paralelo: tres Builders trabajan en tareas independientes.
+> 3. Routing: cada Builder se asigna al proveedor/modelo elegible.
+> 4. Secuencial por tarea: cada implementación pasa por su Reviewer independiente, respetando S5.
+> 5. Integración: se consolidan los resultados y se validan las dependencias.
+>
+> El orquestador host conserva el control. Kairo gestiona decisiones operativas y admisión, sin introducir un segundo orquestador maestro.
+>
+> ### Estado frente al MVP
+>
+> | Estrategia | Estado conocido |
+> | ---------- | --------------- |
+> | Routing    | Implementado parcialmente; seguimos cerrando su gobernanza |
+> | Secuencial | Representado por los contratos y etapas de trabajo; falta validar el flujo completo |
+> | Paralelo   | Considerado mediante células y ejecución independiente; falta acreditar su integración E2E |
+>
+> Propongo añadir una matriz de aceptación al MVP, no un motor nuevo de workflows. Tres escenarios de integración bastan para demostrar estas estrategias inicialmente, incluyendo fallos, cuotas y revisión cruzada.
+>
+> ## 3. Sobre MA5 y el rendimiento
+>
+> El cambio reportado va en la dirección correcta. Un presupuesto compartido de 1800 ms es preferible a acumular timeouts independientes.
+>
+> Camino inactivo lento: 1806 ms. Antes: 4331 ms.
+>
+> Camino activo lento: 1681 ms. Antes: 2491 ms.
+>
+> Pero señalaría dos aspectos:
+>
+> - Un p95 calculado sobre 20 lanzamientos es una señal preliminar, no una validación estadística sólida del comportamiento bajo carga.
+> - Los 5–7 tests que fallan en paralelo deben quedar caracterizados. Pasar aisladamente no demuestra que no exista una condición de carrera real.
+>
+> Autorizo completar la suite y, si supera la validación acordada, realizar el commit local de MA5 y la revisión independiente de MA3–MA5. Sin ampliar el protocolo.
+>
+> ## 4. Decisión para el MVP
+>
+> `OD-MVP-ORCHESTRATION — THREE_PATTERNS_REQUIRED`
+>
+> Las tres estrategias serán capacidades verificables de Kairo Runtime 0.37.0, usando los mecanismos existentes:
+>
+> - No crear un nuevo workflow engine.
+> - No duplicar la selección de proveedores.
+> - No requerir paralelismo cuando las tareas tienen dependencias.
+> - No permitir que la ejecución paralela eluda cuotas, admisión o revisión por tarea.
+>
+> El objetivo es que Kairo seleccione cómo organizar el trabajo según las dependencias reales y cómo asignarlo según los recursos disponibles. Eso es más importante que agregar más modelos o más agentes.
+>
+> Con ello tenemos una definición mucho más concreta de la orquestación funcional que queremos publicar.
+
+- L9 (2026-11-10): OD-MVP-ORCHESTRATION recorded as M27 and MA19. Sam authorized completing the suite and, if it passes the agreed validation, the local MA5 commit and the independent review of MA3 to MA5, without widening the protocol. Sam also noted that a p95 over 20 launches is a preliminary signal and that the 5 to 7 tests failing in parallel must be characterized. MA5 validation is pending: at 08:21 the machine was on battery with macOS low power mode on, a state already shown to make the hook timing tests unreliable, so the suite run waits for AC power. MA5 stays uncommitted in the core-hook-t4 worktree.
+
+- L10 (2026-11-10): two intermediate MA5 decisions, both superseded the same day by OD-MVP-MA5 ROLLBACK_APPROVED (L11). The full text of these two messages is not reproduced; the quoted sentences are verbatim. `OD-MVP-MA5 — REGRESSION_INVESTIGATION`: "Regla: si la inactividad está comprobada, conservar legacy. Si la activación es desconocida, no interpretar `Unknown option` como autorización para saltarse V1." "No aceptaremos resolver este test introduciendo un bypass de admisión." "No propongo aumentar el timeout para hacer pasar el test." "Si el cambio de X2 a X3 es reproducible y contradice el contrato, es un BLOCKER de MA5, aunque todos los tiempos estén por debajo de 2000 ms." `OD-MVP-MA5 — TARGETED_REGRESSION_FIX`: "No quiero un número arbitrario agregado para satisfacer un único test." "Si el arreglo especulativo aumenta la complejidad o introduce nuevas carreras, prefiero conservar la versión anterior del hook y registrar la optimización pendiente antes que extender indefinidamente MA5."
+
+- L11 (2026-11-10): OD-MVP-MA5 ROLLBACK_APPROVED, Sam's decision verbatim:
+
+> ## Decisión: `OD-MVP-MA5 — ROLLBACK_APPROVED`
+>
+> Confirmo: descartamos MA5 del árbol, conservamos su patch y registramos F13 como deuda conocida. No autorizo modificar el runner ni introducir concurrencia especulativa.
+>
+> La evidencia justifica detener esta optimización. El transporte serializado impide que la consulta especulativa obtenga el beneficio esperado y modificarlo introduciría riesgos de concurrencia y contención de locks.
+>
+> ### 1. Acciones autorizadas
+>
+> 1. Guardar el diff completo de MA5 en el reporte de T4, incluyendo archivos nuevos si los hubiera.
+> 2. Verificar que el patch pueda recuperarse y registrar su checksum.
+> 3. Revertir exclusivamente los cambios no commiteados de MA5, sin afectar MA1–MA4 ni otros archivos.
+> 4. Confirmar que el árbol vuelve al estado previo a MA5.
+> 5. Registrar F13 como `KNOWN_DEBT`, con evidencia, causa identificada y alternativas futuras.
+> 6. Continuar con la revisión independiente de MA3–MA4 y después M16.
+>
+> No necesitamos ejecutar nuevamente toda la suite si se comprueba que el código quedó idéntico al baseline ya validado. Basta verificar la restauración y ejecutar las pruebas focalizadas necesarias.
+>
+> ### 2. F13 no está resuelto
+>
+> | Elemento                           | Decisión             |
+> | ---------------------------------- | -------------------- |
+> | Optimización MA5                   | Revertida            |
+> | Transporte serializado             | Sin cambios          |
+> | Consulta redundante                | Se conserva          |
+> | Latencia degradada de 3612–4331 ms | Problema conocido    |
+> | Nueva concurrencia en el runner    | No autorizada        |
+> | Modificación del protocolo         | Fuera del MVP actual |
+>
+> La investigación futura podrá comparar eliminar la segunda lectura mediante una extensión de protocolo frente a mejorar el transporte. No debe convertirse en otra tarea obligatoria de este ciclo.
+>
+> ### 3. Importante: M20 y la publicación
+>
+> Aquí necesitamos mantener la coherencia con nuestra regla de cierre.
+>
+> No podemos declarar M20 cumplido si su contrato exige que todos los recorridos terminen antes de 2000 ms.
+>
+> Sin embargo, un p95 inferior a 2000 ms tampoco exige que absolutamente todas las ejecuciones individuales estén debajo de ese límite.
+>
+> Para el MVP establezco esta distinción:
+>
+> - Rendimiento normal: debe cumplir el p95 inferior a 2000 ms, medido con una carga representativa y muestras suficientes.
+> - Degradación por core lento: queda como excepción documentada F13, con tiempos observados de hasta 4331 ms.
+> - Seguridad: cualquier fallo de comunicación debe conservar las restricciones de admisión y no producir lanzamientos indebidos.
+>
+> El plan deberá reflejar expresamente esta excepción; no debemos presentar el límite de 2000 ms como una garantía universal. Si el p95 representativo falla o la degradación provoca problemas operativos importantes, M20 seguirá bloqueando la publicación.
+>
+> ### 4. Prioridad inmediata
+>
+> - MA5 — Optimización del hook: Revertir
+> - F13 — Latencia degradada: Known debt
+> - MA3–MA4 — Revisión independiente: Siguiente
+> - M16 — Contexto y ahorro de tokens: Prioridad MVP
+>
+> La prioridad es cerrar Kairo Runtime 0.37.0, no conseguir que cada optimización experimental funcione a cualquier costo.
+>
+> MA5 nos proporcionó información útil sobre los límites del transporte. Conservamos ese aprendizaje, volvemos a la implementación estable y avanzamos.
+>
+> Esta decisión no autoriza instalación, merge, push ni publicación.
+
+- L12 (2026-11-10): MA5 evidence and progress. Classification reached: X3 instead of X2 under load, REGRESSION; legacy differential under load, REGRESSION; F13 (4) p95 active, INCONCLUSIVE (failed once in the full suite, not reproduced alone or in parallel); `t4-s121` test 6 alone failed on its 2000 ms wall-time assumption at line 142, not on X2. The Builder stopped before edits on the runner finding. Rollback and patch preservation delegated in `core-hook-t4`; recorded as M28 and KD11. Next: independent review of MA3 and MA4, then M16. The Codex-routed test runner executes inside a sandbox (70 EPERM failures on both revisions), so full suites are run from the main session.
+
+- L13 (2026-11-10): OD-MVP-MA4b TARGETED_COMPLETION_APPROVED, Sam's decision verbatim:
+
+> ## Decisión: `OD-MVP-MA4b — TARGETED_COMPLETION_APPROVED`
+>
+> Autorizo MA4b, limitado a los hallazgos 1, 3 y 4. El hallazgo 2 pasa a deuda conocida `KD12`.
+>
+> La razón es concreta: MA4 todavía no cumple completamente su criterio de aceptación. Aunque F9 sea preexistente, los auxiliares no pueden ignorar un agotamiento confirmado del proyecto que originó la ejecución.
+>
+> No necesitamos otra auditoría general ni rediseñar la admisión.
+>
+> ### Alcance autorizado
+>
+> | Hallazgo                                           | Decisión  | Criterio de cierre                                                                            |
+> | -------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------- |
+> | 1. Cursor Auto y bootstrap ASK pierden el proyecto | Corregir  | Las ejecuciones auxiliares reciben el proyecto de origen y respetan su agotamiento confirmado |
+> | 3. Fallo del lazy import                           | Corregir  | Devuelve un resultado tipado, sin excepción inesperada ni lanzamiento que evada restricciones |
+> | 4. Tests incompletos                               | Completar | Cubrir Cursor con su marcador correcto, OpenCode Zen y los callers reales de bootstrap        |
+> | 2. Detección Git frágil                            | `KD12`    | Documentar limitación y reproducción; no modificar MA3                                        |
+>
+> ### Restricciones de MA4b
+>
+> - No introducir un nuevo Router ni otro sistema de gobernanza.
+> - No convertir `quick-ask` o las sondas en lanzamientos gobernados por V1.
+> - No añadir consultas adicionales al core para cada ejecución auxiliar si la evidencia vigente ya está disponible.
+> - No modificar las reglas de agotamiento, crédito o clasificación.
+> - No instalar dependencias nuevas.
+>
+> La propagación de identidad debe utilizar los mecanismos existentes y no permitir que el llamador falsifique un proyecto distinto para eludir una restricción.
+>
+> ### Validación y cierre
+>
+> Exijo tests específicos que demuestren que Cursor Auto, bootstrap ASK y OpenCode Zen respetan los marcadores correspondientes, además de comprobar que los errores de importación se manejan de forma tipada.
+>
+> Después:
+>
+> 1. Ejecutar pruebas focalizadas y suite completa fuera del sandbox restrictivo.
+> 2. Obtener una revisión cruzada independiente y acotada al diff de MA4b.
+> 3. Si no hay bloqueantes, registrar el commit local y cerrar MA4.
+> 4. Continuar inmediatamente con M16 — Optimización de contexto y tokens.
+>
+> Los tests intermitentes preexistentes se registrarán separadamente; no reabriremos MA4 por hallazgos ajenos a su contrato.
+>
+> ## Sobre el ritmo del MVP
+>
+> Quiero establecer un límite adicional: MA4b es el último lote correctivo autorizado para esta unidad. Si la revisión descubre un nuevo problema, deberá demostrar que incumple directamente un criterio de publicación para bloquear el cierre. Las mejoras de robustez no críticas irán al backlog.
+>
+> La siguiente prioridad es M16, donde tenemos una oportunidad importante de mejorar la experiencia real: menor carga inicial de contexto, menos tokens desperdiciados y continuidad entre sesiones.
+>
+> Objetivo: cerrar MA4 de forma verificable y avanzar, no iniciar otro ciclo indefinido de correcciones.
+>
+> Esta autorización permite implementación, pruebas, revisión y commit local tras validación favorable. No autoriza merge, push, instalación ni publicación.
+
+- L14 (2026-11-10): MA5 rollback evidence and independent review of MA3 and MA4. MA5 rollback completed in `core-hook-t4`: patch `odd/t4/ma5-hook-budget.patch`, 252 lines, SHA-256 `6d61929d48f25555fe8c80ea8510266f923dd6d5b992265bf2aa5b5b6ec642be`; recovery proved by `git apply` on a copy of `b82eff1fb` with the three files byte-identical; hook code identical to `b82eff1fb`; commit `eb1276cb8`. Focused tests on the restored tree: `t4-s121` 7 of 7, plugin 494 pass, `hook-legacy-differential` pass. One interim failure of `test/core-hook-t0/guard.js` was caused by a docs commit made in the main checkout while the test ran (the guard requires that no HEAD moves during the test); it passed when rerun. Independent review of MA3 and MA4: MA3 PASS, MA4 PASS with incomplete acceptance; spec verdicts M1 PASS, M2 PARTIAL, M3 PASS, M6 PARTIAL, M18 OPEN; the reviewer could not run tests because of sandbox EPERM. Advisories: (1) Cursor Auto and bootstrap ASK lose the originating project, so a confirmed exhaustion of that project is not respected (`quick-ask.js` 18 to 24, `bootstrap-analyzer-adapters.js` 135 and 213), pre-existing; (2) fragile git detection, recorded as KD12; (3) a failing lazy import in `quick-ask.js` 22 to 23 rejects instead of returning a typed result, introduced by MA4; (4) `t4-ma4.test.js` lacks `opencode-zen` and the real bootstrap callers, and its Cursor case writes a Claude marker. MA4b delegated (M29, L13). Next after MA4 closes: M16.
+
+- L15 (2026-11-10): two Sam validation decisions on MA4b. The full text of the two messages is not reproduced; the quoted sentences are verbatim. `OD-MVP-MA4b — VALIDATION_PENDING`: "Una suite limpia por sí sola no demuestra que los 10 fallos anteriores fueran causados por carga. Debemos considerar conjuntamente las repeticiones, la comparación con baseline y la evidencia del proceso que falló." "No ejecutar otras tareas pesadas simultáneamente durante la validación." "Quiero que M16 comience con mediciones reproducibles de una sesión nueva, separando el consumo atribuible a Kairo, Gentle AI, Engram, herramientas MCP y el propio host." `OD-MVP-MA4b — CONTROLLED_VALIDATION_CONTINUES`: "Si MA4b pasa las pruebas y no hay evidencia de regresión frente al baseline: autorizo commit local, cierre documental y transición a M16." "Esta será la última ronda de caracterización de MA4b antes de tomar una decisión con la evidencia disponible."
+
+- L16 (2026-11-10): MA4 closure. The MA4b builder returned partial once because `src/global/team/service.js` was outside its edit surface (a surface derivation gap by the orchestrator), then completed with one added line and a service-level test (RED `projectRoot: undefined`, GREEN). An earlier attempt at the isolated repetitions ran no tests because of a shell word-splitting mistake and was discarded as evidence. Final round as authorized: the three hook files alone three times each and `test/core-hook` in parallel twice, all passing; the baseline comparison at `eb1276cb8` was not run because no failure reproduced. MA4b committed as `202f5a1ca`. MA4 closed. MA5 remains rolled back (KD11). Next: M16, starting with reproducible measurements of a new session.
+
+- L17 (2026-11-10): MA13 static inventory and failed isolation (M30). Static sizes in bytes; token figures are estimates (bytes divided by 4), not tokenizer counts. `~/.claude/CLAUDE.md`: 114,436 bytes (about 28,600 tokens), containing the Gentle AI blocks `gentle-ai:orchestrator` (lines 225 to 618), `gentle-ai:engram-protocol` (81 to 222) and `gentle-ai:agent-routing` (706 to 809), and the Kairo block `harness:managed` (lines 620 to 671, 3,218 bytes, about 800 tokens). `/Users/kal-el/AGENTS.md`: 52,799 bytes (about 13,200 tokens); it repeats `gentle-ai:orchestrator` (lines 23 to 296) and `gentle-ai:agent-routing` (298 to 389) in an older variant that is not byte-identical, and the host's builtin plugin `cc-plugin-agents-md` loads it. Output style `Gentleman`: 7,128 bytes. `RTK.md`: 961 bytes. Project `MEMORY.md`: 1,264 bytes. No documented reproducible method was found for the earlier C1 figure (about 63k to 7.8k tokens). Isolation attempt: Claude Code 2.1.322 with `CLAUDE_CONFIG_DIR` pointing at an empty scratch directory answered `Not logged in · Please run /login` with 0 tokens in 79 ms. There is no `~/.claude/.credentials.json`, so authentication does not follow a new configuration directory; a separate directory would need a second login, which met Sam's cancel condition. No credential was read or copied.
+
+- L18 (2026-11-10): MA13 live pilot, one run, 2026-11-10 10:36, authorized by OD-MVP-M16 CONTROLLED_LIVE_PILOT_APPROVED (M30). Command shape: `claude -p` with `--output-format stream-json --verbose --include-hook-events --no-session-persistence`, run from the repository root with the real configuration and the parent session's `CLAUDE_CODE_*` environment variables unset. Prompt, verbatim: "Responde únicamente: M16_PILOT_OK." followed on a new line by "No ejecutes herramientas ni modifiques archivos." Result: `M16_PILOT_OK`, 1 turn, no tool call, 0 subagents, no permission denial. Tokens (`result.usage`): `input_tokens` 2; `cache_creation_input_tokens` 105,668, all `ephemeral_1h`; `cache_read_input_tokens` 0; `output_tokens` 148, of which 136 thinking. Duration 8,882 ms (API 5,857 ms). `total_cost_usd` 1.696624 at list price. `modelUsage` does report the window: `contextWindow` 1,000,000 and `maxOutputTokens` 128,000 for `claude-fable-5-2`, so the first request carried about 10.6 percent of the window. Loaded components (`init` event): model `claude-fable-5-2` (the configured default; the run did not pass a model), output style `Gentleman`, permission mode `bypassPermissions`, 497 tools, 19 MCP servers (connected: apify, codegraph, context7, engram, mssql-kcserver, rea, claude.ai Claude Docs, claude.ai Supabase, claude.ai Vercel; the other 10 `needs-auth`), 9 plugins (caveman, codex, engram, kairo-router, rust-analyzer-lsp and the builtins cc-plugin-agents-md, cc-plugin-telemetry, cc-plugin-privacy, cc-plugin-plugin-authoring), 35 agents, 94 skills, 152 slash commands; auto memory path `~/.claude/projects/-Users-kal-el-Desktop-agentic-harness/memory/`. Hooks: SessionStart 7 hooks, 7,384 bytes of output; UserPromptSubmit 4 hooks, 1,536 bytes; Stop 4 hooks, 78 bytes; all exit 0. Environment check before and after: SHA-256 of `~/.claude/CLAUDE.md`, `~/.claude/settings.json`, `/Users/kal-el/AGENTS.md`, `RTK.md`, the output style, `MEMORY.md` and the repository `.claude/settings.local.json` unchanged; HEAD and dirty count of the main checkout and of `core-hook-t4` unchanged; plugin install record mtime unchanged; kairo 0.36.0, engram 3.5.2-main.0603156, gentle-ai 4.3.1 unchanged; no stored session added; no leftover process. Limits of this run: one sample; it is an instrumental baseline, not a savings measurement; hook events were aggregated by event name, so output is not yet attributed per owning plugin; the 105,668 tokens are not yet split by source; the static instruction estimate (about 41,800 tokens for the two instruction files) is under half of the measured total, so tool and MCP schemas, skills, agents and the host prompt carry the larger share, unmeasured so far; a first request with cold cache was measured, cache reuse on later requests was not.
+
+- L19 (2026-11-10): MA13 controlled comparison, states A and B measured once each, state C not run (M31). Method: two new independent sessions at 10:41 from the repository root, real configuration, existing login, parent `CLAUDE_CODE_*` variables unset; `claude -p --model claude-sonnet-5-5 --permission-mode dontAsk --output-format stream-json --verbose --include-hook-events --no-session-persistence`; same prompt as the pilot (L18). Both answered `M16_PILOT_OK`, 1 turn, no tool call, no permission denial, 0 subagents. Prompt size is reported as `input_tokens` plus `cache_creation_input_tokens` plus `cache_read_input_tokens`; output tokens are kept separate.
+
+  | State | kairo-router in `init` | input | cache creation (all 1h) | cache read | prompt total | output | duration ms (API ms) | cost USD (list) |
+  | ----- | ---------------------- | ----- | ----------------------- | ---------- | ------------ | ------ | -------------------- | --------------- |
+  | A, Kairo enabled | present | 2 | 94,610 | 9,588 | 104,200 | 12 | 6,917 (3,092) | 0.3795228 |
+  | B, plugin disabled for the run with `--settings '{"enabledPlugins":{"kairo-router@kairo":false}}'` | absent | 2 | 92,266 | 11,451 | 103,719 | 13 | 7,549 (5,173) | 0.3703431 |
+  | C, without Kairo | not run | not run | not run | not run | not run | not run | not run | not run |
+
+  Common to A and B (`init`): model `claude-sonnet-5-5`, permission mode `dontAsk`, output style `Gentleman`, 497 tools, 9 of 19 MCP servers connected, 35 agents, 94 skills, 152 slash commands, `contextWindow` 1,000,000. Plugins in A: caveman, codex, engram, kairo-router, rust-analyzer-lsp and four builtins; in B the same without kairo-router.
+
+  Hooks, both states: 7 SessionStart (one prints the Engram protocol and memory context, 7,264 bytes in A and 7,144 bytes in B; one prints `OK`), 4 UserPromptSubmit (one prints 1,536 bytes of `additionalContext`; its owner was not identified), 4 Stop (gentle-ai telemetry, 78 bytes); all exit 0. The kairo-router plugin does not show up as command hook events: its `hooks.json` is 33 bytes and it runs through its register module.
+
+  Reading, stated with its limits: A minus B is 481 prompt tokens; about 30 of them match the 120-byte difference in the Engram output, so roughly 450 tokens is what the router plugin added to this first request. One sample per state: not a statistical result. The split between cache creation and cache read differs between A and B because B ran 30 seconds after A and reused part of A's cached prefix; only the prompt total is comparable.
+
+  State C was not run, by Sam's rule: with the plugin disabled, Kairo content still loaded comes from files, not flags: the `harness:managed` block inside `~/.claude/CLAUDE.md` (3,218 bytes), the six project agents `kairo-codex`, `kairo-cursor`, `kairo-gemini`, `kairo-opencode`, `kairo-opencode-go`, `kairo-opencode-zen` under the repository's `.claude/agents` (still listed in B), and `odd-verify` and `odd-worker` under `~/.claude/agents`. Producing C needs file changes, which are not authorized. State B is therefore "router plugin not running", not "Kairo absent".
+
+  Environment check: combined SHA-256 of the configuration and instruction files identical before A, between A and B, and after B; HEAD and dirty count of both checkouts identical; plugin install record unchanged; `enabledPlugins["kairo-router@kairo"]` in the real `settings.json` still `true`. Authorized operational writes only (Engram session, gentle-ai telemetry).
+
+  Open items: the roughly 104,000 tokens are not yet split by source; the 497 tools and 19 MCP servers are the largest unmeasured candidates; `.claude/agents` in the repository also holds `kairo-backup` copies of the agent files, whose effect on loading was not checked.
+
+- L20 (2026-11-10): MA13 MCP ablation, state M measured once (M32). Method: one new session at 10:45, same command as state A (L19) plus `--strict-mcp-config`, same prompt, model `claude-sonnet-5-5`, permission mode `dontAsk`. Answer `M16_PILOT_OK.`, 1 turn, no tool call, no permission denial, 0 subagents.
+
+  | State | MCP servers | tools (MCP / other) | slash commands | input | cache creation | cache read | prompt total | output | duration ms (API ms) | cost USD (list) |
+  | ----- | ----------- | ------------------- | -------------- | ----- | -------------- | ---------- | ------------ | ------ | -------------------- | --------------- |
+  | A, Kairo enabled | 19 (9 connected) | 497 (472 / 25) | 152 | 2 | 94,610 | 9,588 | 104,200 | 12 | 6,917 (3,092) | 0.3795228 |
+  | B, router plugin disabled | 19 (9 connected) | 497 (472 / 25) | 152 | 2 | 92,266 | 11,451 | 103,719 | 13 | 7,549 (5,173) | 0.3703431 |
+  | M, A plus `--strict-mcp-config` | 0 | 25 (0 / 25) | 133 | 2 | 78,381 | 9,021 | 87,404 | 13 | 5,599 (2,299) | 0.3145601 |
+
+  The MCP and other tool split for A and B is derived from M (25 non-MCP tools remain; A and B listed 497 in total), because the per-tool list of A and B was not stored.
+
+  Validity: the `init` event confirms the ablation: 0 servers and 0 MCP tools. Unchanged against A: model, permission mode, output style, 9 plugins including kairo-router, 35 agents, 94 skills, 15 hook events with the same outputs. Changed besides tools and servers: 19 fewer slash commands (152 to 133), which are MCP-provided commands, and the Engram SessionStart output (7,055 bytes against 7,264 in A, about 50 tokens). By Sam's table the measurement is valid: MCP really reduced and the rest comparable.
+
+  Reading, with limits: A minus M is 16,796 prompt tokens, 16.1 percent of A; about 35 tokens per MCP tool, which is consistent with deferred tool schemas (tool names plus server instructions) rather than full schemas loaded at start; this is an inference from the ratio, not an observation of the prompt. A minus B is 481 tokens. `contextWindow` 1,000,000 in all three, so the first request is 10.4 percent of the window in A and 8.7 percent in M; these are tokens processed in the first request, not a measured window occupancy. One sample per state: an estimate, not a statistically reproducible saving.
+
+  The 25 tools that remain without MCP: Task, Bash, CronCreate, CronDelete, CronList, DesignSync, Edit, EnterWorktree, ExitWorktree, ListAgents, LSP, Monitor, NotebookEdit, PushNotification, Read, RemoteTrigger, ReportFindings, ScheduleWakeup, SendMessage, Skill, TaskStop, ToolSearch, WebFetch, WebSearch, Write.
+
+  Not yet split: the 87,404 tokens that remain without MCP (instruction files, statically estimated at about 41,800 tokens; 94 skills; 35 agents; the 25 builtin tool schemas; the host prompt; about 2 KB of hook output). Per-server MCP cost was not measured.
+
+  Environment check: SHA-256 over the instruction and settings files identical to the A and B value; HEAD and dirty count of both checkouts and the plugin install record unchanged; MCP server list in `~/.claude.json` intact (apify, codegraph, context7, engram, mssql-kcserver, rea). `~/.claude.json` itself is rewritten by the host in every session, so it is excluded from the comparison hash.
+
+- L21 (2026-11-10): MA13 instruction deduplication measurement, pair measured once per variant (M33). Preflight (read-only): the session scratch directory resolves under `/private/tmp`, outside `/Users/kal-el`; no `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` or `.claude` exists in any of its ancestor directories. Setup: a temporary workspace `m16-dedup/ws` in the session scratch directory holding only `AGENTS.md`. Variant A: byte-exact copy of `/Users/kal-el/AGENTS.md` (399 lines, 52,799 bytes, SHA-256 starting `e4807ea23cb4`). Variant B: the same file without the blocks `gentle-ai:orchestrator` (lines 23 to 296) and `gentle-ai:agent-routing` (lines 298 to 389, including the nested `gentle-ai:remote-authorization`), markers included: 33 lines, 2,242 bytes, 50,557 bytes less, SHA-256 starting `19914e8f5d49`. The same directory was the working directory of both runs; only the file content was swapped between them. The original file was never edited or renamed; its hash was the same before and after.
+
+  Method: two new sessions at 10:49 and 10:50, same command as state A (L19) plus `--debug-file`, model `claude-sonnet-5-5`, permission mode `dontAsk`, same prompt, real plugins, MCP and hooks. Both answered `M16_PILOT_OK.`, 1 turn, no tool call, no permission denial, 0 subagents.
+
+  Load verification, from the host debug log of both runs: `cc-plugin-agents-md` found `CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md` in 0 of 8 ancestor directories and `AGENTS.md, .claude/AGENTS.md` in 1 of 8, and logged `no CLAUDE.md found; AGENTS.md loaded:` followed by the temporary workspace path. The home `AGENTS.md` was not loaded in either run.
+
+  | Variant | AGENTS.md bytes | input | cache creation | cache read | prompt total | output | duration ms (API ms) | cost USD (list) |
+  | ------- | --------------- | ----- | -------------- | ---------- | ------------ | ------ | -------------------- | --------------- |
+  | A, duplicated copy | 52,799 | 2 | 100,097 | 0 | 100,099 | 13 | 4,006 (2,912) | 0.400522 |
+  | B, two Gentle AI blocks removed | 2,242 | 2 | 66,412 | 11,443 | 77,857 | 189 | 5,715 (4,569) | 0.2686863 |
+
+  Result: A minus B is 22,242 prompt tokens, 22.2 percent of A, for 50,557 bytes removed: 2.27 bytes per token. The earlier static estimate of bytes divided by 4 (about 12,600 tokens for these blocks) undercounted by a factor of about 1.8. By the same ratio `~/.claude/CLAUDE.md` (114,436 bytes) would be about 50,000 tokens; that is an inference, not a measurement.
+
+  Mechanism found: the builtin plugin `cc-plugin-agents-md` loads `AGENTS.md` from the working directory's ancestors only when no `CLAUDE.md` is found there. The repository has no `CLAUDE.md` and `/Users/kal-el/AGENTS.md` is an ancestor of it, which is why that file is loaded in every session of this repository.
+
+  Comparability and contamination: `init` identical in both variants for model, permission mode, output style, 497 tools, 19 MCP servers, 29 agents, 94 skills and the 9 plugins; hooks 15 in both. Differences besides the file: slash commands 153 in A and 140 in B (cause not established; the M ablation showed that 19 commands plus 472 tools cost about 16,800 tokens together, so 13 commands cannot explain the result, but the pair is not perfectly clean); Engram SessionStart output 3,152 bytes in A and 3,332 in B (about 45 tokens, against the direction of the result). The pair is comparable only with itself, not with states A, B and M: the working directory is not the repository (29 agents instead of 35, another project memory path).
+
+  Unexpected host write: the runs created the empty directory `~/.claude/projects/-private-tmp/memory` at 10:49:54, because the host keyed the temporary project by a git root at `/private/tmp`. It is a host write in the real configuration directory, outside the authorized hook writes; reported to Sam, not removed. Instruction and settings hash, both checkouts and the plugin install record unchanged.
+
+  Limits: one sample per variant; no extrapolation to subagents; the removed blocks are an older variant of the Gentle AI blocks in `~/.claude/CLAUDE.md`, not byte-identical, so this measures the size of the duplicated blocks, not that every rule in them also exists in the other file. Applying any deduplication to the real installation needs separate authorization (M33).
+
+- L22 (2026-11-10): decision by Sam `OD-MVP-M16 — CLEANUP_APPROVED`, key sentences verbatim; the full message is not reproduced. "Sí, autorizo eliminar el directorio vacío `~/.claude/projects/-private-tmp`, junto con los dos directorios scratch del experimento." "1. Confirmar que `~/.claude/projects/-private-tmp` es un directorio real, no un symlink, y está completamente vacío." "2. Eliminarlo exclusivamente con `rmdir`, nunca mediante borrado recursivo." "3. Eliminar `m16-pilot-config` y `m16-dedup` únicamente después de verificar que sus resultados, hashes y evidencia relevante quedaron registrados." "5. No eliminar ningún directorio adicional de `~/.claude/projects`." "Si alguna condición falla, conservar el elemento afectado e informar la discrepancia." "Una muestra por variante. El resultado es prometedor, pero la contaminación registrada impide considerarlo ahorro reproducible." "Sin embargo, no autorizo todavía cambiar `CLAUDE.md` ni `AGENTS.md` originales. Antes debemos revisar la contaminación y la escritura inesperada documentadas en L21 para determinar qué parte de la diferencia es atribuible realmente a la deduplicación." "Después de la limpieza, quiero que MA13 avance hacia una propuesta concreta de optimización, separando lo que beneficia a tu entorno de lo que debe incorporar Kairo Runtime 0.37.0." "No autorizo más mediciones ni modificaciones del runtime por ahora."
+
+- L23 (2026-11-10): review of the contamination and the unexpected write of L21, from the two host debug logs of the paired runs (540 and 547 lines), compared after normalizing timestamps, durations, process ids and session ids, before the scratch directories were removed.
+  - Structural load identical in both runs: `Loaded 48 unique skills (48 unconditional, 0 conditional, managed: 0, user: 26, project: 0, ...)`, `Loaded 1 commands from plugin caveman`, `Loaded 8 commands from plugin codex`, `Total plugin commands loaded: 9`, the same MCP servers connecting and closing cleanly, the same hooks.
+  - Remaining differences are timing lines, the Engram SessionStart text, MCP connection durations (4 to 5 s in variant A, 6 to 8 s in variant B) and the two items below.
+  - Slash commands 153 against 140: no log line shows a different command source. Method difference found in the orchestrator's own invocation: variant A ran without a stdin redirect and the host printed `Warning: no stdin data received in 3s, proceeding without it`, so it waited 3 seconds before starting; variant B ran with stdin from `/dev/null` and started at once. The `init` event is a snapshot at one moment, and commands provided by MCP servers arrive asynchronously, so the most likely cause is that variant A's snapshot was taken after the MCP servers had delivered their commands and variant B's before. This is an inference from the timing; no log line states it. Whether those 13 commands were also absent from variant B's first request is not established.
+  - Bound on the effect: in the MCP ablation (L20), 472 MCP tools, 19 MCP commands and the server instructions together cost 16,796 tokens. Thirteen commands are a small part of that. The share of the 22,242-token difference that could be due to the 13 commands is therefore small but not measured; the difference attributable to removing the two blocks is at most 22,242 tokens and, by this bound, not far below it. No exact attribution is claimed.
+  - Engram output (3,152 bytes in A, 3,332 in B) works against the result by about 45 tokens.
+  - Unexpected write explained: variant A logged `memory index backfill: ENOENT: no such file or directory, scandir '/Users/kal-el/.claude/projects/-private-tmp/memory/'`, after which the host created that directory; variant B found it and logged nothing. The host also rewrites `~/.claude.json` atomically in every session (`File /Users/kal-el/.claude.json written atomically`), which is its normal behavior and why that file is excluded from the comparison hash. No other write to the real configuration appears in either log.
+  - Method corrections for any later measurement (none is authorized now): redirect stdin from `/dev/null` in every run; store the full `init` lists, not only counts; treat `slash_commands` in `init` as timing-dependent; run from a directory that is not inside any git repository so that the host does not key a new project.
+  - Next step per Sam: an optimization proposal for MA13 that separates what benefits Sam's environment from what Kairo Runtime 0.37.0 must incorporate. No further measurements and no runtime changes are authorized.
+
+- L24 (2026-11-10): decision by Sam `OD-MVP-M16 — PRODUCT_OPTIMIZATION_SCOPE_APPROVED` recorded as M34 and MA20 to MA22, key sentences verbatim in M34. Planning only: B1 and B2 are registered as MVP 0.37.0 tasks with limited scope and their acceptance criteria are defined, but implementation is not authorized. Implementation order after authorization: B2, then B1, then B3. A1 (a local `CLAUDE.md` in the repository) is not to be implemented; A2 (MCP per project) is a recommendation, not automation. The plugin precedence behavior (whether a local `CLAUDE.md` would stop `AGENTS.md` from loading) remains a hypothesis based on logs, not a verified guarantee. M16 closure for the MVP is defined by M34; whether MA15 and its 50 percent target still apply is an open point for Sam.
+
+- L25 (2026-11-10): cleanup result after `OD-MVP-M16 — CLEANUP_APPROVED` (L22) and the contamination review (L23). The scratch directories `m16-pilot-config` and `m16-dedup` were removed after their evidence was recorded (L17 to L23). One symlink, `m16-dedup/latest`, pointed inside the scratch directory, so only the link was removed first. SHA-256 of `/Users/kal-el/AGENTS.md`, `~/.claude/CLAUDE.md` and `~/.claude/settings.json` was identical before and after. `~/.claude/projects` still has 194 entries. `~/.claude/projects/-private-tmp` was left intact by Sam's instruction: it holds an empty `memory` subdirectory, so it did not literally meet the completely-empty condition. Before this decision a proposal was presented to Sam in two parts: environment (A1, A2) and product (B1, B2, B3).
+
+- L26 (2026-11-10): decision by Sam `OD-MVP-M16 — IMPLEMENTATION_AND_CLOSURE_APPROVED` recorded as M35, key sentences verbatim in M35. MA13 is closed as `BASELINE_COMPLETE_WITH_LIMITATIONS` with its documentary scope adjusted. MA15 becomes a non-blocking experimental objective subordinate to the budget and tests of MA20; the 50 percent target is no longer a mandatory publication requirement, and M16 stays in the MVP. Milestones assigned: MA19 to C, MA20 to A, MA21 and MA22 to B. MA20 implementation is delegated in the `core-hook-t4` worktree, with a cross review and a local commit authorized if the review passes. MA21 and MA22, changes to the personal environment, and merge, push, install or publish remain not authorized. M16 stays open until MA20 to MA22 are complete and their functional criteria are met. Afterwards: M17 (panel), initial onboarding and own Artificial Analysis API keys, and the validation of the three orchestration patterns.
+- L27 (2026-11-10): decision by Sam `OD-MVP-MA20 — FINAL_VALIDATION`, quoted fragments verbatim. "Autorizo continuar exactamente con el procedimiento previsto: 1. Terminar la suite completa. 2. Ejecutar una revisión independiente con Codex de los tres bloqueantes corregidos, sin reutilizar informes antiguos. 3. Si no hay regresiones ni bloqueantes, realizar el commit local y cerrar MA20. 4. Pasar a MA21 (`kairo doctor`), sin abrir otra ronda de optimización de MA20." "Si aparece un fallo, aplicar la regla de cierre del MVP: sólo bloquea cuando demuestra un incumplimiento real del contrato de publicación." "No autorizo todavía merge, push, instalación ni publicación." Two conditions: "El presupuesto en bytes debe ser preciso." The CodeGraph cap counts characters, not bytes; accepted because it is documented and not presented as an absolute byte guarantee, and it can become a later improvement. "Evitemos que el fixture se convierta en una restricción artificial." A budget equal to the baseline detects growth and justified increases, with a reason and evidence, stay allowed. Observed evidence: full suite 5122 tests, 5122 pass, 0 fail; router plugin 498 pass, 0 fail; fresh independent Codex review: blockers 1, 2 and 3 FIXED, no regressions, no new blockers, overall PASS (in the reviewer's sandbox the plugin command could not create temporary directories, EPERM mkdtemp, so plugin execution proof comes from the parent run, not from the reviewer); one advisory, not blocking: add table-driven positive and negative cases for the increase-chain validation. MA20 closed with commit 620c9eb1c on feat/core-hook-t4 (worktree core-hook-t4). MA21 is authorized and is next; MA22, changes to the personal environment, and merge, push, install or publish remain not authorized. M16 stays open until MA21 and MA22 are complete.
+- L28 (2026-11-10): MA21 closed with commit 2a46a691b on feat/core-hook-t4 (worktree core-hook-t4), on top of MA20 (620c9eb1c). Route: delegated writer (the orchestrator does not write files), test first. Added `src/global/context-diagnosis.js`, a labeled section in `kairo doctor` and the `contextDiagnosis` key in `kairo doctor --json`; help text in `src/global/cli-help.js`; docs in `docs/context-diagnosis.md`, `docs/cli-reference.md`, `README.md` and a cross-reference in `docs/context-budget.md`. The diagnosis is informational and never changes the doctor exit code or the ok flag. Verification, risk item 2 (credentials): an independent Codex review returned FAIL with two blockers: (1) a TOML multiline string value could be read as an MCP server name, so a secret could reach the result, the rendered text and the doctor JSON; (2) the credential filter checked the spelled import path, so an import that is a symbolic link to a file under the home .ssh directory was read. One correction batch fixed both, tests first: RED 12 pass, 3 fail; GREEN 15 pass, 0 fail. TOML is now scanned with string, comment and bracket-depth state and a file that cannot be parsed safely lists no servers; every file is resolved with realpath before it is opened and anything outside the workspace or host configuration directories, or under a credential location, is skipped with a reason and never opened. Recheck limited to the two blockers: both FIXED, overall PASS. Two advisories, not blocking and not corrected: a workspace that itself lies under a credential directory passes the root-relative check for top-level instruction files; check and open are separate operations, so a concurrent symbolic link replacement is not excluded. Consequence of the canonical-path rule: a host configuration directory that is a symbolic link to a location outside the home directory is skipped with a reason, so the diagnosis under-reports there. Full suite, run by the orchestrator outside the Codex sandbox: run 1 (in parallel with the recheck) 5137 tests, 5136 pass, 1 fail, `test/core-hook/hook-transport-rows.test.js` (bad answer, unknown schema); run 2 (alone, low power mode off) 5137 tests, 5136 pass, 1 fail, a different test, `test/core-hook/hook-acceptance.test.js` (a directive is never reused). Each file passes alone five times out of five (31 of 31 and 18 of 18) and neither imports MA21 code. This matches the load sensitivity of the core-hook subprocess tests already recorded at a clean baseline before MA21; it is treated as not attributable to MA21 under the MVP closure rule, and it is recorded here as observed, not as a clean suite. A full-suite run delegated to the Codex test runner (5063 of 5133) is discarded as evidence: truncated output and a sandbox that denies temporary directories. Router plugin: 498 pass, 0 fail. MA22 stays authorized for planning only; merge, push, install and publish remain not authorized. M16 stays open until MA22 is complete.
+- L29 (2026-11-10): decision by Sam `OD-MVP-MA21 — CLOSED_WITH_KNOWN_DEBT`, quoted fragments verbatim. "Acepto el cierre de MA21. No autorizo otra investigación de los tests intermitentes en este momento." On the full suite: "Los dos fallos ocurrieron en tests diferentes del hook y no se reprodujeron en las ejecuciones aisladas reportadas." "Eso es evidencia suficiente para no bloquear esta unidad, aunque no demuestra que toda la suite esté libre de condiciones de carrera." "Mantenemos esa distinción en el reporte de release. No debemos presentar 5136/5137 como una suite completamente aprobada." Security notes to keep documented with precision: "La omisión de directorios de configuración enlazados fuera de las raíces permitidas es una limitación conocida." "La carrera entre `realpath` y la apertura del archivo queda como deuda de robustez." "El comportamiento cuando el workspace está dentro de un directorio sensible, como `~/.ssh`, debe documentarse sin afirmar aislamiento absoluto." "No autorizo ampliar MA21 por estos casos ahora. Si posteriormente se demuestra una lectura o exposición efectiva de credenciales en una instalación soportada, será un bloqueante de publicación, no una simple mejora." MA22: "También autorizo implementar MA22, limitado a la documentación de configuración selectiva de MCP." "MA22 debe ser exclusivamente documental, aprovechando los resultados de M16." "Debe explicar cómo los usuarios pueden configurar MCP por proyecto, evitar servidores innecesarios y comprobar qué capacidades están disponibles en su host." Deliverables and acceptance: "Guía para Claude Code y Codex" with "Configuración compatible con cada host"; "Selección de MCP por proyecto" with "No exige un gateway ni nuevos servicios"; "Engram, CodeGraph, Graphify y Context7" with "Explicar cuándo conviene activarlos"; "Seguridad" with "No exponer claves, tokens ni configuraciones sensibles"; "Diagnóstico" with "Vincular las recomendaciones con `kairo doctor`"; "Mediciones" with "Citar las cifras M16 como muestras, no ahorros garantizados". "No es necesario construir un administrador de MCP ni modificar automáticamente la configuración de los usuarios." "Una vez terminada la documentación, verificar sus instrucciones y rutas de configuración, registrar el commit local y cerrar MA22." M16 state: MA13, MA20 and MA21 closed; MA22 authorized; M16 pending MA22. Afterwards: "Una vez comprobada la documentación, podremos cerrar M16 para el MVP 0.37.0, manteniendo las limitaciones y deudas ya registradas." Next priority M17 (Kairo panel), then onboarding, own Artificial Analysis keys and the pilot orchestration tests. "No quiero volver a investigar M16 salvo que aparezca una regresión que incumpla su contrato de publicación." "No autorizo merge, push, instalación ni publicación." Known debt carried to the release report: the full suite result for MA21 is 5136 of 5137 in two runs and must not be presented as a fully passing suite; the three security notes above (linked configuration directories outside the allowed roots are skipped, a known limitation; the `realpath` to open race is robustness debt; behavior when the workspace lies inside a sensitive directory such as `~/.ssh` is documented without claiming absolute isolation).
+- L30 (2026-11-10): MA22 closed with commit ef4e28508 on feat/core-hook-t4 (worktree core-hook-t4), on top of MA21 (2a46a691b). Documentation only, delegated writer. Added `docs/mcp-per-project.md`: where Claude Code and Codex configure MCP servers and at which scope, how to add a server for one project, how to keep a global server out of one project, when Engram, CodeGraph, Graphify and Context7 are worth enabling (Graphify is described as a CLI, not an MCP server, as it is in this repository), a security section, the link to the `kairo doctor` context diagnosis, and the M16 figures cited as single samples, not guaranteed savings. The guide refers to this feature document in prose because the file does not exist on that branch. Also added, per L29, a Known limits section in `docs/context-diagnosis.md` stating the three MA21 limits from the current code without claiming absolute isolation (linked configuration outside the allowed roots is omitted; the realpath check and the read are separate operations; credential checks are relative to the matched root, so a workspace under a sensitive directory is read for instruction files), and softened earlier sentences that overstated the guarantee; no code changed. The same document now states that MCP configuration is read from 4 fixed locations while the cap constant is 6, so the cap limits nothing today. Verification: first pass verified against Claude Code 2.1.322 and codex-cli 0.167.0 with local help output and repository source only, with no user configuration read and no add or remove command run. An independent Codex fact check against the official documentation returned FAIL with one wrong item: the strict MCP config examples were unconditional, although with an enterprise managed MCP file deployed that flag makes Claude Code exit at startup; 31 command, flag, scope, path and key items were correct; no secret, no personal path, no gateway or service required, no guaranteed-savings claim. One correction batch qualified those examples, replaced the five items marked not verified here with the documented syntax (per-project enable and disable keys in Claude Code, environment references in the project MCP file, the file the Codex add command writes to, the Codex project configuration for trusted projects, and the enabled key and the config override flag in Codex), each labeled as taken from the official documentation with its URL and not executed on this machine, and made two precision fixes (the list commands show configured servers, not connected ones; approval of project MCP file servers is interactive-session behavior). Recheck by the orchestrator: structural readback of the corrected passages and the greps for remaining not verified markers, secrets and personal paths, all clean. Not proven: the documentation-sourced statements were not executed here, and the reviewer could not confirm the M16 figures from that worktree because this document is not on that branch. Risk: none (documentation only). M16 state: MA13, MA20, MA21 and MA22 are closed, so the tasks M35 lists for M16 are complete; the formal closure of M16 for MVP 0.37.0 is left to Sam, keeping the recorded limits and debts (L27 to L29). Merge, push, install and publish remain not authorized.
+- L31 (2026-11-10): decision by Sam `OD-MVP-M16 — CLOSED_WITH_KNOWN_DEBT`, quoted fragments verbatim. "Confirmo el cierre formal de M16 para Kairo Runtime 0.37.0 y autorizo iniciar M17: rediseño del panel." Task states: MA13 "Cerrada, con limitaciones"; MA20 "Cerrada"; MA21 "Cerrada, con deuda conocida"; MA22 "Cerrada"; M16 "CERRADO PARA MVP". "Este cierre significa que Kairo dispone de mediciones de referencia, controles automatizados de crecimiento del contexto y herramientas para identificar oportunidades de optimización." "No significa que hayamos demostrado una reducción global y reproducible del consumo de tokens. Tampoco significa que la suite completa haya pasado sin fallos." "Conservamos las deudas conocidas sin convertirlas en nuevos requisitos de M16." M17: "Autorizo comenzar M17 utilizando el inventario MA14 existente." "El objetivo es transformar el panel actual en un resumen que permita entender rápidamente:" "Qué proveedores están disponibles y cuál es su cuota restante." "Qué modelos son elegibles para cada rol." "Qué tareas o agentes están activos." "Por qué una ruta está bloqueada o degradada." "Cuántos veredictos están pendientes, sin imprimirlos todos." Acceptance, current problem and expected result: "`unknown (unknown)` repetido" : "Mostrar únicamente roles válidos y estados verificables"; "`waiting until unknown`" : "Indicar motivo conocido o `Sin información`"; "Proveedores irrelevantes" : "Ocultar ruido, sin ocultar indisponibilidad relevante"; "Roles multiplicados por historial" : "Mostrar el estado actual, no ejecuciones antiguas"; "73 veredictos impresos" : "Mostrar contador y comando de detalle"; "Cuotas sin contexto temporal" : "Mostrar actualización y antigüedad de los datos". "M17 debe aprovechar las fuentes actuales, principalmente `kairo team pacing --json --no-wait` y `kairo team routes --json`." "No autorizo un nuevo motor de monitoreo, un servicio adicional ni consultas costosas por cada renderizado del panel." Strategy: "Autorizo una implementación incremental de M17: 1. Vista compacta: corregir representación, roles y veredictos. 2. Información operativa: proveedores, cuotas, rutas y motivos. 3. Validación visual y funcional: comprobar legibilidad, datos faltantes, proyectos nuevos y compatibilidad." "El panel debe seguir funcionando cuando Kairo esté deshabilitado, cuando no exista contrato activo o cuando falten datos de un proveedor." "También debemos evitar que el panel genere consumo innecesario de tokens o llamadas a modelos." Limits: "Autorizo implementar M17, ejecutar pruebas, realizar una revisión cruzada y registrar commits locales después de la validación." "No autorizo merge, push, instalación ni publicación." "El archivo `integrations/claude-code/kairo-router/tsconfig.json` permanece fuera de alcance. Tampoco autorizo registrar retrospectivamente veredictos de las delegaciones anteriores." Next objective: close M17, then the initial onboarding including own Artificial Analysis keys. Route: M17 is implemented as task MA16 in the core-hook-t4 worktree (branch feat/core-hook-t4) on top of ef4e28508, by a delegated writer per increment, with a local commit per increment after validation. Assumption by the orchestrator, to be confirmed by Sam: the literal `Sin información` is rendered in English as "No information", because the panel text and all generated artifacts are in English.
+- L32 (2026-11-10): M17 increment 1 (compact view) committed as 4d4eb37e9 on feat/core-hook-t4 (worktree core-hook-t4), on top of ef4e28508. Route: delegated writer, test first, one writer. Changed `integrations/claude-code/kairo-router/hooks/register.ts` (planTable, verdictsLine) with tests in `hooks/register.test.ts` and `hooks/pane.test.ts`. The plan table never prints a placeholder as a model, a provider or a state: a role without a model reads `not assigned`; a wait with a valid date keeps the dated form; a wait without one shows its reason, first line, or `waiting: No information`; an unrecognized, blank or free-text decision is never echoed and shows the reason or `No information`. Cell text and the orchestrator model in the header are cleaned of pipes and control characters, and reasons are cut by code point. The pane shows `Verdicts: N pending (list: kairo team verdict --pending)` instead of every agent name; zero pending and unavailable stay distinct. The same table feeds the pane, the session notice and the per-prompt context, so the fix applies to all three; the measured context budget fixture renders byte-identical and no budget figure moved. Correction to the MA14 inventory: the independent review read the producer and found that the routes command emits one freshly evaluated row per approved role, not history, so the routes output is not the source of roles multiplied by history; the writer's first rule (keep the most complete row) could have hidden a waiting row behind a routed one and was replaced: only rows identical for display collapse, and a waiting row is never hidden. Verification, cross review by Codex: first review FAIL with two blockers (placeholder and state normalization incomplete; a reason containing a pipe could add a table column), fixed in one correction batch; the recheck confirmed the pipe fix and the duplicate rule and found the first blocker still reproducible through the reason text, fixed in a second and last correction with tests first (RED 2 fail, GREEN 509 pass). No third review was run: the orchestrator re-ran the plugin tests on the final tree, 509 pass, 0 fail, and the context budget test, 4 pass, 0 fail. Deviation recorded: in the first correction batch the writer wrote the implementation before the tests and obtained RED by temporarily removing the fixes. Full node suite, run by the orchestrator: on the tree before the corrections 5137 tests, 5137 pass, 0 fail; on the tree after the first correction, run in parallel with the recheck and the writer's test runs, 5137 tests, 5132 pass, 5 fail, all in test/core-hook (legacy differential two tests, bad answer unlisted combination, F2 record-launch crash and timeout); the three files holding them pass alone, 46 of 46, and no node test imports the plugin source changed after the clean run. This is the load sensitivity already recorded (L28, L29) and it is not presented as a fully passing suite. Not proven: the pane was not rendered on a real host (increment 3); the list of decision values was taken from the source, and values such as READY, REFUSED or WAIT_FOR_APPROVAL, if the routes command ever emits them, take the reason or No information path. Assumption still open for Sam: the literal `Sin información` is rendered as `No information`. Risk: none (display text; the only parsers found are the plugin tests). Merge, push, install and publish remain not authorized.
+- L33 (2026-11-10): M17 increment 2 (operational information) committed as f2b40817b on feat/core-hook-t4 (worktree core-hook-t4), on top of 4d4eb37e9. Route: delegated writer, test first, one writer. The pane now opens with a data row, `Data: <time>, <age> old`, computed when the pane renders from the stored observation time and the clock, with no I/O; a stale snapshot reads `- STALE snapshot` and a missing or invalid observation time reads `Data: No information`. Quota percentages say `remaining` in the pane and `left` in the per-prompt Pacing line (KD8); reset times use the short local form instead of the raw timestamp. A provider with no quota data is listed (`<name>: data unavailable` in the pane, `No quota data: <name>` in the Pacing line) only when it is relevant: claude or codex, the preferred provider, the vendor of the next writer, a provider named by a plan row, or a provider whose name appears as a whole token in the reason of a plan row that is not routed; when pacing loads and the plan does not, no provider is hidden. The plan table takes a reason length: 160 code points in the pane, 60 in the per-prompt context and in the session notice. Pane state gained `quotaMeta` and the shape tag is `pane-2`. Context budget (MA20): `router-pacing-line` 211 to 231 bytes with an increase record dated 2026-11-10; new component `router-plan-table-blocked`, 255 bytes, baseline equal to budget, measuring a blocked row as the model receives it (the same input at the pane length would be 329 bytes); `router-plan-table` unchanged at 524. Verification, cross review by Codex: FAIL with two blockers, both fixed in one correction batch with tests first (RED 17 fail, GREEN 539 pass): (1) a provider that a waiting row with provider null names only in its reason was hidden from the quota block and the Pacing line, so relevant unavailability disappeared; (2) the reason length raised for the pane also grew the per-prompt context by about 90 bytes for a 150 character reason, undetected by the budget fixture. A third defect was confirmed by the orchestrator by running the pacing command: `generatedAt` is the time of the response and `quotaObservedAt` is when the quota was observed, so an age computed from `generatedAt` would always be near zero; the age now comes from `quotaObservedAt` with no fallback. Recheck limited to these three: both blockers FIXED and the gap CLOSED, overall PASS; one advisory not corrected: no test pins the token match edges (letter case, punctuation, hyphen suffix, special characters), which the reviewer verified by reading the code. Plugin tests on the final tree, run by the orchestrator: 539 pass, 0 fail. Full node suite, run by the orchestrator: before the correction 5137 tests, 5137 pass, 0 fail; on the final tree, first run in parallel with the recheck, 5104 pass, 33 fail in 562 seconds with a load average of 24; second run alone, 5131 pass, 6 fail in 404 seconds (hook acceptance directive reuse, two handover tests, F2 record-launch crash and timeout, claude wrapper sandbox profile). The three files holding those six pass alone, 33 of 33, and the commit changes nothing under src or test/core-hook. This is the load sensitivity already recorded (L28, L29, L32), with a higher failure count than before on this machine today; it was not investigated, as decided in L29, and it is not presented as a fully passing suite. Not proven: the writer used stubs, the waiting row was reproduced from the producer source text and not captured from the routes command, and an older stored pane state was tested on the pure row builder, not through a real host. Risk: item 3 (the Pacing line text and the pane state shape changed on request; nothing in the repository parses that line). Merge, push, install and publish remain not authorized.
+- L34 (2026-11-10): M17 increment 3 (visual and functional validation) committed as 928094dbe on feat/core-hook-t4 (worktree core-hook-t4), on top of f2b40817b. Route: delegated writer; tests and documentation only, no product code changed. Added `integrations/claude-code/kairo-router/hooks/pane-scenarios.test.ts` (19 tests through session start, prompt submit and pane render, with outputs shaped after the real commands and a fixed clock), `docs/kairo-pane.md` and one README row. Scenarios: healthy team; blocked role with a long reason (whole in the pane, 57 characters plus an ellipsis in the per-prompt context); waits with and without a date; a provider with no data, irrelevant and relevant; stale and unobserved quota (the age grows with no new prompt and no process call); 73, 1 and 0 pending verdicts, the verdict command failing and a reply that is not a list; a new project (onboarding ask on the first prompt only); a directory that is not a repository; Kairo missing (exit 127, timeout, throwing: the prompt goes through and the pane shows its unavailable rows); an older pane state on the pure row builder. All 19 passed when first written, so there is no RED and GREEN for this increment; a mutation spot check in a scratch copy (pane text and verdict wording changed) failed 12 tests. Cost: a prompt makes the same process calls as before M17 (verdict pending, pacing no-wait, prompt-context, routes, and onboarding only on the first prompt without a plan), each with a 2000 ms timeout; rendering, re-rendering after a clock advance, mounting and unmounting make no process, spawn or model call. Width: the pane is a column of text rows that the host wraps; rows stay within 100 columns except a wait reason shown whole (up to 160 characters, a blocked Builder row measured 170). Re-check of the MA14 inventory: gone: unknown (unknown) as an assigned role, waiting until unknown, No quota data noise for an irrelevant provider, the verdict list flood, quota without update time or staleness, the Pacing line not saying remaining (KD8); not reproduced: roles multiplied per historical run, since no source the pane reads shows a role more than once (routes emit one row per role, the running list holds one entry per live launch and is cleared on finish, each row is drawn once with exact duplicates dropped, the notice is sent once per plan fingerprint), and the baseline capture shows no repeated roles either. Before and after captures for six scenarios are in the worktree report, taken by executing the baseline ef4e28508 in a scratch copy. No active contract: the sources the pane reads carry no contract field, so that case cannot be told apart from a normal team and has no assertion of its own. Verification by the orchestrator on the final tree: plugin tests 558 pass, 0 fail; full node suite 5137 tests, 5137 pass, 0 fail; no secret or personal path in the new files. No independent review was run for this increment because it changes tests and documentation only (Risk: none). Findings not fixed, outside the acceptance table, left for Sam: (1) the per-prompt Pacing line can still say next writer unknown and resets unknown, and fixing it changes model-bound text and its byte budget; (2) for a new project the pane shows only Plan: unavailable, while the no approved team ask appears only in the context of the first prompt; (3) the text output of the core routes command still prints unknown (unknown), which is CLI output and not the pane. Not validated without a real host, because install is not authorized: how the docked pane draws and wraps at its real width, colour and font legibility, the pane toggle command and the fullscreen auto-open, whether the host sends SubagentStop for every background launch (a missed one would leave a Running entry until the session restarts), real routes output for a project with a blocked row, and local time text in the user's time zone. Assumption still open: the literal `Sin información` is rendered as `No information`. Merge, push, install and publish remain not authorized.
+- L35 (2026-11-10): decision by Sam `OD-MVP-M17 — FINAL_ACCEPTANCE_SCOPE`, quoted fragments verbatim. "Acepto la implementación de M17 y autorizo un último ajuste limitado a los puntos 1 y 2. Después cerraremos el desarrollo del panel y trasladaremos su validación en el host real al piloto de integración." "No necesitamos reabrir el diseño ni iniciar otra auditoría general." Resolution of the five points: "1. Proyecto nuevo" : "Corregir dentro de M17"; "2. `next writer unknown` y `resets unknown`" : "Corregir dentro de M17"; "3. `kairo team routes` muestra `unknown`" : "Deuda conocida del CLI; fuera de M17"; "4. Idioma del panel" : "Mantener inglés por ahora"; "5. Validación en host real" : "Obligatoria durante el piloto de integración, no durante este ajuste". New project: "Mostrar `Plan: unavailable` sin explicación no es una buena experiencia de onboarding." "Debe indicar el estado real usando evidencia existente:" "Sin configuración: `Plan not configured`." "Sin rutas elegibles: `No eligible routes`." "Error o información insuficiente: `Routing information unavailable`." "No deben inventarse causas. Si hay una acción concreta para resolverlo, mostrar un comando breve de diagnóstico." Unknown writer and reset: "Eliminar mensajes ambiguos como `next writer unknown`." "Cuando no exista una selección válida, utilizar `No writer selected`. Cuando no se conozca la próxima renovación, `Reset time unavailable`." "Conservar los motivos de bloqueo confirmados y no presentar la ausencia de datos como agotamiento." "Importante: estos cambios no deben aumentar innecesariamente el contenido inyectado en cada prompt. Si cambian los bytes, actualizar el presupuesto de MA20 con justificación y tests." Language: "Mantendremos inglés como idioma inicial de Kairo Runtime 0.37.0 para preservar consistencia en una herramienta pública orientada a desarrolladores." "La internacionalización puede entrar en una versión posterior." This closes the open assumption about `Sin información`: the panel keeps `No information`. Real panel validation: "Implementación funcional: probada mediante funciones puras, tests del plugin y suites automatizadas." "Integración visual con Claude Code: todavía no comprobada." "Por eso no afirmaremos que el panel ya está validado visualmente. En el Hito C debemos comprobar su apariencia real, ajuste de líneas, actualización de cuotas, toggle, limpieza de `Running` y funcionamiento en proyectos nuevos y existentes." "No autorizo instalar el plugin en tu configuración productiva todavía. Esa prueba pertenece al piloto controlado." Roles multiplied: "Como no pudo reproducirse, queda `NOT_REPRODUCED`." "No lo registraremos como corregido ni abriremos una investigación adicional. Si reaparece durante el piloto, tendremos una reproducción real para decidir." Authorization: "Autorizo únicamente: 1. Corregir los mensajes de proyecto nuevo y datos desconocidos. 2. Actualizar los tests focalizados y presupuestos de contexto afectados. 3. Ejecutar la validación correspondiente. 4. Registrar commit local y cierre de implementación si pasa." "No hace falta otra revisión arquitectónica. Una comprobación focalizada será suficiente." States: M17 main implementation "Aceptada"; M17 final message adjustment "Autorizado"; M17 visual test on the host "Hito C"; merge, push, install and publish "No autorizado". Next priority after the adjustment: the initial onboarding. "En particular, quiero que un desarrollador pueda instalar Kairo por primera vez, detectar los hosts disponibles, configurar sus proveedores y agregar su propia API key de Artificial Analysis sin tener que comprender nuestra arquitectura interna." "También debemos contemplar el usuario que ya tiene proyectos, plugins y herramientas configurados." Known debt carried forward: the text output of the core routes command still prints unknown (unknown); the roles multiplied item is NOT_REPRODUCED; the panel is not visually validated on a real host.
+- L36 (2026-11-10): M17 final message adjustment committed as 26ac5504e on feat/core-hook-t4 (worktree core-hook-t4), on top of 928094dbe, and the implementation of M17 (task MA16) is closed. Route: delegated writer, test first (RED 24 fail, GREEN 576 pass in the plugin tests). Plan state in the pane, from what the plugin already receives and with no new process call: `Plan not configured (check: kairo team onboarding --json)` when the routes command answers status none with no rows; the plan table followed by `No eligible routes` when the plan has rows and none is routed, each row keeping its confirmed reason; `Routing information unavailable`, with no command, when the routes command fails, times out or returns an answer that cannot be read. The Pacing line says `No writer selected` instead of next writer unknown and is unchanged when there is a writer; a window with no reset time reads `(Reset time unavailable)` in the pane and in the Pacing line; a provider with no data keeps saying its data is unavailable and is never described as exhausted. The old texts Plan: unavailable, next writer unknown and resets unknown remain only in negative test assertions. Context budget (MA20): `router-pacing-line` unchanged at 231 bytes and byte-identical; new component `router-pacing-line-degraded` (one window without a reset time, one provider without data, no writer) with baseline 144 and budget 151 and an increase record dated 2026-11-10 naming this decision; the 144 was computed from the previous text for the same input, not measured by running the previous code; no other component moved; the onboarding ask and the reminder are untouched. Limits recorded as they are: (1) the producer returns status none whenever the project strategy is not active, so `Plan not configured` also appears for a proposed or stale team, which the plugin cannot tell apart; the printed command does tell them apart; (2) that command without the json flag prints text addressed to the model, not a diagnosis for a person, and with the flag it returns the state; it is read-only (checked by the orchestrator in a scratch repository); (3) a directory that is not a repository shows `Routing information unavailable`, because the routes command exits with an error there like any other failure; (4) before the first prompt of a session the pane also shows `Routing information unavailable`, because nothing has been read yet; (5) the exported pacingBand function, not called by the plugin, still has its own unknown fallback and was not changed. Focused check by the orchestrator, as decided in L35, with no cross review: diff inside the authorized surfaces (10 files); no product string keeps the old texts; plugin tests 576 pass, 0 fail; context budget test 4 pass, 0 fail; full node suite 5137 tests, 5137 pass, 0 fail. Not proven: the real core was not run by the writer (stubs only) and the pane was not drawn on a real host. M17 commits on feat/core-hook-t4: 4d4eb37e9, f2b40817b, 928094dbe, 26ac5504e. Known debt carried forward: the text output of the core routes command still prints unknown (unknown); roles multiplied per historical run is NOT_REPRODUCED; visual integration with Claude Code is not verified and must be checked in Milestone C (real appearance, line wrapping, quota refresh, toggle, cleanup of Running, new and existing projects). Risk: item 3 (the Pacing line wording and the pane rows changed on Sam's decision; nothing in the repository parses them). Next priority: the initial onboarding. Merge, push, install and publish remain not authorized.
+- L37 (2026-11-10): decision by Sam `OD-MVP-ONBOARDING — FULL_SCOPE_APPROVED`, quoted fragments verbatim. "Autorizo las tres unidades: MA18, setup guiado y protección de configuraciones existentes. Las considero parte del MVP de Kairo Runtime 0.37.0." "El onboarding no debe limitarse a guardar una API key. Nuestro objetivo es que cualquier desarrollador pueda instalar Kairo en un proyecto nuevo o existente y comenzar a utilizarlo sin conocer su arquitectura interna." "Pero mantendremos el alcance cerrado: reutilizar lo construido, no crear otro sistema de configuración." Units and priority: "MA18 — Artificial Analysis BYOK" : "Configurar y validar la clave personal de cada usuario", first; "MA23 — Setup guiado" : "Detectar hosts, proveedores y próximos pasos", second; "MA24 — Configuración existente" : "Mostrar los cambios previstos antes de aplicarlos", third. "MA23 y MA24 son identificadores propuestos; registrar esos números únicamente si no existen ya en el plan." MA18: "Apruebo almacenar la clave en un archivo local bajo el directorio de configuración de Kairo, fuera de los repositorios, utilizando permisos `0600` en sistemas POSIX y un directorio privado." "Condiciones obligatorias:" "`ARTIFICIAL_ANALYSIS_API_KEY` tiene prioridad cuando contiene una clave válida." "Escritura atómica y rechazo de symlinks o ubicaciones inseguras." "Ninguna clave debe aparecer en logs, trazas, diagnósticos, reportes o backups." "Validación de credenciales únicamente cuando el usuario lo solicite o durante el onboarding autorizado." "Sin clave, Kairo continúa funcionando con capacidades degradadas y sin presentar rankings no disponibles como actuales." "Permitir agregar, sustituir o eliminar la clave posteriormente." "El archivo `0600` es una solución razonable para el MVP, aunque no equivale a protección cifrada mediante el llavero del sistema." "No incluiremos ninguna API key compartida de Kairo en el paquete publicado." MA23: "1. Detectar: Hosts instalados, configuraciones existentes, proveedores disponibles y autenticación cuando sea verificable." "2. Configurar: Elegir integraciones compatibles, revisar opciones y configurar Artificial Analysis opcionalmente." "3. Revisar y aplicar: Mostrar qué cambiará, qué se conservará y qué requiere confirmación." "4. Verificar: Diagnóstico final, capacidades realmente disponibles y siguiente comando para comenzar." "La detección debe distinguir entre host instalado, configuración detectada y autenticación comprobada. Encontrar una carpeta de Claude o Codex no demuestra que el ejecutable exista ni que esté autenticado." "Reutilizar `kairo setup`, `kairo doctor` y los comandos actuales de proveedores, preservando la compatibilidad del CLI existente." MA24: "Antes de instalar o modificar algo, Kairo debe ofrecer una vista previa que indique los archivos que pretende crear, modificar o conservar." "Regla: ninguna configuración ajena debe sobrescribirse silenciosamente." "Debe funcionar con instalaciones previas de Kairo, proyectos sin Kairo y configuraciones de otros plugins. No exigiremos eliminar Gentle AI, Engram, CodeGraph u otras herramientas." "El usuario debe poder cancelar sin dejar modificaciones parciales." Acceptance: "Cada unidad tendrá pruebas con un home temporal, sin usar credenciales reales. Exijo especialmente pruebas de instalación inicial, reinstalación, configuración existente, credenciales ausentes o inválidas, permisos inseguros y recuperación después de una operación fallida." "El flujo completo debe demostrar que una persona puede: Instalar → revisar → configurar → verificar → empezar a trabajar." "No hace falta obligarla a seleccionar todos los modelos, activar gobernanza avanzada ni comprender los contratos internos de Kairo." Execution: "Autorizo implementar MA18 ahora, con tests y revisión independiente de seguridad antes del commit local." "MA23 y MA24 quedan aprobadas como alcance y planificación, pero su implementación comienza después del cierre de MA18. Esto limita las superficies modificadas simultáneamente." On M17: "Respecto a M17, el ajuste final aún debe completar la validación reportada. No lo consideraremos formalmente cerrado hasta contar con ese resultado; su prueba visual en el host sigue reservada para el piloto." Note by the orchestrator: that validation was completed and recorded in L36 (plugin tests 576 pass, 0 fail; full node suite 5137 of 5137; commit 26ac5504e); the formal closure of M17 remains Sam's to confirm. "No autorizo instalaciones productivas, merge, push ni publicación." Success criterion: "un usuario nuevo puede empezar sin intervención manual compleja; un usuario existente no pierde su configuración; y ninguno necesita nuestras credenciales de Artificial Analysis para utilizar Kairo." Route: MA18 is implemented in the core-hook-t4 worktree (branch feat/core-hook-t4) on top of 26ac5504e by a delegated writer, test first, with an independent security review before the local commit.
+- L38 (2026-11-10): MA18 committed as a87b81083 on feat/core-hook-t4 (worktree core-hook-t4), on top of 26ac5504e. Route: delegated writer, test first; a second writer applied the security correction because the first one's context was exhausted. Added the command `kairo aa-key set|status|check|remove [--json]` (`src/global/observability/artificial-analysis-key.js`, wiring in `src/cli.js`, help and `docs/cli-reference.md`, `docs/artificial-analysis.md`). The key is kept in `secrets/artificial-analysis.key` under the Kairo home: directory 0700, file 0600, atomic write with the temporary file created 0600. It is read from standard input (capped at 1024 bytes) or a hidden prompt, never from arguments. Resolution order in one resolver used by every consumer: a well-formed `ARTIFICIAL_ANALYSIS_API_KEY`, then the stored key, then none; a blank or malformed environment value does not shadow the stored key; the source is reported without the value. Location rule: a symbolic link at or below the user home, the Kairo home or the secrets directory is refused; a link above the home is accepted only when root owns it; every directory on the resolved chain up to the root must be a real directory owned by the current user or root and not writable by group or others, except a root-owned sticky directory above the Kairo home; a location inside a repository is refused, bare repositories included; the file is opened without following links and validated on the open descriptor. A refused location yields no usable key with an explanation, so Kairo keeps working in degraded mode. The network check runs only on `kairo aa-key check` or when the user accepts it during interactive setup; setup with the yes flag or non-interactive never prompts, reads a key or calls the network. Requests carrying the key go to the fixed HTTPS host and refuse redirects. Doctor gained one informational line that changes neither the exit code nor the ok flag. The setup preview shows `Artificial Analysis key: none yet (optional; add your own later with: kairo aa-key set)` or `set (source: file|environment)` on both setup paths. Uninstall keeps the key file and prints where it is and how to delete it by hand; backups never contain it. Display audit of evaluation data: one defect found and fixed, `kairo team show` suggested a model from cached data without saying so and, with no data, said that no model qualified; it now labels a suggestion that rests on cached data with its age and says when evaluation data is unavailable; its JSON gained an additive `evidence` field; the other displays were not misleading. Verification: independent security review by Codex, first pass FAIL with four blockers: (1) a redirect to another host would forward the key header; (2) unsafe ancestors (a Kairo home with mode 0777 or reached through a symbolic link) passed the guards and the read was by path; (3) argument errors echoed a key typed as an argument, in two positions; (4) a bare repository as the Kairo home passed the repository exclusion. One correction batch, tests first (RED 28 of 71 failing, GREEN 84 of 84), fixed all four and three advisories (terminal restored on stream error, input size cap, leak scans that also look for encoded and partial keys). Recheck limited to the four blockers: all FIXED, degraded mode confirmed, overall PASS; the recheck was by source reading. Run by the orchestrator on the final tree: full node suite 5210 tests, 5210 pass, 0 fail; plugin tests 576 pass, 0 fail; no real key or personal path in the committed files (two obviously fake test fixtures remain as literals in the test file). Not proven: ownership by another user and the root-owned sticky and link cases are simulated through injected file system calls; Windows checks are skipped by name; the hidden prompt was not exercised on a physical terminal; concurrent set from two processes is not tested; a directory swap after the final check is detected after the write, not prevented, because Node has no openat. Advisories left open: three ordinary files named HEAD, objects and refs in one directory cause a false refusal; the explicit-adapter setup preview does not show the refusal reason and still builds its line separately from the shared formatter (a test pins that both paths print the same text); in interactive setup the key is stored before the final apply confirmation; the interactive wizard has no key offer, which belongs to MA23. Behavior changes to note: a home directory writable by its group is refused for key storage with a chmod hint; `aa-key` rejects flags it does not know. Note for the release report: the stored key is also used by the normal model refresh, which is its purpose; only credential validation is restricted to explicit request. Risk: item 2 (a credential is stored; guards reviewed independently) and item 3 (doctor check list, setup preview, uninstall output, team show text and JSON, and the models reader's key resolution changed). Closure of MA18 per its task line needs the Milestone C exit evidence for M24, which belongs to the integration pilot. Merge, push, install and publish remain not authorized.
+- L39 (2026-11-10): MA23 committed as bb52284b3 on feat/core-hook-t4 (worktree core-hook-t4), on top of a87b81083. Route: a read-only explorer mapped the setup flow first, then delegated writers, test first. Finding from the map: plain `kairo setup` never reached the interactive wizard although `docs/cli-reference.md` said it did; it printed a read-only preview. Now, on a terminal and without flags, plain setup walks four steps. Detect (`src/global/team/setup-detect.js`) reports three separate facts per host: executable found on PATH or not, configuration detected or not, and authentication verified, not signed in, stored, not verifiable or not checked, taken from the existing provider connections status (version and sign-in status commands, 10 second timeout each, run concurrently, no model call); authentication is verified only when the status command exits zero and says signed in; a configuration directory alone never makes a host usable. Configure defaults to hosts whose executable was found, lists a configuration-only host as not preselected, stops before the key question and the apply when no host is usable, and offers the optional Artificial Analysis key. Review lists the steps that will run for the confirmed selection and asks `Apply these changes? [y/N] (type y or yes to apply; Enter cancels): `; only y or yes applies. Every host-specific step follows the confirmed selection: kit, router, roles sync, and roles init through a new optional host filter in `src/global/team/roles-init.js` that only the guided flow passes. A typed key is stored only after every apply step succeeded; a failed or partial installer receipt stops the flow with exit code 1, and the applied and not applied lists come from the installer receipts or, when the installer throws, from a content hash comparison of the planned files. Verify prints the doctor result, the capabilities really available and one next command, and mentions without running it the command that verifies paid model access. Without a terminal plain setup stays a read-only preview that never prompts, now with the Detect block; the yes flag, explicit adapters, dry run and JSON output are unchanged. `src/global/provider-connections/service.js` gained one additive field, `authentication.statusExitCode`; the output of the team providers command is unchanged. Added `docs/getting-started.md`; corrected the help line, `docs/install.md`, `docs/artificial-analysis.md` and `docs/cli-reference.md`, which described plain setup as the wizard. Verification, independent review by Codex: first pass FAIL with seven blockers: a failed apply returned as a nested receipt still stored the typed key; a Codex-only selection could install the Claude router; a sign-in status command exiting non-zero while printing a signed-in answer rendered as verified; configuration-only hosts were preselected; partial writes could be reported as nothing applied; help and docs still called plain setup the wizard; the failure test covered only a thrown failure. The orchestrator added one requirement in the same batch: the confirmation applied on Enter and now needs an explicit yes. One correction batch, tests first (RED 9 of 10 new tests failing, GREEN 27 of 27). Recheck: five blockers FIXED; the selection blocker still reproduced through roles init, which registered a Claude agent in the project roles file for a Codex-only selection, making one sentence of the getting-started guide false. Second and last correction, tests first (RED 27 of 30, GREEN 30 of 30); no third review was run, so that last fix is verified by tests only. The orchestrator first authorized a wrong path for that correction (the file is under team, not hosts); the writer stopped without editing and reported it. A writer ran git stash by accident during the first correction and popped it immediately; the orchestrator checked the worktree afterwards (empty stash list, all files present). Run by the orchestrator on the final tree: full node suite 5242 tests, 5242 pass, 0 fail; plugin tests 576 pass, 0 fail. An intermediate full run on the tree before the corrections gave 5227 of 5228, the failure being the real codex preflight canary test, which ran while a Codex review was in progress; it passed in the two later runs and was not investigated. Pre-existing limitation, classified by the reviewer as not a blocker of this change: on the yes flag path a nested failed installer receipt does not stop the run; that path has no key prompt and no selection step. Not proven: no real host executable, credential or terminal was used, so detection relies on the existing parsers; an interrupt on a real terminal was exercised only through closed input; the reinstall test excludes the directories the installer rewrites on every run and stubs the kit and router steps; a thrown failure of the Claude kit step is reported without itemizing what it wrote; the existing preview already ran the local usage command of the Claude CLI before this change, and that it consumes no quota on every installed version is not proven; detection can take about 20 seconds in the worst case and the guided flow detects twice. Open advisories: end of input at the hidden key prompt submits the buffer instead of cancelling; agents with no inferable provider are still listed as unmapped in the roles init output for unselected hosts, without being written; the Review step names do not name hosts. Risk: item 3 (plain setup on a terminal changed from a read-only preview to a flow that can apply after an explicit yes; optional parameter in roles init; additive field in the provider status) and item 2 (the key is stored only after a fully successful apply). Merge, push, install and publish remain not authorized.
+- L40 (2026-11-10): MA24 committed as aa689a539 on feat/core-hook-t4 (worktree core-hook-t4), on top of bb52284b3. Route: delegated writers, tests with a temporary home. Added `src/global/team/setup-change-preview.js`: before plain `kairo setup` applies anything, Review lists what it would touch in the home and the project, built from the planning functions the apply steps already use (adapter plans, component asset dry run, SDD and kit plans, roles planning with an approved team), each entry as create, modify only Kairo's managed part, replace the whole file with or without a backup, or keep, with its owner as far as it can be told. Steps whose writes are not known in advance are listed under a labeled group: team analyze and approve when an analyst is passed, roles init and sync in that same run, and the router step, where the Claude CLI writes its own plugin files. Entries rewritten on every run are named with the reason: the Kairo state file, the history file and a new timestamped SDD record. The non-terminal preview and the dry run print the same list, the JSON preview gains an additive `changes` field, and the existing verbose flag prints the full list. The confirmation names how many files will be replaced and names up to three paths that replace content of the user, of another tool, or behind a symbolic link. Building the preview writes nothing, cancelling leaves the home and the project byte-identical (full tree hash, links not followed, permission bits included, nothing excluded), and no write path of the installer, the kit, the router or the roles steps changed. Added `docs/existing-setups.md`. Fixtures with foreign configuration, each compared between the predicted list and the real tree difference after apply: user content with no Kairo block (block appended, user bytes kept, backup equal to the original); user content around a stale block (both parts kept, block replaced); other tools' settings, MCP and hook entries (untouched; a foreign hook kept and the Kairo hook added); other tools' agent and skill files (untouched); foreign files at paths Kairo would create (kept, no backup); symbolic links. Existing behavior that the preview now states instead of hiding, none of it changed: a managed instruction file that is a symbolic link is written through the link, merged, with a backup; a symbolic link at the Codex hooks file or the OpenCode plugin is replaced by a regular file, the old target left unchanged, with a backup; an edited Kairo component copy is replaced with no backup; a component file or directory that is a symbolic link is written through the link, so a user file it points to is overwritten with no backup; SDD skills refuse a linked file; a linked kit file is kept, and a kit file under a linked directory is rewritten where the link leads with a backup beside it. Recovery, as documented: the rollback command restores only the snapshots under the Kairo home backups directory (instruction files, the Codex hook file, the OpenCode plugin); backups beside a file (kit, roles) are restored by hand by copying them back; SDD backups are restored with `kairo components rollback sdd-core --receipt <id>`; component copies have no backup; files created by a failed run are not deleted. Verification, independent review by Codex: first pass FAIL with two blockers: (B1) a component file that is a symbolic link was overwritten through the link while the preview announced only the replacement of a Kairo copy; (B2) the getting-started guide told users to restore beside-file backups with the rollback command, which does not restore them. One correction batch, tests first (RED 8 of 34 failing, GREEN 34 of 34), also fixed three weak tests the reviewer named (an assertion made always true, an agreement case that did not inject a real unexpected write, two applying tests that did not compare against the tree). Recheck: B2 FIXED, the three advisories confirmed, no write path changed; B1 still reproduced in one variant: a symbolic link above the home (an aliased home or temp directory) stopped the recording of links below it. Second and last correction, tests first: the home and the project root are resolved to their canonical path once and each written path is walked component by component below it; RED on the alias case and on a link to a missing target, GREEN 37 of 37. No third review was run, so that fix is verified by tests only. Behavior note: a component file that is a link to a path that does not exist yet is listed as create, since nothing is overwritten. Incident: the first writer reported that a shell loop reverted its edited files to HEAD and that it recreated them from its own edits; the orchestrator then checked the worktree (HEAD unchanged, empty stash list, git fsck clean, only MA24 files modified) and later prompts forbid stash, reset, checkout, restore and shell loops that write tracked files. Deviation recorded: the first writer wrote the new module before its tests, so those tests were not strictly RED. Run by the orchestrator on the final tree: full node suite 5279 tests, 5279 pass, 0 fail; plugin tests 576 pass, 0 fail; no real key or personal path in the committed files. Not proven: no real host executable, credential, terminal or Claude CLI router install was used; Windows and its junctions are untested; the alias cases were run for the component group only, the project root using the same code without an alias test of its own; a chain of more than 40 links makes the walk give up and report the path itself; runs with an analyst were not applied end to end in this unit; with a malformed hooks file the guided flow stops at Review with the existing error and does not print the list. Open for Sam, outside this unit because it changes what the installer writes: the installer still overwrites the target of a linked component file or directory with no backup once the user confirms; it is no longer silent. Also open: a linked file whose target stays inside the Kairo home is listed as Kairo's with its target and warning and is overwritten all the same; the older setup help text printed by `src/cli.js` does not mention the verbose flag. Risk: item 3 (the Review and confirmation text changed; the dry run, the non-terminal preview and the JSON preview gained output) and item 1 only as read-only planning. With MA18, MA23 and MA24 implemented, the three onboarding units of L37 are committed locally; none was exercised with real hosts, credentials or a real terminal, which belongs to the integration pilot. Merge, push, install and publish remain not authorized.
+- L41 (2026-11-10): decision by Sam `OD-MVP-RELEASE-HARDENING — APPROVED`, quoted fragments verbatim. "Acepto el cierre de implementación de M17 y autorizo corregir los dos defectos del instalador antes de iniciar el piloto de Kairo Runtime 0.37.0." "Tenemos una base importante: 5279/5279 tests de Node y 576/576 del plugin, pero todavía falta demostrar que el producto funciona correctamente en una instalación real." "Quiero que dejemos de agregar funcionalidades y empecemos a preparar una versión candidata a publicación." Resolution of the four points: "Instalador sobrescribe destinos de symlinks" : "BLOCKER de release. Corregir."; "`kairo setup --yes` ignora fallos anidados" : "BLOCKER de release. Corregir."; "Cierre formal de M17" : "Aprobado, con validación del host pendiente"; "Siguiente etapa" : "Hardening del instalador → integración → piloto real". A: "No podemos distribuir un instalador que sobrescriba archivos externos al seguir enlaces simbólicos." "Para 0.37.0 apruebo la solución más conservadora:" "Si el destino es un symlink existente, Kairo no lo sobrescribe automáticamente, aunque se utilice `--yes`." "Debe identificar el enlace sin seguirlo, informar el conflicto y conservar tanto el enlace como su destino. La instalación podrá detener esa operación con una indicación de resolución manual." "No necesitamos desarrollar un administrador avanzado de symlinks para esta versión." "El test de aceptación debe demostrar que un enlace apuntando fuera de la instalación queda intacto, incluidos los bytes del archivo de destino." B: "Un instalador no puede declarar éxito si alguno de sus pasos obligatorios falló." "La corrección debe garantizar que un recibo anidado de fallo produzca un resultado global fallido, código de salida distinto de cero y un diagnóstico que identifique la operación afectada." "No se debe mostrar `Setup complete` ni registrar instalación exitosa en ese caso." "Si existe una modificación parcial, debe comunicarse claramente qué quedó aplicado y cómo recuperarlo. Reutilizar los mecanismos actuales de backup y rollback cuando estén disponibles." "Ambos defectos deben probarse con un HOME temporal, sin tocar tu instalación." M17: "Confirmo: `M17 — IMPLEMENTATION_CLOSED / HOST_VALIDATION_PENDING`" "La implementación y sus tests están terminados según la evidencia presentada. El trabajo visual y funcional pendiente corresponde al piloto, no a otra ronda de desarrollo del panel." "Durante ese piloto debemos comprobar el panel real en Claude Code, su ajuste de líneas, el estado inicial, la actualización de cuotas, el toggle y la limpieza de `Running`." "Si cumple, M17 quedará validado para publicación. Si aparece un defecto real, lo corregiremos de forma focalizada." Next phase, milestones: Hito A, implementation and tests, "Cierre en curso": "Corregir únicamente los dos bloqueantes confirmados del instalador y revisar los requisitos todavía abiertos." Hito B, release integration, "Preparación autorizada": "Inventario de commits, dependencias entre worktrees, archivos no rastreados, versión, documentación y paquete." Hito C, real pilot, "Pendiente": "Instalación y actualización controladas; Claude Code y Codex, proyectos nuevos y existentes, M17, BYOK y los tres patrones de orquestación." Hito D, publication, "No autorizado": "Prerelease 0.37.0-beta.1, documentación pública y publicación estable cuando el piloto pase." "La evidencia pendiente de M24 para MA18 debe verificarse durante el piloto. No utilizaremos credenciales reales hasta aprobar explícitamente esa prueba y sus límites." Scope authorized now: "Autorizo un único lote de corrección del instalador, con pruebas y revisión independiente de ambos defectos. También autorizo preparar un inventario de integración de solo lectura para la rama `release/v0.37.0`." "No autorizo todavía crear o fusionar la rama de release, instalar en el entorno productivo, modificar credenciales reales, hacer push ni publicar." "El inventario debe señalar las dependencias entre los commits y cualquier archivo sin rastrear relevante, incluido `tsconfig.json`, sin incorporarlo automáticamente." "No necesitamos otra ronda general de arquitectura ni más funcionalidades." Route: the installer correction is recorded as task MA25 and delegated to one writer in the core-hook-t4 worktree (branch feat/core-hook-t4) on top of aa689a539, tests first, followed by an independent review of both defects; the integration inventory is prepared read-only by an explorer and nothing is created or merged.
+- L42 (2026-11-10): MA25 committed as fcd0f8d8e on feat/core-hook-t4 (worktree core-hook-t4), on top of aa689a539. Route: delegated writers, tests first, temporary HOME. (A) Links under the components directory: a component path that is an existing symbolic link, at the file or at any directory between the components directory and the file, the components directory itself included, a link with a target inside the Kairo home and a dangling link included, is a conflict: nothing is written, created, deleted or replaced at or through it, with or without the yes flag. A preflight at the start of the installer finds every such conflict before the first write of the run, so on a conflict nothing at all is written, not even components without a link, state or a history line, and the run fails with the link path and a manual resolution (remove or replace the link, then run setup again). Component files are written to a temporary file created exclusively in the destination directory and moved into place with rename; directories are created one level at a time and re-checked by device and inode, again just before the rename; a failed rename after the checks is the same conflict outcome. (B) Failed steps: a nested failed or partial receipt fails setup on every path (plain setup with the yes flag, explicit adapters or components, the guided flow, the install command): non-zero exit, a diagnostic naming the operation and its reason, no success line, a history line with action failed, and no state file written (an existing one stays byte-identical). The output lists what was applied and what was not from every receipt at every level, names only backups that exist, names the rollback command only when a snapshot exists and the SDD rollback only when that component was installed before the run, and otherwise gives the manual copy. On a retry, a file left by a failed run is taken over only when it is a destination of the current SDD plan and its bytes equal the packaged copy, and the receipt naming it is a regular file inside the SDD directory; a receipt alone grants nothing. The change preview lists a linked component path as a conflict that will not be written, and the explicit-adapter path prints the conflict before any preview and asks no confirmation. `kairo upgrade` now prints the conflict line. Verification, independent review by Codex: first pass FAIL with three blockers: a check-then-write race in the component installer; a partial run that stranded ownership because SDD ran before the state was withheld, so a retry did not converge and the printed promise was false; a report that omitted applied component assets, omitted nested backups and suggested an SDD rollback that a fresh failed install refuses. One correction batch, tests first (RED 22 of 32 failing, GREEN 32 of 32). Behavior change from that batch: with the preflight, a link conflict no longer installs the other components in that run. Recheck: the report blocker FIXED; two blockers still reproducible in adversarial variants: a forged receipt could make the retry adopt a foreign file, and a process with write access could move the temporary file and replace the parent directory after the last check. Second and last correction, tests first (RED 6 of 8 new tests failing, GREEN 40 of 40): adoption is bound to the plan and the packaged bytes, the late swap is narrowed, and a preview line that said no managed changes planned before asking for confirmation on a conflict was corrected. No third review was run, so the adoption rule and the narrowed race are verified by tests with injected hooks only, not by a concurrent process or a new independent review. Residual limit, stated in the code and in docs/existing-setups.md and not presented as closed: "A process with write access to the Kairo home that acts between the last check and the rename can still redirect one write. Such a process can already modify your files directly, and an existing link is never written through." Closing it needs directory-descriptor-anchored operations that Node does not provide. Run by the orchestrator on the final tree, with nothing in parallel: plugin tests 576 pass, 0 fail; full node suite 5319 tests, 5313 pass, 6 fail, all in test/core-hook (two handover tests, legacy differential older core, three F2 record-launch tests); the two files holding them pass alone, 15 of 15, and the commit changes nothing under test/core-hook or the router plugin. Earlier runs in this unit: 5296 of 5297 (the claude wrapper sandbox test, which passes alone 6 of 6) and 5309 of 5311 (two core-hook tests). This is the load sensitivity recorded since L28; it was not investigated, as decided in L29, and it is not presented as a fully passing suite. Open decisions for Sam: (1) accept the residual race as a documented limit for 0.37.0; (2) whether `kairo upgrade` and `kairo sync` must also exit non-zero and record a failed history line when a linked component is skipped: today they skip it, upgrade and sync print a conflict line, and both record applied or repaired; (3) the interactive wizard in src/global/clack/setup-wizard.js asks its own confirmation before the conflict is detected, so on that path the conflict is reported only by the apply, with nothing written and a non-zero exit; (4) doctor can show a component that is a symbolic link with canonical content as healthy although setup rejects it (src/global/drift.js lines 76 to 103). Not proven: a failure of the state file write itself; ownership of kit and roles files after a failed run; Windows; permission-bit tests skip as root. Risk: item 2 (link handling, adoption rule and the write path), item 3 (setup exit code on failure, the history gains the action failed, no state on a failed run, JSON failure fields, the preview conflict action, no history line on a preflight conflict) and item 4 (the write-time race and its stated residual). Merge, push, install and publish remain not authorized.
+- L43 (2026-11-10): read-only integration inventory for a future branch release/v0.37.0, prepared as authorized in L41; nothing was created, merged, fetched or pushed. The explorer's handoff left most points uncaptured, so the orchestrator completed and verified them with read-only git commands. Chain, verified with merge-base ancestry: main (62f2c6b34), then feat/router-u2-u5 (+55), feat/core-hook-t0 (+1), feat/core-hook-t1 (+9), feat/core-hook-t2 (+7), feat/core-hook-t3 (+10), feat/core-hook-t4 (+32 at the time of the inventory, 114 ahead of main and none behind, before the MA25 commit); feat/core-hook-snapshot (+3 over t2) is contained in t4; fix/team-analyze-error-detail (1 commit) is not in t4. feat/router-provider-authority does not descend from feat/router-u2-u5; it shares the merge base 4cf5f1fa5 with t4, and all of its commits since that base touch only the odd directory, where this feature document lives; t4 has 73 commits since that base; no file was changed on both sides, and a read-only merge-tree of the two branches produced a tree with no conflict. Untracked and uncommitted: integrations/claude-code/kairo-router/tsconfig.json in the main checkout is 56 bytes, contains only an extends of the plugin types tsconfig, does not exist in t4 and is referenced by no tracked file of t4; it was not incorporated. The u2-u5 worktree has 13 modified tracked files without a commit, among them hooks/register.ts, src/global/team/service.js and routing-input-cache.js, which overlap files t4 already changed; their purpose is unknown to the orchestrator. Version: package.json is 0.36.0 on main and on both branches; the router plugin manifest on t4 is 0.9.0; CHANGELOG.md has an empty Unreleased section above 0.36.0; lockfiles were not checked exhaustively. Package: the files field publishes bin, src, scripts, repo-template, global-template, prompts, README.md, LICENSE and CHANGELOG.md, so docs is not published although the CLI help refers to docs/getting-started.md, docs/artificial-analysis.md, docs/install.md and docs/cli-reference.md, and integrations is not published either: the router plugin is installed with the Claude CLI marketplace command from the GitHub repository, so the panel changes of M17 reach a user only once that branch is on GitHub, not through the npm package. Documentation: t4 adds seven documents and modifies README.md, docs/cli-reference.md and docs/install.md; every docs link in the README exists on t4; no stale product phrase remains. Not verified: whether the branches are pushed (none has an upstream configured), pull request state (the gh CLI could not connect), and the exact tarball content (npm pack was not run). Decisions this leaves for Sam: what to do with the 13 uncommitted files of u2-u5; whether docs enters the package or the help points to a URL; how the router plugin reaches the pilot, given that it comes from the GitHub repository and push is not authorized; whether fix/team-analyze-error-detail enters 0.37.0; and the version locations to change for 0.37.0 and for 0.37.0-beta.1.
+- L44 (2026-11-10): decision by Sam `OD-MVP-RELEASE — INTEGRATION_PREPARATION_APPROVED`, quoted fragments verbatim. "Autorizo cerrar los pendientes del instalador y preparar la rama `release/v0.37.0` en un worktree aislado. Todavía no autorizo instalación productiva, push ni publicación." "Estamos en la etapa donde debemos dejar de ampliar el MVP y empezar a integrar, empaquetar y validar lo que ya construimos." Resolution of the eight points (decision : condition): "1. Carrera residual TOCTOU" : "Aceptar como deuda conocida" : "Documentar el límite frente a modificaciones concurrentes del mismo usuario. No afirmar protección absoluta"; "2. `upgrade` y `sync` reportan éxito al omitir symlinks" : "Corregir antes del release" : "Si se omite un componente que debía actualizarse, devolver fallo o estado parcial explícito y exit code distinto de cero"; "3. Wizard confirma antes de detectar conflicto" : "Corregir" : "Detectar conflictos antes de solicitar confirmación y revalidarlos antes de aplicar cambios"; "4. `doctor` considera sano un symlink" : "Corregir" : "Reportar `CONFLICT` o `UNSAFE_TARGET`, nunca `healthy` para un componente enlazado no permitido"; "5. 13 archivos pendientes de u2-u5" : "Excluir del release" : "Preservar su diff y checksum; no mezclarlos con T4 ni descartarlos sin respaldo"; "6. `docs/` fuera del paquete npm" : "Incluir documentación pública necesaria" : "Sólo guías referenciadas por el CLI; excluir ODD, investigaciones y documentación interna"; "7. Plugin router requiere GitHub" : "Piloto desde artefacto local" : "Usar el paquete/plugin generado desde el mismo commit del release, en entorno aislado"; "8. `fix/team-analyze-error-detail`" : "Excluir de 0.37.0" : "Sólo reconsiderarlo ante un bloqueante reproducible de los flujos principales". Installer: "Los puntos 2, 3 y 4 deben corregirse en un único lote focalizado MA25b." "No quiero introducir otro subsistema de seguridad. Debemos reutilizar los chequeos y resultados tipados existentes." "En particular, `--yes` significa aceptar cambios permitidos, no autorizar la sobrescritura de destinos inseguros ni ignorar errores." "La carrera residual del punto 1 se acepta dentro del modelo de amenazas actual, siempre que las ubicaciones normales de instalación no sean modificables por otros usuarios no autorizados." Validation of MA25: "No doy por aprobada la suite completa: el resultado actual es 5313/5319." "Sin embargo, tampoco necesitamos repetirla indefinidamente." "Autorizo una corrida final con la máquina en reposo después de MA25b, junto con pruebas focalizadas para los tres problemas corregidos." "El cierre requiere:" "Tests de seguridad del instalador aprobados." "Revisión independiente de los cambios de MA25b." "Ninguna regresión reproducible atribuible al lote." "Suite completa limpia o evidencia comparable suficiente para clasificar fallos preexistentes de infraestructura." "Si vuelven a aparecer los mismos flakes, no iniciaremos otra auditoría general. Se registrarán con el alcance exacto de la evidencia." "MA25 sigue abierto hasta cerrar MA25b." Integration: "Autorizo crear la rama de release en un worktree aislado, sin modificar la instalación global ni los worktrees originales." Code origin: feat/core-hook-t4, "Cadena integrada de core, hooks, M16, M17, onboarding y MA25b". Documentation origin: feat/router-provider-authority, "Sólo los commits documentales necesarios, sin arrastrar código abandonado". Destination: release/v0.37.0, "Candidato reproducible, sujeto a pruebas de integración". "Las dependencias deben verificarse antes de integrar. No debemos hacer cherry-picks indiscriminados de archivos o commits históricos." Packaging: "Autorizo actualizar la lista de archivos públicos del paquete para incluir la documentación necesaria." "La verificación debe utilizar: npm pack --dry-run" "Y posteriormente inspeccionar el tarball real para comprobar que no contiene claves, artefactos internos, worktrees, logs ni documentación ODD privada." "El `tsconfig.json` sin rastrear sigue fuera de alcance hasta determinar si realmente es necesario para construir el paquete o ejecutar sus tests." Plugin without push: "Autorizo preparar un artefacto local del router, identificado por commit y checksum, e instalarlo únicamente en un entorno de prueba aislado." "Debe verificarse que el artefacto sea equivalente al que recibiría un usuario a través del mecanismo público." "Si el sistema de instalación de plugins exige GitHub y no admite una fuente local equivalente, esa limitación debe quedar documentada. En ese caso, no declararemos validado el camino de instalación pública hasta probarlo con su distribución real." "No autorizo publicar una rama temporal solamente para evitar esa limitación." State of the MVP: M16 "Cerrado con deuda conocida"; M17 "Implementación cerrada; piloto real pendiente"; onboarding and Artificial Analysis BYOK "Implementados; pruebas reales pendientes"; MA25 "MA25b pendiente"; release integration "Autorizada para preparación"; three orchestration patterns "Validación E2E pendiente"; publication 0.37.0-beta.1 "No autorizada todavía". Approved order: "1. MA25b: corregir los puntos 2–4, probarlos y realizar una revisión independiente. 2. Congelar el código candidato: sin nuevas funcionalidades, salvo bloqueantes reproducibles de publicación. 3. Integrar `release/v0.37.0`: código y documentación desde commits identificados. 4. Verificar empaquetado: tarball, dependencias, archivos públicos y artefactos del plugin. 5. Preparar el Hito C: matriz de piloto para instalación nueva, actualización, Claude Code, Codex, panel, BYOK y orquestación." "No autorizo aún ejecutar el piloto sobre tu configuración productiva. Primero debemos contar con el paquete candidato y un entorno aislado verificable." "La decisión importante es que 0.37.0 entra en fase de estabilización." "No agregaremos más herramientas, agentes, sistemas de memoria ni capacidades al MVP. Las siguientes tareas deben servir para integrar, probar, corregir bloqueantes reales y publicar." Route: MA25b is delegated to one writer in the core-hook-t4 worktree on top of fcd0f8d8e, tests first, followed by an independent review and one final full-suite run on an idle machine; the uncommitted u2-u5 files are preserved as a patch with checksums outside every repository, without touching that worktree; the release worktree is created only after MA25b closes.
+- L45 (2026-11-10): MA25b committed as 8d30987d4 on feat/core-hook-t4 (worktree core-hook-t4), on top of fcd0f8d8e. Route: delegated writers, tests first, temporary HOME; existing checks and typed results reused, no new security subsystem. (2) `kairo upgrade` and `kairo sync` run the same preflight as setup: with a component path that is a symbolic link they write nothing and fail with a non-zero exit, a diagnostic naming the component, the link path and the manual resolution, no success line, a history entry with action failed and JSON carrying the failure; the yes, confirm and no-preflight flags do not override it; a linked home is no longer reported as already in sync. The writer chose the preflight over a partial result because sync and upgrade write configuration, backups and state after the components, so a partial run would leave the home half updated with no state recording it. (3) Every interactive path detects the conflict before it asks: the Clack wizard, the readline question, the explicit-adapter preview, the guided flow and interactive sync and upgrade; with a conflict no question is asked, nothing is written and the exit is non-zero; the installer checks again immediately before it writes. (4) `kairo doctor` and `kairo status` inspect component paths without following links: UNSAFE_TARGET when the link resolves outside the Kairo home, CONFLICT for every other link (target inside, dangling, looping), never healthy; every component reached through a shared link carries the status; doctor exits 1 and status reports failed. Also: the preflight summary before sync and upgrade states the link conflict instead of reporting no planned changes; the guided Verify step lists CONFLICT and UNSAFE_TARGET by name; JSON envelope keys can no longer be overwritten by extras, apart from the deliberate ok false on a failure, and the backups of a failed sync run are reported as `backupsOfRun` while `backups` keeps its numeric meaning. Verification, independent review by Codex: first pass FAIL with two blockers: a link shared by several components (the components directory itself linked) was attributed to the first component only, leaving another reported healthy; the numeric `backups` field of the sync JSON envelope was overwritten with an array on a failed run. One correction batch, tests first, also closed three gaps the orchestrator had flagged (the guided flow still asked for confirmation after listing the conflict, the guided Verify step filtered out the new statuses, the preflight summary said no planned changes) and corrected a sentence that claimed doctor makes no network call, which is false and predates this work (doctor probes a local model backend). Recheck: both blockers FIXED, and one regression introduced by that correction CONFIRMED: on a detected conflict the guided flow skipped the question and then called the apply, so if the link was removed before the installer preflight the apply wrote without an explicit yes. Second and last correction, tests first: on a detected conflict no apply is ever called on any path; interactive sync and upgrade had the same pattern and were fixed; the wizard and readline paths were already safe and are pinned. Rule recorded in docs/existing-setups.md: a skipped question is never consent. No third review was run, so that last fix is verified by tests only. Final full suite, run once by the orchestrator on the final tree with no other task running (load average about 5 at start): plugin tests 576 pass, 0 fail; node suite 5362 tests, 5361 pass, 1 fail in 378 seconds. The single failure is `real codex preflight canary passes and leaves no file behind` in test/readonly-codex-sandbox.test.js, a test that runs the real Codex executable; the file passes alone twice, 4 of 4 each time; MA25b changes no sandbox or Codex file; the same test failed once before on an earlier tree (recorded in L39) and passed in the runs after it. No core-hook test failed in this run. Classification against the criterion of L44, clean full suite or comparable evidence sufficient to classify pre-existing infrastructure failures: pre-existing, dependent on an external executable, not attributable to the batch; recorded with the exact scope of the evidence and not investigated further, as decided. It is not presented as a fully passing suite. Not proven: interactive paths were driven with injected prompts, not a real terminal; for interactive sync and upgrade the absence of an apply call is shown by the shape of the result and an unchanged tree, the installer having no seam that counts apply calls; `kairo update` and `kairo install` share the changed code and were not driven separately; Windows links were not exercised. Known debt accepted in L44 and unchanged: the residual race between the last check and the rename. Risk: item 2 (no write at or through a link on the sync and upgrade paths; a skipped question no longer reaches a write) and item 3 (sync and upgrade exit non-zero with a failed history record; additive JSON fields; new CONFLICT and UNSAFE_TARGET statuses; the guided conflict result). With this, the candidate code is frozen at 8d30987d4 as ordered in L44: no new functionality, only reproducible publication blockers. Next, in the approved order: integrate release/v0.37.0 in an isolated worktree, verify packaging, prepare the Milestone C pilot matrix. Merge to main, push, install and publish remain not authorized.
