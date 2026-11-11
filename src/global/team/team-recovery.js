@@ -161,6 +161,16 @@ export function carryOverOverrides(rebuilt, previous, allowedProviders = null) {
 }
 
 /**
+ * Without the validated carry-over (context.carryOver) no manual seat is restored: recovery and reform never trust a stored
+ * record on its own. The seats stay as formation produced them and each manual seat is reported with role, model and reason.
+ */
+function withoutUnvalidatedSeats(rebuilt, previous) {
+  const dropped = (previous?.projectTeam ?? []).filter((entry) => entry.assignmentSource === "override" && entry.model)
+    .map((entry) => ({ role: entry.role, model: entry.model.displayName ?? entry.model.modelId, reason: "it could not be validated: no validated carry-over was supplied" }));
+  return { strategy: rebuilt, dropped };
+}
+
+/**
  * The team rows that lost access under `eligibility` — role, model name,
  * and the proven reason. This is the cause a proposal carries: real
  * per-adapter reasons, never a generic "blocked" word.
@@ -307,7 +317,7 @@ export async function runTeamRecovery(context) {
     if (!rebuilt?.projectTeam?.some((entry) => isRoutableNow(entry.model, eligibilityAfter))) return keepPrevious("no-usable-provider");
 
     // Manual seats are restored only when they still pass today's validation (the service supplies it); dropped ones are named.
-    const carried = context.carryOver ? await context.carryOver({ rebuilt, previous: strategy }) : { strategy: carryOverOverrides(rebuilt, strategy), dropped: [] };
+    const carried = context.carryOver ? await context.carryOver({ rebuilt, previous: strategy }) : withoutUnvalidatedSeats(rebuilt, strategy);
     const proposal = {
       ...carried.strategy,
       status: "suggested",
@@ -459,7 +469,7 @@ export async function runStructuralReform(context) {
     const reasons = decision.reasons.filter(reason => reason.kind !== "role_activated" || roles.has(reason.role));
     const at = new Date(now()).toISOString();
     const carried = context.carryOver ? await context.carryOver({ rebuilt, previous: fresh, teamProviders: structure.teamProviders })
-      : { strategy: carryOverOverrides(rebuilt, fresh, structure.teamProviders), dropped: [] };
+      : withoutUnvalidatedSeats(rebuilt, fresh);
     const { proposal: _proposal, proposedAt: _proposedAt, ...rest } = carried.strategy;
     const activated = { ...rest, status: "active", approvedAt: at, activation: { source: "auto-reform", reasons } };
     await context.validate?.(activated);

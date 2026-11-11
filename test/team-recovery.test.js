@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  approveRecoveryProposal, decideStructuralReform, decideTeamRecovery, structuralSnapshot, pickRecoveryAnalyst, recoveryProposalId, rejectRecoveryProposal, runStructuralReform, runTeamRecovery
+  approveRecoveryProposal, carryOverOverrides, decideStructuralReform, decideTeamRecovery, structuralSnapshot, pickRecoveryAnalyst, recoveryProposalId, rejectRecoveryProposal, runStructuralReform, runTeamRecovery
 } from "../src/global/team/team-recovery.js";
 import { availabilityFingerprint } from "../src/global/team/availability-fingerprint.js";
 
@@ -230,17 +230,66 @@ test("repeated refreshes run the analysis once per fingerprint", async () => {
   assert.equal(third.reason, "already-handled");
 });
 
-test("a human override carries over into the recovered team — recovery never discards the human's pick", async () => {
-  const overridden = activeTeam([
-    { role: "Builder", model: GO, fallback: CODEX, assignmentSource: "recommended" },
-    { role: "Reviewer", model: { ...CODEX, candidateKey: "codex::human" , modelId: "human-pick", displayName: "Human pick" }, fallback: null, assignmentSource: "override", overrideEvidence: { accessMode: "automatic", available: true } }
-  ]);
-  const { state, context } = world({ strategy: overridden });
-  const result = await runTeamRecovery(context);
+const HUMAN = { ...CODEX, candidateKey: "codex::human", modelId: "human-pick", displayName: "Human pick" };
+const overridden = () => activeTeam([
+  { role: "Builder", model: GO, fallback: CODEX, assignmentSource: "recommended" },
+  { role: "Reviewer", model: HUMAN, fallback: null, assignmentSource: "override", overrideEvidence: { accessMode: "automatic", available: true } }
+]);
+// What the service supplies: the validated carry-over. This one accepts the override, as a still-valid manual seat would be.
+const validCarry = async ({ rebuilt, previous }) => ({ strategy: carryOverOverrides(rebuilt, previous), dropped: [] });
+
+test("a valid human override carries over into the recovered team through the validated carry-over — recovery never discards a valid pick", async () => {
+  const { state, context } = world({ strategy: overridden() });
+  const result = await runTeamRecovery({ ...context, carryOver: validCarry });
   assert.equal(result.outcome, "proposed");
   const reviewer = state.records.at(-1).proposal.projectTeam.find((entry) => entry.role === "Reviewer");
   assert.equal(reviewer.assignmentSource, "override");
   assert.equal(reviewer.model.modelId, "human-pick");
+});
+
+test("an override the validated carry-over rejects is not restored and is recorded with role, model and reason", async () => {
+  const { state, context } = world({ strategy: overridden() });
+  const dropped = [{ role: "Reviewer", model: "Human pick", reason: "access to it is denied" }];
+  await runTeamRecovery({ ...context, carryOver: async ({ rebuilt }) => ({ strategy: rebuilt, dropped }) });
+  const proposal = state.records.at(-1).proposal;
+  assert.notEqual(proposal.projectTeam.find((entry) => entry.role === "Reviewer")?.model?.modelId, "human-pick");
+  assert.deepEqual(proposal.proposal.manualAssignments.dropped, dropped);
+});
+
+test("MA30-A F3: recovery without the validated carry-over restores no manual seat and records why", async () => {
+  const { state, context } = world({ strategy: overridden() });
+  const result = await runTeamRecovery(context);
+  assert.equal(result.outcome, "proposed");
+  const proposal = state.records.at(-1).proposal;
+  assert.notEqual(proposal.projectTeam.find((entry) => entry.role === "Reviewer")?.model?.modelId, "human-pick");
+  assert.ok(proposal.projectTeam.every((entry) => entry.assignmentSource !== "override"));
+  assert.deepEqual(proposal.proposal.manualAssignments.dropped, [{ role: "Reviewer", model: "Human pick", reason: "it could not be validated: no validated carry-over was supplied" }]);
+});
+
+test("MA30-A F3: recovery without the carry-over is unchanged for a team with no manual seat", async () => {
+  const { state, context } = world();
+  assert.equal((await runTeamRecovery(context)).outcome, "proposed");
+  assert.equal(state.records.at(-1).proposal.proposal.manualAssignments, undefined);
+});
+
+test("MA30-A F3: reform without the validated carry-over restores no manual seat and records why; with no manual seat it is unchanged", async () => {
+  const manual = { role: "Quality Lead", model: HUMAN, assignmentSource: "override", pool: [HUMAN], overrideEvidence: { accessMode: "automatic" } };
+  const logs = [];
+  const { state, context } = reformContext([{ role: "Builder", model: CLAUDE, pool: [CLAUDE] }], async (log) => { logs.push(log); });
+  state.strategy = { ...state.strategy, projectTeam: [...state.strategy.projectTeam, manual] };
+  const result = await runStructuralReform(context);
+  assert.equal(result.outcome, "reformed");
+  assert.ok(result.strategy.projectTeam.every((entry) => entry.assignmentSource !== "override"));
+  assert.deepEqual(result.entry.manualAssignments.dropped, [{ role: "Quality Lead", model: "Human pick", reason: "it could not be validated: no validated carry-over was supplied" }]);
+  assert.equal(logs.at(-1).entries.at(-1).manualAssignments.dropped.length, 1);
+  const plain = reformContext([{ role: "Builder", model: CLAUDE, pool: [CLAUDE] }]);
+  const plainResult = await runStructuralReform(plain.context);
+  assert.equal(plainResult.outcome, "reformed");
+  assert.equal(plainResult.entry.manualAssignments, undefined);
+  const validated = reformContext([{ role: "Builder", model: CLAUDE, pool: [CLAUDE] }]);
+  validated.state.strategy = { ...validated.state.strategy, projectTeam: [...validated.state.strategy.projectTeam, manual] };
+  const kept = await runStructuralReform({ ...validated.context, form: async () => ({ status: "suggested", structure: validated.state.strategy.structure, projectTeam: [{ role: "Builder", model: CLAUDE, pool: [CLAUDE] }, { role: "Quality Lead", model: null, assignmentState: "blocked", recommendedAssignment: { model: null } }] }), carryOver: validCarry });
+  assert.equal(kept.strategy.projectTeam.find((entry) => entry.role === "Quality Lead").model.modelId, "human-pick");
 });
 
 const MINUTE = 60_000;
