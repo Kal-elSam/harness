@@ -638,37 +638,71 @@ test('MA30-A F3: structural reform does not restore a manual seat whose model lo
   assert.match(shown.output, /Manual assignment not kept: Technical Lead, cl-review: access to it is denied\. The seat goes back to what formation produces\./);
 });
 
-test('MA30-A F4: rebuild reports a carried Quality Lead that now sits on a Builder provider, preview and apply, text and JSON', async t => {
+// Builder is formed on claude (cheaper), Quality Lead on codex; the stored team has Builder on codex and a manual acknowledged Quality Lead on claude.
+async function conflictWorld(t, { status = 'suggested', contract = null } = {}) {
   const h = await harness({ git: true, diskStrategy: true, serviceDeps: { recoverRuns: async () => {} } });
   t.after(async () => { await rm(h.root, { recursive: true, force: true }); await rm(h.home, { recursive: true, force: true }); });
   const row = (adapterId, score, price) => ({ adapterId, modelId: `${adapterId}-${score}`, displayName: `${adapterId}-${score}`, intelligenceIndex: Math.min(score, 50), codingIndex: score, gpqa: score / 100, hle: score / 100, priceInputPerMTok: price, priceOutputPerMTok: price, accessMode: 'automatic' });
-  const [claude80, codex30] = [row('claude', 80, .1), row('codex', 80, 2)];
+  const [claude80, codex80] = [row('claude', 80, .1), row('codex', 80, 2)];
   const clUn = unscored('claude', 'cl-un', 'allowed');
-  Object.assign(h.modelIntelligence, { scoredAll: [claude80, codex30], manualSelectionScoredPool: [], unscoredModels: [clUn], registry: null, eligibility: { claude: { ok: true }, codex: { ok: true } }, claudeEntitlement: {} });
+  const eligibility = { claude: { ok: true }, codex: { ok: true } };
+  Object.assign(h.modelIntelligence, { scoredAll: [claude80, codex80], manualSelectionScoredPool: [], unscoredModels: [clUn], registry: null, eligibility, claudeEntitlement: {} });
   const caps = { required: ['reasoning', 'coding'], optional: [] };
   const ref = m => ({ adapterId: m.adapterId, modelId: m.modelId, displayName: m.modelId, candidateKey: `${m.adapterId}::${m.modelId}` });
   const oldBuilder = row('codex', 80, .1);
-  await writeProjectStrategy(h.home, h.root, { status: 'suggested', approvedAt: null, profileFingerprint: 'fp-1', bootstrapAnalyst: ref(oldBuilder), bootstrapAnalystChoice: null, bootstrapAnalystSelectionSource: 'manual', bootstrapAnalystRecommendationTags: [],
+  const { structuralSnapshot } = await import('../src/global/team/team-recovery.js');
+  await writeProjectStrategy(h.home, h.root, { status, approvedAt: status === 'active' ? '2026-11-01T10:00:00.000Z' : null, profileFingerprint: 'fp-1', bootstrapAnalyst: ref(oldBuilder), bootstrapAnalystChoice: null, bootstrapAnalystSelectionSource: 'manual', bootstrapAnalystRecommendationTags: [],
     activeRoles: ['Builder', 'Quality Lead'], roleCapabilities: { Builder: caps, 'Quality Lead': caps }, demandAssessment: null,
-    projectTeam: [{ role: 'Builder', model: ref(oldBuilder), fallback: null, assignmentState: 'ready', assignmentSource: 'recommended' },
-      ack('Quality Lead', ref(clUn))] });
+    ...(status === 'active' ? { structure: structuralSnapshot({ roles: ['Builder'], teamProviders: ['claude', 'codex'], eligibility, models: [claude80, codex80] }) } : {}),
+    projectTeam: [{ role: 'Builder', model: ref(oldBuilder), fallback: null, assignmentState: 'ready', assignmentSource: 'recommended' }, ack('Quality Lead', ref(clUn))] });
+  if (contract) {
+    const { admissionContractPath } = await import('../src/global/team/admission-contract.js');
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    const { dirname } = await import('node:path');
+    const path = admissionContractPath(h.home, h.root);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify(contract));
+  }
+  return h;
+}
+const ACTIVE_CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0',
+  activation: { protocolVersions: ['kairo.launch-directive/v1'], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } };
+
+test('MA30-A F4: rebuild reports a carried Quality Lead that now sits on a Builder provider, preview and apply, text and JSON', async t => {
+  const h = await conflictWorld(t);
+  const { runTeamRebuildCli } = await import('../src/global/team/team-cli.js');
   const lines = [];
   const run = (extra = {}) => runTeamRebuildCli({ teamAction: 'rebuild', cwd: h.root, ...extra }, { homeDir: h.home, getService: () => h.service, log: x => lines.push(x) });
-  const { runTeamRebuildCli } = await import('../src/global/team/team-cli.js');
   const text = /Manual assignment not kept: Quality Lead, cl-un: Quality Lead needs a different provider than every Builder \(claude\)\. The seat goes back to what formation produces\./;
-  await h.service.rebuildProjectTeam({ cwd: h.root });
-  const preview = await run();
+  await run();
   assert.doesNotMatch(lines.at(-1), /Manual assignment kept: Quality Lead/);
   assert.match(lines.at(-1), text);
   const json = await run({ json: true });
   assert.equal(json.manualAssignments.dropped[0].role, 'Quality Lead');
   assert.match(json.manualAssignments.dropped[0].reason, /different provider than every Builder/);
-  void preview;
   await run({ yes: true });
   assert.match(lines.at(-1), text);
   const applied = await readProjectStrategy(h.home, h.root);
   assert.notEqual(seat(applied, 'Quality Lead').model?.adapterId, 'claude');
   assert.equal(seat(applied, 'Quality Lead').overrideEvidence, null);
+});
+
+test('MA30-A G4: with an active admission contract rebuild keeps that Quality Lead, as approval and reform validation allow it', async t => {
+  const h = await conflictWorld(t, { contract: ACTIVE_CONTRACT });
+  const out = await h.service.rebuildProjectTeam({ cwd: h.root });
+  assert.deepEqual(out.manualAssignments.dropped, []);
+  assert.deepEqual(out.manualAssignments.kept, [{ role: 'Quality Lead', model: 'cl-un' }]);
+});
+
+test('MA30-A G4: reform refuses a carried override that conflicts with the Builder rule while the contract is inactive, and carries it when the contract is active', async t => {
+  const off = await conflictWorld(t, { status: 'active' });
+  const before = JSON.stringify(await readProjectStrategy(off.home, off.root));
+  await assert.rejects(off.service.reformTeamOnStructuralChange({ projectRoot: off.root }), error => error.code === 'reviewer_independence' && /different provider than every Builder/.test(error.message));
+  assert.equal(JSON.stringify(await readProjectStrategy(off.home, off.root)), before, 'the previous team keeps serving');
+  const on = await conflictWorld(t, { status: 'active', contract: ACTIVE_CONTRACT });
+  const result = await on.service.reformTeamOnStructuralChange({ projectRoot: on.root });
+  assert.equal(result.outcome, 'reformed', JSON.stringify(result));
+  assert.equal(seat(await readProjectStrategy(on.home, on.root), 'Quality Lead').model.adapterId, 'claude');
 });
 
 test('MA30-A R11: the same formation input is blocked or unseated before assign and acknowledged after it, and nothing in between assigned it', async t => {

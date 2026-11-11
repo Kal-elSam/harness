@@ -82,7 +82,7 @@ import { loadProjectRoleCatalog } from "../intelligence/role-catalog.js";
 import { builderQuotaPool } from "../intelligence/price-tier.js";
 import { providersWithUnusedQuota } from "../intelligence/quota-pacing.js";
 import { roleTier } from "../intelligence/role-demand.js";
-import { isModelCompatibleWithRole, modelRoleCompatibility, withRoleCatalog, currentRegistry, reconcileCatalogRoles, stripReapprovalMarkers } from "../intelligence/role-registry.js";
+import { ROLE_REGISTRY, isModelCompatibleWithRole, modelRoleCompatibility, withRoleCatalog, currentRegistry, reconcileCatalogRoles, stripReapprovalMarkers } from "../intelligence/role-registry.js";
 import { probeGentle } from "../observability/gentle-probe.js";
 import { buildRoleTelemetry, kairoRunToTelemetryRecord } from "../intelligence/role-telemetry.js";
 import {
@@ -1030,23 +1030,27 @@ export function createConversationService(deps = {}) {
     const { adapterId, modelId } = entry.model;
     if (!working.projectTeam.some((row) => row.role === entry.role) && !working.unseatedRoles?.some((row) => row.role === entry.role)) return "the role is no longer part of this team";
     if (!teamProviders.includes(adapterId)) return `${adapterId} is no longer a team provider`;
-    const catalog = computeProjectTeamEditCatalog(entry.role, { ...intelligence, teamProviders }).models;
-    const offered = catalog.find((row) => row.adapterId === adapterId && row.modelId === modelId);
-    if (!offered) {
-      const known = [...(intelligence.manualSelectionScoredPool ?? intelligence.scoredAll ?? []), ...(intelligence.unscoredModels ?? [])]
+    const known = [...(intelligence.manualSelectionScoredPool ?? intelligence.scoredAll ?? []), ...(intelligence.unscoredModels ?? [])]
+      .find((row) => row.adapterId === adapterId && row.modelId === modelId);
+    if (known && BLOCKED_ENTITLEMENTS.has(known.entitlement)) return `access to it is ${known.entitlement}${known.entitlementReason ? ` (${known.entitlementReason})` : ""}`;
+    // The edit catalog exists for the built-in roles; a project-defined role has none, so only the access check applies to it.
+    if (ROLE_REGISTRY[entry.role]) {
+      const offered = computeProjectTeamEditCatalog(entry.role, { ...intelligence, teamProviders }).models
         .find((row) => row.adapterId === adapterId && row.modelId === modelId);
-      if (known && BLOCKED_ENTITLEMENTS.has(known.entitlement)) return `access to it is ${known.entitlement}${known.entitlementReason ? ` (${known.entitlementReason})` : ""}`;
-      return "it is no longer offered for this role";
+      if (!offered) return "it is no longer offered for this role";
     }
     const eligible = intelligence.eligibility?.[adapterId];
     if (eligible?.ok === false && !["quota_exhausted", "quota_reserve"].includes(eligible.cause)) return `${adapterId} is not eligible now (${eligible.reason ?? "no reason given"})`;
+    // Recovery and reform keep the contract they always had for class, capability and independence conflicts: the carried seat
+    // is restored and the validation of the formed team refuses it (same error, previous team keeps serving). Only rebuild,
+    // a user command, reports those as "not kept".
     const compatibility = modelRoleCompatibility(entry.model, entry.role, tiers, registry);
-    if (!compatibility.compatible) return MANUAL_BLOCKS[compatibility.reason] ?? "it does not fit the role class";
+    if (ctx.reportConflicts && !compatibility.compatible) return MANUAL_BLOCKS[compatibility.reason] ?? "it does not fit the role class";
     const evidenceModel = tiers.find((row) => row.adapterId === adapterId && row.modelId === modelId) ?? entry.model;
     if (!isRoleCapabilityVerified(evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
         && !isCapabilityAcknowledged(entry)) return "its capability acknowledgement is missing or does not match this role and model";
     const others = new Set(working.projectTeam.filter((row) => row.role !== entry.role && registry[row.role]?.builder).map((row) => row.model?.adapterId).filter(Boolean));
-    if (!admissionActive && new Set(teamProviders).size > 1) {
+    if (ctx.reportConflicts && !admissionActive && new Set(teamProviders).size > 1) {
       if (registry[entry.role]?.independentReview && others.has(adapterId)) return `${entry.role} needs a different provider than every Builder (${[...others].join(", ")})`;
       if (registry[entry.role]?.builder && new Set(teamProviders).size === 2 && others.size > 0 && !(others.size === 1 && others.has(adapterId))) {
         return `all Builders must use one provider (${[...others].join(", ")}) so review can use the other`;
@@ -1061,12 +1065,12 @@ export function createConversationService(deps = {}) {
    * Builders are checked first so reviewer independence sees them. It never writes an acknowledgement: the carried record is the
    * one the user's own assignment made for this role and model, or none.
    */
-  async function carryValidManualAssignments({ projectRoot, intelligence, previous, formed, teamProviders = null }) {
+  async function carryValidManualAssignments({ projectRoot, intelligence, previous, formed, teamProviders = null, reportConflicts = false }) {
     const manual = (previous?.projectTeam ?? []).filter((entry) => entry.assignmentSource === "override" && entry.model);
     if (!manual.length) return { rebuilt: formed, manualAssignments: null };
     const providers = teamProviders ?? await teamProvidersFor(projectRoot);
     const registry = loadProjectRoleCatalogImpl({ projectRoot }).registry;
-    const ctx = { intelligence, teamProviders: providers, registry, tiers: modelEvidenceCatalogFor(intelligence),
+    const ctx = { reportConflicts, intelligence, teamProviders: providers, registry, tiers: modelEvidenceCatalogFor(intelligence),
       admissionActive: await resolveVetoRemoval(homeDir, projectRoot, { declared: true }) };
     const ordered = [...manual].sort((a, b) => Number(registry[b.role]?.builder === true) - Number(registry[a.role]?.builder === true));
     const kept = [];
@@ -1085,7 +1089,7 @@ export function createConversationService(deps = {}) {
   async function keepManualAssignments(service, projectRoot, stored, formed) {
     if (!(stored.projectTeam ?? []).some((entry) => entry.assignmentSource === "override" && entry.model)) return { rebuilt: formed, manualAssignments: null };
     const intelligence = (await service.snapshot({ cwd: projectRoot })).modelIntelligence ?? {};
-    return carryValidManualAssignments({ projectRoot, intelligence, previous: stored, formed });
+    return carryValidManualAssignments({ projectRoot, intelligence, previous: stored, formed, reportConflicts: true });
   }
 
   // runBootstrapAnalysis's body, run only while the project analysis lock
