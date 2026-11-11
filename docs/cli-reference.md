@@ -1280,9 +1280,20 @@ Bare `kairo` prints the retirement notice above. Plain `kairo setup` (no `--yes`
 - **Off a terminal** it is a read-only preview that asks nothing and changes nothing: the
   same Detect facts, analysts, approved-team state, ordered steps and the next command.
 
-Detection runs only the allowlisted version and sign-in status commands of the providers
-whose executable was found on PATH, concurrently, with the provider status timeout of 10
-seconds per command (worst case about 20 seconds). It makes no model call and no paid probe.
+What setup runs on your machine depends on the path. The Detect step of the guided flow
+runs only the allowlisted version and sign-in status commands of the providers whose
+executable was found on PATH, concurrently, with the provider status timeout of 10 seconds
+per command (worst case about 20 seconds). The off-terminal preview and `--dry-run` inside a
+Git repository also run the read-only team analyst discovery, which collects provider
+state and runs more than that: when the executable is installed it runs the Claude CLI
+usage command in print mode (`claude -p /usage`, 15 second timeout), `claude auth status`,
+`codex app-server` (2.5 second timeout), `cursor-agent models`, `opencode models` and
+`opencode stats`, and it invokes the Pi CLI (`pi --help`, 5 second timeout). It also makes
+network requests: the Hugging Face leaderboard dataset API, and the Artificial Analysis and
+OpenCode Go usage APIs when a key or credential is available. A host executable may create
+its own files in your home when it is invoked; Kairo does not control that. Kairo does not
+run the paid model-access check (`kairo team verify-access --refresh`) during setup. Use
+`--dry-run` to preview without writing Kairo's files, or `--yes` / flags to skip prompts.
 Use `--dry-run` to preview without writing, or `--yes` / flags to skip prompts.
 In the `[Y/n]` confirmations of `setup`, `sync` and `upgrade`, only `y` or `yes` (any letter case) or an empty
 line applies; `n`, `no`, any other text, the end of input and an interrupt cancel and write nothing.
@@ -1389,6 +1400,10 @@ kairo sync --dry-run --json
 - `kairo upgrade --yes` behaves the same way for a linked component (failed result, non-zero exit,
   no `Applied upgrade` line, history `failed`); `--json` prints the failure report with `ok: false`,
   `status: "failed"` and `failed`.
+- `kairo upgrade` prints the `npx` command that runs `setup` for the version to converge on. It uses `@latest`
+  when the registry latest is the same as or newer than the running version, and the exact running version
+  (`@<version>`) when the registry latest is older, or when it is unknown and the running version is a
+  prerelease. Setup also installs the Claude Code kit (agents and command), which upgrade and sync do not install.
 - `kairo update` remains as a technical alias.
 
 ### `kairo history`

@@ -31,6 +31,8 @@ Pre-release for a pilot. Not validated on real hosts.
 - The package no longer declares the unused `ansi-escapes` dependency and no longer ships `scripts/fixtures`.
 - Relative links in the published documents resolve to published files or to the public repository.
 - The update checks (`update` and `updates`) order prerelease versions correctly, so a user on `0.37.0-beta.1` is told that `0.37.0` exists.
+- `upgrade` prints a setup command pinned to the running version when the registry latest is older (or unknown for a prerelease), instead of an `@latest` command that would run an older setup, and notes that setup installs the Claude Code kit.
+- The documentation of what `setup` detection runs now lists the host commands and network requests that the preview and `--dry-run` really make.
 
 ## 0.36.0 — 2026-10-23 (Kairo Runtime)
 

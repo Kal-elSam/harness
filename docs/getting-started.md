@@ -44,9 +44,12 @@ never uses the network on its own. The checks for all hosts run at the same time
 command is limited to 10 seconds, so the longest the Detect step can wait is about 20 seconds
 (one version call plus one status call per host, in parallel). Step 4 detects once more, so a
 whole guided run can spend about 40 seconds in detection in the worst case. These are local
-commands only: version and sign-in status. The read-only preview you get off a terminal also
-runs the local usage command of the Claude CLI (`claude -p /usage --output-format json`) through
-the existing analyst discovery; that call predates the guided setup and the guided flow does not make it.
+commands only: version and sign-in status. The read-only preview you get off a terminal, and
+`--dry-run` inside a Git repository, also run the existing analyst discovery, which runs more
+host commands (for example `claude -p /usage --output-format json`, `codex app-server`,
+`cursor-agent models`, `opencode models`, `opencode stats` and `pi --help`) and makes network
+requests (such as the Hugging Face leaderboard API). A host command may create its own files
+when it is invoked. See the [CLI reference](cli-reference.md) for the full list.
 
 ### Step 2: Configure
 
