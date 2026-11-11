@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { join, relative, sep } from "node:path";
 import { hashBuffer } from "../hash.js";
 import { buildManagedBody } from "./managed-body.js";
 import { hasManagedSection, upsertManagedSection } from "./managed-section.js";
@@ -8,6 +8,23 @@ import { resolveComponent } from "./component-registry.js";
 import { resolveComponentTemplateDir } from "./component-paths.js";
 import { listAdapters } from "./registry.js";
 import { formatCliCommand } from "./brand/cli.js";
+import { LINK_RESOLUTION, findComponentLink } from "./component-installer.js";
+
+/**
+ * Check statuses of a component path that is, or sits below, a symbolic link. They are never healthy, never
+ * repairable by sync (Kairo does not write at or through a link) and are shown to the user under these exact labels.
+ * CONFLICT: a link stands where Kairo would write and its target is inside the Kairo home or cannot be resolved.
+ * UNSAFE_TARGET: the resolved target lies outside the Kairo home.
+ */
+export const LINK_CHECK_STATUS = Object.freeze({ CONFLICT: "CONFLICT", UNSAFE_TARGET: "UNSAFE_TARGET" });
+
+export function isLinkCheckStatus(status) {
+  return status === LINK_CHECK_STATUS.CONFLICT || status === LINK_CHECK_STATUS.UNSAFE_TARGET;
+}
+
+export function hasLinkProblem(checks = []) {
+  return checks.some((check) => isLinkCheckStatus(check.status));
+}
 
 export async function detectGlobalDrift({ homeDir, paths, state, packageRoot, workspaceRoot = null, context }) {
   if (!state) {
@@ -49,6 +66,7 @@ function stateMetadataCheck(state) {
 
 async function componentAssetDrift({ paths, state, packageRoot, workspaceRoot, context }) {
   const checks = [];
+  const reportedLinks = new Map();
   const installedComponents = context.components;
 
   for (const component of installedComponents) {
@@ -59,6 +77,24 @@ async function componentAssetDrift({ paths, state, packageRoot, workspaceRoot, c
       const relativePath = `components/${component.id}/${assetFile}`;
       const templatePath = join(templateDir, assetFile);
       const destinationPath = join(paths.root, relativePath);
+
+      // Looked at without following any link: a link on the way (the file, its directory or the components
+      // directory) is reported once, whatever its target holds, and the target is never read.
+      const link = await findComponentLink(paths.root, relativePath);
+      if (link) {
+        // The link is one check, but every component whose files are reached through it is affected: the check
+        // lists them all in `componentIds`, so no such component is ever reported healthy.
+        const known = reportedLinks.get(link);
+        if (!known) {
+          const check = await linkCheck({ rootDir: paths.root, link, componentId: component.id });
+          reportedLinks.set(link, check);
+          checks.push(check);
+        } else if (!known.componentIds.includes(component.id)) {
+          known.componentIds.push(component.id);
+        }
+        continue;
+      }
+
       const templateContent = await readFile(templatePath);
       const expectedHash = hashBuffer(templateContent);
 
@@ -106,6 +142,28 @@ async function componentAssetDrift({ paths, state, packageRoot, workspaceRoot, c
   }
 
   return checks;
+}
+
+async function linkCheck({ rootDir, link, componentId }) {
+  let status = LINK_CHECK_STATUS.CONFLICT;
+  try {
+    const target = await realpath(link);
+    const root = await realpath(rootDir);
+    if (target !== root && !target.startsWith(root + sep)) status = LINK_CHECK_STATUS.UNSAFE_TARGET;
+  } catch {
+    // A link that points to nothing (or loops) cannot be resolved: it still stands where Kairo would write.
+  }
+  const where = status === LINK_CHECK_STATUS.UNSAFE_TARGET
+    ? "points outside the Kairo home"
+    : "stands where Kairo would write";
+  return {
+    name: `~/.harness/${relative(rootDir, link).split(sep).join("/")}`,
+    status,
+    category: "component_asset",
+    componentId,
+    componentIds: [componentId],
+    detail: `${link} is a symbolic link that ${where}; Kairo never writes through or replaces a link. Manual resolution: ${LINK_RESOLUTION}.`
+  };
 }
 
 async function managedSectionDrift({ homeDir, state, context }) {

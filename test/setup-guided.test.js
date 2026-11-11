@@ -104,7 +104,7 @@ function baseOptions(w, extra = {}) {
 // Drives the guided flow in-process with injected prompts, key reader, network and detection.
 async function guided(w, {
   answers = [], readKey, fetchImpl, detect = detectDeps(), setupClaudeKit = async () => {}, shouldRunClaudeSetup = () => false,
-  options = {}, env = {}, confirmAnswer = 'y'
+  options = {}, env = {}, confirmAnswer = 'y', buildStatus
 } = {}) {
   const asked = [];
   // Exhausted answers: Enter everywhere, except the final confirmation, which needs an explicit yes (confirmAnswer).
@@ -130,7 +130,8 @@ async function guided(w, {
       readKey: readKey ?? (async () => { throw new Error('must not read a key'); }),
       fetchImpl: fetchImpl ?? (async () => { throw new Error('network must not be called'); }),
       env: { PATH: stubBin, ...env },
-      detect: detect.deps
+      detect: detect.deps,
+      ...(buildStatus ? { buildStatus } : {})
     });
   } finally { capture.restore(); }
   const exitCode = process.exitCode ?? 0;
@@ -707,4 +708,24 @@ test('G21c roles init without a host filter discovers every host exactly as befo
   assert.deepEqual(none.roles, []);
   assert.equal(none.changed, false);
   assert.ok(!existsSync(rolesFile(w)), 'a preview writes nothing');
+});
+
+test('G-LINK the Verify step lists a CONFLICT and an UNSAFE_TARGET check by name, with the stale and missing ones', async () => {
+  const w = await world({ claude: false, codex: true });
+  const buildStatus = async () => ({
+    overall: 'failed',
+    counts: { ok: 1, stale: 1, missing: 0, warning: 0 },
+    checks: [
+      { name: '~/.harness/components/orchestrator/orchestrator.md', status: 'CONFLICT' },
+      { name: '~/.harness/components/sdd-core/README.md', status: 'UNSAFE_TARGET' },
+      { name: '~/.codex/AGENTS.md', status: 'stale' },
+      { name: '~/.harness/state.json', status: 'ok' }
+    ]
+  });
+  const run = await guided(w, { answers: ['codex'], buildStatus });
+  assert.match(run.text, /Step 4 of 4: Verify/);
+  assert.match(run.text, /^ {2}~\/\.harness\/components\/orchestrator\/orchestrator\.md: CONFLICT$/m);
+  assert.match(run.text, /^ {2}~\/\.harness\/components\/sdd-core\/README\.md: UNSAFE_TARGET$/m);
+  assert.match(run.text, /^ {2}~\/\.codex\/AGENTS\.md: stale$/m);
+  assert.doesNotMatch(run.text, /state\.json: ok/);
 });

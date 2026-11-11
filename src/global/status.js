@@ -1,5 +1,6 @@
 import { listBackupSnapshots } from "./backups.js";
 import { buildComponentHealthEntries } from "./component-health.js";
+import { hasLinkProblem } from "./drift.js";
 import { runGlobalDoctorChecks } from "./global-doctor.js";
 import { buildEffectivePolicy } from "./policy.js";
 import { harnessHomePaths } from "./paths.js";
@@ -32,7 +33,7 @@ export async function buildStatusReport(homeDir, { packageRoot, workspaceRoot = 
   };
 
   const overall = resolveOverallStatus({ state, doctor });
-  const nextAction = resolveNextAction(overall, { backups: backups.length });
+  const nextAction = resolveNextAction(overall, { backups: backups.length, linkProblem: hasLinkProblem(doctor.checks) });
   const policy = await buildEffectivePolicy(homeDir);
 
   return {
@@ -59,7 +60,10 @@ function resolveOverallStatus({ state, doctor }) {
   return "ok";
 }
 
-function resolveNextAction(overall, { backups = 0 } = {}) {
+function resolveNextAction(overall, { backups = 0, linkProblem = false } = {}) {
+  if (linkProblem && (overall === "drift" || overall === "failed")) {
+    return `A symbolic link stands where Kairo writes: Kairo never writes through or replaces it. Run "${formatCliCommand("doctor")}" for the path, remove or replace the link with a regular file or directory by hand, then run "${formatCliCommand("sync")}".`;
+  }
   switch (overall) {
     case "missing":
       return `Run "${formatCliCommand("setup")}" (or "${formatCliCommand("install")}") to configure the local ecosystem.`;

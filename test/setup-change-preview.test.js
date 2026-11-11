@@ -522,8 +522,10 @@ test('B1 a component file that is a link to your own file is a conflict that wil
   assert.match(declined.text, /Will not be written \(conflict: a symbolic link is never written through or replaced\): 1 path\(s\)\n {4}~\/\.harness\/components\/orchestrator\/orchestrator\.md {2}\(not Kairo's; symbolic link: it is not written/);
   assert.match(declined.text, /Will replace: none/);
   assert.doesNotMatch(declined.text, /will be overwritten/);
-  assert.equal(declined.asked.at(-1), 'Apply these changes? [y/N] (type y or yes to apply; Enter cancels): ');
-  assert.deepEqual(await tree(w.roots), before, 'declining writes nothing');
+  // MA25b correction: a component link conflict means nothing can be applied, so the confirmation is not asked.
+  assert.equal(declined.asked.some(question => /Apply these changes/.test(question)), false, 'no confirmation is asked on a conflict');
+  assert.equal(declined.exitCode, 1);
+  assert.deepEqual(await tree(w.roots), before, 'the run writes nothing');
   // The JSON report carries the conflict and never the content of the target.
   const json = changeSummary(preview).entries.find(item => item.path === '~/.harness/components/orchestrator/orchestrator.md');
   assert.equal(json.action, 'conflict');
@@ -732,8 +734,10 @@ test('B1 a link above the home does not hide a component directory that is a lin
   assert.equal(changeSummary(preview).entries.find(item => item.path === '~/.harness/components/orchestrator').action, 'conflict');
   const before = await tree(w.roots);
   const declined = await guided(w, { answers: ['codex'], confirmAnswer: 'n' });
-  assert.equal(declined.asked.at(-1), 'Apply these changes? [y/N] (type y or yes to apply; Enter cancels): ');
-  assert.deepEqual(await tree(w.roots), before, 'declining writes nothing');
+  // MA25b correction: a component link conflict means nothing can be applied, so the confirmation is not asked.
+  assert.equal(declined.asked.some(question => /Apply these changes/.test(question)), false, 'no confirmation is asked on a conflict');
+  assert.equal(declined.exitCode, 1);
+  assert.deepEqual(await tree(w.roots), before, 'the run writes nothing');
   const run = await guided(w, { answers: ['codex'] });
   assert.equal(run.exitCode, 1, run.errors + run.text);
   const after = await tree(w.roots);

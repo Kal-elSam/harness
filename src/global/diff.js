@@ -6,6 +6,8 @@ import { needsManagedRepair } from "./governance-repair.js";
 import { harnessHomePaths } from "./paths.js";
 import { readGlobalState } from "./state.js";
 import { buildStatusReport } from "./status.js";
+import { hasLinkProblem } from "./drift.js";
+import { LINK_RESOLUTION } from "./component-installer.js";
 import { userOwnedContent } from "./managed-section.js";
 import { formatCliCommand } from "./brand/cli.js";
 
@@ -32,18 +34,18 @@ export async function buildDiffReport(homeDir, {
   }
 
   const statusReport = await buildStatusReport(homeDir, { packageRoot, workspaceRoot });
-  if (!needsManagedRepair(statusReport)) {
-    return {
-      homeDir,
-      installed: true,
-      status: "clean",
-      hasChanges: false,
-      summary: "No managed changes.",
-      nextAction: "Ecosystem in sync. No managed changes would be applied.",
-      changes: [],
-      preserved: await collectPreservedContent(homeDir, state)
-    };
-  }
+  const linkProblem = hasLinkProblem(statusReport.checks ?? []);
+  const cleanReport = async () => ({
+    homeDir,
+    installed: true,
+    status: "clean",
+    hasChanges: false,
+    summary: "No managed changes.",
+    nextAction: "Ecosystem in sync. No managed changes would be applied.",
+    changes: [],
+    preserved: await collectPreservedContent(homeDir, state)
+  });
+  if (!needsManagedRepair(statusReport) && !linkProblem) return cleanReport();
 
   const plan = await updateGlobalHarness({
     packageRoot,
@@ -56,6 +58,25 @@ export async function buildDiffReport(homeDir, {
 
   const changes = buildChangesFromPlan(plan);
   const preserved = await collectPreservedForChanges(homeDir, plan);
+
+  // A component link conflict from the plan itself: the apply stops on it before it writes anything, so the summary
+  // never says clean or that nothing is planned. `status` and `hasChanges` keep their meaning.
+  const conflicts = (plan.integrations?.components?.conflicts ?? []).map(({ component, path }) => ({ component, path }));
+  if (conflicts.length === 0 && !needsManagedRepair(statusReport)) return cleanReport();
+  if (conflicts.length > 0) {
+    const stillDrifted = needsManagedRepair(statusReport);
+    return {
+      homeDir,
+      installed: true,
+      status: stillDrifted ? "drift" : "clean",
+      hasChanges: stillDrifted,
+      summary: `Component link conflict: ${conflicts.map((conflict) => `component ${conflict.component}: ${conflict.path} is a symbolic link`).join("; ")}. Nothing will be written until it is resolved.`,
+      nextAction: `Remove or replace the link by hand (${LINK_RESOLUTION}), then run "${formatCliCommand("sync")}".`,
+      changes,
+      conflicts,
+      preserved
+    };
+  }
 
   return {
     homeDir,

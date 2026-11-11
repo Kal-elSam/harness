@@ -83,21 +83,26 @@ export async function runGlobalInstall(options, packageManifest, packageRoot, { 
  * and what was not (from the receipts), the backups that were taken and how to recover. The diagnostic itself
  * (operation and reason) is the message of the error the caller throws afterwards.
  */
+function buildInstallFailureJson(result, failures) {
+  const { applied, notApplied } = describeInstallEffects(result);
+  return {
+    ok: false,
+    status: "failed",
+    failed: failures.map((failure) => ({ operation: failure.label, state: failure.state, reason: failure.detail })),
+    exitCode: 1,
+    applied,
+    notApplied,
+    backups: result.backups,
+    recovery: installRecoveryLines(result)
+  };
+}
+
 function reportInstallFailure({ command, result, failures, json }) {
   const { applied, notApplied } = describeInstallEffects(result);
   process.exitCode = 1;
   if (json) {
-    printJson({
-      ok: false,
-      status: "failed",
-      command,
-      failed: failures.map((failure) => ({ operation: failure.label, state: failure.state, reason: failure.detail })),
-      exitCode: 1,
-      applied,
-      notApplied,
-      backups: result.backups,
-      recovery: installRecoveryLines(result)
-    });
+    const { ok, status, ...rest } = buildInstallFailureJson(result, failures);
+    printJson({ ok, status, command, ...rest });
     return;
   }
   console.log(`${command} failed: ${failures.map((failure) => failure.label).join(", ")}`);
@@ -212,6 +217,24 @@ export async function runGlobalSync(options, packageManifest, packageRoot) {
     workspaceRoot: options.cwd
   });
 
+  // A linked component makes the sync failed: the failure is reported with what was and was not updated, the exit
+  // code is non-zero and no success line is printed (the same diagnostic as setup, from the same result).
+  if (outcome.action === "failed") {
+    process.exitCode = 1;
+    if (options.json) {
+      // `backups` stays the numeric count of the stable envelope; the backups of this run get their own field.
+      const { backups: backupsOfRun, ...failure } = buildInstallFailureJson(outcome.result, outcome.failures);
+      printJson(buildControlPlaneJson(outcome.report, {
+        cliVersion: packageManifest.version,
+        extras: { ...buildSyncJsonExtras(outcome), ...failure, backupsOfRun }
+      }));
+    } else {
+      console.log(commandHeader("sync — converge local AI ecosystem"));
+      reportInstallFailure({ command: "sync", result: outcome.result, failures: outcome.failures, json: false });
+    }
+    throw new InstallFailedError(outcome.failures, outcome);
+  }
+
   if (options.json) {
     printJson(buildControlPlaneJson(outcome.report, {
       cliVersion: packageManifest.version,
@@ -288,6 +311,13 @@ export async function runGlobalUpgrade(options, packageManifest, packageRoot) {
     console.log(commandHeader("upgrade — preview or apply managed ecosystem updates"));
     console.log("Upgrade cancelled. No changes were written.");
     return outcome;
+  }
+
+  // A linked component makes the upgrade failed: no "Applied upgrade" line, a non-zero exit, the operation named.
+  if (outcome.failures?.length > 0) {
+    if (options.json !== true) console.log(commandHeader("upgrade — preview or apply managed ecosystem updates"));
+    reportInstallFailure({ command: "upgrade", result: outcome.result, failures: outcome.failures, json: options.json === true });
+    throw new InstallFailedError(outcome.failures, outcome);
   }
 
   console.log(commandHeader("upgrade — preview or apply managed ecosystem updates"));
@@ -471,7 +501,7 @@ export async function runGlobalDoctor(packageRoot, {
     return report;
   }
 
-  const { checks, ok, hasDrift, componentHealth, contextDiagnosis } = await runGlobalDoctorChecks(homeDir, { packageRoot, workspaceRoot });
+  const { checks, ok, hasDrift, hasLinkProblem, componentHealth, contextDiagnosis } = await runGlobalDoctorChecks(homeDir, { packageRoot, workspaceRoot });
 
   console.log(`${BRAND.displayName} doctor (scope: agent-global)`);
   console.log(`Home: ${homeDir}`);
@@ -499,6 +529,8 @@ export async function runGlobalDoctor(packageRoot, {
   console.log("");
   if (ok) {
     console.log("Status: OK");
+  } else if (hasLinkProblem) {
+    console.log("Status: FAILED (a symbolic link stands where Kairo writes; Kairo never writes through or replaces a link, so resolve it by hand)");
   } else if (hasDrift) {
     console.log(`Status: DRIFT DETECTED — run "${formatCliCommand("sync")}" to auto-repair managed content`);
   } else {

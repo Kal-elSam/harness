@@ -1373,6 +1373,20 @@ kairo sync --dry-run --json
   ([companion boundary](gentle-companion.md)).
 - `--json` uses the same stable envelope as `status`, plus sync fields
   (`action`, `wrote`, planned/applied repairs when present).
+- A component file, a directory on its way or the components directory that is a symbolic link makes the
+  sync **fail**: the preflight finds it before the first write, so nothing is written (no component, no
+  configuration, no backup, no state), the exit code is non-zero, no success line is printed, the output names
+  the component, the link path and the manual resolution, the history records `action: failed` with the
+  operation `component files`, and `--json` adds `ok: false`, `status: "failed"`, `failed` and the backups of
+  the run under `backupsOfRun` (the envelope field `backups` stays the numeric count of snapshots). `--yes`
+  accepts permitted changes only: it never overwrites or follows a link. In an interactive run no
+  confirmation is asked when a link conflict exists, and the preflight summary printed before the apply states
+  the conflict instead of saying that nothing is planned. The residual race between the last check and the
+  rename is documented in [existing-setups.md](existing-setups.md); there is no absolute protection against
+  concurrent changes by the same user.
+- `kairo upgrade --yes` behaves the same way for a linked component (failed result, non-zero exit,
+  no `Applied upgrade` line, history `failed`); `--json` prints the failure report with `ok: false`,
+  `status: "failed"` and `failed`.
 - `kairo update` remains as a technical alias.
 
 ### `kairo history`
@@ -1496,6 +1510,15 @@ kairo doctor --json
 
 `--json` uses the same stable control-plane envelope as `status`, including the
 detailed `checks` array.
+
+Component paths are inspected without following links. A component file, a directory on its way or the
+components directory that is a symbolic link is never reported healthy: the check status is `CONFLICT`
+(the link stands where Kairo would write, pointing inside `~/.harness` or to nothing) or `UNSAFE_TARGET`
+(the link points outside `~/.harness`), the component is listed under the same label in `componentHealth`,
+`ok` is false and the exit code is non-zero (`kairo status` reports `overall: failed`). The message names
+the link path and the manual resolution (remove or replace the link by hand), never the content of the
+target. When a directory above the component files is the link, every component below it carries the label.
+The link checks are read-only, read no file content and make no network call.
 
 The report ends with a static context diagnosis: the instruction files a host
 could load (with byte sizes), duplicated blocks across them, MCP server names

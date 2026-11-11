@@ -1260,6 +1260,147 @@ None for this batch. `src/global/upgrade.js` and `src/global/sync.js` remain unc
 
 Risk: item 2 (security: the installer no longer writes through symbolic links) and item 3 (contract others consume: a setup step that reported failure through its result now exits non-zero on the yes flag, explicit adapters and JSON paths, `history.jsonl` gains `action: "failed"` and `state.json` is not written on a failed run, JSON failure reports gain fields, the preview gains a `conflict` action). Clean runs are pinned unchanged by C1, C2 and C3.
 
+### MA25b: upgrade, sync, wizard and doctor meet a linked component (decision OD-MVP-RELEASE INTEGRATION_PREPARATION_APPROVED, points 2, 3 and 4)
+
+Status: done, uncommitted. The residual race between the last check and the rename stays documented known debt ("Documentar el limite frente a modificaciones concurrentes del mismo usuario. No afirmar proteccion absoluta"); nothing here claims absolute protection.
+
+Files: `src/global/global-installer.js`, `src/global/sync.js`, `src/global/upgrade.js`, `src/global/global-cli.js`, `src/global/history.js`, `src/global/setup.js`, `src/global/clack/setup-wizard.js`, `src/global/drift.js`, `src/global/global-doctor.js`, `src/global/status.js`, `src/global/component-health.js`, `test/installer-hardening.test.js`, `test/setup-wizard.test.js`, `docs/existing-setups.md`, `docs/cli-reference.md`, this report.
+
+#### Choice for requirement 2: preflight, not a partial result
+
+`syncGlobalHarness` (and so `updateGlobalHarness`, which `kairo upgrade`, `kairo sync` and `kairo update` use) now runs the same `findComponentLinkConflicts` preflight as setup before its first write when it applies changes (`dryRun` false). Reason: sync and upgrade write adapter configuration, backups and `state.json` after the components; a partial result leaves some components and configuration updated with no state that says which, while the preflight leaves the home exactly as it was, which a later run repairs after the link is resolved, and it is the guarantee setup already gives. The preflight applies cleanly because the scan is read-only and shared. A link that appears after the preflight (a race) stops the run as before, now also without persisting state: the typed failed result lists the components that were written and those that were not, and the state file is not rewritten. Previews (`--dry-run`, `upgrade` without `--yes`) write nothing and keep listing the linked component as not written; their exit code is unchanged.
+
+#### Rules implemented and tests (RED then GREEN)
+
+| Req | Rule | Test |
+| --- | --- | --- |
+| 1, 2, 4 | `runHarnessSync` returns `action: "failed"` with `failures`; `runHarnessUpgrade` returns `failures`; only the `components` step is a failure here (an SDD partial in sync keeps its old behavior). `runGlobalSync` and `runGlobalUpgrade` record history `failed` (operation `component files`, never `applied` or `repaired`), print the failure report (`Applied: nothing`, components not installed, recovery) and throw `InstallFailedError` (exit 1, the diagnostic names component, link path and resolution, no success line). The yes flag is not consulted: nothing overwrites a link with `--yes`, `--confirm` or `--no-preflight`. | F1 (upgrade and sync times file link, directory link, dangling link: exit, diagnostic, no success line, history, tree and state bytes identical except the history file), F5 (consent flags), F6 (a drift elsewhere is not repaired either) |
+| 1 (JSON) | sync `--json` prints the stable envelope with additive `ok: false`, `status: "failed"`, `failed`, `exitCode`, `applied`, `notApplied`, `backups`, `recovery`; upgrade `--json` prints the same failure report setup prints | F2 |
+| 2, 3 | second run after the link is replaced succeeds and records `applied` or `repaired`; a clean upgrade, a clean noop sync and a clean repair sync print, exit and record as before | F3, F4 |
+| 5 | a link conflict is looked for before any confirmation in the wizard (right after the selection, before the preview), in the readline plan prompt of `runHarnessSetup`, and in interactive sync and `upgrade --yes`; with a conflict the setup prints `Component link conflict: ...` and `Nothing will be written and no confirmation is asked: setup fails on this conflict.`, asks nothing, writes nothing and fails with the same typed result | wizard conflict test (confirm never called), readline plan prompt test, F7 |
+| 6 | the installer preflight runs again immediately before the apply on the wizard path | wizard test: a link created inside the confirmation gives the conflict outcome with nothing written (passed before the change, kept as the pin) |
+| 7 | a wizard run with no conflict asks its confirmation once and applies as before | wizard no-conflict test and the existing wizard tests |
+| 8 | doctor and status inspect component paths with `findComponentLink` (lstat, no link followed); a linked file, directory or components directory is reported once per link with status `CONFLICT` or `UNSAFE_TARGET`, `ok` false, exit 1, the message names the link path and the manual resolution, never the target | F8 (file outside canonical and different, file inside canonical and different, dangling, linked directory, linked components directory; doctor text and JSON, status JSON, read-only tree equality, history included) |
+| 9 | a home with no link: same names, statuses, messages, exit code | F9, F10, and every existing doctor, status, drift and health test |
+
+RED: 19 failures in `test/installer-hardening.test.js` (F1 times 6, F2 times 2, F5, F6, F7, F8 times 7, F3 for upgrade) and 3 in `test/setup-wizard.test.js` (wizard conflict, readline plan prompt, and one assertion that was wrong in the test and was corrected). GREEN: `test/installer-hardening.test.js` 63 of 63, `test/setup-wizard.test.js` 16 of 16.
+
+#### Label mapping for requirement 8
+
+The code can tell where a link resolves (`realpath` of the link against `realpath` of `~/.harness`) but not whether the user meant it. `UNSAFE_TARGET`: the resolved target lies outside the Kairo home. `CONFLICT`: every other link (target inside the Kairo home, dangling or looping), because a link stands where Kairo would write. The labels are the status values themselves (uppercase), so the human output (`[CONFLICT ]`, `[UNSAFE_TARGET]`) and the JSON (`checks[].status`, `componentHealth[].status`, `components[].status`) carry exactly them. Existing statuses stay lowercase.
+
+Consumers checked: `src/global/global-doctor.js` (`ok` is false, new `hasLinkProblem`, `hasDrift` stays false because sync cannot repair a link); `src/global/status.js` (`overall` is `failed`, `nextAction` names the link and the manual resolution; `counts` keep their four keys, so the JSON counts of a clean home are unchanged); `src/global/component-health.js` (new ranks above `missing`, `doctorAffectedByComponentHealth` true); `src/global/drift.js` (`hasRepairableDrift` untouched: only `missing` and `stale` are repairable); `src/global/sync.js` (a linked component is not "in sync": it goes on to the preflight instead of printing `Ecosystem already in sync`); `src/global/global-cli.js` (doctor prints the labels and a link-specific final status line; `printStatusReport` prints the component status as is); `src/global/governance-actions.js` (reads `action`: `failed` is not `ok`, no change needed); `src/global/control-plane-snapshot.js` (maps `overall: failed` to the check-failed health); `src/global/control-plane-proposals.js` (the failed overall without a failed or missing check produces the generic "Investigate failed governance checks" proposal with the status next action; no crash); `src/global/diff.js` (reads `missing` and `stale` repairs only); `src/global/runtime/monitor/monitor.js` (uses `hasRepairableDrift`); `src/global/json-output.js`, `src/global/report.js`, `src/global/explain.js` (pass the report through).
+
+#### Output for the linked component, as printed (temporary home, `kairo setup --yes`, then `orchestrator.md` replaced by a link to a file of the user; `TMP` shortens the temporary directory; stdout and stderr merged)
+
+`kairo upgrade --yes` (exit 1; the managed preflight summary is printed first as before):
+
+```
+Kairo Runtime upgrade — preview or apply managed ecosystem updates
+upgrade failed: component files
+Applied: nothing
+Not applied: managed harness configuration (not written), component files (not installed: orchestrator, sdd-core), SDD skills (not written)
+Backups taken by this run: none (no file was written)
+Recovery: nothing was written, so there is nothing to restore. Remove or replace the symbolic link by hand, then run kairo setup again.
+After you fix the cause, run kairo setup again.
+kairo.js: component files failed: component orchestrator: TMP/home/.harness/components/orchestrator/orchestrator.md is a symbolic link and Kairo never writes through or replaces a link. Manual resolution: remove or replace the link with a regular file or directory, then run kairo setup again. No file was written by this run, not even for components without a link.
+```
+
+`kairo sync --yes` (exit 1): the same lines with `Kairo Runtime sync — converge local AI ecosystem` and `sync failed: component files`. `kairo sync --yes --json` (exit 1): one envelope line starting `{"ok":false,"overall":"failed",...` whose `status` is `"failed"` and whose component entry is `"status":"UNSAFE_TARGET"`, then the same stderr diagnostic.
+
+`kairo doctor` (exit 1), relevant lines:
+
+```
+[UNSAFE_TARGET] ~/.harness/components/orchestrator/orchestrator.md — TMP/home/.harness/components/orchestrator/orchestrator.md is a symbolic link that points outside the Kairo home; Kairo never writes through or replaces a link. Manual resolution: remove or replace the link with a regular file or directory, then run kairo setup again.
+Components:
+  orchestrator     UNSAFE_TARGET
+  sdd-core         healthy
+Status: FAILED (a symbolic link stands where Kairo writes; Kairo never writes through or replaces a link, so resolve it by hand)
+```
+
+History line written by the sync: `"command":"sync","action":"failed","wrote":false,"failed":[{"operation":"component files","state":"failed","reason":"component orchestrator: ... is a symbolic link ..."}]`.
+
+Wizard with a link: the wizard stops after the selection and prints `Setup stopped: a symbolic link stands where Kairo writes. Nothing was written.`, then setup prints `Component link conflict: component orchestrator: <path> is a symbolic link and Kairo never writes through or replaces a link. Manual resolution: ...` and `Nothing will be written and no confirmation is asked: setup fails on this conflict.`, and `runGlobalSetup` fails exactly as it does for explicit adapters (non-zero exit, no history line, no state).
+
+#### Existing expectations changed
+
+- `test/installer-hardening.test.js`, `D12`: it pinned the MA25 behavior that `kairo upgrade` and `kairo sync` exit 0 and print `Component files not written: ...` for a linked component. It now expects both to exit non-zero and to name the component and the link on stderr (decision point 2). No other existing test needed a change.
+- `test/setup-wizard.test.js`: the mock prompts gained a `confirms` counter and an `onConfirm` hook (test support, no expectation changed).
+
+#### Verification (foreground)
+
+- `node --test test/installer-hardening.test.js test/setup-wizard.test.js`: 79 of 79 pass.
+- Existing files that cover upgrade, sync, doctor, status, drift, component health, the installer, setup, history, policy, adapter matrix, governance, control plane, diff, report, monitor, preflight and apply confirmation (44 files by exact name): 449 tests, 0 fail.
+- `git status --short`: only the surfaces above are modified; `git stash list`: empty.
+
+#### Paths needed outside the surfaces
+
+- `src/global/team/setup-bootstrap.js` (line 183): the guided-flow verify step lists only `stale` and `missing` checks, so a `CONFLICT` check is counted in the overall (`failed`) but not listed by name there. Smallest change: add `'CONFLICT'` and `'UNSAFE_TARGET'` to the status filter.
+- `src/global/diff.js` and `src/global/preflight.js`: the managed preflight summary printed before `upgrade --yes` and `sync --yes` still reads `Planned managed changes: none` for a linked component, because the diff plans with a dry run and the component link is not part of its summary. The failure that follows is explicit. Smallest change: add the link conflicts of the plan to `summarizeDiffPreflight`.
+- `src/global/team/setup-bootstrap.js` guided flow asks `Apply these changes?` after a preview that already lists the conflict (`Will not be written (conflict ...)`); it was not part of requirement 5 (`runHarnessSetup`) and is unchanged.
+
+#### Not proven
+
+- The wizard was driven with an injected prompts object and an injected wizard implementation, not a real terminal; the exit code of the wizard path is proven through the typed failed result that `runGlobalSetup` turns into a thrown error and exit 1 (test A2 and the failure tests), not through a spawned interactive process.
+- A Windows junction or link was not exercised; link tests are skipped on Windows.
+- `kairo update` and `kairo install` share `syncGlobalHarness` and the installer; they were not driven separately for the new preflight.
+- The race between the last check and the rename is unchanged known debt.
+
+#### Correction note (single batch after the independent review: 2 blockers, 5 advisories)
+
+| Item | Rule implemented | Test | RED then GREEN |
+| --- | --- | --- | --- |
+| B1 shared link lost attribution | `componentAssetDrift` keeps one check per link (printed once in the human list) and records every component reached through it in `componentIds`; `buildComponentHealthEntries` matches a check by `componentId` or `componentIds`. A moved components directory with a link in its place now gives every component `UNSAFE_TARGET` (or `CONFLICT`), in doctor text, doctor JSON `componentHealth`, status `components` and `componentHealth`; `ok` false. | G1, G1b, G2 (a link under one component leaves the other healthy) | RED: G1, G1b; GREEN after the change |
+| B2 `backups` changed type on a failed sync JSON | the failed sync envelope keeps `backups` as the numeric snapshot count and carries the backups of the run under the new field `backupsOfRun` | G3 (types of every key shared with a successful run equal; `backups` equals the status count with one snapshot; `backupsOfRun` is an array) | RED: G3 (`array` !== `number`); GREEN after |
+| Adv 1 guided Review then Apply | the guided flow looks for component link conflicts after the Review; with one it asks no confirmation and goes to the same apply, which prints the conflict, the link path, the resolution and `Nothing will be written and no confirmation is asked`, and fails with exit 1 as the explicit path does | G5 (no `Apply these changes` question, nothing written, exit 1); G6 pins a clean guided run (one question, four steps) | RED: G5; GREEN after |
+| Adv 2 Verify filter | the guided Verify lists `stale`, `missing`, `CONFLICT` and `UNSAFE_TARGET` checks by name | `G-LINK` in `test/setup-guided.test.js` | RED (filter reverted), GREEN |
+| Adv 3 preflight summary | `buildDiffReport` plans (dry run) when a link problem exists and reads the plan's own conflict list; the summary says `Component link conflict: ...` and the preflight prints `Managed changes: not applied, a component link conflict stops the run before it writes anything.` instead of `Planned managed changes: none`; a run without a conflict prints the same text | G7 (upgrade and sync), G8 pins the clean text | RED: G7; GREEN after |
+| Adv 4 docs | `docs/existing-setups.md` and `docs/cli-reference.md` describe the guided flow, the summary and `backupsOfRun`; the sentence that said doctor and status "make no network call" is replaced by what is true of the new link checks: they read no file content and make no network call | n/a | n/a |
+| Adv 5 tests | shared-link health case added (G1); field types asserted (G3, G4); wizard tree signatures compare file bytes (sha256) | G1, G3, G4, `test/setup-wizard.test.js` signature | n/a |
+
+JSON outputs compared against HEAD (a `git archive` copy of HEAD in a temporary directory, temporary home, top-level key and type, healthy and linked home): sync (success and failed), upgrade (success and failed), setup (success and failed), install (failed), doctor, status, diff. Result: no key changed type or meaning. Additions only: the failed sync envelope gains `status`, `failed`, `exitCode`, `applied`, `notApplied`, `recovery`, `backupsOfRun`; `upgrade --json` for a linked home prints the failure report (HEAD printed no JSON there); a link check gains `componentIds`; a diff of a linked home gains `conflicts`. The setup and install failure reports keep their `backups` array exactly as at HEAD (it is their own field, not an envelope field).
+
+Doctor output for a moved components directory with a link in its place (temporary home, `TMP` shortens the path):
+
+```
+[UNSAFE_TARGET] ~/.harness/components — TMP/home/.harness/components is a symbolic link that points outside the Kairo home; Kairo never writes through or replaces a link. Manual resolution: remove or replace the link with a regular file or directory, then run kairo setup again.
+Components:
+  orchestrator     UNSAFE_TARGET
+  sdd-core         UNSAFE_TARGET
+Status: FAILED (a symbolic link stands where Kairo writes; Kairo never writes through or replaces a link, so resolve it by hand)
+```
+
+Changed existing expectations: `test/setup-change-preview.test.js`, `B1 a component file that is a link to your own file is a conflict ...` and `B1 a link above the home does not hide a component directory ...`: each asserted that the guided flow asks `Apply these changes?` as its last question with a conflict present (the behavior advisory 1 removes). They now assert that no such question is asked, the exit code is 1 and the tree is unchanged. `test/setup-wizard.test.js`: the tree signature now uses a content hash instead of the length (stricter, no expectation relaxed).
+
+Verification: `node --test` of the five installer and setup files plus 101 existing files that mention doctor, status, drift, health, diff, preflight, sync, upgrade, json output, history or the installer: 1688 tests, 1688 pass, 0 fail.
+
+Not proven: a link that disappears between the conflict check and the apply in the guided flow lets the apply run although the user was not asked (the installer preflight still protects links that appear); the guided flow was driven in process with injected prompts, not a real terminal; no Windows junction; the residual race between the last check and the rename is unchanged known debt. `src/global/diff.js` now plans a dry run for a linked home that has no other drift; the `diff` command status and `hasChanges` keep their meaning, only `summary`, `nextAction` and the new `conflicts` field change there.
+
+#### Second correction note (regression found by the recheck)
+
+Regression: after the first correction the guided flow skipped its confirmation on a detected component link conflict and then called the apply with `yes: true` unconditionally. If another process removed the link before the installer preflight, the preflight passed and files were written although the user never answered yes. At HEAD the confirmation was unconditional.
+
+Rule: no code path reaches an apply that writes unless the user answered an explicit yes to a question asked in this run after the conflict check passed, or the user started a non-interactive run with the yes flag. A skipped question is never consent.
+
+Audit, per path (can a detected conflict still lead to a call of the apply?):
+
+| Path | Result |
+| --- | --- |
+| Guided flow (`src/global/team/setup-bootstrap.js`) | Could (the regression). Fixed: on a detected conflict `reportLinkConflict` prints the conflict, the link path, the resolution and `Nothing will be written ...`, takes the failure from a read-only dry-run plan and throws `InstallFailedError` (exit 1, `Applied: nothing`); the apply and `setupHarness` are never called. |
+| Clack wizard (`src/global/clack/setup-wizard.js`) with `runHarnessSetup` | Cannot. The wizard returns `blocked` before its confirmation; `setup.js` re-checks and returns the read-only failed result, or, when the link is gone, `cancelled: true` with no apply. Pinned by the new wizard test (link removed after the wizard saw it). |
+| Readline question and explicit-adapter preview (`src/global/setup.js`) | Cannot. Both `previewComponentConflict` calls return before the question and before the apply; a conflict that disappears simply continues to the question, which is then asked. |
+| Interactive `kairo sync` (`src/global/sync.js`) | Could (same pattern). Fixed: when a conflict is found and a confirmation would have been asked, the run returns `failed` (or `cancelled` if the plan no longer shows a conflict) from a read-only plan; `updateGlobalHarness` is not called for the apply. |
+| Interactive `kairo upgrade --yes` (`src/global/upgrade.js`) | Could (same pattern). Fixed the same way (failed result with `failures` and `wrote: false`, or `cancelled`). |
+| Non-interactive forms started with the yes flag | Unchanged and correct: they go to the installer preflight, which stops on a link. |
+
+Advisory: `buildControlPlaneJson` now lets the envelope keys win; an extras key with an envelope name is ignored, except the deliberate `ok: false` on a failed run. Existing outputs are byte-identical (test H5 compares `JSON.stringify` with the previous spread formula for no extras, plain extras and the failed-run extras).
+
+Tests: H1 (guided: `setupHarness` never called, the link removed from inside the stub, no question, tree identical, exit 1), H2 (interactive sync), H3 (interactive upgrade), H4 (clean interactive sync and upgrade still ask once and apply), H5 (json-output) in `test/installer-hardening.test.js`; one wizard test in `test/setup-wizard.test.js`. RED: H1, H2, H3, H5 failed before the change; H4 and the wizard test pass before and after (pins for the audit: those paths were already safe). GREEN after. Docs: `docs/existing-setups.md` states that a skipped question is never consent.
+
+Not proven: the interactive sync and upgrade prove "the apply is not called" through the shape of the result (a read-only plan has no `blockedBeforeWrite` flag, the result of an apply that stopped in its preflight has it) and the unchanged tree, because the installer exposes no seam that counts apply calls; the guided and wizard paths were driven with injected prompts, not a real terminal.
+
+Risk: item 2 (security: no write at or through a link on the sync and upgrade paths) and item 3 (contracts others consume: sync and upgrade now exit non-zero with `action: "failed"` and a history `failed` record for a linked component, the JSON gains additive fields, doctor and status gain the `CONFLICT` and `UNSAFE_TARGET` statuses and `componentHealth` values, `ok` is false for them). A home with no link is pinned unchanged by F4, F9 and F10 and by the existing tests.
+
 ## Key Learnings
 
 1. `kairo setup` apply steps already expose read-only planners (adapter plans, a component asset dry run, SDD and kit plans), so a change preview needs no new state or installer.

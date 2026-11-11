@@ -12,7 +12,7 @@ import { runTeamRolesCli } from '../hosts/roles-cli.js';
 import { listHosts } from '../hosts/registry.js';
 import { AaKeyError, describeKeyStatus, formatSetupKeyLine, readKeyFromInput } from '../observability/artificial-analysis-key.js';
 import { createReadlinePrompt } from '../apply-confirmation.js';
-import { InstallFailedError, collectInstallFailures, describeInstallEffects, installRecoveryLines } from '../global-installer.js';
+import { InstallFailedError, collectInstallFailures, describeInstallEffects, findHarnessLinkConflicts, installGlobalHarness, installRecoveryLines } from '../global-installer.js';
 import { GLOBAL_AGENT_IDS, isAllAgentsSelection, validateAdapterIds } from '../registry.js';
 import { buildStatusReport } from '../status.js';
 import { buildSetupPreview } from '../clack/setup-preview.js';
@@ -75,7 +75,7 @@ function nextCommand({ overall, projectRoot, approved }) {
  * Every step reuses an existing operation; the only new logic is the order and
  * the deferral of the key until the apply succeeded.
  */
-async function runGuidedSetup({ options, deps, homeDir, env, projectRoot, cwd, approved, say, apply, decide, stepsFor }) {
+async function runGuidedSetup({ options, deps, homeDir, env, projectRoot, cwd, approved, say, apply, reportLinkConflict, decide, stepsFor }) {
   const detect = () => detectSetupFacts({ homeDir, projectRoot, env, ...deps.detect });
   const cancel = (code = 0) => {
     say('Setup cancelled. Nothing was applied or stored.');
@@ -158,6 +158,19 @@ async function runGuidedSetup({ options, deps, homeDir, env, projectRoot, cwd, a
       homeDir, projectRoot, cwd, deps, options, env, agents: selected, decision, approved, keyPending: Boolean(pendingKey), filterHosts: true
     });
     for (const line of reviewLines(preview, stepsFor(runOptions, decision), changes, { full: options.verbose === true })) say(line);
+    // A component link conflict means the apply writes nothing, and a skipped question is never consent: the conflict
+    // is reported as a failed result and the apply is never called.
+    const linkConflicts = await findHarnessLinkConflicts({
+      packageRoot: deps.packageRoot, workspaceRoot: cwd, homeDir,
+      components: options.components ?? null, noDefaultComponents: options.noDefaultComponents === true
+    });
+    if (linkConflicts.length > 0) {
+      finished = true; // reported as a failure below, not as an interrupt
+      await reportLinkConflict(runOptions, decision, {
+        packageRoot: deps.packageRoot, packageName: deps.manifest?.name, cliVersion: deps.manifest?.version, homeDir,
+        workspaceRoot: cwd, agents: selected, components: options.components ?? undefined, noDefaultComponents: options.noDefaultComponents === true
+      });
+    }
     // Writing to the user's configuration needs an explicit yes: Enter, end of input or anything else applies nothing.
     let confirmed = false;
     const confirmPrompt = deps.createPrompt();
@@ -180,7 +193,7 @@ async function runGuidedSetup({ options, deps, homeDir, env, projectRoot, cwd, a
       const report = await deps.buildStatus(homeDir, { packageRoot: deps.packageRoot, workspaceRoot: cwd });
       overall = report.overall;
       say(`Doctor: ${report.overall} (${report.counts.ok} ok, ${report.counts.stale} stale, ${report.counts.missing} missing, ${report.counts.warning} warning)`);
-      for (const check of report.checks.filter(entry => ['stale', 'missing'].includes(entry.status)).slice(0, 3)) say(`  ${check.name}: ${check.status}`);
+      for (const check of report.checks.filter(entry => ['stale', 'missing', 'CONFLICT', 'UNSAFE_TARGET'].includes(entry.status)).slice(0, 3)) say(`  ${check.name}: ${check.status}`);
     } catch (error) {
       say(`Doctor: could not run (${error.message}). Run kairo doctor.`);
     }
@@ -234,6 +247,34 @@ export async function runSetupBootstrap(options, {
   const progress = { planned: [], applied: [], notApplied: [], accounted: new Set() };
   const done = (name, text = name) => { progress.accounted.add(name); progress.applied.push(text); };
   const failedStep = (name, detail) => { progress.accounted.add(name); progress.notApplied.push(`${name} (${detail})`); };
+  // The installer returns receipts; a failed or partial one inside a returned result is a failure of the step.
+  // It is accounted here and returned; the caller stops the run on every path (guided, yes flag and JSON).
+  const recordHarness = outcome => {
+    const result = outcome?.result;
+    if (!result) { done(HARNESS); return []; }
+    const failures = collectInstallFailures(result);
+    const effects = describeInstallEffects(result);
+    progress.accounted.add(HARNESS);
+    progress.applied.push(...effects.applied);
+    if (failures.length > 0) {
+      // Every effect of the run, from every receipt at every level; the steps after it were not reached.
+      for (const failure of failures) progress.accounted.add(failure.label);
+      progress.notApplied.push(...effects.notApplied);
+    }
+    return failures;
+  };
+  // A detected component link conflict is reported as the failure of the harness step, from the read-only plan; the
+  // apply is never called for it and nothing is written.
+  const reportLinkConflict = async (runOptions, decision, installArgs) => {
+    progress.planned = stepsFor(runOptions, decision);
+    step = 'harness setup';
+    const result = await installGlobalHarness({ ...installArgs, dryRun: true });
+    const failures = collectInstallFailures(result);
+    console.log(`Component link conflict: ${result.integrations?.components?.reason ?? 'a component path is a symbolic link'}`);
+    console.log('Nothing will be written and no confirmation is asked: setup fails on this conflict.');
+    recordHarness({ result });
+    throw new InstallFailedError(failures, { result });
+  };
   const apply = async (runOptions, { decision = decide(runOptions), track = null } = {}) => {
     progress.planned = stepsFor(runOptions, decision);
     const home = path => relative(homeDir, path) || path;
@@ -246,22 +287,6 @@ export async function runSetupBootstrap(options, {
       report.steps.push({ name, status: 'done' });
       say(`${name}: done`);
       return result;
-    };
-    // The installer returns receipts; a failed or partial one inside a returned result is a failure of the step.
-    // It is accounted here and returned; the caller stops the run on every path (guided, yes flag and JSON).
-    const recordHarness = outcome => {
-      const result = outcome?.result;
-      if (!result) { done(HARNESS); return []; }
-      const failures = collectInstallFailures(result);
-      const effects = describeInstallEffects(result);
-      progress.accounted.add(HARNESS);
-      progress.applied.push(...effects.applied);
-      if (failures.length > 0) {
-        // Every effect of the run, from every receipt at every level; the steps after it were not reached.
-        for (const failure of failures) progress.accounted.add(failure.label);
-        progress.notApplied.push(...effects.notApplied);
-      }
-      return failures;
     };
     // When the installer threw, the files it had already written are the only receipt: compare them with the state before.
     const recordPartialConfigs = async (before, paths) => {
@@ -339,7 +364,7 @@ export async function runSetupBootstrap(options, {
     // The guided flow never lists analysts: it asks no model question and probes no provider beyond detection.
     if (guided) {
       await runGuidedSetup({
-        options, homeDir, env, projectRoot, cwd, approved, say, apply, decide, stepsFor,
+        options, homeDir, env, projectRoot, cwd, approved, say, apply, reportLinkConflict, decide, stepsFor,
         deps: { createPrompt, readKey, fetchImpl, buildStatus, packageRoot, manifest, detect }
       });
       return;

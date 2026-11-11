@@ -1,8 +1,6 @@
 import { stdin as input, stdout as output } from "node:process";
 import { BRAND, ONBOARDING_COPY } from "./brand/index.js";
-import { collectInstallFailures, installGlobalHarness } from "./global-installer.js";
-import { findComponentLinkConflicts } from "./component-installer.js";
-import { harnessHomePaths } from "./paths.js";
+import { collectInstallFailures, findHarnessLinkConflicts, installGlobalHarness } from "./global-installer.js";
 import {
   assertExplicitApplyConsent,
   createReadlinePrompt,
@@ -13,7 +11,6 @@ import { summarizeInstallPreflight } from "./diff.js";
 import {
   COMPONENT_IDS,
   DEFAULT_COMPONENT_IDS,
-  resolveTargetComponents,
   validateComponentIds
 } from "./component-registry.js";
 import {
@@ -126,6 +123,18 @@ export async function runHarnessSetup({
       selectedComponents = wizardOutcome.components;
       selectedNoDefaults = wizardOutcome.noDefaultComponents;
       usedWizard = true;
+
+      // The wizard found a component link conflict before it asked for a confirmation: report it and fail.
+      if (wizardOutcome.blocked) {
+        const blocked = await previewComponentConflict({
+          installArgs: { packageRoot, packageName, cliVersion, homeDir, workspaceRoot, agents: selectedAgents, components: selectedComponents, noDefaultComponents: selectedNoDefaults },
+          dryRun
+        });
+        if (blocked) return { cancelled: false, result: blocked, usedWizard, usedInk: false };
+        // The link is gone again and no confirmation was asked: nothing is applied without one.
+        console.log("The component link conflict is gone. Nothing was written; run setup again to confirm the plan.");
+        return { cancelled: true, usedWizard: true };
+      }
     } catch (error) {
       if (error instanceof SetupWizardCancelledError) {
         return { cancelled: true, usedWizard: true };
@@ -162,6 +171,13 @@ export async function runHarnessSetup({
         selectedComponents = parseList(componentsAnswer);
         validateComponentIds(selectedComponents, { workspaceRoot });
       }
+
+      // A component link conflict is stated before the plan is shown and confirmed: nothing would be written.
+      const earlyBlocked = await previewComponentConflict({
+        installArgs: { packageRoot, packageName, cliVersion, homeDir, workspaceRoot, agents: selectedAgents, components: selectedComponents, noDefaultComponents: selectedNoDefaults },
+        dryRun
+      });
+      if (earlyBlocked) return { cancelled: false, result: earlyBlocked, usedWizard, usedInk: false };
 
       console.log("");
       printSetupPlanPreview({
@@ -276,17 +292,13 @@ export async function runHarnessSetup({
  * the normal flow to report.
  */
 async function previewComponentConflict({ installArgs, dryRun }) {
-  let conflicts;
-  try {
-    const components = resolveTargetComponents({
-      components: installArgs.components, noDefaultComponents: installArgs.noDefaultComponents, workspaceRoot: installArgs.workspaceRoot
-    });
-    conflicts = await findComponentLinkConflicts({
-      packageRoot: installArgs.packageRoot, workspaceRoot: installArgs.workspaceRoot, paths: harnessHomePaths(installArgs.homeDir), components
-    });
-  } catch {
-    return null;
-  }
+  const conflicts = await findHarnessLinkConflicts({
+    packageRoot: installArgs.packageRoot,
+    workspaceRoot: installArgs.workspaceRoot,
+    homeDir: installArgs.homeDir,
+    components: installArgs.components,
+    noDefaultComponents: installArgs.noDefaultComponents
+  });
   if (conflicts.length === 0) return null;
   const result = await installGlobalHarness({ ...installArgs, dryRun: true });
   console.log(`Component link conflict: ${result.integrations.components.reason}`);

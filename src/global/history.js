@@ -222,6 +222,24 @@ export async function recordSyncHistory(homeDir, {
   );
   const postReport = await buildStatusReport(homeDir, { packageRoot, workspaceRoot });
 
+  // A linked component makes the sync failed: recorded as failed with the operation named, never as repaired.
+  if (outcome.action === "failed") {
+    await recordEvent(homeDir, cliVersion, {
+      command: "sync",
+      action: "failed",
+      wrote: outcome.wrote,
+      dryRun: false,
+      consentSource,
+      agents: outcome.result?.agents ?? null,
+      components: outcome.result?.components ?? null,
+      checksBefore,
+      checksAfter: buildCheckSnapshot(postReport.counts),
+      backupsCreated: outcome.result?.backups ?? null,
+      failed: outcome.failures.map((failure) => ({ operation: failure.label, state: failure.state, reason: failure.detail }))
+    });
+    return;
+  }
+
   await recordEvent(homeDir, cliVersion, {
     command: "sync",
     action: "repaired",
@@ -264,6 +282,24 @@ export async function recordUpgradeHistory(homeDir, {
     buildConsentOptions(options, { applying: true, dryRun: false })
   );
   const postReport = await buildStatusReport(homeDir, { packageRoot, workspaceRoot });
+
+  // A linked component makes the upgrade failed: recorded as failed with the operation named, never as applied.
+  if (outcome.failures?.length > 0) {
+    await recordEvent(homeDir, cliVersion, {
+      command: "upgrade",
+      action: "failed",
+      wrote: outcome.wrote,
+      dryRun: false,
+      consentSource,
+      agents: outcome.result?.agents ?? null,
+      components: outcome.result?.components ?? null,
+      checksBefore,
+      checksAfter: buildCheckSnapshot(postReport.counts),
+      backupsCreated: outcome.result?.backups ?? null,
+      failed: outcome.failures.map((failure) => ({ operation: failure.label, state: failure.state, reason: failure.detail }))
+    });
+    return;
+  }
 
   await recordEvent(homeDir, cliVersion, {
     command: "upgrade",

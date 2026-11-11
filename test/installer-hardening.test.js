@@ -17,6 +17,10 @@ import { runSetupBootstrap } from '../src/global/team/setup-bootstrap.js';
 import { collectInstallFailures, installGlobalHarness, installRecoveryLines } from '../src/global/global-installer.js';
 import * as componentInstaller from '../src/global/component-installer.js';
 import { buildStatusReport } from '../src/global/status.js';
+import { buildControlPlaneJson } from '../src/global/json-output.js';
+import { runHarnessSync } from '../src/global/sync.js';
+import { runHarnessUpgrade } from '../src/global/upgrade.js';
+import { blockedBeforeWrite } from '../src/global/global-installer.js';
 import { harnessHomePaths } from '../src/global/paths.js';
 
 const { installComponentAssets } = componentInstaller;
@@ -85,10 +89,14 @@ const setupEvents = async w => (await history(w)).filter(event => event.command 
 const hasState = w => existsSync(join(w.harness, 'state.json'));
 
 /** The guided flow in-process, with injected prompts and stubbed detection. */
-async function guided(w, { answers = [] } = {}) {
+async function guided(w, { answers = [], setupHarness = null } = {}) {
   const queue = [...answers];
+  const asked = [];
   const createPrompt = () => {
-    const prompt = async question => (queue.length ? queue.shift() : (/Apply these changes/.test(question) ? 'y' : 'n'));
+    const prompt = async question => {
+      asked.push(question);
+      return queue.length ? queue.shift() : (/Apply these changes/.test(question) ? 'y' : 'n');
+    };
     prompt.close = async () => {};
     return prompt;
   };
@@ -107,7 +115,7 @@ async function guided(w, { answers = [] } = {}) {
       cwd: w.project, adapters: null, components: null, noDefaultComponents: false, dryRun: false, yes: false, confirm: false,
       preflight: true, preflightExplicit: false, yesExplicit: false, confirmExplicit: false, json: false, interactive: true, simple: false, analyst: null
     }, {
-      setupHarness: opts => runGlobalSetup(opts, manifest, repo),
+      setupHarness: setupHarness ?? (opts => runGlobalSetup(opts, manifest, repo)),
       shouldRunClaudeSetup: () => false,
       setupClaudeKit: async () => {},
       packageRoot: repo, manifest, createPrompt,
@@ -122,7 +130,7 @@ async function guided(w, { answers = [] } = {}) {
   } finally { console.log = log; console.error = error; }
   const exitCode = process.exitCode ?? 0;
   process.exitCode = 0;
-  return { text: lines.join('\n'), errors: errors.join('\n'), exitCode };
+  return { text: lines.join('\n'), errors: errors.join('\n'), exitCode, asked };
 }
 
 // ------------------------------------------------------------------ A: symbolic links
@@ -693,7 +701,7 @@ test('D11 without an installed state the nested backups are restored by hand: th
   assert.match(withState, /kairo components rollback sdd-core --receipt sdd-test/);
 });
 
-test('D12 kairo upgrade prints the same conflict line as sync when a linked component was skipped, with the exit code and history as before', { skip: skipWindows }, async () => {
+test('D12 kairo upgrade and sync report the same conflict for a linked component and fail (MA25b: no longer a success with a skipped component)', { skip: skipWindows }, async () => {
   const w = await world();
   assert.equal(cli(w, ['setup', '--yes']).status, 0);
   const asset = join(w.components, ORCH);
@@ -704,9 +712,10 @@ test('D12 kairo upgrade prints the same conflict line as sync when a linked comp
   const upgrade = cli(w, ['upgrade', '--yes'], { HARNESS_TEST_LATEST_VERSION: manifest.version });
   const sync = cli(w, ['sync', '--yes']);
   assert.equal(await readFile(mine, 'utf8'), 'mine\n');
-  assert.equal(upgrade.status, 0, upgrade.all);
-  assert.match(upgrade.stdout, /Component files not written: [^\n]*orchestrator\.md is a symbolic link/);
-  assert.match(sync.stdout, /Component files not written: [^\n]*orchestrator\.md is a symbolic link/);
+  assert.notEqual(upgrade.status, 0, upgrade.all);
+  assert.notEqual(sync.status, 0, sync.all);
+  assert.match(upgrade.stderr, /component orchestrator: [^\n]*orchestrator\.md is a symbolic link/);
+  assert.match(sync.stderr, /component orchestrator: [^\n]*orchestrator\.md is a symbolic link/);
 });
 
 // ------------------------------------------------------------------ E: second correction (adoption, late parent swap, preview)
@@ -901,4 +910,488 @@ test('C3 a clean run of the guided flow still finishes with the four steps and r
   assert.doesNotMatch(run.text, /Will not be written|Backups taken by this run/);
   assert.deepEqual((await setupEvents(w)).map(event => event.action), ['applied']);
   assert.equal(hasState(w), true);
+});
+
+// ------------------------------------------------------------------ F (MA25b): upgrade, sync and doctor meet a linked component
+
+const LABELS = { 'file-outside': 'UNSAFE_TARGET', 'file-inside': 'CONFLICT', dangling: 'CONFLICT', 'dir-outside': 'UNSAFE_TARGET', 'components-outside': 'UNSAFE_TARGET' };
+
+/**
+ * An installed home where a component path is then replaced by a link. `canonical` puts a byte-identical copy of
+ * what Kairo installed at the target, so the link looks healthy to a check that follows it.
+ */
+async function installedLink(kind, { canonical = false } = {}) {
+  const w = await world();
+  assert.equal(cli(w, ['setup', '--yes']).status, 0);
+  const asset = join(w.components, ORCH);
+  const real = await readFile(asset);
+  const mine = '# a file of mine, not a Kairo file\n';
+  let link;
+  let targetFile = null;
+  if (kind === 'file-outside' || kind === 'file-inside') {
+    link = asset;
+    targetFile = join(kind === 'file-outside' ? w.extra : w.harness, 'kept.md');
+    await writeFile(targetFile, canonical ? real : mine);
+    await rm(asset);
+    await symlink(targetFile, link);
+  } else if (kind === 'dangling') {
+    link = asset; targetFile = join(w.extra, 'not-there.md');
+    await rm(asset);
+    await symlink(targetFile, link);
+  } else if (kind === 'dir-outside') {
+    link = join(w.components, 'orchestrator'); targetFile = join(w.extra, 'my-orchestrator', 'orchestrator.md');
+    await mkdir(dirname(targetFile), { recursive: true });
+    await writeFile(targetFile, canonical ? real : mine);
+    await rm(link, { recursive: true });
+    await symlink(dirname(targetFile), link);
+  } else {
+    link = w.components; targetFile = join(w.extra, 'my-components', 'orchestrator', 'orchestrator.md');
+    await mkdir(dirname(targetFile), { recursive: true });
+    await writeFile(targetFile, canonical ? real : mine);
+    await rm(w.components, { recursive: true });
+    await symlink(join(w.extra, 'my-components'), link);
+  }
+  const content = targetFile && existsSync(targetFile) ? await readFile(targetFile, 'utf8') : null;
+  const fixture = { w, link, linkText: await readlink(link), targetFile, content, before: await tree([w.extra, w.home]) };
+  fixture.stateBytes = await readFile(join(w.harness, 'state.json'), 'utf8');
+  return fixture;
+}
+
+/** The home is exactly as before the run, except for the history file. */
+async function assertHomeUnchanged(fixture, { allowHistory = true } = {}) {
+  const { w, link, linkText, targetFile, content, before, stateBytes } = fixture;
+  assert.ok((await lstat(link)).isSymbolicLink(), 'the link is still a link');
+  assert.equal(await readlink(link), linkText);
+  if (content !== null) assert.equal(await readFile(targetFile, 'utf8'), content, 'the bytes of the target are identical');
+  else assert.equal(existsSync(targetFile), false, 'nothing was created through the dangling link');
+  const after = await tree([w.extra, w.home]);
+  const ignored = path => allowHistory && path === join(w.harness, 'history.jsonl');
+  assert.deepEqual([...after.keys()].filter(path => !ignored(path)).sort(), [...before.keys()].filter(path => !ignored(path)).sort(), 'no path was added or removed');
+  for (const [path, signature] of before) if (!ignored(path)) assert.equal(after.get(path), signature, `unchanged: ${path}`);
+  assert.equal(await readFile(join(w.harness, 'state.json'), 'utf8'), stateBytes, 'the state was not rewritten');
+}
+
+const commandEvents = async (w, command) => (await history(w)).filter(event => event.command === command);
+const RUNS = {
+  upgrade: { args: ['upgrade', '--yes'], env: { HARNESS_TEST_LATEST_VERSION: manifest.version }, success: /Applied upgrade/, ok: 'applied' },
+  sync: { args: ['sync', '--yes'], env: {}, success: /Applied repairs|Ecosystem already in sync/, ok: 'repaired' }
+};
+
+for (const command of ['upgrade', 'sync']) {
+  for (const kind of ['file-outside', 'dir-outside', 'dangling']) {
+    test(`F1 ${command} --yes meets a ${kind} link: fails, names the link and the resolution, records failed, writes nothing`, { skip: skipWindows }, async () => {
+      const fixture = await installedLink(kind);
+      const eventsBefore = (await commandEvents(fixture.w, command)).length;
+      const run = cli(fixture.w, RUNS[command].args, RUNS[command].env);
+      assert.notEqual(run.status, 0, run.all);
+      assert.ok(run.all.includes(fixture.link), `the diagnostic names the link:\n${run.all}`);
+      assert.match(run.all, /orchestrator/);
+      assert.match(run.all, RESOLUTION);
+      assert.doesNotMatch(run.all, RUNS[command].success);
+      assert.doesNotMatch(run.all, /Applied upgrade|Applied repairs/);
+      assert.ok(!run.all.includes('a file of mine'), 'the content of the target is never printed');
+      assert.match(run.stdout, /Applied: nothing/);
+      assert.match(run.stdout, /Not applied: [^\n]*component files \(not installed: orchestrator, sdd-core\)/);
+      const events = (await commandEvents(fixture.w, command)).slice(eventsBefore);
+      assert.deepEqual(events.map(event => event.action), ['failed']);
+      assert.equal(events[0].wrote, false);
+      assert.equal(events[0].failed[0].operation, 'component files');
+      assert.equal(events[0].failed[0].state, 'failed');
+      await assertHomeUnchanged(fixture);
+    });
+  }
+
+  test(`F2 ${command} --yes --json carries the failed status, the operation and a non-zero exit`, { skip: skipWindows }, async () => {
+    const fixture = await installedLink('file-outside');
+    const run = cli(fixture.w, [...RUNS[command].args, '--json'], RUNS[command].env);
+    assert.notEqual(run.status, 0, run.all);
+    const json = lastJson(run.stdout);
+    assert.equal(json.ok, false);
+    assert.equal(json.status, 'failed');
+    assert.equal(json.failed[0].operation, 'component files');
+    assert.ok(json.failed[0].reason.includes(fixture.link));
+    assert.deepEqual((await commandEvents(fixture.w, command)).at(-1).action, 'failed');
+    await assertHomeUnchanged(fixture);
+  });
+
+  test(`F3 after the link is replaced with a regular file a second ${command} succeeds and records success`, { skip: skipWindows }, async () => {
+    const fixture = await installedLink('file-outside');
+    assert.notEqual(cli(fixture.w, RUNS[command].args, RUNS[command].env).status, 0);
+    await rm(fixture.link);
+    await writeFile(fixture.link, 'a regular file now\n');
+    const run = cli(fixture.w, RUNS[command].args, RUNS[command].env);
+    assert.equal(run.status, 0, run.all);
+    assert.match(run.stdout, RUNS[command].success);
+    assert.equal(await readFile(fixture.targetFile, 'utf8'), fixture.content);
+    assert.ok(!(await lstat(fixture.link)).isSymbolicLink());
+    assert.equal((await commandEvents(fixture.w, command)).at(-1).action, command === 'upgrade' ? 'applied' : 'repaired');
+    assert.equal(cli(fixture.w, ['doctor']).status, 0);
+  });
+}
+
+test('F4 a clean upgrade and a clean sync print, exit and record exactly what they did before', async () => {
+  const w = await world();
+  assert.equal(cli(w, ['setup', '--yes']).status, 0);
+  const upgrade = cli(w, RUNS.upgrade.args, RUNS.upgrade.env);
+  assert.equal(upgrade.status, 0, upgrade.all);
+  assert.match(upgrade.stdout, /Applied upgrade with the current CLI package\./);
+  assert.match(upgrade.stdout, /Kairo Runtime global updated \(scope: agent-global\)/);
+  assert.doesNotMatch(upgrade.all, /Component files not written|failed/);
+  const upgradeEvent = (await commandEvents(w, 'upgrade')).at(-1);
+  assert.equal(upgradeEvent.action, 'applied');
+  assert.equal(upgradeEvent.wrote, true);
+  assert.equal('failed' in upgradeEvent, false);
+  const noop = cli(w, RUNS.sync.args);
+  assert.equal(noop.status, 0, noop.all);
+  assert.match(noop.stdout, /Ecosystem already in sync\. No changes needed\./);
+  await rm(join(w.components, ORCH));
+  const sync = cli(w, RUNS.sync.args);
+  assert.equal(sync.status, 0, sync.all);
+  assert.match(sync.stdout, /Applied repairs:/);
+  assert.doesNotMatch(sync.all, /Component files not written|failed/);
+  const syncEvent = (await commandEvents(w, 'sync')).at(-1);
+  assert.equal(syncEvent.action, 'repaired');
+  assert.equal('failed' in syncEvent, false);
+  assert.ok(existsSync(join(w.components, ORCH)));
+});
+
+test('F5 the yes flag never overwrites a link: upgrade and sync with every consent flag leave the link and its target as they were', { skip: skipWindows }, async () => {
+  const fixture = await installedLink('file-outside');
+  for (const args of [['upgrade', '--yes', '--confirm'], ['upgrade', '--yes', '--no-preflight'], ['sync', '--yes', '--confirm'], ['sync', '--yes', '--no-preflight']]) {
+    const run = cli(fixture.w, args, RUNS.upgrade.env);
+    assert.notEqual(run.status, 0, `${args.join(' ')}\n${run.all}`);
+    await assertHomeUnchanged(fixture);
+  }
+});
+
+test('F6 sync with a drift elsewhere does not write it either when a component is linked: nothing at all is written', { skip: skipWindows }, async () => {
+  const fixture = await installedLink('file-outside');
+  const agents = join(fixture.w.home, '.codex/AGENTS.md');
+  const stale = (await readFile(agents, 'utf8')).replace(/Kairo|Harness/g, 'Changed');
+  await writeFile(agents, stale);
+  fixture.before = await tree([fixture.w.extra, fixture.w.home]);
+  const run = cli(fixture.w, ['sync', '--yes']);
+  assert.notEqual(run.status, 0, run.all);
+  assert.equal(await readFile(agents, 'utf8'), stale, 'the adapter configuration was not repaired either');
+  await assertHomeUnchanged(fixture);
+});
+
+test('F7 an interactive upgrade and sync do not ask for a confirmation when a component is linked', { skip: skipWindows }, async () => {
+  const fixture = await installedLink('file-outside');
+  const { runHarnessUpgrade } = await import('../src/global/upgrade.js');
+  const { runHarnessSync } = await import('../src/global/sync.js');
+  const questions = [];
+  const createPrompt = () => { const prompt = async question => { questions.push(question); return 'y'; }; prompt.close = async () => {}; return prompt; };
+  const options = { packageRoot: repo, packageName: manifest.name, cliVersion: manifest.version, homeDir: fixture.w.home, interactive: true, createPrompt };
+  const log = console.log;
+  console.log = () => {};
+  let upgrade;
+  let sync;
+  try {
+    upgrade = await runHarnessUpgrade({ ...options, yes: true, fetchVersion: async () => manifest.version });
+    sync = await runHarnessSync({ ...options, yes: true });
+  } finally { console.log = log; }
+  assert.deepEqual(questions, []);
+  assert.deepEqual(collectInstallFailures(upgrade.result).map(failure => failure.label), ['component files']);
+  assert.deepEqual(collectInstallFailures(sync.result).map(failure => failure.label), ['component files']);
+  assert.equal(sync.action, 'failed');
+  assert.equal(upgrade.wrote, false);
+  await assertHomeUnchanged(fixture, { allowHistory: false });
+});
+
+// F8 doctor and status
+
+function assertDoctorLinked(fixture, label) {
+  const { w, link } = fixture;
+  const doctor = cli(w, ['doctor']);
+  assert.notEqual(doctor.status, 0, doctor.all);
+  assert.ok(doctor.stdout.split('\n').some(line => line.startsWith(`[${label}`) && line.includes(link)), `a ${label} line names the link:\n${doctor.stdout}`);
+  assert.match(doctor.stdout, RESOLUTION);
+  assert.doesNotMatch(doctor.stdout, /Status: OK/);
+  assert.doesNotMatch(doctor.stdout, /orchestrator\s+healthy/);
+  assert.ok(!doctor.all.includes('a file of mine'), 'the content of the target is never printed');
+  const json = lastJson(cli(w, ['doctor', '--json']).stdout);
+  assert.equal(json.ok, false);
+  const entry = json.checks.find(check => check.status === label);
+  assert.ok(entry, `a ${label} check is in the JSON`);
+  assert.equal(entry.componentId, 'orchestrator');
+  assert.ok(entry.detail.includes(link));
+  const health = json.componentHealth.find(item => item.id === 'orchestrator');
+  assert.equal(health.status, label);
+  assert.equal(json.componentHealth.find(item => item.id === 'sdd-core').status, 'healthy');
+  return json;
+}
+
+for (const [kind, canonical] of [['file-outside', true], ['file-outside', false], ['file-inside', true], ['file-inside', false], ['dangling', false], ['dir-outside', true], ['components-outside', true]]) {
+  test(`F8 doctor and status never report a linked component healthy (${kind}, ${canonical ? 'canonical' : 'different'} content): ${LABELS[kind]}`, { skip: skipWindows }, async () => {
+    const fixture = await installedLink(kind, { canonical });
+    const label = LABELS[kind];
+    const before = await tree([fixture.w.extra, fixture.w.home]);
+    const doctorJson = kind === 'components-outside' ? null : assertDoctorLinked(fixture, label);
+    if (kind === 'components-outside') {
+      const json = lastJson(cli(fixture.w, ['doctor', '--json']).stdout);
+      assert.equal(json.ok, false);
+      assert.ok(json.checks.some(check => check.status === label));
+      assert.notEqual(cli(fixture.w, ['doctor']).status, 0);
+    }
+    const status = cli(fixture.w, ['status', '--json']);
+    assert.notEqual(status.status, 0, status.all);
+    const report = lastJson(status.stdout);
+    assert.equal(report.ok, false);
+    assert.equal(report.overall, 'failed');
+    assert.ok(report.checks.some(check => check.status === label));
+    assert.ok(report.components.every(component => component.id !== 'orchestrator' || component.status === label));
+    assert.match(report.nextAction, /symbolic link/);
+    assert.ok(doctorJson === null || doctorJson.checks.every(check => check.status !== 'ok' || !check.detail.includes(fixture.link)));
+    // Doctor and status are read-only: the home is byte-identical, history included.
+    const after = await tree([fixture.w.extra, fixture.w.home]);
+    assert.deepEqual([...after.entries()], [...before.entries()]);
+  });
+}
+
+test('F9 doctor and status on a home with no link keep their names, statuses and exit code', async () => {
+  const w = await world();
+  assert.equal(cli(w, ['setup', '--yes']).status, 0);
+  const doctor = cli(w, ['doctor']);
+  assert.equal(doctor.status, 0, doctor.all);
+  assert.match(doctor.stdout, /Status: OK/);
+  assert.match(doctor.stdout, /orchestrator\s+healthy/);
+  assert.doesNotMatch(doctor.stdout, /CONFLICT|UNSAFE_TARGET/);
+  const json = lastJson(cli(w, ['doctor', '--json']).stdout);
+  assert.equal(json.ok, true);
+  assert.ok(json.checks.every(check => ['ok', 'warning'].includes(check.status)));
+  assert.ok(json.checks.some(check => check.name === '~/.harness/components/orchestrator/orchestrator.md' && check.status === 'ok'));
+  assert.deepEqual(json.componentHealth.map(item => item.status), ['healthy', 'healthy']);
+  const status = cli(w, ['status', '--json']);
+  assert.equal(status.status, 0, status.all);
+  assert.equal(lastJson(status.stdout).overall, 'ok');
+});
+
+test('F10 a doctor or status run is silent about links for a component that is a link to nothing Kairo installed and is not part of the state', { skip: skipWindows }, async () => {
+  const w = await world();
+  assert.equal(cli(w, ['setup', '--yes']).status, 0);
+  // A link in the components directory for a component Kairo does not manage is not Kairo's business.
+  await symlink(join(w.extra, 'else'), join(w.components, 'not-managed'));
+  const doctor = cli(w, ['doctor']);
+  assert.equal(doctor.status, 0, doctor.all);
+  assert.doesNotMatch(doctor.stdout, /CONFLICT|UNSAFE_TARGET/);
+});
+
+// ------------------------------------------------------------------ G (MA25b correction batch)
+
+const typeOf = value => (Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value);
+
+test('G1 a moved components directory with a link in its place: every component is non-healthy with the right label, in text and JSON', { skip: skipWindows }, async () => {
+  const fixture = await installedLink('components-outside');
+  const before = await tree([fixture.w.extra, fixture.w.home]);
+  const doctor = cli(fixture.w, ['doctor']);
+  assert.notEqual(doctor.status, 0, doctor.all);
+  assert.match(doctor.stdout, /orchestrator\s+UNSAFE_TARGET/);
+  assert.match(doctor.stdout, /sdd-core\s+UNSAFE_TARGET/);
+  assert.doesNotMatch(doctor.stdout, /\bhealthy\b/);
+  assert.doesNotMatch(doctor.stdout, /Status: OK/);
+  const json = lastJson(cli(fixture.w, ['doctor', '--json']).stdout);
+  assert.equal(json.ok, false);
+  assert.deepEqual(json.componentHealth.map(item => item.id), ['orchestrator', 'sdd-core']);
+  for (const item of json.componentHealth) {
+    assert.equal(item.status, 'UNSAFE_TARGET', item.id);
+    assert.ok(item.checks.some(check => check.status === 'UNSAFE_TARGET'), `${item.id} lists the link check`);
+  }
+  const status = lastJson(cli(fixture.w, ['status', '--json']).stdout);
+  assert.equal(status.ok, false);
+  assert.ok(status.components.length >= 2);
+  for (const component of status.components) assert.equal(component.status, 'UNSAFE_TARGET', component.id);
+  for (const item of status.componentHealth) assert.equal(item.status, 'UNSAFE_TARGET', item.id);
+  assert.deepEqual([...(await tree([fixture.w.extra, fixture.w.home])).entries()], [...before.entries()]);
+});
+
+test('G1b the same moved directory with a dangling or inside target gives CONFLICT or UNSAFE_TARGET to every component, never ok', { skip: skipWindows }, async () => {
+  const w = await world();
+  assert.equal(cli(w, ['setup', '--yes']).status, 0);
+  await rm(w.components, { recursive: true });
+  await symlink(join(w.harness, 'not-there'), w.components);
+  const json = lastJson(cli(w, ['doctor', '--json']).stdout);
+  assert.equal(json.ok, false);
+  assert.ok(json.componentHealth.length >= 2);
+  for (const item of json.componentHealth) assert.equal(item.status, 'CONFLICT', item.id);
+  assert.ok(json.checks.every(check => check.status !== 'ok' || !String(check.name).includes('components/')));
+});
+
+test('G2 a link under one component leaves the other component healthy and labels only the affected one', { skip: skipWindows }, async () => {
+  const fixture = await installedLink('dir-outside');
+  const json = lastJson(cli(fixture.w, ['doctor', '--json']).stdout);
+  assert.equal(json.componentHealth.find(item => item.id === 'orchestrator').status, 'UNSAFE_TARGET');
+  assert.equal(json.componentHealth.find(item => item.id === 'sdd-core').status, 'healthy');
+});
+
+test('G3 a failed sync keeps every pre-existing JSON key with its type and puts the backups of the run under a new field', { skip: skipWindows }, async () => {
+  const good = await world();
+  assert.equal(cli(good, ['setup', '--yes']).status, 0);
+  await writeFile(join(good.components, ORCH), 'tampered\n');
+  const ok = cli(good, ['sync', '--yes', '--json']);
+  assert.equal(ok.status, 0, ok.all);
+  const okJson = lastJson(ok.stdout);
+  const fixture = await installedLink('file-outside');
+  // One snapshot exists before the failed run: the numeric `backups` field is its count, not the run's list.
+  await mkdir(join(fixture.w.harness, 'backups', '2026-01-01T00-00-00-000Z'), { recursive: true });
+  await writeFile(join(fixture.w.harness, 'backups', '2026-01-01T00-00-00-000Z', 'kept.md'), 'an older snapshot\n');
+  const snapshots = lastJson(cli(fixture.w, ['status', '--json']).stdout).backups;
+  const bad = cli(fixture.w, ['sync', '--yes', '--json']);
+  assert.notEqual(bad.status, 0, bad.all);
+  const badJson = lastJson(bad.stdout);
+  for (const key of Object.keys(okJson)) {
+    if (!(key in badJson)) continue;
+    assert.equal(typeOf(badJson[key]), typeOf(okJson[key]), `type of ${key}`);
+  }
+  assert.equal(typeof badJson.backups, 'number');
+  assert.ok(snapshots >= 1, 'one snapshot exists before the failed run');
+  assert.equal(badJson.backups, snapshots);
+  assert.ok(Array.isArray(badJson.backupsOfRun), 'the backups of the run are a separate array field');
+  assert.equal(badJson.ok, false);
+  assert.equal(badJson.status, 'failed');
+});
+
+test('G4 a failed upgrade JSON report has the typed failure fields', { skip: skipWindows }, async () => {
+  const fixture = await installedLink('file-outside');
+  const run = cli(fixture.w, [...RUNS.upgrade.args, '--json'], RUNS.upgrade.env);
+  assert.notEqual(run.status, 0, run.all);
+  const json = lastJson(run.stdout);
+  const types = { ok: 'boolean', status: 'string', command: 'string', failed: 'array', exitCode: 'number', applied: 'array', notApplied: 'array', backups: 'array', recovery: 'array' };
+  for (const [key, type] of Object.entries(types)) assert.equal(typeOf(json[key]), type, key);
+  assert.equal(json.command, 'upgrade');
+});
+
+test('G5 the guided flow with a component link conflict never asks Apply these changes, writes nothing and exits non-zero', { skip: skipWindows }, async () => {
+  const fixture = await linkFixture('file-outside');
+  const run = await guided(fixture.w, { answers: ['codex'] });
+  assert.equal(run.exitCode, 1, run.errors + run.text);
+  assert.equal(run.asked.some(question => /Apply these changes/.test(question)), false, `asked: ${run.asked.join(' | ')}`);
+  const all = `${run.text}\n${run.errors}`;
+  assert.ok(all.includes(fixture.link), 'the link path is printed');
+  assert.match(all, RESOLUTION);
+  assert.match(all, /Nothing will be written/);
+  assert.doesNotMatch(all, /Step 4 of 4|harness setup: done/);
+  await assertLinkIntact(fixture);
+  assert.equal(hasState(fixture.w), false);
+});
+
+test('G6 the guided flow without a conflict asks Apply these changes exactly once and finishes as before', async () => {
+  const w = await world();
+  const run = await guided(w, { answers: ['codex'] });
+  assert.equal(run.exitCode, 0, run.errors + run.text);
+  assert.equal(run.asked.filter(question => /Apply these changes/.test(question)).length, 1);
+  assert.match(run.text, /Step 4 of 4: Verify/);
+});
+
+test('G7 the preflight summary of upgrade and sync states the link conflict and never says clean or no planned changes', { skip: skipWindows }, async () => {
+  for (const command of ['upgrade', 'sync']) {
+    const fixture = await installedLink('file-outside');
+    const run = cli(fixture.w, RUNS[command].args, RUNS[command].env);
+    assert.notEqual(run.status, 0, run.all);
+    const summary = run.stdout.slice(0, run.stdout.indexOf(`${command} failed`));
+    assert.match(summary, /Component link conflict/, command);
+    assert.ok(summary.includes(fixture.link), `${command}: the preflight names the link`);
+    assert.doesNotMatch(summary, /No managed changes|Planned managed changes: none/, command);
+  }
+});
+
+test('G8 the preflight summary of a clean home keeps its text', async () => {
+  const w = await world();
+  assert.equal(cli(w, ['setup', '--yes']).status, 0);
+  const run = cli(w, RUNS.upgrade.args, RUNS.upgrade.env);
+  assert.equal(run.status, 0, run.all);
+  assert.match(run.stdout, /Summary: No managed changes\./);
+  assert.match(run.stdout, /Planned managed changes: none/);
+  assert.doesNotMatch(run.stdout, /Component link conflict/);
+});
+
+// ------------------------------------------------------------------ H (MA25b second correction): a skipped question is never consent
+
+test('H1 guided flow, conflict detected: the apply is never called, nothing is written, no question is asked, the exit is non-zero', { skip: skipWindows }, async () => {
+  const fixture = await linkFixture('file-outside');
+  const calls = [];
+  const run = await guided(fixture.w, {
+    answers: ['codex'],
+    // The link disappears as soon as anything is asked to apply: a regression would write without a yes.
+    setupHarness: async opts => {
+      calls.push(opts);
+      await rm(fixture.link, { force: true });
+      return runGlobalSetup(opts, manifest, repo);
+    }
+  });
+  assert.deepEqual(calls, [], 'the apply (the setup of the harness) is never called on a detected conflict');
+  assert.equal(run.exitCode, 1, run.errors + run.text);
+  assert.equal(run.asked.some(question => /Apply these changes/.test(question)), false);
+  const all = `${run.text}\n${run.errors}`;
+  assert.ok(all.includes(fixture.link));
+  assert.match(all, RESOLUTION);
+  assert.match(all, /Nothing will be written/);
+  assert.doesNotMatch(all, /Step 4 of 4|harness setup: done/);
+  assert.match(run.text, /Applied: nothing/);
+  assert.match(run.text, /Not applied: [^\n]*component files/);
+  await assertLinkIntact(fixture);
+  assert.equal(hasState(fixture.w), false);
+});
+
+function interactiveArgs(w, extra = {}) {
+  const asked = [];
+  const createPrompt = () => { const prompt = async question => { asked.push(question); return 'y'; }; prompt.close = async () => {}; return prompt; };
+  return { asked, args: { packageRoot: repo, packageName: manifest.name, cliVersion: manifest.version, homeDir: w.home, workspaceRoot: w.project, yes: false, confirm: false, preflight: false, interactive: true, createPrompt, ...extra } };
+}
+
+test('H2 interactive sync with a detected conflict never calls the apply: failed result, no question, no write', { skip: skipWindows }, async () => {
+  const fixture = await installedLink('file-outside');
+  const { asked, args } = interactiveArgs(fixture.w);
+  const outcome = await runHarnessSync(args);
+  assert.equal(outcome.action, 'failed');
+  assert.equal(outcome.wrote, false);
+  assert.deepEqual(asked, []);
+  assert.equal(outcome.failures[0].label, 'component files');
+  assert.equal(blockedBeforeWrite(outcome.result), false, 'the result is the read-only plan, not the result of an apply that stopped in its preflight');
+  await assertHomeUnchanged(fixture, { allowHistory: false });
+});
+
+test('H3 interactive upgrade with the yes flag and a detected conflict never calls the apply', { skip: skipWindows }, async () => {
+  const fixture = await installedLink('file-outside');
+  const { asked, args } = interactiveArgs(fixture.w, { yes: true, fetchVersion: async () => manifest.version });
+  const outcome = await runHarnessUpgrade(args);
+  assert.equal(outcome.wrote, false);
+  assert.deepEqual(asked, []);
+  assert.equal(outcome.failures[0].label, 'component files');
+  assert.equal(blockedBeforeWrite(outcome.result), false, 'the result is the read-only plan, not the result of an apply that stopped in its preflight');
+  await assertHomeUnchanged(fixture, { allowHistory: false });
+});
+
+test('H4 interactive sync and upgrade without a conflict still ask once and apply', async () => {
+  const w = await world();
+  assert.equal(cli(w, ['setup', '--yes']).status, 0);
+  await rm(join(w.components, ORCH));
+  const sync = interactiveArgs(w);
+  const synced = await runHarnessSync(sync.args);
+  assert.equal(synced.action, 'repaired');
+  assert.equal(sync.asked.length, 1);
+  const up = interactiveArgs(w, { yes: true, fetchVersion: async () => manifest.version });
+  const upgraded = await runHarnessUpgrade(up.args);
+  assert.equal(upgraded.wrote, true);
+  assert.equal(up.asked.length, 1);
+});
+
+test('H5 the control-plane envelope keys win over extras; only ok false is a deliberate override; other outputs are byte-identical', () => {
+  const report = { ok: true, overall: 'ok', agents: [], components: [], componentHealth: [], checks: [], backups: 2, nextAction: 'x', policy: {} };
+  const baseline = (r, extras) => JSON.stringify({ ok: r.ok, overall: r.overall, agents: r.agents, components: r.components, componentHealth: r.componentHealth ?? r.components, checks: r.checks, backups: r.backups, nextAction: r.nextAction, policy: r.policy, cliVersion: '1', ...extras });
+  const plain = { action: 'noop', wrote: false, repairs: [] };
+  assert.equal(JSON.stringify(buildControlPlaneJson(report, { cliVersion: '1', extras: plain })), baseline(report, plain), 'no collision: byte-identical');
+  assert.equal(JSON.stringify(buildControlPlaneJson(report, { cliVersion: '1' })), baseline(report, {}));
+  const failedReport = { ...report, ok: false, overall: 'failed' };
+  const failure = { action: 'failed', ok: false, status: 'failed' };
+  assert.equal(JSON.stringify(buildControlPlaneJson(failedReport, { cliVersion: '1', extras: failure })), baseline(failedReport, failure), 'the ok false override keeps today\'s bytes');
+  const mixed = buildControlPlaneJson(report, { cliVersion: '1', extras: { backups: [], overall: 'hijacked', nextAction: 'y', cliVersion: '9', ok: false, more: 1 } });
+  assert.equal(mixed.backups, 2);
+  assert.equal(mixed.overall, 'ok');
+  assert.equal(mixed.nextAction, 'x');
+  assert.equal(mixed.cliVersion, '1');
+  assert.equal(mixed.ok, false);
+  assert.equal(mixed.more, 1);
+  assert.equal(buildControlPlaneJson(report, { cliVersion: '1', extras: { ok: true } }).ok, true);
+  assert.equal(buildControlPlaneJson({ ...report, ok: false }, { cliVersion: '1', extras: { ok: true } }).ok, false, 'only false overrides');
 });

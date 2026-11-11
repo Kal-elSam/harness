@@ -2,7 +2,7 @@ import { listBackupSnapshots } from "./backups.js";
 import { buildAdapterContext } from "./adapter-context.js";
 import { buildComponentHealthEntries } from "./component-health.js";
 import { runComponentEcosystemChecks } from "./component-ecosystem-checks.js";
-import { detectGlobalDrift, hasRepairableDrift } from "./drift.js";
+import { detectGlobalDrift, hasLinkProblem, hasRepairableDrift } from "./drift.js";
 import { harnessHomePaths } from "./paths.js";
 import { resolveComponent } from "./component-registry.js";
 import { readGlobalState } from "./state.js";
@@ -56,8 +56,10 @@ export async function runGlobalDoctorChecks(homeDir, {
 
   return {
     checks,
-    ok: !hasMissing && !hasStale,
+    // A link where Kairo would write is an unhealthy install that sync cannot repair: ok is false, hasDrift is not set.
+    ok: !hasMissing && !hasStale && !hasLinkProblem(checks),
     hasDrift: hasRepairableDrift(checks),
+    hasLinkProblem: hasLinkProblem(checks),
     componentHealth,
     // Informational only: never part of `checks`, `ok` or `hasDrift`.
     contextDiagnosis: await safeContextDiagnosis(homeDir, workspaceRoot),

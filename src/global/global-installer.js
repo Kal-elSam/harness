@@ -70,6 +70,24 @@ export function collectInstallFailures(result) {
   return failures;
 }
 
+/**
+ * Read-only look, before any confirmation is asked, for the component link conflicts a run with this selection
+ * would meet (the same scan the installer preflight uses). Returns [] when the selection cannot be resolved: the
+ * normal flow reports that. `components` of a sync or upgrade come from the installed state.
+ */
+export async function findHarnessLinkConflicts({
+  packageRoot, workspaceRoot = null, homeDir, components = null, noDefaultComponents = false
+}) {
+  try {
+    const targetComponents = resolveTargetComponents({ components, noDefaultComponents, workspaceRoot });
+    return await findComponentLinkConflicts({
+      packageRoot, workspaceRoot, paths: harnessHomePaths(homeDir), components: targetComponents
+    });
+  } catch {
+    return [];
+  }
+}
+
 /** True when the run stopped on a component link conflict before it wrote anything. */
 export const blockedBeforeWrite = (result) => result?.integrations?.components?.blockedBeforeWrite === true;
 
@@ -370,6 +388,16 @@ export async function syncGlobalHarness({
     sessionRefreshRequired: false
   };
 
+  // Same preflight as setup: with a conflict nothing is written (no component, no managed configuration, no
+  // backup, no state), so the home stays as it was and a later run, after the link is resolved, repairs it.
+  if (!dryRun) {
+    const preflight = await findComponentLinkConflicts({ packageRoot, workspaceRoot, paths, components: targetComponents });
+    if (preflight.length > 0) {
+      result.integrations.components = describeComponentConflicts(preflight, targetComponents, { preflight: true });
+      return result;
+    }
+  }
+
   const componentConflicts = [];
   const { coreFiles, repaired, unchanged } = await repairComponentAssets({
     packageRoot,
@@ -380,12 +408,21 @@ export async function syncGlobalHarness({
     dryRun,
     conflicts: componentConflicts
   });
-  if (componentConflicts.length > 0) {
-    result.integrations.components = describeComponentConflicts(componentConflicts, targetComponents);
-  }
   result.coreFiles = Object.keys(coreFiles);
   result.assetsRepaired = repaired;
   result.assetsUnchanged = unchanged;
+  if (componentConflicts.length > 0 && !dryRun) {
+    // A link that appeared after the preflight: the run stops here and records nothing, like the installer.
+    const blocked = new Set(componentConflicts.map((conflict) => conflict.component));
+    const written = new Set(repaired.map((path) => path.split("/")[1]));
+    result.integrations.components = describeComponentConflicts(componentConflicts, targetComponents, {
+      installedIds: targetComponents.map((component) => component.id).filter((id) => written.has(id) && !blocked.has(id))
+    });
+    return result;
+  }
+  if (componentConflicts.length > 0) {
+    result.integrations.components = describeComponentConflicts(componentConflicts, targetComponents);
+  }
 
   const driftedConfigs = new Set(
     driftChecks

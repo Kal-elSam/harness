@@ -1,4 +1,5 @@
-import { updateGlobalHarness } from "./global-installer.js";
+import { blockedBeforeWrite, collectInstallFailures, findHarnessLinkConflicts, updateGlobalHarness } from "./global-installer.js";
+import { getInstalledComponentIds } from "./state-migration.js";
 import {
   assertExplicitApplyConsent,
   createReadlinePrompt,
@@ -85,7 +86,33 @@ export async function runHarnessUpgrade({
     });
   }
 
-  if (yes && shouldPromptApplyConfirmation({ applying, dryRun, json, confirm, interactive })) {
+  // A component link conflict is found before a confirmation is asked: nothing will be written, so there is
+  // nothing to confirm. The update below stops on it with a failed result.
+  const linkConflicts = yes && applying && state
+    ? await findHarnessLinkConflicts({ packageRoot, workspaceRoot, homeDir, components: getInstalledComponentIds(state) })
+    : [];
+
+  const wouldAsk = yes && shouldPromptApplyConfirmation({ applying, dryRun, json, confirm, interactive });
+  if (linkConflicts.length > 0 && wouldAsk) {
+    // No confirmation can be asked and a skipped question is never consent: the apply is not called. The failure is
+    // reported from the read-only plan, which names the same conflicts.
+    const plan = await updateGlobalHarness({ packageRoot, packageName, cliVersion, homeDir, workspaceRoot, dryRun: true });
+    const failures = collectInstallFailures(plan).filter((failure) => failure.key === "components");
+    return {
+      ...(failures.length > 0 ? {} : { cancelled: true }),
+      dryRun: failures.length === 0,
+      wrote: false,
+      installedVersion: cliVersion,
+      latestVersion,
+      latestCommand,
+      previewCommand,
+      result: failures.length > 0 ? plan : null,
+      statePresent: Boolean(state),
+      ...(failures.length > 0 ? { failures } : {})
+    };
+  }
+
+  if (wouldAsk) {
     const approved = await promptApplyConfirmation({ command: "upgrade", createPrompt });
     if (!approved) {
       return {
@@ -132,14 +159,19 @@ export async function runHarnessUpgrade({
     throw new Error(`No managed state found. Run "${formatCliCommand("setup --yes")}" before upgrading.`);
   }
 
+  // A step that reported failure through the returned result (a linked component) makes the upgrade failed: the
+  // caller reports it, records it as failed and exits non-zero. A preview never fails this way.
+  const failures = preview ? [] : collectInstallFailures(result).filter((failure) => failure.key === "components");
+
   return {
     dryRun: preview,
-    wrote: !preview,
+    wrote: !preview && !(failures.length > 0 && blockedBeforeWrite(result)),
     installedVersion: cliVersion,
     latestVersion,
     latestCommand,
     previewCommand,
     result,
-    statePresent: Boolean(state)
+    statePresent: Boolean(state),
+    ...(failures.length > 0 ? { failures } : {})
   };
 }

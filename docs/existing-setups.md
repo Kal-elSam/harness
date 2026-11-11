@@ -126,7 +126,45 @@ is kept.
   written through. Setup with explicit adapters states a link conflict before any confirmation (the link
   path, that nothing will be written, the manual resolution), asks no question and exits non-zero. After a
   failed or partial SDD run, a skill file is taken over by the next run only when it is byte for byte the
-  copy the plan would write; a receipt file alone never decides it. `kairo sync` and `kairo upgrade` also never write at or through a link: they skip the linked component and print `Component files not written: ...` with the link path (their exit code and history are unchanged). SDD skill files and kit files that are themselves links are kept and never written.
+  copy the plan would write; a receipt file alone never decides it. SDD skill files and kit files that are themselves links are kept and never written.
+- `kairo sync` and `kairo upgrade` apply the same rule and fail instead of skipping the linked
+  component. With `--yes`, they run the same preflight as setup before their first write: when a
+  component file, a directory on its way or the components directory is a symbolic link, nothing at
+  all is written (no component, no managed configuration, no backup, no state change), the exit code
+  is non-zero, no success line is printed (`Applied upgrade ...`, `Applied repairs ...`), and the
+  output names the component, the link path and the manual resolution (never the content of the
+  target) and says what was and was not updated (`Applied: nothing`, the components listed as not
+  installed). The history records the run as `failed` (never `applied` or `repaired`) with the operation
+  `component files`; with `--json` the same status is carried as `ok: false`, `status: "failed"`
+  and `failed` next to the existing fields. After you replace the link with a regular file or directory
+  the next run succeeds and records success. A run with no link behaves as before. `--yes` means
+  "accept the permitted changes": it never authorizes writing at or through a link and never turns an
+  error into success. Previews (`--dry-run`, `upgrade` without `--yes`) write nothing and still list the
+  linked component as not written.
+- Every confirmation of an interactive setup (the wizard, the readline plan question, the guided
+  `kairo setup` flow after its Review), of an interactive `kairo sync` and of an interactive
+  `kairo upgrade --yes` is asked only after the link conflicts have been looked for. With a conflict the
+  link path and the manual resolution are shown, no question is asked (the guided flow still prints its
+  Review, then states the conflict instead of asking `Apply these changes?`), nothing is written and the
+  command exits non-zero. A skipped question is never consent: on a detected conflict no apply is called at
+  all (the guided flow, the interactive sync and the interactive upgrade report the failure from a read-only
+  plan), so a link that another process removes right afterwards does not turn into a write nobody confirmed.
+  Only an explicit yes answered in the run, or `--yes` given by you to a non-interactive run, reaches an
+  apply. The preflight summary that `kairo sync` and `kairo upgrade` print before they
+  apply states the link conflict too; it never says that the home is clean or that no change is planned. The conflicts are looked for again
+  immediately before the apply, so a link created after you confirmed ends in the same outcome with
+  nothing written; the residual race described above (a process with write access to the Kairo home acting
+  between the last check and the rename) is unchanged, and none of this is absolute protection against
+  concurrent changes by the same user.
+- `kairo doctor` and `kairo status` look at the component paths without following links. A component
+  file, a directory on its way or the components directory that is a symbolic link is never healthy,
+  whatever the link points to: the check is reported as `CONFLICT` (the link stands where Kairo would
+  write and points inside `~/.harness` or to nothing) or `UNSAFE_TARGET` (the link points outside
+  `~/.harness`), the component is listed under the same label, `ok` is false and the exit code is
+  non-zero. The message names the link path and the manual resolution, never the content of the
+  target. The link checks are read-only, read no file content and make no network call, and
+  `kairo sync` cannot repair a link: resolve it by hand. When one directory (for example the components
+  directory) is the link, every component below it is reported under the same label.
 - Component copies under `~/.harness/components` are Kairo's own. If you edited one, a run replaces
   it and takes no backup.
 - `kairo rollback` restores only the `~/.harness/backups` snapshot. It does not delete the files a run

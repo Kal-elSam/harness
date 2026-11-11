@@ -3,6 +3,7 @@ import { BRAND, getAgentLabel, WIZARD_COPY } from "../brand/index.js";
 import { canUseSetupInk } from "../ink/terminal.js";
 import { shouldUseClackWizard } from "../ink/setup-routing.js";
 import { describeComponentCatalog, DEFAULT_COMPONENT_IDS } from "../component-registry.js";
+import { findHarnessLinkConflicts } from "../global-installer.js";
 import { loadConsentAudit } from "../policy.js";
 import {
   GLOBAL_AGENT_IDS,
@@ -133,6 +134,16 @@ export async function runSetupWizard({
       componentSelection,
       { workspaceRoot }
     );
+
+    // A component link conflict is looked for before the preview and before the confirmation: nothing would be
+    // written, so there is nothing to confirm. The caller reports the conflict and fails the setup.
+    const conflicts = await findHarnessLinkConflicts({
+      packageRoot, workspaceRoot, homeDir, components: selectedComponents, noDefaultComponents
+    });
+    if (conflicts.length > 0) {
+      prompts.outro?.("Setup stopped: a symbolic link stands where Kairo writes. Nothing was written.");
+      return { cancelled: false, usedWizard: true, blocked: true, agents, components: selectedComponents, noDefaultComponents, conflicts };
+    }
 
     const preview = await buildSetupPreview({
       homeDir,
