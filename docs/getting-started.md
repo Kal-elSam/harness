@@ -107,7 +107,31 @@ After a successful apply, setup shows:
 Setup does not check paid model access, because that calls the providers' models. When you want
 that check, run `kairo team verify-access --refresh` yourself.
 
-## 3. Start working
+## 3. Form your team
+
+Setup itself calls no model. It reads local files, runs the detection commands described above and,
+for the preview, reads provider state. Checking paid model access is a separate step that you start.
+The order for a new user is:
+
+1. Run `kairo setup`. It installs the managed files and shows what it found.
+2. Check model access, only if setup says it is needed. A fresh Kairo home has no access
+   evidence, so `kairo team analysts` lists no analyst and says why (`model access is not verified`).
+   The step is `kairo team verify-access --refresh`. For Claude it makes one model call per model in the
+   catalog (13 at the time of writing) plus a sign-in check, and those calls count against your plan or
+   credits: models your plan denies cost nothing, allowed ones cost about one cent each. For Codex
+   it reads the model list and makes no model call. Setup prints this step, with its consumption, as
+   the next command when it is the one that unblocks you. It never runs it.
+3. Choose an analyst with `kairo team analysts`, then run
+   `kairo setup --analyst MODEL --yes` (or `kairo team analyze --analyst MODEL --yes`). Analysis is a
+   model call and spends provider usage, so it also needs an explicit analyst and `--yes`.
+4. Review the draft with `kairo team show`, then run `kairo team approve --yes`. If approval fails,
+   the command prints each reason, for example a seat that has no model, and `kairo team show`
+   prints the reason next to that role.
+
+Without a key from [Artificial Analysis](artificial-analysis.md) Kairo has no benchmark scores, so some
+seats can stay empty. That is reported as a reason; no score is made up.
+
+## 4. Start working
 
 Run the next command that setup printed. In a Git project with no approved team it is
 `kairo team onboarding`, which gives read-only advice for your first session. Later, `kairo status`

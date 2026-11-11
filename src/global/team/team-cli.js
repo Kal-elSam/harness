@@ -18,7 +18,8 @@ const rowsOf = strategy => [
   // Legacy assigned orchestrators remain readable, but new strategies are host-owned.
   ...(strategy?.orchestrator?.source === 'host' ? [] : strategy?.orchestrator ? [{ role: 'Orchestrator', model: strategy.orchestrator }] : []),
   ...(strategy?.projectTeam ?? [])
-].map(({ role, model, assignmentState }) => ({ role, model: model?.displayName ?? model?.modelId ?? '-', provider: model?.adapterId ?? '-', status: statusOf(strategy) + (assignmentState === 'degraded' ? ' (degraded)' : '') }));
+].map(({ role, model, assignmentState, reason }) => ({ role, model: model?.displayName ?? model?.modelId ?? '-', provider: model?.adapterId ?? '-', status: statusOf(strategy) + (assignmentState === 'degraded' ? ' (degraded)' : ''),
+  ...(assignmentState === 'blocked' && reason ? { blockedReason: reason } : {}) }));
 
 const orchestratorLine = strategy => {
   const orchestrator = strategy?.orchestrator;
@@ -52,6 +53,43 @@ function analystRows(facts) {
         estimatedCost: source?.estimatedAnalysisCost ?? 'unknown',
         quotaTier: hasQuota ? quotaPressure(capacity).tier : 'unknown' };
     });
+}
+
+const VERIFY_COMMAND = 'kairo team verify-access --refresh';
+
+// Models the provider can run but whose paid access nobody has verified yet. Reading them is local; verifying them is not.
+function unverifiedModels(facts) {
+  return (facts.analystCatalog?.models ?? []).filter(m => m.selectable === true && m.accessVerified === false)
+    .map(m => ({ modelId: m.modelId, provider: m.adapterId }))
+    .sort((a, b) => a.provider.localeCompare(b.provider) || a.modelId.localeCompare(b.modelId));
+}
+
+/** What `kairo team verify-access --refresh` consumes for these models, from the service's own cost statement. */
+export async function verifyAccessConsumption(unverified) {
+  const claude = unverified.filter(m => m.provider === 'claude').length;
+  const parts = [];
+  if (claude > 0) {
+    const { buildClaudeEntitlementVerifyCostStatement } = await import('./service.js');
+    parts.push(`It makes one model call per Claude model (${claude} here) plus a sign-in check, and model calls count against your plan or credits. ${buildClaudeEntitlementVerifyCostStatement({ pendingCount: claude })}`);
+  }
+  if (unverified.some(m => m.provider === 'codex')) parts.push('For Codex it reads the model list and makes no model call.');
+  return parts.join(' ');
+}
+
+const countByProvider = unverified => {
+  const counts = new Map();
+  for (const m of unverified) counts.set(m.provider, (counts.get(m.provider) ?? 0) + 1);
+  return [...counts].map(([provider, n]) => `${n} ${provider} model${n === 1 ? '' : 's'}`).join(', ');
+};
+
+/** Why the analyst list is empty and what the user does about it, for one result of the analysts operation. */
+export async function describeEmptyAnalysts({ emptyReason, unverified = [] }) {
+  if (emptyReason === 'access_unverified') {
+    const consumption = await verifyAccessConsumption(unverified);
+    return { cause: `model access is not verified for ${countByProvider(unverified)}`,
+      verify: `${VERIFY_COMMAND}.${consumption ? ` ${consumption}` : ''}` };
+  }
+  return { cause: 'no usable provider was found', verify: null };
 }
 
 // Model evaluation data (Artificial Analysis) may be cached or missing; a suggestion must never read as current then.
@@ -378,6 +416,7 @@ export async function runTeamCli(options, deps = {}) {
   const log = deps.log ?? console.log;
   const action = options.teamAction;
   let stage = 'project';
+  let approvalReasons = [];
   try {
     const cwd = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     stage = action;
@@ -469,7 +508,10 @@ export async function runTeamCli(options, deps = {}) {
           service.reapproveProjectStrategy = args => original.reapproveProjectStrategy(args);
           service.approveProjectStrategy = async args => {
             const approved = await original.approveProjectStrategy(args);
-            if (approved?.ok === false) throw new ConversationOperationError('approval_blocked');
+            if (approved?.ok === false) {
+              approvalReasons = Array.isArray(approved.reasons) ? approved.reasons.filter(r => typeof r === 'string' && r) : [];
+              throw new ConversationOperationError('approval_blocked');
+            }
             return approved;
           };
         }
@@ -480,18 +522,35 @@ export async function runTeamCli(options, deps = {}) {
       if (action === 'analyze' || action === 'analysts') {
         const facts = await (await getService()).readSetup({ cwd });
         const analysts = analystRows(facts);
+        const unverified = unverifiedModels(facts);
         if (action === 'analysts' || !options.analyst) {
           if (action === 'analyze' && options.yes === true) throw new ConversationOperationError('analyzer_required');
+          const emptyReason = analysts.length > 0 ? null : unverified.length > 0 ? 'access_unverified' : 'no_usable_provider';
           result = { ok: true, action, applied: false, analysts,
-            ...(action === 'analyze' ? { message: pickAnalyst } : {}) };
-          log(options.json ? JSON.stringify(result) : analystTable(analysts) + (action === 'analyze' ? `\n${pickAnalyst}` : ''));
+            ...(action === 'analyze' ? { message: pickAnalyst } : {}),
+            ...(emptyReason ? { emptyReason } : {}), ...(emptyReason || unverified.length > 0 ? { unverified } : {}) };
+          let emptyLine = '';
+          if (emptyReason && options.json !== true) {
+            const { cause, verify } = await describeEmptyAnalysts(result);
+            emptyLine = `\nNo analyst is available: ${cause}.${verify ? ` To check it: ${verify}` : ' Run kairo team providers to see what is missing.'}`;
+          }
+          log(options.json ? JSON.stringify(result) : analystTable(analysts) + emptyLine + (action === 'analyze' ? `\n${pickAnalyst}` : ''));
           return result;
         }
         const selection = String(options.analyst);
         const matches = analysts.filter(a => a.modelId === selection || a.candidateKey === selection);
         const selected = matches.length === 1 ? matches[0]
           : matches.length === 0 && /^[1-9]\d*$/.test(selection) ? analysts[Number(selection) - 1] : null;
-        if (!selected) throw new ConversationOperationError('analyst_unknown');
+        if (!selected) {
+          const held = (facts.analystCatalog?.models ?? []).find(m => m.selectable === true && m.accessVerified === false
+            && (m.modelId === selection || m.candidateKey === selection));
+          if (held) {
+            const failure = new ConversationOperationError('analyst_access_unverified');
+            failure.detail = `Access to ${held.modelId} (${held.adapterId}) is not verified, so it cannot run as the analyst yet. To check it: ${VERIFY_COMMAND}. ${await verifyAccessConsumption(unverified)}`.trim();
+            throw failure;
+          }
+          throw new ConversationOperationError('analyst_unknown');
+        }
         analyzerKey = selected.candidateKey;
       }
       const plan = await ops.planSetup({ action: action === 'analyze' ? 'run_analysis' : 'approve_team', analyzerKey });
@@ -516,7 +575,8 @@ export async function runTeamCli(options, deps = {}) {
         forecast ? `${result.host ? 'Shared-team forecast (not a host route): ' : ''}${forecast}` : ''].filter(Boolean).join('\n');
       const proposalNote = result.pendingProposal
         ? `Pending team proposal ${result.pendingProposal.proposalId} (source ${result.pendingProposal.source}); the approved team stays until you approve.\n${proposalCommands(result.pendingProposal.proposalId)}` : '';
-      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`, table(result.team), notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
+      const blockedNote = result.team.filter(row => row.blockedReason).map(row => `${row.role}: ${row.blockedReason}`).join('\n');
+      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`, table(result.team), blockedNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
     }
     else if (!result.applied && action === 'analyze') {
       const goal = options.goal ? `Goal: ${options.goal}` : 'No project goal given. Add --goal "TEXT" or .kairo/goal.md.';
@@ -529,8 +589,9 @@ export async function runTeamCli(options, deps = {}) {
     return result;
   } catch (error) {
     const code = stage === 'project' ? 'no_project' : error.code ?? `${action}_failed`;
-    const result = { ok: false, action, code, error: nextSteps[code] ?? `Team ${action} failed. Run kairo team show or kairo doctor.` };
-    log(options.json ? JSON.stringify(result) : result.error);
+    const result = { ok: false, action, code, error: (code === 'analyst_access_unverified' ? error.detail : null) ?? nextSteps[code] ?? `Team ${action} failed. Run kairo team show or kairo doctor.`,
+      ...(code === 'approval_blocked' ? { reasons: approvalReasons } : {}) };
+    log(options.json ? JSON.stringify(result) : [result.error, ...(result.reasons ?? [])].join('\n'));
     process.exitCode = 1;
     return result;
   }

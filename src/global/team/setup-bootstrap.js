@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readProjectStrategy } from './project-strategy-store.js';
-import { runTeamCli } from './team-cli.js';
+import { runTeamCli, describeEmptyAnalysts } from './team-cli.js';
 import { runTeamProvidersCli } from './providers-cli.js';
 import { runTeamRolesInitCli } from './roles-init.js';
 import { runTeamRolesCli } from '../hosts/roles-cli.js';
@@ -21,6 +21,41 @@ import { HOST_ADAPTER, detectSetupFacts, findOnPath, formatDetectLines, hostRead
 import { buildSetupChangePreview, changeSummary, confirmationQuestion, formatChangePreview, routerInstalled } from './setup-change-preview.js';
 
 const chooseAnalyst = 'Choose an analyst: kairo setup --analyst MODEL --yes';
+const afterAnalyst = 'kairo setup --analyst MODEL --yes';
+const providersHint = 'Run kairo team providers to see what is missing';
+
+/**
+ * The analyst list is empty: the cause and the step that works in that state, from the read-only analysts discovery.
+ * Setup only names the verification step and what it consumes; it never runs it.
+ */
+async function emptyAnalystGuidance(discovered) {
+  if (!discovered?.ok || (discovered.analysts ?? []).length > 0 || !discovered.emptyReason) return null;
+  const { cause, verify } = await describeEmptyAnalysts(discovered);
+  return { cause, verify };
+}
+
+/**
+ * Guided flow only, local reads only (no network, no probe, no model call): the cause when no analyst can run. No ready host means no usable provider;
+ * Claude as the only ready host with every model unverified in the cached access display means unverified access.
+ */
+async function guidedEmptyGuidance({ facts, runTeam, options, cwd, quiet }) {
+  const ready = facts.hosts.filter(fact => hostReadiness(fact).state === 'ready').map(fact => fact.id);
+  if (ready.length === 0) return emptyAnalystGuidance({ ok: true, analysts: [], emptyReason: 'no_usable_provider', unverified: [] });
+  if (ready.length !== 1 || ready[0] !== 'claude-code') return null;
+  const exitCode = process.exitCode;
+  try {
+    const cached = await runTeam({ ...options, cwd, teamAction: 'verify-access', refresh: false, json: true }, { ...quiet, teamProviders: ['claude'] });
+    const row = cached?.providers?.find(entry => entry.providerId === 'claude');
+    const models = row && !row.error ? row.models ?? [] : [];
+    if (models.length > 0 && models.every(model => model.status !== 'allowed') && models.some(model => model.status === 'unverified')) {
+      return await emptyAnalystGuidance({ ok: true, analysts: [], emptyReason: 'access_unverified',
+        unverified: models.filter(model => model.status === 'unverified').map(model => ({ modelId: model.modelId, provider: 'claude' })) });
+    }
+  } catch { /* the plain instruction stands */ } finally {
+    process.exitCode = exitCode; // the cached display reports a partial result through the exit code; setup does not
+  }
+  return null;
+}
 
 async function installRouter({ homeDir, cwd, env }) {
   const cli = findOnPath('claude', env);
@@ -75,7 +110,7 @@ function nextCommand({ overall, projectRoot, approved }) {
  * Every step reuses an existing operation; the only new logic is the order and
  * the deferral of the key until the apply succeeded.
  */
-async function runGuidedSetup({ options, deps, homeDir, env, projectRoot, cwd, approved, say, apply, reportLinkConflict, decide, stepsFor }) {
+async function runGuidedSetup({ options, deps, homeDir, env, projectRoot, cwd, approved, say, apply, reportLinkConflict, decide, stepsFor, runTeam, quiet }) {
   const detect = () => detectSetupFacts({ homeDir, projectRoot, env, ...deps.detect });
   const cancel = (code = 0) => {
     say('Setup cancelled. Nothing was applied or stored.');
@@ -198,13 +233,18 @@ async function runGuidedSetup({ options, deps, homeDir, env, projectRoot, cwd, a
       say(`Doctor: could not run (${error.message}). Run kairo doctor.`);
     }
     say('Capabilities available now (from executable and sign-in evidence only):');
-    for (const fact of (await detect()).hosts.filter(entry => selected.includes(HOST_ADAPTER[entry.id]))) {
+    const finalFacts = await detect();
+    for (const fact of finalFacts.hosts.filter(entry => selected.includes(HOST_ADAPTER[entry.id]))) {
       const readiness = hostReadiness(fact);
       say(`  ${fact.id}: ${readiness.label}${readiness.state === 'not-signed-in' ? " (sign in with the host's own login, then run kairo team providers)" : ''}`);
     }
     say(formatSetupKeyLine(await describeKeyStatus({ homeDir, env })));
     say('Paid model access is not checked by setup because it calls the providers\' models. To check it yourself: kairo team verify-access --refresh');
-    say(`Next: ${nextCommand({ overall, projectRoot, approved })}`);
+    const next = nextCommand({ overall, projectRoot, approved });
+    // Only after the apply, and only when Claude is the sole ready host: a team cannot form while its model access is
+    // unverified. The cached access display is a local read; it spawns no probe and makes no model call.
+    const guidance = overall === 'ok' && projectRoot && !approved ? await guidedEmptyGuidance({ facts: finalFacts, runTeam, options, cwd, quiet }) : null;
+    say(`Next: ${guidance?.verify ? `${guidance.verify} Then: ${next}` : next}`);
   }
 }
 
@@ -212,7 +252,7 @@ async function runGuidedSetup({ options, deps, homeDir, env, projectRoot, cwd, a
 export async function runSetupBootstrap(options, {
   setupHarness, setupClaudeKit, shouldRunClaudeSetup, packageRoot = null, manifest = null, env = process.env,
   createPrompt = createReadlinePrompt, readKey = readKeyFromInput, fetchImpl = globalThis.fetch,
-  detect = {}, buildStatus = buildStatusReport
+  detect = {}, buildStatus = buildStatusReport, runTeam = runTeamCli
 }) {
   const homeDir = resolveHomeDir();
   let projectRoot = null;
@@ -326,8 +366,20 @@ export async function runSetupBootstrap(options, {
       skip('team steps 2-5', 'project is not a Git repository');
       say('Team steps 2–5 skipped: project is not a Git repository');
     } else if (!approved && !runOptions.analyst) {
-      skip('team steps 2-5', 'run kairo setup --analyst MODEL --yes');
-      say('Team steps 2–5 skipped: run kairo setup --analyst MODEL --yes');
+      // Read-only analyst discovery names the cause; a discovery failure keeps the plain instruction.
+      let guidance = null;
+      // Both paths name the cause with the same helper and wording. The non-interactive path asks the read-only analysts discovery; the guided flow
+      // uses local reads only, because it makes no network request.
+      try {
+        guidance = track
+          ? await guidedEmptyGuidance({ facts: await detectSetupFacts({ homeDir, projectRoot, env, ...detect }), runTeam, options: runOptions, cwd, quiet })
+          : await emptyAnalystGuidance(await runTeam({ ...runOptions, cwd, teamAction: 'analysts', json: true }, quiet));
+      } catch { /* plain instruction */ }
+      const reason = !guidance ? `run ${afterAnalyst}`
+        : guidance.verify ? `no analyst can run yet because ${guidance.cause}. To check it: ${guidance.verify} Then: ${afterAnalyst}`
+          : `${guidance.cause}. ${providersHint}, then run ${afterAnalyst}`;
+      skip('team steps 2-5', reason);
+      say(`Team steps 2–5 skipped: ${reason}`);
     } else {
       if (approved && !runOptions.analyst) {
         skip('analyze', 'team already approved');
@@ -364,19 +416,21 @@ export async function runSetupBootstrap(options, {
     // The guided flow never lists analysts: it asks no model question and probes no provider beyond detection.
     if (guided) {
       await runGuidedSetup({
-        options, homeDir, env, projectRoot, cwd, approved, say, apply, reportLinkConflict, decide, stepsFor,
+        options, homeDir, env, projectRoot, cwd, approved, say, apply, reportLinkConflict, decide, stepsFor, runTeam, quiet,
         deps: { createPrompt, readKey, fetchImpl, buildStatus, packageRoot, manifest, detect }
       });
       return;
     }
     // Team discovery is deliberately routed through the same read-only CLI operation.
     let analysts = [];
+    let emptyGuidance = null;
     if (projectRoot && preview) {
-      const result = await runTeamCli({ ...options, cwd, teamAction: 'analysts', json: true }, quiet);
+      const result = await runTeam({ ...options, cwd, teamAction: 'analysts', json: true }, quiet);
       if (!result?.ok) throw new Error(result?.error ?? 'Analyst discovery failed');
       analysts = result.analysts;
+      if (!approved) emptyGuidance = await emptyAnalystGuidance(result);
     }
-    const choices = analysts.map(a => `${a.modelId} (${a.provider})`).join(', ') || 'none available';
+    const choices = analysts.map(a => `${a.modelId} (${a.provider})`).join(', ') || (emptyGuidance ? `none (${emptyGuidance.cause})` : 'none available');
     if (preview) {
       // Detection reads executables and provider status concurrently with the inventory.
       const [inventory, facts] = await Promise.all([
@@ -393,7 +447,10 @@ export async function runSetupBootstrap(options, {
         'roles init', 'roles sync');
       else stepList.push('team steps 2-5 (skipped: project is not a Git repository)');
       stepList.push('kairo-router');
-      const next = approved || !projectRoot ? 'kairo setup --yes' : chooseAnalyst.slice('Choose an analyst: '.length);
+      const next = approved || !projectRoot ? 'kairo setup --yes'
+        : !emptyGuidance ? chooseAnalyst.slice('Choose an analyst: '.length)
+          : emptyGuidance.verify ? `${emptyGuidance.verify} Then: ${afterAnalyst}`
+            : `kairo team providers to see what is missing. Then: ${afterAnalyst}`;
       Object.assign(report, { providers, hosts: hosts.map(h => h.id), analysts: analysts.map(a => ({ modelId: a.modelId, provider: a.provider })),
         approved: Boolean(approved), steps: stepList, next });
       say('Team bootstrap — read-only preview');

@@ -268,3 +268,91 @@ test('S13 team show and approve preview are unchanged for a strategy without a p
   await writeProjectStrategy(h.home, h.root, strategy);
   assert.equal((await h.run('show')).output, base);
 });
+
+// MA30: analyst availability and approval failures explain themselves.
+const catalogModel = (adapterId, modelId, extra = {}) => ({ candidateKey: `${adapterId}:${modelId}`, adapterId, modelId,
+  available: false, selectable: true, accessVerified: false, cause: 'access_unknown', ...extra });
+async function runWithCatalog(t, models, teamAction, extra = {}) {
+  const h = await harness({ git: true, diskStrategy: true, serviceDeps: { recoverRuns: async () => {} } });
+  t.after(async () => { await rm(h.root, { recursive: true, force: true }); await rm(h.home, { recursive: true, force: true }); });
+  const { runTeamCli } = await import('../src/global/team/team-cli.js');
+  const outputs = [];
+  const before = process.exitCode;
+  try {
+    process.exitCode = 0;
+    const getService = () => ({ readSetup: async () => ({ knownCandidates: [], providerCapacity: {}, analystCatalog: { models } }) });
+    const result = await runTeamCli({ teamAction, cwd: h.root, ...extra }, { homeDir: h.home, env: {}, getService, log: text => outputs.push(text) });
+    return { result, output: outputs.at(-1), exitCode: process.exitCode };
+  } finally { process.exitCode = before; }
+}
+const COST = 'About to verify 2 Claude models: models your plan denies cost $0; allowed ones cost about one cent each.';
+
+test('MA30 R1 analysts with no available model says access is not verified, how many models of which provider, in text and JSON', async t => {
+  const models = [catalogModel('claude', 'opus-x'), catalogModel('claude', 'sonnet-x')];
+  const text = await runWithCatalog(t, models, 'analysts');
+  assert.equal(text.exitCode, 0);
+  assert.match(text.output, /No analyst is available: model access is not verified for 2 claude models/);
+  assert.match(text.output, /kairo team verify-access --refresh/);
+  assert.ok(text.output.includes(COST), text.output);
+  const json = JSON.parse((await runWithCatalog(t, models, 'analysts', { json: true })).output);
+  assert.equal(json.ok, true);
+  assert.deepEqual(json.analysts, []);
+  assert.equal(json.emptyReason, 'access_unverified');
+  assert.deepEqual(json.unverified, [{ modelId: 'opus-x', provider: 'claude' }, { modelId: 'sonnet-x', provider: 'claude' }]);
+});
+
+test('MA30 R1 analysts with no usable provider says so; a listed analyst adds no field', async t => {
+  const none = await runWithCatalog(t, [catalogModel('claude', 'opus-x', { selectable: false, cause: 'provider_unavailable' })], 'analysts');
+  assert.match(none.output, /No analyst is available: no usable provider was found\. Run kairo team providers/);
+  const noneJson = JSON.parse((await runWithCatalog(t, [], 'analysts', { json: true })).output);
+  assert.equal(noneJson.emptyReason, 'no_usable_provider');
+  assert.deepEqual(noneJson.unverified, []);
+  const listed = await runWithCatalog(t, [catalogModel('codex', 'gpt-x', { available: true, accessVerified: true, cause: null })], 'analysts', { json: true });
+  assert.deepEqual(Object.keys(JSON.parse(listed.output)), ['ok', 'action', 'applied', 'analysts']);
+  assert.doesNotMatch((await runWithCatalog(t, [catalogModel('codex', 'gpt-x', { available: true, accessVerified: true, cause: null })], 'analysts')).output, /No analyst/);
+});
+
+test('MA30 R2 analyze with a selectable but unverified model names the verification step and its consumption; an unknown model keeps the old message', async t => {
+  const models = [catalogModel('claude', 'opus-x'), catalogModel('claude', 'sonnet-x')];
+  const refused = await runWithCatalog(t, models, 'analyze', { analyst: 'opus-x', json: true });
+  assert.equal(refused.exitCode, 1);
+  assert.equal(refused.result.code, 'analyst_access_unverified');
+  assert.match(refused.result.error, /Access to opus-x \(claude\) is not verified/);
+  assert.match(refused.result.error, /kairo team verify-access --refresh/);
+  assert.ok(refused.result.error.includes(COST), refused.result.error);
+  const unknown = await runWithCatalog(t, models, 'analyze', { analyst: 'nope', json: true });
+  assert.equal(unknown.exitCode, 1);
+  assert.equal(unknown.result.code, 'analyst_unknown');
+  assert.equal(unknown.result.error, 'Unknown or unavailable analyst. Run kairo team analysts.');
+});
+
+test('MA30 R7 approve --yes that fails validation lists each reason, text and JSON, and leaves the draft unchanged', async t => {
+  const h = await setup(t);
+  await h.run('analyze', { yes: true, analyst: h.recommended.modelId });
+  const draft = await readProjectStrategy(h.home, h.root);
+  await writeProjectStrategy(h.home, h.root, { ...draft, orchestrator: null });
+  const before = await tree(h.home);
+  const text = await h.run('approve', { yes: true });
+  assert.equal(text.exitCode, 1);
+  const lines = text.output.split('\n');
+  assert.equal(lines[0], 'Team approval failed validation; draft unchanged. Run kairo team show.');
+  assert.ok(lines.includes('Orchestrator assignment is missing.'), text.output);
+  const json = await h.run('approve', { yes: true, json: true });
+  assert.equal(json.result.code, 'approval_blocked');
+  assert.equal(json.result.error, 'Team approval failed validation; draft unchanged. Run kairo team show.');
+  assert.ok(Array.isArray(json.result.reasons) && json.result.reasons.includes('Orchestrator assignment is missing.'));
+  assert.deepEqual(await tree(h.home), before);
+});
+
+test('MA30 R7 team show prints a blocked seat reason next to that role and nothing for other drafts', async t => {
+  const h = await setup(t);
+  await h.run('analyze', { yes: true, analyst: h.recommended.modelId });
+  const base = (await h.run('show')).output;
+  assert.doesNotMatch(base, /blocked/i);
+  const draft = await readProjectStrategy(h.home, h.root);
+  const [first, ...rest] = draft.projectTeam;
+  await writeProjectStrategy(h.home, h.root, { ...draft, projectTeam: [{ ...first, model: null, assignmentState: 'blocked', reason: 'No model passed the evaluation floor.' }, ...rest] });
+  const shown = await h.run('show');
+  assert.match(shown.output, new RegExp(`${first.role}: No model passed the evaluation floor\\.`));
+  assert.equal(shown.result.team.find(row => row.role === first.role).blockedReason, 'No model passed the evaluation floor.');
+});
