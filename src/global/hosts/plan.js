@@ -5,6 +5,7 @@ import { writeAtomicText } from "../runtime/write-atomic-json.js";
 import { readIfExists, backupExclusive } from "../file-safety.js";
 import { getHost } from "./registry.js";
 import { MARKER_RE, slugRole } from "./render.js";
+import { registerRoleAgents, unregisterRoleAgents } from "../team/roles-init.js";
 
 /** A file is ours only when its marker names this host and the file's own role. */
 export function isOurs(text, hostId, stem) {
@@ -17,6 +18,7 @@ export function isOurs(text, hostId, stem) {
 export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, env = process.env } = {}) {
   const adapter = getHost(host);
   const roles = [];
+  const registrations = [];
   const seen = new Set();
   const wrappers = [];
   for (const rendered of [...(adapter.renderWrapperAgents?.({ env }) ?? []), ...(adapter.renderContextFiles?.() ?? [])]) {
@@ -42,12 +44,12 @@ export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, en
         ...(rendered.wrapperAgent ? { wrapperAgent: rendered.wrapperAgent, path: wrapper?.path ?? null } : {}) });
       continue;
     }
-    // The router must attribute the generated name to this role; otherwise a file would launch another role's route.
+    // A name the router already attributes to another role must not become a file for this one.
     const agentName = generatedAgentName(id);
     const ownerRole = byAgent.get(agentName);
-    if (ownerRole !== id) {
-      roles.push({ ...base, ...meta, action: "name-conflict", agentName, ownerRole: ownerRole ?? null,
-        reason: `generated agent name ${JSON.stringify(agentName)} for role ${JSON.stringify(id)} is owned by role ${JSON.stringify(ownerRole ?? null)}; no file written` });
+    if (ownerRole !== undefined && ownerRole !== id) {
+      roles.push({ ...base, ...meta, action: "name-conflict", agentName, ownerRole,
+        reason: `generated agent name ${JSON.stringify(agentName)} for role ${JSON.stringify(id)} is owned by role ${JSON.stringify(ownerRole)}; no file written` });
       continue;
     }
     const path = join(projectRoot, rendered.path);
@@ -59,14 +61,22 @@ export async function planRoleFiles({ host, projectRoot, catalog, picks = {}, en
       if (!isOurs(existing, adapter.id, slugRole(id))) action = "skip-foreign";
       else action = existing === rendered.content ? "unchanged" : "update";
     }
+    // Only a file sync generated (or finds unchanged with its own marker) earns the router's recognition of its name.
+    if (action === "skip-foreign") {
+      roles.push({ ...base, ...meta, path, action, agentName, content: rendered.content,
+        reason: `foreign file: ${JSON.stringify(agentName)} exists without this role's Kairo marker; kept as is and not registered for role ${JSON.stringify(id)}` });
+      continue;
+    }
+    registrations.push({ role: id, name: agentName, adapterId: pick?.adapterId ?? null });
     roles.push({ ...base, ...meta, path, action, content: rendered.content });
   }
-  return { ok: true, host: adapter.id, applied: false, roles: [...roles, ...wrappers], reasons: [] };
+  return { ok: true, host: adapter.id, applied: false, roles: [...roles, ...wrappers], reasons: [], registrations };
 }
 
 export async function applyRoleFiles({ yes, now = Date.now, ...rest } = {}) {
   const plan = await planRoleFiles(rest);
   if (yes !== true) return stripContent(plan);
+  const { registrations, ...result } = plan;
   let applied = false;
   const roles = [];
   for (const entry of plan.roles) {
@@ -79,7 +89,9 @@ export async function applyRoleFiles({ yes, now = Date.now, ...rest } = {}) {
     }
     roles.push(out);
   }
-  return { ...plan, applied, roles };
+  // Recognition follows generation: the router learns the names of the files this apply generated, through the project registry.
+  const registration = registrations.length ? await registerRoleAgents({ projectRoot: rest.projectRoot, entries: registrations, yes: true, now }) : { applied: false, names: [] };
+  return { ...result, applied: applied || registration.applied, roles, registration };
 }
 
 const stripContent = (plan) => ({ ...plan, roles: plan.roles.map(({ content, ...rest }) => rest) });
@@ -111,6 +123,10 @@ export async function retireRoleFiles({ host, projectRoot, yes } = {}) {
       if (!isOurs(await readIfExists(path), adapter.id, stem)) continue;
       if (yes === true) { await unlink(path); applied = true; }
       roles.push({ role: stem, host: adapter.id, path, action: "remove" });
+    }
+    if (applied) {
+      const removed = roles.filter(entry => entry.action === "remove" && entry.path.startsWith(`${dir}/`)).map(entry => entry.role);
+      if (removed.length) await unregisterRoleAgents({ projectRoot, names: removed, yes: true });
     }
     if (applied) for (const empty of [dir, dirname(dir)]) { try { await rmdir(empty); } catch { break; } }
   }

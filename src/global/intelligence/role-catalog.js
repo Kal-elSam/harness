@@ -32,7 +32,8 @@ export const GENTLE_OWNED_ACTORS = Object.freeze([
 export const isGentleOwnedActor = name => GENTLE_OWNED_ACTORS.includes(name);
 /**
  * The one derivation of the agent name `kairo team roles sync` generates for a role id
- * (lowercase kebab, no prefix), or null when nothing usable is left. Generation and recognition both use it.
+ * (lowercase kebab, no prefix), or null when nothing usable is left. Generation uses it, and so does the registration
+ * that makes the router recognize a generated file: a name is recognized only once sync registered it in `.kairo/roles.json`.
  */
 export function generatedAgentName(id) {
   const slug = String(id ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -178,11 +179,6 @@ export function agentNameToRole(catalog) {
   for (const id of Object.keys(ROLE_REGISTRY)) {
     const name = kairoAgentName(id);
     if (!byAgent.has(name) && catalog.registry[id]) byAgent.set(name, id);
-  }
-  // The name `roles sync` generates for each role (gentle-owned actors are never generated). Earlier claims keep the name.
-  for (const id of Object.keys(catalog.registry)) {
-    const name = generatedAgentName(id);
-    if (name && !isGentleOwnedActor(id) && !byAgent.has(name)) byAgent.set(name, id);
   }
   for (const [id, entry] of Object.entries(catalog.registry)) {
     const adapters = new Map();

@@ -1,9 +1,9 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, unlink, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readProjectStrategy } from './project-strategy-store.js';
-import { loadProjectRoleCatalog, isGentleOwnedActor, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
+import { loadProjectRoleCatalog, isGentleOwnedActor, generatedAgentName, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
 import { discoverInstalledAgents } from '../hosts/installed-agents.js';
 import { readIfExists, backupExclusive } from '../file-safety.js';
 import { writeAtomicJson } from '../runtime/write-atomic-json.js';
@@ -21,6 +21,84 @@ function matchRole(agent, registry) {
   if (matched.length > 1) return { reason: `Ambiguous role tokens: ${matched.join(', ')}` };
   if (matched.length === 1 && registry[matched[0]]) return { id: matched[0] };
   return { reason: matched.length ? `No ${tokens.find(t => TOKENS[t])} role in project catalog` : 'No matching role name or token in project catalog' };
+}
+
+const agentName = agent => (typeof agent === 'string' ? agent : agent?.name);
+
+/**
+ * Reads `.kairo/roles.json` for a registry edit. Never throws. An absent file is an empty registry; a file the loader ignores,
+ * a symlink or a document of another shape is reported as `reason` and must not be rewritten.
+ */
+async function readRegistryDoc(projectRoot) {
+  const path = join(projectRoot, '.kairo', 'roles.json');
+  const text = await readIfExists(path);
+  if (text?.symlink) return { path, reason: `${path} is a symlink; not rewritten` };
+  const catalog = loadProjectRoleCatalog({ projectRoot });
+  if (text !== null && catalog.warnings.length) return { path, reason: `${path} is invalid and ignored by the router (${catalog.warnings.join('; ')}); not rewritten` };
+  const doc = text === null ? { roles: [] } : JSON.parse(text);
+  if (!Array.isArray(doc?.roles)) return { path, reason: `${path} has no roles array; not rewritten` };
+  return { path, text, doc, catalog };
+}
+
+async function writeRegistryDoc({ path, text, next, before, yes, now }) {
+  const changed = JSON.stringify(next) !== before;
+  if (yes && changed) {
+    await mkdir(dirname(path), { recursive: true });
+    if (text !== null) await backupExclusive(path, now());
+    await writeAtomicJson(path, next, { createExclusive: text === null });
+  }
+  return changed;
+}
+
+/**
+ * Registers the agent files `roles sync` generated as `agents` entries of `.kairo/roles.json` (the entries `roles init`
+ * writes), which is what makes the router recognize them. entries: [{ role, name, adapterId }]. Idempotent, keeps every other
+ * entry. When the registry is invalid nothing is written and `reason` says why.
+ */
+export async function registerRoleAgents({ projectRoot, entries, yes = false, now = Date.now }) {
+  const read = await readRegistryDoc(projectRoot);
+  if (read.reason) return { path: read.path, applied: false, names: [], reason: read.reason };
+  const next = structuredClone(read.doc);
+  const before = JSON.stringify(next);
+  const names = [];
+  for (const { role: id, name, adapterId } of entries) {
+    if (!read.catalog.registry[id] || isGentleOwnedActor(id) || !name) continue;
+    const owner = next.roles.find(r => (r.agents ?? []).some(a => agentName(a) === name));
+    if (owner && owner.id !== id) continue;
+    names.push(name);
+    if (owner) continue;
+    let role = next.roles.find(r => r.id === id);
+    if (!role) { role = { id }; next.roles.push(role); }
+    role.agents ??= [];
+    role.agents.push(role.agents.some(a => typeof a === 'object' && a.adapterId === adapterId) || !adapterId ? name : { name, adapterId });
+  }
+  const changed = await writeRegistryDoc({ path: read.path, text: read.text, next, before, yes, now });
+  return { path: read.path, applied: yes && changed, names };
+}
+
+/** Removes the registrations `roles sync` made for generated files that no longer exist; entries of other names stay. */
+export async function unregisterRoleAgents({ projectRoot, names, yes = false, now = Date.now }) {
+  const read = await readRegistryDoc(projectRoot);
+  if (read.reason || read.text === null) return { path: read.path, applied: false, names: [], ...(read.reason ? { reason: read.reason } : {}) };
+  const next = structuredClone(read.doc);
+  const before = JSON.stringify(next);
+  const removed = [];
+  next.roles = next.roles.flatMap(role => {
+    if (!Array.isArray(role.agents)) return [role];
+    const kept = role.agents.filter(agent => !(names.includes(agentName(agent)) && generatedAgentName(role.id) === agentName(agent) && removed.push(agentName(agent))));
+    if (kept.length === role.agents.length) return [role];
+    const { agents, ...rest } = role;
+    // A role entry that only existed to carry the registration goes with it.
+    return kept.length ? [{ ...rest, agents: kept }] : Object.keys(rest).length > 1 ? [rest] : [];
+  });
+  // A registry left with no role and no other key holds nothing: remove it, so retire undoes what sync created.
+  const empty = next.roles.length === 0 && Object.keys(next).length === 1;
+  if (empty && removed.length) {
+    if (yes) { await unlink(read.path); try { await rmdir(dirname(read.path)); } catch { /* not empty */ } }
+    return { path: read.path, applied: yes, names: removed };
+  }
+  const changed = await writeRegistryDoc({ path: read.path, text: read.text, next, before, yes, now });
+  return { path: read.path, applied: yes && changed, names: removed };
 }
 
 // hostAdapters (optional): adapter ids; when given, agents of any other provider are neither discovered nor registered.
