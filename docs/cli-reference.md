@@ -1290,7 +1290,11 @@ usage command in print mode (`claude -p /usage`, 15 second timeout), `claude aut
 `codex app-server` (2.5 second timeout), `cursor-agent models`, `opencode models` and
 `opencode stats`, and it invokes the Pi CLI (`pi --help`, 5 second timeout). It also makes
 network requests: the Hugging Face leaderboard dataset API, and the Artificial Analysis and
-OpenCode Go usage APIs when a key or credential is available. A host executable may create
+OpenCode Go usage APIs when a key or credential is available. Every run of setup that reaches
+the managed configuration step (`--dry-run`, and the apply of `--yes` or of the guided flow),
+as well as `kairo status`, `kairo doctor`, `kairo sync` and `kairo upgrade`, also checks for a local Ollama
+server with one request to `http://127.0.0.1:11434/api/tags` (2 second timeout) to list local models. With
+the default address the request stays on the machine; if the `OLLAMA_HOST` environment variable points to another host, the request goes to that host. A host executable may create
 its own files in your home when it is invoked; Kairo does not control that. Kairo does not
 run the paid model-access check (`kairo team verify-access --refresh`) during setup. Use
 `--dry-run` to preview without writing Kairo's files, or `--yes` / flags to skip prompts.
@@ -1404,6 +1408,13 @@ kairo sync --dry-run --json
   when the registry latest is the same as or newer than the running version, and the exact running version
   (`@<version>`) when the registry latest is older, or when it is unknown and the running version is a
   prerelease. Setup also installs the Claude Code kit (agents and command), which upgrade and sync do not install.
+- A write that throws after the apply started (for example `EACCES` on a managed configuration file) in `setup`,
+  `upgrade --yes` or `sync --yes` is reported like any other failed step: exit code 1, the failed step with the
+  original error code and path, what was applied and what was not, the backups taken with their paths, and the
+  recovery commands. The run is recorded as `failed`, nothing is rolled back, and running the command again after
+  the cause is fixed converges. For the adapter that failed, and for the managed state file, each target file is listed as written (the file holds the
+  planned content), not written, or possibly partial when its content cannot be verified. If the history entry itself
+  cannot be written, the report is still printed, followed by one line saying so.
 - `kairo update` remains as a technical alias.
 
 ### `kairo history`

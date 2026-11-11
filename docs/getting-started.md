@@ -48,7 +48,10 @@ commands only: version and sign-in status. The read-only preview you get off a t
 `--dry-run` inside a Git repository, also run the existing analyst discovery, which runs more
 host commands (for example `claude -p /usage --output-format json`, `codex app-server`,
 `cursor-agent models`, `opencode models`, `opencode stats` and `pi --help`) and makes network
-requests (such as the Hugging Face leaderboard API). A host command may create its own files
+requests (such as the Hugging Face leaderboard API). Setup also asks the local Ollama server
+(`http://127.0.0.1:11434/api/tags` by default) which models it has. With the default address the request
+stays on your machine; if `OLLAMA_HOST` points to another host, the request goes to that host. It also
+happens when setup applies, not only in the preview. A host command may create its own files
 when it is invoked. See the [CLI reference](cli-reference.md) for the full list.
 
 ### Step 2: Configure
