@@ -37,7 +37,8 @@ import { harnessHomePaths } from "../paths.js";
 import { writeAtomicText } from "../runtime/write-atomic-json.js";
 
 export const AA_KEY_ENV = "ARTIFICIAL_ANALYSIS_API_KEY";
-export const AA_MODELS_URL = "https://artificialanalysis.ai/api/v2/data/llms/models";
+// The documented free endpoint, shared by the models reader and `aa-key check`.
+export const AA_FREE_MODELS_URL = "https://artificialanalysis.ai/api/v2/language/models/free";
 export const DISPLAY_KEY_PATH = "~/.harness/secrets/artificial-analysis.key";
 const KEY_FILE_NAME = "artificial-analysis.key";
 const DEFAULT_CHECK_TIMEOUT_MS = 8000;
@@ -428,7 +429,7 @@ export async function checkKey({ homeDir, env = process.env, fetchImpl = globalT
     let reply;
     try {
       // redirect "manual": the key header must never follow a redirect to another origin.
-      reply = await fetchImpl(AA_MODELS_URL, { headers: { "x-api-key": key }, signal: controller.signal, redirect: "manual" });
+      reply = await fetchImpl(AA_FREE_MODELS_URL, { headers: { "x-api-key": key }, signal: controller.signal, redirect: "manual" });
     } catch (error) {
       const reason = error?.name === "AbortError" ? "timeout" : redact(String(error?.code ?? error?.message ?? "network error"), key);
       return fail("unavailable", FAILURES.unavailable(reason));

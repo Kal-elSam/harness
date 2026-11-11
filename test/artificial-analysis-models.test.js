@@ -1,9 +1,9 @@
 import test, { beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { readArtificialAnalysisModels } from "../src/global/observability/artificial-analysis-models.js";
+import { dirname, join } from "node:path";
+import { FAILED_ATTEMPT_PAUSE_MS, SNAPSHOT_FRESH_MS, readArtificialAnalysisModels } from "../src/global/observability/artificial-analysis-models.js";
 import { harnessHomePaths } from "../src/global/paths.js";
 
 const originalKey = process.env.ARTIFICIAL_ANALYSIS_API_KEY;
@@ -77,10 +77,11 @@ test("normalizeModel also extracts real per-benchmark scores (gpqa, hle, etc.) t
   assert.equal(model.mmluPro, null); // never fabricated when AA itself reports null
 });
 
+// Changed for R4: a snapshot fetched just now is now reused without a request,
+// so the failure fallback is exercised with a snapshot older than the 6 hour window.
 test("falls back to a cached snapshot (marked as such, with a real age) when the live fetch fails", async () => {
   const homeDir = await tempHome();
-  const payload = { data: [{ slug: "claude-opus-5", name: "Claude Opus 5", model_creator: { slug: "anthropic" }, evaluations: {} }] };
-  await readArtificialAnalysisModels({ apiKey: "aa_test_key", homeDir, fetchImpl: async () => fakeResponse(payload) });
+  await seedCache(homeDir, { fetchedAt: hoursAgo(7), models: [{ slug: "claude-opus-5", name: "Claude Opus 5" }] });
 
   const result = await readArtificialAnalysisModels({
     apiKey: "aa_test_key", homeDir, fetchImpl: async () => { throw new Error("network down"); }
@@ -118,39 +119,50 @@ test("normalizeModel carries Terminal-Bench v4.0 and keeps absent versions null"
 });
 
 // Synthetic fixtures, not a snapshot of AA data.
-const legacy = { data: [{ slug: "fixture-model", name: "Fixture", evaluations: { gpqa: .8 }, pricing: { price_1m_input_tokens: 2, price_1m_output_tokens: 8 } }] };
 const variant = (slug, cost) => ({ slug, name: slug, evaluations: { artificial_analysis_agentic_index: 42 }, artificial_analysis_intelligence_index_cost: { cost_per_task: { total_cost: cost } } });
+const bySlug = (result, slug) => result.models.find(model => model.slug === slug);
 async function documentedResult(rows, options = {}) {
   return readArtificialAnalysisModels({
     homeDir: await tempHome(),
-    fetchImpl: async url => fakeResponse(url.includes("/language/") ? { data: rows } : legacy),
+    fetchImpl: async () => fakeResponse({ data: rows }),
     ...options
   });
 }
 
-test("S21 pagination reads every documented page exactly once alongside legacy", async () => {
+const hoursAgo = hours => new Date(Date.now() - hours * 3_600_000).toISOString();
+async function seedCache(homeDir, doc) {
+  const path = harnessHomePaths(homeDir).modelIntelligencePath;
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify(doc));
+}
+const readCacheFile = async homeDir => JSON.parse(await readFile(harnessHomePaths(homeDir).modelIntelligencePath, "utf8"));
+
+// Changed for R1: the legacy request is gone, so four pages mean four requests and the
+// legacy-only benchmark (gpqa) is no longer merged in.
+test("S21 pagination reads every documented page exactly once", async () => {
   const calls = [];
   const result = await documentedResult([], { fetchImpl: async (url, init) => {
     calls.push(url);
     assert.equal(init.headers["x-api-key"], process.env.ARTIFICIAL_ANALYSIS_API_KEY);
-    if (!url.includes("/language/")) return fakeResponse(legacy);
     const page = Number(new URL(url).searchParams.get("page") ?? 1);
     return fakeResponse({ data: [variant(page === 4 ? "fixture-model-medium" : "other-" + page, page / 10)],
       pagination: { page, total_pages: 4, has_more: page < 4 } });
   } });
-  assert.equal(calls.length, 5);
-  assert.equal(new Set(calls).size, 5);
-  assert.equal(result.models[0].costPerTask, .4);
-  assert.equal(result.models[0].gpqa, .8);
+  assert.equal(calls.length, 4);
+  assert.equal(new Set(calls).size, 4);
+  assert.equal(bySlug(result, "fixture-model").costPerTask, .4);
 });
 
-test("S21 normalizes task cost and stores agentic index without replacing legacy benchmarks", async () => {
+// Changed for R1/R2: models come from the documented entries only (no legacy gpqa).
+test("S21 normalizes task cost and stores agentic index from the documented entry", async () => {
   const result = await documentedResult([variant("fixture-model-medium", .5)]);
-  assert.equal(result.models[0].costPerTask, .5);
-  assert.equal(result.models[0].agenticIndex, 42);
-  assert.equal(result.models[0].gpqa, .8);
+  const model = bySlug(result, "fixture-model");
+  assert.equal(model.costPerTask, .5);
+  assert.equal(model.agenticIndex, 42);
+  assert.equal(model.gpqa, null);
 });
 
+// Changed for R1/R2: the list now starts with the raw entries, so the merged model is looked up by slug.
 test("S21 effort preference is bare, then medium, then lower median cost with slug ties", async () => {
   const rows = [variant("fixture-model-high", 3), variant("fixture-model-low", 1),
     variant("fixture-model-xhigh", 5), variant("fixture-model-medium", 2), variant("fixture-model", 4)];
@@ -158,57 +170,173 @@ test("S21 effort preference is bare, then medium, then lower median cost with sl
     [rows.slice(0, 4), "fixture-model-medium", 2], [rows.slice(0, 3), "fixture-model-high", 3],
     [rows.slice(0, 2), "fixture-model-low", 1]]) {
     for (const order of [input, [...input].reverse()]) {
-      const model = (await documentedResult(order)).models[0];
+      const model = bySlug(await documentedResult(order), "fixture-model");
       assert.equal(model.costPerTaskVariant, slug);
       assert.equal(model.costPerTask, cost);
     }
   }
 });
 
+// Changed for R4: the seed snapshot must be stale (older than 6 hours) for the second call to request pages.
 test("S21 incomplete pagination falls back to cache without persisting partial costs", async () => {
   const homeDir = await tempHome();
-  await documentedResult([variant("fixture-model-medium", .5)], { homeDir });
+  await seedCache(homeDir, { fetchedAt: hoursAgo(7), models: [{ slug: "fixture-model", costPerTask: .5 }] });
   const result = await documentedResult([], { homeDir, fetchImpl: async url => {
-    if (!url.includes("/language/")) return fakeResponse(legacy);
     if (url.includes("page=2")) throw new Error("page unavailable");
     return fakeResponse({ data: [variant("fixture-model-medium", 99)], pagination: { page: 1, total_pages: 2, has_more: true } });
   } });
   assert.equal(result.status, "cached");
   assert.equal(result.models[0].costPerTask, .5);
+  assert.equal((await readCacheFile(homeDir)).models[0].costPerTask, .5);
 });
 
+// Changed for R1: the legacy endpoint no longer exists, so the entry is carried by the documented reply.
 test("S24 only env key is used and secrets never reach errors, cache or status", async () => {
   const key = process.env.ARTIFICIAL_ANALYSIS_API_KEY;
   const homeDir = await tempHome();
-  const live = await documentedResult([variant("fixture-model-medium", .5)], { homeDir, apiKey: "must-not-be-used",
-    fetchImpl: async (url, init) => {
+  const live = await documentedResult([], { homeDir, apiKey: "must-not-be-used",
+    fetchImpl: async (_url, init) => {
       assert.equal(init.headers["x-api-key"], key);
-      return fakeResponse(url.includes("/language/") ? { data: [variant("fixture-model-medium", .5)] }
-        : { data: [{ ...legacy.data[0], name: key }] });
+      return fakeResponse({ data: [{ ...variant("fixture-model-medium", .5), name: key }] });
     } });
+  assert.equal(live.status, "live");
   assert.ok(!JSON.stringify(live).includes(key));
   assert.ok(!(await readFile(harnessHomePaths(homeDir).modelIntelligencePath, "utf8")).includes(key));
+  const failHome = await tempHome();
   let result;
-  await assert.doesNotReject(async () => { result = await readArtificialAnalysisModels({ homeDir, fetchImpl: async () => { throw new Error("request " + key); } }); });
+  await assert.doesNotReject(async () => { result = await readArtificialAnalysisModels({ homeDir: failHome, fetchImpl: async () => { throw new Error("request " + key); } }); });
   assert.ok(!JSON.stringify(result).includes(key));
-});
-
-test("S21 unavailable documented endpoint leaves legacy-only selection usable without invented costs", async () => {
-  const result = await documentedResult([], { fetchImpl: async url => {
-    if (url.includes("/language/")) throw new Error("documented unavailable");
-    return fakeResponse(legacy);
-  } });
-  assert.equal(result.status, "live");
-  assert.equal(result.models[0].costPerTask, null);
-  assert.equal(result.models[0].gpqa, .8);
-  assert.match(result.error, /documented unavailable/);
+  assert.ok(!(await readFile(harnessHomePaths(failHome).modelIntelligencePath, "utf8")).includes(key));
 });
 
 test("S30 normalizes median end-to-end response time from the documented endpoint, never inventing it", async () => {
   const timed = seconds => ({ ...variant("fixture-model-medium", .5), performance: { median_end_to_end_response_time_seconds: seconds } });
-  assert.equal((await documentedResult([timed(12.5)])).models[0].endToEndSeconds, 12.5);
+  assert.equal(bySlug(await documentedResult([timed(12.5)]), "fixture-model").endToEndSeconds, 12.5);
   for (const bad of [undefined, null, -1, "fast", Number.NaN]) {
-    assert.equal((await documentedResult([timed(bad)])).models[0].endToEndSeconds, null, String(bad));
+    assert.equal(bySlug(await documentedResult([timed(bad)]), "fixture-model").endToEndSeconds, null, String(bad));
   }
-  assert.equal((await documentedResult([variant("fixture-model-medium", .5)])).models[0].endToEndSeconds, null);
+  assert.equal(bySlug(await documentedResult([variant("fixture-model-medium", .5)]), "fixture-model").endToEndSeconds, null);
+});
+
+test("R1 the reader never requests the removed data/llms/models path and reads the documented endpoint", async () => {
+  const calls = [];
+  await documentedResult([variant("m", 1)], { fetchImpl: async url => { calls.push(url); return fakeResponse({ data: [variant("m", 1)] }); } });
+  assert.equal(calls.length, 1);
+  assert.ok(calls.every(url => !url.includes("/api/v2/data/llms/models")));
+  assert.ok(calls[0].startsWith("https://artificialanalysis.ai/api/v2/language/models/free"));
+});
+
+test("R2 one model per documented entry keyed by its raw slug; creator from slug else null; absent fields null", async () => {
+  const rows = [
+    { slug: "with-slug", name: "A", model_creator: { id: "1", name: "Maker", slug: "maker" } },
+    { slug: "no-slug", name: "B", model_creator: { id: "2", name: "Other" } },
+    { slug: "bare-low", name: "C" }
+  ];
+  const result = await documentedResult(rows);
+  assert.equal(result.models.filter(model => model.slug === "with-slug").length, 1);
+  assert.equal(bySlug(result, "with-slug").creator, "maker");
+  assert.equal(bySlug(result, "no-slug").creator, null);
+  assert.equal(bySlug(result, "bare-low").creator, null);
+  const model = bySlug(result, "with-slug");
+  for (const field of ["intelligenceIndex", "codingIndex", "agenticIndex", "gpqa", "hle", "costPerTask", "endToEndSeconds", "outputTokensPerSecond", "priceInputPerMTok"]) {
+    assert.equal(model[field], null, field);
+  }
+});
+
+test("R3 output speed is the median when numeric, else the v3 mean, else null", async () => {
+  const rows = [
+    { slug: "median", performance: { median_output_tokens_per_second: 80 }, performance_v3: { mean_output_tokens_per_second: 70 } },
+    { slug: "v3", performance: { median_output_tokens_per_second: null }, performance_v3: { mean_output_tokens_per_second: 70 } },
+    { slug: "v3-only", performance_v3: { mean_output_tokens_per_second: 65 } },
+    { slug: "none", performance: { median_output_tokens_per_second: null }, performance_v3: null }
+  ];
+  const result = await documentedResult(rows);
+  assert.equal(bySlug(result, "median").outputTokensPerSecond, 80);
+  assert.equal(bySlug(result, "v3").outputTokensPerSecond, 70);
+  assert.equal(bySlug(result, "v3-only").outputTokensPerSecond, 65);
+  assert.equal(bySlug(result, "none").outputTokensPerSecond, null);
+});
+
+test("R4 a snapshot fetched less than 6 hours ago is returned with no request", async () => {
+  assert.equal(SNAPSHOT_FRESH_MS, 6 * 3_600_000);
+  const homeDir = await tempHome();
+  const fetchedAt = hoursAgo(5);
+  await seedCache(homeDir, { fetchedAt, models: [{ slug: "kept" }] });
+  const result = await readArtificialAnalysisModels({ homeDir, fetchImpl: async () => { throw new Error("must not fetch"); } });
+  assert.equal(result.status, "cached");
+  assert.equal(result.fetchedAt, fetchedAt);
+  assert.equal(result.age, "5h");
+  assert.equal(result.error, null);
+  assert.equal(result.models[0].slug, "kept");
+  // A snapshot older than the window is refreshed.
+  await seedCache(homeDir, { fetchedAt: hoursAgo(7), models: [{ slug: "kept" }] });
+  const refreshed = await readArtificialAnalysisModels({ homeDir, fetchImpl: async () => fakeResponse({ data: [variant("fresh", 1)] }) });
+  assert.equal(refreshed.status, "live");
+});
+
+test("R5 a failed fetch records the attempt, keeps the snapshot and pauses requests for 1 hour", async () => {
+  assert.equal(FAILED_ATTEMPT_PAUSE_MS, 3_600_000);
+  const key = process.env.ARTIFICIAL_ANALYSIS_API_KEY;
+  const homeDir = await tempHome();
+  const fetchedAt = hoursAgo(7);
+  await seedCache(homeDir, { fetchedAt, models: [{ slug: "kept" }] });
+  let calls = 0;
+  const failing = status => async () => { calls++; return fakeResponse({ error: key }, false, status); };
+  const first = await readArtificialAnalysisModels({ homeDir, fetchImpl: failing(429) });
+  assert.equal(first.status, "cached");
+  assert.match(first.error, /429/);
+  const file = await readCacheFile(homeDir);
+  assert.equal(file.fetchedAt, fetchedAt);
+  assert.equal(file.models[0].slug, "kept");
+  assert.ok(Number.isFinite(Date.parse(file.lastAttemptAt)));
+  assert.ok(!JSON.stringify(file).includes(key));
+  const second = await readArtificialAnalysisModels({ homeDir, fetchImpl: failing(429) });
+  assert.equal(calls, 1);
+  assert.equal(second.status, "cached");
+  assert.equal(second.error, first.error);
+  assert.equal(second.models[0].slug, "kept");
+  // After the pause the reader asks again.
+  await seedCache(homeDir, { ...file, lastAttemptAt: hoursAgo(1.1) });
+  await readArtificialAnalysisModels({ homeDir, fetchImpl: failing(429) });
+  assert.equal(calls, 2);
+});
+
+test("R5 a failed first fetch with no snapshot writes only the attempt time and pauses with unknown", async () => {
+  const homeDir = await tempHome();
+  let calls = 0;
+  const failing = async () => { calls++; return fakeResponse({}, false, 410); };
+  const first = await readArtificialAnalysisModels({ homeDir, fetchImpl: failing });
+  assert.equal(first.status, "unknown");
+  assert.match(first.error, /410/);
+  const file = await readCacheFile(homeDir);
+  assert.deepEqual(Object.keys(file).filter(name => name !== "lastError"), ["lastAttemptAt"]);
+  const second = await readArtificialAnalysisModels({ homeDir, fetchImpl: failing });
+  assert.equal(calls, 1);
+  assert.equal(second.status, "unknown");
+  assert.equal(second.error, first.error);
+});
+
+test("R5 the no-write dependencies still work after a failure", async () => {
+  const homeDir = await tempHome();
+  const noWrite = { mkdir: async () => {}, writeAtomicJson: async () => {} };
+  const result = await readArtificialAnalysisModels({ homeDir, ...noWrite, fetchImpl: async () => fakeResponse({}, false, 403) });
+  assert.equal(result.status, "unknown");
+  assert.match(result.error, /403/);
+});
+
+test("R7 a live fetch names the documented endpoint as its source", async () => {
+  const result = await documentedResult([variant("m", 1)]);
+  assert.equal(result.status, "live");
+  assert.match(result.source, /language\/models\/free/);
+  assert.ok(!/data\/llms/.test(result.source));
+});
+
+test("regression: with no key nothing is requested and a stale snapshot is still returned as cached", async () => {
+  const homeDir = await tempHome();
+  delete process.env.ARTIFICIAL_ANALYSIS_API_KEY;
+  await seedCache(homeDir, { fetchedAt: hoursAgo(30), models: [{ slug: "kept" }] });
+  const result = await readArtificialAnalysisModels({ homeDir, env: {}, fetchImpl: async () => { throw new Error("must not fetch"); } });
+  assert.equal(result.status, "cached");
+  assert.match(result.error, /no API key/);
+  assert.equal(result.models[0].slug, "kept");
 });

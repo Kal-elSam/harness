@@ -1,20 +1,26 @@
-// Real per-model benchmark scores from Artificial Analysis's official Data
-// API (verified live against https://artificialanalysis.ai/api/v2/data/llms/models
-// — not scraped from their leaderboard website, which has no stable JSON
-// endpoint). Fails closed like every other observability probe: no API key
-// or a failed fetch never fabricates a score, it falls back to the last
-// successfully cached snapshot (marked "cached", with its real age) or
-// "unknown" if there's no cache either.
+// Per-model data from Artificial Analysis's documented free endpoint
+// (https://artificialanalysis.ai/api/v2/language/models/free). The free shape
+// carries no per-benchmark scores; fields it does not carry stay null. Fails
+// closed like every other observability probe: no API key or a failed fetch
+// never fabricates a score, it falls back to the last successfully cached
+// snapshot (marked "cached", with its real age) or "unknown" if there's no
+// cache either.
+//
+// Request budget (documented free limit: 100 requests per 24 hours): a
+// snapshot younger than SNAPSHOT_FRESH_MS is reused without a request, and
+// after a failed fetch no new request is made for FAILED_ATTEMPT_PAUSE_MS.
+// Both gates live in the cache file, so they hold across processes.
 
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { harnessHomePaths } from "../paths.js";
 import { writeAtomicJson } from "../runtime/write-atomic-json.js";
-import { AA_MODELS_URL, redact, resolveArtificialAnalysisKey } from "./artificial-analysis-key.js";
+import { AA_FREE_MODELS_URL, redact, resolveArtificialAnalysisKey } from "./artificial-analysis-key.js";
 
-export const SOURCE = "artificial-analysis api v2 (data/llms/models)";
-const API_URL = AA_MODELS_URL;
-const DOCUMENTED_URL = "https://artificialanalysis.ai/api/v2/language/models/free";
+export const SOURCE = "artificial-analysis api v2 (language/models/free)";
+export const SNAPSHOT_FRESH_MS = 6 * 3_600_000;
+export const FAILED_ATTEMPT_PAUSE_MS = 3_600_000;
+const DOCUMENTED_URL = AA_FREE_MODELS_URL;
 const DEFAULT_TIMEOUT_MS = 8000;
 
 function normalizeModel(entry) {
@@ -55,7 +61,10 @@ function normalizeModel(entry) {
     // never blended into a single invented composite.
     priceInputPerMTok: entry.pricing?.price_1m_input_tokens ?? null,
     priceOutputPerMTok: entry.pricing?.price_1m_output_tokens ?? null,
-    outputTokensPerSecond: entry.performance?.median_output_tokens_per_second ?? entry.median_output_tokens_per_second ?? null
+    // Median when numeric, else the v3 mean (the median fields return null from 10 December 2026).
+    outputTokensPerSecond: finiteCost(entry.performance?.median_output_tokens_per_second)
+      ?? finiteCost(entry.performance_v3?.mean_output_tokens_per_second)
+      ?? null
   };
 }
 
@@ -68,15 +77,20 @@ function ageLabel(fetchedAtIso) {
   return `${Math.round(hours / 24)}d`;
 }
 
+// The file holds the last good snapshot ({ fetchedAt, models }) and, after a
+// failed fetch, { lastAttemptAt, lastError }. A file with no snapshot yet may
+// hold only the attempt. Unreadable or malformed content reads as empty.
 async function readCache(homeDir, deps) {
   const read = deps.readFile ?? readFile;
   try {
-    const raw = await read(harnessHomePaths(homeDir).modelIntelligencePath, "utf8");
-    const doc = JSON.parse(raw);
-    if (!Array.isArray(doc?.models) || typeof doc.fetchedAt !== "string") return null;
-    return doc;
+    const doc = JSON.parse(await read(harnessHomePaths(homeDir).modelIntelligencePath, "utf8"));
+    const snapshot = Array.isArray(doc?.models) && typeof doc.fetchedAt === "string"
+      ? { fetchedAt: doc.fetchedAt, models: doc.models } : null;
+    const attempt = typeof doc?.lastAttemptAt === "string" && Number.isFinite(Date.parse(doc.lastAttemptAt))
+      ? { at: doc.lastAttemptAt, error: typeof doc.lastError === "string" ? doc.lastError : "artificial analysis fetch failed" } : null;
+    return { snapshot, attempt };
   } catch {
-    return null;
+    return { snapshot: null, attempt: null };
   }
 }
 
@@ -88,9 +102,15 @@ async function writeCache(homeDir, doc, deps) {
   await writeJson(path, doc);
 }
 
-function fromCache(cache, error) {
-  if (!cache) return { status: "unknown", source: SOURCE, fetchedAt: null, age: null, models: [], error };
-  return { status: "cached", source: SOURCE, fetchedAt: cache.fetchedAt, age: ageLabel(cache.fetchedAt), models: cache.models, error };
+function fromCache(snapshot, error) {
+  if (!snapshot) return { status: "unknown", source: SOURCE, fetchedAt: null, age: null, models: [], error };
+  return { status: "cached", source: SOURCE, fetchedAt: snapshot.fetchedAt, age: ageLabel(snapshot.fetchedAt), models: snapshot.models, error };
+}
+
+// True when the timestamp lies in the past by less than windowMs.
+function within(iso, windowMs) {
+  const elapsed = Date.now() - Date.parse(iso);
+  return elapsed >= 0 && elapsed < windowMs;
 }
 
 const finiteCost = value => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
@@ -141,8 +161,11 @@ export async function readArtificialAnalysisModels({
   homeDir, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, ...deps
 } = {}) {
   const { key: apiKey } = await resolveArtificialAnalysisKey({ homeDir, env: deps.env ?? process.env });
-  const cached = async error => redact(fromCache(await readCache(homeDir, deps), error), apiKey);
+  const { snapshot, attempt } = await readCache(homeDir, deps);
+  const cached = error => redact(fromCache(snapshot, error), apiKey);
   if (!apiKey) return cached("no API key configured (add your own with: kairo aa-key set); data is unavailable or cached, never current");
+  if (snapshot && within(snapshot.fetchedAt, SNAPSHOT_FRESH_MS)) return cached(null);
+  if (attempt && within(attempt.at, FAILED_ATTEMPT_PAUSE_MS)) return cached(attempt.error);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const request = async url => {
@@ -174,23 +197,18 @@ export async function readArtificialAnalysisModels({
     return entries;
   };
   try {
-    // One legacy request plus each documented page once per caller refresh.
-    // No retries: preserve the free tier's limited daily request budget.
-    const [legacy, extra] = await Promise.allSettled([request(API_URL), documented()]);
-    if (legacy.status === "rejected") throw legacy.reason;
-    if (extra.status === "rejected") {
-      const fallback = await cached(extra.reason?.message ?? "artificial analysis fetch failed");
-      if (fallback.status === "cached") return fallback;
-      // Legacy-only remains useful when no documented snapshot exists.
-      return redact({ ...fallback, status: "live", fetchedAt: new Date().toISOString(), age: "<1h",
-        models: legacy.value.data.map(normalizeModel) }, apiKey);
-    }
-    const models = redact(mergeDocumented(legacy.value.data.map(normalizeModel), extra.value), apiKey);
+    // Each documented page once per refresh. No retries: preserve the free tier's
+    // limited daily request budget.
+    const entries = await documented();
+    const models = redact(mergeDocumented(entries.map(normalizeModel), entries), apiKey);
     const fetchedAt = new Date().toISOString();
     await writeCache(homeDir, { fetchedAt, models }, deps).catch(() => {});
     return { status: "live", source: SOURCE, fetchedAt, age: "<1h", models, error: null };
   } catch (error) {
-    return cached(redact(error?.message ?? "artificial analysis fetch failed", apiKey));
+    const message = redact(error?.message ?? "artificial analysis fetch failed", apiKey);
+    // Record the attempt without losing the last good snapshot. The error text is redacted: the key never reaches the file.
+    await writeCache(homeDir, { ...(snapshot ?? {}), lastAttemptAt: new Date().toISOString(), lastError: message }, deps).catch(() => {});
+    return cached(message);
   } finally {
     clearTimeout(timer);
   }

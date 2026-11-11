@@ -162,7 +162,7 @@ kairo aa-key remove
 
 The `ARTIFICIAL_ANALYSIS_API_KEY` environment variable still works and takes priority when it holds a well-formed key. Without any key, Kairo uses its last cached snapshot (shown with its age) or reports `unknown` if no valid snapshot exists. It never invents Artificial Analysis scores. Details: [docs/artificial-analysis.md](docs/artificial-analysis.md).
 
-The free API is limited to **1,000 requests per day**. Create your own key and check the access terms in the [Artificial Analysis API documentation](https://artificialanalysis.ai/api-reference).
+Kairo reads the free Artificial Analysis endpoint. Its documented limit is 100 requests per 24 hours (see the [Artificial Analysis API documentation](https://artificialanalysis.ai/api-reference)). To stay inside it, Kairo reuses its local snapshot for 6 hours and makes no new request for 1 hour after a failed one. The free endpoint carries no per-benchmark scores. Create your own key and check the access terms in the documentation.
 
 ## Day-to-day commands
 

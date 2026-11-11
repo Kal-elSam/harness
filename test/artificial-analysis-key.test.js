@@ -9,7 +9,9 @@ import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, wri
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { realpathSync as fsp_realpathSync } from "node:fs";
+import * as keyModule from "../src/global/observability/artificial-analysis-key.js";
 import {
+  AA_FREE_MODELS_URL,
   AA_KEY_ENV,
   AaKeyError,
   aaKeyPaths,
@@ -975,4 +977,23 @@ test("A2 oversized standard input is refused without echoing it and without read
   assert.ok(produced < 1000, `stopped reading early (read ${produced} chunks)`);
   const ok = await readKeyFromInput({ stdin: Readable.from([`\n\n${FAKE}\n`]) });
   assert.equal(ok, FAKE);
+});
+
+test("R6 check sends its single request to page 1 of the documented endpoint and accepts a data array", async () => {
+  const homeDir = await tempHome();
+  const calls = [];
+  const result = await checkKey({ homeDir, env: { [AA_KEY_ENV]: KEY }, fetchImpl: async (url, init) => { calls.push({ url, init }); return response(200, { data: [] }); } });
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(AA_FREE_MODELS_URL, "https://artificialanalysis.ai/api/v2/language/models/free");
+  const url = new URL(calls[0].url);
+  assert.equal(url.origin + url.pathname, AA_FREE_MODELS_URL);
+  assert.equal(url.searchParams.get("page") ?? "1", "1");
+  assert.equal(calls[0].init.redirect, "manual");
+  const bad = await checkKey({ homeDir, env: { [AA_KEY_ENV]: KEY }, fetchImpl: async () => response(200, { data: {} }) });
+  assert.equal(bad.kind, "unexpected");
+});
+
+test("R6 the legacy models URL constant is gone", () => {
+  assert.equal("AA_MODELS_URL" in keyModule, false);
 });

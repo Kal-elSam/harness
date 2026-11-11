@@ -31,11 +31,20 @@ kairo aa-key set        # hidden prompt on a terminal
 
 - no key configured
 - rejected by the service (HTTP 401 unauthorized, or 403 forbidden)
-- rate limited (HTTP 429; the free API has a daily request limit)
+- rate limited (HTTP 429; the free API has a daily request limit of 100 requests per 24 hours)
 - service or network unavailable
 - unexpected answer (this includes any HTTP redirect: Kairo sends the key only to the fixed HTTPS host `artificialanalysis.ai`, never follows a redirect, and reports it as an unexpected answer)
 
 `remove` deletes the file, says when there was none, and reminds you if `ARTIFICIAL_ANALYSIS_API_KEY` is still set.
+
+## Data source and request budget
+
+Kairo reads the documented free endpoint, `GET https://artificialanalysis.ai/api/v2/language/models/free`, one page at a time. `kairo aa-key check` sends one request to page 1 of the same endpoint.
+
+- The documented free limit is 100 requests per 24 hours, according to the Artificial Analysis documentation.
+- Kairo reuses its local snapshot for 6 hours. While the snapshot is younger than that, it makes no request.
+- After a failed request (for example HTTP 401, 403, 429 or 410, a timeout or an invalid page list), Kairo makes no new request for 1 hour. During that hour it returns the cached snapshot, or `unknown` when there is none, with the same error text. The attempt time is stored in the snapshot file, never the key.
+- The free endpoint carries no per-benchmark scores (such as GPQA or HLE). Those fields stay empty, and Kairo does not invent them.
 
 ## Where it is stored and how it is protected
 
