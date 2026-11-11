@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { existsSync, unlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SDD_SKILL_IDS } from "../src/global/integrations/sdd-destinations.js";
 
@@ -79,7 +79,13 @@ const PUBLISHED_DOCS = [
   "docs/getting-started.md",
   "docs/existing-setups.md",
   "docs/context-diagnosis.md",
-  "docs/artificial-analysis.md"
+  "docs/artificial-analysis.md",
+  "docs/intelligence.md",
+  "docs/gentle-companion.md",
+  "docs/mcp-per-project.md",
+  "docs/kairo-pane.md",
+  "docs/context-budget.md",
+  "docs/mcp.md"
 ];
 
 const SECRET_STORE_NAME = /^(\.env(\..*)?|\.npmrc|\.netrc|id_rsa.*|id_ed25519.*|credentials(\..*)?|secrets?\.(json|ya?ml|env|txt|toml)|.*secret-store.*)$/i;
@@ -90,14 +96,14 @@ function packedPaths() {
   return files.map((entry) => entry.path);
 }
 
-test("packed tarball publishes exactly the six CLI-referenced documents under docs/", () => {
+test("packed tarball publishes exactly the twelve linked guides under docs/", () => {
   const paths = packedPaths();
   const docsEntries = paths.filter((path) => path.startsWith("docs/")).sort();
 
   for (const doc of PUBLISHED_DOCS) {
     assert.ok(paths.includes(doc), `missing ${doc} in the packed package`);
   }
-  assert.deepEqual(docsEntries, [...PUBLISHED_DOCS].sort(), "docs/ must contain only the six published documents");
+  assert.deepEqual(docsEntries, [...PUBLISHED_DOCS].sort(), "docs/ must contain only the twelve published guides");
 });
 
 test("packed tarball excludes internal, private and secret-shaped paths", () => {
@@ -115,4 +121,41 @@ test("packed tarball excludes internal, private and secret-shaped paths", () => 
   });
 
   assert.deepEqual(offenders, [], `forbidden paths in the packed package: ${offenders.join(", ")}`);
+});
+
+test("packed tarball excludes scripts/fixtures and test files", () => {
+  const offenders = packedPaths().filter((path) => path.startsWith("scripts/fixtures") || path.startsWith("test/"));
+
+  assert.deepEqual(offenders, [], `scripts/fixtures and test files must not ship: ${offenders.join(", ")}`);
+});
+
+test("every relative link in every published markdown file resolves to a published file", () => {
+  const paths = packedPaths();
+  const published = new Set(paths);
+  const unresolved = [];
+
+  for (const file of paths.filter((path) => path.endsWith(".md"))) {
+    const text = readFileSync(join(packageRoot, file), "utf8").replace(/```[\s\S]*?```/g, "");
+    const linkPattern = /\]\(([^)\s]+)\)|^\[[^\]]+\]:\s*(\S+)/gm;
+    let match;
+    while ((match = linkPattern.exec(text))) {
+      const link = match[1] ?? match[2];
+      if (/^([a-z][a-z0-9+.-]*:|#|\/\/)/i.test(link)) continue;
+      const target = normalize(join(dirname(file), link.split("#")[0]));
+      if (!published.has(target)) unresolved.push(`${file} -> ${link}`);
+    }
+  }
+
+  assert.deepEqual(unresolved, [], `unpublished relative link targets:\n${unresolved.join("\n")}`);
+});
+
+test("every declared dependency is imported by shipped code", () => {
+  const { dependencies } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
+  const sources = packedPaths()
+    .filter((path) => /^(bin|src)\/.*\.(js|mjs|cjs)$/.test(path))
+    .map((path) => readFileSync(join(packageRoot, path), "utf8"))
+    .join("\n");
+  const unused = Object.keys(dependencies).filter((name) => !sources.includes(`"${name}`) && !sources.includes(`'${name}`));
+
+  assert.deepEqual(unused, [], `declared but never imported: ${unused.join(", ")}`);
 });

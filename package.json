@@ -23,6 +23,7 @@
     "bin",
     "src",
     "scripts",
+    "!scripts/fixtures",
     "repo-template",
     "global-template",
     "prompts",
@@ -94,7 +95,6 @@
   "dependencies": {
     "@clack/prompts": "^1.7.0",
     "@modelcontextprotocol/server": "2.0.0",
-    "ansi-escapes": "^7.3.0",
     "zod": "4.4.3"
   }
 }
