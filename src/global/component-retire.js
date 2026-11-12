@@ -123,7 +123,8 @@ export async function planSddRetirement({ homeDir, packageName, packageRoot = nu
       ? { id: RETIRABLE, action: "remove", reason: "Leaves the saved component list so sync no longer selects it." }
       : { id: RETIRABLE, action: "already-absent", reason: "Not in the saved component list." },
     blocks, files, assets,
-    hasWork: inState || blocks.length > 0 || deletions.length > 0 || stateCleanup
+    // Kept entries are informational: only what will actually change counts as work.
+    hasWork: inState || blocks.some((entry) => entry.action === "rewrite") || deletions.length > 0 || stateCleanup
   };
 }
 
@@ -226,6 +227,9 @@ export async function retireComponent({
     if (entry.action === SDD_RETIRE_ACTIONS.DELETE) {
       const result = await deleteOwnedResource(entry, { homeDir, deleteFile });
       if (result.outcome === "failed") fail(entry.relPath, result.error);
+      else if (result.outcome === SDD_RETIRE_ACTIONS.KEPT_MODIFIED) {
+        fail(entry.relPath, `File changed after the plan was computed and was kept (${result.reason}).`);
+      }
       gone = result.outcome === "deleted";
     }
     // A path kept because it is adopted leaves the tracked files too, so no later run can delete it.
