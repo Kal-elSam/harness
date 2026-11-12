@@ -9,6 +9,7 @@ import {
   describeInstallEffects,
   describeSddOperations,
   describeSyncRecords,
+  syncPlanBlocked,
   formatSddConflictNotice,
   installGlobalHarness,
   installRecoveryLines,
@@ -402,7 +403,11 @@ function buildSyncJsonExtras(outcome) {
 function buildSyncSddExtras(outcome) {
   if (outcome.action !== "plan" && outcome.action !== "repaired") return {};
   const operations = describeSddOperations(outcome.result, resolveHomeDir());
-  return { ...(operations ? { sdd: operations } : {}), records: describeSyncRecords(outcome.result) };
+  return {
+    ...(operations ? { sdd: operations } : {}),
+    records: describeSyncRecords(outcome.result),
+    ...(syncPlanBlocked(outcome.result) ? { blocked: true } : {})
+  };
 }
 
 function printStatusReport(report) {
@@ -450,16 +455,16 @@ function printStatusReport(report) {
   console.log(`Next: ${report.nextAction}`);
 }
 
-function formatSddCounts(summary, dryRun, files) {
+function formatSddCounts(summary, dryRun, files, kept = summary.conflict) {
   if (dryRun) return `create ${summary.create}, update ${summary.update}, conflict kept ${summary.conflict}, unchanged ${summary.noop}`;
   const done = (action) => files.filter((file) => file.action === action && file.outcome === "applied").length;
-  return `created ${done("create")}, updated ${done("update")}, kept by conflict ${summary.conflict}, unchanged ${summary.noop}`;
+  return `created ${done("create")}, updated ${done("update")}, kept by conflict ${kept}, unchanged ${summary.noop}`;
 }
 
 function printSyncSddOperations(result, { dryRun, homeDir }) {
   const operations = describeSddOperations(result, homeDir);
   if (operations && operations.files.length > 0) {
-    console.log(`  SDD operations (sdd-core${dryRun ? ", planned" : ""}): ${formatSddCounts(operations.summary, dryRun, operations.files)}`);
+    console.log(`  SDD operations (sdd-core${dryRun ? ", planned" : ""}): ${formatSddCounts(operations.summary, dryRun, operations.files, operations.conflicts.length)}`);
   }
   for (const file of operations?.files ?? []) {
     const label = dryRun || file.outcome === "applied"
@@ -468,6 +473,9 @@ function printSyncSddOperations(result, { dryRun, homeDir }) {
     console.log(`    - [${label.toUpperCase()}] ${file.path}${file.action === "conflict" ? " (kept unmodified)" : ""}`);
   }
   if (operations?.receipt) console.log(`  SDD receipt: ~/${operations.receipt}`);
+  if (dryRun && syncPlanBlocked(result)) {
+    console.log("  Plan blocked: sync --yes would stop on the component link conflict above before it writes any managed file, state or receipt.");
+  }
   const records = describeSyncRecords(result).map((record) => `~/${record}`);
   console.log(`  ${dryRun ? "Records the applied run will write" : "Records written"}: ${records.join(", ")}`);
   const notice = formatSddConflictNotice(result, homeDir, { dryRun });
@@ -866,6 +874,13 @@ export async function runGlobalDiff({
   return report;
 }
 
+function printKeptConflicts(report) {
+  if (!(report.kept?.length > 0)) return;
+  console.log("Kept unmodified because of a conflict:");
+  for (const entry of report.kept) console.log(`  - ${entry.target} (${entry.reason})`);
+  console.log("");
+}
+
 function printDiffReport(report) {
   console.log(commandHeader("diff — managed content preview (read-only)"));
   console.log(`Home: ${report.homeDir}`);
@@ -880,6 +895,7 @@ function printDiffReport(report) {
   if (!report.hasChanges) {
     console.log("Managed changes: none");
     console.log("");
+    printKeptConflicts(report);
     if (report.preserved.length > 0) {
       console.log("User-owned preserved content:");
       for (const entry of report.preserved) {
@@ -900,6 +916,7 @@ function printDiffReport(report) {
   }
 
   console.log("");
+  printKeptConflicts(report);
   if (report.preserved.length > 0) {
     console.log("User-owned preserved content (outside managed markers):");
     for (const entry of report.preserved) {

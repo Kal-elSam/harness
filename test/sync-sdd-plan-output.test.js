@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -241,3 +241,78 @@ for (const [name, mutate] of Object.entries(STATES)) {
     if (name !== "clean install") assert.ok(changed.length > 0);
   });
 }
+
+// C1: when the applied run would refuse before it writes anything (a component asset that is a symbolic link), the
+// dry-run says the plan is blocked and names no records. Exit codes are pinned from HEAD before the change: both
+// the dry-run and the applied run exit 1 in this state.
+function linkBlockedHome() {
+  const homeDir = newInstalledHome();
+  STATES["SDD skill folders moved away"](homeDir);
+  const asset = join(homeDir, ".harness", "components", "orchestrator", "orchestrator.md");
+  const outside = join(homeDir, "..", `${dirname(homeDir).split("/").pop()}-mine.md`);
+  writeFileSync(outside, "# my own rules\n");
+  scratch.push(outside);
+  rmSync(asset);
+  symlinkSync(outside, asset);
+  return homeDir;
+}
+
+test("C1: a blocked plan says it is blocked and names only the history line the applied run writes", { skip: process.platform === "win32" }, () => {
+  const dryHome = linkBlockedHome();
+  const applyHome = linkBlockedHome();
+  const before = managedFiles(applyHome);
+
+  const applied = kairo(["sync", "--yes"], applyHome);
+  const text = kairo(["sync", "--dry-run"], dryHome);
+  const jsonRun = kairo(["sync", "--dry-run", "--json"], dryHome);
+  const json = parseJson(jsonRun.stdout);
+
+  assert.equal(applied.exitCode, 1);
+  assert.deepEqual(changedPaths(before, managedFiles(applyHome)), [".harness/history.jsonl"], "the applied run writes the history line and nothing else");
+  assert.match(applied.stdout, /sync failed: component files/);
+  assert.equal(text.exitCode, 1);
+  assert.match(text.stdout, /Plan blocked: sync --yes would stop on the component link conflict above before it writes any managed file, state or receipt/);
+  assert.match(text.stdout, /Records the applied run will write: ~\/\.harness\/history\.jsonl\n/);
+  assert.doesNotMatch(text.stdout, /state\.json|integrations\/sdd-core/);
+  assert.match(text.stdout, /Dry run: nothing was written\./);
+  assert.deepEqual(json.records, [".harness/history.jsonl"]);
+  assert.equal(json.blocked, true);
+  assert.equal(jsonRun.exitCode, 1);
+});
+
+// C4: a file kept by conflict is listed as kept, never counted as a planned change, and `diff` does not advise running
+// sync to apply it. Pending creates and updates still count.
+test("C4: diff lists a kept conflict as kept, reports no planned change and no apply advice", () => {
+  const homeDir = newInstalledHome();
+  STATES["one SDD skill file edited by the user"](homeDir);
+
+  const text = kairo(["diff"], homeDir);
+  const json = parseJson(kairo(["diff", "--json"], homeDir).stdout);
+
+  assert.equal(text.exitCode, 0);
+  assert.equal(json.hasChanges, false);
+  assert.deepEqual(json.changes, []);
+  assert.equal(json.kept.length, 1);
+  assert.equal(json.kept[0].target, SKILL);
+  assert.match(json.kept[0].reason, /User-modified after materialization/);
+  assert.doesNotMatch(text.stdout, /managed change\(s\) planned/);
+  assert.doesNotMatch(text.stdout, /to apply these managed repairs/);
+  assert.doesNotMatch(text.stdout, /Planned managed changes:/);
+  assert.match(text.stdout, new RegExp(`Kept unmodified because of a conflict:\\n  - ${SKILL.replaceAll(".", "\\.")} \\(User-modified after materialization; preserving byte-for-byte\\.\\)\\n`));
+  assert.doesNotMatch(text.stdout, /\.\./);
+  assert.doesNotMatch(json.summary, /managed change\(s\) planned/);
+  assert.doesNotMatch(json.nextAction, /sync/);
+});
+
+test("C4: with the SDD skill folders moved away the 18 creates still count as planned changes", () => {
+  const homeDir = newInstalledHome();
+  STATES["SDD skill folders moved away"](homeDir);
+
+  const json = parseJson(kairo(["diff", "--json"], homeDir).stdout);
+
+  assert.equal(json.hasChanges, true);
+  assert.equal(json.changes.length, 18);
+  assert.equal(json.summary, "18 managed change(s) planned.");
+  assert.equal("kept" in json, false);
+  assert.match(json.nextAction, /to apply these managed repairs/);
+});

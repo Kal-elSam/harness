@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderSetupWizardResult } from "../src/global/clack/setup-wizard.js";
+import { describeSddOperations, formatSddConflictNotice } from "../src/global/global-installer.js";
 
 // Finding 5: an existing SDD file that cannot be installed or updated because of a conflict is kept byte for byte (as
 // before) and is now reported by install, setup, sync and upgrade: the file, that it was kept unmodified, and the two
@@ -154,4 +155,57 @@ test("no warning when nothing is in conflict", () => {
     assert.equal(run.exitCode, 0);
     assert.doesNotMatch(run.stdout, /existing SDD file\(s\)/);
   }
+});
+
+// A file planned as an update and kept by the write-time safety guard: the lifecycle returns no planned conflict, the
+// receipt holds the file with action and outcome "conflict" (the record shape of sdd-apply.js).
+const keptAtWriteTime = (homeDir, { planned = [] } = {}) => ({
+  homeDir,
+  integrations: {
+    sdd: {
+      status: "applied", dryRun: false, partial: false, applied: true,
+      summary: { create: 0, noop: 17, update: 1, conflict: 0 },
+      conflicts: planned,
+      actions: [],
+      receipt: {
+        id: "sdd-2026-11-12T00-00-00-000Z", persisted: true, summary: { create: 0, noop: 17, update: 1, conflict: 0 },
+        files: [{
+          skillId: "sdd-init", relativePath: "SKILL.md", destinationPath: `${homeDir}/${SKILL}`, agentIds: ["cursor"],
+          action: "conflict", reason: "Managed file changed after planning; preserving byte-for-byte.",
+          canonicalHash: "a", skillHash: "b", beforeHash: "c", trackedHash: "d",
+          applied: false, skipped: true, outcome: "conflict"
+        }],
+        conflicts: [{ destinationPath: `${homeDir}/${SKILL}`, reason: "Managed file changed after planning; preserving byte-for-byte." }]
+      }
+    }
+  }
+});
+
+test("an applied run lists a file kept at write time, once, with its home-relative path", () => {
+  const homeDir = "/scratch/home";
+
+  const operations = describeSddOperations(keptAtWriteTime(homeDir), homeDir);
+  assert.deepEqual(operations.conflicts, [{ path: SKILL, reason: "Managed file changed after planning; preserving byte-for-byte." }]);
+
+  const notice = formatSddConflictNotice(keptAtWriteTime(homeDir), homeDir);
+  assertNotice(notice);
+  assert.equal(notice.split(SKILL).length - 1, 1);
+});
+
+test("a file both planned as a conflict and held by the receipt is listed once", () => {
+  const homeDir = "/scratch/home";
+  const planned = [{ destinationPath: `${homeDir}/${SKILL}`, reason: "planned" }];
+
+  const operations = describeSddOperations(keptAtWriteTime(homeDir, { planned }), homeDir);
+
+  assert.deepEqual(operations.conflicts.map((entry) => entry.path), [SKILL]);
+});
+
+test("a dry-run keeps the planned conflict list", () => {
+  const homeDir = "/scratch/home";
+  const result = {
+    integrations: { sdd: { status: "planned", dryRun: true, summary: { create: 0, noop: 18, update: 0, conflict: 0 }, conflicts: [], actions: [], receipt: null } }
+  };
+
+  assert.deepEqual(describeSddOperations(result, homeDir).conflicts, []);
 });

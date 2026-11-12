@@ -271,10 +271,15 @@ export function describeSddOperations(result, homeDir) {
       ...(dryRun ? {} : { outcome: entry.outcome }),
       ...(entry.reason ? { reason: entry.reason } : {})
     }));
-  const conflicts = (sdd.conflicts ?? []).map((entry) => ({
-    path: homeRelative(homeDir, entry.destinationPath),
-    reason: entry.reason ?? null
-  }));
+  // An applied run keeps a file the plan did not flag when the write-time guard finds it changed: the receipt holds
+  // it with outcome "conflict", so the kept list is the planned conflicts plus those files, once each.
+  const keptAtWriteTime = dryRun ? [] : (receipt?.files ?? []).filter((entry) => entry.outcome === "conflict");
+  const conflicts = [];
+  for (const entry of [...(sdd.conflicts ?? []), ...keptAtWriteTime]) {
+    const path = homeRelative(homeDir, entry.destinationPath);
+    if (conflicts.some((kept) => kept.path === path)) continue;
+    conflicts.push({ path, reason: entry.reason ?? null });
+  }
   const summary = { create: 0, noop: 0, update: 0, conflict: 0, ...(sdd.summary ?? receipt?.summary ?? {}) };
   return {
     status: sdd.status,
@@ -286,12 +291,18 @@ export function describeSddOperations(result, homeDir) {
   };
 }
 
+/** True when the applied sync from this state stops on a component link conflict and writes nothing. */
+export const syncPlanBlocked = (result) => result?.integrations?.components?.status === "failed";
+
 /**
  * The records an applied sync writes besides the managed files, as home-relative paths (a trailing slash names a
- * folder): the managed state and the history line always, the SDD receipt and its backups when the run has an SDD
+ * folder): the managed state and the history line always (a run blocked by a link conflict: the history line only), the SDD receipt and its backups when the run has an SDD
  * step, and the harness backups when a managed file is replaced.
  */
 export function describeSyncRecords(result) {
+  // A run blocked by a component link conflict stops before its first write: only its history line is recorded (the
+  // sync command records history for a failed run too), never the state, a receipt or a backup.
+  if (syncPlanBlocked(result)) return [".harness/history.jsonl"];
   const records = [".harness/state.json", ".harness/history.jsonl"];
   if (result?.integrations?.sdd && result.integrations.sdd.status !== "skipped") records.push(".harness/integrations/sdd-core/");
   if ((result?.backups?.length ?? 0) > 0) records.push(".harness/backups/");

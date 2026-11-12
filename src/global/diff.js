@@ -57,16 +57,20 @@ export async function buildDiffReport(homeDir, {
   });
 
   const changes = buildChangesFromPlan(plan);
-  // The pending SDD operations come from the plan the lifecycle already returned, listed like the other changes.
+  // The pending SDD creates and updates come from the plan the lifecycle already returned and count as planned
+  // changes. A file kept by conflict is not a change: it is listed as kept, with its reason.
+  const kept = [];
   for (const file of describeSddOperations(plan, homeDir)?.files ?? []) {
+    if (file.action === "conflict") {
+      kept.push({ target: file.path, reason: file.reason ?? "conflict" });
+      continue;
+    }
     changes.push({
       kind: "sdd_skill",
       action: file.action,
       target: file.path,
       status: "planned",
-      detail: file.action === "conflict"
-        ? `Existing file would be kept unmodified: ${file.reason ?? "conflict"}.`
-        : `SDD skill file would be ${file.action === "create" ? "created" : "updated"} at ~/${file.path}.`
+      detail: `SDD skill file would be ${file.action === "create" ? "created" : "updated"} at ~/${file.path}.`
     });
   }
   const preserved = await collectPreservedForChanges(homeDir, plan);
@@ -86,6 +90,21 @@ export async function buildDiffReport(homeDir, {
       nextAction: `Remove or replace the link by hand (${LINK_RESOLUTION}), then run "${formatCliCommand("sync")}".`,
       changes,
       conflicts,
+      ...(kept.length > 0 ? { kept } : {}),
+      preserved
+    };
+  }
+
+  if (changes.length === 0 && kept.length > 0) {
+    return {
+      homeDir,
+      installed: true,
+      status: "clean",
+      hasChanges: false,
+      summary: `No managed changes planned. ${kept.length} existing SDD file(s) would be kept unmodified because of a conflict.`,
+      nextAction: `Inspect them with "${formatCliCommand("components verify sdd-core")}"; "${formatCliCommand("components configure sdd-core --overwrite-conflicts")}" replaces them after a backup.`,
+      changes,
+      kept,
       preserved
     };
   }
@@ -98,6 +117,7 @@ export async function buildDiffReport(homeDir, {
     summary: `${changes.length} managed change(s) planned.`,
     nextAction: `Run "${formatCliCommand("sync")}" to apply these managed repairs.`,
     changes,
+    ...(kept.length > 0 ? { kept } : {}),
     preserved
   };
 }
@@ -258,6 +278,7 @@ export function buildDiffJson(report, { cliVersion = null } = {}) {
     summary: report.summary,
     nextAction: report.nextAction,
     changes: report.changes,
+    ...(report.kept?.length > 0 ? { kept: report.kept } : {}),
     preserved: report.preserved
   };
 }
