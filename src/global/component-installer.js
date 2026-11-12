@@ -119,6 +119,7 @@ export async function installComponentAssets({
   packageRoot, workspaceRoot = null, paths, components, dryRun = false, conflicts = [], written = []
 }) {
   const coreFiles = {};
+  assertTemplateDirsExist(components, { packageRoot, workspaceRoot });
 
   for (const component of components) {
     const installed = await installComponentFiles({
@@ -148,6 +149,7 @@ export async function repairComponentAssets({
   written = []
 }) {
   const coreFiles = { ...state?.coreFiles };
+  assertTemplateDirsExist(components, { packageRoot, workspaceRoot });
   const repaired = [];
   const unchanged = [];
 
@@ -188,6 +190,19 @@ export async function repairComponentAssets({
   return { coreFiles, repaired, unchanged };
 }
 
+/**
+ * Every selected component declares at least one asset file, so its template directory must exist. Checked for all
+ * components before the first write: a missing directory fails the run instead of recording a component with no files.
+ */
+function assertTemplateDirsExist(components, { packageRoot, workspaceRoot }) {
+  for (const component of components) {
+    const templateDir = resolveComponentTemplateDir(component, { packageRoot, workspaceRoot });
+    if (!existsSync(templateDir)) {
+      throw new Error(`Component "${component.id}" template directory is missing: ${templateDir}`);
+    }
+  }
+}
+
 async function installComponentFiles({
   packageRoot,
   workspaceRoot,
@@ -200,8 +215,6 @@ async function installComponentFiles({
 }) {
   const templateDir = resolveComponentTemplateDir(component, { packageRoot, workspaceRoot });
   const coreFiles = {};
-
-  if (!existsSync(templateDir)) return coreFiles;
 
   // A symbolic link is never written, replaced or followed: the whole component stays as it is.
   const links = await findComponentLinks(paths.root, component);

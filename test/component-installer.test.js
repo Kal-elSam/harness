@@ -54,6 +54,38 @@ test("explicit sdd-core install includes sdd-core assets and state", async () =>
   assert.equal(result.sessionRefreshRequired, true);
 });
 
+test("default install with a valid package root writes the orchestrator files and no sdd-core files", async () => {
+  const homeDir = await createFakeHome();
+  const paths = harnessHomePaths(homeDir);
+
+  const result = await installGlobalHarness({ ...baseOptions, homeDir });
+
+  assert.deepEqual(result.components, ["orchestrator"]);
+  assert.ok(result.coreFiles.includes("components/orchestrator/orchestrator.md"));
+  assert.ok(existsSync(join(paths.root, "components", "orchestrator", "orchestrator.md")));
+  assert.equal(existsSync(join(paths.root, "components", "sdd-core")), false);
+  const state = await readGlobalState(paths.statePath);
+  assert.deepEqual(state.components.map((entry) => entry.id), ["orchestrator"]);
+});
+
+test("default install fails and writes nothing when the bundled template directory of a selected component is missing", async () => {
+  const homeDir = await createFakeHome();
+  const paths = harnessHomePaths(homeDir);
+  const missingRoot = join(homeDir, "missing-package-root");
+
+  await assert.rejects(
+    installGlobalHarness({ ...baseOptions, packageRoot: missingRoot, homeDir }),
+    (error) => {
+      assert.match(error.message, /orchestrator/);
+      assert.ok(error.message.includes(join(missingRoot, "global-template", "components", "orchestrator")));
+      return true;
+    }
+  );
+
+  assert.equal(existsSync(join(paths.root, "components")), false);
+  assert.equal(existsSync(paths.statePath), false);
+});
+
 test("--no-default-components installs only core plumbing", async () => {
   const homeDir = await createFakeHome();
   const paths = harnessHomePaths(homeDir);
