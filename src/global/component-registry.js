@@ -73,9 +73,15 @@ export function validateComponentIds(ids, { workspaceRoot = null } = {}) {
   return ids.map((id) => resolveComponent(id, { workspaceRoot }).id);
 }
 
+/**
+ * The components an install or setup applies. An explicit selection (`components`, `noDefaultComponents`) is honored
+ * as given. Without one, an existing install keeps its saved selection exactly (`savedComponentIds`, read from the
+ * saved state by `readSavedComponentIds`); the catalog defaults apply only when there is no saved state.
+ */
 export function resolveTargetComponents({
   components = null,
   noDefaultComponents = false,
+  savedComponentIds = null,
   workspaceRoot = null
 } = {}) {
   if (components != null) {
@@ -83,6 +89,8 @@ export function resolveTargetComponents({
   }
 
   if (noDefaultComponents) return [];
+
+  if (savedComponentIds != null) return resolveComponentClosure(savedComponentIds, { workspaceRoot });
 
   return resolveComponentClosure(DEFAULT_COMPONENT_IDS, { workspaceRoot });
 }

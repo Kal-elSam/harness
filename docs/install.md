@@ -110,6 +110,11 @@ kairo setup --yes
 After `install.sh --yes`, verify health with `kairo status`, repair drift with `kairo sync`,
 and preview upgrades with `kairo upgrade --dry-run`.
 
+### Reinstalling
+
+`kairo install` and `kairo setup` without `--components` or `--no-default-components` keep the components saved by an
+existing install (the default, orchestrator only, applies to a new install). Pass a selection to change them.
+
 ### Version and updates
 
 ```bash

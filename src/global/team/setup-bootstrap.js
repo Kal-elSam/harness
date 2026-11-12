@@ -190,10 +190,14 @@ async function runGuidedSetup({ options, deps, homeDir, env, projectRoot, cwd, a
     // Every later step is decided from the confirmed selection, before the apply can create any host directory.
     const decision = decide(runOptions, selected);
     // The same read-only preview the wizard shows: it supplies the configuration files whose content is compared after a failed apply.
-    const preview = await buildSetupPreview({
+    const dryPreview = await buildSetupPreview({
       homeDir, workspaceRoot: cwd, packageRoot: deps.packageRoot, packageName: deps.manifest?.name, cliVersion: deps.manifest?.version,
       agents: selected, components: options.components ?? undefined, noDefaultComponents: options.noDefaultComponents === true
     });
+    // Without an explicit selection the plan of the installer holds the components that will be applied: the saved
+    // selection of an existing install, or the catalog defaults.
+    const explicitSelection = options.components != null || options.noDefaultComponents === true;
+    const preview = explicitSelection ? dryPreview : { ...dryPreview, components: dryPreview.plan.components };
     const changes = await planChanges({
       homeDir, projectRoot, cwd, deps, options, env, agents: selected, decision, approved, keyPending: Boolean(pendingKey), filterHosts: true
     });

@@ -1637,6 +1637,11 @@ kairo install             # apply
 kairo install --agents cursor,claude
 ```
 
+Components: without `--components` or `--no-default-components`, `install` and `setup` keep the components of an
+existing install exactly as saved in `~/.harness/state.json` (nothing added, nothing removed, `sdd-core` stays retired
+if it was retired) and the output names them. The catalog defaults apply only on a new install; an explicit selection
+is honored as given.
+
 What it does:
 
 - Detects local agents: `cursor`, `codex`, `opencode`, `claude`. If none are

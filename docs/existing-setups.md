@@ -103,6 +103,11 @@ The preview says what is already current and will be kept, and lists as changes 
 really change. Kairo's own block in your instruction files is replaced and your content around it
 is kept.
 
+`kairo install` and `kairo setup` keep the components of an existing install unless you pass a selection
+(`--components` or `--no-default-components`): with no selection, the saved list in `~/.harness/state.json` is
+applied exactly, nothing added and nothing removed, and the output names it (`Components: ...`). The catalog
+defaults apply only on a new install. An install where `sdd-core` was retired stays without it.
+
 ## Retiring sdd-core
 
 `sdd-core` is no longer part of a default install, but an install made earlier keeps it in its saved

@@ -8,6 +8,7 @@ Historical entries below may reference the legacy `@kal-elsam/harness` package n
 ### Changed
 
 - `sdd-core` is no longer enabled by default: a default install selects the orchestrator only, and `--components orchestrator,sdd-core` still installs it. Existing installs keep their saved component list.
+- `install` and `setup` run without a component selection keep the saved selection of an existing install instead of resetting it to the defaults; the catalog defaults apply only to a new install, and an explicit `--components` or `--no-default-components` is honored as before.
 
 ### Added
 

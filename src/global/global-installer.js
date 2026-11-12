@@ -197,6 +197,28 @@ export function collectInstallFailures(result) {
 }
 
 /**
+ * The component ids saved by an existing install, from the same state read as sync (`getInstalledComponentIds`), or
+ * null when there is no saved state (a new install: the catalog defaults apply). A state that cannot be read counts
+ * as no saved state, as it does for the installer itself.
+ */
+export async function readSavedComponentIds(homeDir) {
+  const state = await readGlobalState(harnessHomePaths(homeDir).statePath);
+  return state ? getInstalledComponentIds(state) : null;
+}
+
+/**
+ * The component ids a plan or preview shows for a selection, as the installer will apply it: an explicit selection as
+ * given, otherwise the saved selection of an existing install, otherwise the catalog defaults (one resolver:
+ * `resolveTargetComponents`). A saved state that cannot be read is left to the installer to report.
+ */
+export async function resolvePlannedComponentIds({ homeDir, components = null, noDefaultComponents = false, workspaceRoot = null }) {
+  if (noDefaultComponents) return [];
+  if (components != null) return components;
+  const savedComponentIds = await readSavedComponentIds(homeDir).catch(() => null);
+  return resolveTargetComponents({ savedComponentIds, workspaceRoot }).map((component) => component.id);
+}
+
+/**
  * Read-only look, before any confirmation is asked, for the component link conflicts a run with this selection
  * would meet (the same scan the installer preflight uses). Returns [] when the selection cannot be resolved: the
  * normal flow reports that. `components` of a sync or upgrade come from the installed state.
@@ -205,7 +227,8 @@ export async function findHarnessLinkConflicts({
   packageRoot, workspaceRoot = null, homeDir, components = null, noDefaultComponents = false
 }) {
   try {
-    const targetComponents = resolveTargetComponents({ components, noDefaultComponents, workspaceRoot });
+    const savedComponentIds = components == null && !noDefaultComponents ? await readSavedComponentIds(homeDir) : null;
+    const targetComponents = resolveTargetComponents({ components, noDefaultComponents, savedComponentIds, workspaceRoot });
     return await findComponentLinkConflicts({
       packageRoot, workspaceRoot, paths: harnessHomePaths(homeDir), components: targetComponents
     });
@@ -401,7 +424,8 @@ export async function installGlobalHarness({
   const paths = harnessHomePaths(homeDir);
   const priorState = await readGlobalState(paths.statePath);
   const timestamp = backupTimestamp();
-  const targetComponents = resolveTargetComponents({ components, noDefaultComponents, workspaceRoot });
+  const savedComponentIds = priorState ? getInstalledComponentIds(priorState) : null;
+  const targetComponents = resolveTargetComponents({ components, noDefaultComponents, savedComponentIds, workspaceRoot });
   const context = buildAdapterContext({
     homeDir,
     packageName,

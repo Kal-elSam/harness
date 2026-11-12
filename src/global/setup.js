@@ -1,6 +1,12 @@
 import { stdin as input, stdout as output } from "node:process";
 import { BRAND, ONBOARDING_COPY } from "./brand/index.js";
-import { collectInstallFailures, findHarnessLinkConflicts, installGlobalHarness } from "./global-installer.js";
+import {
+  collectInstallFailures,
+  findHarnessLinkConflicts,
+  installGlobalHarness,
+  readSavedComponentIds,
+  resolvePlannedComponentIds
+} from "./global-installer.js";
 import {
   assertExplicitApplyConsent,
   createReadlinePrompt,
@@ -93,7 +99,7 @@ export async function runHarnessSetup({
   let pendingKey = null;
 
   if (!useWizard) {
-    printSetupIntro({ homeDir, onboarding });
+    printSetupIntro({ homeDir, onboarding, savedComponentIds: await readSavedComponentIds(homeDir).catch(() => null) });
   }
 
   const setupUiArgs = {
@@ -164,7 +170,7 @@ export async function runHarnessSetup({
       }
 
       const componentsAnswer = (await prompt(
-        `Components to install [${DEFAULT_COMPONENT_IDS.join(",")}] (or "none"): `
+        `Components to install [${(await resolvePlannedComponentIds({ homeDir, workspaceRoot })).join(",")}] (or "none"): `
       )).trim();
 
       if (componentsAnswer.toLowerCase() === "none") {
@@ -185,9 +191,9 @@ export async function runHarnessSetup({
       console.log("");
       printSetupPlanPreview({
         agents: resolveAgentIds(selectedAgents, { homeDir }),
-        components: selectedNoDefaults
-          ? []
-          : (selectedComponents ?? [...DEFAULT_COMPONENT_IDS]),
+        components: await resolvePlannedComponentIds({
+          homeDir, components: selectedComponents, noDefaultComponents: selectedNoDefaults, workspaceRoot
+        }),
         keyLine
       });
 
@@ -222,10 +228,10 @@ export async function runHarnessSetup({
   } else if (!useWizard) {
     printSetupPlanPreview({
       agents: resolveAgentIds(selectedAgents, { homeDir }),
-      components: selectedNoDefaults
-        ? []
-        : (selectedComponents ?? [...DEFAULT_COMPONENT_IDS]),
-    keyLine
+      components: await resolvePlannedComponentIds({
+        homeDir, components: selectedComponents, noDefaultComponents: selectedNoDefaults, workspaceRoot
+      }),
+      keyLine
     });
   }
 
@@ -330,7 +336,7 @@ async function previewComponentConflict({ installArgs, dryRun }) {
   return result;
 }
 
-function printSetupIntro({ homeDir, onboarding = false }) {
+function printSetupIntro({ homeDir, onboarding = false, savedComponentIds = null }) {
   const detected = detectInstalledAdapters({ homeDir });
 
   if (onboarding) {
@@ -344,7 +350,8 @@ function printSetupIntro({ homeDir, onboarding = false }) {
   console.log("");
   console.log(`Detected agents: ${detected.join(", ") || "none"}`);
   console.log(`Supported agents: ${GLOBAL_AGENT_IDS.join(", ")}`);
-  console.log(`Default components: ${DEFAULT_COMPONENT_IDS.join(", ")}`);
+  if (savedComponentIds == null) console.log(`Default components: ${DEFAULT_COMPONENT_IDS.join(", ")}`);
+  else console.log(`Saved components: ${savedComponentIds.join(", ") || "none (core plumbing only)"} (kept unless a selection is passed)`);
   console.log("");
 }
 

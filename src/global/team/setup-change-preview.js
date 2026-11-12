@@ -22,6 +22,7 @@ import { hashBuffer } from '../../hash.js';
 import { buildAdapterContext } from '../adapter-context.js';
 import { resolveTargetAdapters } from '../registry.js';
 import { resolveTargetComponents } from '../component-registry.js';
+import { readSavedComponentIds } from '../global-installer.js';
 import { LINK_RESOLUTION, installComponentAssets } from '../component-installer.js';
 import { harnessHomePaths } from '../paths.js';
 import { readGlobalState } from '../state.js';
@@ -136,7 +137,8 @@ export async function buildSetupChangePreview({
   };
 
   // ---------------------------------------------------------------- managed harness configuration
-  const targetComponents = resolveTargetComponents({ components, noDefaultComponents, workspaceRoot });
+  const savedComponentIds = components == null && !noDefaultComponents ? await readSavedComponentIds(homeDir).catch(() => null) : null;
+  const targetComponents = resolveTargetComponents({ components, noDefaultComponents, savedComponentIds, workspaceRoot });
   const context = buildAdapterContext({
     homeDir, packageName, packageRoot, workspaceRoot, components: targetComponents, dryRun: true, timestamp: TIMESTAMP
   });

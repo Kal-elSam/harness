@@ -600,7 +600,13 @@ async function applyCommandPolicy(command, options) {
 
   const homeDir = resolveHomeDir();
   const rawPolicy = await loadPolicyFile(homeDir);
-  return applyPolicyToOptions(options, rawPolicy);
+  const merged = applyPolicyToOptions(options, rawPolicy);
+  // A policy file that does not declare components must not turn the catalog defaults into an explicit selection:
+  // the run then keeps the saved selection of an existing install.
+  if (!options.componentsExplicit && rawPolicy?.components == null) {
+    return { ...merged, components: options.components, noDefaultComponents: options.noDefaultComponents };
+  }
+  return merged;
 }
 
 async function readPackageManifest() {
