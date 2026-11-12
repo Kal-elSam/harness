@@ -100,6 +100,12 @@ test("migration: retire removes only the sdd-core section, owned skills and asse
   assert.ok(configs.length >= 2);
   const beforeText = Object.fromEntries(configs.map((file) => [file, readFileSync(join(homeDir, file), "utf8")]));
   assert.ok(Object.values(beforeText).every((text) => text.includes("### SDD Core")));
+  const assetRel = ".harness/components/sdd-core/workflow.md";
+  const originals = {
+    ...Object.fromEntries(configs.map((file) => [file, readFileSync(join(homeDir, file))])),
+    [relative(homeDir, skillPath(homeDir, "sdd-init"))]: readFileSync(skillPath(homeDir, "sdd-init")),
+    [assetRel]: readFileSync(join(homeDir, assetRel))
+  };
 
   const result = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, ...base, interactive: false });
 
@@ -131,6 +137,11 @@ test("migration: retire removes only the sdd-core section, owned skills and asse
   assert.ok(existsSync(join(homeDir, ".harness", "components", "orchestrator")));
   assert.ok(result.backups.length >= configs.length + SDD_SKILL_IDS.length * 2);
   for (const backup of result.backups) assert.ok(existsSync(backup), backup);
+  for (const [rel, bytes] of Object.entries(originals)) {
+    const backup = result.backups.find((entry) => entry.endsWith(`/${rel.split("/").join("__")}`));
+    assert.ok(backup, `no backup for ${rel}`);
+    assert.deepEqual(readFileSync(backup), bytes, `backup of ${rel} differs from the original`);
+  }
   const events = (await readHistoryEvents(homeDir, { command: "components retire" })).events;
   assert.equal(events.length, 1);
   assert.equal(events[0].action, "applied");
@@ -526,4 +537,81 @@ test("edited heading: a managed block whose SDD Core heading was edited is kept 
   const rewritten = result.plan.blocks.filter((entry) => entry.action === "rewrite");
   assert.ok(rewritten.length >= 1);
   for (const entry of rewritten) assert.equal(readFileSync(join(homeDir, entry.path), "utf8").includes("### SDD Core"), false);
+});
+
+test("idempotence: a plan that holds only kept entries is a noop, writes nothing and still lists them", async () => {
+  const homeDir = await installedHome();
+  const edited = join(homeDir, ".codex", "AGENTS.md");
+  writeFileSync(edited, readFileSync(edited, "utf8").replace("### SDD Core", "### SDD Kernel"));
+  const first = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, ...base, interactive: false });
+  assert.equal(first.status, "applied");
+  const hashAfterFirst = homeHash(homeDir);
+  const eventsAfterFirst = (await readHistoryEvents(homeDir, { command: "components retire" })).events.length;
+
+  const second = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, ...base, interactive: false });
+  assert.equal(second.status, "noop");
+  assert.equal(second.ok, true);
+  assert.deepEqual(second.backups, []);
+  const kept = second.plan.blocks.filter((entry) => entry.action === "kept");
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].path, ".codex/AGENTS.md");
+  assert.match(kept[0].reason, /heading was not found/);
+
+  const viaCli = await cli({ yes: true }, { homeDir });
+  assert.equal(viaCli.exitCode, 0);
+  assert.match(viaCli.out, /kept\s+\.codex\/AGENTS\.md/);
+  assert.match(viaCli.out, /Nothing to retire/);
+  assert.equal(homeHash(homeDir), hashAfterFirst);
+  assert.equal((await readHistoryEvents(homeDir, { command: "components retire" })).events.length, eventsAfterFirst);
+});
+
+test("idempotence: a state config path outside the registry is listed as kept and the second run is a noop", async () => {
+  const homeDir = await installedHome();
+  const paths = harnessHomePaths(homeDir);
+  const state = await readGlobalState(paths.statePath);
+  const codex = state.adapters.find((adapter) => adapter.id === "codex");
+  await writeGlobalState(paths.statePath, {
+    ...state,
+    adapters: [...state.adapters, { ...codex, id: "not-in-registry", configFile: ".codex/AGENTS.md" }]
+  });
+  const first = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, ...base, interactive: false });
+  assert.equal(first.status, "applied");
+  const hashAfterFirst = homeHash(homeDir);
+  const eventsAfterFirst = (await readHistoryEvents(homeDir, { command: "components retire" })).events.length;
+
+  const second = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, ...base, interactive: false });
+  assert.equal(second.status, "noop");
+  assert.equal(second.ok, true);
+  assert.equal(second.plan.blocks.filter((entry) => entry.action === "kept").length, 1);
+  const viaCli = await cli({ yes: true }, { homeDir });
+  assert.equal(viaCli.exitCode, 0);
+  assert.equal(homeHash(homeDir), hashAfterFirst);
+  assert.equal((await readHistoryEvents(homeDir, { command: "components retire" })).events.length, eventsAfterFirst);
+});
+
+test("partial failure: a file that changed after the plan was computed is reported, kept and tracked, and the run is partial", async () => {
+  const homeDir = await installedHome();
+  const changed = skillPath(homeDir, "sdd-apply");
+  const skipping = async (path, hash, options) => {
+    if (path === changed) return { ok: true, skipped: true, reason: "Created file edited after apply; refusing delete." };
+    const { deleteRegularFileIfHash } = await import("../src/global/integrations/sdd-fs-guard.js");
+    return deleteRegularFileIfHash(path, hash, options);
+  };
+
+  const run = await cli({ yes: true, deleteFile: skipping }, { homeDir });
+  assert.equal(run.exitCode, 1);
+  assert.match(run.out, /partial/i);
+  assert.match(run.out, /\.agents\/skills\/sdd-apply\/SKILL\.md.*changed after the plan/);
+  assert.ok(existsSync(changed));
+  for (const id of SDD_SKILL_IDS.filter((entry) => entry !== "sdd-apply")) assert.equal(existsSync(skillPath(homeDir, id)), false);
+  assert.equal(existsSync(join(homeDir, ".harness", "components", "sdd-core", "workflow.md")), false);
+  const state = await stateOf(homeDir);
+  assert.deepEqual(state.sdd.files.map((file) => file.destinationPath), [changed]);
+
+  const json = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, ...base, interactive: false, deleteFile: skipping });
+  assert.equal(json.status, "partial");
+  assert.equal(json.ok, false);
+  assert.equal(json.failures.length, 1);
+  assert.equal(json.failures[0].path, ".agents/skills/sdd-apply/SKILL.md");
+  assert.match(json.failures[0].error, /changed after the plan was computed/);
 });
