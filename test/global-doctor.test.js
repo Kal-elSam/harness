@@ -29,7 +29,7 @@ test("doctor reports missing state before install", async () => {
 
 test("doctor passes after a global install and reports agents and backups", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const { checks, ok } = await runGlobalDoctorChecks(homeDir, doctorOptions);
 
@@ -43,7 +43,7 @@ test("doctor passes after a global install and reports agents and backups", asyn
 
 test("doctor flags an installed agent whose config disappeared", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   await rm(join(homeDir, ".cursor", "AGENTS.md"));
 
   const { checks, ok } = await runGlobalDoctorChecks(homeDir, doctorOptions);
@@ -54,7 +54,7 @@ test("doctor flags an installed agent whose config disappeared", async () => {
 
 test("doctor reports missing managed section when config exists without harness markers", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   await writeFile(join(homeDir, ".cursor", "AGENTS.md"), "unmanaged\n");
 
   const { checks, ok } = await runGlobalDoctorChecks(homeDir, doctorOptions);
@@ -66,7 +66,7 @@ test("doctor reports missing managed section when config exists without harness 
 
 test("doctor flags a tracked component asset missing on disk", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const paths = harnessHomePaths(homeDir);
   await rm(join(paths.root, "components", "sdd-core", "workflow.md"));

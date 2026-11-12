@@ -74,7 +74,12 @@ async function world({ codex = true } = {}) {
 }
 
 const cliEnv = w => ({ HOME: w.home, HARNESS_HOME: w.home, PATH: stubBin, NODE_NO_WARNINGS: '1' });
+// sdd-core is optional: the fixtures that exercise SDD files select it explicitly, as the product expects.
+const withSddSelected = args => (['setup', 'install'].includes(args[0]) && !args.includes('--components') ? [...args, '--components', 'orchestrator,sdd-core'] : args);
 function cli(w, args, extraEnv = {}) {
+  return cliPlain(w, withSddSelected(args), extraEnv);
+}
+function cliPlain(w, args, extraEnv = {}) {
   const run = spawnSync(process.execPath, [bin, ...args], { cwd: w.project, env: { ...cliEnv(w), ...extraEnv }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr, all: `${run.stdout}\n${run.stderr}` };
 }
@@ -112,7 +117,7 @@ async function guided(w, { answers = [], setupHarness = null } = {}) {
   process.exitCode = 0;
   try {
     await runSetupBootstrap({
-      cwd: w.project, adapters: null, components: null, noDefaultComponents: false, dryRun: false, yes: false, confirm: false,
+      cwd: w.project, adapters: null, components: ['orchestrator', 'sdd-core'], noDefaultComponents: false, dryRun: false, yes: false, confirm: false,
       preflight: true, preflightExplicit: false, yesExplicit: false, confirmExplicit: false, json: false, interactive: true, simple: false, analyst: null
     }, {
       setupHarness: setupHarness ?? (opts => runGlobalSetup(opts, manifest, repo)),
@@ -259,12 +264,12 @@ test('A4 a component with no link is not installed in a run that has a conflict:
 
 test('A5 after the link is replaced with a regular file a second run succeeds and records success', { skip: skipWindows }, async () => {
   const fixture = await linkFixture('file-outside');
-  const failed = cli(fixture.w, ['setup', '--yes']);
+  const failed = cliPlain(fixture.w, ['setup', '--yes']);
   assert.notEqual(failed.status, 0);
   await rm(fixture.link);
   await writeFile(fixture.link, 'a regular file now\n');
   const targetBefore = await readFile(fixture.targetFile, 'utf8');
-  const run = cli(fixture.w, ['setup', '--yes']);
+  const run = cliPlain(fixture.w, ['setup', '--yes']);
   assert.equal(run.status, 0, run.all);
   assert.match(run.stdout, /harness setup: done/);
   assert.equal(await readFile(fixture.targetFile, 'utf8'), targetBefore, 'the former target is not touched');
@@ -276,7 +281,7 @@ test('A5 after the link is replaced with a regular file a second run succeeds an
 test('A6 the installer reports the conflict in its result, writes no state and never writes at or through the link (also in a dry run)', { skip: skipWindows }, async () => {
   const fixture = await linkFixture('directory-outside');
   const { w } = fixture;
-  const options = { packageRoot: repo, packageName: manifest.name, cliVersion: manifest.version, homeDir: w.home };
+  const options = { packageRoot: repo, packageName: manifest.name, cliVersion: manifest.version, homeDir: w.home, components: ['orchestrator', 'sdd-core'] };
   const dry = await installGlobalHarness({ ...options, agents: ['codex'], dryRun: true });
   assert.equal(dry.integrations.components.status, 'failed');
   await assertLinkIntact(fixture);
@@ -331,7 +336,7 @@ const readFileSyncText = path => readFileSync(path, 'utf8');
 
 test('B1 the yes flag stops on a nested failed receipt: non-zero exit, operation named, no success line, no recorded install, real applied lists and recovery', { skip: skipUnlessEnforced }, async () => {
   const { w, agents, own } = await failingWorld();
-  const run = cli(w, ['setup', '--yes']);
+  const run = cliPlain(w, ['setup', '--yes']);
   assert.notEqual(run.status, 0, run.all);
   assert.match(run.stderr, /harness setup: failed — SDD skills failed: /);
   assert.doesNotMatch(run.all, SUCCESS);
@@ -359,7 +364,7 @@ test('B1 the yes flag stops on a nested failed receipt: non-zero exit, operation
 
 test('B2 the JSON variant of the yes flag carries the failure, the failed operation and a non-zero exit code, and keeps every existing field', { skip: skipUnlessEnforced }, async () => {
   const { w } = await failingWorld();
-  const run = cli(w, ['setup', '--yes', '--json']);
+  const run = cliPlain(w, ['setup', '--yes', '--json']);
   assert.notEqual(run.status, 0, run.all);
   const report = lastJson(run.stdout);
   assert.equal(report.ok, false);
@@ -872,7 +877,7 @@ test('E8 plain setup with explicit adapters and no conflict still asks once and 
 
 test('C1 a clean run on the yes flag path prints and records exactly what it did before', async () => {
   const w = await world();
-  const run = cli(w, ['setup', '--yes']);
+  const run = cliPlain(w, ['setup', '--yes']);
   assert.equal(run.status, 0, run.all);
   assert.match(run.stdout, /Kairo Runtime global configured \(scope: agent-global\)/);
   assert.match(run.stdout, /harness setup: done/);
@@ -883,7 +888,7 @@ test('C1 a clean run on the yes flag path prints and records exactly what it did
   assert.equal(events[0].wrote, true);
   assert.equal('failed' in events[0], false);
   assert.equal(hasState(w), true);
-  const json = lastJson(cli(await world(), ['setup', '--yes', '--json']).stdout);
+  const json = lastJson(cliPlain(await world(), ['setup', '--yes', '--json']).stdout);
   assert.deepEqual(Object.keys(json).sort(), ['mode', 'steps']);
   assert.deepEqual(json.steps.map(step => step.status), ['done', 'skipped', 'skipped']);
 });

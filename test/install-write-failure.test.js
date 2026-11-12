@@ -150,7 +150,7 @@ test('a component write that throws part way names the component files already w
   const blocked = join(w.home, '.harness/components/sdd-core');
   await mkdir(blocked, { recursive: true });
   await chmod(blocked, 0o555);
-  const run = cli(w, ['setup', '--yes']);
+  const run = cli(w, ['setup', '--yes', '--components', 'orchestrator,sdd-core']);
   await chmod(blocked, 0o755);
   assert.equal(run.status, 1, run.all);
   assert.match(run.all, /EACCES/);
@@ -189,7 +189,7 @@ test('an SDD receipt write that fails becomes the SDD step failure of the report
   const receipts = join(w.home, '.harness/integrations/sdd-core');
   await mkdir(receipts, { recursive: true });
   await chmod(receipts, 0o555);
-  const run = cli(w, ['setup', '--yes']);
+  const run = cli(w, ['setup', '--yes', '--components', 'orchestrator,sdd-core']);
   await chmod(receipts, 0o755);
   assert.equal(run.status, 1, run.all);
   assert.match(run.all, /SDD skills (failed|partial): [^\n]*SDD receipt could not be written: [^\n]*EACCES/);

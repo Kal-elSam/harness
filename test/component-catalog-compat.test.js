@@ -18,7 +18,7 @@ test("component catalog loads from packaged JSON without import attributes", () 
   );
   assert.deepEqual(
     catalog.components.filter((component) => component.defaultEnabled).map((component) => component.id),
-    ["orchestrator", "sdd-core"]
+    ["orchestrator"]
   );
   assert.ok(catalog.components.every((component) => Array.isArray(component.dependencies)));
   assert.ok(catalog.components.every((component) => Array.isArray(component.healthChecks)));

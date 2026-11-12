@@ -70,7 +70,7 @@ test("resolvePolicy expands profiles and defaults", () => {
     applyMode: "prompt",
     preflight: true,
     agents: "detected",
-    components: ["orchestrator", "sdd-core"]
+    components: ["orchestrator"]
   });
 
   assert.deepEqual(resolvePolicy({ profile: "ci" }).applyMode, "confirm");
@@ -164,6 +164,7 @@ test("policy set and reset persist under ~/.harness/policy.json", async () => {
 test("without policy non-interactive sync still requires explicit consent", async () => {
   const homeDir = await createFakeHome();
   await installGlobalHarness({
+    components: ["orchestrator", "sdd-core"],
     ...baseOptions,
     homeDir,
     agents: ["cursor"],
@@ -216,6 +217,7 @@ test("policy ci allows non-interactive sync with preflight", async () => {
   const homeDir = await createFakeHome();
   await writePolicyFile(homeDir, { profile: "ci" });
   await installGlobalHarness({
+    components: ["orchestrator", "sdd-core"],
     ...baseOptions,
     homeDir,
     agents: ["cursor"],

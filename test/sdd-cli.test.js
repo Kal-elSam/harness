@@ -34,6 +34,7 @@ test("sdd configure dry-run then apply persists state for configured verify", as
   process.env.HARNESS_HOME = homeDir;
   try {
     await installGlobalHarness({
+      components: ["orchestrator", "sdd-core"],
       packageRoot, packageName: "@kal-elsam/kairo-runtime", cliVersion: "0.5.0", homeDir
     });
     const dry = await runComponentsConfigure({

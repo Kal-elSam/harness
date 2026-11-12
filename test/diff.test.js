@@ -73,7 +73,7 @@ test("diff without state recommends setup dry-run and writes nothing", async () 
 
 test("diff with healthy state reports no managed changes", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const report = await buildDiffReport(homeDir, baseOptions);
 
@@ -89,7 +89,7 @@ test("diff with healthy state reports no managed changes", async () => {
 test("diff with missing asset reports planned repair", async () => {
   const homeDir = await createFakeHome();
   const paths = harnessHomePaths(homeDir);
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(paths.root, "components", "sdd-core", "workflow.md");
   await unlink(assetPath);
@@ -113,7 +113,7 @@ test("diff with missing asset reports planned repair", async () => {
 
 test("diff with stale managed section reports affected target", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const configPath = join(homeDir, ".cursor", "AGENTS.md");
   const original = await readFile(configPath, "utf8");
@@ -133,7 +133,7 @@ test("diff with stale managed section reports affected target", async () => {
 
 test("diff --json exposes stable shape", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const report = await buildDiffReport(homeDir, baseOptions);
   const payload = buildDiffJson(report, { cliVersion });
@@ -149,7 +149,7 @@ test("diff --json exposes stable shape", async () => {
 
 test("diff reports user content outside markers as preserved", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const configPath = join(homeDir, ".cursor", "AGENTS.md");
   const original = await readFile(configPath, "utf8");

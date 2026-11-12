@@ -87,7 +87,7 @@ test("setup --dry-run does not show preflight", async () => {
 
 test("sync apply shows preflight before repairs", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(
     harnessHomePaths(homeDir).root,
@@ -110,7 +110,7 @@ test("sync apply shows preflight before repairs", async () => {
 
 test("sync --no-preflight omits preflight output", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(
     harnessHomePaths(homeDir).root,
@@ -128,7 +128,7 @@ test("sync --no-preflight omits preflight output", async () => {
 
 test("sync --dry-run and --json do not show preflight", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(
     harnessHomePaths(homeDir).root,
@@ -151,7 +151,7 @@ test("sync --dry-run and --json do not show preflight", async () => {
 
 test("upgrade --yes shows preflight before applying", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const cli = runHarness(["upgrade", "--yes"], homeDir, {
     HARNESS_TEST_LATEST_VERSION: "9.9.9"
@@ -167,7 +167,7 @@ test("upgrade --yes shows preflight before applying", async () => {
 
 test("upgrade --yes --no-preflight omits preflight output", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const cli = runHarness(["upgrade", "--yes", "--no-preflight"], homeDir, {
     HARNESS_TEST_LATEST_VERSION: "9.9.9"

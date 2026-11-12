@@ -101,7 +101,7 @@ function captureConsole() {
   return { lines, errors, restore: () => { console.log = log; console.error = error; } };
 }
 const baseOptions = (w, extra = {}) => ({
-  cwd: w.project, adapters: null, components: null, noDefaultComponents: false, dryRun: false, yes: false, confirm: false,
+  cwd: w.project, adapters: null, components: ['orchestrator', 'sdd-core'], noDefaultComponents: false, dryRun: false, yes: false, confirm: false,
   preflight: true, preflightExplicit: false, yesExplicit: false, confirmExplicit: false, json: false, interactive: true,
   simple: false, analyst: null, ...extra
 });
@@ -154,11 +154,11 @@ const hostIdsFor = (w, agents) => {
 };
 
 /** The preview the guided flow builds for a selection, from the same inputs the flow uses. */
-async function previewFor(w, agents, { kit = false, approved = false, analyst = null, keyPending = false, filterHosts = true } = {}) {
+async function previewFor(w, agents, { kit = false, approved = false, analyst = null, keyPending = false, filterHosts = true, components = ['orchestrator', 'sdd-core'] } = {}) {
   const projectRoot = await resolveProjectRoot(w.project).catch(() => null);
   const hostIds = hostIdsFor(w, agents);
   return buildSetupChangePreview({
-    homeDir: w.home, projectRoot, packageRoot: repo, packageName: manifest.name, agents, workspaceRoot: projectRoot ?? w.project,
+    homeDir: w.home, projectRoot, packageRoot: repo, packageName: manifest.name, agents, components, workspaceRoot: projectRoot ?? w.project,
     claudeEligible: kit && agents.includes('claude') && existsSync(join(w.home, '.claude')), hostIds,
     hostAdapters: filterHosts ? hostIds.map(id => HOST_ADAPTER[id]) : null, approved, analyst, keyPending, env: { PATH: stubBin }
   });
@@ -1100,7 +1100,7 @@ test('D2 the yes flag keeps its behavior and output: it prints no list and appli
   assert.equal(dry.status, 0, dry.stderr + dry.stdout);
   assert.match(dry.stdout, /Files and directories \(nothing is written until you confirm\):/);
   assert.equal(await treeHash(w.roots), before);
-  const preview = await previewFor(w, ['claude', 'codex'], { kit: true, filterHosts: false });
+  const preview = await previewFor(w, ['claude', 'codex'], { kit: true, filterHosts: false, components: null });
   const treeBefore = await tree(w.roots);
   const applied = w.run(['setup', '--yes']);
   assert.equal(applied.status, 0, applied.stderr + applied.stdout);

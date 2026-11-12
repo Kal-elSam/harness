@@ -54,7 +54,7 @@ test("status --json includes stable policy field with defaults", async () => {
 
   assert.equal(payload.policy.source, "none");
   assert.equal(payload.policy.applyMode, "prompt");
-  assert.deepEqual(payload.policy.components, ["orchestrator", "sdd-core"]);
+  assert.deepEqual(payload.policy.components, ["orchestrator"]);
 });
 
 test("status and explain report profile=ci when policy file exists", async () => {
@@ -80,7 +80,7 @@ test("status and explain report profile=ci when policy file exists", async () =>
 test("sync with policy ci shows preflight consent source policy", async () => {
   const homeDir = await createFakeHome();
   await writePolicyFile(homeDir, { profile: "ci" });
-  await installGlobalHarness({ ...baseOptions, homeDir, agents: ["cursor"] });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir, agents: ["cursor"] });
 
   const assetPath = join(
     harnessHomePaths(homeDir).root,
@@ -100,7 +100,7 @@ test("sync with policy ci shows preflight consent source policy", async () => {
 test("sync --yes with policy ci shows consent source cli", async () => {
   const homeDir = await createFakeHome();
   await writePolicyFile(homeDir, { profile: "ci" });
-  await installGlobalHarness({ ...baseOptions, homeDir, agents: ["cursor"] });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir, agents: ["cursor"] });
 
   const assetPath = join(
     harnessHomePaths(homeDir).root,
@@ -147,7 +147,7 @@ test("resolveConsentAudit maps explicit and policy consent", () => {
 
 test("sync --json stdout stays machine-readable only", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir, agents: ["cursor"] });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir, agents: ["cursor"] });
 
   const cli = runHarness(["sync", "--json"], homeDir);
   assert.doesNotThrow(() => JSON.parse(cli.stdout));

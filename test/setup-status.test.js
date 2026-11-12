@@ -44,7 +44,7 @@ test("setup --dry-run writes nothing", async () => {
 
   assert.equal(outcome.cancelled, false);
   assert.deepEqual(outcome.result.agents, ["cursor", "codex"]);
-  assert.deepEqual(outcome.result.components, ["orchestrator", "sdd-core"]);
+  assert.deepEqual(outcome.result.components, ["orchestrator"]);
   assert.equal(existsSync(paths.root), false);
   assert.equal(existsSync(join(homeDir, ".cursor", "AGENTS.md")), false);
 });
@@ -134,7 +134,7 @@ test("status reports missing before install", async () => {
 test("status reports ok after install and drift after tamper", async () => {
   const homeDir = await createFakeHome();
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const healthy = await buildStatusReport(homeDir, { packageRoot });
   assert.equal(healthy.overall, "ok");
   assert.equal(healthy.components.length, 2);
@@ -173,7 +173,7 @@ test("kairo setup --dry-run and status CLI work", async () => {
   assert.notEqual(missingStatus.status, 0);
   assert.match(missingStatus.stdout, /Overall: MISSING/);
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const okStatus = spawnSync(process.execPath, [harnessBin, "status"], {
     cwd: packageRoot,

@@ -26,11 +26,11 @@ async function createFakeHome({ withCursorConfig = false } = {}) {
   return homeDir;
 }
 
-test("default install includes sdd-core assets and state", async () => {
+test("explicit sdd-core install includes sdd-core assets and state", async () => {
   const homeDir = await createFakeHome();
   const paths = harnessHomePaths(homeDir);
 
-  const result = await installGlobalHarness({ ...baseOptions, homeDir });
+  const result = await installGlobalHarness({ ...baseOptions, components: ["orchestrator", "sdd-core"], homeDir });
 
   assert.deepEqual(result.components, ["orchestrator", "sdd-core"]);
   assert.ok(result.coreFiles.includes("components/orchestrator/orchestrator.md"));
@@ -72,7 +72,7 @@ test("--no-default-components installs only core plumbing", async () => {
 test("update refreshes component-managed sections", async () => {
   const homeDir = await createFakeHome();
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ ...baseOptions, components: ["orchestrator", "sdd-core"], homeDir });
   const result = await updateGlobalHarness({ ...baseOptions, homeDir, cliVersion: "0.6.0" });
 
   assert.deepEqual(result.components, ["orchestrator", "sdd-core"]);
@@ -84,7 +84,7 @@ test("update refreshes component-managed sections", async () => {
 
 test("doctor reports component assets and stale sections", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ ...baseOptions, components: ["orchestrator", "sdd-core"], homeDir });
 
   const healthy = await runGlobalDoctorChecks(homeDir, { packageRoot });
   assert.equal(healthy.checks.find((check) => check.name === "component-section:sdd-core:.cursor/AGENTS.md").status, "ok");
@@ -101,7 +101,7 @@ test("uninstall removes component-managed sections and assets", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
   const paths = harnessHomePaths(homeDir);
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ ...baseOptions, components: ["orchestrator", "sdd-core"], homeDir });
   const result = await uninstallGlobalHarness({ homeDir });
 
   assert.deepEqual(result.components, ["orchestrator", "sdd-core"]);

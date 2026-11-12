@@ -62,7 +62,7 @@ test("sync with healthy state writes nothing", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
   const paths = harnessHomePaths(homeDir);
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const beforeState = await readFile(paths.statePath, "utf8");
   const beforeCursor = await readFile(join(homeDir, ".cursor", "AGENTS.md"), "utf8");
   const beforeWorkflow = await readFile(join(paths.root, "components", "sdd-core", "workflow.md"));
@@ -88,7 +88,7 @@ test("sync repairs missing asset", async () => {
   const homeDir = await createFakeHome();
   const paths = harnessHomePaths(homeDir);
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const assetPath = join(paths.root, "components", "sdd-core", "workflow.md");
   await unlink(assetPath);
   assert.equal(existsSync(assetPath), false);
@@ -109,7 +109,7 @@ test("sync repairs missing asset", async () => {
 test("sync repairs stale managed section and preserves user content", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const configPath = join(homeDir, ".cursor", "AGENTS.md");
   const original = await readFile(configPath, "utf8");
   await writeFile(configPath, original.replace("### SDD Core", "### Broken"));
@@ -134,7 +134,7 @@ test("sync --dry-run reports planned repairs without writing", async () => {
   const homeDir = await createFakeHome();
   const paths = harnessHomePaths(homeDir);
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const assetPath = join(paths.root, "components", "sdd-core", "workflow.md");
   const before = await readFile(assetPath);
   await unlink(assetPath);
