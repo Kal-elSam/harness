@@ -7,6 +7,7 @@ import {
   runComponentsRollback,
   runComponentsVerify
 } from "./global/component-integration-cli.js";
+import { runComponentsRetire } from "./global/component-retire.js";
 import {
   runComponentsAdopt,
   runComponentsDiff
@@ -578,6 +579,13 @@ async function dispatchComponentsCommand(options, invoke) {
     case "rollback":
       await runComponentsRollback(options);
       return;
+    case "retire": {
+      const manifest = await readPackageManifest();
+      await runComponentsRetire({
+        ...options, packageRoot, packageName: manifest.name, cliVersion: manifest.version
+      });
+      return;
+    }
     default:
       throw new Error(
         `Unknown components action "${options.componentsAction}". Run "${invoke} help".`
@@ -1202,7 +1210,7 @@ function parseComponentsAction(args, options) {
   if (action === "validate") return;
 
   if (action === "configure" || action === "verify" || action === "rollback"
-    || action === "adopt" || action === "diff") {
+    || action === "adopt" || action === "diff" || action === "retire") {
     const componentId = args[0];
     if (!componentId || componentId.startsWith("-")) {
       throw new Error(

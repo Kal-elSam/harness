@@ -82,6 +82,10 @@ By default, conflicts and user-owned files are never overwritten, even with
 - `kairo components configure sdd-core --overwrite-conflicts` — backup then
   replace with canonical Kairo skills (opt-in; never used by `kairo sync`).
 
+- `kairo components retire sdd-core (--dry-run|--yes)` — stop managing `sdd-core`
+  in an existing install (see "Retiring sdd-core" in `existing-setups.md`).
+  Never run by setup, sync or upgrade.
+
 Receipts live under `~/.harness/integrations/sdd-core/` and may be `partial`
 when some actions succeed and others fail. Status checks may include a
 `resolutions[]` array so the IDE panel can offer these buttons directly.

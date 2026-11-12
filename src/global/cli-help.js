@@ -118,6 +118,7 @@ Bootstrap: see README.md and docs/install.md (curl install.sh or npx ${PACKAGE_N
   ${cli} components adopt sdd-core [--agents <list>] [--dry-run|--yes] [--json]
   ${cli} components diff sdd-core [--agents <list>] [--json]
   ${cli} components rollback engram-memory|sdd-core --receipt <id> [--dry-run|--yes] [--json]
+  ${cli} components retire sdd-core (--dry-run|--yes) [--json]   Stop Kairo from managing sdd-core in an existing install; --dry-run shows the plan first
   ${cli} connections [--json] [--client cursor]
   ${cli} next [--json] [--client cursor]
   ${cli} control-plane [--json] [--client cursor]

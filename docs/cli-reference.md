@@ -1251,6 +1251,7 @@ kairo components adopt sdd-core [--agents <list>] [--dry-run|--yes]
 kairo components diff sdd-core [--agents <list>] [--json]
 kairo components verify sdd-core [--json]
 kairo components rollback sdd-core --receipt <id> [--dry-run|--yes]
+kairo components retire sdd-core (--dry-run|--yes) [--json]   # stop managing sdd-core in an existing install
 kairo backups
 kairo history
 kairo history --command sync --action repaired

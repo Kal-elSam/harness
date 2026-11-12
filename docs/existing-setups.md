@@ -103,6 +103,41 @@ The preview says what is already current and will be kept, and lists as changes 
 really change. Kairo's own block in your instruction files is replaced and your content around it
 is kept.
 
+## Retiring sdd-core
+
+`sdd-core` is no longer part of a default install, but an install made earlier keeps it in its saved
+component list, so `kairo sync` keeps maintaining it. To make Kairo stop managing it, run the explicit
+command. Setup, sync and upgrade never run it.
+
+```bash
+kairo components retire sdd-core --dry-run   # the plan: nothing is written
+kairo components retire sdd-core --yes       # apply
+```
+
+What it does:
+
+- Removes `sdd-core` from the saved component list, so a later `kairo sync` no longer selects it.
+- Rebuilds the managed block of each instruction file from the remaining components. Only the SDD Core
+  section goes; your text outside the markers is not touched.
+- Deletes the SDD skill files and the files under `~/.harness/components/sdd-core/` that Kairo wrote and
+  that are still byte-identical to what it recorded.
+- Backs up every file it changes or deletes under `~/.harness/backups/` before touching anything, and
+  appends one `components retire` line to the history.
+
+What it keeps, and says so in the plan:
+
+- A skill file or asset you edited after Kairo wrote it (`kept-modified`).
+- A file you adopted with `kairo components adopt sdd-core`, and any file Kairo has no record of
+  (`kept-not-owned`).
+- A file already gone (`already-absent`); it is never recreated.
+- A folder it did not empty. The SDD persona is state only (no host file), so it is cleared from state.
+
+If a step fails, the command finishes the other resources, reports each failed path with its error,
+exits non-zero and keeps tracking only what is not removed yet. Run it again to finish. A second run
+after success changes nothing.
+
+To bring `sdd-core` back, select it explicitly: `kairo install --components orchestrator,sdd-core`.
+
 ## Known limits
 
 - A managed instruction file that is a symbolic link is written through the link: the target file
