@@ -334,51 +334,46 @@ function assertRecovery(w, run, own) {
 }
 const readFileSyncText = path => readFileSync(path, 'utf8');
 
-test('B1 the yes flag stops on a nested failed receipt: non-zero exit, operation named, no success line, no recorded install, real applied lists and recovery', { skip: skipUnlessEnforced }, async () => {
+// Old rule (before SDD was retired as a default): the plain yes flag ran the SDD skills step, and a failed receipt stopped the run.
+// New rule: plain setup is the new-install path and has no SDD step, so the same unwritable agents directory is never met.
+// The failure coverage lives on the explicit selection path: B3 (text and JSON) and B4 select sdd-core through the `cli` helper.
+const sddIntegrations = w => join(w.harness, 'integrations');
+const installedComponentIds = async w => JSON.parse(await readFile(join(w.harness, 'state.json'), 'utf8')).components.map(entry => entry.id);
+
+test('B1 the plain yes flag runs no SDD step: the same unwritable agents directory is never met, exit code 0, orchestrator only, no SDD receipt', { skip: skipUnlessEnforced }, async () => {
   const { w, agents, own } = await failingWorld();
   const run = cliPlain(w, ['setup', '--yes']);
-  assert.notEqual(run.status, 0, run.all);
-  assert.match(run.stderr, /harness setup: failed — SDD skills failed: /);
-  assert.doesNotMatch(run.all, SUCCESS);
-  // The lists agree with the tree.
-  const applied = run.stdout.split('\n').find(line => line.startsWith('Applied: '));
-  const notApplied = run.stdout.split('\n').find(line => line.startsWith('Not applied: '));
-  assert.match(applied, /managed harness configuration \(1 file\(s\) written/);
-  assert.match(applied, /component files \(installed|managed harness configuration/);
-  assert.match(notApplied, /SDD skills \(failed: /);
-  assert.doesNotMatch(applied, /SDD skills/);
+  assert.equal(run.status, 0, run.all);
+  assert.match(run.stdout, /harness setup: done/);
+  assert.doesNotMatch(run.all, /SDD skills|SDD receipt/);
+  assert.doesNotMatch(run.all, /harness setup: failed|Not applied: |Backups taken by this run/);
+  assert.match(run.stdout, /Components: orchestrator\n/);
   assert.match(await readFile(join(w.home, '.codex/AGENTS.md'), 'utf8'), /harness:managed:start/);
   assert.ok((await readFile(join(w.home, '.codex/AGENTS.md'), 'utf8')).includes(own.trim()));
   assert.equal(existsSync(join(agents, 'skills')), false);
-  assertRecovery(w, run, own);
-  // History and state.
+  assert.equal(existsSync(sddIntegrations(w)), false, 'no SDD receipt directory');
+  assert.equal(existsSync(join(w.harness, 'components/sdd-core')), false, 'no sdd-core component files');
   const events = await setupEvents(w);
-  assert.deepEqual(events.map(event => event.action), ['failed']);
-  assert.equal(events[0].failed[0].operation, 'SDD skills');
-  assert.equal(events[0].failed[0].state, 'failed');
-  assert.ok(events[0].failed[0].reason.length > 0);
+  assert.deepEqual(events.map(event => event.action), ['applied']);
+  assert.equal('failed' in events[0], false);
   assert.equal(events[0].wrote, true);
-  assert.equal(events[0].backupsCreated.length >= 1, true);
-  assert.equal(hasState(w), false);
+  assert.equal(hasState(w), true);
+  assert.deepEqual(await installedComponentIds(w), ['orchestrator']);
 });
 
-test('B2 the JSON variant of the yes flag carries the failure, the failed operation and a non-zero exit code, and keeps every existing field', { skip: skipUnlessEnforced }, async () => {
+test('B2 the JSON variant of the plain yes flag reports success with no SDD step and exit code 0, and keeps every existing field', { skip: skipUnlessEnforced }, async () => {
   const { w } = await failingWorld();
   const run = cliPlain(w, ['setup', '--yes', '--json']);
-  assert.notEqual(run.status, 0, run.all);
+  assert.equal(run.status, 0, run.all);
   const report = lastJson(run.stdout);
-  assert.equal(report.ok, false);
-  assert.equal(report.status, 'failed');
+  assert.deepEqual(Object.keys(report).sort(), ['mode', 'steps']);
   assert.equal(report.mode, 'run');
-  assert.match(report.failed.operation, /SDD skills/);
-  assert.match(report.failed.reason, /SDD skills failed/);
-  assert.equal(report.exitCode, 1);
-  assert.deepEqual(report.steps.map(step => step.status), ['failed']);
-  assert.ok(report.applied.some(entry => /managed harness configuration/.test(entry)));
-  assert.ok(report.notApplied.some(entry => /SDD skills/.test(entry)));
-  assert.ok(report.backups.every(path => existsSync(path)));
-  assert.equal(hasState(w), false);
-  assert.deepEqual((await setupEvents(w)).map(event => event.action), ['failed']);
+  assert.deepEqual(report.steps.map(step => step.status), ['done', 'skipped', 'skipped']);
+  assert.doesNotMatch(run.all, /SDD skills|SDD receipt|"failed"/);
+  assert.equal(existsSync(sddIntegrations(w)), false, 'no SDD receipt directory');
+  assert.equal(hasState(w), true);
+  assert.deepEqual(await installedComponentIds(w), ['orchestrator']);
+  assert.deepEqual((await setupEvents(w)).map(event => event.action), ['applied']);
 });
 
 test('B3 the explicit-adapter path stops on the same nested failure, in text and in JSON', { skip: skipUnlessEnforced }, async () => {

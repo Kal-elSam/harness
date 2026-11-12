@@ -1065,7 +1065,7 @@ async function cliWorld() {
   return { ...w, run };
 }
 
-test('D1 the read-only preview and the dry run show the same list, write nothing, and the full list is one flag away', async () => {
+test('D1 the read-only preview and the dry run show the same list without SDD skill paths, write nothing, and the full list is one flag away', async () => {
   const w = await cliWorld();
   const before = await treeHash(w.roots);
   const plain = w.run(['setup']);
@@ -1079,9 +1079,11 @@ test('D1 the read-only preview and the dry run show the same list, write nothing
     assert.match(output.stdout, /Will modify[^\n]*: 2 file\(s\)/);
     assert.match(output.stdout, /~\/\.codex\/hooks\.json {2}\(yours, with a Kairo managed part;/);
     assert.match(output.stdout, /Long lists are summarized per directory \(the full list: kairo setup --dry-run --verbose\)/);
-    assert.doesNotMatch(output.stdout, /~\/\.claude\/skills\/sdd-apply\/SKILL\.md/);
+    assert.doesNotMatch(output.stdout, /~\/\.claude\/skills\/sdd-apply\/SKILL\.md|kairo-planner\.md/);
   }
-  assert.match(full.stdout, /~\/\.claude\/skills\/sdd-apply\/SKILL\.md/);
+  // New rule: plain setup selects no sdd-core, so no SDD skill path is listed even in the full list; the full list shows the kit agents instead.
+  assert.doesNotMatch(full.stdout, /skills\/sdd-|components\/sdd-core/);
+  assert.match(full.stdout, /~\/\.claude\/agents\/kairo-planner\.md/);
   assert.doesNotMatch(full.stdout, /Long lists are summarized/);
   assert.equal(await treeHash(w.roots), before, 'neither previews nor the dry run write anything');
   const json = w.run(['setup', '--dry-run', '--json']);
