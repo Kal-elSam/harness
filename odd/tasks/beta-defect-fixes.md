@@ -44,6 +44,7 @@ Test runner: `node --test <file>`, focused files, no full suite until the final 
 
 - [x] T1 (S1) route: delegated; status: done (R1.1 to R1.5, including the guided wizard); commits: d46e73320 (install, setup, previews, bootstrap), 4497b62ea (guided wizard), d81786cf4 (review correction C3: the saved selection is read only when no selection is passed)
 - [x] T2 (S2, S3) route: delegated; status: done (R2.1 to R2.6, R3.1, R3.2); commits: c6157a97f, af2f33347 (review corrections C1, C2, C4)
+- [x] T3 (S1) route: delegated; status: done (hermetic write-failure tests, test only: `test/install-write-failure.test.js` helper `cli` pins `HARNESS_TEST_LATEST_VERSION`); commit: the `test(install): pin the latest version in the write-failure tests so they do not reach the npm registry` commit that carries this line (id in `git log`)
 
 ## Log
 
@@ -179,3 +180,93 @@ Test runner: `node --test <file>`, focused files, no full suite until the final 
   - One isolated run of `test/install-write-failure.test.js`, authorized by the product owner, at 2026-11-12T22:19:10Z: 16 tests, 16 pass, exit 0, `fetch failed` absent from the log, registry reachable before and after.
   - Limitation: the serial suite on `6259456e4` remains formally FAIL; the isolated run shows the five tests pass alone with the registry reachable; the two runs are not combined into a full pass; that the registry was unreachable during the suite run is the likely cause and is not proven. Open item: that test file depends on the live registry.
   - Tarball identity: `@kal-elsam/kairo-runtime` version `0.37.0-beta.1`, candidate `6259456e4448f473f21c4b9a9bb0b5ca7e903e49`, 1191631 bytes, 761 files, SHA-256 `fd4de96cd47617d9e115c1cce46cdbf89f330cdc348a358e33e88e8ed29a8507`.
+
+- L7 (2026-11-12): T3 evidence (test only), decision by the product owner, quoted verbatim in Spanish:
+
+  <pasted_content id="8984">
+  ## Decisión: `OD-KAIRO-RELEASE — HERMETIC_TEST_FIX_APPROVED`
+
+  Elijo la segunda opción: corregir la dependencia externa del test y ejecutar una última validación serial sobre el candidato.
+
+  No aceptaría una excepción de publicación todavía. Las cinco pruebas pasan aisladamente, pero el gate integral sigue formalmente en FAIL. Además, las evidencias apuntan a una dependencia del registro npm que no debería determinar el resultado de una prueba de fallo de escritura.
+
+  ### 1. Qué autorizo
+
+  | Acción                                                      | Decisión      |
+  | ----------------------------------------------------------- | ------------- |
+  | Corregir el helper de `test/install-write-failure.test.js`  | Autorizado    |
+  | Usar el mecanismo existente para fijar la versión de prueba | Autorizado    |
+  | Modificar lógica del producto                               | No autorizado |
+  | Deshabilitar o saltar pruebas                               | No autorizado |
+  | Ejecutar primero el archivo aislado                         | Autorizado    |
+  | Repetir `npm run test:cool` una vez                         | Autorizado    |
+  | Push, instalación global o publicación                      | No autorizado |
+
+  La corrección debe hacer que los escenarios de fallo de escritura sean reproducibles sin consultar npm.
+
+  No simular éxito en el upgrade ni modificar las expectativas de los fallos que se están probando. Únicamente controlar la dependencia externa que introduce indeterminismo.
+
+  ### 2. Validación
+
+  Primero, comprobar que las 16 pruebas del archivo siguen pasando sin acceso a la red y que realmente ejercitan las rutas de fallo esperadas.
+
+  Después, ejecutar una única suite serial completa sobre el commit actualizado, sin otros agentes ni suites concurrentes.
+
+  Si pasa, podremos registrar el gate integral como PASS para esa revisión. Si falla, no repetirlo automáticamente: registrar el resultado y analizar el fallo reproducible.
+
+  Aunque el cambio sea exclusivamente de pruebas, no se deben sumar las ejecuciones anteriores para declarar un PASS inexistente.
+
+  El tarball debería conservar el SHA-256:
+
+  `fd4de96cd47617d9e115c1cce46cdbf89f330cdc348a358e33e88e8ed29a8507`
+
+  Debe verificarse, no asumirse.
+
+  ## 3. Sobre Codex y Claude: avance real, pero incompleto
+
+  La ejecución documentada confirma algo importante:
+
+  - Codex `gpt-6.1-sol` escribió las modificaciones del reporte.
+  - Claude revisó de manera independiente.
+  - Codex corrigió las observaciones.
+  - El trabajo terminó correctamente.
+
+  Eso demuestra colaboración real entre proveedores, aunque haya sido una tarea documental.
+
+  Sin embargo, Kairo no registró esos lanzamientos en su ledger. Por tanto, esta prueba no valida todavía la cadena completa de gobernanza, routing y observabilidad.
+
+  El hecho de que ocurriera con el binario instalado 0.36.0 impide atribuir automáticamente el problema al candidato 0.37.0.
+
+  ### Clasificación
+
+  | Capacidad                                | Estado              |
+  | ---------------------------------------- | ------------------- |
+  | Ejecución real en Codex                  | PASS para esa tarea |
+  | Revisión cruzada en Claude               | PASS para esa tarea |
+  | Registro de ejecución en Kairo instalado | FAIL                |
+  | Registro equivalente en candidato 0.37.0 | PENDING             |
+  | Asignación autónoma de células           | PENDING             |
+  | P17 y P12 E2E                            | PENDING             |
+
+  ## 4. Orden definitivo hacia la beta
+
+  Una vez cerrado el gate serial:
+
+  1. P17 y P12: validar la admisión real del candidato.
+  2. Células multiproveedor: comprobar una asignación automática y ejecución efectiva sin `[no-redirect]`, con trazabilidad.
+  3. Distribución: probar instalación y operación desde el tarball en un entorno aislado.
+  4. Publicación: decidir con el reporte de aceptación completo.
+
+  No iniciaremos otro rediseño del router durante estas pruebas.
+
+  Autorización final: corregir exclusivamente la prueba no hermética, validarla aisladamente y ejecutar una única suite completa serial. Mantener congelado el código del producto.
+
+  Y quiero preservar algo fundamental: una beta que declara orquestación multiproveedor debe demostrar que Kairo puede coordinar y ejecutar proveedores distintos, no solamente que Claude y Codex pueden trabajar por separado cuando se los invoca manualmente.
+
+  Ese sigue siendo nuestro requisito principal de salida.
+
+  - Value chosen: `HARNESS_TEST_LATEST_VERSION=0.0.1` in the helper `cli` of `test/install-write-failure.test.js`, the only change. `src/global/npm-registry.js` returns that variable instead of fetching the registry; `src/global/upgrade.js` uses the result only to decide whether the printed setup command pins the running version. With the registry reachable, the latest published is `0.36.0`, older than the running `0.37.0-beta.1`, so the command is pinned; `0.0.1` is older than any running version and takes that same path, and it does not go stale when `0.37.0` is published (`test/upgrade.test.js` uses `0.0.1` for the same case). No product file changed.
+  - Before, registry reachable, `node --test test/install-write-failure.test.js`: 16 tests, 16 pass, 0 fail. After, registry reachable: 16 of 16.
+  - Sandbox (`sandbox-exec`, allow default, deny `network*`, covers every child process). Probe in the sandbox, fetch of `https://registry.npmjs.org/-/ping`: `ERR fetch failed ENOTFOUND`. Corrected file in the sandbox: 16 tests, 16 pass, 0 fail. Original file from `6259456e4` in the sandbox (scratch `git archive` copy, `node_modules` linked): 16 tests, 11 pass, 5 fail: tests 3, 6, 7, 12 and 14 (the five `upgrade --yes` tests, lines 121, 165, 178, 292 and 309 of the original).
+  - Assertions unchanged (diff is the helper only): test 3 `assertReport(run, w, 'upgrade')` (matches `upgrade failed: managed harness configuration`, the Applied and Not applied entries, backups, rollback hint), no `Applied upgrade`, state file hash unchanged, history `failed`, retry exits 0; test 6 exit 1, `Not applied:` matches `managed state (failed: EACCES ... not written: .harness/state.json`, `Applied:` matches `managed harness configuration (N file(s) written`; test 7 `assertReport` for upgrade plus `The history entry could not be written: .*EACCES`; test 12 `assertHookOnlyReport` and `AGENTS.md` hash unchanged and `hooks.json` has `codex-pacing-hook`; test 14 exit 1, `applied` matches `written: ...\.codex/hooks.json`, `notApplied` matches `not written: ...kairo-pacing.js`. The other eleven tests are untouched and pass.
+  - Nothing else moved: `test/upgrade.test.js`, `test/installer-hardening.test.js`, `test/preflight.test.js` together: 102 tests, 102 pass, 0 fail. `git diff --stat 510d3ba42` over src, global-template, bin, scripts, docs, integrations, package.json and CHANGELOG.md prints nothing.

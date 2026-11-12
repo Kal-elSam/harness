@@ -38,7 +38,9 @@ async function world({ hooks = true } = {}) {
 }
 
 function cli(w, args) {
-  const env = { HOME: w.home, HARNESS_HOME: w.home, PATH: dirOfGit(), NODE_NO_WARNINGS: '1' };
+  // The write-failure scenarios must not depend on the live npm registry: pin the latest version, older than any
+  // running version, which is the path upgrade takes today while the registry answers with an older release.
+  const env = { HOME: w.home, HARNESS_HOME: w.home, PATH: dirOfGit(), NODE_NO_WARNINGS: '1', HARNESS_TEST_LATEST_VERSION: '0.0.1' };
   const run = spawnSync(process.execPath, [bin, ...args], { cwd: w.project, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr, all: `${run.stdout}\n${run.stderr}` };
 }
