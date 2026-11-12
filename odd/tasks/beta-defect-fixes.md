@@ -42,8 +42,8 @@ Test runner: `node --test <file>`, focused files, no full suite until the final 
 
 ## Tasks
 
-- [ ] T1 (S1) route: delegated; status: pending; commit: -
-- [ ] T2 (S2, S3) route: delegated; status: pending; commit: -
+- [x] T1 (S1) route: delegated; status: done except the guided wizard initial values (needs src/global/clack/setup-wizard.js, outside the surfaces); commit: d46e73320
+- [ ] T2 (S2, S3) route: delegated; status: blocked, not started: the per-file dry-run listing needs src/global/integrations/sdd-lifecycle.js (outside the surfaces) to pass the plan actions through; commit: -
 
 ## Log
 
@@ -137,3 +137,11 @@ Test runner: `node --test <file>`, focused files, no full suite until the final 
   - Finding 8 (reproduced by an independent verifier on this candidate): after `install --components orchestrator,sdd-core --yes`, a plain `install --yes` or `setup --yes --no-preflight` (no `--components`) leaves the state with components `orchestrator` only, removes the `### SDD Core` section from the managed blocks, drops the 22 `components/sdd-core` entries from `coreFiles` (the asset files stay on disk untracked), keeps the 36 skill files tracked in `sdd.files`, and prints no notice. The previous candidate 5a5420a24 kept sdd-core. Sync and upgrade are not affected because they take the component list from the saved state (`getInstalledComponentIds`).
   - Finding 2: with sdd-core selected and tracked skill files missing, `sync --dry-run` (text and `--json`, and the `diff` command) announces nothing and exits 0 with `Drift detected: no`, while `sync --yes` recreates the files, writes a receipt, `state.json` and history, and prints `Assets repaired: 0`. The dry-run result object already carries the plan (`integrations.sdd` with status `planned` and a summary such as `{create:18, noop:18, update:0, conflict:0}`); it is dropped by `printSyncRepairSummary` (around line 439) and `buildSyncJsonExtras` (around line 376) in `src/global/global-cli.js`.
   - Finding 5: installing or syncing sdd-core over a file the user created or edited keeps the user's file byte for byte (correct) but `install`, `setup`, `sync` and `upgrade` exit 0 without mentioning it; it only shows later in `status`, `doctor` and `components verify`.
+
+- L3 (2026-11-12): T1 evidence.
+  - RED on base (0b5dac21e), test/reinstall-selection.test.js: 9 of 16 tests failed (a install, a programmatic, b setup, b bootstrap setup, b setup dry-run, b install dry-run, e graphify-context, no-default-components reinstall, policy file without components). The c, d, f, h, unreadable-state, explicit-policy and sync/upgrade tests passed on base and pin today's behavior.
+  - GREEN after the change: 17 of 17 pass. Optional component used in test e: graphify-context (installs without external tools).
+  - Change: `resolveTargetComponents` takes `savedComponentIds`; `installGlobalHarness` passes the ids of the prior state (`getInstalledComponentIds`); `findHarnessLinkConflicts`, `buildSetupChangePreview`, the setup plan and the bootstrap review use the same rule; `src/cli.js` stops a policy file without `components` from turning the defaults into an explicit selection.
+  - Blast check, one `node --test` per file, 49 files (every file that calls an install, setup, sync, upgrade or diff entry point, plus the named files): all exit 0, 0 failures. No existing assertion was changed.
+  - Differential, base (git archive of 0b5dac21e) against branch, stdout, stderr and exit code, on a clean orchestrator-only install: `install --yes` on a new home, `sync --yes`, `sync --dry-run --json`, `upgrade --yes`, plain `install --yes` over it, `sync --dry-run`: no difference. Scratch removed.
+  - Open: the guided wizard initial values and all of T2 (see Tasks).
