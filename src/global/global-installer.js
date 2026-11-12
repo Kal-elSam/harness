@@ -202,8 +202,21 @@ export function collectInstallFailures(result) {
  * as no saved state, as it does for the installer itself.
  */
 export async function readSavedComponentIds(homeDir) {
-  const state = await readGlobalState(harnessHomePaths(homeDir).statePath);
-  return state ? getInstalledComponentIds(state) : null;
+  return savedSelectionOf(await readGlobalState(harnessHomePaths(homeDir).statePath));
+}
+
+/**
+ * The saved selection of a state (`getInstalledComponentIds`), or null when there is no state or its `components`
+ * value is not a list of entries with an id: that is no saved selection, so the catalog defaults apply.
+ */
+function savedSelectionOf(state) {
+  if (!state) return null;
+  try {
+    const ids = getInstalledComponentIds(state);
+    return ids.every((id) => typeof id === "string" && id !== "") ? ids : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -502,7 +515,8 @@ export async function installGlobalHarness({
   const paths = harnessHomePaths(homeDir);
   const priorState = await readGlobalState(paths.statePath);
   const timestamp = backupTimestamp();
-  const savedComponentIds = priorState ? getInstalledComponentIds(priorState) : null;
+  // The saved selection is read only when this run has no selection of its own.
+  const savedComponentIds = components == null && !noDefaultComponents ? savedSelectionOf(priorState) : null;
   const targetComponents = resolveTargetComponents({ components, noDefaultComponents, savedComponentIds, workspaceRoot });
   const context = buildAdapterContext({
     homeDir,

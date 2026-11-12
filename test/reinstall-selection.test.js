@@ -407,3 +407,51 @@ test("wizard: unticking a component over an existing install is an explicit sele
   assert.deepEqual(after.components, ["orchestrator"]);
   assert.equal(after.sddSection, false);
 });
+
+// The saved selection is read only when a run has no explicit selection. A state whose `components` value is not a
+// list of entries is no saved selection: the catalog defaults apply, as they did before the saved selection existed.
+const setComponents = (homeDir, value) => {
+  const path = harnessHomePaths(homeDir).statePath;
+  const state = JSON.parse(readFileSync(path, "utf8"));
+  state.components = value;
+  writeFileSync(path, JSON.stringify(state, null, 2));
+  return path;
+};
+
+test("an explicit selection over a state whose components are not entries installs the requested selection", async () => {
+  const homeDir = newHome();
+  assert.equal(install(homeDir, "--components", "orchestrator,sdd-core", ...AGENTS).exitCode, 0);
+  setComponents(homeDir, [{ name: "orchestrator" }]);
+
+  const run = install(homeDir, "--components", "orchestrator", ...AGENTS);
+
+  assert.equal(run.exitCode, 0, run.stderr);
+  assert.equal(componentsLine(run.stdout), "Components: orchestrator");
+  assert.deepEqual((await stateOf(homeDir)).components.map((entry) => entry.id), ["orchestrator"]);
+});
+
+test("a plain install over a state whose components are not entries applies the defaults, as before the saved selection", async () => {
+  const homeDir = newHome();
+  assert.equal(install(homeDir, "--components", "orchestrator,sdd-core", ...AGENTS).exitCode, 0);
+  setComponents(homeDir, ["orchestrator"]);
+
+  const run = install(homeDir, ...AGENTS);
+
+  assert.equal(run.exitCode, 0, run.stderr);
+  assert.equal(componentsLine(run.stdout), "Components: orchestrator");
+  assert.deepEqual((await stateOf(homeDir)).components.map((entry) => entry.id), ["orchestrator"]);
+});
+
+test("a state whose components are an object fails the same way with or without a selection and is left untouched", () => {
+  for (const flags of [["--components", "orchestrator"], []]) {
+    const homeDir = newHome();
+    assert.equal(install(homeDir, "--components", "orchestrator,sdd-core", ...AGENTS).exitCode, 0);
+    const path = setComponents(homeDir, { orchestrator: true });
+    const before = readFileSync(path, "utf8");
+
+    const run = install(homeDir, ...flags, ...AGENTS);
+
+    assert.notEqual(run.exitCode, 0, JSON.stringify(flags));
+    assert.equal(readFileSync(path, "utf8"), before, JSON.stringify(flags));
+  }
+});
