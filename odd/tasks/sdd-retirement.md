@@ -43,7 +43,7 @@ Branch `fix/sdd-default-retirement` from `release/v0.37.0` at 5a5420a24 (the fro
 - [x] T1 (S1, S2) route delegated (context backstop of the orchestrator session): catalog default off, defaults test, docs. Status: done. Commits: 3761e7561 (catalog, registry test, docs, changelog), c31dde9a2 (fixtures select sdd-core explicitly), b3cb61118 (plain setup re-pinned, sdd failure coverage kept on explicit selection), 00399914c (installer fails when a selected component's template directory is missing), b7d33e38a (that check narrowed to the install path; sync and upgrade as at the base). Native review of 5a5420a24..04911fe6d (lenses risk, resilience, reliability): approved and acknowledged; b7d33e38a assessed medium, under budget.
 - [x] T2 (S3, S5, S6) route delegated (Builder, `team-builder`): explicit `components retire sdd-core` command per the S3 contract. Status: done. Commits: 7db15e02f (S3 contract), caa5b40a3 (command, tests, docs), cf656031b (state paths from the adapter registry, adopted paths kept by membership, no apply without a flag), 2797399f5 (unsupported options rejected, adopted paths dropped from tracking, edited heading listed as kept). Verification: native review declined by the product owner for this candidate; cross-vendor review could not execute in its sandbox; independent verifier ran S3 (seven criteria), S5 and S6 and 11 probes by execution: all passed, one blocker and two advisories fixed in 2797399f5 and rechecked as fixed (L11). Evidence: L9, L10, L11.
 - [x] T3 (S4, S7, S8) Status: done, diagnosis only, no code change. The condition of S8 (Kairo writing global instructions needlessly) was not confirmed. See L11. Open point: whether the Codex adapter's needsSync check stays true on the product owner's machine was not proven.
-- [ ] T4 (S1, S2, S3) route delegated: local integration of T1 and T2 into the release candidate, validation and new candidate. Status: in progress (authorized by L12).
+- [x] T4 (S1, S2, S3) route delegated: local integration of T1 and T2 into the release candidate. Status: done. Candidate commit 170f7084f (merges 9da3a7a70, 8121b71c7, 170f7084f of fix/sdd-default-retirement into the release line; previous candidate 5a5420a24 kept under the local tag candidate/v0.37.0-beta.1-pre-sdd). Evidence: the last three log entries.
 
 ## Log
 
@@ -274,3 +274,59 @@ Nuestro objetivo inmediato es terminar la integración y volver al cierre de la 
 - L13 (2026-11-12): static cross-vendor review of T2 (declared static: the reviewer executed nothing); three findings, each confirmed by reading the code. R1 (blocker, C6): `planSddRetirement` counted `kept` block entries as work, so after a retire that kept a block every later run took backups, rewrote state, appended a history event and reported `applied`; now only `rewrite` blocks, deletions, the component leaving state and state cleanup count, and a kept-only plan is `noop` with the kept entries still listed. R2 (advisory, fixed): `deleteOwnedResource` returns `kept-modified` when the delete helper reports a hash mismatch (`{ ok: true, skipped: true }`); the run showed `delete` and `applied` and the file stayed tracked silently; now it goes to `failures` ("File changed after the plan was computed and was kept"), status `partial`, non-zero exit. R3 (advisory, decided by the code): not adopted. `replaceRegularFile` writes a temp file created with mode 0o600 and renames it over the destination, so adopting it would silently change the permissions of the user's config file (a plain `writeFile` keeps the mode), and it leaves no way to keep the mode without changing the helper, which is outside the allowed surfaces; the product's own managed config write also uses a plain `writeFile`. The block write keeps its compare-before-write and its failure handling. RED on HEAD f6d67c8c1: three new tests failed (kept-only second run `applied`, state-path second run `applied`, skipped delete reported `applied`); the strengthened migration test (each backup byte-identical to the original for the config files, `sdd-init` skill and `workflow.md` asset) passed on HEAD, being a strengthening. GREEN: `node --test test/components-retire.test.js` 19 tests, 19 pass, 0 fail. Advisory left as is: the shared state writer `writeGlobalState` truncates then writes, an inherited weakness outside this feature.
 
 - L14 (2026-11-12): full suite on the integrated candidate 8121b71c7: 5627 tests, 5623 pass, 4 fail. Two were default-dependent tests missed by the earlier blast check, which was limited to test files containing the text `sdd-core`: `test/adapter-matrix.test.js` "sync repairs drift in OpenCode managed section" (used the old default as a fixture; now installs with `components: ["orchestrator", "sdd-core"]`, assertions unchanged, drift is still detected before the repair and `ok` after) and `test/component-resolve.test.js` "bundled defaults resolve without pulling optional components" (pinned two default components; now pins the new rule, orchestrator only, dependencies `[[]]`). RED on HEAD e4a164f33: both failed (drift expected, actual ok; deepEqual with one extra `[]`). GREEN: `node --test test/adapter-matrix.test.js test/component-resolve.test.js` 13 tests, 13 pass (commit 49b2af615). The other two failures, in `test/core-hook/hook-legacy-differential.test.js`, passed 6 of 6 when the file was run alone on both 5a5420a24 and 8121b71c7: recorded as load-sensitive failures of that run, not a regression of this change. Wider check (files calling install, setup, sync or resolve helpers without the text `sdd-core`, run once each): component-distribution 6/6, rollback 10/10, pi-adapter 6/6, upgrade 15/15, workspace-components 9/9, artificial-analysis-key 73/73, component-health 2/2, opencode-pacing 9/9, component-ecosystem-checks 6/6, explain 4/4, codex-pacing 5/5, plus component-resolve after the fix 4/4; no failures.
+- L15 (2026-11-12): decision by the product owner, quoted verbatim in Spanish:
+
+## Decisión: `OD-KAIRO-RELEASE — SERIAL_VALIDATION_APPROVED`
+
+Autorizo una única ejecución adicional de `npm run test:cool` sobre el candidato `170f7084f75e2830ad88a45e98dba0bf3e3b417c`.
+
+La excepción está justificada: tenemos dos suites completas con fallos diferentes y las pruebas afectadas pasan al ejecutarse aisladamente. Necesitamos distinguir una regresión reproducible de una posible interferencia por concurrencia.
+
+### Condiciones de ejecución
+
+1. Ejecutar `npm run test:cool` una sola vez, con `--test-concurrency=1`.
+2. Mantener congelado el candidato. Sin modificaciones de código, fixtures ni expectativas.
+3. Evitar otras suites, procesos de prueba o agentes que generen carga innecesaria durante la ejecución.
+4. Registrar salida completa, código de salida, duración y resultados.
+5. No repetir la suite si falla. En ese caso, reportar el fallo y detener el gate.
+
+### Criterios de evaluación
+
+| Resultado       | Decisión                                                                                                         |
+| --------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 5627/5627 PASS  | Validación serial aprobada; registrar los dos fallos paralelos como deuda de fiabilidad pendiente de diagnóstico |
+| Cualquier fallo | Gate de suite completa no aprobado; analizar la evidencia sin nuevos reintentos                                  |
+| Tarball         | Conservar SHA-256 `8c315801…58f173` mientras no cambie el contenido empaquetado                                  |
+
+Importante: una suite serial aprobada no demuestra que los fallos paralelos sean exclusivamente provocados por carga. Tampoco vuelve determinista toda la suite. Significa que el candidato supera la validación bajo ejecución serial.
+
+Los fallos `additionalContext` y `ledger recording failed` deben quedar documentados porque afectan áreas relacionadas con hooks y gobernanza.
+
+### Después de la ejecución
+
+Si pasa:
+
+- Actualizar el reporte de aceptación con ambos resultados: paralelo FAIL y serial PASS.
+- Registrar explícitamente la limitación de concurrencia.
+- Autorizar el avance local de `release/v0.37.0` a `170f7084f`, siempre que los archivos y el historial correspondan al candidato revisado y no existan cambios pendientes.
+- Mantener pendientes los escenarios E2E P17 y P12. No declarar la beta lista para publicación por el solo hecho de pasar la suite.
+
+Si falla, conservar ambas ramas y clasificar el nuevo resultado antes de decidir una corrección.
+
+### Restricciones
+
+Sin nuevas funcionalidades, sin otra suite completa, sin cambios a la instalación global, sin push y sin publicación npm.
+
+Objetivo: cerrar la validación técnica de esta integración y avanzar hacia la beta, sin continuar indefinidamente con reintentos de pruebas.
+- L16 (2026-11-12): validation results of the integrated candidate.
+  - Cross-vendor review of the T2 diff by Codex: static, nothing executed (its sandbox cannot write). It reported two blockers: kept-only plans counted as work (confirmed, fixed in 73853bde2) and the block write not using the guarded replace helper (classified as an advisory: it needs a concurrent local process between plan and write, the product's normal config write in `managed-config-adapter.js` does the same, and `replaceRegularFile` would change the file mode to 0600); plus the changed-after-plan report (fixed in 73853bde2) and the non-atomic shared state writer (inherited, left as is).
+  - Focused tests on the integrated tree 9da3a7a70: 40 files, 437 pass, 0 fail (install, setup, migration, sync, the four upgrade and update files, ownership, rollback, output).
+  - Pilot with temporary homes, previous candidate 5a5420a24 as the old build and the integrated tree as the new build, isolation proven (`HARNESS_HOME` and `HOME` set to scratch): nine scenarios, no blocker. An install made by the old build keeps sdd-core under the new build until retire is run; with the tracked skills moved away by another tool, retire reports 18 `already-absent`, recreates nothing, leaves the moved folder byte-identical and removes the SDD Core section from both blocks; ownership cases kept the edited, untracked and custom files; an old build's sync after the migration recreates nothing; a fresh default install with the new build has no sdd-core, no SDD skills and no SDD Core section; explicit selection still installs it; reversal and rollback work. Scenario S9: while sdd-core is still selected, an applied sync recreates the 18 moved skill files in both builds, the dry-run does not announce it and the summary prints `Assets repaired: 0` (present in both builds, not a regression of this change).
+  - Full suite, parallel (`npm test`), on 8121b71c7: 5627 tests, 5623 pass, 4 fail. Two were regressions of the default change in tests that the earlier blast check missed (`test/adapter-matrix.test.js`, `test/component-resolve.test.js`), fixed in 49b2af615; two were in `test/core-hook/hook-legacy-differential.test.js`, 6 of 6 when the file ran alone on both commits.
+  - Full suite, parallel, on the final candidate 170f7084f: 5627 tests, 5625 pass, 2 fail, exit 1: `test/codex-pacing.test.js:110` ("installed Codex hook runs the real cached pacing CLI without a model or provider probe": `Cannot read properties of undefined (reading 'additionalContext')`) and `test/core-hook/hook-acceptance.test.js:40` ("a directive is never reused...": `kairo-router: ledger recording failed (1 recording failures this session)`, `exhaustion detection unavailable`). Each file passed alone afterwards: 5 of 5 and 18 of 18. The integration does not touch those tests, `test/core-hook`, or `integrations/`.
+  - Full suite, serial (`npm run test:cool`, `--test-concurrency=1`), once, on 170f7084f: 5627 tests, 5627 pass, 0 fail, exit 0, 18 min 11 s (2026-11-12T17:22:30Z to 17:40:41Z). No other test process was running.
+  - Limitation, in the product owner's terms: the serial pass does not prove that the parallel failures are caused only by load and does not make the suite deterministic. The two parallel failures are reliability debt pending diagnosis; they touch hooks and governance.
+  - Tarball of 170f7084f: `kal-elsam-kairo-runtime-0.37.0-beta.1.tgz`, 1186649 bytes, 761 files, SHA-256 8c315801e72a5658e7afeae21d2ab4a75f0f43519df98a4e1826fd50cd58f173 (identical for 8121b71c7, since no packed file changed between them). Against the tarball of 5a5420a24 built the same way (1179647 bytes, 759 files, SHA-256 a68f63ac2cd9a9bf4e6b7e1420d45214298a8ce349ab77d7e7d76c9d2c83b5ff): two files added (`src/global/component-retire.js`, `src/global/integrations/sdd-retire.js`), none removed. The packed catalog has sdd-core with `defaultEnabled` false. No `test/`, `odd/`, `node_modules/` or the untracked kairo-router `tsconfig.json` in the package.
+  - Router plugin: tree id unchanged (e652d056de237e71edf9c0dd98e1d4108d6296c3), its suite was not rerun.
+  - Evidence: `agentic-harness-worktrees/release-v0.37.0-pilot-evidence/candidate-170f7084f/` (npm-test.log, npm-test-cool.log, the two isolated logs, the tarball, tarball-identity.txt) and `candidate-8121b71c7/`.
+  - Not done, by decision: the retire command was not run on the product owner's install; no push; no publication. E2E scenarios P17 and P12 stay pending.
