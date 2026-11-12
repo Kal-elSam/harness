@@ -3,7 +3,7 @@ import { BRAND, getAgentLabel, WIZARD_COPY } from "../brand/index.js";
 import { canUseSetupInk } from "../ink/terminal.js";
 import { shouldUseClackWizard } from "../ink/setup-routing.js";
 import { describeComponentCatalog, DEFAULT_COMPONENT_IDS } from "../component-registry.js";
-import { findHarnessLinkConflicts } from "../global-installer.js";
+import { findHarnessLinkConflicts, readSavedComponentIds } from "../global-installer.js";
 import { loadConsentAudit } from "../policy.js";
 import {
   GLOBAL_AGENT_IDS,
@@ -108,7 +108,12 @@ export async function runSetupWizard({
     }
 
     const agents = validateAdapterIds(agentSelection);
-    const defaultComponents = [...DEFAULT_COMPONENT_IDS];
+    // An existing install starts from its saved selection (the one read sync and setup use); a new install from
+    // the catalog defaults. What is ticked or unticked from there is an explicit selection.
+    const savedComponentIds = await readSavedComponentIds(homeDir).catch(() => null);
+    const defaultComponents = savedComponentIds == null
+      ? [...DEFAULT_COMPONENT_IDS]
+      : (savedComponentIds.length > 0 ? [...savedComponentIds] : ["__none__"]);
     const componentSelection = await prompts.multiselect({
       message: WIZARD_COPY.componentsPrompt,
       options: [

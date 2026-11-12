@@ -7,8 +7,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installGlobalHarness } from "../src/global/global-installer.js";
+import { DEFAULT_COMPONENT_IDS } from "../src/global/component-registry.js";
 import { harnessHomePaths } from "../src/global/paths.js";
 import { readGlobalState } from "../src/global/state.js";
+import { runHarnessSetup } from "../src/global/setup.js";
+import { runSetupWizard } from "../src/global/clack/setup-wizard.js";
 import { SDD_SKILL_IDS, resolveSddSkillPath } from "../src/global/integrations/sdd-destinations.js";
 
 // Finding 8: install and setup run without a component selection must keep the selection saved by an existing
@@ -329,4 +332,78 @@ test("previous behavior: sync and upgrade of an existing install keep its select
   const upgrade = kairo(["upgrade", "--yes"], homeDir);
   assert.equal(upgrade.exitCode, 0);
   assert.deepEqual(await fingerprint(homeDir), before);
+});
+
+// R1.4, guided wizard: its checklist starts from the saved selection of an existing install and from the catalog
+// defaults on a new one. The prompt stub confirms every checklist as shown (or applies `edit` to the component one).
+function wizardPrompts({ edit = (values) => values } = {}) {
+  const seen = { componentInitialValues: null };
+  const CANCEL = "__cancel__";
+  return {
+    seen,
+    intro() {}, outro() {}, cancel() {},
+    log: { info() {}, error() {} },
+    note() {},
+    isCancel: (value) => value === CANCEL,
+    async multiselect(opts) {
+      if (opts.message.includes("manage")) return opts.initialValues;
+      seen.componentInitialValues = [...opts.initialValues];
+      return edit([...opts.initialValues]);
+    },
+    async confirm() { return true; }
+  };
+}
+
+const runWizard = (homeDir, prompts) => runHarnessSetup({
+  ...base, homeDir, interactive: true, inkCapable: false,
+  runSetupWizardImpl: (args) => runSetupWizard({ ...args, prompts })
+});
+
+test("wizard: confirming the checklist as shown over an install that selected sdd-core keeps sdd-core, section, assets and skills", async () => {
+  const homeDir = await withSdd();
+  const before = await fingerprint(homeDir);
+  const prompts = wizardPrompts();
+
+  const outcome = await runWizard(homeDir, prompts);
+
+  assert.equal(outcome.cancelled, false);
+  assert.deepEqual(prompts.seen.componentInitialValues.slice().sort(), ["orchestrator", "sdd-core"]);
+  assert.deepEqual(await fingerprint(homeDir), before);
+});
+
+test("wizard: confirming the checklist as shown over an install where sdd-core was retired keeps it absent", async () => {
+  const homeDir = await withSdd();
+  assert.equal(kairo(["components", "retire", "sdd-core", "--yes"], homeDir).exitCode, 0);
+  const before = await fingerprint(homeDir);
+  assert.equal(before.sddSection, false);
+  const prompts = wizardPrompts();
+
+  const outcome = await runWizard(homeDir, prompts);
+
+  assert.equal(outcome.cancelled, false);
+  assert.deepEqual(prompts.seen.componentInitialValues, ["orchestrator"]);
+  assert.deepEqual(await fingerprint(homeDir), before);
+});
+
+test("wizard: on a new home the checklist starts from the catalog defaults", async () => {
+  const homeDir = newHome();
+  const prompts = wizardPrompts();
+
+  const outcome = await runWizard(homeDir, prompts);
+
+  assert.equal(outcome.cancelled, false);
+  assert.deepEqual(prompts.seen.componentInitialValues, [...DEFAULT_COMPONENT_IDS]);
+  assert.deepEqual((await stateOf(homeDir)).components.map((entry) => entry.id), DEFAULT_COMPONENT_IDS);
+});
+
+test("wizard: unticking a component over an existing install is an explicit selection and is honored", async () => {
+  const homeDir = await withSdd();
+  const prompts = wizardPrompts({ edit: (values) => values.filter((id) => id !== "sdd-core") });
+
+  const outcome = await runWizard(homeDir, prompts);
+
+  assert.equal(outcome.cancelled, false);
+  const after = await fingerprint(homeDir);
+  assert.deepEqual(after.components, ["orchestrator"]);
+  assert.equal(after.sddSection, false);
 });
