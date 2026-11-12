@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,6 +84,10 @@ test("default install fails and writes nothing when the bundled template directo
 
   assert.equal(existsSync(join(paths.root, "components")), false);
   assert.equal(existsSync(paths.statePath), false);
+  assert.equal(existsSync(paths.backupsDir), false);
+  assert.equal(existsSync(join(homeDir, ".claude", "CLAUDE.md")), false);
+  assert.equal(existsSync(join(homeDir, ".cursor", "AGENTS.md")), false);
+  assert.equal(existsSync(join(homeDir, ".codex", "AGENTS.md")), false);
 });
 
 test("--no-default-components installs only core plumbing", async () => {
@@ -112,6 +116,26 @@ test("update refreshes component-managed sections", async () => {
   const content = await readFile(join(homeDir, ".cursor", "AGENTS.md"), "utf8");
   assert.match(content, /### SDD Core/);
   assert.match(content, /### Orchestrator/);
+});
+
+test("update tolerates a saved component whose template directory cannot be resolved and repairs the others", async () => {
+  const homeDir = await createFakeHome();
+  const paths = harnessHomePaths(homeDir);
+  await installGlobalHarness({ ...baseOptions, components: ["orchestrator", "graphify-context"], homeDir });
+
+  const scratchRoot = await mkdtemp(join(tmpdir(), "harness-package-"));
+  try {
+    await cp(join(packageRoot, "global-template"), join(scratchRoot, "global-template"), { recursive: true });
+    await rm(join(scratchRoot, "global-template", "components", "graphify-context"), { recursive: true, force: true });
+    await rm(join(paths.root, "components", "orchestrator", "orchestrator.md"));
+
+    const result = await updateGlobalHarness({ ...baseOptions, packageRoot: scratchRoot, homeDir });
+
+    assert.ok(result.coreFiles.includes("components/orchestrator/orchestrator.md"));
+    assert.ok(existsSync(join(paths.root, "components", "orchestrator", "orchestrator.md")));
+  } finally {
+    await rm(scratchRoot, { recursive: true, force: true });
+  }
 });
 
 test("doctor reports component assets and stale sections", async () => {

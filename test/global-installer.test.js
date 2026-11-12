@@ -125,7 +125,7 @@ test("uninstall removes managed sections and state but keeps backups and user co
   const paths = harnessHomePaths(homeDir);
 
   await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
-  const result = await uninstallGlobalHarness({ components: ["orchestrator", "sdd-core"], homeDir });
+  const result = await uninstallGlobalHarness({ homeDir });
 
   assert.equal(result.stateRemoved, true);
   assert.ok(result.configsCleaned.includes(".cursor/AGENTS.md"));
