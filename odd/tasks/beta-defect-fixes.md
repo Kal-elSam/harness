@@ -1,0 +1,139 @@
+# Beta defect fixes
+
+Objective: the last functional corrections for candidate 0.37.0-beta.1, findings 8, 2 and 5. Branch `fix/beta-defects` from `release/v0.37.0` at 0b5dac21e, delivery by local integration only.
+Test runner: `node --test <file>`, focused files, no full suite until the final frozen candidate.
+
+## Specs
+
+- S1 (finding 8, BLOCKER) "Preservar la selección explícita":
+  - "Instalación nueva: sdd-core deshabilitado por defecto."
+  - "Instalación existente con SDD seleccionado explícitamente: conservar esa selección."
+  - "Instalación donde se ejecutó retire: mantener SDD retirado."
+  - "--components explícito: respetar la selección solicitada."
+  - "setup y install no deben cambiar silenciosamente el estado guardado."
+  - "No convertir esto en una reactivación automática de SDD."
+  - Design (orchestrator):
+    - R1.1 When install or setup runs with NO explicit component selection (no `--components`, no `--no-default-components`, and the programmatic `components` argument is null or undefined) and a valid saved state exists, the target components are the saved selection of that state, exactly: nothing added, nothing removed. The catalog defaults apply only when there is no saved state (a new install).
+    - R1.2 An explicit selection (`--components ...`, `--no-default-components`, or a programmatic list) is honored exactly as today, on a new or an existing install.
+    - R1.3 An install where sdd-core was retired (or never selected) stays without sdd-core after a plain install or setup: no skill file, no SDD Core section, no `components/sdd-core` asset is created.
+    - R1.4 Reuse the one place that already resolves the saved selection for sync (`getInstalledComponentIds` in `src/global/state-migration.js`, used by `updateGlobalHarness`) and the one resolver `resolveTargetComponents`; no second source of defaults, no second way to read the saved selection. Every entry point that installs goes through the same rule: the `install` command, the plain `setup` flow (`runSetupBootstrap` / `runHarnessSetup`), the guided or wizard setup, and their previews and dry-runs (the preview shows the selection that will actually be applied).
+    - R1.5 The output keeps its current form and now names the selection that is applied; no new prompt, no new flag.
+- S2 (finding 2, BLOCKER) "Dry-run equivalente al plan real":
+  - "La salida en texto y JSON debe mostrar las operaciones pendientes de SDD: archivos por crear, reparar, conservar por conflicto y demás resultados que correspondan."
+  - "Debe conservarse la semántica actual del código de salida, salvo que las pruebas demuestren un contrato distinto."
+  - "Invariante obligatoria: ningún efecto de sync --yes debe quedar oculto en su dry-run equivalente, bajo el mismo estado inicial."
+  - Design (orchestrator):
+    - R2.1 `sync --dry-run`, text and `--json`: when the SDD lifecycle has pending work, show the counts per action (create, update, conflict kept, unchanged) and, per file, its home-relative path and action for every file that is not unchanged. Text output must not say or imply that nothing will change when SDD operations are pending (for example `Drift detected: no` followed by nothing, or "already in sync").
+    - R2.2 `sync --yes`, text and `--json`: report what was done to SDD files with the same shape (created, updated, kept by conflict), and name the receipt that was written.
+    - R2.3 The dry-run states, in one line, the records the applied run will write when it will write them (state, history, the SDD receipt, backups), so that no write of the applied run is hidden.
+    - R2.4 Invariant, pinned by a test over several initial states: every file that `sync --yes` creates, modifies or deletes from a given initial state is announced by the dry-run from the same initial state (per file for SDD skill files, component assets and managed config files; by the records line for state, history, receipts and backups). States: clean install; SDD skill folders moved away; one SDD skill file deleted; one SDD skill file edited by the user; a managed block edited; a component asset deleted.
+    - R2.5 Exit codes do not change: pin the current exit code of `sync --dry-run` in each of those states before changing the output, and keep them.
+    - R2.6 The `diff` command is the other preview of the same plan: if it is built from the same result object, list the pending SDD operations as planned changes too; if that needs more than passing the plan through, change nothing there and report it.
+- S3 (finding 5, KNOWN_DEBT, fixed with the same change) "Diagnóstico de conflictos":
+  - "Agregar una advertencia clara cuando un archivo existente no pueda instalarse o actualizarse por conflicto."
+  - "Debe identificar el recurso afectado y aclarar que se conservó sin modificar. Mantener el resultado también en la salida estructurada."
+  - "No sobrescribir archivos ni ampliar las reglas de propiedad."
+  - Design (orchestrator):
+    - R3.1 When an install, setup, sync or upgrade run leaves one or more existing SDD files untouched because of a conflict, print a warning that names each kept file (home-relative path), says it was kept unmodified, and says how to inspect or resolve it (`kairo components verify sdd-core`; `kairo components configure sdd-core --overwrite-conflicts` replaces them after a backup). Exit code unchanged. The same information appears in the structured output where one exists (`sync --json`: a list of kept conflicts).
+    - R3.2 Nothing about what is written changes: no file is overwritten, the ownership rules and the classification are untouched (`classifySddSkillFile`, `planSddConfigure`), only reporting changes. Reuse the result the lifecycle already returns (`integrations.sdd` with `conflicts` and the receipt); do not compute the plan a second time.
+- Constraints:
+  - "Estas son las últimas correcciones funcionales autorizadas para el candidato actual. No abrir más funcionalidades ni refactorizaciones oportunistas."
+  - "No hay autorización para push, publicación npm, instalación global o modificación del HOME personal."
+
+## Tasks
+
+- [ ] T1 (S1) route: delegated; status: pending; commit: -
+- [ ] T2 (S2, S3) route: delegated; status: pending; commit: -
+
+## Log
+
+- L1 (2026-11-12): decision by the product owner, quoted verbatim in Spanish:
+
+  ## Decisión: `OD-KAIRO-RELEASE — FINAL_DEFECT_FIX_SCOPE`
+
+  Autorizo corregir los hallazgos #8, #2 y #5 antes de publicar `0.37.0-beta.1`. El #6 queda como deuda conocida y el #3 se reclasifica como `NOT_A_DEFECT`.
+
+  La prioridad es garantizar que Kairo respete las decisiones del usuario y que sus comandos informen correctamente las operaciones que realizarán.
+
+  ## 1. Clasificación definitiva
+
+  | Hallazgo                         | Decisión       | Acción                                |
+  | -------------------------------- | -------------- | ------------------------------------- |
+  | #8 — Reinstalación desactiva SDD | `BLOCKER`      | Corregir antes de beta                |
+  | #2 — Dry-run incompleto          | `BLOCKER`      | Corregir antes de beta                |
+  | #5 — Conflicto silencioso        | `KNOWN_DEBT`   | Corregir aprovechando el mismo cambio |
+  | #6 — Estado no atómico           | `KNOWN_DEBT`   | Documentar y posponer                 |
+  | #3 — Verify retorna 0            | `NOT_A_DEFECT` | Corregir únicamente el reporte        |
+
+  El #2 pasa a bloqueante por una razón concreta: la ejecución real puede crear archivos que la simulación no anunció. Aunque sean archivos de Kairo, el dry-run debe representar fielmente el plan de operaciones.
+
+  ## 2. Contrato de las tres correcciones
+
+  ### #8 — Preservar la selección explícita
+
+  - Instalación nueva: `sdd-core` deshabilitado por defecto.
+  - Instalación existente con SDD seleccionado explícitamente: conservar esa selección.
+  - Instalación donde se ejecutó `retire`: mantener SDD retirado.
+  - `--components` explícito: respetar la selección solicitada.
+  - `setup` y `install` no deben cambiar silenciosamente el estado guardado.
+
+  No convertir esto en una reactivación automática de SDD.
+
+  ### #2 — Dry-run equivalente al plan real
+
+  La salida en texto y JSON debe mostrar las operaciones pendientes de SDD: archivos por crear, reparar, conservar por conflicto y demás resultados que correspondan.
+
+  Debe conservarse la semántica actual del código de salida, salvo que las pruebas demuestren un contrato distinto.
+
+  Invariante obligatoria: ningún efecto de `sync --yes` debe quedar oculto en su dry-run equivalente, bajo el mismo estado inicial.
+
+  ### #5 — Diagnóstico de conflictos
+
+  Agregar una advertencia clara cuando un archivo existente no pueda instalarse o actualizarse por conflicto.
+
+  Debe identificar el recurso afectado y aclarar que se conservó sin modificar. Mantener el resultado también en la salida estructurada.
+
+  No sobrescribir archivos ni ampliar las reglas de propiedad.
+
+  ## 3. Validación autorizada
+
+  Aplicamos Test Fitness:
+
+  1. Implementar las tres correcciones en una rama aislada.
+  2. Tests unitarios y de integración focalizados.
+  3. Reproducir los casos originales de #8, #2 y #5 usando `HOME` temporal.
+  4. Verificar que T1/T2 siguen funcionando: defaults, retiro, idempotencia y recuperación.
+  5. Revisión cruzada de los cambios con otro proveedor cuando esté disponible.
+  6. Integrar localmente sólo después de superar las comprobaciones.
+
+  No correr todavía otra suite completa. Cuando las correcciones estén integradas y el candidato final vuelva a congelarse, autorizo un único gate de validación integral serial, junto con inspección y checksum del nuevo tarball.
+
+  Cualquier fallo real se documenta y se analiza antes de autorizar otra ejecución.
+
+  ## 4. Acciones adicionales
+
+  Autorizo también corregir el reporte de aceptación para dejar constancia de que el hallazgo #3 fue un error de interpretación del resultado y no un defecto reproducible.
+
+  Se pueden limpiar los directorios temporales identificados como propiedad de los verificadores de esta investigación, siempre que no estén en uso. No hacer limpieza general de `/tmp` ni modificar instalaciones reales.
+
+  El #6 permanece documentado con su riesgo y mecanismos de recuperación. La escritura atómica se evaluará después de la beta, salvo que aparezca evidencia de pérdida o corrupción de estado.
+
+  ## 5. Condición de salida
+
+  Estas son las últimas correcciones funcionales autorizadas para el candidato actual. No abrir más funcionalidades ni refactorizaciones oportunistas.
+
+  Una vez integradas, el orden será:
+
+  1. Validación final del código y del paquete.
+  2. Validación E2E mínima de P17 y P12.
+  3. Comprobación de instalación y distribución en entorno aislado.
+  4. Decisión final de publicación de `0.37.0-beta.1` según la evidencia.
+
+  No hay autorización para push, publicación npm, instalación global o modificación del HOME personal.
+
+  Objetivo: cerrar estos tres defectos, estabilizar el candidato y pasar directamente a los gates de lanzamiento.
+
+- L2 (2026-11-12): triage evidence.
+  - Finding 8 (reproduced by an independent verifier on this candidate): after `install --components orchestrator,sdd-core --yes`, a plain `install --yes` or `setup --yes --no-preflight` (no `--components`) leaves the state with components `orchestrator` only, removes the `### SDD Core` section from the managed blocks, drops the 22 `components/sdd-core` entries from `coreFiles` (the asset files stay on disk untracked), keeps the 36 skill files tracked in `sdd.files`, and prints no notice. The previous candidate 5a5420a24 kept sdd-core. Sync and upgrade are not affected because they take the component list from the saved state (`getInstalledComponentIds`).
+  - Finding 2: with sdd-core selected and tracked skill files missing, `sync --dry-run` (text and `--json`, and the `diff` command) announces nothing and exits 0 with `Drift detected: no`, while `sync --yes` recreates the files, writes a receipt, `state.json` and history, and prints `Assets repaired: 0`. The dry-run result object already carries the plan (`integrations.sdd` with status `planned` and a summary such as `{create:18, noop:18, update:0, conflict:0}`); it is dropped by `printSyncRepairSummary` (around line 439) and `buildSyncJsonExtras` (around line 376) in `src/global/global-cli.js`.
+  - Finding 5: installing or syncing sdd-core over a file the user created or edited keeps the user's file byte for byte (correct) but `install`, `setup`, `sync` and `upgrade` exit 0 without mentioning it; it only shows later in `status`, `doctor` and `components verify`.
