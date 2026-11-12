@@ -1,6 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { assertExplicitApplyConsent, promptApplyConfirmation, shouldPromptApplyConfirmation } from "./apply-confirmation.js";
 import { buildAdapterContext } from "./adapter-context.js";
 import { backupFileBeforeChange, backupTimestamp } from "./backups.js";
 import { resolveComponent, resolveTargetComponents } from "./component-registry.js";
@@ -12,7 +11,7 @@ import { extractManagedBody, hasManagedSection, upsertManagedSection } from "./m
 import { harnessHomePaths, resolveHomeDir } from "./paths.js";
 import { resolveAdapter } from "./registry.js";
 import { readGlobalState, writeGlobalState } from "./state.js";
-import { deleteRegularFileIfHash } from "./integrations/sdd-fs-guard.js";
+import { assertSafePathChain, deleteRegularFileIfHash } from "./integrations/sdd-fs-guard.js";
 import {
   SDD_RETIRE_ACTIONS, deleteOwnedResource, homeRelativePath, planSddOwnedResources
 } from "./integrations/sdd-retire.js";
@@ -36,12 +35,34 @@ async function planBlocks(state, { homeDir, packageName, packageRoot, workspaceR
   const context = buildAdapterContext({
     homeDir, packageName: packageName ?? state.packageName, packageRoot, workspaceRoot, components: remaining
   });
+  const seen = new Set();
   for (const adapterState of state.adapters ?? []) {
-    const path = join(homeDir, adapterState.configFile);
+    const kept = (reason) => blocks.push({
+      path: null, relPath: String(adapterState?.configFile ?? ""), action: "kept", reason
+    });
+    // Only the config file the registry defines for the adapter is ever rewritten, never a path read from state.
+    let adapter;
+    try {
+      adapter = resolveAdapter(adapterState?.id);
+    } catch {
+      kept("Adapter is not in the registry; its config file path comes from state and is not trusted.");
+      continue;
+    }
+    if (adapterState.configFile !== adapter.assets.configFile) {
+      kept("Config file path in state differs from the registry path; not rewritten.");
+      continue;
+    }
+    const path = join(homeDir, adapter.assets.configFile);
+    if (seen.has(path)) continue;
+    seen.add(path);
+    const chain = await assertSafePathChain(path, homeDir, homeDir);
+    if (!chain.ok) {
+      kept(`Unsafe path: ${chain.reason}`);
+      continue;
+    }
     const before = await readTextOrNull(path);
     if (before == null || !hasManagedSection(before)) continue;
     if (!extractManagedBody(before).includes(heading)) continue;
-    const adapter = resolveAdapter(adapterState.id);
     const body = buildManagedBody(context, { id: adapter.id, assets: adapter.assets });
     const { content: next, changed } = upsertManagedSection(before, body);
     if (!changed) continue;
@@ -99,7 +120,7 @@ export async function planSddRetirement({ homeDir, packageName, packageRoot = nu
 async function backUpBeforeChange(plan, { homeDir, paths }) {
   const timestamp = backupTimestamp();
   const targets = [
-    ...plan.blocks.map((entry) => entry.path),
+    ...plan.blocks.filter((entry) => entry.action === "rewrite").map((entry) => entry.path),
     ...[...plan.files, ...plan.assets].filter((entry) => entry.action === SDD_RETIRE_ACTIONS.DELETE).map((entry) => entry.path)
   ];
   const backups = [];
@@ -148,18 +169,15 @@ export async function retireComponent({
   workspaceRoot = null,
   dryRun = false,
   yes = false,
-  json = false,
-  interactive = null,
-  confirm = promptApplyConfirmation,
   deleteFile = deleteRegularFileIfHash
 } = {}) {
   if (componentId !== RETIRABLE) {
     throw new Error(`components retire supports only ${RETIRABLE} (got "${componentId}").`);
   }
-  // A JSON run is never prompted, so it needs --yes like any other non-interactive apply.
-  assertExplicitApplyConsent({
-    applying: !dryRun, dryRun, json: false, yes, interactive: json ? false : interactive, command: COMMAND
-  });
+  // No prompt exists: without --dry-run or --yes the command refuses, interactive or not, text or JSON.
+  if (!dryRun && !yes) {
+    throw new Error(`${COMMAND} requires --yes to apply (or --dry-run to preview). Nothing was changed.`);
+  }
 
   const paths = harnessHomePaths(homeDir);
   const plan = await planSddRetirement({ homeDir, packageName, packageRoot, workspaceRoot });
@@ -170,12 +188,6 @@ export async function retireComponent({
 
   if (!plan.hasWork) return outcome("noop");
   if (dryRun) return outcome("planned");
-  if (shouldPromptApplyConfirmation({ applying: true, dryRun, json, confirm: yes, interactive })) {
-    const accepted = await confirm({
-      command: COMMAND, question: `Stop Kairo from managing ${RETIRABLE}? [Y/n]: `
-    });
-    if (!accepted) return outcome("cancelled");
-  }
 
   const backups = await backUpBeforeChange(plan, { homeDir, paths });
   await writeGlobalState(paths.statePath, {
@@ -186,7 +198,7 @@ export async function retireComponent({
 
   const failures = [];
   const fail = (relPath, error) => failures.push({ path: relPath, error });
-  for (const block of plan.blocks) {
+  for (const block of plan.blocks.filter((entry) => entry.action === "rewrite")) {
     try {
       if ((await readTextOrNull(block.path)) !== block.before) {
         throw new Error("Config file changed since the plan was computed; run the command again.");
@@ -245,7 +257,6 @@ function printRetireHuman(result) {
     for (const entry of entries) console.log(`  ${entry.action.padEnd(15)} ${entry.path} — ${entry.reason}`);
   }
   if (result.status === "noop") return void console.log("Nothing to retire: sdd-core is already retired.");
-  if (result.status === "cancelled") return void console.log("Cancelled.");
   if (result.status === "planned") {
     return void console.log(`Dry-run only — nothing written. Run ${formatCliCommand(`${COMMAND} --yes`)} to apply.`);
   }

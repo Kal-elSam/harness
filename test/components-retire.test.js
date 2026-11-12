@@ -356,3 +356,98 @@ test("other ids: retire accepts only sdd-core and changes nothing otherwise", as
   );
   assert.equal(homeHash(homeDir), hashBefore);
 });
+
+test("state paths: a config file path outside the registry value is skipped and never written", async () => {
+  const homeDir = await installedHome();
+  const outsideDir = mkdtempSync(join(tmpdir(), "kairo-retire-escape-"));
+  scratch.push(outsideDir);
+  const outside = join(outsideDir, "AGENTS.md");
+  const realConfig = join(homeDir, ".codex", "AGENTS.md");
+  writeFileSync(outside, `outside notes\n${blockOf(readFileSync(realConfig, "utf8")).block}\ntail\n`);
+  assert.ok(readFileSync(outside, "utf8").includes("### SDD Core"));
+  const outsideBytes = readFileSync(outside);
+  const escaping = relative(homeDir, outside);
+  assert.ok(escaping.startsWith(".."));
+  const paths = harnessHomePaths(homeDir);
+  const state = await readGlobalState(paths.statePath);
+  const codex = state.adapters.find((adapter) => adapter.id === "codex");
+  await writeGlobalState(paths.statePath, {
+    ...state,
+    adapters: [...state.adapters, { ...codex, configFile: escaping }, { ...codex, id: "not-in-registry", configFile: ".codex/AGENTS.md" }]
+  });
+
+  const result = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, ...base, interactive: false });
+
+  assert.equal(result.status, "applied");
+  assert.equal(result.ok, true);
+  assert.deepEqual(readFileSync(outside), outsideBytes);
+  const kept = result.plan.blocks.filter((entry) => entry.action === "kept");
+  assert.equal(kept.length, 2);
+  assert.ok(kept.every((entry) => entry.reason.length > 0));
+  assert.ok(kept.some((entry) => entry.path === escaping));
+  const rewritten = result.plan.blocks.filter((entry) => entry.action === "rewrite").map((entry) => entry.path).sort();
+  assert.ok(rewritten.includes(".codex/AGENTS.md"));
+  assert.equal(new Set(rewritten).size, rewritten.length);
+  assert.equal(readFileSync(realConfig, "utf8").includes("### SDD Core"), false);
+  assert.ok(readFileSync(realConfig, "utf8").startsWith("# my codex notes\n"));
+  assert.deepEqual((await stateOf(homeDir)).components.map((c) => c.id), ["orchestrator"]);
+  const text = await cli({ dryRun: true }, { homeDir });
+  assert.match(text.out, /kept\s+\.\.\//);
+});
+
+test("adopted paths: a path in state.sdd.adopted is kept even when its content matches a recorded files hash", async () => {
+  const homeDir = await installedHome();
+  const target = skillPath(homeDir, "sdd-tasks");
+  const paths = harnessHomePaths(homeDir);
+  let state = await readGlobalState(paths.statePath);
+  const recorded = state.sdd.files.find((file) => file.destinationPath === target);
+  assert.equal(recorded.hash, createHash("sha256").update(readFileSync(target)).digest("hex"));
+  state = recordSddAdoptions(state, {
+    adoptions: [{ destinationPath: target, hash: "0".repeat(64), skillId: "sdd-tasks", agentIds: ["codex"] }]
+  });
+  await writeGlobalState(paths.statePath, state);
+  const bytes = readFileSync(target);
+
+  const result = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, ...base, interactive: false });
+
+  const entry = result.plan.files.find((item) => item.path.endsWith("/sdd-tasks/SKILL.md"));
+  assert.equal(entry.action, "kept-not-owned");
+  assert.deepEqual(readFileSync(target), bytes);
+  assert.equal(existsSync(skillPath(homeDir, "sdd-init")), false);
+  assert.deepEqual((await stateOf(homeDir)).sdd.adopted, []);
+});
+
+test("consent: an interactive run without --dry-run or --yes refuses and changes nothing", async () => {
+  const homeDir = await installedHome();
+  const hashBefore = homeHash(homeDir);
+
+  await assert.rejects(
+    retireComponent({ componentId: "sdd-core", homeDir, ...base, interactive: true }),
+    /requires --yes/
+  );
+  await assert.rejects(
+    retireComponent({ componentId: "sdd-core", homeDir, json: true, ...base, interactive: true }),
+    /requires --yes/
+  );
+  await assert.rejects(cli({ interactive: true }, { homeDir }), /requires --yes/);
+  await assert.rejects(cli({ interactive: true, json: true }, { homeDir }), /requires --yes/);
+  assert.equal(homeHash(homeDir), hashBefore);
+  const events = (await readHistoryEvents(homeDir, { command: "components retire" })).events;
+  assert.equal(events.length, 0);
+});
+
+test("consent: --yes with --dry-run is a dry run and writes nothing", async () => {
+  const homeDir = await installedHome();
+  const hashBefore = homeHash(homeDir);
+
+  const result = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, dryRun: true, ...base, interactive: false });
+
+  assert.equal(result.status, "planned");
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.backups, []);
+  assert.equal(homeHash(homeDir), hashBefore);
+  const viaCli = await cli({ yes: true, dryRun: true }, { homeDir });
+  assert.equal(viaCli.exitCode, 0);
+  assert.match(viaCli.out, /Dry-run only/);
+  assert.equal(homeHash(homeDir), hashBefore);
+});

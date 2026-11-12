@@ -33,11 +33,11 @@ async function lexists(path) {
 }
 
 /**
- * Kairo owns a file only when its hash on disk equals the hash recorded in state. The classification is the one
- * `components configure` uses for the same files: an adopted file, a file with no recorded hash and a file edited
- * after it was written are all preserved.
+ * Kairo owns a file only when its hash on disk equals the hash recorded in state. A path listed in
+ * `state.sdd.adopted` is never owned, whatever its content; a file with no recorded hash and a file edited after it
+ * was written are preserved too.
  */
-async function classifyOwnership(path, { trackedHash, adoptedHash = null }) {
+async function classifyOwnership(path, { trackedHash, adopted = false }) {
   if (!(await lexists(path))) {
     return { action: SDD_RETIRE_ACTIONS.ALREADY_ABSENT, reason: "Already absent; not recreated." };
   }
@@ -47,7 +47,7 @@ async function classifyOwnership(path, { trackedHash, adoptedHash = null }) {
   } catch (error) {
     return { action: SDD_RETIRE_ACTIONS.KEPT_NOT_OWNED, reason: `Ownership not demonstrated: ${error.message}` };
   }
-  if (adoptedHash != null && adoptedHash === diskHash) {
+  if (adopted) {
     return { action: SDD_RETIRE_ACTIONS.KEPT_NOT_OWNED, reason: "Adopted by the user; never deleted." };
   }
   const verdict = classifySddSkillFile({
@@ -61,7 +61,7 @@ async function classifyOwnership(path, { trackedHash, adoptedHash = null }) {
   return { action: SDD_RETIRE_ACTIONS.DELETE, reason: "Matches the hash Kairo recorded.", diskHash };
 }
 
-async function planResource({ kind, path, managedRoot, removeRoot, homeDir, trackedHash, adoptedHash, stateKey }) {
+async function planResource({ kind, path, managedRoot, removeRoot, homeDir, trackedHash, adopted, stateKey }) {
   const entry = {
     kind, path, managedRoot, removeRoot, stateKey, trackedHash: trackedHash ?? null,
     relPath: homeRelativePath(homeDir, path)
@@ -70,7 +70,7 @@ async function planResource({ kind, path, managedRoot, removeRoot, homeDir, trac
   if (!chain.ok) {
     return { ...entry, action: SDD_RETIRE_ACTIONS.KEPT_NOT_OWNED, reason: `Unsafe path: ${chain.reason}` };
   }
-  const verdict = await classifyOwnership(path, { trackedHash, adoptedHash });
+  const verdict = await classifyOwnership(path, { trackedHash, adopted });
   const planned = { ...entry, ...verdict };
   if (planned.action === SDD_RETIRE_ACTIONS.DELETE) planned.expectedParentRealpath = await parentRealpath(path);
   return planned;
@@ -96,7 +96,7 @@ export async function planSddOwnedResources(state, { homeDir }) {
     }
     files.push(await planResource({
       kind: "skill", path: expected.path, managedRoot: expected.managedRoot, removeRoot: false, homeDir,
-      trackedHash: file.hash, adoptedHash: adopted[file.destinationPath] ?? null, stateKey: file.destinationPath
+      trackedHash: file.hash, adopted: Object.hasOwn(adopted, file.destinationPath), stateKey: file.destinationPath
     }));
   }
   for (const destinationPath of Object.keys(adopted).sort()) {

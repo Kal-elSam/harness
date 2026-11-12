@@ -114,6 +114,9 @@ kairo components retire sdd-core --dry-run   # the plan: nothing is written
 kairo components retire sdd-core --yes       # apply
 ```
 
+The command asks no question: without `--dry-run` or `--yes` it refuses and changes nothing, in a
+terminal or not. With both flags, `--dry-run` wins and nothing is written.
+
 What it does:
 
 - Removes `sdd-core` from the saved component list, so a later `kairo sync` no longer selects it.
@@ -128,7 +131,9 @@ What it keeps, and says so in the plan:
 
 - A skill file or asset you edited after Kairo wrote it (`kept-modified`).
 - A file you adopted with `kairo components adopt sdd-core`, and any file Kairo has no record of
-  (`kept-not-owned`).
+  (`kept-not-owned`). A path listed as adopted is kept whatever its content.
+- An instruction file whose path in the saved state is not the one the adapter registry defines, or
+  whose adapter the registry does not know (`kept`, with the reason). Only registry paths are rewritten.
 - A file already gone (`already-absent`); it is never recreated.
 - A folder it did not empty. The SDD persona is state only (no host file), so it is cleared from state.
 
