@@ -82,7 +82,7 @@ test('R1 explicit adapters preserves legacy setup output and exit code', async (
   const before = await h.snapshot();
   const p = h.run(['setup', '--adapters', 'codex']);
   assert.equal(p.status, 1);
-  assert.equal(p.stdout, "Kairo Runtime setup — local AI ecosystem configurator\nConfigures and coordinates local agents. Does not install the AI apps themselves.\n\nDetected agents: codex, claude\nSupported agents: cursor, codex, opencode, claude, pi\nDefault components: orchestrator, sdd-core\n\nPlan:\n  Agents: codex\n  Components: orchestrator, sdd-core\n  Available components: orchestrator, sdd-core, engram-memory, graphify-context, agent-skills\n  Artificial Analysis key: none yet (optional; add your own later with: kairo aa-key set)\n\n");
+  assert.equal(p.stdout, "Kairo Runtime setup — local AI ecosystem configurator\nConfigures and coordinates local agents. Does not install the AI apps themselves.\n\nDetected agents: codex, claude\nSupported agents: cursor, codex, opencode, claude, pi\nDefault components: orchestrator\n\nPlan:\n  Agents: codex\n  Components: orchestrator\n  Available components: orchestrator, sdd-core, engram-memory, graphify-context, agent-skills\n  Artificial Analysis key: none yet (optional; add your own later with: kairo aa-key set)\n\n");
   assert.equal(p.stderr, "kairo.js: Non-interactive setup requires --yes, --confirm, or --no-preflight before applying managed changes.\n");
   assert.deepEqual(await h.snapshot(), before);
   assert.match(p.stdout, /Kairo Runtime/);

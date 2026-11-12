@@ -45,7 +45,8 @@ load MCP; configuration evidence is not runtime-active. Receipts live under
 authority (change name, `nextRecommended`, `next_transition`) is Gentle — see
 [Gentle companion boundary](gentle-companion.md).
 
-`sdd-core` (default with setup/install) materializes nine phase skills:
+`sdd-core` (optional; not installed by default, select it explicitly with
+`--components orchestrator,sdd-core`) materializes nine phase skills:
 
 `sdd-init`, `sdd-explore`, `sdd-propose`, `sdd-spec`, `sdd-design`,
 `sdd-tasks`, `sdd-apply`, `sdd-verify`, `sdd-archive`.
@@ -80,6 +81,10 @@ By default, conflicts and user-owned files are never overwritten, even with
   blocking status.
 - `kairo components configure sdd-core --overwrite-conflicts` — backup then
   replace with canonical Kairo skills (opt-in; never used by `kairo sync`).
+
+- `kairo components retire sdd-core (--dry-run|--yes)` — stop managing `sdd-core`
+  in an existing install (see "Retiring sdd-core" in `existing-setups.md`).
+  Never run by setup, sync or upgrade.
 
 Receipts live under `~/.harness/integrations/sdd-core/` and may be `partial`
 when some actions succeed and others fail. Status checks may include a

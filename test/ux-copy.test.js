@@ -87,7 +87,7 @@ test("setup dry-run uses Backups planned copy", () => {
 test("sync dry-run uses Backups planned in repair summary", async () => {
   const homeDir = await createFakeHome();
   const paths = harnessHomePaths(homeDir);
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(paths.root, "components", "sdd-core", "workflow.md");
   await unlink(assetPath);
@@ -105,7 +105,7 @@ test("status snapshots for missing, ok, and drift", async () => {
   assert.notEqual(missing.status, 0);
   snapshotLines(missing.stdout, [/Overall: MISSING/, /State: missing/]);
 
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const ok = runHarness(["status"], homeDir);
   assert.equal(ok.status, 0, ok.stderr);
@@ -123,7 +123,7 @@ test("status snapshots for missing, ok, and drift", async () => {
 
 test("report and history snapshots stay concise", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const history = runHarness(["history"], homeDir);
   assert.equal(history.status, 0, history.stderr);

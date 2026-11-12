@@ -122,7 +122,7 @@ test("promptApplyConfirmation declines on no", async () => {
 
 test("sync interactive decline cancels without writing", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(
     harnessHomePaths(homeDir).root,
@@ -150,7 +150,7 @@ test("sync interactive decline cancels without writing", async () => {
 
 test("sync --confirm applies without interactive prompt", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(
     harnessHomePaths(homeDir).root,
@@ -266,7 +266,7 @@ test("setup --yes interactive decline cancels after preflight", async () => {
 
 test("non-interactive sync without explicit consent fails fast", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(
     harnessHomePaths(homeDir).root,
@@ -288,7 +288,7 @@ test("non-interactive sync without explicit consent fails fast", async () => {
 
 test("non-interactive sync --yes CLI applies without blocking", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(
     harnessHomePaths(homeDir).root,
@@ -307,7 +307,7 @@ test("non-interactive sync --yes CLI applies without blocking", async () => {
 test("upgrade interactive decline cancels without writing", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
   const paths = harnessHomePaths(homeDir);
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const stateBefore = await readFile(paths.statePath, "utf8");
 
@@ -331,7 +331,7 @@ test("upgrade interactive decline cancels without writing", async () => {
 
 test("upgrade --confirm applies without interactive prompt", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   let prompted = false;
   const outcome = await runHarnessUpgrade({
@@ -553,7 +553,7 @@ test("setup shared confirmation (flag-driven path): maybe and the end of input c
 test("sync: maybe, x and the end of input cancel without writing; y applies", async () => {
   for (const answer of ["maybe", "x", null]) {
     const homeDir = await createFakeHome();
-    await installGlobalHarness({ ...baseOptions, homeDir });
+    await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
     const assetPath = join(harnessHomePaths(homeDir).root, "components", "sdd-core", "workflow.md");
     await unlink(assetPath);
     const before = await treeSignature(homeDir);
@@ -563,7 +563,7 @@ test("sync: maybe, x and the end of input cancel without writing; y applies", as
     assert.equal(await treeSignature(homeDir), before, String(answer));
   }
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const assetPath = join(harnessHomePaths(homeDir).root, "components", "sdd-core", "workflow.md");
   await unlink(assetPath);
   const outcome = await runHarnessSync({ ...baseOptions, homeDir, interactive: true, createPrompt: scriptedPrompts(["y"]).createPrompt });
@@ -574,7 +574,7 @@ test("sync: maybe, x and the end of input cancel without writing; y applies", as
 test("upgrade: maybe, x and the end of input cancel without writing; yes applies", async () => {
   for (const answer of ["maybe", "x", null]) {
     const homeDir = await createFakeHome({ withCursorConfig: true });
-    await installGlobalHarness({ ...baseOptions, homeDir });
+    await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
     const before = await treeSignature(homeDir);
     const outcome = await runHarnessUpgrade({
       ...baseOptions, homeDir, yes: true, interactive: true, fetchVersion: async () => "9.9.9",
@@ -585,7 +585,7 @@ test("upgrade: maybe, x and the end of input cancel without writing; yes applies
     assert.equal(await treeSignature(homeDir), before, String(answer));
   }
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const outcome = await runHarnessUpgrade({
     ...baseOptions, homeDir, yes: true, interactive: true, fetchVersion: async () => "9.9.9",
     createPrompt: scriptedPrompts(["yes"]).createPrompt

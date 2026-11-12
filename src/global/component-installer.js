@@ -119,6 +119,7 @@ export async function installComponentAssets({
   packageRoot, workspaceRoot = null, paths, components, dryRun = false, conflicts = [], written = []
 }) {
   const coreFiles = {};
+  assertTemplateDirsExist(components, { packageRoot, workspaceRoot });
 
   for (const component of components) {
     const installed = await installComponentFiles({
@@ -186,6 +187,22 @@ export async function repairComponentAssets({
   }
 
   return { coreFiles, repaired, unchanged };
+}
+
+/**
+ * Install path only (install, setup and the setup preview). Every selected component declares at least one asset file,
+ * so its template directory must exist. Checked for all components before the first write: a missing directory fails
+ * the run instead of recording a component with no files. The repair path (sync and upgrade of an existing install)
+ * stays tolerant as at the base: a component whose template directory cannot be resolved contributes no files and the
+ * other components are still repaired.
+ */
+function assertTemplateDirsExist(components, { packageRoot, workspaceRoot }) {
+  for (const component of components) {
+    const templateDir = resolveComponentTemplateDir(component, { packageRoot, workspaceRoot });
+    if (!existsSync(templateDir)) {
+      throw new Error(`Component "${component.id}" template directory is missing: ${templateDir}`);
+    }
+  }
 }
 
 async function installComponentFiles({

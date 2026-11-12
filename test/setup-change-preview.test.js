@@ -101,7 +101,7 @@ function captureConsole() {
   return { lines, errors, restore: () => { console.log = log; console.error = error; } };
 }
 const baseOptions = (w, extra = {}) => ({
-  cwd: w.project, adapters: null, components: null, noDefaultComponents: false, dryRun: false, yes: false, confirm: false,
+  cwd: w.project, adapters: null, components: ['orchestrator', 'sdd-core'], noDefaultComponents: false, dryRun: false, yes: false, confirm: false,
   preflight: true, preflightExplicit: false, yesExplicit: false, confirmExplicit: false, json: false, interactive: true,
   simple: false, analyst: null, ...extra
 });
@@ -154,11 +154,11 @@ const hostIdsFor = (w, agents) => {
 };
 
 /** The preview the guided flow builds for a selection, from the same inputs the flow uses. */
-async function previewFor(w, agents, { kit = false, approved = false, analyst = null, keyPending = false, filterHosts = true } = {}) {
+async function previewFor(w, agents, { kit = false, approved = false, analyst = null, keyPending = false, filterHosts = true, components = ['orchestrator', 'sdd-core'] } = {}) {
   const projectRoot = await resolveProjectRoot(w.project).catch(() => null);
   const hostIds = hostIdsFor(w, agents);
   return buildSetupChangePreview({
-    homeDir: w.home, projectRoot, packageRoot: repo, packageName: manifest.name, agents, workspaceRoot: projectRoot ?? w.project,
+    homeDir: w.home, projectRoot, packageRoot: repo, packageName: manifest.name, agents, components, workspaceRoot: projectRoot ?? w.project,
     claudeEligible: kit && agents.includes('claude') && existsSync(join(w.home, '.claude')), hostIds,
     hostAdapters: filterHosts ? hostIds.map(id => HOST_ADAPTER[id]) : null, approved, analyst, keyPending, env: { PATH: stubBin }
   });
@@ -1065,7 +1065,7 @@ async function cliWorld() {
   return { ...w, run };
 }
 
-test('D1 the read-only preview and the dry run show the same list, write nothing, and the full list is one flag away', async () => {
+test('D1 the read-only preview and the dry run show the same list without SDD skill paths, write nothing, and the full list is one flag away', async () => {
   const w = await cliWorld();
   const before = await treeHash(w.roots);
   const plain = w.run(['setup']);
@@ -1079,9 +1079,11 @@ test('D1 the read-only preview and the dry run show the same list, write nothing
     assert.match(output.stdout, /Will modify[^\n]*: 2 file\(s\)/);
     assert.match(output.stdout, /~\/\.codex\/hooks\.json {2}\(yours, with a Kairo managed part;/);
     assert.match(output.stdout, /Long lists are summarized per directory \(the full list: kairo setup --dry-run --verbose\)/);
-    assert.doesNotMatch(output.stdout, /~\/\.claude\/skills\/sdd-apply\/SKILL\.md/);
+    assert.doesNotMatch(output.stdout, /~\/\.claude\/skills\/sdd-apply\/SKILL\.md|kairo-planner\.md/);
   }
-  assert.match(full.stdout, /~\/\.claude\/skills\/sdd-apply\/SKILL\.md/);
+  // New rule: plain setup selects no sdd-core, so no SDD skill path is listed even in the full list; the full list shows the kit agents instead.
+  assert.doesNotMatch(full.stdout, /skills\/sdd-|components\/sdd-core/);
+  assert.match(full.stdout, /~\/\.claude\/agents\/kairo-planner\.md/);
   assert.doesNotMatch(full.stdout, /Long lists are summarized/);
   assert.equal(await treeHash(w.roots), before, 'neither previews nor the dry run write anything');
   const json = w.run(['setup', '--dry-run', '--json']);
@@ -1100,7 +1102,7 @@ test('D2 the yes flag keeps its behavior and output: it prints no list and appli
   assert.equal(dry.status, 0, dry.stderr + dry.stdout);
   assert.match(dry.stdout, /Files and directories \(nothing is written until you confirm\):/);
   assert.equal(await treeHash(w.roots), before);
-  const preview = await previewFor(w, ['claude', 'codex'], { kit: true, filterHosts: false });
+  const preview = await previewFor(w, ['claude', 'codex'], { kit: true, filterHosts: false, components: null });
   const treeBefore = await tree(w.roots);
   const applied = w.run(['setup', '--yes']);
   assert.equal(applied.status, 0, applied.stderr + applied.stdout);

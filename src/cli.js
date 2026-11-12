@@ -7,6 +7,7 @@ import {
   runComponentsRollback,
   runComponentsVerify
 } from "./global/component-integration-cli.js";
+import { runComponentsRetire } from "./global/component-retire.js";
 import {
   runComponentsAdopt,
   runComponentsDiff
@@ -578,6 +579,13 @@ async function dispatchComponentsCommand(options, invoke) {
     case "rollback":
       await runComponentsRollback(options);
       return;
+    case "retire": {
+      const manifest = await readPackageManifest();
+      await runComponentsRetire({
+        ...options, packageRoot, packageName: manifest.name, cliVersion: manifest.version
+      });
+      return;
+    }
     default:
       throw new Error(
         `Unknown components action "${options.componentsAction}". Run "${invoke} help".`
@@ -1171,6 +1179,25 @@ export function parseArgs(argv) {
   return { command, options, isImplicitCommand: implicitCommand };
 }
 
+const RETIRE_ACCEPTED_OPTIONS = new Set(["--dry-run", "--yes", "-y", "--json", "--help", "-h", "--cwd"]);
+
+/** `components retire` takes only --dry-run, --yes and --json (plus --cwd and help); anything else is refused, not ignored. */
+function rejectUnsupportedRetireOptions(args) {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--cwd") {
+      index += 1;
+      continue;
+    }
+    if (!arg.startsWith("-")) continue;
+    const name = arg.split("=")[0];
+    if (name === "--cwd" || (RETIRE_ACCEPTED_OPTIONS.has(arg))) continue;
+    throw new Error(
+      `components retire accepts only --dry-run, --yes and --json; "${name}" is not supported. Nothing was changed.`
+    );
+  }
+}
+
 function parseComponentsAction(args, options) {
   const action = args[0];
   if (!action || action.startsWith("-")) return;
@@ -1202,7 +1229,7 @@ function parseComponentsAction(args, options) {
   if (action === "validate") return;
 
   if (action === "configure" || action === "verify" || action === "rollback"
-    || action === "adopt" || action === "diff") {
+    || action === "adopt" || action === "diff" || action === "retire") {
     const componentId = args[0];
     if (!componentId || componentId.startsWith("-")) {
       throw new Error(
@@ -1210,6 +1237,7 @@ function parseComponentsAction(args, options) {
       );
     }
     options.componentId = args.shift();
+    if (action === "retire") rejectUnsupportedRetireOptions(args);
     return;
   }
 

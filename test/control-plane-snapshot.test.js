@@ -86,6 +86,7 @@ test("buildControlPlaneSnapshot is read-only and reports NOT_CONFIGURED without 
 test("buildControlPlaneSnapshot is healthy after install and still write-free on rescan", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "kairo-snapshot-ok-"));
   await installGlobalHarness({
+    components: ["orchestrator", "sdd-core"],
     homeDir,
     packageRoot,
     packageName,
@@ -124,6 +125,7 @@ test("buildControlPlaneSnapshot is healthy after install and still write-free on
 test("buildControlPlaneSnapshot marks ACTION_REQUIRED when managed content drifts", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "kairo-snapshot-drift-"));
   await installGlobalHarness({
+    components: ["orchestrator", "sdd-core"],
     homeDir,
     packageRoot,
     packageName,

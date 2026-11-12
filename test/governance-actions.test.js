@@ -47,7 +47,7 @@ test("needsManagedRepair includes integration warnings", () => {
 test("previewGovernanceSync is read-only and fingerprints; cancel twin is byte-identical", async () => {
   const homeDir = await home();
   try {
-    await installGlobalHarness({ ...base, homeDir });
+    await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...base, homeDir });
     const workflow = join(harnessHomePaths(homeDir).root, "components/sdd-core/workflow.md");
     await rm(workflow, { force: true });
 
@@ -78,7 +78,7 @@ test("previewGovernanceSync is read-only and fingerprints; cancel twin is byte-i
 test("stale preview is rejected before writes; confirmed apply repairs and records history", async () => {
   const homeDir = await home();
   try {
-    await installGlobalHarness({ ...base, homeDir });
+    await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...base, homeDir });
     const workflow = join(harnessHomePaths(homeDir).root, "components/sdd-core/workflow.md");
     await rm(workflow, { force: true });
 
@@ -114,7 +114,7 @@ test("rollback preview/cancel/apply revalidates fingerprint and records safety b
   const homeDir = await home();
   try {
     await writeFile(join(homeDir, ".cursor/AGENTS.md"), "# user owned\n", "utf8");
-    await installGlobalHarness({ ...base, homeDir });
+    await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...base, homeDir });
     const paths = harnessHomePaths(homeDir);
     const snapshots = await readdir(paths.backupsDir);
     assert.ok(snapshots.length > 0);

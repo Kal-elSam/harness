@@ -95,7 +95,7 @@ function captureConsole() {
 
 function baseOptions(w, extra = {}) {
   return {
-    cwd: w.project, adapters: null, components: null, noDefaultComponents: false, dryRun: false, yes: false, confirm: false,
+    cwd: w.project, adapters: null, components: ['orchestrator', 'sdd-core'], noDefaultComponents: false, dryRun: false, yes: false, confirm: false,
     preflight: true, preflightExplicit: false, yesExplicit: false, confirmExplicit: false, json: false, interactive: true,
     simple: false, analyst: null, ...extra
   };

@@ -1251,6 +1251,7 @@ kairo components adopt sdd-core [--agents <list>] [--dry-run|--yes]
 kairo components diff sdd-core [--agents <list>] [--json]
 kairo components verify sdd-core [--json]
 kairo components rollback sdd-core --receipt <id> [--dry-run|--yes]
+kairo components retire sdd-core (--dry-run|--yes) [--json]   # stop managing sdd-core in an existing install
 kairo backups
 kairo history
 kairo history --command sync --action repaired
@@ -1262,6 +1263,8 @@ kairo rollback --to <snapshot> [--apply]
 kairo uninstall
 kairo install --scope=workspace   # opt-in / legacy
 ```
+
+`components retire` takes only `--dry-run`, `--yes` and `--json` (plus `--cwd`). Any other option (for example `--agents`, `--adapters`, `--components`, `--receipt`) is refused with an error naming it, and nothing is changed. With `--dry-run` and `--yes` together, `--dry-run` wins.
 
 `kairo aa-key check` and the model reader use only the documented free endpoint,
 `https://artificialanalysis.ai/api/v2/language/models/free`. The free limit is 100 requests per 24 hours. A local

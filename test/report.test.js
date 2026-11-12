@@ -84,7 +84,7 @@ test("report without state shows missing status and setup next action", async ()
 
 test("report with healthy ecosystem shows overall OK and no drift", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const report = await buildDiagnosticsReport(homeDir, baseOptions);
 
@@ -102,7 +102,7 @@ test("report with healthy ecosystem shows overall OK and no drift", async () => 
 test("report with drift shows diff summary", async () => {
   const homeDir = await createFakeHome();
   const paths = harnessHomePaths(homeDir);
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const assetPath = join(paths.root, "components", "sdd-core", "workflow.md");
   await unlink(assetPath);
@@ -121,7 +121,7 @@ test("report with drift shows diff summary", async () => {
 
 test("report includes recent history events with default limit", async () => {
   const homeDir = await createFakeHome();
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   for (let index = 0; index < 25; index += 1) {
     await appendHistoryEvent(homeDir, {
@@ -168,7 +168,7 @@ test("report warns about corrupt history lines", async () => {
 
 test("report --json emits stable parseable JSON", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
 
   const cli = runHarness(["report", "--json"], homeDir);
   assert.equal(cli.status, 0, cli.stderr);
@@ -194,7 +194,7 @@ test("buildReportJson matches CLI --json shape", async () => {
 
 test("report and report --json do not write files", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const paths = harnessHomePaths(homeDir);
   const stateBefore = await readFile(paths.statePath, "utf8");
 
@@ -207,7 +207,7 @@ test("report and report --json do not write files", async () => {
 
 test("report --out writes only the requested file", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const paths = harnessHomePaths(homeDir);
   const outPath = join(homeDir, "diagnostics.txt");
   const stateBefore = await readFile(paths.statePath, "utf8");
@@ -224,7 +224,7 @@ test("report --out writes only the requested file", async () => {
 
 test("report --out --json writes JSON to the requested file", async () => {
   const homeDir = await createFakeHome({ withCursorConfig: true });
-  await installGlobalHarness({ ...baseOptions, homeDir });
+  await installGlobalHarness({ components: ["orchestrator", "sdd-core"], ...baseOptions, homeDir });
   const outPath = join(homeDir, "diagnostics.json");
 
   const cli = runHarness(["report", "--json", "--out", outPath], homeDir);

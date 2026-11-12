@@ -330,6 +330,22 @@ export async function recordRollbackHistory(homeDir, {
   });
 }
 
+export async function recordComponentsRetireHistory(homeDir, {
+  cliVersion,
+  status,
+  backups
+}) {
+  await recordEvent(homeDir, cliVersion, {
+    command: "components retire",
+    action: status,
+    wrote: true,
+    dryRun: false,
+    consentSource: "cli",
+    components: ["sdd-core"],
+    backupsCreated: backups?.length ? backups : null
+  });
+}
+
 export async function recordUninstallHistory(homeDir, {
   cliVersion,
   options,
