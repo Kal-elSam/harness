@@ -5,19 +5,29 @@ Branch `fix/sdd-default-retirement` from `release/v0.37.0` at 5a5420a24 (the fro
 ## Specs
 
 - S1: "`sdd-core` con `defaultEnabled: true`" : "Desactivar como predeterminado". Acceptance: a default install selection no longer contains sdd-core; an explicit selection of sdd-core still works.
-- S2: "Nuevas instalaciones" : "Utilizar ODD, sin reinstalar componentes SDD retirados".
-- S3: "Instalaciones existentes" : "Migración explícita, idempotente y reversible".
+- S2: "Nuevas instalaciones" : "Utilizar ODD, sin reinstalar componentes SDD retirados". Confirmed by the product owner (L8): "SDD no aparece en el setup simple." "La selección explícita mediante --components es suficiente para quienes necesiten compatibilidad heredada." "No se instalan skills SDD automáticamente." "No se agregan instrucciones SDD innecesarias al contexto." "No necesitamos otra interfaz para seleccionar componentes heredados."
+- S3: "Instalaciones existentes" : "Migración explícita, idempotente y reversible". Mandatory criteria (L8):
+  - "Opt-in: la migración nunca se ejecuta automáticamente por `setup`, `sync` o `upgrade`."
+  - "Dry-run: mostrar qué componentes, archivos y bloques se retirarían."
+  - "Propiedad: modificar o eliminar únicamente recursos cuya propiedad de Kairo esté demostrada."
+  - "Estado: actualizar el registro persistente para evitar que `sync` vuelva a habilitar SDD."
+  - "Compatibilidad: conservar otros componentes y configuraciones existentes."
+  - "Recuperación: respaldos y diagnóstico si una operación falla parcialmente."
+  - "Idempotencia: repetir la migración no debe generar cambios adicionales."
+
+  Goal (quoted): "El objetivo no es simplemente borrar archivos: es conseguir que Kairo deje de administrar SDD sin destruir configuraciones ajenas." Preference (quoted): "Preferiría extender los mecanismos actuales de componentes antes que desarrollar un administrador nuevo." Required tests (quoted): "tests de migración, idempotencia, propiedad, fallos parciales y compatibilidad con `sync`".
 - S4: "Bloques `harness:managed`" : "Regenerar únicamente contenido propiedad de Kairo".
 - S5: "Skills SDD antiguos" : "Conservar los que no tengan propiedad demostrada".
 - S6: "18 copias movidas" : "No eliminarlas ni asumir que se recrearán".
 - S7: "debemos identificar el mecanismo que vuelve a escribir los bloques administrados. Ejecutar cualquier comando de Kairo no debería implicar reescribir instrucciones globales innecesariamente."
-- Constraints: "No autorizo limpiar manualmente tus archivos globales ni borrar los SDD antiguos. La corrección debe estar en el producto y su proceso de migración." "Comparar el binario instalado con el candidato y corregir únicamente la generación heredada confirmada." "Merge, push, instalación global y publicación: No autorizado."
+- S8 (conditional on the T3 diagnosis): "Si confirmamos que Kairo escribe instrucciones globales sin necesidad, autorizo preparar una corrección focalizada que evite escrituras cuando el contenido administrado no cambió." Precondition (quoted): "T3 debe investigar primero qué operación dispara las reescrituras. No asumiremos que todos los comandos regeneran los bloques porque se haya observado ese comportamiento en algunos casos."
+- Constraints: "No autorizo limpiar manualmente tus archivos globales ni borrar los SDD antiguos. La corrección debe estar en el producto y su proceso de migración." "Comparar el binario instalado con el candidato y corregir únicamente la generación heredada confirmada." "Merge, push, instalación global y publicación: No autorizado." "Integración en release/v0.37.0: No autorizada todavía." "No ejecutar la suite completa después de cada corrección; aplicar la política Test Fitness."
 
 ## Tasks
 
-- [ ] T1 (S1, S2) route delegated (context backstop of the orchestrator session): catalog default off, defaults test, docs. Status: done. Commits: 3761e7561 (catalog, registry test, docs, changelog), c31dde9a2 (fixtures select sdd-core explicitly). G11 fixed in L6; all focused files pass.
-- [ ] T2 (S3, S5, S6) route to be decided, status open: explicit migration of existing installs. Design not started; the shape of the explicit command is an open product decision.
-- [ ] T3 (S4, S7) status open, no code change confirmed yet: see audit facts in the Log.
+- [x] T1 (S1, S2) route delegated (context backstop of the orchestrator session): catalog default off, defaults test, docs. Status: done. Commits: 3761e7561 (catalog, registry test, docs, changelog), c31dde9a2 (fixtures select sdd-core explicitly), b3cb61118 (plain setup re-pinned, sdd failure coverage kept on explicit selection), 00399914c (installer fails when a selected component's template directory is missing), b7d33e38a (that check narrowed to the install path; sync and upgrade as at the base). Native review of 5a5420a24..04911fe6d (lenses risk, resilience, reliability): approved and acknowledged; b7d33e38a assessed medium, under budget.
+- [ ] T2 (S3, S5, S6) route to be decided, status: design in progress (authorized by L8); focused implementation authorized once the contract is defined. Mapping of the existing component mechanisms under way.
+- [ ] T3 (S4, S7, S8) status: diagnosis in progress (authorized by L8); a code change only if the diagnosis confirms needless writes.
 
 ## Log
 
@@ -52,3 +62,104 @@ No autorizo limpiar manualmente tus archivos globales ni borrar los SDD antiguos
 - L5 (2026-11-12): decision from the orchestrator: plain `kairo setup` is the new-install path and runs no SDD step; no opt-in is added. Re-pinned, with the old coverage kept on the explicit path. B1 (installer-hardening): old rule, plain `setup --yes` stops on an SDD skills failed receipt; new rule, same unwritable agents directory is never met, exit 0, "harness setup: done", no SDD text, no `integrations` receipt directory, no sdd-core files, history `applied`, state components `["orchestrator"]`; explicit coverage: B3 "the explicit-adapter path stops on the same nested failure, in text and in JSON" (runs with sdd-core selected through the `cli` helper). B2: old rule, JSON variant reports failed with exit 1; new rule, exit 0, keys `mode` and `steps`, step statuses done/skipped/skipped, no failure; explicit coverage: B3 (JSON half). D1 (setup-change-preview): old rule, the full `--verbose` list shows `~/.claude/skills/sdd-apply/SKILL.md`; new rule, no `skills/sdd-` or `components/sdd-core` path in any list, the full list shows `~/.claude/agents/kairo-planner.md` and the short list does not; explicit coverage: R3 "long lists are summarized per directory and the full list is one flag away" (preview built with sdd-core selected: sdd-apply absent in the short list, present in the long one). FINDING, G11 (setup-guided) left red and not pinned: old rule, a missing package root makes the guided apply fail so no key is stored. Observed now with the test's own fixture: the apply does not reject; `runHarnessSetup` returns `cancelled: false`, components `["orchestrator"]`, `coreFiles: []`, `integrations.sdd.status: "skipped"`, creates `.claude/CLAUDE.md`, `.harness/state.json` and stores the key, although the orchestrator component assets could not be read from the missing root. Direct check: `installGlobalHarness({ packageRoot: <missing>, components: default })` returns OK with `coreFiles: []` and writes state listing orchestrator, while an explicit `["orchestrator","sdd-core"]` throws ENOENT on `global-template/components/sdd-core/skills/sdd-init`. src/ is unchanged from the base, so this silent skip of an unreadable orchestrator asset is a latent behavior that the old default (sdd-core) was masking; it looks like a defect (success reported with no component files written) and needs a product decision. Results: installer-hardening 77/0, setup-change-preview 37/0, setup-guided 30/1 (G11), setup-bootstrap 12/0, setup-status 7/0, setup-wizard 17/0. T1 stays partial because G11 is red.
 - L6 (2026-11-12): G11 fix in product code. Cause: `installComponentFiles` in `src/global/component-installer.js` returned an empty file map when `existsSync(templateDir)` was false, so an install of the default selection (orchestrator only) with an unreadable package root succeeded with no component files and recorded state. The old default masked it because sdd-core also failed on the same root. Safety proof: all five catalog components (orchestrator, sdd-core, engram-memory, graphify-context, agent-skills) have a folder under `global-template/components/`; `component-manifest.js` and `component-distribution.js` require every component, including workspace components (template dir `<workspace>/.harness/components/<id>`), to declare at least one asset file, so no selected component can validly lack a template directory. `findComponentLinkConflicts` keeps its read-only `continue`. Rule: new helper `assertTemplateDirsExist` runs at the start of `installComponentAssets` and `repairComponentAssets`, before any write, and throws `Component "<id>" template directory is missing: <path>`. RED: new test "default install fails and writes nothing when the bundled template directory of a selected component is missing" failed (install succeeded) and `node --test test/setup-guided.test.js` failed on G11 unchanged. GREEN: both pass. Previous behavior pinned by the new test "default install with a valid package root writes the orchestrator files and no sdd-core files". Differential: the 44 files of the blast list plus `test/component-authoring.test.js` (45 runs), 449 pass, 0 fail.
 - L7 (2026-11-12): L6 narrowed to the install path, commit b7d33e38a. Review findings addressed: (1) `repairComponentAssets` no longer calls `assertTemplateDirsExist`, and the tolerant guard `if (!existsSync(templateDir)) return coreFiles;` is back in `installComponentFiles`, so sync and upgrade behave as at 5a5420a24 (a component whose template directory is missing contributes no files; the others are still repaired); (2) the test "default install fails and writes nothing when the bundled template directory of a selected component is missing" now also asserts no backups directory and no `.claude/CLAUDE.md`, `.cursor/AGENTS.md` or `.codex/AGENTS.md` in the scratch home (it passed, so the install writes none before failing); (3) the `components` option added to the `uninstallGlobalHarness` call in test/global-installer.test.js was reverted to `{ homeDir }`. Rule: install path fails before any write; repair path unchanged from the base. RED: new test "update tolerates a saved component whose template directory cannot be resolved and repairs the others" (install orchestrator + graphify-context, scratch package root without the graphify-context template, orchestrator asset removed, then updateGlobalHarness) failed on the L6 code with `Component "graphify-context" template directory is missing`; GREEN after the change. sdd-core was not usable for the fixture because the SDD lifecycle step reads its skills from the package root. Differential: `git diff 5a5420a24 -- src/global/component-installer.js` is +17 lines only (the assertion call in `installComponentAssets`, the helper and its comment); `repairComponentAssets` and `installComponentFiles` are byte-identical to the base. Advisory for T2: an existing install whose state holds a component with no resolvable template directory is tolerated by sync, so the migration design must handle retired components explicitly.
+- L8 (2026-11-12): decision by the product owner, quoted verbatim in Spanish:
+
+## Decisión: `OD-KAIRO-SDD-T2 & REPOLESS — APPROVED`
+
+Confirmo el cierre de T1 y autorizo avanzar con el diseño de T2. También apruebo el enfoque de directorio sin Git mediante adhesión explícita, con una distinción importante para las sesiones ocasionales.
+
+### 1. Equipos sin Git
+
+Apruebo el marcador local como mecanismo de adhesión para equipos persistentes.
+
+Pero no quiero que un usuario tenga que crear un marcador cada vez que necesite utilizar Kairo desde la terminal.
+
+Propongo dos modalidades:
+
+| Modalidad                       | Comportamiento                                                                                                             |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Directorio sin Git, persistente | Adhesión explícita mediante marcador local de Kairo. Permite mantener equipo, configuración y tareas entre sesiones        |
+| Terminal ocasional              | Sesión temporal sin `git init` ni marcador persistente obligatorio. Permite consultas, análisis y delegaciones compatibles |
+
+Condiciones arquitectónicas:
+
+- Reutilizar el router, los roles y las reglas existentes.
+- No crear otro orquestador ni simular un repositorio Git.
+- Aislar la identidad de cada directorio o sesión.
+- No heredar accidentalmente contratos de otros proyectos.
+- Mantener las verificaciones de elegibilidad y crédito.
+- Las operaciones que requieran Git deben declararlo explícitamente.
+
+Autorizo el diseño, no todavía la implementación. Primero necesitamos identificar qué dependencias de Git son realmente indispensables.
+
+### 2. Setup y SDD
+
+Mantengo el comportamiento actual: SDD no aparece en el setup simple.
+
+La selección explícita mediante `--components` es suficiente para quienes necesiten compatibilidad heredada.
+
+Para instalaciones nuevas:
+
+- ODD es el flujo vigente.
+- `sdd-core` permanece deshabilitado por defecto.
+- No se instalan skills SDD automáticamente.
+- No se agregan instrucciones SDD innecesarias al contexto.
+
+No necesitamos otra interfaz para seleccionar componentes heredados.
+
+### 3. T2 — Migración de instalaciones existentes
+
+Autorizo diseñar T2 y, una vez definido el contrato, implementar la migración focalizada.
+
+El objetivo no es simplemente borrar archivos: es conseguir que Kairo deje de administrar SDD sin destruir configuraciones ajenas.
+
+Criterios obligatorios:
+
+1. Opt-in: la migración nunca se ejecuta automáticamente por `setup`, `sync` o `upgrade`.
+2. Dry-run: mostrar qué componentes, archivos y bloques se retirarían.
+3. Propiedad: modificar o eliminar únicamente recursos cuya propiedad de Kairo esté demostrada.
+4. Estado: actualizar el registro persistente para evitar que `sync` vuelva a habilitar SDD.
+5. Compatibilidad: conservar otros componentes y configuraciones existentes.
+6. Recuperación: respaldos y diagnóstico si una operación falla parcialmente.
+7. Idempotencia: repetir la migración no debe generar cambios adicionales.
+
+Preferiría extender los mecanismos actuales de componentes antes que desarrollar un administrador nuevo.
+
+### 4. T3 — Bloques administrados
+
+T3 debe investigar primero qué operación dispara las reescrituras.
+
+No asumiremos que todos los comandos regeneran los bloques porque se haya observado ese comportamiento en algunos casos.
+
+Si confirmamos que Kairo escribe instrucciones globales sin necesidad, autorizo preparar una corrección focalizada que evite escrituras cuando el contenido administrado no cambió.
+
+Esto ayudará tanto a la estabilidad de las configuraciones como a la gestión del contexto.
+
+### 5. Validación y release
+
+| Unidad                             | Estado                                         |
+| ---------------------------------- | ---------------------------------------------- |
+| T1 — SDD deshabilitado por defecto | Cerrado, según pruebas y revisión reportadas   |
+| T2 — Migración explícita           | Diseño e implementación focalizada autorizados |
+| T3 — Reescrituras administradas    | Diagnóstico autorizado                         |
+| Equipos sin Git                    | Diseño autorizado                              |
+| Implementación de equipos sin Git  | Pendiente de evaluación del diseño             |
+| Integración en `release/v0.37.0`   | No autorizada todavía                          |
+
+Para T2 quiero tests de migración, idempotencia, propiedad, fallos parciales y compatibilidad con `sync`. No ejecutar la suite completa después de cada corrección; aplicar la política Test Fitness.
+
+Corregir también la casilla y los commits de T1 en la próxima actualización documental, sin abrir una tarea independiente.
+
+### Prioridad
+
+Avanza con T2 y el diagnóstico T3. El diseño de equipos sin Git puede realizarse en paralelo, sin modificar código.
+
+Esto mantiene tres principios que considero esenciales para Kairo:
+
+- ODD sustituye a SDD sin destruir instalaciones anteriores.
+- Git es una capacidad disponible, no un requisito universal.
+- La memoria, las instrucciones y la configuración deben actualizarse sólo cuando sea necesario, evitando escrituras y consumo de contexto innecesarios.
+
+Sin merge, push, modificación de la instalación global ni publicación.
+
+Section 1 of this decision (teams without Git) belongs to a separate design that is not part of this feature; it is quoted here only to keep the decision whole.
