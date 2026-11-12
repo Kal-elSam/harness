@@ -71,7 +71,7 @@ async function planResource({ kind, path, managedRoot, removeRoot, homeDir, trac
     return { ...entry, action: SDD_RETIRE_ACTIONS.KEPT_NOT_OWNED, reason: `Unsafe path: ${chain.reason}` };
   }
   const verdict = await classifyOwnership(path, { trackedHash, adopted });
-  const planned = { ...entry, ...verdict };
+  const planned = { ...entry, ...verdict, adopted: Boolean(adopted) };
   if (planned.action === SDD_RETIRE_ACTIONS.DELETE) planned.expectedParentRealpath = await parentRealpath(path);
   return planned;
 }

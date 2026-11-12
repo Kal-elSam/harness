@@ -1179,6 +1179,25 @@ export function parseArgs(argv) {
   return { command, options, isImplicitCommand: implicitCommand };
 }
 
+const RETIRE_ACCEPTED_OPTIONS = new Set(["--dry-run", "--yes", "-y", "--json", "--help", "-h", "--cwd"]);
+
+/** `components retire` takes only --dry-run, --yes and --json (plus --cwd and help); anything else is refused, not ignored. */
+function rejectUnsupportedRetireOptions(args) {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--cwd") {
+      index += 1;
+      continue;
+    }
+    if (!arg.startsWith("-")) continue;
+    const name = arg.split("=")[0];
+    if (name === "--cwd" || (RETIRE_ACCEPTED_OPTIONS.has(arg))) continue;
+    throw new Error(
+      `components retire accepts only --dry-run, --yes and --json; "${name}" is not supported. Nothing was changed.`
+    );
+  }
+}
+
 function parseComponentsAction(args, options) {
   const action = args[0];
   if (!action || action.startsWith("-")) return;
@@ -1218,6 +1237,7 @@ function parseComponentsAction(args, options) {
       );
     }
     options.componentId = args.shift();
+    if (action === "retire") rejectUnsupportedRetireOptions(args);
     return;
   }
 

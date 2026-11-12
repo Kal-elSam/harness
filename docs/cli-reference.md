@@ -1264,6 +1264,8 @@ kairo uninstall
 kairo install --scope=workspace   # opt-in / legacy
 ```
 
+`components retire` takes only `--dry-run`, `--yes` and `--json` (plus `--cwd`). Any other option (for example `--agents`, `--adapters`, `--components`, `--receipt`) is refused with an error naming it, and nothing is changed. With `--dry-run` and `--yes` together, `--dry-run` wins.
+
 `kairo aa-key check` and the model reader use only the documented free endpoint,
 `https://artificialanalysis.ai/api/v2/language/models/free`. The free limit is 100 requests per 24 hours. A local
 snapshot younger than 6 hours is reused without a request. After a failed request no new request is made for

@@ -62,7 +62,17 @@ async function planBlocks(state, { homeDir, packageName, packageRoot, workspaceR
     }
     const before = await readTextOrNull(path);
     if (before == null || !hasManagedSection(before)) continue;
-    if (!extractManagedBody(before).includes(heading)) continue;
+    const managed = extractManagedBody(before);
+    if (!managed.includes(heading)) {
+      // The heading was edited: keep the block, and say so when it still carries text the SDD Core section builds.
+      const section = resolveComponent(RETIRABLE, { workspaceRoot }).buildManagedSection(context, { id: adapter.id, assets: adapter.assets });
+      const marker = section.split("\n").slice(1).find((line) => line.trim() !== "");
+      if (marker && managed.includes(marker)) {
+        kept(`The ${heading.replace(/^### /, "")} section heading was not found as written; the block is left as is and a later sync repairs it.`);
+        blocks[blocks.length - 1].relPath = homeRelativePath(homeDir, path);
+      }
+      continue;
+    }
     const body = buildManagedBody(context, { id: adapter.id, assets: adapter.assets });
     const { content: next, changed } = upsertManagedSection(before, body);
     if (!changed) continue;
@@ -217,6 +227,11 @@ export async function retireComponent({
       const result = await deleteOwnedResource(entry, { homeDir, deleteFile });
       if (result.outcome === "failed") fail(entry.relPath, result.error);
       gone = result.outcome === "deleted";
+    }
+    // A path kept because it is adopted leaves the tracked files too, so no later run can delete it.
+    if (entry.kind === "skill" && entry.adopted && entry.action === SDD_RETIRE_ACTIONS.KEPT_NOT_OWNED && entry.stateKey != null) {
+      removedPaths.add(entry.stateKey);
+      continue;
     }
     if (!gone || entry.stateKey == null) continue;
     (entry.kind === "skill" ? removedPaths : removedKeys).add(entry.stateKey);

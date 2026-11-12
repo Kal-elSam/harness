@@ -451,3 +451,79 @@ test("consent: --yes with --dry-run is a dry run and writes nothing", async () =
   assert.match(viaCli.out, /Dry-run only/);
   assert.equal(homeHash(homeDir), hashBefore);
 });
+
+function runCli(args, homeDir) {
+  return spawnSync(process.execPath, [harnessBin, "components", "retire", "sdd-core", ...args], {
+    cwd: packageRoot, encoding: "utf8", env: { ...process.env, HARNESS_HOME: homeDir }
+  });
+}
+
+test("options: retire rejects every option other than --dry-run, --yes and --json, naming it, and changes nothing", async () => {
+  const homeDir = await installedHome();
+  const hashBefore = homeHash(homeDir);
+  const cases = [
+    ["--agents", "codex"], ["--adapters", "codex"], ["--components", "orchestrator"], ["--receipt", "abc"],
+    ["--persona", "teaching"], ["--overwrite-conflicts"], ["--agents=codex"]
+  ];
+  for (const flags of cases) {
+    for (const mode of [["--dry-run"], ["--yes"]]) {
+      const run = runCli([...mode, ...flags], homeDir);
+      const name = flags[0].split("=")[0];
+      assert.notEqual(run.status, 0, `${mode} ${flags}`);
+      assert.ok(run.stderr.includes(`"${name}"`), `${mode} ${flags}: ${run.stderr}`);
+      assert.match(run.stderr, /components retire accepts only --dry-run, --yes and --json/);
+      assert.equal(run.stdout.includes("Dry-run only"), false);
+      assert.equal(homeHash(homeDir), hashBefore, `${mode} ${flags}`);
+    }
+  }
+  const ok = runCli(["--dry-run", "--json"], homeDir);
+  assert.equal(ok.status, 0);
+  assert.equal(JSON.parse(ok.stdout).status, "planned");
+  assert.equal(homeHash(homeDir), hashBefore);
+});
+
+test("adopted paths: a path in both adopted and files stays on disk and untracked, and the second run is a noop", async () => {
+  const homeDir = await installedHome();
+  const target = skillPath(homeDir, "sdd-tasks");
+  const paths = harnessHomePaths(homeDir);
+  let state = await readGlobalState(paths.statePath);
+  const hash = state.sdd.files.find((file) => file.destinationPath === target).hash;
+  state = recordSddAdoptions(state, { adoptions: [{ destinationPath: target, hash, skillId: "sdd-tasks", agentIds: ["codex"] }] });
+  await writeGlobalState(paths.statePath, state);
+  const bytes = readFileSync(target);
+
+  const first = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, ...base, interactive: false });
+  assert.equal(first.status, "applied");
+  assert.equal(first.plan.files.find((item) => item.path.endsWith("/sdd-tasks/SKILL.md")).action, "kept-not-owned");
+  assert.deepEqual(readFileSync(target), bytes);
+  const after = await stateOf(homeDir);
+  assert.equal(after.sdd.files.some((file) => file.destinationPath === target), false);
+  assert.deepEqual(after.sdd.adopted, []);
+
+  const hashAfterFirst = homeHash(homeDir);
+  const second = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, ...base, interactive: false });
+  assert.equal(second.status, "noop");
+  assert.deepEqual(readFileSync(target), bytes);
+  assert.equal(homeHash(homeDir), hashAfterFirst);
+});
+
+test("edited heading: a managed block whose SDD Core heading was edited is kept and listed, the other block is rewritten", async () => {
+  const homeDir = await installedHome();
+  const edited = join(homeDir, ".codex", "AGENTS.md");
+  writeFileSync(edited, readFileSync(edited, "utf8").replace("### SDD Core", "### SDD Kernel"));
+  const editedBytes = readFileSync(edited);
+
+  const planned = await retireComponent({ componentId: "sdd-core", homeDir, dryRun: true, ...base, interactive: false });
+  const kept = planned.plan.blocks.filter((entry) => entry.action === "kept");
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].path, ".codex/AGENTS.md");
+  assert.match(kept[0].reason, /heading was not found/);
+  assert.match(kept[0].reason, /sync/);
+
+  const result = await retireComponent({ componentId: "sdd-core", homeDir, yes: true, ...base, interactive: false });
+  assert.equal(result.status, "applied");
+  assert.deepEqual(readFileSync(edited), editedBytes);
+  const rewritten = result.plan.blocks.filter((entry) => entry.action === "rewrite");
+  assert.ok(rewritten.length >= 1);
+  for (const entry of rewritten) assert.equal(readFileSync(join(homeDir, entry.path), "utf8").includes("### SDD Core"), false);
+});
