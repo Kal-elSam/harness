@@ -184,7 +184,7 @@ test("adapters --json exposes official adapter matrix fields", async () => {
 
 test("sync repairs drift in OpenCode managed section", async () => {
   const homeDir = await createFakeHomeWithAllAgents();
-  await installGlobalHarness({ ...baseOptions, homeDir, agents: ["all"] });
+  await installGlobalHarness({ ...baseOptions, homeDir, agents: ["all"], components: ["orchestrator", "sdd-core"] });
 
   const configPath = join(homeDir, ".config", "opencode", "AGENTS.md");
   const original = await readFile(configPath, "utf8");
