@@ -38,7 +38,7 @@ Branch `fix/sdd-default-retirement` from `release/v0.37.0` at 5a5420a24 (the fro
 ## Tasks
 
 - [x] T1 (S1, S2) route delegated (context backstop of the orchestrator session): catalog default off, defaults test, docs. Status: done. Commits: 3761e7561 (catalog, registry test, docs, changelog), c31dde9a2 (fixtures select sdd-core explicitly), b3cb61118 (plain setup re-pinned, sdd failure coverage kept on explicit selection), 00399914c (installer fails when a selected component's template directory is missing), b7d33e38a (that check narrowed to the install path; sync and upgrade as at the base). Native review of 5a5420a24..04911fe6d (lenses risk, resilience, reliability): approved and acknowledged; b7d33e38a assessed medium, under budget.
-- [ ] T2 (S3, S5, S6) route to be decided, status: design in progress (authorized by L8); focused implementation authorized once the contract is defined. Mapping of the existing component mechanisms under way.
+- [x] T2 (S3, S5, S6) route delegated (Builder, `team-builder`): explicit `components retire sdd-core` command per the S3 contract. Status: done. Commits: 7db15e02f (S3 contract), caa5b40a3 (command, tests, docs). Evidence: see the T2 entry in the Log.
 - [ ] T3 (S4, S7, S8) status: diagnosis in progress (authorized by L8); a code change only if the diagnosis confirms needless writes.
 
 ## Log
@@ -175,3 +175,10 @@ Esto mantiene tres principios que considero esenciales para Kairo:
 Sin merge, push, modificación de la instalación global ni publicación.
 
 Section 1 of this decision (teams without Git) belongs to a separate design that is not part of this feature; it is quoted here only to keep the decision whole.
+
+T2 evidence (Builder). RED: `node --test test/components-retire.test.js` failed to load before the implementation (module `src/global/component-retire.js` missing; 1 test, 0 pass, 1 fail). GREEN: 9 tests, 9 pass, 0 fail, one per rule (migration, dry-run, opt-in, ownership, idempotence, partial failure, sync compatibility, reversal, other ids). Existing files re-run, all green: sdd-verify-rollback 2, sdd-rollback-hardening 3, sdd-partial-state 4, sdd-lifecycle-consent 6, sync 5, drift-sync 7, history 18, components-cli 1, component-installer 8, global-installer 10, managed-section 6, ux-copy 7, json-output 5. S3 (all seven criteria), S5 and S6 covered.
+
+Teaching persona answer: the SDD teaching persona writes no host file. It is state only (`state.sdd.personaAgentIds`, the gate named in the managed block) plus the component asset `components/sdd-core/personas/teaching.md`, which is a `state.coreFiles` entry handled as an asset. Retire clears the persona agent ids from state.
+
+Deviations from the contract, with reason: (1) C4 step 7 lists a `noop` history action but C6 says a rerun writes no history entry; C6 wins, so `noop` appends nothing and only `applied` and `partial` do. (2) A non-interactive run with `--json` and no `--yes` refuses (the generic consent helper lets `--json` through, which would apply without consent). (3) Interactive terminals without `--yes` get a confirmation prompt like rollback, and a declined prompt returns status `cancelled` (not in the contract's status list). (4) `--dry-run` on an install with nothing to do reports `noop`, not `planned`. (5) Skill folders hold SKILL.md plus references/contract.md, so a full install records 18 skill files, not 9. (6) Block rewrite is limited to blocks that still contain the `### SDD Core` heading; the `Managed by` line uses the package name the caller passes (the CLI passes the manifest name), else the one in state.
+Left open: the receipts under `~/.harness/integrations/sdd-core/` are kept as history (not deleted); `kairo sync` has no `--components` option, so reversal is documented through `install --components orchestrator,sdd-core`.
