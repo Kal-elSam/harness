@@ -36,13 +36,14 @@ Branch `fix/sdd-default-retirement` from `release/v0.37.0` at 5a5420a24 (the fro
 - S6: "18 copias movidas" : "No eliminarlas ni asumir que se recrearán".
 - S7: "debemos identificar el mecanismo que vuelve a escribir los bloques administrados. Ejecutar cualquier comando de Kairo no debería implicar reescribir instrucciones globales innecesariamente."
 - S8 (conditional on the T3 diagnosis): "Si confirmamos que Kairo escribe instrucciones globales sin necesidad, autorizo preparar una corrección focalizada que evite escrituras cuando el contenido administrado no cambió." Precondition (quoted): "T3 debe investigar primero qué operación dispara las reescrituras. No asumiremos que todos los comandos regeneran los bloques porque se haya observado ese comportamiento en algunos casos."
-- Constraints: "No autorizo limpiar manualmente tus archivos globales ni borrar los SDD antiguos. La corrección debe estar en el producto y su proceso de migración." "Comparar el binario instalado con el candidato y corregir únicamente la generación heredada confirmada." "Merge, push, instalación global y publicación: No autorizado." "Integración en release/v0.37.0: No autorizada todavía." "No ejecutar la suite completa después de cada corrección; aplicar la política Test Fitness."
+- Constraints: "No autorizo limpiar manualmente tus archivos globales ni borrar los SDD antiguos. La corrección debe estar en el producto y su proceso de migración." "Comparar el binario instalado con el candidato y corregir únicamente la generación heredada confirmada." "Merge, push, instalación global y publicación: No autorizado." "Integración en release/v0.37.0": authorized locally by L12; push and publication not authorized. "No ejecutar la suite completa después de cada corrección; aplicar la política Test Fitness."
 
 ## Tasks
 
 - [x] T1 (S1, S2) route delegated (context backstop of the orchestrator session): catalog default off, defaults test, docs. Status: done. Commits: 3761e7561 (catalog, registry test, docs, changelog), c31dde9a2 (fixtures select sdd-core explicitly), b3cb61118 (plain setup re-pinned, sdd failure coverage kept on explicit selection), 00399914c (installer fails when a selected component's template directory is missing), b7d33e38a (that check narrowed to the install path; sync and upgrade as at the base). Native review of 5a5420a24..04911fe6d (lenses risk, resilience, reliability): approved and acknowledged; b7d33e38a assessed medium, under budget.
 - [x] T2 (S3, S5, S6) route delegated (Builder, `team-builder`): explicit `components retire sdd-core` command per the S3 contract. Status: done. Commits: 7db15e02f (S3 contract), caa5b40a3 (command, tests, docs), cf656031b (state paths from the adapter registry, adopted paths kept by membership, no apply without a flag), 2797399f5 (unsupported options rejected, adopted paths dropped from tracking, edited heading listed as kept). Verification: native review declined by the product owner for this candidate; cross-vendor review could not execute in its sandbox; independent verifier ran S3 (seven criteria), S5 and S6 and 11 probes by execution: all passed, one blocker and two advisories fixed in 2797399f5 and rechecked as fixed (L11). Evidence: L9, L10, L11.
 - [x] T3 (S4, S7, S8) Status: done, diagnosis only, no code change. The condition of S8 (Kairo writing global instructions needlessly) was not confirmed. See L11. Open point: whether the Codex adapter's needsSync check stays true on the product owner's machine was not proven.
+- [ ] T4 (S1, S2, S3) route delegated: local integration of T1 and T2 into the release candidate, validation and new candidate. Status: in progress (authorized by L12).
 
 ## Log
 
@@ -194,3 +195,79 @@ Left open: the receipts under `~/.harness/integrations/sdd-core/` are kept as hi
   - Confirmed regeneration loop, closed by T2: the saved state of that install selects sdd-core and tracks 36 skill files, all missing on disk; a sync would recreate them. `components retire sdd-core` removes the selection and the tracking without recreating anything.
   - Not done by design: the retire command was not run on the product owner's install (no change to the global install is authorized). Merge, push, integration into release/v0.37.0 and publication remain not authorized.
   - Advisories left as is: a state with no `sdd` block gets a default `sdd` block written by retire; a config file that is a symbolic link is kept by retire and a later sync rewrites its block through the link and converges.
+- L12 (2026-11-12): decision by the product owner, quoted verbatim in Spanish:
+
+## Decisión: `OD-KAIRO-RELEASE — SDD-INTEGRATION_APPROVED`
+
+Seguimos con la opción 1: integrar la retirada de SDD en `release/v0.37.0`.
+
+Es la prioridad porque afecta directamente a la primera instalación, las instrucciones que cargan Claude y Codex y la coherencia del producto: ODD es nuestro flujo vigente; SDD ya no debe instalarse por defecto.
+
+### 1. Autorización de integración
+
+Apruebo incorporar T1 y T2 de `fix/sdd-default-retirement` al candidato de release, mediante integración local controlada.
+
+| Unidad                                    | Decisión                                |
+| ----------------------------------------- | --------------------------------------- |
+| T1 — `sdd-core` deshabilitado por defecto | Integrar                                |
+| T2 — `kairo components retire sdd-core`   | Integrar                                |
+| T3 — Diagnóstico de reescrituras          | Registrar; no requiere código adicional |
+| Instalación personal                      | No modificar                            |
+| Push y publicación                        | No autorizados                          |
+
+La integración debe preservar las correcciones actuales de `release/v0.37.0`. No sustituir archivos completos ni arrastrar cambios ajenos al alcance.
+
+### 2. Condiciones antes del cierre
+
+T2 modifica instalaciones existentes y puede retirar archivos, por lo que exige una validación proporcional al riesgo.
+
+Autorizo:
+
+1. Revisión cruzada focalizada del diff de T2, preferiblemente con Codex. Si su sandbox impide ejecutar tests, la revisión estática sigue siendo útil, pero debe declararse como tal.
+2. Integración local en un worktree aislado, comprobando conflictos y preservando el candidato anterior.
+3. Pruebas focalizadas de instalación, migración, `sync`, `upgrade`, propiedad de archivos, idempotencia y rollback.
+4. Piloto con HOME temporal que simule una instalación existente con SDD habilitado.
+5. Una suite completa sobre el candidato congelado, no una por cada corrección, más inspección del tarball y nuevo SHA-256.
+
+Si aparece una regresión real, corregirla de forma focalizada. No abrir otra ronda general de arquitectura.
+
+### 3. Tu instalación actual
+
+No ejecutes todavía `kairo components retire sdd-core` sobre tu HOME real.
+
+Hay tres versiones instaladas:
+
+| Ubicación      | Versión |
+| -------------- | ------- |
+| `~/.local/bin` | 0.36.0  |
+| Homebrew       | 0.16.0  |
+| pnpm           | 0.2.2   |
+
+Ninguna corresponde al candidato que contiene T2.
+
+Antes de una migración real tendremos que identificar qué ejecutable se está invocando, verificar que contiene `retire`, hacer un dry-run y revisar qué archivos pretende modificar. No queremos que un binario antiguo vuelva a generar los 36 archivos retirados.
+
+## 4. Orden de las demás prioridades
+
+| Prioridad                   | Trabajo                                                        | Decisión                                        |
+| --------------------------- | -------------------------------------------------------------- | ----------------------------------------------- |
+| 1 — Ahora                   | Integración SDD → ODD                                          | Autorizada                                      |
+| 2 — Después                 | Inventario de Engram, Obsidian, CodeGraph, Graphify y Context7 | Auditoría de solo lectura, sin bloquear la beta |
+| 3 — Posterior a beta        | Equipos persistentes sin Git y sesiones ocasionales            | Continuar diseño; implementación aplazada       |
+| 4 — Tras validar el paquete | Migración de tu instalación personal                           | Requiere autorización específica                |
+
+El soporte sin Git sigue siendo un objetivo importante, pero no debemos incorporarlo a un candidato que ya estamos estabilizando.
+
+### 5. El release sigue teniendo pendientes
+
+La integración SDD no cerrará automáticamente los demás requisitos.
+
+MA33 permanece cerrado únicamente en cuanto a su ronda de ejecución: P17 y P12 siguen sin evidencia real suficiente. También debemos clasificar los pendientes funcionales y de distribución que permanecen en el reporte de aceptación.
+
+Mi criterio para la beta no cambia: no necesitamos resolver toda la deuda técnica, pero sí los defectos que comprometan instalación, ejecución, seguridad o las garantías anunciadas de gobernanza.
+
+Autorización final: integrar T1 y T2 localmente, ejecutar la revisión y las pruebas necesarias, actualizar el reporte y preparar un nuevo candidato verificable de `0.37.0-beta.1`.
+
+No autorizo tocar tu instalación global, modificar el `tsconfig.json` sin rastrear, hacer push ni publicar.
+
+Nuestro objetivo inmediato es terminar la integración y volver al cierre de la beta, no iniciar otra fase de construcción.
