@@ -7,6 +7,9 @@ import {
   collectInstallFailures,
   blockedBeforeWrite,
   describeInstallEffects,
+  describeSddOperations,
+  describeSyncRecords,
+  formatSddConflictNotice,
   installGlobalHarness,
   installRecoveryLines,
   uninstallGlobalHarness,
@@ -387,8 +390,19 @@ function buildSyncJsonExtras(outcome) {
     assetsRepaired: outcome.result.assetsRepaired,
     assetsUnchanged: outcome.result.assetsUnchanged,
     configsRepaired: outcome.result.configsRepaired,
-    repairs: outcome.result.repairs ?? []
+    repairs: outcome.result.repairs ?? [],
+    ...buildSyncSddExtras(outcome)
   };
+}
+
+/**
+ * The SDD operations of a sync (planned by a dry run, done by an applied run, with the files kept by conflict; only
+ * when the run has an SDD step) and the records an applied run writes. Added only to a plan or an apply result.
+ */
+function buildSyncSddExtras(outcome) {
+  if (outcome.action !== "plan" && outcome.action !== "repaired") return {};
+  const operations = describeSddOperations(outcome.result, resolveHomeDir());
+  return { ...(operations ? { sdd: operations } : {}), records: describeSyncRecords(outcome.result) };
 }
 
 function printStatusReport(report) {
@@ -436,9 +450,38 @@ function printStatusReport(report) {
   console.log(`Next: ${report.nextAction}`);
 }
 
-function printSyncRepairSummary(result, { dryRun = false } = {}) {
+function formatSddCounts(summary, dryRun, files) {
+  if (dryRun) return `create ${summary.create}, update ${summary.update}, conflict kept ${summary.conflict}, unchanged ${summary.noop}`;
+  const done = (action) => files.filter((file) => file.action === action && file.outcome === "applied").length;
+  return `created ${done("create")}, updated ${done("update")}, kept by conflict ${summary.conflict}, unchanged ${summary.noop}`;
+}
+
+function printSyncSddOperations(result, { dryRun, homeDir }) {
+  const operations = describeSddOperations(result, homeDir);
+  if (operations && operations.files.length > 0) {
+    console.log(`  SDD operations (sdd-core${dryRun ? ", planned" : ""}): ${formatSddCounts(operations.summary, dryRun, operations.files)}`);
+  }
+  for (const file of operations?.files ?? []) {
+    const label = dryRun || file.outcome === "applied"
+      ? (dryRun ? file.action : (file.action === "create" ? "created" : "updated"))
+      : (file.outcome ?? file.action);
+    console.log(`    - [${label.toUpperCase()}] ${file.path}${file.action === "conflict" ? " (kept unmodified)" : ""}`);
+  }
+  if (operations?.receipt) console.log(`  SDD receipt: ~/${operations.receipt}`);
+  const records = describeSyncRecords(result).map((record) => `~/${record}`);
+  console.log(`  ${dryRun ? "Records the applied run will write" : "Records written"}: ${records.join(", ")}`);
+  const notice = formatSddConflictNotice(result, homeDir, { dryRun });
+  if (notice) console.log(notice);
+}
+
+function sddFilesPending(result, homeDir) {
+  const operations = describeSddOperations(result, homeDir);
+  return operations != null && (operations.summary.create > 0 || operations.summary.update > 0);
+}
+
+function printSyncRepairSummary(result, { dryRun = false, homeDir = resolveHomeDir() } = {}) {
   console.log(dryRun ? "Planned repairs:" : "Applied repairs:");
-  console.log(`  Drift detected: ${result.driftDetected ? "yes" : "no"}`);
+  console.log(`  Drift detected: ${result.driftDetected ? "yes" : (sddFilesPending(result, homeDir) ? "yes (SDD skill files)" : "no")}`);
   console.log(`  Assets repaired: ${result.assetsRepaired.length}`);
   console.log(`  Assets unchanged: ${result.assetsUnchanged.length}`);
   console.log(`  Sections repaired: ${result.configsRepaired.length}`);
@@ -452,6 +495,8 @@ function printSyncRepairSummary(result, { dryRun = false } = {}) {
       console.log(`  - [${repair.status.toUpperCase()}] ${repair.name}`);
     }
   }
+
+  printSyncSddOperations(result, { dryRun, homeDir });
 
   if (dryRun) {
     console.log("Dry run: nothing was written.");
@@ -481,6 +526,9 @@ function printInstallResult(result, { update = false, dryRun = false, command = 
 
   const componentStep = result.integrations?.components;
   if (update && componentStep) console.log(`Component files not written: ${componentStep.reason}`);
+
+  const conflictNotice = formatSddConflictNotice(result, resolveHomeDir(), { dryRun });
+  if (conflictNotice) console.log(conflictNotice);
 
   if (dryRun) {
     if (result.repairs?.length) {

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { updateGlobalHarness } from "./global-installer.js";
+import { describeSddOperations, updateGlobalHarness } from "./global-installer.js";
 import { needsManagedRepair } from "./governance-repair.js";
 import { harnessHomePaths } from "./paths.js";
 import { readGlobalState } from "./state.js";
@@ -57,6 +57,18 @@ export async function buildDiffReport(homeDir, {
   });
 
   const changes = buildChangesFromPlan(plan);
+  // The pending SDD operations come from the plan the lifecycle already returned, listed like the other changes.
+  for (const file of describeSddOperations(plan, homeDir)?.files ?? []) {
+    changes.push({
+      kind: "sdd_skill",
+      action: file.action,
+      target: file.path,
+      status: "planned",
+      detail: file.action === "conflict"
+        ? `Existing file would be kept unmodified: ${file.reason ?? "conflict"}.`
+        : `SDD skill file would be ${file.action === "create" ? "created" : "updated"} at ~/${file.path}.`
+    });
+  }
   const preserved = await collectPreservedForChanges(homeDir, plan);
 
   // A component link conflict from the plan itself: the apply stops on it before it writes anything, so the summary

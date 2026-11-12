@@ -246,6 +246,73 @@ export function describeHarnessApplied(result) {
   return `managed harness configuration (${written} file(s) written, ${result.configsUnchanged?.length ?? 0} already current)`;
 }
 
+const homeRelative = (homeDir, path) => {
+  const rel = relative(homeDir, path).split(sep).join("/");
+  return rel === "" || rel.startsWith("..") ? path : rel;
+};
+
+/**
+ * The SDD operations of a run, from the result the lifecycle already returned (no second plan): the per-action
+ * counts, each file that is not unchanged (home-relative path and action), the existing files kept unmodified
+ * because of a conflict, and the receipt of an applied run. A dry-run reads the plan actions, an applied run reads
+ * the receipt files. Null when the run has no SDD step.
+ */
+export function describeSddOperations(result, homeDir) {
+  const sdd = result?.integrations?.sdd;
+  if (!sdd || sdd.status === "skipped") return null;
+  const dryRun = sdd.dryRun === true;
+  const receipt = sdd.receipt ?? null;
+  const entries = dryRun ? (sdd.actions ?? []) : (receipt?.files ?? []);
+  const files = entries
+    .filter((entry) => entry.action !== "noop")
+    .map((entry) => ({
+      path: homeRelative(homeDir, entry.destinationPath),
+      action: entry.action,
+      ...(dryRun ? {} : { outcome: entry.outcome }),
+      ...(entry.reason ? { reason: entry.reason } : {})
+    }));
+  const conflicts = (sdd.conflicts ?? []).map((entry) => ({
+    path: homeRelative(homeDir, entry.destinationPath),
+    reason: entry.reason ?? null
+  }));
+  const summary = { create: 0, noop: 0, update: 0, conflict: 0, ...(sdd.summary ?? receipt?.summary ?? {}) };
+  return {
+    status: sdd.status,
+    dryRun,
+    summary,
+    files,
+    conflicts,
+    receipt: !dryRun && receipt?.persisted ? `.harness/integrations/sdd-core/${receipt.id}.json` : null
+  };
+}
+
+/**
+ * The records an applied sync writes besides the managed files, as home-relative paths (a trailing slash names a
+ * folder): the managed state and the history line always, the SDD receipt and its backups when the run has an SDD
+ * step, and the harness backups when a managed file is replaced.
+ */
+export function describeSyncRecords(result) {
+  const records = [".harness/state.json", ".harness/history.jsonl"];
+  if (result?.integrations?.sdd && result.integrations.sdd.status !== "skipped") records.push(".harness/integrations/sdd-core/");
+  if ((result?.backups?.length ?? 0) > 0) records.push(".harness/backups/");
+  return records;
+}
+
+/**
+ * The warning for existing SDD files a run kept unmodified because of a conflict, or null when there is none. Names
+ * each file, says it was kept, and names the two commands that inspect or resolve it.
+ */
+export function formatSddConflictNotice(result, homeDir, { dryRun = false } = {}) {
+  const operations = describeSddOperations(result, homeDir);
+  if (!operations || operations.conflicts.length === 0) return null;
+  return [
+    `Warning: ${operations.conflicts.length} existing SDD file(s) ${dryRun ? "would be kept" : "kept"} unmodified because of a conflict:`,
+    ...operations.conflicts.map((conflict) => `  - ${conflict.path}${conflict.reason ? ` (${conflict.reason})` : ""}`),
+    `  Inspect: ${formatCliCommand("components verify sdd-core")}`,
+    `  Replace them with the Kairo copies (a backup is taken first): ${formatCliCommand("components configure sdd-core --overwrite-conflicts")}`
+  ].join("\n");
+}
+
 /**
  * What a failed run applied and what it did not, from every receipt at every level: the adapters' result, the
  * component files, and the nested SDD receipt (written and unwritten counts). A run that stopped on a link conflict

@@ -108,6 +108,16 @@ is kept.
 applied exactly, nothing added and nothing removed, and the output names it (`Components: ...`). The catalog
 defaults apply only on a new install. An install where `sdd-core` was retired stays without it.
 
+### SDD operations and kept conflicts
+
+`kairo sync --dry-run` lists the SDD operations the applied run performs (files to create, update or keep
+because of a conflict, with their home-relative paths) and the records it writes (`~/.harness/state.json`,
+`~/.harness/history.jsonl`, the SDD receipt and backups), so nothing the applied run writes is hidden from the
+preview; `kairo diff` lists the same operations as planned changes. When an existing SDD file conflicts with
+the Kairo copy (you created or edited it), `install`, `setup`, `sync` and `upgrade` keep it unmodified and print
+a warning that names it. Inspect it with `kairo components verify sdd-core`; to replace it with the Kairo copy
+(a backup is taken first) run `kairo components configure sdd-core --overwrite-conflicts`.
+
 ## Retiring sdd-core
 
 `sdd-core` is no longer part of a default install, but an install made earlier keeps it in its saved

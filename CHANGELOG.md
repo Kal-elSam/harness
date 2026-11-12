@@ -10,6 +10,10 @@ Historical entries below may reference the legacy `@kal-elsam/harness` package n
 - `sdd-core` is no longer enabled by default: a default install selects the orchestrator only, and `--components orchestrator,sdd-core` still installs it. Existing installs keep their saved component list.
 - `install` and `setup` run without a component selection keep the saved selection of an existing install instead of resetting it to the defaults; the catalog defaults apply only to a new install, and an explicit `--components` or `--no-default-components` is honored as before.
 
+- The guided setup wizard starts its component checklist from the saved selection of an existing install, so confirming it unchanged keeps the install as it was.
+- `kairo sync --dry-run` (text and `--json`) and `kairo diff` list the pending SDD operations and the records the applied run writes, and `kairo sync --yes` reports what it did to the SDD files and names the receipt; exit codes are unchanged.
+- `install`, `setup`, `sync` and `upgrade` report an existing SDD file kept unmodified because of a conflict, with the commands to inspect or resolve it (`sync --json`: `sdd.conflicts`).
+
 ### Added
 
 - `kairo components retire sdd-core (--dry-run | --yes) [--json]`: an explicit, idempotent migration that stops Kairo from managing `sdd-core` in an existing install. It removes the component from the saved list and its section from the managed blocks, deletes only the skill files and assets whose hash still matches the recorded one, backs everything up first, and keeps modified, adopted and untracked files. Setup, sync and upgrade never run it; selecting `sdd-core` again with `install --components` brings it back.

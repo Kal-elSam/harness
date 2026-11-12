@@ -3,7 +3,7 @@ import { BRAND, getAgentLabel, WIZARD_COPY } from "../brand/index.js";
 import { canUseSetupInk } from "../ink/terminal.js";
 import { shouldUseClackWizard } from "../ink/setup-routing.js";
 import { describeComponentCatalog, DEFAULT_COMPONENT_IDS } from "../component-registry.js";
-import { findHarnessLinkConflicts, readSavedComponentIds } from "../global-installer.js";
+import { findHarnessLinkConflicts, formatSddConflictNotice, readSavedComponentIds } from "../global-installer.js";
 import { loadConsentAudit } from "../policy.js";
 import {
   GLOBAL_AGENT_IDS,
@@ -216,6 +216,8 @@ export function renderSetupWizardResult(result, { dryRun = false, prompts = defa
     formatResultNote(result, { dryRun }),
     dryRun ? WIZARD_COPY.resultDryRunTitle : WIZARD_COPY.resultSuccessTitle
   );
+  const conflictNotice = formatSddConflictNotice(result, result.homeDir, { dryRun });
+  if (conflictNotice) prompts.note(conflictNotice, "SDD files kept");
   prompts.outro(dryRun ? WIZARD_COPY.outroDryRun : WIZARD_COPY.outroSuccess);
 }
 

@@ -1527,6 +1527,17 @@ kairo sync --dry-run --json
   ([companion boundary](gentle-companion.md)).
 - `--json` uses the same stable envelope as `status`, plus sync fields
   (`action`, `wrote`, planned/applied repairs when present).
+- With `sdd-core` selected, `--dry-run` lists the pending SDD operations: the counts per action (create, update,
+  conflict kept, unchanged) and, per file that is not unchanged, its home-relative path and action (`--json`: `sdd`
+  with `summary`, `files` and `conflicts`). It also names the records the applied run writes (`--json`:
+  `records`): `~/.harness/state.json`, `~/.harness/history.jsonl`, the SDD receipt and its backups, and the
+  harness backups. `--yes` reports the same shape for what it did (created, updated, kept by conflict) and
+  names the receipt it wrote. Exit codes are unchanged.
+- An existing SDD file that cannot be installed or updated because of a conflict (a file you created or edited)
+  is kept byte for byte and reported by `install`, `setup`, `sync` and `upgrade`: the warning names each
+  file, says it was kept unmodified, and names the two commands to inspect or resolve it,
+  `kairo components verify sdd-core` and `kairo components configure sdd-core --overwrite-conflicts` (which
+  replaces them after a backup). `kairo diff` lists the pending SDD operations as planned changes too.
 - A component file, a directory on its way or the components directory that is a symbolic link makes the
   sync **fail**: the preflight finds it before the first write, so nothing is written (no component, no
   configuration, no backup, no state), the exit code is non-zero, no success line is printed, the output names

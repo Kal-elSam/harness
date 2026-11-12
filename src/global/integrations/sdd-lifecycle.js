@@ -57,6 +57,7 @@ export async function applySddLifecycle({
     reason: result.cancelled ? "cancelled" : undefined,
     partial: Boolean(receipt?.partial),
     conflicts: result.conflicts ?? receipt?.conflicts ?? [],
+    actions: result.actions ?? [],
     receipt,
     sessionRefreshRequired: Boolean(result.sessionRefreshRequired),
     summary: result.summary ?? null,
