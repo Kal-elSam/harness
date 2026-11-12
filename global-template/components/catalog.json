@@ -24,7 +24,7 @@
       "kind": "component",
       "label": "SDD Core",
       "version": "2.0.0",
-      "defaultEnabled": true,
+      "defaultEnabled": false,
       "capabilities": ["sdd.workflow", "sdd.skills", "sdd.persona"],
       "dependencies": [],
       "healthChecks": [

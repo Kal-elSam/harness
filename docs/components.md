@@ -45,7 +45,8 @@ load MCP; configuration evidence is not runtime-active. Receipts live under
 authority (change name, `nextRecommended`, `next_transition`) is Gentle — see
 [Gentle companion boundary](gentle-companion.md).
 
-`sdd-core` (default with setup/install) materializes nine phase skills:
+`sdd-core` (optional; not installed by default, select it explicitly with
+`--components orchestrator,sdd-core`) materializes nine phase skills:
 
 `sdd-init`, `sdd-explore`, `sdd-propose`, `sdd-spec`, `sdd-design`,
 `sdd-tasks`, `sdd-apply`, `sdd-verify`, `sdd-archive`.

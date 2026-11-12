@@ -5,6 +5,10 @@ Historical entries below may reference the legacy `@kal-elsam/harness` package n
 
 ## Unreleased
 
+### Changed
+
+- `sdd-core` is no longer enabled by default: a default install selects the orchestrator only, and `--components orchestrator,sdd-core` still installs it. Existing installs keep their saved component list.
+
 ## 0.37.0-beta.1 — 2026-11-10 (Kairo Runtime)
 
 Pre-release for a pilot. Not validated on real hosts.
