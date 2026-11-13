@@ -52,7 +52,7 @@ Assumptions (not from the decision):
 - T9 (S14) route delegated, status done (third pass). Strict mode confirmed as final spec: always the untrusted override, persisted decision ignored and never modified; tests in `test/codex-trust-override.test.js` and `test/codex-write-containment.test.js` (Log L16).
 - T10 (S15) route delegated, status done (third pass). `checkCodexArgv` accepts exactly one override equal to the adapter's own value for the launch cwd and Codex home; 14 new tests including the "evidence outcome unchanged" matrix of eight scenarios (Log L17).
 - T12 (S1-S6, S14, S15) route delegated, status done (correction batch). Ten corrections from the independent review (Log L21-L30).
-- T13 (S17-S19) route delegated, status done (third correction batch, final). Directory: one canonical path for trust and containment; environment: one Codex home resolution per launch; TOML: header depth plus key depth. RED 13 failed (5 containment, 3 sandbox, 2 team-exec, 3 trust-override), GREEN all focused files pass (Log L37-L42). Commit: none (the parent owns git).
+- T13 (S17-S19) route delegated, status done (third correction batch, final). Directory: one canonical path for trust and containment; environment: one Codex home resolution per launch; TOML: header depth plus key depth. RED 13 failed (5 containment, 3 sandbox, 2 team-exec, 3 trust-override), GREEN all focused files pass (Log L37-L42). Commits: 78f339e6e and 482e766d7.
 - T11 (S16) route delegated, status done (third pass). Twelve test files made hermetic by a temporary `CODEX_HOME`; no assertion changed (Log L18).
 
 ## Log
@@ -513,3 +513,26 @@ None. Only tests were added (`test/codex-write-containment.test.js`, `test/codex
 
 ### L42 (2026-11-13, third correction batch) Verification
 Focused files, pass/fail with a temporary HOME and CODEX_HOME: codex-trust-override 53/0, codex-sandbox 35/0, team-exec 61/0, codex-provider-evidence 55/0, codex-write-containment 18/0, execution-adapters 11/0, run-manager 24/0; also readonly-containment 19/0, run-spawn-adapter 25/0, delegated-execution-containment 5/0, codex-delegated-write-os-wrap 5/0, readonly-codex-sandbox 4/0 (this one runs the real `codex sandbox` subcommand, no model call). Real global Codex config sha256 d85e4fd029ad8300c2d31bd6bdb71359cbc287ad948b473a6d2c907f114a98e3 unchanged after the run. Sandbox mode, approval policy, permission flags and argv contracts are unchanged: the diff of this batch touches only path resolution, the TOML depth bookkeeping and the new refusals.
+
+### L43 (2026-11-13, closing validation pass) Decision OD-KAIRO-SECURITY FINAL_CONTAINMENT_FIX (L36 section 3)
+Work-unit commits created by the parent on `fix/codex-trust-override` over base b0e3bb9b4 (27 files, 2788 insertions, 78 deletions in total): 78f339e6e `fix(runtime): keep Codex from persisting project trust on Kairo launches` (trust helper, adapter wiring, write containment profile sharing the canonical directory, supervisor refusal path, combined TOML depth, with their tests); 482e766d7 `fix(team): bind the Codex trust check to the launched home and directory` (sandbox launcher, team exec verify-provider path with one Codex home per launch, evidence checker, with their tests); f81d5ca63 `test: isolate Codex launch tests from the real Codex home` (eight test files, a temporary CODEX_HOME each, no assertion changed); 17eeabb4c `docs(odd)` (this feature document). Tasks T1 to T13 are contained in the first three commits. The code is frozen at f81d5ca63; later commits on this branch are documentation only.
+
+Step 1, reproduction before and after: see L37 to L40 (13 new tests failed on the unchanged tree, all pass after the fix).
+
+Step 2, focused tests re-run by an independent runner (not the writer) with a temporary HOME and CODEX_HOME, 7 of 7 commands with 0 failures: codex-trust-override 53, codex-sandbox 35, team-exec 61, codex-provider-evidence 55, codex-write-containment 18, execution-adapters 11, run-manager 24.
+
+Step 3, real configuration intact: the SHA-256 of the real Codex config was d85e4fd029ad8300c2d31bd6bdb71359cbc287ad948b473a6d2c907f114a98e3 before and after the focused run and before and after the full suite, the same value as in every earlier pass. Only the hash was computed; the contents were not read.
+
+Step 4, manual review of the full source diff by the orchestrator: no changed line touches a sandbox flag, an approval or permission setting, or `default_permissions`; the only argv addition is the trust override pair; the bypass flag of the sandbox launcher and the read-only arguments are unchanged context; the removed helper `canonicalLaunchDirectory` has no remaining reference in `src` or `test`. One behavior change noted for the record: a relative CODEX_HOME in the sandbox launcher source environment is now made absolute against the process working directory, and an explicit relative `codexHome` argument is refused.
+
+Step 5, commits and freeze: as listed above.
+
+Step 6, one full serial suite on the frozen code, run once by an independent runner at HEAD 17eeabb4c with the normal environment: `npm run test:cool` exited 0 with tests 5778, pass 5778, fail 0, cancelled 0, skipped 0, todo 0, duration about 37 minutes (2234129 ms). Observation reported as seen: the TAP plan line reads 1..5770 while the summary reports 5778 tests. The worktree was clean before and after the run.
+
+Deviation recorded honestly: during the third correction batch the writer ran `test/readonly-codex-sandbox.test.js`, which executes the real `codex sandbox` subcommand (no model call, temporary CODEX_HOME). The handoff had forbidden running the codex binary. The full suite of step 6 runs that same test by design.
+
+No third Codex recheck was run and no provider model was called in this pass, as the decision requires.
+
+New findings from this pass, classified and NOT corrected (decision L36 section 3): (1) `src/global/runtime/readonly-containment.js` line 47, `resolveReadOnlyRoot` defaults to the JS `realpathSync`, the same class as point 1 of this batch, on the read-only path, which cannot write the cwd and so cannot make Codex persist trust; severity low to medium, follow-up. (2) `src/global/team/codex-sandbox.js` line 143, `buildCodexSandboxProfile` defaults its home with a lexical join of the process home; the launcher always passes the resolved home, so it is not on the launch path; severity low. (3) `test/admission-routes-active.test.js` lines 261 to 274 read the default Codex config (already in L19); severity low, test hermeticity. None is a security or isolation regression caused by this change.
+
+State: the branch is frozen. Finding 10 stays BLOCKER until the correction is verified on Kairo's real `codex exec` route (decision L36 section 5); that check needs a model call and is not authorized by L36. Not pushed, not merged.
