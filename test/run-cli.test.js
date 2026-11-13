@@ -11,6 +11,14 @@ import { parseArgs } from "../src/cli.js";
 import { runGlobalRun, runGlobalRuns } from "../src/global/runtime/run-cli.js";
 import { startRun } from "../src/global/runtime/run-manager.js";
 import { withStubExecutables } from "./helpers/stub-executables.js";
+import { mkdtempSync as hermeticMkdtemp, rmSync as hermeticRm } from "node:fs";
+import { tmpdir as hermeticTmpdir } from "node:os";
+import { join as hermeticJoin } from "node:path";
+// Hermetic: the Codex adapter reads the project trust state from CODEX_HOME (finding 10), so every launch in this file,
+// in process or in a child that inherits the environment, sees an empty temporary Codex home, never the user's.
+const hermeticCodexHome = hermeticMkdtemp(hermeticJoin(hermeticTmpdir(), "kairo-test-codex-home-"));
+process.env.CODEX_HOME = hermeticCodexHome;
+process.on("exit", () => hermeticRm(hermeticCodexHome, { recursive: true, force: true }));
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const kairoBin = join(packageRoot, "bin/kairo.js");

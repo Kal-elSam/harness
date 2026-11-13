@@ -10,6 +10,14 @@ import { runTeamExecCli } from '../src/global/team/team-exec.js';
 import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import { runTeamCli } from '../src/global/team/team-cli.js';
 import claude from '../src/global/hosts/claude-code.js';
+import { mkdtempSync as hermeticMkdtemp, rmSync as hermeticRm } from "node:fs";
+import { tmpdir as hermeticTmpdir } from "node:os";
+import { join as hermeticJoin } from "node:path";
+// Hermetic: the Codex adapter reads the project trust state from CODEX_HOME (finding 10), so every launch in this file,
+// in process or in a child that inherits the environment, sees an empty temporary Codex home, never the user's.
+const hermeticCodexHome = hermeticMkdtemp(hermeticJoin(hermeticTmpdir(), "kairo-test-codex-home-"));
+process.env.CODEX_HOME = hermeticCodexHome;
+process.on("exit", () => hermeticRm(hermeticCodexHome, { recursive: true, force: true }));
 
 async function exec(t, { stdout = '', stderr = '', code = 0, provider = 'codex', role } = {}) {
   const home = await mkdtemp(join(tmpdir(), 't33-exec-'));
