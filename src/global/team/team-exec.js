@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { resolveExecutionAdapter } from '../runtime/execution-adapters/index.js';
 import gemini from '../runtime/execution-adapters/gemini.js';
+import { resolveCodexHomeDir } from '../runtime/execution-adapters/codex-trust.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readRoutingInputCache, readRoutingLaunchLedger, readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA, ROUTING_INPUT_CACHE_TTL_MS } from './routing-input-cache.js';
@@ -264,9 +265,13 @@ export async function runTeamExecCli(options, deps = {}) {
           ...(options.effort !== undefined ? ['-c', `model_reasoning_effort=${JSON.stringify(options.effort)}`] : []), '--', task];
       }
       if (verifying) {
-        verifiedCodex ??= await prepareVerifiedCodexLaunch({ args: launch.args, cwd: launch.cwd, model: options.model, sourceEnv: deps.env ?? process.env }, deps.codexEvidenceDeps);
+        // The Codex home is resolved ONCE for this launch, from the finalized environment and cwd the trust lookup used, and handed to the
+        // verified environment as is: no second derivation can change the identity that was checked.
+        const resolvedCodexHome = resolveCodexHomeDir(launch.env, launch.cwd);
+        verifiedCodex ??= await prepareVerifiedCodexLaunch({ args: launch.args, cwd: launch.cwd, model: options.model, sourceEnv: launch.env, codexHome: resolvedCodexHome }, deps.codexEvidenceDeps); // launch.env is the finalized environment the trust lookup read
         // Fail closed before any ledger write or spawn: never launch Codex without the trusted environment and a resolved executable.
         if (verifiedCodex.failure) throw new Error(`Verified Codex launch refused: ${verifiedCodex.failure === 'env' ? 'the trusted environment could not be built' : 'the codex executable could not be resolved'}; nothing was launched.`);
+        if (verifiedCodex.codexHome !== resolvedCodexHome) throw new Error('Verified Codex launch refused: the Codex home of the verified environment is not the one the trust check read; nothing was launched.');
         launch.env = verifiedCodex.env;
         if (verifiedCodex.executable) launch.command = verifiedCodex.executable;
       }

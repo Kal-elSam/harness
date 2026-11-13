@@ -66,7 +66,8 @@ async function world(t, { rollouts = [{ id: THREAD }], stdoutLines, code = 0, sp
   const sourceEnv = { PATH: bin, HOME: root, CODEX_HOME: codexHome };
   const deps = { ...makeDeps(spec), ...extraDeps };
   const { prepareVerifiedCodexLaunch, classifyCodexExecution } = await mod();
-  const launch = await prepareVerifiedCodexLaunch({ args, cwd, model: MODEL, sourceEnv }, deps);
+  const argv = typeof args === 'function' ? await args({ cwd, codexHome }) : args; // a function receives the launch identity (cwd, Codex home)
+  const launch = await prepareVerifiedCodexLaunch({ args: argv, cwd, model: MODEL, sourceEnv }, deps);
   const lines = stdoutLines ?? [{ type: 'thread.started', thread_id: THREAD }, { type: 'turn.completed' }];
   const evidence = await classifyCodexExecution({ preflight: launch.preflight, requestedModel: MODEL, executionId: 'exec-0001-abcd', cwd, codexHome,
     result: { code, stdout: lines.map(line => JSON.stringify(line)).join('\n') + '\n' } }, deps);
@@ -533,4 +534,164 @@ test('R2b closure no classifier path emits controlled or providerVerified true',
     assert.notEqual(evidence.status, 'controlled');
     assert.equal(evidence.providerVerified, false);
   }
+});
+
+// ---- Codex trust override (finding 10): the adapter's untrusted projects pair is the only extra -c a verified argv may carry,
+// and only for the effective project identity of that very launch.
+
+async function trustBuilder() { return (await import('../src/global/runtime/execution-adapters/codex-trust.js')).buildCodexTrustOverrideArgs; }
+const withPair = (...configs) => ['exec', ...configs.flatMap(value => ['-c', value]), '--json', '--approve-for-me', '--model', MODEL, '--', 'the task'];
+/** Argv builder for world(): the adapter's own override for the launch cwd and Codex home, plus optional extra -c values. */
+const launchArgs = (...extra) => async ({ cwd, codexHome }) => {
+  const [, value] = (await trustBuilder())({ cwd, env: { CODEX_HOME: codexHome } });
+  return withPair(value, ...extra);
+};
+async function identity(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'codex-evidence-trust-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cwd = join(dir, 'project'), codexHome = join(dir, 'home');
+  await mkdir(cwd); await mkdir(codexHome);
+  const [, value] = (await trustBuilder())({ cwd, env: { CODEX_HOME: codexHome } });
+  return { cwd, codexHome, value, ctx: { cwd, codexHome } };
+}
+
+test('trust override: the adapter pair for this launch is accepted, alone or next to the effort override, in either order', async t => {
+  const { checkCodexArgv } = await mod();
+  const { value, ctx } = await identity(t);
+  assert.equal(checkCodexArgv(withPair(value), MODEL, ctx), true);
+  assert.equal(checkCodexArgv(withPair(value, 'model_reasoning_effort="low"'), MODEL, ctx), true);
+  assert.equal(checkCodexArgv(withPair('model_reasoning_effort="low"', value), MODEL, ctx), true);
+  assert.equal(checkCodexArgv(ARGS, MODEL, ctx), true, 'no override is still accepted');
+  assert.equal(checkCodexArgv(withPair(value), MODEL), false, 'without a launch identity the pair cannot be validated, so it is refused');
+});
+
+test('trust override: a path that is not the identity of this launch is rejected', async t => {
+  const { checkCodexArgv } = await mod();
+  const { cwd, value, ctx } = await identity(t);
+  const other = await identity(t);
+  const cases = {
+    'an override for a different absolute path': other.value,
+    'an absolute path that is the parent of the project': value.replace(cwd, join(cwd, '..')), // the parent directory
+    'a non-canonical spelling (dot segment) of the right path': value.replace(cwd, `${cwd}/./`),
+    'a non-canonical spelling (parent segment) of the right path': value.replace(cwd, `${cwd}/sub/..`),
+    'a trailing slash on the right path': value.replace(cwd, `${cwd}/`),
+    'a relative path': 'projects={"relative/a"={trust_level="untrusted"}}',
+    'an extra entry next to the right one': value.replace('}}', `},"${other.cwd}"={trust_level="untrusted"}}`)
+  };
+  for (const [name, bad] of Object.entries(cases)) assert.equal(checkCodexArgv(withPair(bad), MODEL, ctx), false, name);
+  // a symlinked spelling of the same directory is not the canonical path either
+  const { symlink } = await import('node:fs/promises');
+  const link = `${cwd}-link`;
+  await symlink(cwd, link);
+  assert.equal(checkCodexArgv(withPair(value.replace(cwd, link)), MODEL, ctx), false, 'a symlink spelling of the right path');
+});
+
+test('trust override: a worktree launch accepts exactly the key the adapter computes (the main checkout root)', async t => {
+  const { checkCodexArgv } = await mod();
+  const { execFileSync } = await import('node:child_process');
+  const { realpathSync } = await import('node:fs');
+  const dir = realpathSync(await mkdtemp(join(tmpdir(), 'codex-evidence-wt-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const git = (cwd, ...a) => execFileSync('git', a, { cwd, env, stdio: 'pipe' });
+  const main = join(dir, 'main'), linked = join(dir, 'linked'), codexHome = join(dir, 'home');
+  await mkdir(main); await mkdir(codexHome);
+  git(main, 'init', '-q'); git(main, 'commit', '-q', '--allow-empty', '-m', 'i');
+  git(main, 'worktree', 'add', '-q', linked, '-b', 'f');
+  const [, value] = (await trustBuilder())({ cwd: linked, env: { CODEX_HOME: codexHome } });
+  assert.ok(value.includes(`"${main}"`) && !value.includes(`"${linked}"`));
+  assert.equal(checkCodexArgv(withPair(value), MODEL, { cwd: linked, codexHome }), true);
+  const forLinked = value.replace(main, linked);
+  assert.equal(checkCodexArgv(withPair(forLinked), MODEL, { cwd: linked, codexHome }), false, 'the worktree path itself is not its trust identity');
+});
+
+test('trust override: exactly one canonical entry is accepted, never two and never a key that is not its own realpath', async t => {
+  const { checkCodexArgv } = await mod();
+  const { isCodexTrustOverrideValue } = await import('../src/global/runtime/execution-adapters/codex-trust.js');
+  const { realpath, symlink } = await import('node:fs/promises');
+  const { cwd, value, ctx } = await identity(t);
+  const canonicalKey = await realpath(cwd);
+  const other = await identity(t);
+  const otherKey = await realpath(other.cwd);
+  const two = `projects={"${canonicalKey}"={trust_level="untrusted"},"${otherKey}"={trust_level="untrusted"}}`;
+  assert.equal(isCodexTrustOverrideValue(two), false, 'two canonical entries');
+  assert.equal(checkCodexArgv(withPair(two), MODEL, ctx), false);
+  const link = `${cwd}-alias`;
+  await symlink(cwd, link);
+  const aliasValue = `projects={"${link}"={trust_level="untrusted"}}`;
+  assert.equal(isCodexTrustOverrideValue(aliasValue), false, 'a key that is not its own realpath');
+  assert.equal(isCodexTrustOverrideValue(`projects={"${canonicalKey}/missing"={trust_level="untrusted"}}`), false, 'a key that does not exist');
+  assert.equal(isCodexTrustOverrideValue(value), true);
+});
+
+test('trust override: a decision that exists (so the adapter emits nothing) makes any override for the project rejected', async t => {
+  const { checkCodexArgv } = await mod();
+  const { cwd, codexHome, value } = await identity(t);
+  const { realpath } = await import('node:fs/promises');
+  await writeFile(join(codexHome, 'config.toml'), `[projects."${await realpath(cwd)}"]\ntrust_level = "trusted"\n`);
+  assert.equal(checkCodexArgv(withPair(value), MODEL, { cwd, codexHome }), false);
+  assert.equal(checkCodexArgv(ARGS, MODEL, { cwd, codexHome }), true);
+});
+
+// Each case builds its value from the launch cwd and the adapter's own value for it.
+const BAD_VALUES = {
+  'a trusted table': (cwd, own) => own.replace('untrusted', 'trusted'),
+  'an extra key inside the entry': (cwd, own) => own.replace('trust_level="untrusted"', 'trust_level="untrusted",hooks=true'),
+  'a different key': () => 'approval_policy="never"',
+  'another projects key': (cwd) => `projects."${cwd}".trust_level="untrusted"`,
+  'a malformed value': (cwd, own) => own.slice(0, -1),
+  'an empty table': () => 'projects={}',
+  'a non-table entry': (cwd) => `projects={"${cwd}"="untrusted"}`,
+  'whitespace around the value': (cwd, own) => ` ${own}`,
+  'a trailing key': (cwd, own) => `${own},other=1`,
+  'the value inside a string of another key': (cwd, own) => `x=${JSON.stringify(own)}`,
+  'an override for a different absolute path': (cwd, own) => own.replace(cwd, join(cwd, '..', 'elsewhere')),
+  'a non-canonical spelling of the right path': (cwd, own) => own.replace(cwd, `${cwd}/.`)
+};
+
+test('trust override: every other config value is rejected with the existing disallowed status, end to end', async t => {
+  const { checkCodexArgv } = await mod();
+  const { cwd, value, ctx } = await identity(t);
+  for (const [name, build] of Object.entries(BAD_VALUES)) {
+    assert.equal(checkCodexArgv(withPair(build(cwd, value)), MODEL, ctx), false, name);
+    const { evidence } = await world(t, { args: async ({ cwd: wcwd, codexHome }) => {
+      const [, own] = (await trustBuilder())({ cwd: wcwd, env: { CODEX_HOME: codexHome } });
+      return withPair(build(wcwd, own));
+    } });
+    assert.equal(evidence.status, 'untrusted', name);
+    assert.ok(evidence.reasons.includes('argv-disallowed'), name);
+    assert.equal(evidence.providerVerified, false, name);
+  }
+});
+
+test('trust override: the same table twice is rejected end to end', async t => {
+  const { evidence } = await world(t, { args: async ({ cwd, codexHome }) => {
+    const [, own] = (await trustBuilder())({ cwd, env: { CODEX_HOME: codexHome } });
+    return withPair(own, own);
+  } });
+  assert.equal(evidence.status, 'untrusted');
+  assert.ok(evidence.reasons.includes('argv-disallowed'));
+  assert.equal(evidence.providerVerified, false);
+});
+
+// Accepting the argument never decides the evidence: every other requirement still does (same status, reasons and verified flag with and without it).
+const SCENARIOS = {
+  'a verified run': {},
+  'a run whose proxy is enabled': { spec: good({ proxy: 'HTTPEnable : 1\n' }) },
+  'a run with a config that is not the pinned provider': { spec: good({ read: { ...GOOD_READ(), config: { ...GOOD_READ().config, openai_base_url: 'http://evil.invalid' } } }) },
+  'a run with requirements present': { spec: good({ read: { ...GOOD_READ(), requirements: { x: 1 } } }) },
+  'a run without a rollout': { rollouts: [] },
+  'a run whose rollout records another model': { rollouts: [{ id: THREAD, model: 'gpt-other' }] },
+  'a run with a foreign Codex process': { spec: good({ procs: [{ pid: 7, comm: '/usr/local/bin/codex', args: 'codex' }] }) },
+  'a failed run': { code: 3 }
+};
+for (const [name, options] of Object.entries(SCENARIOS)) test(`trust override does not change the evidence outcome: ${name}`, async t => {
+  const without = await world(t, options);
+  const withOverride = await world(t, { ...options, args: launchArgs() });
+  assert.equal(withOverride.evidence.status, without.evidence.status);
+  assert.deepEqual(withOverride.evidence.reasons, without.evidence.reasons);
+  assert.equal(withOverride.evidence.providerVerified, without.evidence.providerVerified);
+  assert.equal(withOverride.evidence.rolloutLinked, without.evidence.rolloutLinked);
+  assert.equal(withOverride.evidence.reasons.includes('argv-disallowed'), false);
+  assert.deepEqual(withOverride.launch.preflight, without.launch.preflight);
 });

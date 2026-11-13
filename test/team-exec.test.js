@@ -14,8 +14,9 @@ async function setup(t, result = {}) {
   const home = await mkdtemp(join(tmpdir(), 'team-exec-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const calls = [], output = [], errors = [];
+  // Hermetic: the Codex adapter reads the trust state from CODEX_HOME, so it always points at a temporary directory.
   return { home, calls, output, errors, deps: {
-    homeDir: home, resolveRoot: async () => home,
+    homeDir: home, resolveRoot: async () => home, env: { ...process.env, CODEX_HOME: join(home, 'codex-home-trust') },
     stdin: Readable.from([prompt]), stdout: { write: x => output.push(String(x)) },
     stderr: { write: x => errors.push(String(x)) },
     isModelExecutable: async () => true,
@@ -46,7 +47,8 @@ for (const [provider, model, command] of [
   const call = f.calls[0];
   assert.equal(call.command, command);
   assert.equal(call.options.shell, false);
-  assert.equal(call.options.cwd, f.home);
+  // A writable Codex launch is started in the canonical directory its trust lookup used; other providers keep the cwd as given.
+  assert.equal(call.options.cwd, provider === 'codex' ? await realpath(f.home) : f.home);
   assert.ok(call.args.includes(model)); assert.ok(call.args.includes(prompt));
   assert.equal(f.output.join(''), 'answer\n');
   const rows = (await readFile(launchLedgerPath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
@@ -356,10 +358,14 @@ test('wrapper identity reaches first exec attempt; retry traces link without led
 const THREAD = '019e0000-aaaa-7bbb-8ccc-0123456789ab';
 const EVIDENCE_STDOUT = `${JSON.stringify({ type: 'thread.started', thread_id: THREAD })}\n${JSON.stringify({ type: 'turn.completed' })}\n`;
 const SECRET_VALUE = 'sk-live-secret-value-123';
-async function evidenceWorld(t, { stdout = EVIDENCE_STDOUT, code = 0, model = 'gpt-test', stderr } = {}) {
+// trust: the project's Codex trust scenario. 'trusted' (default) seeds an existing decision so the launch argv is the plain one;
+// 'none' leaves the Codex home without a decision; 'broken' seeds an unreadable config.
+async function evidenceWorld(t, { stdout = EVIDENCE_STDOUT, code = 0, model = 'gpt-test', stderr, trust = 'trusted' } = {}) {
   const f = await setup(t, { stdout, code, stderr });
   const bin = join(f.home, 'bin'), codexHome = join(f.home, 'codex-home'), day = join(codexHome, 'sessions', '2026', '11', '05');
   await mkdir(bin); await mkdir(day, { recursive: true });
+  if (trust === 'trusted') await writeFile(join(codexHome, 'config.toml'), `[projects."${await realpath(f.home)}"]\ntrust_level = "trusted"\n`);
+  if (trust === 'broken') await writeFile(join(codexHome, 'config.toml'), '[projects\n');
   await writeFile(join(bin, 'codex'), '#!/bin/sh\n'); await chmod(join(bin, 'codex'), 0o755);
   await writeFile(join(day, `rollout-2026-11-05T10-00-00-${THREAD}.jsonl`), [
     { type: 'session_meta', payload: { id: THREAD, originator: 'codex_exec', source: 'exec', model_provider: 'openai', cwd: f.home, cli_version: '0.166.0' } },
@@ -392,7 +398,9 @@ test('R2b without --verify-provider launch, trace row and ledger rows stay as be
   const call = f.calls[0];
   assert.equal(call.command, 'codex');
   assert.deepEqual(call.args, ['--model', 'gpt-test', 'exec', '--json', '--approve-for-me', prompt]);
-  assert.equal(call.options.env, process.env);
+  // The child receives the very environment the Codex trust lookup used (deps.env here; process.env in production).
+  assert.equal(call.options.env, f.env);
+  assert.equal(call.options.env.CODEX_HOME, f.codexHome);
   assert.equal(f.output.join(''), 'answer\n');
   assert.equal((await readTrace(f))[0].providerEvidence, undefined);
   assert.deepEqual(f.counts, { ps: 0, reads: 0 });
@@ -409,6 +417,7 @@ test('R2b --verify-provider launches the resolved codex path on the allowlisted 
   assert.equal(call.command, join(await realpath(f.bin), 'codex'));
   assert.deepEqual(call.args, ['exec', '--json', '--approve-for-me', '--model', 'gpt-test', '--', prompt]);
   assert.deepEqual(Object.keys(call.options.env).sort(), ['CODEX_HOME', 'HOME', 'PATH']);
+  assert.equal(call.options.env.CODEX_HOME, f.codexHome, 'the verified child reads the Codex home the trust lookup read');
   assert.equal(call.options.shell, false);
   const [row] = await readTrace(f);
   const rows = (await readFile(launchLedgerPath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
@@ -423,7 +432,7 @@ test('R2b --verify-provider launches the resolved codex path on the allowlisted 
 
 test('R2b runs the preflight once per call and a later codex attempt reuses it', async t => {
   const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
-  const f = await evidenceWorld(t, { stdout: EVIDENCE_STDOUT, stderr: 'ERROR: Selected model is at capacity. Please try a different model.\n', code: 17 });
+  const f = await evidenceWorld(t, { stdout: EVIDENCE_STDOUT, stderr: 'ERROR: Selected model is at capacity. Please try a different model.\n', code: 17, trust: 'none' });
   const code = await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, { ...f.deps,
     nextExecRoute: async () => ({ provider: 'codex', model: { modelId: 'gpt-next' } }) });
   assert.equal(code, 17); assert.equal(f.calls.length, 2);
@@ -446,7 +455,7 @@ test('R2b an attempt switched to another provider carries no evidence', async t 
 
 test('R2b evidence failures never change the exit code or stdout and never block the launch', async t => {
   const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
-  const f = await evidenceWorld(t, { stdout: 'answer\n', code: 7 });
+  const f = await evidenceWorld(t, { stdout: 'answer\n', code: 7, trust: 'none' });
   const broken = { ...f.deps, codexEvidenceDeps: { platform: 'darwin', exec: async () => { throw new Error('no helper'); }, readConfig: async () => { throw new Error('no app-server'); }, readdir: async () => { throw new Error('no sessions'); } } };
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', verifyProvider: true }, broken), 7);
   assert.equal(f.calls.length, 1);
@@ -604,4 +613,115 @@ test('exec refuses an excluded provider chosen by a capacity switch before the s
   assert.notEqual(code, 0);
   assert.match(failed.errors.join(''), /cannot review it independently/);
   assert.equal(f.calls.length, 0);
+});
+
+// ---- Codex trust override (finding 10) through the public team exec entry point
+
+test('trust: a project without a decision gets the untrusted override before the global flags and the Codex config is never written', async t => {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const f = await evidenceWorld(t, { trust: 'none' });
+  const key = await realpath(f.home);
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', noRecord: true }, f.deps), 0);
+  assert.deepEqual(f.calls[0].args, ['-c', `projects={"${key}"={trust_level="untrusted"}}`, '--model', 'gpt-test', 'exec', '--json', '--approve-for-me', prompt]);
+  assert.equal(f.calls[0].options.shell, false);
+  await assert.rejects(readFile(join(f.codexHome, 'config.toml')), { code: 'ENOENT' });
+});
+
+test('trust: with --verify-provider the override travels after exec like effort does (-c is a global clap argument, honored in either position)', async t => {
+  // Codex 0.167.0: utils/cli/src/config_override.rs declares -c with global = true on the flattened root struct, and
+  // exec/src/cli.rs:56-57 skips its own config_overrides, so cli/src/main.rs:1054 reads every -c, wherever it appears, from the root list.
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const f = await evidenceWorld(t, { trust: 'none' });
+  const key = await realpath(f.home);
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, f.deps), 0);
+  assert.deepEqual(f.calls[0].args, ['exec', '-c', `projects={"${key}"={trust_level="untrusted"}}`, '--json', '--approve-for-me', '--model', 'gpt-test', '--', prompt]);
+  assert.equal(f.calls[0].args.filter(arg => arg.startsWith('projects=')).length, 1);
+  assert.equal((await readTrace(f))[0].providerEvidence.status, 'none-detected', 'the override alone never degrades the provider evidence');
+});
+
+test('trust: an unknown trust state refuses the launch with one stderr line, no spawn, no ledger row and exit 1', async t => {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const f = await evidenceWorld(t, { trust: 'broken' });
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker' }, f.deps), 1);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.errors.length, 1);
+  assert.match(f.errors[0], /did not assume trust/i);
+  assert.equal(f.output.join(''), '');
+  await assert.rejects(readFile(launchLedgerPath(f.home, f.home)), { code: 'ENOENT' });
+});
+
+// ---- second correction batch: directory and environment binding through team exec
+
+async function linkWorld(t) {
+  const { symlink } = await import('node:fs/promises');
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'team-exec-link-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  await mkdir(join(base, 'B', 'sub'), { recursive: true }); await mkdir(join(base, 'A'));
+  await symlink(join(base, 'B', 'sub'), join(base, 'A', 'link'));
+  return { lexicalParent: join(base, 'A'), physicalParent: join(base, 'B'), supplied: `${join(base, 'A', 'link')}/..` };
+}
+
+test('trust: a cwd with a link and a dot-dot is looked up and spawned as the directory a chdir reaches', async t => {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const w = await linkWorld(t);
+  const f = await evidenceWorld(t, { trust: 'none' });
+  await writeFile(join(f.codexHome, 'config.toml'), `[projects."${w.lexicalParent}"]\ntrust_level = "trusted"\n`);
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', noRecord: true }, { ...f.deps, resolveRoot: async () => w.supplied }), 0);
+  const call = f.calls[0];
+  assert.deepEqual(call.args.slice(0, 2), ['-c', `projects={"${w.physicalParent}"={trust_level="untrusted"}}`]);
+  assert.equal(call.options.cwd, w.physicalParent);
+});
+
+for (const verifyProvider of [false, true]) test(`trust: the Codex home is the one of the child environment (HOME supplied, no CODEX_HOME), ${verifyProvider ? 'verify-provider' : 'plain'} path`, async t => {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const f = await evidenceWorld(t, { trust: 'none' });
+  const childHome = join(f.home, 'child-home');
+  await mkdir(join(childHome, '.codex'), { recursive: true });
+  await writeFile(join(childHome, '.codex', 'config.toml'), `[projects."${await realpath(f.home)}"]\ntrust_level = "trusted"\n`);
+  const env = { ...f.env, HOME: childHome }; delete env.CODEX_HOME;
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', noRecord: !verifyProvider, verifyProvider }, { ...f.deps, env }), 0);
+  const call = f.calls[0];
+  assert.equal(call.args.some(arg => arg.startsWith('projects=')), false, 'the decision under the child HOME was read');
+  assert.equal(call.options.env.HOME, childHome);
+  const read = join(childHome, '.codex');
+  if (verifyProvider) assert.equal(call.options.env.CODEX_HOME, read, 'the verified environment pins the very home that was read');
+  else assert.equal('CODEX_HOME' in call.options.env, false, 'a plain child without CODEX_HOME keeps none; it derives the same home from its HOME');
+});
+
+// ---- third correction batch, point 2: one environment resolution per launch, reused by the verification and the execution
+
+for (const verifyProvider of [false, true]) test(`trust: a HOME with a link and a dot-dot selects the Codex home a chdir reaches, ${verifyProvider ? 'verify-provider' : 'plain'} path`, async t => {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const { symlink } = await import('node:fs/promises');
+  const f = await evidenceWorld(t, { trust: 'none' });
+  const base = join(f.home, 'home-world');
+  await mkdir(join(base, 'B', 'sub'), { recursive: true }); await mkdir(join(base, 'B', '.codex')); await mkdir(join(base, 'A', '.codex'), { recursive: true });
+  await symlink(join(base, 'B', 'sub'), join(base, 'A', 'link'));
+  // lexically (A) the project is trusted; for the kernel (B) it has no decision, so the override must be applied
+  await writeFile(join(base, 'A', '.codex', 'config.toml'), `[projects."${await realpath(f.home)}"]\ntrust_level = "trusted"\n`);
+  const supplied = `${join(base, 'A', 'link')}/..`;
+  const env = { ...f.env, HOME: supplied }; delete env.CODEX_HOME;
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', noRecord: !verifyProvider, verifyProvider }, { ...f.deps, env }), 0);
+  const call = f.calls[0];
+  assert.equal(call.args.some(arg => arg.startsWith('projects=')), true, 'the decision of the real home (none) was used');
+  if (verifyProvider) assert.equal(call.options.env.CODEX_HOME, `${supplied}/.codex`, 'the verified environment carries the home string that was read, unnormalized');
+  else assert.equal('CODEX_HOME' in call.options.env, false);
+});
+
+test('trust: under --verify-provider no second environment construction can change the home that was read', async t => {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const f = await evidenceWorld(t, { trust: 'none' });
+  const deps = { ...f.deps, codexEvidenceDeps: { ...f.deps.codexEvidenceDeps, resolveCodexHome: () => join(f.home, 'another-home') } };
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, deps), 1);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.errors.length, 1);
+  assert.match(f.errors[0], /^Verified Codex launch refused: .*Codex home.*nothing was launched\.\n$/);
+  await assert.rejects(readFile(launchLedgerPath(f.home, f.home)), { code: 'ENOENT' });
+});
+
+test('trust: the verified environment pins exactly the Codex home that the trust lookup read', async t => {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const f = await evidenceWorld(t, { trust: 'none' });
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, f.deps), 0);
+  assert.equal(f.calls[0].options.env.CODEX_HOME, f.codexHome);
 });

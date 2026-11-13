@@ -3,6 +3,7 @@ import { basename, delimiter, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { access, constants as fsConstants, open as fsOpen, readdir, realpath } from 'node:fs/promises';
 import { resolveCodexHome } from './codex-sandbox.js';
+import { buildCodexTrustOverrideArgs, isCodexTrustOverrideValue } from '../runtime/execution-adapters/codex-trust.js';
 
 /**
  * Observability only: this module records evidence about one Codex execution and
@@ -126,7 +127,20 @@ export function readCodexEffectiveConfig({ executable, args = [], env, cwd, time
 }
 
 /** Only the argv a verified team exec emits, plus the effort override. `--` precedes the task so stdin text can never parse as an option. */
-export function checkCodexArgv(args, model) {
+/**
+ * The only trust override this launch may carry: the value the adapter's own builder emits for the launch cwd and Codex home
+ * (its canonical trust key, or the shadowing cwd key), or null when the adapter would emit nothing or cannot tell.
+ */
+function expectedTrustOverride(identity) {
+  if (typeof identity?.cwd !== 'string' || typeof identity?.codexHome !== 'string') return null;
+  try {
+    const pair = buildCodexTrustOverrideArgs({ cwd: identity.cwd, env: { CODEX_HOME: identity.codexHome } });
+    return pair.length === 2 ? pair[1] : null;
+  } catch { return null; }
+}
+
+/** `identity` = { cwd, codexHome } of the launch; without it no trust override is accepted. */
+export function checkCodexArgv(args, model, identity) {
   if (!Array.isArray(args) || args.length < 5 || args[args.length - 2] !== '--' || args[0] !== 'exec') return false; // exec first: a verified launch never reads as an ambiguous option-first process
   const flags = args.slice(0, -2);
   const seen = new Set();
@@ -134,6 +148,11 @@ export function checkCodexArgv(args, model) {
     const arg = flags[i];
     if (arg === '-c') {
       const value = flags[++i];
+      if (typeof value === 'string' && isCodexTrustOverrideValue(value)) { // the adapter's own untrusted projects pair (finding 10), for this launch's identity, at most once
+        if (seen.has('trust') || value !== expectedTrustOverride(identity)) return false;
+        seen.add('trust');
+        continue;
+      }
       if (typeof value !== 'string' || !/^model_reasoning_effort=.+/s.test(value) || seen.has('effort')) return false;
       seen.add('effort');
     } else if (arg === '--model') {
@@ -209,7 +228,7 @@ export async function runCodexPreflight({ executable, args, env, cwd, model }, d
     const procs = await guard(async () => detectForeignCodexProcess(await exec('/bin/ps', ['-axww', '-o', 'pid=', '-o', 'comm='], { env, cwd, timeoutMs: CHECK_TIMEOUT_MS }), deps.pid ?? process.pid));
     if (procs === 'failed') unavailable.add('check-unavailable');
     else if (procs === 'foreign') unavailable.add('other-codex-process');
-    const argvOk = checkCodexArgv(args, model);
+    const argvOk = checkCodexArgv(args, model, { cwd, codexHome: env?.CODEX_HOME });
     if (!argvOk) untrusted.add('argv-disallowed');
     if (argvOk) {
       const flags = [];
@@ -372,10 +391,10 @@ export async function classifyCodexExecution({ preflight, requestedModel, execut
 }
 
 /** Everything a verified launch needs, computed once per execution call. Never throws; `failure` is 'env' or 'executable' when no trusted launch can be built. */
-export async function prepareVerifiedCodexLaunch({ args, cwd, model, sourceEnv = process.env }, deps = {}) {
+export async function prepareVerifiedCodexLaunch({ args, cwd, model, sourceEnv = process.env, codexHome: resolvedHome }, deps = {}) {
   let codexHome = null, env = Object.create(null), executable = null, preflight, failure;
   try {
-    codexHome = (deps.resolveCodexHome ?? resolveCodexHome)({ sourceEnv });
+    codexHome = (deps.resolveCodexHome ?? resolveCodexHome)({ codexHome: resolvedHome, sourceEnv }); // a home already resolved for this launch is used as is
     env = buildVerifiedCodexEnv(sourceEnv, codexHome);
   } catch { failure = 'env'; env = Object.create(null); codexHome = null; }
   if (!failure) {
