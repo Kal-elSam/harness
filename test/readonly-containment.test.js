@@ -323,18 +323,29 @@ test("e2e claude read-only: exact wrapped launch, containment args, no write fla
 });
 
 test("e2e codex read-only: exact launch with sandbox read-only; standard keeps --approve-for-me", async () => {
-  const ro = await e2e("codex");
-  await ro.service.executePlan({ cwd: ro.root, taskId: "t", confirmationTarget: { ...ro.target, mode: "read-only" } });
-  assert.equal(ro.spawns.length, 1);
-  assert.equal(ro.spawns[0].command, "codex");
-  assert.deepEqual(ro.spawns[0].args.slice(0, 7), ["--model", "m-1", "exec", "--json", "--sandbox", "read-only", "--ignore-user-config"]);
-  for (const flag of WRITE_FLAGS) assert.equal(ro.spawns[0].args.includes(flag), false, flag);
-  await ro.cleanup();
+  // Hermetic: the standard launch reads the Codex trust state from CODEX_HOME, so it points at an empty temporary directory
+  // (the scenario "project without a trust decision").
+  const codexHome = await tempRoot();
+  const previousCodexHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = codexHome;
+  try {
+    const ro = await e2e("codex");
+    await ro.service.executePlan({ cwd: ro.root, taskId: "t", confirmationTarget: { ...ro.target, mode: "read-only" } });
+    assert.equal(ro.spawns.length, 1);
+    assert.equal(ro.spawns[0].command, "codex");
+    assert.deepEqual(ro.spawns[0].args.slice(0, 7), ["--model", "m-1", "exec", "--json", "--sandbox", "read-only", "--ignore-user-config"]);
+    for (const flag of WRITE_FLAGS) assert.equal(ro.spawns[0].args.includes(flag), false, flag);
+    await ro.cleanup();
 
-  const std = await e2e("codex");
-  await std.service.executePlan({ cwd: std.root, taskId: "t", confirmationTarget: std.target });
-  assert.deepEqual(std.spawns[0].args.slice(0, 5), ["--model", "m-1", "exec", "--json", "--approve-for-me"]);
-  await std.cleanup();
+    const std = await e2e("codex");
+    await std.service.executePlan({ cwd: std.root, taskId: "t", confirmationTarget: std.target });
+    // The writable standard launch has no trust decision here, so the untrusted override leads the argv (finding 10).
+    assert.deepEqual(std.spawns[0].args.slice(0, 7), ["-c", `projects={"${await realpath(std.root)}"={trust_level="untrusted"}}`, "--model", "m-1", "exec", "--json", "--approve-for-me"]);
+    await std.cleanup();
+  } finally {
+    if (previousCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previousCodexHome;
+    await rm(codexHome, { recursive: true, force: true });
+  }
 });
 
 test("e2e: missing isolation fails closed with zero spawns and a failed link; no write launch", async () => {

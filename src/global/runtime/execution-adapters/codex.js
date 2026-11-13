@@ -4,6 +4,7 @@ import { codexAgentMessageText } from "../codex-agent-message.js";
 import { assertReadOnlyExclusive, normalizePermissions } from "../run-permissions.js";
 import { isReadOnlyPermissions, verifyCodexReadOnlySandbox } from "../readonly-containment.js";
 import { buildCodexWriteProfile, verifyCodexWriteSandbox } from "../codex-write-containment.js";
+import { prepareCodexTrust } from "./codex-trust.js";
 
 const EXECUTABLE = "codex";
 
@@ -34,12 +35,14 @@ function buildCodexReadOnlyArgs() {
   return ["--sandbox", "read-only", "--ignore-user-config"];
 }
 
-function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false }) {
+function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false, env: launchEnv }) {
   let strictArgs;
   if (requireVerifiedWriteContainment) {
     if (normalizePermissions(permissions).some((p) => ["force", "yolo", "read-only"].includes(p))) {
       throw new Error("Strict Codex writes forbid bypass and read-only permissions.");
     }
+    // The profile builder canonicalizes the cwd like a chdir (the very function the trust identity uses) and refuses when it cannot,
+    // so the profile covers the directory the child runs in.
     const profile = buildCodexWriteProfile(cwd);
     cwd = profile.root;
     strictArgs = ["-c", `default_permissions="${profile.name}"`, ...profile.configArgs,
@@ -58,11 +61,29 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
     args.unshift("--model", model);
   }
 
+  // Finding 10: a writable launch in a project without a trust decision makes Codex persist
+  // trust_level = "trusted" in the global config. Kairo never causes that: the global -c flag below
+  // marks the project untrusted for this invocation only (nothing is written), and an existing
+  // decision, trusted or untrusted, is respected by passing nothing. An unknown state throws before
+  // any launch. Read-only cannot write the cwd, so Codex never persists trust and nothing is added.
+  // Strict launches pass --ignore-user-config, so Codex never sees a decision and always gets it.
+  // The lookup and the child agree by construction: the supplied cwd is canonicalized like a chdir (links first, no lexical
+  // normalization; an omitted cwd is the current directory) and that canonical directory is the launch cwd; the child
+  // environment is finalized once (a set CODEX_HOME made absolute) and that same object is both read from and returned.
+  let launchCwd = cwd;
+  let effectiveEnv = launchEnv ?? process.env;
+  if (!readOnly) {
+    const trust = prepareCodexTrust({ cwd, env: effectiveEnv, ignoreUserConfig: strictArgs !== undefined });
+    args.unshift(...trust.args);
+    launchCwd = trust.cwd;
+    effectiveEnv = trust.env;
+  }
+
   return {
     command: EXECUTABLE,
     args,
-    cwd,
-    env: process.env
+    cwd: launchCwd,
+    env: effectiveEnv
   };
 }
 

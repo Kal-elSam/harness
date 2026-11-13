@@ -4,13 +4,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { matrixWorld, BUILDER_TEAM, V1, ACTIVE } from './helpers.js';
+import { mkdtempSync as hermeticMkdtemp, rmSync as hermeticRm } from "node:fs";
+import { tmpdir as hermeticTmpdir } from "node:os";
+import { join as hermeticJoin } from "node:path";
+// Hermetic: the Codex adapter reads the project trust state from CODEX_HOME (finding 10), so every launch in this file,
+// in process or in a child that inherits the environment, sees an empty temporary Codex home, never the user's.
+const hermeticCodexHome = hermeticMkdtemp(hermeticJoin(hermeticTmpdir(), "kairo-test-codex-home-"));
+process.env.CODEX_HOME = hermeticCodexHome;
+process.on("exit", () => hermeticRm(hermeticCodexHome, { recursive: true, force: true }));
 
 const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec.js', import.meta.url).href);
 
 function harness(w) {
   const spawns = [], err = [], out = [];
   const deps = {
-    homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('do the work')],
+    homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, stdin: [Buffer.from('do the work')],
     stderr: { write: chunk => { err.push(String(chunk)); } }, stdout: { write: chunk => { out.push(String(chunk)); } },
     spawn: (command, args) => {
       spawns.push({ command, args });

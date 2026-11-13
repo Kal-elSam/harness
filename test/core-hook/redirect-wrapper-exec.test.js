@@ -14,6 +14,14 @@ import { drive, agentEvent, directivesOf } from './live/support.js';
 import { renderWrapperAgent } from '../../src/global/hosts/claude-code.js';
 import { routingTracePath } from '../../src/global/team/routing-trace.js';
 import { readProjectStrategy, writeProjectStrategy } from '../../src/global/team/project-strategy-store.js';
+import { mkdtempSync as hermeticMkdtemp, rmSync as hermeticRm } from "node:fs";
+import { tmpdir as hermeticTmpdir } from "node:os";
+import { join as hermeticJoin } from "node:path";
+// Hermetic: the Codex adapter reads the project trust state from CODEX_HOME (finding 10), so every launch in this file,
+// in process or in a child that inherits the environment, sees an empty temporary Codex home, never the user's.
+const hermeticCodexHome = hermeticMkdtemp(hermeticJoin(hermeticTmpdir(), "kairo-test-codex-home-"));
+process.env.CODEX_HOME = hermeticCodexHome;
+process.on("exit", () => hermeticRm(hermeticCodexHome, { recursive: true, force: true }));
 
 guardActiveCheckouts();
 const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec.js', import.meta.url).href);
@@ -86,7 +94,7 @@ test('a launch with no task marker keeps its exact prompt: no role line is added
 // ---- the gate keeps its rule: a role the team does not have is still denied, and a prompt cannot name a route the role lacks ----------------------
 function execIn(w, { options = {}, task }) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from(task)], stderr: { write: c => { err.push(String(c)); } }, stdout: { write() {} },
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, stdin: [Buffer.from(task)], stderr: { write: c => { err.push(String(c)); } }, stdout: { write() {} },
     spawn: (command, args) => { spawns.push({ command, args }); const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); setImmediate(() => c.emit('close', 0, null)); return c; } };
   return runTeamExecCli({ provider: 'codex', model: 'sol', cwd: w.dirs.project, noRecord: true, ...options }, deps).then(code => ({ code, spawns, err: err.join('') }));
 }

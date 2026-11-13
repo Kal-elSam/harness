@@ -127,17 +127,6 @@ export async function supervisePreparedRun({
     }), { captureTranscript: shouldPersistTranscript(captureTranscript) });
     throw error;
   }
-  const launch = adapter.buildLaunch({
-    task: handoff.task,
-    cwd: launchCwd,
-    model: handoff.model,
-    permissions: handoff.permissions ?? [],
-    requireVerifiedWriteContainment: handoff.requireVerifiedWriteContainment === true,
-    profile: handoff.profile ?? null,
-    strategy,
-    extensionPath
-  });
-
   // MA1: the directive admitted at the gate is revalidated with the same rule at the last moment before the spawn. An expired or inconsistent
   // directive, or a pair other than the admitted one, means no provider process and a typed refusal.
   const admission = handoff.admission;
@@ -171,6 +160,29 @@ export async function supervisePreparedRun({
     }
   }
 
+  // The launch is built here, after every awaited admission step and right before the spawn, so the adapter's Codex trust lookup
+  // is as close to the start of the child as this code can put it.
+  let launch;
+  try {
+    launch = adapter.buildLaunch({
+      task: handoff.task,
+      cwd: launchCwd,
+      model: handoff.model,
+      permissions: handoff.permissions ?? [],
+      requireVerifiedWriteContainment: handoff.requireVerifiedWriteContainment === true,
+      profile: handoff.profile ?? null,
+      strategy,
+      extensionPath
+    });
+  } catch (error) {
+    // A launch the adapter refuses (for example an unknown Codex trust state) fails the run with its reason; nothing is spawned.
+    metadata = transitionRunState(metadata, RUN_STATES.FAILED, { error: error.message });
+    await writeRunState(homeDir, metadata);
+    await appendRunEvent(homeDir, createRunEvent({
+      runId, type: "run.failed", data: { error: error.message }
+    }), { captureTranscript: shouldPersistTranscript(captureTranscript) });
+    throw error;
+  }
   const child = spawnImpl(launch.command, launch.args, {
     cwd: launch.cwd,
     env: buildOrchestratedRuntimeEnv({

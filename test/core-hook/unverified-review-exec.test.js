@@ -12,6 +12,14 @@ import { readProjectStrategy, writeProjectStrategy } from '../../src/global/team
 import { routingTracePath, traceRowDeclaresCredit } from '../../src/global/team/routing-trace.js';
 import { readTeamRoute } from '../../src/global/team/routing-input-cache.js';
 import { computeTaskState } from '../../src/global/team/task-governance.js';
+import { mkdtempSync as hermeticMkdtemp, rmSync as hermeticRm } from "node:fs";
+import { tmpdir as hermeticTmpdir } from "node:os";
+import { join as hermeticJoin } from "node:path";
+// Hermetic: the Codex adapter reads the project trust state from CODEX_HOME (finding 10), so every launch in this file,
+// in process or in a child that inherits the environment, sees an empty temporary Codex home, never the user's.
+const hermeticCodexHome = hermeticMkdtemp(hermeticJoin(hermeticTmpdir(), "kairo-test-codex-home-"));
+process.env.CODEX_HOME = hermeticCodexHome;
+process.on("exit", () => hermeticRm(hermeticCodexHome, { recursive: true, force: true }));
 
 guardActiveCheckouts();
 
@@ -34,7 +42,7 @@ const rowsOf = async path => (await readFile(path, 'utf8').catch(() => '')).spli
 /** The wrapper's invocation: provider and model from the redirect, the delegated role, the task text with its markers, no record (the hook owns the ledger). */
 function exec(w, { task = TASK, noRecord = true, role = ROLE, provider = 'codex', model = 'ql-unscored', answers = [] } = {}) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from(task)],
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, stdin: [Buffer.from(task)],
     stderr: { write: chunk => { err.push(String(chunk)); } }, stdout: { write() {} },
     readTeamRoute: async args => { const answer = await readTeamRoute(args); answers.push({ args, answer }); return answer; },
     spawn: (command, args) => {

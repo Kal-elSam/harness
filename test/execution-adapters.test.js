@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   EXECUTION_ADAPTER_IDS,
   inspectExecutionAdapters,
@@ -74,12 +77,23 @@ test("cursor adapter reports launchable when cursor-agent is compatible", () => 
   }
 });
 
+// Hermetic: the Codex adapter reads the project trust state from CODEX_HOME, so these launches use an empty temporary Codex home
+// (the scenario "project without a trust decision"), never the real one.
+const codexHomes = [];
+process.on("exit", () => { for (const dir of codexHomes) rmSync(dir, { recursive: true, force: true }); });
+const emptyCodexHome = () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "kairo-adapters-codex-home-"));
+  codexHomes.push(dir);
+  return { CODEX_HOME: dir };
+};
+
 test("codex adapter omits unsupported --force flag", () => {
   const launch = codexAdapter.buildLaunch({
     task: "Review code",
     cwd: "/tmp",
     model: "gpt-5",
-    permissions: ["force", "all"]
+    permissions: ["force", "all"],
+    env: emptyCodexHome()
   });
 
   assert.equal(launch.command, "codex");
@@ -91,7 +105,8 @@ test("codex adapter uses real yolo flag for bypass approvals", () => {
   const launch = codexAdapter.buildLaunch({
     task: "Review code",
     cwd: "/tmp",
-    permissions: ["yolo"]
+    permissions: ["yolo"],
+    env: emptyCodexHome()
   });
 
   assert.ok(launch.args.includes("--dangerously-bypass-approvals-and-sandbox"));
