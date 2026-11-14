@@ -1,0 +1,149 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildStandardTeam, openRouterRows, orderRole } from "../scripts/build-standard-team.mjs";
+import { validateStandardTeam } from "../src/global/intelligence/standard-team.js";
+import { ROLE_REGISTRY } from "../src/global/intelligence/role-registry.js";
+import { frontierEvidence } from "../src/global/intelligence/frontier-reference.js";
+
+// S6 maintainer script. Offline fixtures only; the script never reads the home directory, the network or git history.
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const fixture = name => join(root, "test/fixtures/standard-team", name);
+const args = ["scripts/build-standard-team.mjs", "--aa", fixture("aa.json"), "--openrouter", fixture("openrouter.json"), "--catalog", fixture("catalog.json")];
+const run = extra => execFileSync(process.execPath, [...args, ...extra], { cwd: root, encoding: "utf8" });
+
+test("the script is deterministic on a fixture and its output validates against every role of the registry", () => {
+  const first = run([]);
+  assert.equal(run([]), first, "same inputs, same output");
+  const document = JSON.parse(first);
+  assert.deepEqual(validateStandardTeam(document), { valid: true, errors: [] });
+  assert.deepEqual(Object.keys(document.roles), Object.keys(ROLE_REGISTRY));
+  assert.equal(document.generatedAt, "2026-11-14T10:00:00.000Z");
+  assert.equal(document.version, "2026.11.14");
+  // The raw response and the stored snapshot format give the same document.
+  const rows = openRouterRows(JSON.parse(readFileSync(fixture("openrouter.json"), "utf8")));
+  assert.deepEqual(openRouterRows({ rows }), rows);
+  const direct = buildStandardTeam({ aaSnapshot: JSON.parse(readFileSync(fixture("aa.json"), "utf8")), openRouterRows: rows,
+    catalog: JSON.parse(readFileSync(fixture("catalog.json"), "utf8")) });
+  assert.deepEqual(direct, document);
+  // Only the ordered selection: no scores, no benchmark names.
+  assert.deepEqual([...new Set(Object.values(document.roles).flat().flatMap(entry => Object.keys(entry)))].sort(), ["adapterId", "modelId"]);
+});
+
+test("the script never lists a frontier model for a labor role and writes the data file only with --write", () => {
+  const document = JSON.parse(run([]));
+  const aa = JSON.parse(readFileSync(fixture("aa.json"), "utf8")).models;
+  const frontier = new Set(aa.filter(model => frontierEvidence({ intelligenceIndex: model.intelligenceIndex }).status === "frontier").map(model => model.slug));
+  assert.ok(frontier.size > 0, "the fixture holds frontier models");
+  const labor = Object.entries(ROLE_REGISTRY).filter(([, entry]) => entry.class === "labor").map(([role]) => role);
+  assert.ok(labor.includes("Builder"));
+  for (const role of labor) {
+    assert.equal(document.roles[role].some(entry => frontier.has(entry.modelId)), false, `${role} lists no frontier model`);
+  }
+  assert.ok(document.roles["Frontier Authority"].every(entry => frontier.has(entry.modelId)), "an authority role lists only frontier models");
+  const scratch = mkdtempSync(join(tmpdir(), "standard-team-build-"));
+  try {
+    const out = join(scratch, "standard-team.json");
+    run(["--out", out]);
+    assert.equal(existsSync(out), false, "no --write, no file");
+    run(["--out", out, "--write", "--version", "2099.01.01"]);
+    assert.equal(JSON.parse(readFileSync(out, "utf8")).version, "2099.01.01");
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
+
+// ---- ordering tiers (A: evidenced and floor-qualified, cheapest first; B: partial or below floor; C: no fit) ----------------
+
+const tiers = () => buildStandardTeam({ aaSnapshot: JSON.parse(readFileSync(fixture("aa-tiers.json"), "utf8")), openRouterRows: [],
+  catalog: JSON.parse(readFileSync(fixture("catalog-tiers.json"), "utf8")) });
+const listed = (document, role) => document.roles[role].map(entry => entry.modelId);
+
+test("tier A: a cheap and an expensive model that both qualify for a labor role are listed cheapest first, even when the expensive one fits better", () => {
+  const order = listed(tiers(), "Explorer");
+  assert.ok(order.indexOf("t-cheap") < order.indexOf("t-pricey"), order.join(", "));
+  assert.equal(order[0], "t-cheap");
+});
+
+test("tier B: a model without a gap is listed before a model with a gap, whatever the cost", () => {
+  const order = listed(tiers(), "Reviewer");
+  assert.ok(order.indexOf("r-full") < order.indexOf("r-gap"), order.join(", "));
+});
+
+test("tier C: models with no usable fit follow the others, and unknown cost sorts last", () => {
+  const order = listed(tiers(), "Explorer");
+  assert.ok(order.indexOf("t-priced-only") > order.indexOf("t-pricey"), "no fit follows every model with a fit");
+  assert.ok(order.indexOf("t-priced-only") < order.indexOf("t-unknown"), "known cost before unknown cost, although the catalog lists the unknown one first");
+  assert.equal(order.at(-1), "t-unknown");
+});
+
+test("the authority role is ordered by fit, not by cost", () => {
+  const order = listed(tiers(), "Frontier Authority");
+  assert.deepEqual(order, ["f-strong", "f-weak"]);
+});
+
+test("the tiered output is deterministic", () => {
+  const cli = () => execFileSync(process.execPath, ["scripts/build-standard-team.mjs", "--aa", fixture("aa-tiers.json"), "--openrouter", fixture("openrouter-empty.json"), "--catalog", fixture("catalog-tiers.json")], { cwd: root, encoding: "utf8" });
+  assert.equal(cli(), cli());
+  assert.deepEqual(JSON.parse(cli()), tiers());
+});
+
+// ---- capability order for leadership and review roles (owner decision "vamos con B") -----------------------------------------
+
+const lead = () => { const audit = {}; const document = buildStandardTeam({ aaSnapshot: JSON.parse(readFileSync(fixture("aa-lead.json"), "utf8")), openRouterRows: [],
+  catalog: JSON.parse(readFileSync(fixture("catalog-lead.json"), "utf8")), audit }); return { document, audit }; };
+
+test("a review role lists a stronger, more expensive model that is not frontier-priced before a weaker, cheaper one", () => {
+  const { audit } = lead();
+  assert.equal(ROLE_REGISTRY.Reviewer.independentReview, true);
+  const rows = audit.Reviewer.filter(row => row.tier === "A").map(row => row.modelId);
+  assert.ok(rows.indexOf("l-high-ok") < rows.indexOf("l-low-ok"), rows.join(", "));
+  const cost = id => audit.Reviewer.find(row => row.modelId === id).cost;
+  assert.ok(cost("l-high-ok") > cost("l-low-ok"));
+});
+
+test("a frontier-priced model with the highest intelligence index is listed after every other tier A model of a review role", () => {
+  const { audit } = lead();
+  const tierA = audit.Reviewer.filter(row => row.tier === "A");
+  assert.ok(tierA.length >= 5);
+  assert.equal(tierA.at(-1).modelId, "l-top", tierA.map(row => row.modelId).join(", "));
+});
+
+test("in a capability-first role a current model with a higher intelligence index and a lower fit is listed before an older model with a lower index and a higher fit", () => {
+  const rows = lead().audit.Reviewer;
+  const fit = id => rows.find(row => row.modelId === id).fit;
+  assert.ok(fit("l-new") < fit("l-old"), "the fixture gives the older model the higher fit");
+  const order = rows.filter(row => row.tier === "A").map(row => row.modelId);
+  assert.deepEqual(order, ["l-new", "l-high-ok", "l-low-ok", "l-old", "l-noindex", "l-top"]);
+});
+
+test("a tier A model without an intelligence index sorts after the indexed ones and before the frontier-priced ones", () => {
+  const order = lead().audit.Reviewer.filter(row => row.tier === "A").map(row => row.modelId);
+  assert.ok(order.indexOf("l-noindex") > order.indexOf("l-old") && order.indexOf("l-noindex") < order.indexOf("l-top"), order.join(", "));
+});
+
+test("orderRole puts a cell lead or review role's tier A by fit and an execution role's by cost, demanding-band models last", () => {
+  const entry = (id, fit, cost, demanding = false, position = 0) => ({ model: { modelId: id }, tier: "A", fit, cost, gap: false, demanding, position });
+  const entries = [entry("cheap", 0.6, 1, false, 0), entry("strong", 0.7, 20, false, 1), entry("top", 0.9, 100, true, 2), entry("tie-dear", 0.7, 30, false, 3)];
+  assert.deepEqual(orderRole(entries, false, true).map(row => row.model.modelId), ["strong", "tie-dear", "cheap", "top"], "without an index: fit, then cost");
+  const indexed = [{ ...entries[0], index: 80 }, { ...entries[1], index: 70 }, { ...entries[2], index: 95 }, { ...entries[3], index: 80 }];
+  assert.deepEqual(orderRole(indexed, false, true).map(row => row.model.modelId), ["tie-dear", "cheap", "strong", "top"], "index first, tie by fit, demanding last");
+  assert.deepEqual(orderRole(entries, false, false).map(row => row.model.modelId), ["cheap", "strong", "tie-dear", "top"]);
+  assert.equal(ROLE_REGISTRY["Technical Lead"].cellLead, true);
+});
+
+test("an execution role keeps cheapest first on the same fixture", () => {
+  assert.equal(ROLE_REGISTRY["Test Designer"].independentReview, undefined);
+  assert.equal(ROLE_REGISTRY["Test Designer"].cellLead, false);
+  const rows = lead().audit["Test Designer"].filter(row => row.tier === "A").map(row => row.modelId);
+  assert.deepEqual(rows, ["l-low-ok", "l-noindex", "l-old", "l-high-ok", "l-new", "l-top"]);
+});
+
+test("the authority role is still ordered by fit on the capability fixture, and the capability output is deterministic", () => {
+  const { document, audit } = lead();
+  const fits = audit["Frontier Authority"].map(row => row.fit);
+  assert.deepEqual(fits, [...fits].sort((a, b) => b - a));
+  assert.deepEqual(JSON.stringify(lead().document), JSON.stringify(document));
+});

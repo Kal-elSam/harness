@@ -1,7 +1,7 @@
 import { appendRoutingTrace } from './routing-trace.js';
 import { resolveTaskIdentity, bindTaskExecution } from './task-identity.js';
 import { homedir } from "node:os";
-import { isSeatCapabilityVerified, isCapabilityAcknowledged, staleAcknowledgementNote } from "../intelligence/role-aptitude-selection.js";
+import { seatNeedsCapabilityAcknowledgement, isStandardSeat, isCapabilityAcknowledged, staleAcknowledgementNote } from "../intelligence/role-aptitude-selection.js";
 import { readOutcomeRecords } from './launch-ledger.js';
 import { creditedOutcomes } from './model-identity.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
@@ -552,9 +552,15 @@ function teamRole(role, model, providers, intelligence) {
  * route can join the evidence catalog the way the gates do (a saved team's model reference carries no evidence status).
  */
 export function routingCacheInputs({ strategy, teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCatalog, modelEntitlement, providerCapacity, scoredAll, unscoredModels = [], now }) {
-  const roles = Object.fromEntries((strategy.projectTeam ?? []).map(({ role }) => [role, {
-    pool: qualifiedRolePool({ role, models: teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCapabilities: strategy.roleCapabilities, roleCatalog }).all
-  }]));
+  const roles = Object.fromEntries((strategy.projectTeam ?? []).map(seat => {
+    const pool = qualifiedRolePool({ role: seat.role, models: teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCapabilities: strategy.roleCapabilities, roleCatalog }).all;
+    // S6: a standard seat has no evidence-qualified pool by definition. Its own model, and only that one, stays qualified through the
+    // cache, so a cached route and the launch decision can represent it; no other unscored model is admitted by this.
+    const own = isStandardSeat(seat) && seat.model?.adapterId && seat.model?.modelId
+      && !pool.some(row => row.adapterId === seat.model.adapterId && row.modelId === seat.model.modelId)
+      ? [{ adapterId: seat.model.adapterId, modelId: seat.model.modelId, displayName: seat.model.displayName ?? null, accessMode: seat.model.accessMode ?? 'automatic', utility: 0 }] : [];
+    return [seat.role, { pool: [...pool, ...own] }];
+  }));
   return { generatedAt: now, approvedAt: strategy.approvedAt, roles, eligibility, modelEntitlement, providerCapacity, models: scoredAll, registry,
     unscoredModels: unscoredModels.map(({ adapterId, modelId, candidateKey }) => ({ adapterId, modelId, ...(candidateKey ? { candidateKey } : {}) })) };
 }
@@ -1066,7 +1072,7 @@ export function createConversationService(deps = {}) {
     const compatibility = modelRoleCompatibility(entry.model, entry.role, tiers, registry);
     if (ctx.reportConflicts && !compatibility.compatible) return MANUAL_BLOCKS[compatibility.reason] ?? "it does not fit the role class";
     const evidenceModel = tiers.find((row) => row.adapterId === adapterId && row.modelId === modelId) ?? entry.model;
-    if (!isSeatCapabilityVerified(entry, evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
+    if (seatNeedsCapabilityAcknowledgement(entry, evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
         && !isCapabilityAcknowledged(entry)) return "its capability acknowledgement is missing or does not match this role and model";
     const others = new Set(working.projectTeam.filter((row) => row.role !== entry.role && registry[row.role]?.builder).map((row) => row.model?.adapterId).filter(Boolean));
     if (ctx.reportConflicts && !admissionActive && new Set(teamProviders).size > 1) {
@@ -1813,12 +1819,14 @@ export function createConversationService(deps = {}) {
       const editCatalogs = {};
       if (strategy?.status === "suggested") {
         for (const entry of [...(strategy.projectTeam ?? []), ...(strategy.unseatedRoles ?? [])]) {
-          // capabilityVerified is internal to the plan: it tells the preview whether choosing this model needs the user's acknowledgement.
+          // capabilityVerified is internal to the plan: it tells the preview whether choosing this model needs NO acknowledgement
+          // (seatNeedsCapabilityAcknowledgement is the one rule). For a standard seat's own model it is true although that model is not
+          // verified: the seat is provisional and approved without an acknowledgement; isSeatCapabilityVerified stays false for it.
           editCatalogs[entry.role] = computeProjectTeamEditCatalog(entry.role, {
             scoredAll, manualSelectionScoredPool, eligibility, registry, unscoredModels, teamProviders: setupProviders
           }).models.map((model) => ({ ...model,
             // A marked seat is not verified by its public data: choosing its own model asks for the acknowledgement. Unmarked seats keep the model-only check.
-            capabilityVerified: isSeatCapabilityVerified(entry.model && entry.model.adapterId === model.adapterId && entry.model.modelId === model.modelId ? entry : null, model, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey }) }));
+            capabilityVerified: !seatNeedsCapabilityAcknowledgement(entry.model && entry.model.adapterId === model.adapterId && entry.model.modelId === model.modelId ? entry : null, model, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey }) }));
         }
       }
       const record = await readAvailabilityRecoveryImpl(homeDir, snap.projectRoot).catch(() => null);
@@ -2540,7 +2548,7 @@ export function createConversationService(deps = {}) {
         }
         const evidenceModel = tiers.find(model => model.adapterId === entry.model.adapterId && model.modelId === entry.model.modelId) ?? entry.model;
         // The seat's own acknowledged manual assignment is the only exception; it never covers another model.
-        if (!isSeatCapabilityVerified(entry, evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey,
+        if (seatNeedsCapabilityAcknowledgement(entry, evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey,
           evidence: entry.decisionEvidence?.ownedEvidence }) && !isCapabilityAcknowledged(entry)) {
           reasons.push(entry.evidenceGap && !staleAcknowledgementNote(entry)
             ? `${role}: capability_unverified; ${entry.evidenceGap.reason} A seat-specific acknowledgement (kairo team assign --role ${JSON.stringify(role)} --model ${entry.model.modelId} --yes) or a validated local role probe is required before approving it.`
@@ -2670,7 +2678,7 @@ export function createConversationService(deps = {}) {
       // operation writes it. The record belongs to this role and this model and is replaced by the next choice.
       const seat = (existing.projectTeam ?? []).find(entry => entry.role === role);
       const seatOwnModel = seat?.model && seat.model.adapterId === candidate.adapterId && seat.model.modelId === candidate.modelId ? seat : null;
-      const acknowledged = !isSeatCapabilityVerified(seatOwnModel, candidate, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey });
+      const acknowledged = seatNeedsCapabilityAcknowledgement(seatOwnModel, candidate, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey });
       const updated = applyProjectTeamOverride(existing, role, acknowledged ? { ...candidate, capabilityAcknowledged: true } : candidate);
       await assertStrategyUnchanged(projectRoot, existing);
       await writeProjectStrategyImpl(homeDir, projectRoot, updated);

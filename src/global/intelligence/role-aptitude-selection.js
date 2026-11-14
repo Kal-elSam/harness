@@ -185,8 +185,25 @@ export function isRoleCapabilityVerified(model, role, options = {}) {
  * makes this return true, so an acknowledgement is not recorded as benchmark verification.
  */
 export function isSeatCapabilityVerified(seat, model, role, options = {}) {
+  if (isStandardSeat(seat)) return false;
   if (seat?.evidenceGap && seat.evidenceGap.kind !== "unmeasured") return hasLocalRoleProof(model, role, options);
   return isRoleCapabilityVerified(model, role, options);
+}
+
+/** S6: a seat held by the standard team carries `standard: { version, generatedAt }`. */
+export function isStandardSeat(seat) {
+  return seat?.standard != null && typeof seat.standard === "object" && typeof seat.standard.version === "string";
+}
+
+/**
+ * S6: the one rule for "this seat needs a seat-specific acknowledgement or a local proof before it is accepted". A
+ * standard seat is provisional by design: it is never reported as verified (isSeatCapabilityVerified) and the normal
+ * team approval is enough, exactly like an unmeasured evidence gap, so it never needs one. Every gate asks this, never
+ * its own copy of the rule. Any other seat, including a non-standard unscored one, behaves as before.
+ */
+export function seatNeedsCapabilityAcknowledgement(seat, model, role, options = {}) {
+  if (isStandardSeat(seat)) return false;
+  return !isSeatCapabilityVerified(seat, model, role, options);
 }
 
 function hasLocalRoleProof(model, role, { store = null, accountKey = "default", evidence = null } = {}) {

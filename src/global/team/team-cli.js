@@ -5,7 +5,7 @@ import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readProjectStrategy, readTeamReform, unannouncedReform, reformNoticeLine, markReformAnnounced } from './project-strategy-store.js';
 import { reapprovalSeats, tierReapprovalDocument, ROLE_REGISTRY, formatReapprovalNotice } from '../intelligence/role-registry.js';
 import { currentTeamPhase } from './project-strategy.js';
-import { isCapabilityAcknowledged } from '../intelligence/role-aptitude-selection.js';
+import { isCapabilityAcknowledged, isStandardSeat } from '../intelligence/role-aptitude-selection.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
 import { CAPABILITY_PREFIX } from './setup-operations.js';
 import { quotaPressure } from '../intelligence/quota-pacing.js';
@@ -26,8 +26,10 @@ const rowsOf = strategy => [
   const manual = isCapabilityAcknowledged(entry);
   const gap = entry.evidenceGap?.capability ? entry.evidenceGap : null;
   const unmeasured = gap?.kind === 'unmeasured';
+  const standard = isStandardSeat(entry) ? entry.standard : null;
   return { role, model: model?.displayName ?? model?.modelId ?? '-', provider: model?.adapterId ?? '-',
-    status: statusOf(strategy) + (assignmentState === 'degraded' ? ' (degraded)' : '') + (manual ? ' (capability unverified, manual)' : '') + (gap ? (unmeasured ? ` (unmeasured: ${gap.capability})` : ` (evidence gap: ${gap.capability})`) : ''),
+    status: statusOf(strategy) + (assignmentState === 'degraded' ? ' (degraded)' : '') + (manual ? ' (capability unverified, manual)' : '') + (gap ? (unmeasured ? ` (unmeasured: ${gap.capability})` : ` (evidence gap: ${gap.capability})`) : '') + (standard ? ' (standard, provisional)' : ''),
+    ...(standard ? { standard: { version: standard.version, generatedAt: standard.generatedAt } } : {}),
     ...(gap ? { evidenceGap: { capability: gap.capability, ...(gap.kind ? { kind: gap.kind } : {}), reason: sanitizeReason(gap.reason ?? '') } } : {}),
     ...(manual ? { capability: 'unverified', assignmentSource: 'override' } : {}),
     ...(assignmentState === 'blocked' && reason ? { blockedReason: sanitizeReason(reason) } : {}) };
@@ -776,9 +778,10 @@ export async function runTeamCli(options, deps = {}) {
       const gapNote = result.team.filter(row => row.evidenceGap).map(row => row.evidenceGap.kind === 'unmeasured'
         ? `${row.role}: no evidence source measures ${row.evidenceGap.capability}; seat not backed by evidence in it`
         : `${row.role}: evidence gap in ${row.evidenceGap.capability}: ${row.evidenceGap.reason}`).join('\n');
+      const standardNote = result.team.filter(row => row.standard).map(row => `${row.role}: standard team list ${row.standard.version} (${row.standard.generatedAt}); seat not backed by evidence`).join('\n');
       const manualNote = result.team.filter(row => row.capability === 'unverified').map(row => `${row.role}: capability unverified for ${row.model}. You assigned it manually; no capability evaluation exists for this role and it gives no capability credit.`).join('\n');
       const assignNote = options.json ? '' : assignmentLines(assignment, strategy);
-      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`, table(result.team), blockedNote, gapNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
+      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`, table(result.team), blockedNote, gapNote, standardNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
     }
     else if (!result.applied && action === 'analyze') {
       const goal = options.goal ? `Goal: ${options.goal}` : 'No project goal given. Add --goal "TEXT" or .kairo/goal.md.';

@@ -7,6 +7,8 @@ import {
 import { LEGACY_DEFAULT_ROLE_CAPABILITIES } from "./helpers/legacy-default-team.js";
 import { createCapabilityRegistry } from "../src/global/intelligence/model-capability-registry.js";
 import { qualifiedRolePool } from "../src/global/team/project-strategy.js";
+import { shippedStandardTeam } from "../src/global/intelligence/standard-team.js";
+import { isSeatCapabilityVerified } from "../src/global/intelligence/role-aptitude-selection.js";
 import { ingestArtificialAnalysisEvidence, ingestHuggingFaceLeaderboardEvidence } from "../src/global/intelligence/model-capability-registry-sources.js";
 import { ingestOfficialSnapshotEvidence } from "../src/global/intelligence/official-benchmark-snapshots.js";
 
@@ -1643,11 +1645,32 @@ test("S25 live Claude-only diagnosis keeps strong evidence without borrowing it 
       assert.ok(entry.primary, `${role} must be assigned`);
       assert.notEqual(entry.primary.modelId, "claude-haiku-4-5", `${role}: ${entry.reason}`);
     }
-    assert.equal(team.find(entry => entry.role === "Debugger (fix)"), undefined, "no worker is invented when execution evidence is insufficient");
+    // S6 supersedes the former "no worker is invented" assertion: with insufficient execution evidence the role now has a
+    // standard seat. The intent stays: it borrows nothing from the diagnosis evidence and is never reported as verified.
+    const fix = team.find(entry => entry.role === "Debugger (fix)");
+    assert.ok(fix?.primary, "Debugger (fix) has a standard seat");
+    assert.equal(fix.standard.version, shippedStandardTeam().version, "the seat carries the standard marker with the list version");
+    assert.equal(Object.hasOwn(fix, "evidenceGap"), false);
+    assert.equal(fix.coverage, null, "no coverage is claimed for the seat");
+    assert.equal(fix.confidence, null, "no confidence is claimed for the seat");
+    assert.equal(fix.selection, undefined, "no evidence ranking backs the seat");
+    assert.ok(Object.values(fix.decisionEvidence.coverage).every(entry => entry.have === 0), "no benchmark is borrowed from the diagnosis evidence");
+    assert.equal(isSeatCapabilityVerified(fix, models.find(model => model.adapterId === fix.primary.adapterId && model.modelId === fix.primary.modelId) ?? fix.primary, "Debugger (fix)"), false);
     const fixes = qualifiedRolePool({ role: "Debugger (fix)", models, registry,
       eligibility: { claude: { ok: true }, codex: { ok: false } } });
     assert.equal(fixes.pool.length, 0);
     assert.equal(team.find(entry => entry.role === "Reviewer").primary.adapterId, "claude", "single configured provider permits same-provider review");
+  }
+});
+
+test("S25 live Claude-only diagnosis with the standard team off still invents no Debugger (fix) worker", () => {
+  const { models, registry } = c13LivePool();
+  for (const build of [buildAiTeam, buildEfficientTeam]) {
+    const options = { providerCapacity: c13Capacity(), teamProviders: ["claude"], standardTeam: null };
+    const team = build === buildAiTeam
+      ? build(models, { claude: { ok: true }, codex: { ok: false } }, registry, undefined, options)
+      : build(models, { claude: { ok: true }, codex: { ok: false } }, registry, options);
+    assert.equal(team.find(entry => entry.role === "Debugger (fix)"), undefined, "no worker is invented when execution evidence is insufficient");
   }
 });
 

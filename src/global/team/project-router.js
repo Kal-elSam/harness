@@ -1,5 +1,5 @@
 import { TEAM_PROVIDERS } from "../intelligence/role-demand.js";
-import { isSeatCapabilityVerified, isCapabilityAcknowledged } from "../intelligence/role-aptitude-selection.js";
+import { isSeatCapabilityVerified, seatNeedsCapabilityAcknowledgement, isCapabilityAcknowledged } from "../intelligence/role-aptitude-selection.js";
 const FRONTIER_LABOR_REASON = "Frontier AA capability models cannot perform labor roles.";
 import { modelRoleCompatibility, tierReapprovalDocument, reapprovalSeats, formatReapprovalNotice, isModelCompatibleWithRole, withRoleCatalog, currentRegistry, roleIdsOnRead, normalizeRoleDocument, normalizeRoleCapabilities } from '../intelligence/role-registry.js';
 import { currentTeamPhase } from './project-strategy.js';
@@ -343,7 +343,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     return (!builderProvider || candidate?.adapterId === builderProvider)
       && !excluded.has(candidate?.adapterId)
       && (isModelCompatibleWithRole(candidate, role, compatibilityCatalog) || tierGrandfathered(candidate))
-      && (isSeatCapabilityVerified(isSeatModel(candidate) ? entry : null, evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
+      && (!seatNeedsCapabilityAcknowledgement(isSeatModel(candidate) ? entry : null, evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
         || (lockedSeat && isSeatModel(candidate)));
   };
   trace.priceBandExclusions = [...new Map(catalog.filter(candidate => !bandAllowed(candidate))
@@ -352,7 +352,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     if (excluded.has(candidate?.adapterId)) return `${candidate.adapterId} wrote for this task, so it cannot review it independently.`;
     if (builderProvider && candidate?.adapterId !== builderProvider) return `All Builders must use ${builderProvider}; the other provider is reserved for independent review.`;
     const evidenceModel = catalog.find(row => row.adapterId === candidate?.adapterId && row.modelId === candidate?.modelId && row.evidenceStatus) ?? candidate;
-    return !isSeatCapabilityVerified(isSeatModel(candidate) ? entry : null, evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
+    return seatNeedsCapabilityAcknowledgement(isSeatModel(candidate) ? entry : null, evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
       ? "capability_unverified: a validated local role probe is required for this AA-unmatched model."
       : FRONTIER_LABOR_REASON;
   };

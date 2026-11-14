@@ -1,0 +1,1678 @@
+{
+  "schemaVersion": 1,
+  "version": "2026.11.14",
+  "generatedAt": "2026-11-14T15:44:00.175Z",
+  "source": "Kairo maintainers",
+  "roles": {
+    "Explorer": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      }
+    ],
+    "Architect": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-astra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      }
+    ],
+    "Builder": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      }
+    ],
+    "Debugger (fix)": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      }
+    ],
+    "Test Runner": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      }
+    ],
+    "Reviewer": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-astra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      }
+    ],
+    "Debugger (diagnosis)": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-astra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      }
+    ],
+    "Test Designer": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-astra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      }
+    ],
+    "Frontend Builder": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      }
+    ],
+    "Backend Builder": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      }
+    ],
+    "Planner": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-astra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      }
+    ],
+    "Security Reviewer": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-astra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      }
+    ],
+    "DevOps": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      }
+    ],
+    "Verifier": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-astra"
+      }
+    ],
+    "Refactorer": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      }
+    ],
+    "Documenter": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      }
+    ],
+    "Deliverer": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      }
+    ],
+    "Technical Lead": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      }
+    ],
+    "Execution Coordinator": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      }
+    ],
+    "Quality Lead": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      }
+    ],
+    "Test Repro Runner": [
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      }
+    ],
+    "Frontier Authority": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-sol"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-astra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5-5"
+      }
+    ],
+    "Delivery Coordinator": [
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6.1-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-5-5"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-terra"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-luna"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-luna"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-6"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-5.6-sol"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-8"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-opus-4-7"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-sonnet-4-6"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      }
+    ]
+  }
+}

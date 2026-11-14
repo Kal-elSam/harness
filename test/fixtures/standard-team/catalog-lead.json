@@ -1,0 +1,15 @@
+{
+ "claude": [
+  "l-weak",
+  "l-top",
+  "l-mid",
+  "l-low-ok",
+  "l-high-ok",
+  "l-old",
+  "l-noindex",
+  "l-new"
+ ],
+ "codex": [
+  "l-other"
+ ]
+}
