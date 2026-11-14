@@ -147,3 +147,46 @@ export function ingestHuggingFaceLeaderboardEvidence(registry, providerCatalogs,
   }
   return registry;
 }
+
+/**
+ * Ingest already-fetched OpenRouter benchmark rows; never fetches or uses a key.
+ * Catalog shape matches the other ingesters. Only this source strips dates.
+ * @param {ReturnType<import("./model-capability-registry.js").createCapabilityRegistry>} registry
+ * @param {Array<{adapterId: string, models: Array<object|string>}>} providerCatalogs
+ * @param {Array<object>} rows
+ * @param {{fetchedAt?: string}} options
+ */
+export function ingestOpenRouterBenchmarksEvidence(registry, providerCatalogs, rows, { fetchedAt = null } = {}) {
+  const entries = rows.map(row => ({ ...row, modelId: row.model_permaslug }));
+  const undated = entries.map(row => ({ ...row, modelId: String(row.modelId ?? "").replace(/-\d{8}$/, "") }));
+  for (const { adapterId, models } of providerCatalogs) {
+    for (const entry of models ?? []) {
+      const model = typeof entry === "string" ? { id: entry, displayName: entry } : entry;
+      const exact = matchHuggingFaceEntries(model.id, entries);
+      const matches = exact.length ? exact : matchHuggingFaceEntries(model.id, undated);
+      for (const row of matches) {
+        let measurements = [];
+        if (row.source === "artificial-analysis") {
+          measurements = [
+            ["openrouterCodingIndex", row.coding_index, "hundred"],
+            ["agenticIndex", row.agentic_index, "hundred"]
+          ];
+        } else if (row.source === "design-arena" && row.arena === "models" && row.category === "codecategories") {
+          measurements = [["designArenaCodeWinRate", row.win_rate, "hundred"]];
+        } else if (row.source === "openrouter" && ["gpqa_diamond", "tau_bench_verified_airline"].includes(row.benchmark_type)) {
+          measurements = [[row.benchmark_type, row.accuracy, "unit"]];
+        }
+        for (const [metric, value, scale] of measurements) {
+          if (!Number.isFinite(value)) continue;
+          const id = registry.registerIdentity(adapterId, model.id, model.displayName ?? null);
+          registry.addEvidence(id, {
+            metric, value, scale, source: `openrouter-benchmarks:${row.source}`,
+            benchmarkVersion: null, modelConfig: row.model_permaslug,
+            date: row.last_run_timestamp ?? fetchedAt, verified: false
+          });
+        }
+      }
+    }
+  }
+  return registry;
+}

@@ -53,10 +53,10 @@
  * score, as manufacturer launch tables tend to report) — used ONLY by the
  * real-gap calculation below, never by the percentile ranking (which is
  * scale-invariant by construction).
- * @type {Array<{benchmarkId: string, family?: string, prior?: boolean, capability: Capability, metricAliases: Array<{metric: string, scale: "unit"|"hundred", versions?: string[], exceptVersions?: string[]}>}>}
+ * @type {Array<{benchmarkId: string, family?: string, prior?: boolean, supplementary?: boolean, weight?: number, capability: Capability, metricAliases: Array<{metric: string, scale: "unit"|"hundred", versions?: string[], exceptVersions?: string[]}>}>}
  */
 export const BENCHMARK_IDENTITIES = [
-  { benchmarkId: "gpqa", capability: "reasoning", metricAliases: [{ metric: "gpqa", scale: "unit" }, { metric: "gpqa-diamond", scale: "hundred" }] },
+  { benchmarkId: "gpqa", capability: "reasoning", metricAliases: [{ metric: "gpqa", scale: "unit" }, { metric: "gpqa-diamond", scale: "hundred" }, { metric: "gpqa_diamond", scale: "unit" }] },
   { benchmarkId: "hle", capability: "reasoning", metricAliases: [{ metric: "hle", scale: "unit" }] },
   { benchmarkId: "mmlu-pro", capability: "reasoning", metricAliases: [{ metric: "mmluPro", scale: "unit" }] },
   { benchmarkId: "livecodebench", capability: "coding", metricAliases: [{ metric: "liveCodeBench", scale: "unit" }] },
@@ -79,6 +79,12 @@ export const BENCHMARK_IDENTITIES = [
   // S29: AA's documented-endpoint agentic index (0-100) is its own multi-step
   // tool-use signal, never folded into coding or terminal execution.
   { benchmarkId: "aa-agentic-index", capability: "agenticExecution", metricAliases: [{ metric: "agenticIndex", scale: "hundred" }] },
+  // Both agentic measurements cover the existing tool-use evidence family.
+  { benchmarkId: "tau-airline", family: "aa-agentic-index", capability: "agenticExecution", metricAliases: [{ metric: "tau_bench_verified_airline", scale: "unit" }] },
+  // Supplementary measurements score independently of comparable-family coverage.
+  // Keep the frozen index separate from AA's existing composite fallback.
+  { benchmarkId: "openrouter-aa-coding", capability: "coding", supplementary: true, metricAliases: [{ metric: "openrouterCodingIndex", scale: "hundred" }] },
+  { benchmarkId: "design-arena-code", capability: "coding", supplementary: true, weight: 0.5, metricAliases: [{ metric: "designArenaCodeWinRate", scale: "hundred" }] },
   // S30: AA median end-to-end response time in seconds, LOWER is better (see
   // LOWER_IS_BETTER_METRICS). Only the Test Runner role lists this capability.
   { benchmarkId: "aa-end-to-end-time", capability: "responseTime", metricAliases: [{ metric: "endToEndSeconds", scale: "seconds" }] }
@@ -92,8 +98,23 @@ export const BENCHMARK_IDENTITIES = [
 // includes them).
 export const COMPOSITE_FALLBACKS = { reasoning: "intelligenceIndex", coding: "codingIndex" };
 
-function activeBenchmarkIdentities(capability) {
+function scoringBenchmarkIdentities(capability) {
   return BENCHMARK_IDENTITIES.filter((identity) => identity.capability === capability && !identity.prior);
+}
+
+function activeBenchmarkIdentities(capability) {
+  return scoringBenchmarkIdentities(capability).filter(identity => !identity.supplementary);
+}
+
+/** Whether any recognized canonical or supplementary measurement is usable. */
+export function hasCapabilityEvidence(registry, model, capability) {
+  const id = registry.getIdentity(`${model.adapterId}:${model.modelId}`)?.id;
+  if (!id) return false;
+  const identities = scoringBenchmarkIdentities(capability);
+  if (COMPOSITE_FALLBACKS[capability]) {
+    identities.push({ metricAliases: [{ metric: COMPOSITE_FALLBACKS[capability], scale: "hundred" }] });
+  }
+  return identities.some(identity => bestAcrossAliases(registry, id, identity, true) != null);
 }
 
 /** How many of a capability's real, distinct benchmark families exist at all — reasoning: 3 (gpqa/hle/mmlu-pro), coding: 2, terminalExecution/instructionFollowing: 1 each. Static reference data (never per-model) — used by /models --evidence to render "X/Y benchmarks" alongside a real model's own count. */
@@ -188,10 +209,11 @@ function convertByScale(scale, value, asMagnitude = false) {
  * @param {string} id
  * @param {{metricAliases: Array<{metric: string, scale: string}>}} identity
  */
-function bestAcrossAliases(registry, id, identity) {
+function bestAcrossAliases(registry, id, identity, usableOnly = false) {
   let best = null;
   for (const alias of identity.metricAliases) {
     for (const entry of registry.getEvidence(id, alias.metric)) {
+      if (usableOnly && !Number.isFinite(entry.value)) continue;
       if (alias.versions && !alias.versions.includes(entry.benchmarkVersion)) continue;
       if (alias.exceptVersions?.includes(entry.benchmarkVersion)) continue;
       const isBetter = !best
@@ -257,7 +279,7 @@ function percentileForBenchmark(registry, models, identity, eligibleKeys = null)
     let rankIndex = index;
     while (rankIndex > 0 && sorted[rankIndex - 1].normalizedValue === entry.normalizedValue) rankIndex -= 1;
     const percentile = n > 1 ? rankIndex / (n - 1) : 1;
-    percentiles.set(modelKey(entry.model), { value: percentile, verified: entry.entry.verified, weight: evidenceWeight(entry.entry) });
+    percentiles.set(modelKey(entry.model), { value: percentile, verified: entry.entry.verified, weight: identity.weight ?? evidenceWeight(entry.entry) });
   });
   return percentiles;
 }
@@ -310,18 +332,18 @@ function median(values) {
  * @returns {Map<string, {percentile: number, benchmarkCount: number, verifiedCount: number}>}
  */
 export function computeCapabilityPercentile(registry, models, capability) {
-  const identities = activeBenchmarkIdentities(capability);
+  const identities = scoringBenchmarkIdentities(capability);
   const perModel = new Map(models.map((m) => [modelKey(m), { percentiles: [], benchmarkCount: 0, verifiedCount: 0 }]));
   let anyComponentCohort = false;
 
   for (const identity of identities) {
     const percentiles = percentileForBenchmark(registry, models, identity);
     if (!percentiles.size) continue;
-    anyComponentCohort = true;
+    if (!identity.supplementary) anyComponentCohort = true;
     for (const [key, { value, verified, weight }] of percentiles) {
       const bucket = perModel.get(key);
       bucket.percentiles.push({ value, weight });
-      if (!identity.prior) {
+      if (!identity.prior && !identity.supplementary) {
         bucket.benchmarkCount += 1;
         if (verified) bucket.verifiedCount += 1;
       }
@@ -333,6 +355,10 @@ export function computeCapabilityPercentile(registry, models, capability) {
     const percentiles = percentileForBenchmark(registry, models, fallbackIdentity);
     for (const [key, { value, verified, weight }] of percentiles) {
       const bucket = perModel.get(key);
+      const model = models.find(model => modelKey(model) === key);
+      const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
+      // Own supplementary evidence suppresses the composite even without a cohort.
+      if (identities.some(identity => identity.supplementary && bestAcrossAliases(registry, id, identity))) continue;
       bucket.percentiles.push({ value, weight });
       bucket.benchmarkCount += 1;
       if (verified) bucket.verifiedCount += 1;
@@ -376,7 +402,7 @@ export function computeCapabilityPercentile(registry, models, capability) {
  * @returns {Map<string, number>} modelKey -> real 0-1 magnitude
  */
 export function computeCapabilityGapValue(registry, models, capability) {
-  const identities = activeBenchmarkIdentities(capability);
+  const identities = scoringBenchmarkIdentities(capability);
   const perModel = new Map(models.map((m) => [modelKey(m), []]));
   let anyComponentValue = false;
 
@@ -385,14 +411,15 @@ export function computeCapabilityGapValue(registry, models, capability) {
       const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
       const best = bestAcrossAliases(registry, id, identity);
       if (!best) continue;
-      anyComponentValue = true;
-      perModel.get(modelKey(model)).push({ value: convertByScale(best.scale, best.entry.value, true), weight: evidenceWeight(best.entry) });
+      if (!identity.supplementary) anyComponentValue = true;
+      perModel.get(modelKey(model)).push({ value: convertByScale(best.scale, best.entry.value, true), weight: identity.weight ?? evidenceWeight(best.entry) });
     }
   }
 
   if (!anyComponentValue && COMPOSITE_FALLBACKS[capability]) {
     const fallbackIdentity = { metricAliases: [{ metric: COMPOSITE_FALLBACKS[capability], scale: "hundred" }] };
     for (const model of models) {
+      if (perModel.get(modelKey(model)).length) continue;
       const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
       const best = bestAcrossAliases(registry, id, fallbackIdentity);
       if (best) perModel.get(modelKey(model)).push({ value: convertByScale(best.scale, best.entry.value, true), weight: evidenceWeight(best.entry) });
