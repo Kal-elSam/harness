@@ -94,3 +94,25 @@ test("existing Artificial Analysis status and check retain their output and requ
   } });
   assert.equal(result.message, "The Artificial Analysis key was accepted (source: environment).");
 });
+
+test("H6 status reports cache-only snapshot state, age, rows and last failure without writes", async () => {
+  const { openRouterBenchmarkPaths, SNAPSHOT_FRESH_MS } = await import("../src/global/observability/openrouter-benchmarks.js");
+  const homeDir = await home();
+  const snapshot = openRouterBenchmarkPaths(homeDir).snapshot;
+  await fs.mkdir(join(homeDir, ".harness"), { recursive: true });
+  for (const state of ["absent", "fresh", "stale"]) {
+    if (state !== "absent") await fs.writeFile(snapshot, JSON.stringify({ fetchedAt: new Date(Date.now() - (state === "fresh" ? 1000 : SNAPSHOT_FRESH_MS + 1000)).toISOString(), rows: [{ source: "openrouter" }], lastAttemptAt: new Date().toISOString(), lastError: "rate_limited" }));
+    const before = state === "absent" ? null : await fs.readFile(snapshot, "utf8");
+    const lines = [];
+    const options = { homeDir, env: {}, out: line => lines.push(line), fetchImpl: () => assert.fail("must not fetch"), writeAtomicJson: () => assert.fail("must not write"), mkdir: () => assert.fail("must not mkdir") };
+    await key.runOpenRouterKeyCli({ ...options, json: true });
+    const status = JSON.parse(lines.pop());
+    assert.equal(status.snapshot.state, state);
+    assert.equal(status.snapshot.rowCount, state === "absent" ? 0 : 1);
+    assert.equal(status.snapshot.lastError, state === "absent" ? null : "rate_limited");
+    assert.equal(status.snapshot.ageMs === null, state === "absent");
+    await key.runOpenRouterKeyCli(options);
+    assert.match(lines.join("\n"), new RegExp(`Benchmark snapshot: ${state}; age: .*; rows: ${state === "absent" ? 0 : 1}`));
+    if (before) assert.equal(await fs.readFile(snapshot, "utf8"), before);
+  }
+});

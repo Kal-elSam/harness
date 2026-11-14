@@ -10,7 +10,7 @@ export const {
   AaKeyError: OpenRouterKeyError,
   aaKeyPaths: openRouterKeyPaths,
   resolveArtificialAnalysisKey: resolveOpenRouterKey,
-  runAaKeyCli: runOpenRouterKeyCli,
+  runAaKeyCli: runKeyCli,
   redact, isWellFormedKey, describeKeyStatus, formatKeyStatusLines,
   formatSetupKeyLine, storedKeyKeptNotice, storeKey, removeKey, checkKey, readKeyFromInput
 } = createKeyStore({
@@ -21,3 +21,19 @@ export const {
   attribution: ATTRIBUTION, safeTransportErrors: true,
   rateLimitedMessage: "The service rate limited the request (HTTP 429). OpenRouter Benchmarks limits are 30 requests per minute per key and 500 requests per day per account. Try again later."
 });
+
+/** Status adds snapshot visibility without refreshing or writing the cache. */
+export async function runOpenRouterKeyCli(options = {}) {
+  if ((options.action ?? "status") !== "status") return runKeyCli(options);
+  let status;
+  const result = await runKeyCli({ ...options, json: true, out: line => { status = JSON.parse(line); } });
+  const { readOpenRouterBenchmarks } = await import("./openrouter-benchmarks.js");
+  const { snapshot } = await readOpenRouterBenchmarks({ ...options, cacheOnly: true });
+  const out = options.out ?? (line => console.log(line));
+  if (options.json) out(JSON.stringify({ ...status, snapshot }));
+  else {
+    for (const line of formatKeyStatusLines(status)) out(line);
+    out(`Benchmark snapshot: ${snapshot.state}; age: ${snapshot.ageMs === null ? "unknown" : snapshot.ageMs + " ms"}; rows: ${snapshot.rowCount}${snapshot.lastError ? "; last error: " + snapshot.lastError : ""}`);
+  }
+  return result;
+}

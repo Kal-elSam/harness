@@ -9,7 +9,7 @@ Run these commands in your own terminal. Never put the key in a command argument
 
 ```sh
 kairo openrouter-key set                  # hidden terminal input, or pipe via stdin
-kairo openrouter-key status [--json]      # presence, source and attribution only
+kairo openrouter-key status [--json]      # key presence and cache-only snapshot health
 kairo openrouter-key check [--json]       # one benchmark request; counts against limits
 kairo openrouter-key remove               # remove the stored file, not the environment value
 ```
@@ -24,6 +24,11 @@ It reports accepted, rejected (401/403), rate limited (429), unavailable, or
 unexpected replies, including redirects. JSON output is available for status and
 check. Status and removal never call the network.
 
+Status reads the snapshot in cache-only mode and never writes. Text output includes
+`Benchmark snapshot: <fresh|stale|absent>; age: <milliseconds|unknown>; rows: <count>`
+and the last failed attempt's error class, when present. JSON adds `snapshot` with
+`state`, `ageMs` (null when unknown), `rowCount`, and `lastError` (null when absent).
+
 ## Request budget and snapshots
 
 | Rule | Behavior |
@@ -32,7 +37,7 @@ check. Status and removal never call the network.
 | Limits | 30 requests per minute per key; 500 per day per account. These are shared limits, not additional Kairo allowances. Explicit checks also count. |
 | Freshness | A stored successful snapshot is reused for 24 hours. |
 | Failed refresh | Keep the last good rows, mark them cached with an error class, and persist a 1-hour pause before another attempt. Without stored rows, return unknown. |
-| Admission | Single flight per process and an exclusive lock beside the snapshot; re-read freshness under the lock. Stale locks can be reclaimed. |
+| Admission | Single flight per process and an exclusive lock beside the snapshot; re-read freshness under the lock. Stale locks can be reclaimed only after a serialized freshness recheck. |
 | Timeout | 15 seconds for a refresh. |
 | Preview/read-only | Read local cache only: no request, lock, directory creation, or snapshot write. |
 | No key | No request or write. Stored rows may still be used as cached evidence; without a snapshot, no OpenRouter source is ingested. |
@@ -52,11 +57,27 @@ accuracy_stddev, total_tasks, last_run_timestamp
 ```
 
 The snapshot also keeps local `fetchedAt` and `meta.as_of` / `meta.citation`.
-After failure it may include local `lastAttemptAt` and an error class
+If snapshot persistence fails, the reader returns `snapshot_write_failed` while
+still returning fetched rows. The process retains successful freshness or the
+failed-attempt pause in memory; another process cannot reuse an unwritten outcome.
+Lock mutations use a short-lived `openrouter-benchmarks.json.lock.admission` file.
+An abandoned admission file is automatically reclaimed after 30 seconds, followed
+by one exclusive acquisition retry. Fresh admission files still block refresh,
+including modification times less than five seconds ahead of the local clock.
+
+After failure the snapshot may include local `lastAttemptAt` and an error class
 (`rejected`, `rate_limited`, `unexpected`, or `unavailable`).
 Unknown fields and nested arbitrary objects are never persisted.
 Transport error messages and reflected response bodies are not retained.
 Credential occurrences in retained scalar strings are redacted.
+
+Evidence ingestion skips malformed rows and values outside their declared scales:
+accuracy is 0–1; win rate, coding index, and agentic index are 0–100 (inclusive).
+Exact and date-stripped model matches are combined per measurement. Exact matches
+win duplicates; otherwise the newest run wins, with deterministic equal-date ties.
+
+Uninstall preserves both provider key files and prints a separate kept-key notice
+for each file present. It never prints either key value.
 
 ## Credential safeguards
 

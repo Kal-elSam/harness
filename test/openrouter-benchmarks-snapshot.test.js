@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, mkdir, writeFile, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { readOpenRouterBenchmarks, openRouterBenchmarkPaths, SNAPSHOT_FRESH_MS, FAILED_ATTEMPT_PAUSE_MS } from "../src/global/observability/openrouter-benchmarks.js";
@@ -127,4 +127,95 @@ test("benchmark response retains at most 20000 rows", async () => {
   assert.deepEqual(result.rows, rows.slice(0, 20000));
   const stored = JSON.parse(await readFile(openRouterBenchmarkPaths(homeDir).snapshot, "utf8"));
   assert.deepEqual(stored.rows, rows.slice(0, 20000));
+});
+
+test("H4 concurrent stale observations cannot take a replacement lock", async () => {
+  const homeDir = await home();
+  const other = await import("../src/global/observability/openrouter-benchmarks.js?race-test");
+  let calls = 0;
+  let started;
+  const ready = new Promise(resolve => { started = resolve; });
+  let finish;
+  const wait = new Promise(resolve => { finish = resolve; });
+  const fetchImpl = async () => { calls++; started(); await wait; return reply({ data: [row] }); };
+  const first = readOpenRouterBenchmarks({ homeDir, env, fetchImpl });
+  await ready;
+  let stats = 0;
+  const fs = await import("node:fs/promises");
+  const second = await other.readOpenRouterBenchmarks({ homeDir, env, fetchImpl: async () => { calls++; return reply({ data: [row] }); },
+    stat: async path => ++stats === 1 ? { mtimeMs: Date.now() - 120000 } : fs.stat(path)
+  });
+  finish();
+  await first;
+  assert.equal(calls, 1);
+  assert.equal(second.error, "refresh_in_progress");
+  assert.ok(stats >= 2, "recheck stale observation under takeover admission");
+});
+
+test("abandoned admission older than 30 seconds is reclaimed for one refresh", async () => {
+  const homeDir = await home();
+  const { lock } = openRouterBenchmarkPaths(homeDir);
+  const admission = lock + ".admission";
+  await mkdir(dirname(lock), { recursive: true });
+  await writeFile(admission, "abandoned");
+  const past = new Date(Date.now() - 60000);
+  await utimes(admission, past, past);
+  let calls = 0;
+  const result = await readOpenRouterBenchmarks({ homeDir, env,
+    fetchImpl: async () => { calls++; return reply({ data: [row] }); }
+  });
+  assert.equal(result.status, "live");
+  assert.equal(calls, 1);
+  await assert.rejects(readFile(admission), { code: "ENOENT" });
+});
+
+test("fresh admission blocks refresh and remains untouched, including small negative ages", async () => {
+  for (const offset of [0, 1000]) {
+    const homeDir = await home();
+    const { lock } = openRouterBenchmarkPaths(homeDir);
+    const admission = lock + ".admission";
+    await mkdir(dirname(lock), { recursive: true });
+    await writeFile(admission, "active");
+    const fresh = new Date(Date.now() + offset);
+    await utimes(admission, fresh, fresh);
+    const before = await stat(admission);
+    let calls = 0;
+    const result = await readOpenRouterBenchmarks({ homeDir, env,
+      fetchImpl: async () => { calls++; return reply({ data: [row] }); }
+    });
+    assert.equal(result.error, "refresh_in_progress");
+    assert.equal(calls, 0);
+    assert.equal(await readFile(admission, "utf8"), "active");
+    assert.equal((await stat(admission)).mtimeMs, before.mtimeMs);
+    await assert.rejects(readFile(lock), { code: "ENOENT" });
+  }
+});
+
+test("successful refresh removes both lock and admission", async () => {
+  const homeDir = await home();
+  const { lock } = openRouterBenchmarkPaths(homeDir);
+  let calls = 0;
+  const result = await readOpenRouterBenchmarks({ homeDir, env,
+    fetchImpl: async () => { calls++; return reply({ data: [row] }); }
+  });
+  assert.equal(result.status, "live");
+  assert.equal(calls, 1);
+  await assert.rejects(readFile(lock), { code: "ENOENT" });
+  await assert.rejects(readFile(lock + ".admission"), { code: "ENOENT" });
+});
+
+test("H5 failed persistence retains successful freshness and failure pause in process", async () => {
+  for (const success of [true, false]) {
+    const homeDir = await home();
+    let calls = 0;
+    const options = { homeDir, env, writeAtomicJson: async () => { throw Error("disk unavailable"); },
+      fetchImpl: async () => { calls++; return success ? reply({ data: [row] }) : new Response("", { status: 503 }); } };
+    const first = await readOpenRouterBenchmarks(options);
+    const second = await readOpenRouterBenchmarks(options);
+    assert.equal(calls, 1);
+    assert.equal(first.error, "snapshot_write_failed");
+    assert.equal(second.error, "snapshot_write_failed");
+    assert.deepEqual(first.rows, success ? [row] : []);
+    assert.deepEqual(second.rows, first.rows);
+  }
 });

@@ -155,3 +155,44 @@ test("empty ingestion preserves existing fixture scores and counts", () => {
   ingest(r, [model], []);
   assert.deepEqual(snapshot(), before);
 });
+
+test("H1 merges exact and dated measurements with exact, newest and deterministic precedence", () => {
+  const base = { model_permaslug: "anthropic/claude-sonnet-5.5-20260928", last_run_timestamp: "2026-10-01" };
+  const input = [
+    { ...base, source: "design-arena", arena: "models", category: "codecategories", win_rate: 50, model_permaslug: "anthropic/claude-sonnet-5.5" },
+    { ...base, source: "openrouter", benchmark_type: "gpqa_diamond", accuracy: 0.8 },
+    { ...base, source: "openrouter", benchmark_type: "tau_bench_verified_airline", accuracy: 0.7 },
+    { ...base, source: "design-arena", arena: "models", category: "codecategories", win_rate: 90 },
+    { ...base, source: "openrouter", benchmark_type: "gpqa_diamond", accuracy: 0.9, last_run_timestamp: "2026-11-01" },
+    { ...base, source: "openrouter", benchmark_type: "gpqa_diamond", accuracy: 0.6, last_run_timestamp: "2026-11-01" }
+  ];
+  const collect = input => { const r = createCapabilityRegistry(); ingest(r, [sonnet], input); return evidence(r, sonnet).slice().sort((a, b) => a.metric.localeCompare(b.metric)); };
+  const result = collect(input);
+  assert.equal(result.length, 3);
+  assert.equal(result.find(e => e.metric === "designArenaCodeWinRate").value, 50);
+  assert.equal(result.find(e => e.metric === "gpqa_diamond").date, "2026-11-01");
+  assert.deepEqual(collect(input.slice().reverse()), result);
+});
+
+test("H2 malformed inputs and rows are ignored without throwing", () => {
+  for (const input of [null, {}, "rows", [null, 1, "row", {}, { model_permaslug: 1 }]]) {
+    const r = createCapabilityRegistry();
+    assert.doesNotThrow(() => ingest(r, [sonnet], input));
+    assert.deepEqual(evidence(r, sonnet), []);
+  }
+});
+
+test("H3 measurements outside each scale are skipped and boundaries accepted", () => {
+  for (const [source, field, metric, extra, max] of [
+    ["openrouter", "accuracy", "gpqa_diamond", { benchmark_type: "gpqa_diamond" }, 1],
+    ["design-arena", "win_rate", "designArenaCodeWinRate", { arena: "models", category: "codecategories" }, 100],
+    ["artificial-analysis", "coding_index", "openrouterCodingIndex", {}, 100],
+    ["artificial-analysis", "agentic_index", "agenticIndex", {}, 100]
+  ]) {
+    for (const value of [-1, max + 1, 0, max]) {
+      const r = createCapabilityRegistry();
+      ingest(r, [sonnet], [{ source, model_permaslug: "anthropic/claude-sonnet-5.5", ...extra, [field]: value }]);
+      assert.equal(evidence(r, sonnet).filter(e => e.metric === metric).length, value < 0 || value > max ? 0 : 1);
+    }
+  }
+});

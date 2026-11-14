@@ -1243,7 +1243,7 @@ kairo aa-key status [--json]               # Artificial Analysis key: source and
 printf '%s\n' "$KEY" | kairo aa-key set   # add or replace; reads stdin or a hidden prompt, never an argument
 kairo aa-key check [--json]                # the only command that calls the network; explains each failure
 kairo aa-key remove                        # delete the stored key file
-kairo openrouter-key status [--json]        # presence, source and attribution; never the key
+kairo openrouter-key status [--json]        # key presence and cache-only snapshot health; never the key
 printf '%s\n' "$KEY" | kairo openrouter-key set # stdin or hidden prompt; never an argument
 kairo openrouter-key check [--json]         # one GET /api/v1/benchmarks?max_results=1
 kairo openrouter-key remove                 # safely delete the stored benchmark key
@@ -1288,7 +1288,12 @@ The stored key is never used for inference. Check and refresh requests go only t
 `https://openrouter.ai/api/v1/benchmarks`, with Bearer authorization and no redirects.
 Limits: 30 requests per minute per key and 500 per day per account, shared with other
 consumers and explicit checks. Refreshes reuse a 24-hour snapshot and pause for 1 hour
-after failure. Preview and read-only team actions read cache only, without requests or writes.
+after failure. If persistence fails, fetched rows remain available and the process retains
+the freshness or failure pause, reporting `snapshot_write_failed`.
+Status never refreshes or writes: text includes snapshot state (`fresh`, `stale`, or
+`absent`), age, row count, and last failure class. JSON adds `snapshot.state`,
+`snapshot.ageMs` (nullable), `snapshot.rowCount`, and `snapshot.lastError` (nullable).
+Preview and read-only team actions read cache only, without requests or writes.
 Source: OpenRouter Benchmarks, openrouter.ai/rankings. Each row retains its upstream
 `source`. See [OpenRouter benchmark safeguards and storage](openrouter-benchmarks.md).
 

@@ -157,13 +157,27 @@ export function ingestHuggingFaceLeaderboardEvidence(registry, providerCatalogs,
  * @param {{fetchedAt?: string}} options
  */
 export function ingestOpenRouterBenchmarksEvidence(registry, providerCatalogs, rows, { fetchedAt = null } = {}) {
-  const entries = rows.map(row => ({ ...row, modelId: row.model_permaslug }));
+  const entries = (Array.isArray(rows) ? rows : [])
+    .filter(row => row && typeof row === "object" && !Array.isArray(row) && typeof row.model_permaslug === "string")
+    .map(row => ({ ...row, modelId: row.model_permaslug }));
   const undated = entries.map(row => ({ ...row, modelId: String(row.modelId ?? "").replace(/-\d{8}$/, "") }));
   for (const { adapterId, models } of providerCatalogs) {
     for (const entry of models ?? []) {
       const model = typeof entry === "string" ? { id: entry, displayName: entry } : entry;
       const exact = matchHuggingFaceEntries(model.id, entries);
-      const matches = exact.length ? exact : matchHuggingFaceEntries(model.id, undated);
+      const normalized = matchHuggingFaceEntries(model.id, undated);
+      const measurement = row => JSON.stringify(row.source === "artificial-analysis"
+        ? [row.source] : row.source === "design-arena"
+          ? [row.source, row.arena, row.category] : [row.source, row.benchmark_type]);
+      const timestamp = row => Number.isFinite(Date.parse(row.last_run_timestamp)) ? Date.parse(row.last_run_timestamp) : -Infinity;
+      // Sort before deduplication so input order cannot decide equal-date ties.
+      const candidates = [...exact.map(row => ({ row, exact: true })), ...normalized.map(row => ({ row, exact: false }))];
+      const order = [...new Set(candidates.map(({ row }) => measurement(row)))];
+      candidates.sort((a, b) => Number(b.exact) - Number(a.exact) || timestamp(b.row) - timestamp(a.row)
+          || JSON.stringify(a.row).localeCompare(JSON.stringify(b.row)));
+      const preferred = new Map();
+      for (const { row } of candidates) if (!preferred.has(measurement(row))) preferred.set(measurement(row), row);
+      const matches = order.map(key => preferred.get(key));
       for (const row of matches) {
         let measurements = [];
         if (row.source === "artificial-analysis") {
@@ -177,7 +191,7 @@ export function ingestOpenRouterBenchmarksEvidence(registry, providerCatalogs, r
           measurements = [[row.benchmark_type, row.accuracy, "unit"]];
         }
         for (const [metric, value, scale] of measurements) {
-          if (!Number.isFinite(value)) continue;
+          if (!Number.isFinite(value) || value < 0 || value > (scale === "unit" ? 1 : 100)) continue;
           const id = registry.registerIdentity(adapterId, model.id, model.displayName ?? null);
           registry.addEvidence(id, {
             metric, value, scale, source: `openrouter-benchmarks:${row.source}`,

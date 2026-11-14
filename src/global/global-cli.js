@@ -570,8 +570,11 @@ export async function runGlobalUninstall(options, packageManifest) {
   console.log(`Backups: ${result.backups.length}`);
   console.log(`State removed: ${result.stateRemoved ? "yes" : "no state found"}`);
   console.log("Backups under ~/.harness/backups were preserved.");
-  const keyNotice = storedKeyKeptNotice({ homeDir, dryRun: options.dryRun === true });
-  if (keyNotice) console.log(keyNotice);
+  const { storedKeyKeptNotice: openRouterKeyKeptNotice } = await import("./observability/openrouter-key.js");
+  for (const notice of [storedKeyKeptNotice, openRouterKeyKeptNotice]) {
+    const keyNotice = notice({ homeDir, dryRun: options.dryRun === true });
+    if (keyNotice) console.log(keyNotice);
+  }
 }
 
 export async function runGlobalDoctor(packageRoot, {
