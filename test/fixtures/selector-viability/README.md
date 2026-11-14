@@ -1,0 +1,11 @@
+# Selector viability snapshot
+
+Base: `10b64c801fcbf13b0209f307ea217639d8d36222`. Capture date: 2026-11-13. Fixed clock: `2026-11-13T21:52:00.000Z`.
+
+The one-time cache capture retains Claude and Codex model scoring fields listed in `fieldsKept.models`, their eligibility (`ok`, `reason`, `installed`), and registry identities with the evidence fields listed in `fieldsKept`. Display names are replaced with model IDs. Cache capacity and entitlement maps are not copied. Some unrestricted free-text fields were omitted for sanitization; this snapshot is not a byte-for-byte copy of the live selector inputs.
+
+Capacity windows are synthetic and use the runtime window fields, including reset timestamps. Pace is clamped to 0.01–4 for nonzero quota, with zero preserved, as in `quota-pacing.js`. Synthetic role capabilities and catalog entries come from public built-in helpers. The role catalog and capabilities, four capacity scenarios, Explorer aptitude attempt, five Explorer outcome records, and rebuild profile (role requirements, risks, architecture, and demand assessment) are synthetic. The aptitude record carries operational/real-bridge labels solely to exercise production selection; it is NOT a real execution. The selector-only project demand remains null. Probe and validator identities are frozen and checked against the public probe helper.
+
+R1 and R2 execute the public rebuild, preflight, selection, strategy reads and preview logic with the frozen inputs and fixed clock. The harness stubs provider snapshot, provider list, Gentle availability, recovery, usage history, project profiling and role-catalog loading; its snapshot reads the actual temporary strategy store. No live provider or home-state cache is used. The owned evidence store and telemetry are built by public helpers. The tests mock `Date.now` and inject the fixed service clock. These are synthetic rebuild scenarios, not a complete recording of a real project.
+
+The `sensitivity` records are synthetic: one Builder aptitude pass for Codex Luna, six failed Builder outcomes for Codex Terra, six failed Quality Lead outcomes for Claude Fable, and a high-demand profile with synthetic risks and architecture. The operational labels on the aptitude record do not represent an execution.
