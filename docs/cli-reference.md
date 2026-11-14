@@ -1243,6 +1243,10 @@ kairo aa-key status [--json]               # Artificial Analysis key: source and
 printf '%s\n' "$KEY" | kairo aa-key set   # add or replace; reads stdin or a hidden prompt, never an argument
 kairo aa-key check [--json]                # the only command that calls the network; explains each failure
 kairo aa-key remove                        # delete the stored key file
+kairo openrouter-key status [--json]        # presence, source and attribution; never the key
+printf '%s\n' "$KEY" | kairo openrouter-key set # stdin or hidden prompt; never an argument
+kairo openrouter-key check [--json]         # one GET /api/v1/benchmarks?max_results=1
+kairo openrouter-key remove                 # safely delete the stored benchmark key
 # Cloud (OpenRouter/free) only after explicit consent + confirm:
 # OPENROUTER_API_KEY=... kairo intelligence ask --prompt "..." --cloud-consent --yes
 kairo update   # update the Kairo CLI from npm (--yes applies)
@@ -1277,6 +1281,16 @@ kairo install --scope=workspace   # opt-in / legacy
 snapshot younger than 6 hours is reused without a request. After a failed request no new request is made for
 1 hour, and the cached snapshot (or `unknown` when there is none) is returned with the same error text. The free
 endpoint carries no per-benchmark scores, so those fields stay empty.
+
+`kairo openrouter-key` manages a personal benchmark-only credential at
+`~/.harness/secrets/openrouter.key`; `OPENROUTER_BENCHMARKS_API_KEY` takes precedence.
+The stored key is never used for inference. Check and refresh requests go only to
+`https://openrouter.ai/api/v1/benchmarks`, with Bearer authorization and no redirects.
+Limits: 30 requests per minute per key and 500 per day per account, shared with other
+consumers and explicit checks. Refreshes reuse a 24-hour snapshot and pause for 1 hour
+after failure. Preview and read-only team actions read cache only, without requests or writes.
+Source: OpenRouter Benchmarks, openrouter.ai/rankings. Each row retains its upstream
+`source`. See [OpenRouter benchmark safeguards and storage](openrouter-benchmarks.md).
 
 MCP details: [docs/mcp.md](mcp.md).
 

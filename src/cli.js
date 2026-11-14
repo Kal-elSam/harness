@@ -44,6 +44,7 @@ import { runWorkspaceDetect, runWorkspaceDoctor, runWorkspaceInit, runWorkspaceU
 import { runOrchestratorDiagnostics } from "./global/orchestrator.js";
 import { runIntelligenceCli } from "./global/intelligence-cli.js";
 import { OBSIDIAN_ACTIONS, runObsidianCli } from "./global/obsidian-command.js";
+import { runOpenRouterKeyCli } from "./global/observability/openrouter-key.js";
 import { runAaKeyCli } from "./global/observability/artificial-analysis-key.js";
 import { runGlobalRun, runGlobalRuns } from "./global/runtime/run-cli.js";
 import { runArchitectCli, runPlansCli } from "./global/architect/architect-cli.js";
@@ -409,6 +410,11 @@ export async function runCli(argv) {
     case "obsidian":
       await runObsidianCli(optionsWithPolicy);
       return;
+    case "openrouter-key": {
+      const outcome = await runOpenRouterKeyCli({ action: options.openRouterKeyAction, homeDir: resolveHomeDir(), json: options.json === true });
+      if (outcome.exitCode) process.exitCode = outcome.exitCode;
+      return;
+    }
     case "aa-key": {
       const outcome = await runAaKeyCli({ action: options.aaKeyAction, homeDir: resolveHomeDir(), json: options.json === true });
       if (outcome.exitCode) process.exitCode = outcome.exitCode;
@@ -847,7 +853,7 @@ export function parseArgs(argv) {
   }
 
   if (command === "obsidian") parseObsidianAction(args, options);
-  if (command === "aa-key") parseAaKeyAction(args, options);
+  if (command === "aa-key" || command === "openrouter-key") parseAaKeyAction(args, options, command);
 
   if (command === "monitor") {
     parseMonitorAction(args, options);
@@ -1419,7 +1425,7 @@ const AA_KEY_ACTIONS = ["set", "status", "check", "remove"];
 // A key mistyped as an argument must never reach an error message (the bin entry
 // prints it and the terminal keeps it). Every token is validated here, in any
 // position, and the error names only the command, the allowed actions and flags.
-function parseAaKeyAction(args, options) {
+function parseAaKeyAction(args, options, command = "aa-key") {
   let action = null;
   const flags = [];
   for (const token of args) {
@@ -1427,12 +1433,12 @@ function parseAaKeyAction(args, options) {
     else if (action === null && AA_KEY_ACTIONS.includes(token)) action = token;
     else {
       throw new Error(
-        `aa-key does not accept that argument; the key is never accepted on the command line (pipe it on standard input or use the hidden prompt). ${formatCliCommand("aa-key [set|status|check|remove] [--json]")}`
+        `${command} does not accept that argument; the key is never accepted on the command line (pipe it on standard input or use the hidden prompt). ${formatCliCommand(`${command} [set|status|check|remove] [--json]`)}`
       );
     }
   }
   args.splice(0, args.length, ...flags);
-  options.aaKeyAction = action ?? "status";
+  options[command === "openrouter-key" ? "openRouterKeyAction" : "aaKeyAction"] = action ?? "status";
 }
 
 function parseObsidianAction(args, options) {
@@ -1586,6 +1592,7 @@ function normalizeCommand(command) {
   if (command === "fleet") return "fleet";
   if (command === "intelligence" || command === "intel") return "intelligence";
   if (command === "obsidian") return "obsidian";
+  if (command === "openrouter-key") return "openrouter-key";
   if (command === "aa-key") return "aa-key";
   if (command === "setup") return "setup";
   if (command === "status") return "status";

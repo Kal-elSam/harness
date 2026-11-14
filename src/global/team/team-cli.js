@@ -165,12 +165,15 @@ function analystTable(rows) {
 async function buildService(homeDir, env = process.env, { mode = 'preview' } = {}) {
   const { createConversationService } = await import('./service.js');
   const { readArtificialAnalysisModels } = await import('../observability/artificial-analysis-models.js');
+  const { readOpenRouterBenchmarks } = await import('../observability/openrouter-benchmarks.js');
   const { readHuggingFaceLeaderboard } = await import('../observability/huggingface-leaderboard.js');
   const noWrite = { mkdir: async () => {}, writeAtomicJson: async () => {} };
   return createConversationService({
     homeDir, env, recoverRuns: async () => {}, writeRoutingInputCache: async () => {}, appendUsageSamples: async () => {},
     readArtificialAnalysisModels: mode === 'apply' ? args => readArtificialAnalysisModels(args)
       : args => readArtificialAnalysisModels({ ...args, cacheOnly: true, ...noWrite }),
+    readOpenRouterBenchmarks: mode === 'apply' ? args => readOpenRouterBenchmarks({ ...args, env })
+      : args => readOpenRouterBenchmarks({ ...args, env, cacheOnly: true, ...noWrite }),
     readHuggingFaceLeaderboard: args => readHuggingFaceLeaderboard({ ...args, ...noWrite })
   });
 }

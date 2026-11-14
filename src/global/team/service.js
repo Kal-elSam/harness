@@ -73,6 +73,7 @@ import { acquireProjectAnalysisLock } from "./project-analysis-lock.js";
 import { readAvailabilityRecovery, writeAvailabilityRecovery } from "./availability-recovery-store.js";
 import { approveRecoveryProposal, carryOverOverrides, recoveryProposalId, rejectRecoveryProposal, runStructuralReform, runTeamRecovery, structuralSnapshot } from "./team-recovery.js";
 import { resolveProjectRoute } from "./project-router.js";
+import { readOpenRouterBenchmarks } from "../observability/openrouter-benchmarks.js";
 import { readArtificialAnalysisModels } from "../observability/artificial-analysis-models.js";
 import { readHuggingFaceLeaderboard } from "../observability/huggingface-leaderboard.js";
 import { readAgentSessionTelemetry } from "../observability/agent-session-telemetry.js";
@@ -114,7 +115,7 @@ import {
 import { buildTeamSelectionPool, buildAutomaticExecutionPool, buildCompleteCandidateCatalog, buildScoredCandidatePools } from "../intelligence/model-candidate-catalog.js";
 import { toRuntimeModelRef } from "../intelligence/transport-registry.js";
 import { createCapabilityRegistry } from "../intelligence/model-capability-registry.js";
-import { ingestArtificialAnalysisEvidence, ingestHuggingFaceLeaderboardEvidence } from "../intelligence/model-capability-registry-sources.js";
+import { ingestArtificialAnalysisEvidence, ingestHuggingFaceLeaderboardEvidence, ingestOpenRouterBenchmarksEvidence } from "../intelligence/model-capability-registry-sources.js";
 import { readEffortOutcomes, ingestEffortOutcomeEvidence } from "../intelligence/effort-outcome-source.js";
 import { ingestOfficialSnapshotEvidence } from "../intelligence/official-benchmark-snapshots.js";
 import { ingestKairoTelemetryEvidence } from "../intelligence/kairo-telemetry-source.js";
@@ -753,6 +754,11 @@ export function createConversationService(deps = {}) {
   const readCursorModelsCached = createCachedProbe(readCursorModelsImpl, modelCatalogTtlMs);
   const readArtificialAnalysisModelsCached = createCachedProbe(
     (args) => readArtificialAnalysisModelsImpl({ ...args, homeDir }), artificialAnalysisTtlMs
+  );
+  const readOpenRouterBenchmarksCached = createCachedProbe(
+    args => (deps.readOpenRouterBenchmarks ?? readOpenRouterBenchmarks)({
+      ...args, homeDir, env: deps.env ?? process.env
+    }), deps.openRouterBenchmarksTtlMs ?? 60_000
   );
   const readHuggingFaceLeaderboardImpl = deps.readHuggingFaceLeaderboard ?? readHuggingFaceLeaderboard;
   const readHuggingFaceLeaderboardCached = createCachedProbe(
@@ -1530,6 +1536,13 @@ export function createConversationService(deps = {}) {
             hle.entries, { metric: "hle", scale: "hundred", fetchedAt: hle.fetchedAt }
           );
         }
+        const openRouter = await readOpenRouterBenchmarksCached("global", {}).catch(() => null);
+        if (openRouter?.rows?.length) {
+          (deps.ingestOpenRouterBenchmarksEvidence ?? ingestOpenRouterBenchmarksEvidence)(
+            registry, Object.entries(catalogsByAdapter).map(([adapterId, models]) => ({ adapterId, models: models ?? [] })),
+            openRouter.rows, { fetchedAt: openRouter.fetchedAt }
+          );
+        }
         ingestOfficialSnapshotEvidence(registry);
         try {
           const outcomes = await readEffortOutcomes(new URL("../../../scripts/effort-eval/outcome-tasks/results.jsonl", import.meta.url));
@@ -1639,7 +1652,7 @@ export function createConversationService(deps = {}) {
       }
       for (const probe of [readCodexUsageCached, readClaudeUsageCached, readOpenCodeUsageCached,
         readOpenCodeGoCached, readOpenCodeStatsCached, readCodexModelsCached, readOpenCodeGoModelsCached,
-        readCursorModelsCached, readArtificialAnalysisModelsCached, readClaudeEntitlementCacheCached,
+        readCursorModelsCached, readArtificialAnalysisModelsCached, readOpenRouterBenchmarksCached, readClaudeEntitlementCacheCached,
         verifyClaudeSubscriptionAuthCached, readHuggingFaceLeaderboardCached, listRunRecordsCached]) probe.invalidate();
       // Routing reads never write; refresh is where the manual-pick starting point is stored.
       await readManualPicks({ homeDir, persist: true }).catch(() => null);

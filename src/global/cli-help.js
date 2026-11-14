@@ -123,6 +123,7 @@ Bootstrap: see README.md and docs/install.md (curl install.sh or npx ${PACKAGE_N
   ${cli} next [--json] [--client cursor]
   ${cli} control-plane [--json] [--client cursor]
   ${cli} fleet [--json] [--verbose] [--include-variants]
+  ${cli} openrouter-key set|status|check|remove [--json]   Personal OpenRouter benchmark key (stdin or hidden prompt only; never inference)
   ${cli} aa-key set|status|check|remove [--json]   Your own Artificial Analysis key (set reads stdin or a hidden prompt, never an argument)
   ${cli} fleet models [--profile] [--json]
   ${cli} fleet configure [--platforms claude,opencode,cursor|codex] [--from profile|gentle] [--codex-model <id>] [--assignments a=b,...] [--yes] [--json]
@@ -154,6 +155,9 @@ Commands:
              Local-first (Ollama). Cloud only with --cloud-consent.
              Ephemeral --backend/--model override preferredBackend/preferredModel.
              Credentials via env only (OPENROUTER_API_KEY, OPENCODE_API_KEY, OLLAMA_HOST). Never stored.
+  openrouter-key  Optional personal OpenRouter benchmark key: set, status, check, remove.
+             Stored 0600 under ~/.harness/secrets; OPENROUTER_BENCHMARKS_API_KEY wins. Check makes one benchmark request.
+             Source: OpenRouter Benchmarks, openrouter.ai/rankings. See docs/openrouter-benchmarks.md.
   aa-key     Optional personal Artificial Analysis key (BYOK): set, status, check (the only network call), remove.
              Stored 0600 under ~/.harness/secrets; ARTIFICIAL_ANALYSIS_API_KEY wins. See docs/artificial-analysis.md.
   setup      Managed ecosystem setup. Plain setup in a terminal is a guided four-step flow (Detect, Configure, Review and apply, Verify)

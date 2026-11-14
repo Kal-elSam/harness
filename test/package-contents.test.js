@@ -80,6 +80,7 @@ const PUBLISHED_DOCS = [
   "docs/existing-setups.md",
   "docs/context-diagnosis.md",
   "docs/artificial-analysis.md",
+  "docs/openrouter-benchmarks.md",
   "docs/intelligence.md",
   "docs/gentle-companion.md",
   "docs/mcp-per-project.md",
@@ -96,14 +97,14 @@ function packedPaths() {
   return files.map((entry) => entry.path);
 }
 
-test("packed tarball publishes exactly the twelve linked guides under docs/", () => {
+test("packed tarball publishes exactly the thirteen linked guides under docs/", () => {
   const paths = packedPaths();
   const docsEntries = paths.filter((path) => path.startsWith("docs/")).sort();
 
   for (const doc of PUBLISHED_DOCS) {
     assert.ok(paths.includes(doc), `missing ${doc} in the packed package`);
   }
-  assert.deepEqual(docsEntries, [...PUBLISHED_DOCS].sort(), "docs/ must contain only the twelve published guides");
+  assert.deepEqual(docsEntries, [...PUBLISHED_DOCS].sort(), "docs/ must contain only the thirteen published guides");
 });
 
 test("packed tarball excludes internal, private and secret-shaped paths", () => {
