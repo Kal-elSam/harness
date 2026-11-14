@@ -1,4 +1,4 @@
-import { isRoleCapabilityVerified, isCapabilityAcknowledged, staleAcknowledgementNote } from "../intelligence/role-aptitude-selection.js";
+import { isRoleCapabilityVerified, isSeatCapabilityVerified, isCapabilityAcknowledged, staleAcknowledgementNote } from "../intelligence/role-aptitude-selection.js";
 import { buildPhasePlan } from "../intelligence/phase-planner.js";
 import { ROLE_REGISTRY, withRoleCatalog, isModelCompatibleWithRole, currentRegistry } from "../intelligence/role-registry.js";
 // Combines a real ProjectProfile (project-profile.js), a real, already-
@@ -151,13 +151,16 @@ function resolveOperationalAssignment(entry) {
     assignmentState = "blocked";
   }
 
+  // S3: the marker describes the seat that is usable (the chosen model), never a blocked display model.
+  const evidenceGap = assignmentState !== "blocked" && entry?.evidenceGap ? entry.evidenceGap : null;
   return {
     model,
     fallback,
     assignmentState,
     decisionEvidence,
     reason,
-    recommendedAssignment: { model, fallback, decisionEvidence, reason, assignmentState }
+    ...(evidenceGap ? { evidenceGap } : {}),
+    recommendedAssignment: { model, fallback, decisionEvidence, reason, assignmentState, ...(evidenceGap ? { evidenceGap } : {}) }
   };
 }
 
@@ -565,7 +568,7 @@ function roleShape(role, { models, eligibility, registry, roleCapabilities, role
  * Builder team and a Reviewer on a Builder provider are no longer refused here, because independence is decided per task. Formation
  * never passes it, so a suggested team is formed exactly as before. Any value other than the literal true keeps the refusals.
  */
-export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default", teamProviders = TEAM_PROVIDERS, { admissionActive = false } = {}) {
+export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default", teamProviders = TEAM_PROVIDERS, { admissionActive = false, evidenceGapGate = true } = {}) {
   const contractActive = admissionActive === true;
   return withRoleCatalog(roleCatalog, () => {
     const independenceRequired = new Set(teamProviders).size > 1;
@@ -586,10 +589,14 @@ export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null
       }
       const evidenceModel = models.find(model => model.adapterId === entry.model.adapterId && model.modelId === entry.model.modelId) ?? entry.model;
       // The seat's own acknowledged manual assignment is the only exception; it never covers another model.
-      if (!isRoleCapabilityVerified(evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey,
+      // S3: the seat itself is checked, so a seat with an evidence gap is never capability verified on public data alone.
+      // Formation passes `evidenceGapGate: false`: a draft may carry the marker; approval and rebuild validation do not.
+      if (!isSeatCapabilityVerified(evidenceGapGate ? entry : null, evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey,
         evidence: entry.decisionEvidence?.ownedEvidence }) && !isCapabilityAcknowledged(entry)) {
         code = "capability_unverified";
-        reason = `${entry.role}: capability_unverified;${staleAcknowledgementNote(entry) || " a validated local role probe is required before approving this AA-unmatched model."}`;
+        reason = evidenceGapGate && entry.evidenceGap && !staleAcknowledgementNote(entry)
+          ? `${entry.role}: capability_unverified; ${entry.evidenceGap.reason} A seat-specific acknowledgement or a validated local role probe is required before approving it.`
+          : `${entry.role}: capability_unverified;${staleAcknowledgementNote(entry) || " a validated local role probe is required before approving this AA-unmatched model."}`;
       }
       if (!contractActive && independenceRequired && currentRegistry()[entry.role]?.independentReview && builders.has(entry.model.adapterId)) {
         code = 'reviewer_independence';
@@ -607,8 +614,8 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
   const projectDemand = deriveProjectDemand(profile);
   const roleBandPools = Object.fromEntries(Object.keys(roleCapabilities).map(role => [role,
     qualifiedRolePool({ role, models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey }).pool]));
-  const aiTeam = buildAiTeam(activeProviderScored, eligibility, registry, roleCapabilities, { strictModelCap: true, roleBandPools, teamProviders, providerCapacity, projectDemand, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
-  const efficientTeam = buildEfficientTeam(activeProviderScored, eligibility, registry, { strictModelCap: true, roleBandPools, teamProviders, providerCapacity, projectDemand, roleCapabilities, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
+  const aiTeam = buildAiTeam(activeProviderScored, eligibility, registry, roleCapabilities, { strictModelCap: true, evidenceModels: teamSelectionPool, roleBandPools, teamProviders, providerCapacity, projectDemand, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
+  const efficientTeam = buildEfficientTeam(activeProviderScored, eligibility, registry, { strictModelCap: true, evidenceModels: teamSelectionPool, roleBandPools, teamProviders, providerCapacity, projectDemand, roleCapabilities, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
 
   const failure = [...aiTeam, ...efficientTeam].find(entry => entry.failureCode === 'reviewer_independence');
   const missingReview = withRoleCatalog(roleCatalog, () => {
@@ -695,20 +702,21 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
       decisionEvidence: resolved.decisionEvidence,
       reason: resolved.reason,
       assignmentState: resolved.assignmentState,
+      ...(resolved.evidenceGap ? { evidenceGap: resolved.evidenceGap } : {}),
       assignmentSource: "recommended",
       recommendedAssignment: resolved.recommendedAssignment,
       overrideEvidence: null
     };
   });
 
-  assertCompatibleProjectTeam({ projectTeam }, activeProviderScored, roleCatalog, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders);
+  assertCompatibleProjectTeam({ projectTeam }, activeProviderScored, roleCatalog, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders, { evidenceGapGate: false });
 
   const phasePlan = buildPhasePlan({ idealTeam: projectTeam, providerCapacity, samples: quotaSamples, now,
     selectTeam: (capacity, available, phaseRoleProviderAllowed) => {
       const providers = teamProviders.filter(provider => !providerCapacity?.[provider]
         || available.includes(provider));
       const entries = buildEfficientTeam(activeProviderScored, eligibility, registry, {
-        strictModelCap: true, roleBandPools, teamProviders, providerCapacity: capacity, phaseProviders: providers, phaseRoleProviderAllowed,
+        strictModelCap: true, evidenceModels: teamSelectionPool, roleBandPools, teamProviders, providerCapacity: capacity, phaseProviders: providers, phaseRoleProviderAllowed,
         projectDemand, roleCapabilities, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog
       });
       // Always use the coordinated selection for projected capacity. Restoring
@@ -898,12 +906,18 @@ export function applyProjectTeamOverride(strategy, role, candidate) {
   const recommendedAssignment = entry.recommendedAssignment
     ?? { model: entry.model, fallback: entry.fallback ?? null, decisionEvidence: entry.decisionEvidence ?? null, reason: entry.reason ?? null, assignmentState: entry.assignmentState ?? "ready" };
 
-  if (sameModel(recommendedAssignment.model, candidate)) {
+  // An explicit acknowledgement for the recommended model itself (a marked seat accepted as it is) is kept, bound to
+  // this role and model; any other same-model choice is the plain reset to the recommendation.
+  const sameAsRecommended = sameModel(recommendedAssignment.model, candidate);
+  if (sameAsRecommended && candidate.capabilityAcknowledged !== true) {
     return resetProjectTeamAssignment(strategy, role);
   }
 
+  // S3: the marker described the recommended model; a manual assignment is judged by its own acknowledgement.
+  const { evidenceGap: _recommendedGap, ...withoutMarker } = entry;
   const updatedEntry = {
-    ...entry,
+    ...withoutMarker,
+    ...(sameAsRecommended && entry.evidenceGap ? { evidenceGap: entry.evidenceGap } : {}),
     recommendedAssignment,
     model: {
       candidateKey: candidate.candidateKey ?? null, adapterId: candidate.adapterId, modelId: candidate.modelId,
@@ -956,8 +970,10 @@ export function resetProjectTeamAssignment(strategy, role) {
       unseatedRoles: [...unseatedRoles, { role, reason: recommendedAssignment.reason ?? UNSEATED_REASON }],
       projectTeam: strategy.projectTeam.filter((_, position) => position !== index) };
   }
+  const { evidenceGap: _currentGap, ...withoutMarker } = entry;
   const updatedEntry = {
-    ...entry,
+    ...withoutMarker,
+    ...(recommendedAssignment.evidenceGap ? { evidenceGap: recommendedAssignment.evidenceGap } : {}),
     recommendedAssignment,
     model: recommendedAssignment.model, fallback: recommendedAssignment.fallback,
     decisionEvidence: recommendedAssignment.decisionEvidence, reason: recommendedAssignment.reason ?? null,

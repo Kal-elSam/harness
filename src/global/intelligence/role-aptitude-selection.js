@@ -173,8 +173,23 @@ export function buildOwnedEvidenceExclusionLines({
 
 /** AA-unmatched assignments require a validated current, identity-bound local pass.
  * Public capability qualification remains separate; no benchmark is invented. */
-export function isRoleCapabilityVerified(model, role, { store = null, accountKey = "default", evidence = null } = {}) {
+export function isRoleCapabilityVerified(model, role, options = {}) {
   if (model?.evidenceStatus !== "unscored") return true;
+  return hasLocalRoleProof(model, role, options);
+}
+
+/**
+ * S3: seat-aware form of isRoleCapabilityVerified. A seat carrying a relative `evidenceGap` marker lacks public
+ * evidence in a primary capability another candidate has, so being a scored model is not enough: only a validated
+ * local proof verifies it. An `unmeasured` marker (no candidate has evidence in it) is shown but behaves like no marker. A seat-specific acknowledgement (isCapabilityAcknowledged) is a separate acceptance and never
+ * makes this return true, so an acknowledgement is not recorded as benchmark verification.
+ */
+export function isSeatCapabilityVerified(seat, model, role, options = {}) {
+  if (seat?.evidenceGap && seat.evidenceGap.kind !== "unmeasured") return hasLocalRoleProof(model, role, options);
+  return isRoleCapabilityVerified(model, role, options);
+}
+
+function hasLocalRoleProof(model, role, { store = null, accountKey = "default", evidence = null } = {}) {
   if (collectOwnedEvidenceCompetitors({ models: [model], eligibility: { [model.adapterId]: { ok: true } },
     store, role, accountKey }).competitors.length) return true;
   const probe = currentProbeForRole(role);

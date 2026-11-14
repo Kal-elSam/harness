@@ -1,7 +1,7 @@
 import { appendRoutingTrace } from './routing-trace.js';
 import { resolveTaskIdentity, bindTaskExecution } from './task-identity.js';
 import { homedir } from "node:os";
-import { isRoleCapabilityVerified, isCapabilityAcknowledged, staleAcknowledgementNote } from "../intelligence/role-aptitude-selection.js";
+import { isSeatCapabilityVerified, isCapabilityAcknowledged, staleAcknowledgementNote } from "../intelligence/role-aptitude-selection.js";
 import { readOutcomeRecords } from './launch-ledger.js';
 import { creditedOutcomes } from './model-identity.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
@@ -1066,7 +1066,7 @@ export function createConversationService(deps = {}) {
     const compatibility = modelRoleCompatibility(entry.model, entry.role, tiers, registry);
     if (ctx.reportConflicts && !compatibility.compatible) return MANUAL_BLOCKS[compatibility.reason] ?? "it does not fit the role class";
     const evidenceModel = tiers.find((row) => row.adapterId === adapterId && row.modelId === modelId) ?? entry.model;
-    if (!isRoleCapabilityVerified(evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
+    if (!isSeatCapabilityVerified(entry, evidenceModel, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
         && !isCapabilityAcknowledged(entry)) return "its capability acknowledgement is missing or does not match this role and model";
     const others = new Set(working.projectTeam.filter((row) => row.role !== entry.role && registry[row.role]?.builder).map((row) => row.model?.adapterId).filter(Boolean));
     if (ctx.reportConflicts && !admissionActive && new Set(teamProviders).size > 1) {
@@ -1817,7 +1817,8 @@ export function createConversationService(deps = {}) {
           editCatalogs[entry.role] = computeProjectTeamEditCatalog(entry.role, {
             scoredAll, manualSelectionScoredPool, eligibility, registry, unscoredModels, teamProviders: setupProviders
           }).models.map((model) => ({ ...model,
-            capabilityVerified: isRoleCapabilityVerified(model, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey }) }));
+            // A marked seat is not verified by its public data: choosing its own model asks for the acknowledgement. Unmarked seats keep the model-only check.
+            capabilityVerified: isSeatCapabilityVerified(entry.model && entry.model.adapterId === model.adapterId && entry.model.modelId === model.modelId ? entry : null, model, entry.role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey }) }));
         }
       }
       const record = await readAvailabilityRecoveryImpl(homeDir, snap.projectRoot).catch(() => null);
@@ -2539,9 +2540,11 @@ export function createConversationService(deps = {}) {
         }
         const evidenceModel = tiers.find(model => model.adapterId === entry.model.adapterId && model.modelId === entry.model.modelId) ?? entry.model;
         // The seat's own acknowledged manual assignment is the only exception; it never covers another model.
-        if (!isRoleCapabilityVerified(evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey,
+        if (!isSeatCapabilityVerified(entry, evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey,
           evidence: entry.decisionEvidence?.ownedEvidence }) && !isCapabilityAcknowledged(entry)) {
-          reasons.push(`${role}: capability_unverified;${staleAcknowledgementNote(entry) || " a validated local role probe is required before approving this AA-unmatched model."}`);
+          reasons.push(entry.evidenceGap && !staleAcknowledgementNote(entry)
+            ? `${role}: capability_unverified; ${entry.evidenceGap.reason} A seat-specific acknowledgement (kairo team assign --role ${JSON.stringify(role)} --model ${entry.model.modelId} --yes) or a validated local role probe is required before approving it.`
+            : `${role}: capability_unverified;${staleAcknowledgementNote(entry) || " a validated local role probe is required before approving this AA-unmatched model."}`);
         }
         if (!admissionEnabled && new Set(teamProviders).size > 1 && roleCatalog.registry[role]?.independentReview && builderProviders.has(entry.model.adapterId)) {
           reasons.push(`${role}: needs a different provider than every Builder; no same-provider review can be approved.`);
@@ -2665,7 +2668,9 @@ export function createConversationService(deps = {}) {
       if (!candidate) throw new Error(`"${candidateKey}" is not a real, current candidate for ${role} — it may be superseded or no longer available.`);
       // Choosing a model that has no capability evaluation for this role is the explicit acknowledgement; no other
       // operation writes it. The record belongs to this role and this model and is replaced by the next choice.
-      const acknowledged = !isRoleCapabilityVerified(candidate, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey });
+      const seat = (existing.projectTeam ?? []).find(entry => entry.role === role);
+      const seatOwnModel = seat?.model && seat.model.adapterId === candidate.adapterId && seat.model.modelId === candidate.modelId ? seat : null;
+      const acknowledged = !isSeatCapabilityVerified(seatOwnModel, candidate, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey });
       const updated = applyProjectTeamOverride(existing, role, acknowledged ? { ...candidate, capabilityAcknowledged: true } : candidate);
       await assertStrategyUnchanged(projectRoot, existing);
       await writeProjectStrategyImpl(homeDir, projectRoot, updated);

@@ -24,8 +24,11 @@ const rowsOf = strategy => [
 ].map(entry => {
   const { role, model, assignmentState, reason } = entry;
   const manual = isCapabilityAcknowledged(entry);
+  const gap = entry.evidenceGap?.capability ? entry.evidenceGap : null;
+  const unmeasured = gap?.kind === 'unmeasured';
   return { role, model: model?.displayName ?? model?.modelId ?? '-', provider: model?.adapterId ?? '-',
-    status: statusOf(strategy) + (assignmentState === 'degraded' ? ' (degraded)' : '') + (manual ? ' (capability unverified, manual)' : ''),
+    status: statusOf(strategy) + (assignmentState === 'degraded' ? ' (degraded)' : '') + (manual ? ' (capability unverified, manual)' : '') + (gap ? (unmeasured ? ` (unmeasured: ${gap.capability})` : ` (evidence gap: ${gap.capability})`) : ''),
+    ...(gap ? { evidenceGap: { capability: gap.capability, ...(gap.kind ? { kind: gap.kind } : {}), reason: sanitizeReason(gap.reason ?? '') } } : {}),
     ...(manual ? { capability: 'unverified', assignmentSource: 'override' } : {}),
     ...(assignmentState === 'blocked' && reason ? { blockedReason: sanitizeReason(reason) } : {}) };
 });
@@ -770,9 +773,12 @@ export async function runTeamCli(options, deps = {}) {
       const proposalNote = result.pendingProposal
         ? `Pending team proposal ${result.pendingProposal.proposalId} (source ${result.pendingProposal.source}); the approved team stays until you approve.\n${proposalCommands(result.pendingProposal.proposalId)}` : '';
       const blockedNote = result.team.filter(row => row.blockedReason).map(row => `${row.role}: ${row.blockedReason}`).join('\n');
+      const gapNote = result.team.filter(row => row.evidenceGap).map(row => row.evidenceGap.kind === 'unmeasured'
+        ? `${row.role}: no evidence source measures ${row.evidenceGap.capability}; seat not backed by evidence in it`
+        : `${row.role}: evidence gap in ${row.evidenceGap.capability}: ${row.evidenceGap.reason}`).join('\n');
       const manualNote = result.team.filter(row => row.capability === 'unverified').map(row => `${row.role}: capability unverified for ${row.model}. You assigned it manually; no capability evaluation exists for this role and it gives no capability credit.`).join('\n');
       const assignNote = options.json ? '' : assignmentLines(assignment, strategy);
-      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`, table(result.team), blockedNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
+      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`, table(result.team), blockedNote, gapNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
     }
     else if (!result.applied && action === 'analyze') {
       const goal = options.goal ? `Goal: ${options.goal}` : 'No project goal given. Add --goal "TEXT" or .kairo/goal.md.';

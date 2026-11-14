@@ -9,13 +9,13 @@ import { isModelCompatibleWithRole, currentRegistry, withRoleCatalog, DEFAULT_RO
 
 import { AA_CATALOG_IDENTITIES } from "./aa-identity.js";
 
-import { TEAM_PROVIDERS, roleTier, roleFitScore, isLightRole, nearEquivalenceBandFor, demandCandidates, floorMissReason, incompleteEvidencePenalty, incompleteEvidenceReason, roleDemandFloor, roleWorkVolume, roleTradeoffWeights, ASSESSMENT_CAPABILITY_RULES, tradeoffReason, withProjectReason } from "./role-demand.js";
+import { TEAM_PROVIDERS, roleTier, roleFitScore, primaryCapabilities, isLightRole, nearEquivalenceBandFor, demandCandidates, floorMissReason, incompleteEvidencePenalty, incompleteEvidenceReason, roleDemandFloor, roleWorkVolume, roleTradeoffWeights, ASSESSMENT_CAPABILITY_RULES, tradeoffReason, withProjectReason } from "./role-demand.js";
 import { balanceRoleCosts, providerTargetShares } from "./provider-balance.js";
 import { MIN_ROLE_RUNS, measuredRoleCosts } from "./role-telemetry.js";
 import { bestTradeoffCandidates, lowestCostCandidates, withQuotaCosts } from "./model-cost.js";
 import { quotaPressure } from "./quota-pacing.js";
 import { bestEvidence, createCapabilityRegistry } from "./model-capability-registry.js";
-import { CONFIDENCE_RANK, computeRoleEvaluations, computeRoleGapValue, computeCapabilityGapValue, activeBenchmarkCountForCapability, isCapabilityComparable } from "./capability-scoring.js";
+import { CONFIDENCE_RANK, computeRoleEvaluations, computeRoleGapValue, computeCapabilityGapValue, activeBenchmarkCountForCapability, isCapabilityComparable, hasCapabilityEvidence } from "./capability-scoring.js";
 import { ROLE_CAPABILITIES, getRoleProfile } from "./role-profiles.js";
 import {
   collectOwnedEvidenceCompetitors,
@@ -387,6 +387,49 @@ function poolAwareRoleCapabilities(registry, models, roleCapabilities, eligibili
 const POOL_SOFT_SIGNALS = new Set(["agenticExecution"]);
 
 /**
+ * S3: the primary capabilities each model lacks usable recognized evidence in (hasCapabilityEvidence), keyed by
+ * modelKey, as `{ role, missing, measurable }`. Primaries come from the role's original required capabilities, never
+ * from the pool-aware list the scoring uses. `measuredBy(model, capability)` answers for any universe model. `measurable` holds the primary capabilities that at least one model of
+ * the evidence universe has evidence in. The universe is every scored model of the selection before provider
+ * selection, eligibility, bands, phases, the class restriction or the model cap can shrink it, so disabling a provider
+ * never makes a measurable capability look unmeasured. The kind of each gap is derived from it by resolveEvidenceGaps.
+ */
+function evidenceGapsFor(registry, models, role, required, metricWeights, universe = models, measuredBy = (model, capability) => hasCapabilityEvidence(registry, model, capability)) {
+  const gaps = new Map();
+  const primary = primaryCapabilities(required, metricWeights);
+  if (!primary.length) return gaps;
+  const measurable = new Set(primary.filter(capability => universe.some(model => measuredBy(model, capability))));
+  for (const model of models) {
+    const missing = primary.filter(entry => !hasCapabilityEvidence(registry, model, entry));
+    if (missing.length) gaps.set(modelKey(model), { role, missing, measurable });
+  }
+  return gaps;
+}
+
+/**
+ * S3: resolves the raw per-model gaps into the seat marker `{ role, capability, kind, reason }`. A capability some
+ * model of the evidence universe has evidence in is measurable: a seated candidate without it has a relative gap.
+ * Only when no model at all has evidence in it is the gap unmeasured. A seat with both kinds reports the relative one
+ * (the one that needs action); the reason names every capability without evidence with its kind. Idempotent.
+ */
+function resolveEvidenceGaps(rolePool) {
+  const raw = rolePool.evidenceGaps;
+  if (!raw?.size || rolePool.evidenceGapsResolved) return;
+  const resolved = new Map();
+  for (const [key, { role, missing, measurable }] of raw) {
+    const kinds = missing.map(capability => ({ capability, kind: measurable.has(capability) ? "relative" : "unmeasured" }));
+    const lead = kinds.find(entry => entry.kind === "relative") ?? kinds[0];
+    const list = kinds.map(entry => `${entry.capability} (${entry.kind})`).join(", ");
+    resolved.set(key, { role, capability: lead.capability, kind: lead.kind,
+      reason: lead.kind === "relative"
+        ? `No usable ${lead.capability} evidence for this model, a primary capability of ${role}, while another model has it; no floor-qualified candidate with ${lead.capability} evidence is feasible for this seat. Primary capabilities without evidence: ${list}.`
+        : `No evidence source measures ${lead.capability}, a primary capability of ${role}; no model has it. Primary capabilities without evidence: ${list}.` });
+  }
+  rolePool.evidenceGaps = resolved;
+  rolePool.evidenceGapsResolved = true;
+}
+
+/**
  * Builds one role definition per team-vocabulary role (Explorer /
  * Architect / Builder / Debugger (fix) / Test Runner / Reviewer — the same six
  * RoleProfile owns, see role-profiles.js), scored via the robust
@@ -423,11 +466,19 @@ const POOL_SOFT_SIGNALS = new Set(["agenticExecution"]);
  *   that role, not just whether the role is active at all.
  * @returns {{roleDefinitions: Array<{role: string, compute: (model: object) => number|null, better: string}>, evaluationsByRole: Record<string, Map<string, import("./capability-scoring.js").RoleEvaluation>>, optionalEvaluationsByRole: Record<string, Map<string, import("./capability-scoring.js").RoleEvaluation>>, gapValueByRole: Record<string, Map<string, number>>}}
  */
-function buildAiTeamRoleDefinitions(registry, models, roleCapabilities = DEFAULT_ROLE_CAPABILITIES, { allowIncomplete = true } = {}) {
+function buildAiTeamRoleDefinitions(registry, models, roleCapabilities = DEFAULT_ROLE_CAPABILITIES, { allowIncomplete = true, evidenceCapabilities = roleCapabilities, evidenceModels = models } = {}) {
+  // Measurability reads the whole universe; models outside the scored list are registered in a private registry so the
+  // registry used for scoring is never touched by them.
+  const scoredKeys = new Set(models.map(modelKey));
+  const extraModels = evidenceModels.filter(model => model.evidenceStatus !== "unscored" && !scoredKeys.has(modelKey(model)));
+  const extraRegistry = extraModels.length ? ensureRegistry(extraModels, null) : null;
+  const measuredBy = (model, capability) => hasCapabilityEvidence(registry, model, capability)
+    || (extraRegistry != null && hasCapabilityEvidence(extraRegistry, model, capability));
   const evaluationsByRole = {};
   const optionalEvaluationsByRole = {};
   const gapValueByRole = {};
   const incompleteByRole = {};
+  const evidenceGapByRole = {};
   const roleDefinitions = [];
   for (const [role, rawCapabilities] of Object.entries(roleCapabilities)) {
     const { required, optional } = normalizeRoleCapabilities(rawCapabilities);
@@ -472,6 +523,7 @@ function buildAiTeamRoleDefinitions(registry, models, roleCapabilities = DEFAULT
       if (gap != null) gapValueByRole[role].set(modelKey(model), gap - penalty);
     }
     incompleteByRole[role] = incomplete;
+    evidenceGapByRole[role] = evidenceGapsFor(registry, models, role, normalizeRoleCapabilities(evidenceCapabilities[role] ?? rawCapabilities).required, metricWeights, evidenceModels, measuredBy);
     // optionalRoleFit: a completely separate RoleEvaluation, scored only
     // from `optional` capabilities. Never touches ranking order or
     // gapValue — used purely as a tiebreak (sortByCapabilityPriority)
@@ -500,7 +552,7 @@ function buildAiTeamRoleDefinitions(registry, models, roleCapabilities = DEFAULT
       }
     });
   }
-  return { roleDefinitions, evaluationsByRole, optionalEvaluationsByRole, gapValueByRole, incompleteByRole };
+  return { roleDefinitions, evaluationsByRole, optionalEvaluationsByRole, gapValueByRole, incompleteByRole, evidenceGapByRole };
 }
 
 // modelName/candidateKey/accessMode/evidenceStatus/lineageKey/generation/
@@ -546,7 +598,9 @@ function preferComparableCandidates(ranked, roleEvaluations, role, providerCapac
   // role fit and cost. Thin-but-real evidence stays in the pool; the absolute
   // light floor and the cost-weighted trade-off decide.
   if (isLightRole(role)) return { pool: ranked, usedProvisionalFallback: ranked.every((entry) => roleEvaluations.get(modelKey(entry.model))?.isProvisional) };
-  const comparable = ranked.filter((entry) => entry.measuredQuality || !roleEvaluations.get(modelKey(entry.model))?.isProvisional);
+  // S1: only a candidate with a real absolute fit is comparable; a null fit never displaces a real one.
+  const comparable = ranked.filter((entry) => entry.gapValue != null
+    && (entry.measuredQuality || !roleEvaluations.get(modelKey(entry.model))?.isProvisional));
   if (!comparable.length) return { pool: ranked, usedProvisionalFallback: true };
   const bestComparable = Math.max(...comparable.map(entry => entry.gapValue ?? -Infinity));
   const pool = ranked.filter(entry => comparable.includes(entry)
@@ -868,7 +922,7 @@ function passesConcentration(candidate, role, modelUsage, providerTechnicalUsage
  * state BEFORE this role was assigned. Pure evidence; never feeds back into
  * selection.
  */
-function buildSelectionEvidence({ modelRoleCap, result, ranked, outsideBand = [], pool, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, volumes = null }) {
+function buildSelectionEvidence({ modelRoleCap, result, ranked, outsideBand = [], pool, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, volumes = null, excluded = null }) {
   const inPool = new Set(pool.map((candidate) => modelKey(candidate.model)));
   const outsideKeys = new Set(outsideBand.map((candidate) => modelKey(candidate.model)));
   return {
@@ -896,7 +950,10 @@ function buildSelectionEvidence({ modelRoleCap, result, ranked, outsideBand = []
         costSource: candidate.costSource ?? "aa-cost-per-task", costScale: candidate.costScale ?? null
       } : {}),
       inBand: inPool.has(modelKey(candidate.model)),
-      blockedBy: outsideKeys.has(modelKey(candidate.model)) ? "outside_band" : concentrationBlockCause(candidate, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, modelRoleCap)
+      blockedBy: excluded?.has(modelKey(candidate.model)) ? "evidence_gap"
+        : outsideKeys.has(modelKey(candidate.model)) ? "outside_band" : concentrationBlockCause(candidate, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, modelRoleCap),
+      // S3: a candidate removed by the evidence guard names the capability it lacks; the original cohort stays listed.
+      ...(excluded?.has(modelKey(candidate.model)) ? { evidenceGap: { capability: excluded.get(modelKey(candidate.model)).capability, reason: excluded.get(modelKey(candidate.model)).reason } } : {})
     }))
   };
 }
@@ -1082,12 +1139,74 @@ function inRoleBand(rolePools, role, list) {
   return keys ? list.filter(row => keys.has(modelKey(row.model))) : list;
 }
 
+/**
+ * S3: the evidence gap that applies to one candidate, or null. Only a validated local role proof clears it
+ * (an entry carrying owned evidence); measured telemetry or measured quality does not, and neither does an
+ * acknowledgement. The public-evidence check itself is hasCapabilityEvidence, applied when the gaps are built.
+ */
+function evidenceGapOf(rolePool, entry) {
+  const gap = seatEvidenceGapOf(rolePool, entry);
+  return gap?.kind === "relative" ? gap : null;
+}
+
+// The marker a seated candidate carries: relative or unmeasured. Only relative gaps drive the guard (evidenceGapOf).
+function seatEvidenceGapOf(rolePool, entry) {
+  if (entry.ownedEvidence) return null;
+  return rolePool.evidenceGaps?.get(modelKey(entry.model)) ?? null;
+}
+
+/**
+ * S3 guard, assignment-aware: a candidate with an evidence gap in a primary capability leaves the role's
+ * candidate lists only when another floor-qualified candidate without a gap stays feasible for this role
+ * under the same rules the assignment applies next: reviewer independence from the Builder providers,
+ * Builder provider unity, the frontier class restriction and the model cap. Otherwise nothing is removed
+ * and a seated candidate with a gap carries the marker. Returns true when gap candidates were removed.
+ */
+function applyEvidenceGuard(rolePool, role, { builderAdapters, builderProvider, modelUsage, modelRoleCap, eligibleModels, laterRolePools }) {
+  const lists = ["pool", "ranked", "fullRanked", "reviewerRanked"];
+  const all = rolePool.reviewerRanked ?? rolePool.fullRanked ?? rolePool.ranked ?? rolePool.pool;
+  if (!all?.some(entry => evidenceGapOf(rolePool, entry))) return false;
+  let feasible = demandCandidates(all, role, rolePool.floor, { fallback: false }).pool.filter(entry => !evidenceGapOf(rolePool, entry));
+  if (isIndependentReview(role) && builderAdapters.size) feasible = feasible.filter(entry => !builderAdapters.has(entry.model.adapterId));
+  if (isBuilder(role) && (builderProvider || builderAdapters.size)) {
+    feasible = feasible.filter(entry => entry.model.adapterId === (builderProvider ?? [...builderAdapters][0]));
+  }
+  const restricted = new Set(demandingClassCandidates(feasible, eligibleModels, role, rolePool.floor).map(entry => modelKey(entry.model)));
+  feasible = feasible.filter(entry => restricted.has(modelKey(entry.model))
+    && (modelUsage.get(familyKey(entry.model)) ?? 0) < modelRoleCap);
+  if (!feasible.length) return false;
+  // Lookahead: a role that fixes a provider for later roles may drop gap candidates only when every independent
+  // review role still to be assigned keeps a floor-qualified candidate on another provider, whichever provider the
+  // remaining Builder candidates lead to. Otherwise the gap candidate stays and is seated with the marker.
+  if (isBuilder(role)) {
+    const providers = [...new Set(feasible.map(entry => entry.model.adapterId))];
+    const unseatable = laterRolePools.filter(next => isIndependentReview(next.role)).some(next => {
+      const candidates = next.reviewerRanked ?? next.fullRanked ?? next.ranked ?? next.pool ?? [];
+      const qualified = demandCandidates(candidates, next.role, next.floor, { fallback: false }).pool;
+      return providers.some(provider => !qualified.some(entry => entry.model.adapterId !== provider && !builderAdapters.has(entry.model.adapterId)));
+    });
+    if (unseatable) return false;
+  }
+  rolePool.evidenceOriginal = all;
+  rolePool.evidenceExcluded = new Map(all.filter(entry => evidenceGapOf(rolePool, entry)).map(entry => [modelKey(entry.model), evidenceGapOf(rolePool, entry)]));
+  for (const key of lists) {
+    if (Array.isArray(rolePool[key])) rolePool[key] = rolePool[key].filter(entry => !evidenceGapOf(rolePool, entry));
+  }
+  // The near-equivalence pool may have held only candidates with a gap, and the narrowed ranking may not hold the
+  // feasible candidate at all (it lives only in the broad evidence ranking): rebuild from the remaining qualified ones.
+  const remaining = all.filter(entry => !evidenceGapOf(rolePool, entry));
+  if (!rolePool.pool?.length) rolePool.pool = demandCandidates(remaining, role, rolePool.floor, { fallback: false }).pool;
+  for (const key of ["ranked", "fullRanked"]) if (Array.isArray(rolePool[key]) && !rolePool[key].length) rolePool[key] = remaining;
+  return true;
+}
+
 function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCap = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS) {
   for (const entry of rolePools) {
     for (const key of ['pool', 'ranked', 'fullRanked', 'reviewerRanked']) {
       if (Array.isArray(entry[key])) entry[key] = entry[key].filter(candidate => isModelCompatibleWithRole(candidate.model, entry.role, catalog));
     }
   }
+  for (const entry of rolePools) resolveEvidenceGaps(entry);
   const eligibleModels = [...new Map(rolePools.flatMap(entry => (entry.reviewerRanked ?? entry.fullRanked ?? entry.ranked ?? entry.pool)
     .map(candidate => [familyKey(candidate.model), candidate.model]))).values()];
   const qualifiedByRole = new Map(rolePools.map(entry => [entry.role,
@@ -1131,9 +1250,13 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
 
   for (const role of order) {
     const rolePool = rolePools.find((r) => r.role === role);
+    const laterRolePools = order.slice(order.indexOf(role) + 1).map(next => rolePools.find(entry => entry.role === next));
+    if (applyEvidenceGuard(rolePool, role, { builderAdapters, builderProvider, modelUsage, modelRoleCap, eligibleModels, laterRolePools })) {
+      qualifiedByRole.set(role, qualifiedByRole.get(role).filter(entry => !evidenceGapOf(rolePool, entry)));
+    }
     const { better, ranked } = rolePool;
     let { fullRanked } = rolePool;
-    const evidenceRanked = rolePool.reviewerRanked ?? fullRanked ?? ranked ?? rolePool.pool;
+    const evidenceRanked = rolePool.evidenceOriginal ?? rolePool.reviewerRanked ?? fullRanked ?? ranked ?? rolePool.pool;
     let { pool } = rolePool;
     // Independence and the unchanged absolute floor are both hard gates.
     // Neither a near-equivalent score nor price can rescue an under-floor peer.
@@ -1288,6 +1411,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       }
     }
     if (result) {
+      result.evidenceGap = result.entry ? seatEvidenceGapOf(rolePool, result.entry) : null;
       result.classReason = classRestricted ? "Demanding class guard: excluded bottom-third AA intelligence models while stronger qualified candidates exist." : null;
       // Existing unchanged two-role demanding overrides keep their legacy reason.
       result.capReason = strictModelCap ? result.strictCapReason ?? null : (modelRoleCap !== 2 || classRestricted || hasCatalog || isLightRole(role)) && result.entry && (modelUsage.get(familyKey(result.entry.model)) ?? 0) >= modelRoleCap
@@ -1305,7 +1429,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       result.selection = buildSelectionEvidence({
         modelRoleCap, result, ranked: evidenceRanked, outsideBand: rolePool.outsideBand ?? [], pool: isBuilder(role) ? beforeBuilderCost : classRestricted ? beforeClassPool : pool, role,
         modelUsage: modelUsageSnapshot, providerTechnicalUsage: providerUsageSnapshot,
-        reviewerBuilderAdapter: isIndependentReview(role) ? builderAdapters : null, volumes
+        reviewerBuilderAdapter: isIndependentReview(role) ? builderAdapters : null, volumes, excluded: rolePool.evidenceExcluded ?? null
       });
       if (!result.entry) {
         results[role] = result;
@@ -1619,6 +1743,7 @@ export function buildAiTeam(models, eligibility = {}, registry = null, roleCapab
 function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, options) {
   const { ownedEvidenceStore = null, accountKey = "default", allowSyntheticOwnedEvidence = false, providerCapacity = null, projectDemand = null, roleTelemetry = null } = options;
   const volumes = roleTelemetry?.volumes ?? null;
+  const evidenceModels = options.evidenceModels ?? models;
   models = models.filter(model => (options.teamProviders ?? TEAM_PROVIDERS).includes(model.adapterId));
   // Catalog-only competitors have no public evidence; partial AA rows may
   // lack composite indices while retaining real registry benchmarks.
@@ -1627,8 +1752,9 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
   roleCapabilities = Object.fromEntries(normalizeBuilderRoles(Object.entries(roleCapabilities)
     .map(([role, capabilities]) => ({ role, capabilities })))
     .map(({ role, capabilities }) => [role, capabilities]));
+  const evidenceCapabilities = roleCapabilities;
   roleCapabilities = poolAwareRoleCapabilities(effectiveRegistry, aaModels, roleCapabilities, eligibility, projectDemand);
-  const { roleDefinitions, evaluationsByRole, optionalEvaluationsByRole, gapValueByRole, incompleteByRole } = buildAiTeamRoleDefinitions(effectiveRegistry, aaModels, roleCapabilities);
+  const { roleDefinitions, evaluationsByRole, optionalEvaluationsByRole, gapValueByRole, incompleteByRole, evidenceGapByRole } = buildAiTeamRoleDefinitions(effectiveRegistry, aaModels, roleCapabilities, { evidenceCapabilities, evidenceModels });
   const compatibilityCatalog = models;
   const roleRankings = roleDefinitions.map(({ role, compute, better }) => {
     const compatible = model => isModelCompatibleWithRole(model, role, compatibilityCatalog);
@@ -1659,7 +1785,8 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     const weighted = withQuotaCosts(ranked, providerCapacity, (model, key) => resolveMetric(effectiveRegistry, model, key), measuredRoleCosts(roleTelemetry, role));
     const demand = demandCandidates(weighted, role, roleDemandFloor(role, projectDemand, normalizeRoleCapabilities(roleCapabilities[role]).required));
     const tiedCosts = lowestCostCandidates(demand.pool).length === demand.pool.length;
-    return { role, better, reviewerRanked: isIndependentReview(role) ? withQuotaCosts(reviewerRanked ?? ranked, providerCapacity, (model, key) => resolveMetric(effectiveRegistry, model, key), measuredRoleCosts(roleTelemetry, role)) : null, ...demand, pool: tiedCosts && !ownedPath ? capabilityPool(demand.pool, better, role) : demand.pool, fullRanked: weighted };
+    return { role, better, reviewerRanked: isIndependentReview(role) ? withQuotaCosts(reviewerRanked ?? ranked, providerCapacity, (model, key) => resolveMetric(effectiveRegistry, model, key), measuredRoleCosts(roleTelemetry, role)) : null, ...demand, pool: tiedCosts && !ownedPath ? capabilityPool(demand.pool, better, role) : demand.pool, fullRanked: weighted,
+      evidenceGaps: ownedPath ? null : evidenceGapByRole[role] };
   });
   rolePools = restrictRoleBands(rolePools, roleRankings, options.roleBandPools, providerCapacity, effectiveRegistry, roleTelemetry);
   const makeSorter = (role, modelUsage, providerTechnicalUsage) => {
@@ -1747,6 +1874,7 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
         reason: `Real capability leader is temporarily unavailable (${eligibility[globalLeader.model.adapterId]?.reason ?? "not eligible"}).`,
         selection: result.selection,
         coverage: evaluation?.coverage ?? null, confidence: evaluation?.confidence ?? null,
+        ...(result.evidenceGap ? { evidenceGap: result.evidenceGap } : {}),
         decisionEvidence: buildDecisionEvidence({ evaluation, requiredCapabilities, decisionType: "fallback" })
       });
       continue;
@@ -1822,6 +1950,7 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
       role, primary: toTeamModel(chosen.model, true, effectiveRegistry),
       fallback: fallbackEntry ? toTeamModel(fallbackEntry.model, true, effectiveRegistry) : null,
       reason, selection: result.selection, coverage: evaluation?.coverage ?? null, confidence: evaluation?.confidence ?? null,
+      ...(result.evidenceGap ? { evidenceGap: result.evidenceGap } : {}),
       decisionEvidence: buildDecisionEvidence({ evaluation, requiredCapabilities, decisionType, ownedEvidence })
     });
   }
@@ -2343,6 +2472,7 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
   let roleCapabilities = options.roleCapabilities ?? DEFAULT_ROLE_CAPABILITIES;
   const { capabilityFloor = null, providerCapacity = null, ownedEvidenceStore = null, accountKey = "default", allowSyntheticOwnedEvidence = false, projectDemand = null, roleTelemetry = null } = options;
   const volumes = roleTelemetry?.volumes ?? null;
+  const evidenceModels = options.evidenceModels ?? models;
   models = models.filter(model => (options.teamProviders ?? TEAM_PROVIDERS).includes(model.adapterId));
   // Catalog-only competitors have no public evidence; partial AA rows may
   // lack composite indices while retaining real registry benchmarks.
@@ -2351,8 +2481,9 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
   roleCapabilities = Object.fromEntries(normalizeBuilderRoles(Object.entries(roleCapabilities)
     .map(([role, capabilities]) => ({ role, capabilities })))
     .map(({ role, capabilities }) => [role, capabilities]));
+  const evidenceCapabilities = roleCapabilities;
   roleCapabilities = poolAwareRoleCapabilities(effectiveRegistry, aaModels, roleCapabilities, eligibility, projectDemand);
-  const { roleDefinitions, evaluationsByRole, gapValueByRole, incompleteByRole } = buildAiTeamRoleDefinitions(effectiveRegistry, aaModels, roleCapabilities);
+  const { roleDefinitions, evaluationsByRole, gapValueByRole, incompleteByRole, evidenceGapByRole } = buildAiTeamRoleDefinitions(effectiveRegistry, aaModels, roleCapabilities, { evidenceCapabilities, evidenceModels });
   const compatibilityCatalog = models;
   const roleRankings = roleDefinitions.map(({ role, compute, better }) => {
     const compatible = model => isModelCompatibleWithRole(model, role, compatibilityCatalog);
@@ -2383,7 +2514,8 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
       reviewerRanked: isIndependentReview(role) ? withQuotaCosts(reviewerRanked ?? ranked, providerCapacity, (model, key) => resolveMetric(effectiveRegistry, model, key), measuredRoleCosts(roleTelemetry, role)) : null,
       ...demandCandidates(weighted, role, capabilityFloor ?? roleDemandFloor(role, projectDemand, normalizeRoleCapabilities(roleCapabilities[role]).required)),
       leader: weighted[0] ?? null,
-      ranked: weighted
+      ranked: weighted,
+      evidenceGaps: ownedPath ? null : evidenceGapByRole[role]
     };
   });
   rolePools = restrictRoleBands(rolePools, roleRankings, options.roleBandPools, providerCapacity, effectiveRegistry, roleTelemetry);
@@ -2495,6 +2627,7 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
         role, primary: toTeamModel(globalLeader.model, false, effectiveRegistry), fallback: toTeamModel(chosen.model, true, effectiveRegistry),
         reason: `Real capability leader is temporarily unavailable (${eligibility[globalLeader.model.adapterId]?.reason ?? "not eligible"}).`,
         selection: result.selection,
+        ...(result.evidenceGap ? { evidenceGap: result.evidenceGap } : {}),
         decisionEvidence: buildDecisionEvidence({ evaluation: evalFor(chosen.model), requiredCapabilities, decisionType: "fallback", retention, requiredFloor, riskLevel })
       });
       continue;
@@ -2554,6 +2687,7 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
       fallback: fallbackEntry ? toTeamModel(fallbackEntry.model, true, effectiveRegistry) : null,
       reason,
       selection: result.selection,
+      ...(result.evidenceGap ? { evidenceGap: result.evidenceGap } : {}),
       decisionEvidence: buildDecisionEvidence({ evaluation: evalFor(chosen.model), requiredCapabilities, decisionType, retention, requiredFloor, riskLevel, savings, ownedEvidence })
     });
   }

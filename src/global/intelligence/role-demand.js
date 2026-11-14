@@ -239,6 +239,22 @@ export function nearEquivalenceBandFor(role) {
   return currentRegistry()[role]?.nearEquivalenceBand ?? DEFAULT_NEAR_EQUIVALENCE_BAND;
 }
 
+/**
+ * S3: a role's primary capabilities are the highest-weighted entries among its
+ * required capabilities in the role's existing `metricWeights`. When several share
+ * the highest weight, all of them are primary. A role without weights, or none of
+ * whose required capabilities is weighted, has no primary capability.
+ * @param {string[]} requiredCapabilities
+ * @param {Record<string, number>|null} metricWeights
+ * @returns {string[]}
+ */
+export function primaryCapabilities(requiredCapabilities, metricWeights) {
+  const weighted = (requiredCapabilities ?? []).filter(capability => Number.isFinite(metricWeights?.[capability]));
+  if (!weighted.length) return [];
+  const top = Math.max(...weighted.map(capability => metricWeights[capability]));
+  return weighted.filter(capability => metricWeights[capability] === top);
+}
+
 /** Measured task quality supersedes a binary aptitude pass and public fit. */
 export function roleFitScore(entry) {
   return entry.measuredQuality?.successRate ?? (entry.ownedEvidence?.verdict === "pass" ? 1 : entry.gapValue);

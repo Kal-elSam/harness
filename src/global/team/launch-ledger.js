@@ -9,7 +9,7 @@ import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
 import { readProjectStrategy } from './project-strategy-store.js';
-import { isCapabilityAcknowledged, isRoleCapabilityVerified } from '../intelligence/role-aptitude-selection.js';
+import { isCapabilityAcknowledged, isSeatCapabilityVerified } from '../intelligence/role-aptitude-selection.js';
 import { createPersistentRoleAptitudeEvidenceStore } from '../intelligence/role-aptitude-evidence.js';
 import { readUsageSamples } from '../observability/usage-samples.js';
 import { hasIdentity, identityFields, identityLabel, inferProvider } from './model-identity.js';
@@ -103,7 +103,7 @@ async function seatCapabilityUnverified(homeDir, projectRoot, seat, role) {
     : cache ? seat.overrideEvidence?.evidenceStatus === 'unscored' : true;
   const evidenceModel = catalog.find(row => isSeatModel(row) && row.evidenceStatus) ?? (unscoredKnown ? { ...seat.model, evidenceStatus: 'unscored' } : seat.model);
   const store = await createPersistentRoleAptitudeEvidenceStore({ homeDir });
-  return !isRoleCapabilityVerified(evidenceModel, role, { store, accountKey: 'default', evidence: seat.decisionEvidence?.ownedEvidence });
+  return !isSeatCapabilityVerified(seat, evidenceModel, role, { store, accountKey: 'default', evidence: seat.decisionEvidence?.ownedEvidence });
 }
 
 /** The markers of the launch row of the same execution: fixed at admission, never recomputed. Empty when that launch carried none. */
