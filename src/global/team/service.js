@@ -126,7 +126,7 @@ export const CONVERSATION_SCHEMA = "kairo.conversation/v1";
 // not just answering from the prompt text) — genuinely slower than a
 // quick ASK-mode question, so it gets real room instead of quick-ask's
 // 30s default.
-const BOOTSTRAP_ANALYST_TIMEOUT_MS = 180_000;
+const BOOTSTRAP_ANALYST_TIMEOUT_MS = 600_000;
 
 /** Longest a last good Codex catalog stands in for a failed model/list read. */
 const CODEX_CATALOG_FALLBACK_MAX_AGE_MS = 24 * 60 * 60_000;
@@ -1112,7 +1112,7 @@ export function createConversationService(deps = {}) {
   // Optional `onProgress({ stage, analyst, startedAt, elapsedMs })` mirrors
   // verification_progress — stages: preparing, consulting_analyst,
   // processing, building_team. Never invents percentages or private thoughts.
-  async function runLockedBootstrapAnalysis({ projectRoot, profile, candidates, analyst, projectGoal = null, persist = true, onProgress = null }) {
+  async function runLockedBootstrapAnalysis({ projectRoot, profile, candidates, analyst, projectGoal = null, persist = true, onProgress = null, timeoutMs = BOOTSTRAP_ANALYST_TIMEOUT_MS }) {
     const startedAt = Date.now();
     const analystLabel = analyst?.model?.displayName
       ?? analyst?.model?.modelId
@@ -1174,10 +1174,15 @@ export function createConversationService(deps = {}) {
       // instead of timing out mid-investigation.
       emitProgress("consulting_analyst");
       const response = await adapter.analyze({
-        question: prompt, snapshotRoot: snapshot.snapshotRoot, timeoutMs: BOOTSTRAP_ANALYST_TIMEOUT_MS
+        question: prompt, snapshotRoot: snapshot.snapshotRoot, timeoutMs
       });
       if (response.status !== "answered") {
-        throw new Error(`Bootstrap Analyst did not answer: ${response.error ?? response.status}`);
+        const failure = new Error(`Bootstrap Analyst did not answer: ${response.error ?? response.status}`);
+        if (response.code === "analyst_timeout") {
+          failure.code = "analyst_timeout";
+          failure.timeoutMs = timeoutMs;
+        }
+        throw failure;
       }
       emitProgress("processing");
       const parsed = parseProjectAnalysisImpl(response.answer);
@@ -2250,7 +2255,7 @@ export function createConversationService(deps = {}) {
      * @param {object} args.candidates - from preflightProject
      * @param {{choice?: "quality"|"efficient"|null, model: object, selectionSource?: "recommended"|"manual", recommendationTags?: string[]}} args.analyst
      */
-    async runBootstrapAnalysis({ cwd, profile, candidates, analyst, projectGoal = null, onProgress = null }) {
+    async runBootstrapAnalysis({ cwd, profile, candidates, analyst, projectGoal = null, onProgress = null, timeoutMs = BOOTSTRAP_ANALYST_TIMEOUT_MS }) {
       const projectRoot = await root(cwd);
       // One analysis per project at a time: automatic team recovery takes
       // the same lock, so a manual analyze never races it (or vice versa).
@@ -2266,12 +2271,12 @@ export function createConversationService(deps = {}) {
         // result waits as a separate pending proposal pinned to this base.
         if (active?.status !== "active") {
           return await runLockedBootstrapAnalysis({
-            projectRoot, profile, candidates, analyst, projectGoal,
+            projectRoot, profile, candidates, analyst, projectGoal, timeoutMs,
             ...(typeof onProgress === "function" ? { onProgress } : {})
           });
         }
         const result = await runLockedBootstrapAnalysis({
-          projectRoot, profile, candidates, analyst, projectGoal, persist: false,
+          projectRoot, profile, candidates, analyst, projectGoal, timeoutMs, persist: false,
           ...(typeof onProgress === "function" ? { onProgress } : {})
         });
         const { projectRoot: _root, analysis: _analysis, sanitization: _sanitization, ...strategy } = result;

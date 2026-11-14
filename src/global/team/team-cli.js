@@ -588,6 +588,14 @@ export async function runTeamCli(options, deps = {}) {
   let stage = 'project';
   let approvalReasons = [];
   try {
+    if (action === 'analyze' && options.timeoutMs != null
+      && (!Number.isInteger(options.timeoutMs) || options.timeoutMs % 1000 !== 0
+        || options.timeoutMs < 60000 || options.timeoutMs > 1800000)) {
+      stage = action;
+      const failure = new ConversationOperationError('usage_error');
+      failure.detail = 'Invalid --timeout value. Use an integer from 60 to 1800 seconds';
+      throw failure;
+    }
     const cwd = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     stage = action;
     const homeDir = deps.homeDir ?? resolveHomeDir();
@@ -678,7 +686,8 @@ export async function runTeamCli(options, deps = {}) {
           service.readSetup = args => original.readSetup({ ...args, analystMode: 'manual' });
           service.readSetupAutomatic = args => original.readSetup(args);
           service.preflightProject = args => original.preflightProject({ ...args, analystMode: 'manual' });
-          service.runBootstrapAnalysis = args => original.runBootstrapAnalysis({ ...args, projectGoal: options.goal ?? null });
+          service.runBootstrapAnalysis = args => original.runBootstrapAnalysis({ ...args, projectGoal: options.goal ?? null,
+            ...(options.timeoutMs == null ? {} : { timeoutMs: options.timeoutMs }) });
           // Preserve the shared service's migration-only role-tier validation.
           service.reapproveProjectStrategy = args => original.reapproveProjectStrategy(args);
           service.approveProjectStrategy = async args => {
@@ -773,7 +782,12 @@ export async function runTeamCli(options, deps = {}) {
     return result;
   } catch (error) {
     const code = stage === 'project' ? 'no_project' : error.code ?? `${action}_failed`;
-    const result = { ok: false, action, code, error: (code === 'analyst_access_unverified' ? error.detail : null) ?? nextSteps[code] ?? `Team ${action} failed. Run kairo team show or kairo doctor.`,
+    const detail = error instanceof ConversationOperationError ? error.detail : null;
+    const timeoutMessage = code === 'analyst_timeout'
+      ? `Team analyze failed: the analyst did not finish within ${error.timeoutMs / 1000} seconds. Retry with a longer limit using --timeout SECONDS, or pick another analyst with kairo team analysts.` : null;
+    const result = { ok: false, action, code, error: timeoutMessage ?? (code === 'analyst_access_unverified' ? error.detail : null) ?? nextSteps[code] ?? `Team ${action} failed${detail ? `: ${detail}` : ''}. Run kairo team show or kairo doctor.`,
+      ...(detail ? { detail } : {}),
+      ...(code === 'analyst_timeout' ? { timeoutMs: error.timeoutMs } : {}),
       ...(code === 'approval_blocked' ? { reasons: approvalReasons } : {}) };
     log(options.json ? JSON.stringify(result) : [result.error, ...(result.reasons ?? [])].join('\n'));
     process.exitCode = 1;

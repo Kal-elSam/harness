@@ -138,6 +138,7 @@ test('CLI dispatch exposes show, analyze/approve and manual-selection help witho
   assert.match(help.stdout, /Team setup/);
   assert.ok(help.stdout.includes('kairo team analysts'));
   assert.ok(help.stdout.includes('kairo team analyze --analyst MODEL --yes'));
+  assert.match(help.stdout, /--timeout SECONDS.*default 600/);
   for (const command of ['approve', 'roles init']) assert.ok(help.stdout.includes(`kairo team ${command} --yes`));
   for (const action of ['show', 'approve']) {
     const p = cli('team', action, '--cwd', h.root, '--json');
@@ -147,7 +148,7 @@ test('CLI dispatch exposes show, analyze/approve and manual-selection help witho
   await h.run('analyze', { yes: true, analyst: h.recommended.modelId });
   const before = await tree(h.home);
   const shown = cli('team', 'show', '--cwd', h.root, '--json');
-  assert.equal(shown.status, 0, shown.stderr);
+  assert.equal(shown.status, 0, `${shown.stderr}\n${shown.stdout}`);
   assert.equal(JSON.parse(shown.stdout).strategyStatus, 'draft');
   assert.deepEqual(await tree(h.home), before);
 });

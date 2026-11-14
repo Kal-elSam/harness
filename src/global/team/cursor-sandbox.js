@@ -46,7 +46,7 @@ import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 
 const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
-const DEFAULT_TIMEOUT_MS = 180_000;
+const DEFAULT_TIMEOUT_MS = 600_000;
 
 const SAFE_ENV_KEYS = Object.freeze([
   "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
@@ -190,7 +190,7 @@ export async function runCursorSandboxedBootstrap({
       }
       let stdout = "";
       let finished = false;
-      const timer = setTimeout(() => finish(unknown("sandboxed cursor-agent -p timed out")), timeoutMs);
+      const timer = setTimeout(() => finish({ ...unknown("sandboxed cursor-agent -p timed out"), code: "analyst_timeout", timeoutMs }), timeoutMs);
       function finish(res) {
         if (finished) return;
         finished = true;

@@ -146,7 +146,7 @@ export function createClaudeBootstrapAnalyzerAdapter({ modelId, projectRoot, dep
 
 const CURSOR_AUTO_IDS = new Set(["auto", "cursor:auto", "cursor-auto"]);
 const CURSOR_AUTO_CANONICAL = "cursor:auto";
-const CURSOR_ANALYZE_TIMEOUT_MS = 180_000;
+const CURSOR_ANALYZE_TIMEOUT_MS = 600_000;
 
 export function createCursorBootstrapAnalyzerAdapter({ modelId, projectRoot, deps = {} } = {}) {
   const listModels = deps.readCursorModels ?? defaultReadCursorModels;

@@ -49,7 +49,7 @@ const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 
 // Bootstrap Analysis is a real project investigation, not a quick
 // question — mirrors service.js's own BOOTSTRAP_ANALYST_TIMEOUT_MS.
-const DEFAULT_TIMEOUT_MS = 180_000;
+const DEFAULT_TIMEOUT_MS = 600_000;
 
 const SAFE_ENV_KEYS = Object.freeze([
   "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
@@ -277,7 +277,7 @@ export async function runCodexSandboxedBootstrap({
         const message = trimmed
           ? `sandboxed codex exec timed out after ${timeoutMs}ms\n${trimmed}`
           : `sandboxed codex exec timed out after ${timeoutMs}ms`;
-        finish(unknown(message));
+        finish({ ...unknown(message), code: "analyst_timeout", timeoutMs });
       }, timeoutMs);
       function finish(res) {
         if (finished) return;

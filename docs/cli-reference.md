@@ -21,7 +21,7 @@ Run these commands from your Git project (or add `--cwd /path/to/project`):
 
 ```bash
 kairo team analysts
-kairo team analyze --analyst MODEL [--goal "TEXT"] --yes
+kairo team analyze --analyst MODEL [--goal "TEXT"] [--timeout SECONDS] --yes
 kairo team approve --yes [--proposal ID]
 kairo team reject --proposal ID
 kairo team roles init --yes
@@ -37,7 +37,13 @@ unsupported provider executable. Current project-team policy permits Claude
 and Codex; Cursor and OpenCode Go drafts cannot currently be read back.
 
 Choose a model ID (or its row number from the current list):
-`kairo team analyze --analyst MODEL --yes`. If an ID appears on multiple providers,
+`kairo team analyze --analyst MODEL --yes`.
+The analyst time limit defaults to 600 seconds. Use `--timeout SECONDS` with an
+integer from 60 to 1800 to change it. Invalid limits fail before any analyst runs.
+A time limit failure returns `analyst_timeout` and numeric `timeoutMs` in JSON,
+with a retry command in the human message. Other failures without a specific
+next step show a redacted first-line `detail` (at most 300 characters) in text
+and JSON, never the later analyst transcript. If an ID appears on multiple providers,
 use the row number or `PROVIDER::MODEL`. Rows are ordered by provider/model identity,
 not quality or price; row numbers refer to the current inventory and may change.
 Without `--analyst`, a preview prints the list; `--yes` refuses and runs nothing.
