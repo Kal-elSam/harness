@@ -8,8 +8,9 @@ import { computeProposalId, strategyHash } from "../src/global/team/pending-team
 // the real approve path are REAL; only stores, eligibility and the process
 // launcher are in-memory fakes.
 
-const CODEX = { candidateKey: "codex::gpt-6-astra", adapterId: "codex", modelId: "gpt-6-astra", displayName: "GPT-6 Astra", accessMode: "automatic" };
-const CLAUDE = { candidateKey: "claude::claude-opus-5", adapterId: "claude", modelId: "claude-opus-5", displayName: "Claude Opus 5", accessMode: "automatic" };
+// Both assignments must remain non-frontier Builder resources across approval.
+const CODEX = { candidateKey: "codex::gpt-6.1-sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" };
+const CLAUDE = { candidateKey: "claude::claude-sonnet-5-5", adapterId: "claude", modelId: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5", accessMode: "automatic" };
 const entry = (model) => ({
   role: "Builder", model, fallback: null, decisionEvidence: null, assignmentSource: "recommended",
   recommendedAssignment: { model, fallback: null, decisionEvidence: null }, overrideEvidence: null

@@ -152,7 +152,7 @@ test("lost quota/availability on the assigned provider blocks execution instead 
 });
 
 test("an availability block with a real, currently-eligible persisted fallback routes to it automatically, naming what it replaced", () => {
-  const codexFallback = { candidateKey: "codex::astra", adapterId: "codex", modelId: "gpt-6-astra", displayName: "GPT-6 Astra", accessMode: "automatic" };
+  const codexFallback = { candidateKey: "codex::sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" };
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel(), fallback: codexFallback, assignmentSource: "recommended" }]);
   const route = resolveProjectRoute({
     role: "Builder", strategy,
@@ -167,12 +167,12 @@ test("an availability block with a real, currently-eligible persisted fallback r
   assert.equal(route.suggestedAlternative, null, "nothing left to confirm");
   assert.match(route.why, /temporarily unavailable/);
   assert.match(route.why, /window is limited/);
-  assert.match(route.why, /GPT-6 Astra/);
+  assert.match(route.why, /GPT-6\.1 Sol/);
   assert.match(route.why, /until the team is recovered/);
 });
 
 test("an entitlement block routes an entitled qualified fallback before waiting", () => {
-  const codexFallback = { candidateKey: "codex::astra", adapterId: "codex", modelId: "gpt-6-astra", displayName: "GPT-6 Astra", accessMode: "automatic" };
+  const codexFallback = { candidateKey: "codex::sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" };
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel(), fallback: codexFallback, assignmentSource: "recommended" }]);
   const route = resolveProjectRoute({
     role: "Builder", strategy,
@@ -264,14 +264,14 @@ test("missing eligibility argument defaults to blocking every provider, never as
 });
 
 test("REGRESSION: resolveProjectRoute blocks ACTIVE strategy when live modelEntitlement says denied, naming the real CLI reason", () => {
-  const strategy = activeStrategy([{ role: "Builder", model: claudeModel({ modelId: "claude-fable-5-1", displayName: "Claude Fable 5.1" }), assignmentSource: "recommended" }]);
+  const strategy = activeStrategy([{ role: "Builder", model: claudeModel({ modelId: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5" }), assignmentSource: "recommended" }]);
   const route = resolveProjectRoute({
     role: "Builder",
     strategy,
     eligibility: { claude: { ok: true } },
     modelEntitlement: {
       claude: {
-        "claude-fable-5-1": {
+        "claude-sonnet-5-5": {
           status: "denied",
           reason: "Credits required to use this model — upgrade your plan"
         }
@@ -279,7 +279,7 @@ test("REGRESSION: resolveProjectRoute blocks ACTIVE strategy when live modelEnti
     }
   });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
-  assert.equal(route.blockedAssignment.model.modelId, "claude-fable-5-1");
+  assert.equal(route.blockedAssignment.model.modelId, "claude-sonnet-5-5");
   assert.match(route.why, /Credits required to use this model/);
   assert.match(route.why, /not currently entitled/);
 });
@@ -321,27 +321,27 @@ test("empty modelEntitlement {} does not gate — keeps pre-entitlement callers 
 
 test("REGRESSION: a Claude model and a Cursor-proxied model sharing the same raw modelId never collide — each adapter's entitlement is independent", () => {
   // Cursor can proxy a model under the exact same id string Claude itself
-  // uses (e.g. "claude-fable-5-1"). A flat modelId -> entitlement map would
+  // uses (e.g. "claude-sonnet-5-5"). A flat modelId -> entitlement map would
   // let one adapter's entry silently overwrite the other's.
-  const strategy = activeStrategy([{ role: "Builder", model: claudeModel({ modelId: "claude-fable-5-1", displayName: "Claude Fable 5.1" }), assignmentSource: "recommended" }]);
+  const strategy = activeStrategy([{ role: "Builder", model: claudeModel({ modelId: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5" }), assignmentSource: "recommended" }]);
   const route = resolveProjectRoute({
     role: "Builder",
     strategy,
     eligibility: { claude: { ok: true } },
     modelEntitlement: {
-      claude: { "claude-fable-5-1": { status: "allowed", reason: null } },
-      cursor: { "claude-fable-5-1": { status: "denied", reason: "Other Models quota exhausted" } }
+      claude: { "claude-sonnet-5-5": { status: "allowed", reason: null } },
+      cursor: { "claude-sonnet-5-5": { status: "denied", reason: "Other Models quota exhausted" } }
     }
   });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED, "Cursor's denied entry for the same raw modelId must never block the real Claude assignment");
 });
 
 test("entitlement replacement requires fallback entitlement allowed/not_applicable (or missing key)", () => {
-  const codexFallback = { candidateKey: "codex::astra", adapterId: "codex", modelId: "gpt-6-astra", displayName: "GPT-6 Astra", accessMode: "automatic" };
+  const codexFallback = { candidateKey: "codex::sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" };
   const deniedClaudeFallback = claudeModel({ modelId: "claude-haiku-4-5", displayName: "Haiku" });
   const strategyDeniedFallback = activeStrategy([{
     role: "Builder",
-    model: claudeModel({ modelId: "claude-fable-5-1", displayName: "Fable" }),
+    model: claudeModel({ modelId: "claude-sonnet-5-5", displayName: "Sonnet" }),
     fallback: deniedClaudeFallback,
     assignmentSource: "recommended"
   }]);
@@ -351,7 +351,7 @@ test("entitlement replacement requires fallback entitlement allowed/not_applicab
     eligibility: { claude: { ok: true } },
     modelEntitlement: {
       claude: {
-        "claude-fable-5-1": { status: "denied", reason: "Credits required" },
+        "claude-sonnet-5-5": { status: "denied", reason: "Credits required" },
         "claude-haiku-4-5": { status: "denied", reason: "also denied" }
       }
     }
@@ -360,7 +360,7 @@ test("entitlement replacement requires fallback entitlement allowed/not_applicab
 
   const strategyCodexFallback = activeStrategy([{
     role: "Builder",
-    model: claudeModel({ modelId: "claude-fable-5-1", displayName: "Fable" }),
+    model: claudeModel({ modelId: "claude-sonnet-5-5", displayName: "Sonnet" }),
     fallback: codexFallback,
     assignmentSource: "recommended"
   }]);
@@ -369,12 +369,12 @@ test("entitlement replacement requires fallback entitlement allowed/not_applicab
     strategy: strategyCodexFallback,
     eligibility: { claude: { ok: true }, codex: { ok: true } },
     modelEntitlement: {
-      claude: { "claude-fable-5-1": { status: "denied", reason: "Credits required" } }
+      claude: { "claude-sonnet-5-5": { status: "denied", reason: "Credits required" } }
     }
   });
   // S1: an entitled cross-provider alternative executes instead of an avoidable WAIT.
   assert.equal(withCodex.decision, PROJECT_ROUTE_DECISION.ROUTED);
-  assert.equal(withCodex.model.modelId, "gpt-6-astra");
+  assert.equal(withCodex.model.modelId, "gpt-6.1-sol");
 });
 
 test("S4 legacy-keyed roleCapabilities passed to the router are normalized without mutating the caller", () => {

@@ -4,6 +4,7 @@ import { fixture } from './team-route-fixture.test.js';
 import { createConversationService } from '../src/global/team/service.js';
 import { readTeamRoute, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
+import { modelRoleCompatibility } from '../src/global/intelligence/role-registry.js';
 import { paceQuotaWindows, providersWithUnusedQuota } from '../src/global/intelligence/quota-pacing.js';
 
 const HOUR = 3600000;
@@ -18,7 +19,8 @@ async function route(t, { path, role, pacing, frontierOnly = false, provider, ma
     codingIndex, priceInputPerMTok: cost, priceOutputPerMTok: cost, utility
   });
   const assigned = model('claude', 'claude-haiku-5-5', 100, .1, 4);
-  const astra = model('codex', 'gpt-6-astra', 95, 10, 3, 60);
+  // Pin the authority-only fixture to the provider's highest known list-price level.
+  const astra = model('codex', 'gpt-6-astra', 95, 30, 3, 60);
   const terra = model('codex', 'gpt-5.6-terra', 90, 1, 2);
   // Codex needs a real standard band (Sol) now that a missing standard band steps down to light, not up to Astra (S6).
   const sol = model('codex', 'gpt-6.1-sol', 92, 3, 2.5);
@@ -29,6 +31,8 @@ async function route(t, { path, role, pacing, frontierOnly = false, provider, ma
     sol.codingIndex = 57;
   }
   const models = [assigned, astra, terra, sol, ...(frontierOnly ? [luna] : [])];
+  assert.deepEqual(modelRoleCompatibility(astra, 'Builder', models), { compatible: false, reason: 'frontier_labor' });
+  assert.equal(modelRoleCompatibility(sol, role, models).compatible, true);
   const strategy = { ...f.strategy, roleCapabilities: { [role]: { required: ['coding'], optional: [] } },
     projectTeam: [{ role, model: assigned, assignmentSource: 'recommended' }] };
   await writeProjectStrategy(f.home, f.cwd, strategy);
