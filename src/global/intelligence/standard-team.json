@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "version": "2026.11.14",
+  "version": "2026.11.14.price-position.1",
   "generatedAt": "2026-11-14T15:44:00.175Z",
   "source": "Kairo maintainers",
   "roles": {
@@ -64,14 +64,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-opus-4-6"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
       }
     ],
     "Architect": [
@@ -140,6 +132,14 @@
         "modelId": "claude-opus-4-8"
       },
       {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
         "adapterId": "codex",
         "modelId": "gpt-6-astra"
       },
@@ -150,14 +150,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-fable-5"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-haiku-4-5"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-haiku-4-5-20251001"
       }
     ],
     "Builder": [
@@ -196,14 +188,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-opus-4-8"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
       },
       {
         "adapterId": "claude",
@@ -266,14 +250,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-opus-4-8"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
       },
       {
         "adapterId": "claude",
@@ -350,14 +326,6 @@
         "modelId": "claude-opus-4-6"
       },
       {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
-      },
-      {
         "adapterId": "codex",
         "modelId": "gpt-6-luna"
       },
@@ -424,18 +392,6 @@
         "modelId": "claude-sonnet-4-6"
       },
       {
-        "adapterId": "codex",
-        "modelId": "gpt-6-astra"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
-      },
-      {
         "adapterId": "claude",
         "modelId": "claude-haiku-4-5"
       },
@@ -454,6 +410,18 @@
       {
         "adapterId": "codex",
         "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-astra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
       }
     ],
     "Debugger (diagnosis)": [
@@ -605,18 +573,6 @@
       },
       {
         "adapterId": "codex",
-        "modelId": "gpt-6-astra"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
-      },
-      {
-        "adapterId": "codex",
         "modelId": "gpt-6-luna"
       },
       {
@@ -626,6 +582,18 @@
       {
         "adapterId": "codex",
         "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-astra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
       }
     ],
     "Frontend Builder": [
@@ -664,14 +632,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-opus-4-8"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
       },
       {
         "adapterId": "claude",
@@ -734,14 +694,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-opus-4-8"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
       },
       {
         "adapterId": "claude",
@@ -834,6 +786,14 @@
         "modelId": "claude-opus-4-8"
       },
       {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-haiku-4-5-20251001"
+      },
+      {
         "adapterId": "codex",
         "modelId": "gpt-6-astra"
       },
@@ -844,14 +804,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-fable-5"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-haiku-4-5"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-haiku-4-5-20251001"
       }
     ],
     "Security Reviewer": [
@@ -908,18 +860,6 @@
         "modelId": "claude-sonnet-4-6"
       },
       {
-        "adapterId": "codex",
-        "modelId": "gpt-6-astra"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
-      },
-      {
         "adapterId": "claude",
         "modelId": "claude-haiku-4-5"
       },
@@ -938,6 +878,18 @@
       {
         "adapterId": "codex",
         "modelId": "gpt-6-sol"
+      },
+      {
+        "adapterId": "codex",
+        "modelId": "gpt-6-astra"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5-1"
+      },
+      {
+        "adapterId": "claude",
+        "modelId": "claude-fable-5"
       }
     ],
     "DevOps": [
@@ -1000,14 +952,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-opus-4-8"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
       }
     ],
     "Verifier": [
@@ -1135,14 +1079,6 @@
       },
       {
         "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
-      },
-      {
-        "adapterId": "claude",
         "modelId": "claude-haiku-4-5"
       },
       {
@@ -1226,14 +1162,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-opus-5"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
       }
     ],
     "Deliverer": [
@@ -1296,14 +1224,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-opus-5"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
       }
     ],
     "Technical Lead": [
@@ -1358,14 +1278,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-sonnet-4-6"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
       },
       {
         "adapterId": "claude",
@@ -1427,14 +1339,6 @@
       },
       {
         "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
-      },
-      {
-        "adapterId": "claude",
         "modelId": "claude-haiku-4-5"
       },
       {
@@ -1486,14 +1390,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-sonnet-4-6"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
       },
       {
         "adapterId": "claude",
@@ -1566,14 +1462,6 @@
         "modelId": "claude-opus-4-6"
       },
       {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
-      },
-      {
         "adapterId": "codex",
         "modelId": "gpt-6-luna"
       },
@@ -1589,19 +1477,7 @@
     "Frontier Authority": [
       {
         "adapterId": "codex",
-        "modelId": "gpt-6.1-sol"
-      },
-      {
-        "adapterId": "codex",
         "modelId": "gpt-6-astra"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-sonnet-5-5"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-opus-5-5"
       }
     ],
     "Delivery Coordinator": [
@@ -1656,14 +1532,6 @@
       {
         "adapterId": "claude",
         "modelId": "claude-sonnet-4-6"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5-1"
-      },
-      {
-        "adapterId": "claude",
-        "modelId": "claude-fable-5"
       },
       {
         "adapterId": "claude",

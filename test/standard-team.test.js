@@ -100,7 +100,7 @@ for (const [name, build] of Object.entries(builders)) {
   });
 
   test(`${name}: the cross-provider rule, the frontier restriction and the model cap hold for standard seats`, () => {
-    const frontier = scored("claude", "c-frontier", { intelligenceIndex: 100 });
+    const frontier = scored("claude", "c-frontier", { intelligenceIndex: 100, priceInputPerMTok: 100, priceOutputPerMTok: 100 });
     const listWithFrontier = list({ Builder: [ref("claude", "c-frontier"), ref("claude", "c1")], Reviewer: [ref("claude", "c2"), ref("codex", "x2")] });
     const team = build([frontier, ...pool], listWithFrontier, caps);
     assert.equal(seatFor(team, "Builder").primary.modelId, "c1", "a frontier model never takes a labor seat");
@@ -221,7 +221,7 @@ test("a newer list version changes the next rebuild and never an already approve
   await writeProjectStrategy(h.home, h.root, { ...first, status: "active", approvedAt: "2026-11-14T00:00:00.000Z" });
   const before = JSON.stringify(await readProjectStrategy(h.home, h.root));
   const lines = [];
-  for (const json of [true, false]) await runTeamCli({ teamAction: "show", cwd: h.root, json }, { homeDir: h.home, getService: () => h.service, log: text => lines.push(text) });
+  for (const json of [true, false]) await runTeamCli({ teamAction: "show", cwd: h.root, json }, { homeDir: h.home, getService: () => h.service, env: {}, log: text => lines.push(text) });
   assert.equal(JSON.stringify(await readProjectStrategy(h.home, h.root)), before);
   const stored = await readProjectStrategy(h.home, h.root);
   assert.equal(stored.projectTeam.find(seat => seat.role === "Builder").standard.version, "2026.11.14");
@@ -254,7 +254,7 @@ test("approval through the service accepts a team with a standard seat, shows it
     const before = process.exitCode;
     try {
       process.exitCode = 0;
-      const result = await runTeamCli({ teamAction, cwd: h.root, ...extra }, { homeDir: h.home, getService: () => h.service, log: text => lines.push(text) });
+      const result = await runTeamCli({ teamAction, cwd: h.root, ...extra }, { homeDir: h.home, getService: () => h.service, env: {}, log: text => lines.push(text) });
       return { result, output: lines.at(-1), exitCode: process.exitCode };
     } finally { process.exitCode = before; }
   };
@@ -265,6 +265,7 @@ test("approval through the service accepts a team with a standard seat, shows it
   await writeProjectStrategy(h.home, h.root, { ...stored, projectTeam: stored.projectTeam.map((entry, index) => index === 0 ? { ...entry, standard: marker } : entry) });
   const standardRole = stored.projectTeam[0].role;
   const shown = await run("show", { json: true });
+  assert.ok(shown.result.team, JSON.stringify(shown.result));
   const row = shown.result.team.find(entry => entry.role === standardRole);
   assert.match(row.status, /\(standard, provisional\)/);
   assert.deepEqual(row.standard, marker);

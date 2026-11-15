@@ -179,8 +179,8 @@
    "terminalBenchV4": null,
    "tau2": null,
    "tauBanking": null,
-   "priceInputPerMTok": 1,
-   "priceOutputPerMTok": 4,
+   "priceInputPerMTok": 20,
+   "priceOutputPerMTok": 100,
    "outputTokensPerSecond": null
   }
  ]

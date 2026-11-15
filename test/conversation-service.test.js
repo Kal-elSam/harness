@@ -1196,7 +1196,7 @@ test("snapshot excludes a provider from FIT once its real quota is exhausted, ev
     inspectEngramIntegration: () => ({ status: "configured" }),
     readCodexUsage: async () => null,
     readClaudeUsage: async () => ({ primary: { remainingPercent: 2 } }), // nearly exhausted
-    readCodexModels: async () => ({ status: "measured", models: [{ id: "gpt-6-astra", displayName: "GPT-6 Astra" }] }),
+    readCodexModels: async () => ({ status: "measured", models: [{ id: "gpt-6.1-sol", displayName: "GPT-6.1 Sol" }] }),
     readClaudeModels: () => ({ status: "documented", models: [{ id: "claude-opus-5" }] }),
     readOpenCodeModels: async () => ({ status: "measured", models: [] }),
     readCursorModels: async () => ({ status: "measured", models: [] }),
@@ -1204,8 +1204,8 @@ test("snapshot excludes a provider from FIT once its real quota is exhausted, ev
       status: "live", source: "artificial-analysis api v2 (data/llms/models)", age: "<1h",
       models: [
         // Claude objectively wins on every real metric, but its quota is exhausted.
-        // S3: Explorer is labor, so the winner's II stays under the frozen frontier cutoff (54.5); gpqa/hle/coding carry the gap.
-        { slug: "gpt-6-astra", name: "GPT-6 Astra", intelligenceIndex: 30, codingIndex: 30, gpqa: .3, hle: .3, mathIndex: null },
+        // S9: the fallback is a mid-price catalog resource, eligible for labor even without index evidence.
+        { slug: "gpt-6.1-sol", name: "GPT-6.1 Sol", intelligenceIndex: 30, codingIndex: 30, gpqa: .3, hle: .3, mathIndex: null },
         { slug: "claude-opus-5", name: "Claude Opus 5", intelligenceIndex: 50, codingIndex: 99, gpqa: .99, hle: .99, mathIndex: null }
       ]
     }),
@@ -1503,7 +1503,7 @@ test("snapshot deduplicates in-flight Codex usage probes and honors its TTL", as
 // `modelIntelligence.eligibility` without driving the real provider-probe
 // pipeline.
 
-const AUTOMATIC_MODEL = { candidateKey: "codex::gpt-6-astra", adapterId: "codex", modelId: "gpt-6-astra", displayName: "GPT-6 Astra", accessMode: "automatic" };
+const AUTOMATIC_MODEL = { candidateKey: "codex::gpt-6.1-sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" };
 const MANUAL_MODEL = { candidateKey: "opencode-go::go-model", adapterId: "opencode-go", modelId: "go-model", displayName: "GLM Go Model", accessMode: "manual" };
 const ALTERNATIVE_MODEL = { candidateKey: "claude::claude-opus-5", adapterId: "claude", modelId: "claude-opus-5", displayName: "Claude Opus 5", accessMode: "automatic" };
 
@@ -1539,7 +1539,7 @@ function serviceWithEligibility(overrides, eligibility, modelEntitlement = null)
 // The assigned Codex model is not entitled (unverified), while every
 // provider is available: the one block where a fallback is still only
 // suggested and must be confirmed.
-const CODEX_UNVERIFIED = { codex: { "gpt-6-astra": { status: "unverified", reason: "probe timed out" } } };
+const CODEX_UNVERIFIED = { codex: { "gpt-6.1-sol": { status: "unverified", reason: "probe timed out" } } };
 
 test("planExecution({role}) calls resolveProjectRoute and never the legacy classifier, returning a ROUTED ProjectExecutionPreview with a confirmable target", async () => {
   const record = { status: {}, taskMarkdown: "irrelevant text — role decides, never text", planMarkdown: "# Plan" };
@@ -1553,11 +1553,11 @@ test("planExecution({role}) calls resolveProjectRoute and never the legacy class
   assert.equal(preview.decision, "ROUTED");
   assert.equal(preview.role, "Builder");
   assert.equal(preview.provider, "codex");
-  assert.equal(preview.model, "gpt-6-astra");
+  assert.equal(preview.model, "gpt-6.1-sol");
   assert.equal(preview.modelRef, AUTOMATIC_MODEL);
   assert.equal(preview.strategyFingerprint, "fp-1");
   assert.deepEqual(preview.confirmationTarget, {
-    role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: "codex::gpt-6-astra"
+    role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: "codex::gpt-6.1-sol"
   });
   assert.equal(preview.taskPrompt, null, "a ROUTED preview never needs a copy-paste task prompt — executePlan builds the real task text itself when it actually launches");
 });
@@ -1676,7 +1676,7 @@ test("executePlan rejects a confirmationTarget whose candidate no longer matches
   await assert.rejects(
     () => service.executePlan({
       cwd: "/repo", taskId: "task-id",
-      confirmationTarget: { role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: "codex::gpt-6-astra" }
+      confirmationTarget: { role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: "codex::gpt-6.1-sol" }
     }),
     /project team state changed/
   );
@@ -1697,7 +1697,7 @@ test("executePlan rejects a confirmationTarget whose strategyFingerprint is stal
   await assert.rejects(
     () => service.executePlan({
       cwd: "/repo", taskId: "task-id",
-      confirmationTarget: { role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: "codex::gpt-6-astra" }
+      confirmationTarget: { role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: "codex::gpt-6.1-sol" }
     }),
     /project team state changed/
   );
@@ -1717,12 +1717,12 @@ test("executePlan with a matching confirmationTarget revalidates, reserves, and 
     readProjectStrategy: async () => strategy,
     startRun: async (input) => {
       assert.equal(input.agentId, "codex");
-      assert.equal(input.model, "gpt-6-astra");
+      assert.equal(input.model, "gpt-6.1-sol");
       return { metadata: { state: "starting", startedAt: "now", updatedAt: "now" } };
     }
   }, { codex: { ok: true } });
 
-  const confirmationTarget = { role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: "codex::gpt-6-astra" };
+  const confirmationTarget = { role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: "codex::gpt-6.1-sol" };
   const first = await service.executePlan({ cwd: "/repo", taskId: "task-id", confirmationTarget });
   const retry = await service.executePlan({ cwd: "/repo", taskId: "task-id", confirmationTarget });
   assert.equal(first.execution.provider, "codex");
@@ -2418,13 +2418,13 @@ function telemetryService(readAgentSessionTelemetry, extra = {}) {
     inspectEngramIntegration: () => ({ status: "configured" }),
     readCodexUsage: async () => null,
     readClaudeUsage: async () => null,
-    readCodexModels: async () => ({ status: "measured", models: [{ id: "gpt-6-astra", displayName: "GPT-6 Astra" }] }),
+    readCodexModels: async () => ({ status: "measured", models: [{ id: "gpt-6.1-sol", displayName: "GPT-6.1 Sol" }] }),
     readClaudeModels: () => ({ status: "documented", models: [] }),
     readOpenCodeModels: async () => ({ status: "measured", models: [] }),
     readCursorModels: async () => ({ status: "measured", models: [] }),
     readArtificialAnalysisModels: async () => ({
       status: "live", source: "test", age: "<1h",
-      models: [{ slug: "gpt-6-astra", name: "GPT-6 Astra", intelligenceIndex: 52.8, codingIndex: 76.9, mathIndex: null, priceInputPerMTok: 2, priceOutputPerMTok: 10 }]
+      models: [{ slug: "gpt-6.1-sol", name: "GPT-6.1 Sol", intelligenceIndex: 52.8, codingIndex: 76.9, mathIndex: null, priceInputPerMTok: 2, priceOutputPerMTok: 10 }]
     }),
     readHuggingFaceLeaderboard: async () => ({ status: "unknown", source: null, fetchedAt: null, age: null, entries: [], error: "not mocked" }),
     listRunRecords: async () => [],
@@ -2436,12 +2436,12 @@ function telemetryService(readAgentSessionTelemetry, extra = {}) {
 test("snapshot builds roleTelemetry from injected session telemetry and caches the read", async () => {
   let reads = 0;
   const record = i => ({
-    source: "codex-rollout", provider: "codex", model: "gpt-6-astra", role: "Builder",
+    source: "codex-rollout", provider: "codex", model: "gpt-6.1-sol", role: "Builder",
     completedAt: "2026-10-19T00:00:00Z", outcome: "completed", tokens: { input: 1_000_000 + i, output: 100_000, total: 1_100_000 + i }
   });
   const service = telemetryService(async () => { reads += 1; return { records: Array.from({ length: 5 }, (_, i) => record(i)), skipped: 0, linked: 0, ambiguous: 0 }; });
   const first = await service.snapshot({ cwd: "/repo" });
-  const entry = first.modelIntelligence.roleTelemetry.roles.Builder.get("codex::gpt-6-astra");
+  const entry = first.modelIntelligence.roleTelemetry.roles.Builder.get("codex::gpt-6.1-sol");
   assert.equal(entry.runs, 5);
   assert.equal(entry.medianCostUsd, 1_000_002 * 2 / 1e6 + 100_000 * 10 / 1e6);
   await service.snapshot({ cwd: "/repo" });
@@ -2466,7 +2466,7 @@ test("a slow session telemetry read never blocks the snapshot", async () => {
 test("C7c correction: rejected telemetry refresh retains the last-good snapshot after TTL", async () => {
   let reads = 0;
   const records = Array.from({ length: 5 }, () => ({
-    source: "codex-rollout", provider: "codex", model: "gpt-6-astra", role: "Builder",
+    source: "codex-rollout", provider: "codex", model: "gpt-6.1-sol", role: "Builder",
     completedAt: "2026-10-19T00:00:00Z", outcome: "completed",
     tokens: { input: 1000, output: 100, total: 1100 }
   }));
@@ -2476,7 +2476,7 @@ test("C7c correction: rejected telemetry refresh retains the last-good snapshot 
     return { records, skipped: 0 };
   }, { sessionTelemetryTtlMs: 1 });
   const first = await service.snapshot({ cwd: "/repo" });
-  assert.equal(first.modelIntelligence.roleTelemetry.roles.Builder.get("codex::gpt-6-astra").runs, 5);
+  assert.equal(first.modelIntelligence.roleTelemetry.roles.Builder.get("codex::gpt-6.1-sol").runs, 5);
   await new Promise(resolve => setTimeout(resolve, 10));
   const refreshed = await service.snapshot({ cwd: "/repo" });
   assert.equal(reads, 2);

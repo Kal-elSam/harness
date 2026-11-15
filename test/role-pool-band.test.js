@@ -81,10 +81,9 @@ test("pool builder: capability-qualified models remain eligible regardless of ro
   assert.ok(codexOf(qualifiedRolePool({ role: "Reviewer", ...w }).pool).includes("gpt-6-astra"));
   const planner = qualifiedRolePool({ role: "Planner", ...w });
   assert.ok(codexOf(planner.pool).includes("gpt-6-astra"));
-  // This dated snapshot has Astra at II 52.7, below the fixed frontier cutoff.
-  // Neither its price nor its name can forbid it from read-only labor.
+  // S9: even below the old index cutoff, the top catalog price cannot execute labor.
   assert.deepEqual(codexOf(qualifiedRolePool({ role: "Explorer", ...w }).pool), [
-    "gpt-5.4", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra"
+    "gpt-5.4", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra"
   ]);
 });
 
@@ -201,8 +200,7 @@ for (const role of buildRoles) {
     assert.match(result.why, /Frontier AA capability models cannot perform labor roles/);
   });
   test(`B4 ${role} exposes frontier exclusions to launch adapters`, () => {
-    // Prices alone cannot identify frontier models. Supply synthetic AA evidence
-    // without changing either the price-band helper fixtures or the dated snapshot.
+    // S9: the known higher-priced generation makes this catalog's former index-frontier resource non-frontier.
     const models = CATALOG.map(model => ({ ...model, accessMode: 'automatic',
       intelligenceIndex: [astra.modelId, opus.modelId].includes(model.modelId) ? 60 : 50 }));
     const result = resolveProjectRoute({ role, models,
@@ -210,8 +208,7 @@ for (const role of buildRoles) {
       eligibility: { claude: { ok: true }, codex: { ok: true } } });
     assert.equal(result.decision, 'ROUTED');
     assert.deepEqual(result.priceBandExclusions, [
-      { provider: 'codex', modelId: astra.modelId },
-      { provider: 'claude', modelId: opus.modelId }
+      { provider: 'codex', modelId: astra.modelId }
     ]);
   });
 }

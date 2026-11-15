@@ -1,4 +1,4 @@
-// Synthetic AA indices straddle the fixed capability frontier; prices do not classify roles.
+// Synthetic catalog prices straddle the provider frontier; indices do not classify priced resources.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
@@ -20,7 +20,7 @@ import { writeProjectStrategy } from '../src/global/team/project-strategy-store.
 import { runTeamCli } from '../src/global/team/team-cli.js';
 
 const eligibility = { codex: { ok: true }, claude: { ok: true } };
-const models = ['codex', 'claude'].flatMap(adapterId => [1, 4, 10].map((price, index) => ({
+const models = ['codex', 'claude'].flatMap(adapterId => [1, 4, 100].map((price, index) => ({
   adapterId, modelId: `${adapterId}-${index}`, displayName: `${adapterId}-${index}`, accessMode: 'automatic',
   intelligenceIndex: [40, 50, 60][index], codingIndex: 90 + index,
   gpqa: .80 + index * .03, hle: .70 + index * .03,

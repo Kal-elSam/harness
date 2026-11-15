@@ -1286,19 +1286,19 @@ test("Explorer's reasoning requirement is satisfied by the real ingestHuggingFac
   assert.equal(explorer.primary.adapterId, "opencode-go", "real hle evidence from the actual production Hugging Face ingestion pipeline must decide this, not just AA's tied intelligence");
 });
 
-test("bestModelPerRoleGlobal (BEST FIT GLOBAL) never cedes a role for portfolio diversity — Astra keeps winning every role it's the real leader for, unlike buildAiTeam's coordinated PROJECT TEAM", () => {
-  // Astra is the real capability leader across every technical role here,
+test("bestModelPerRoleGlobal (BEST FIT GLOBAL) never cedes a role for portfolio diversity — the mid-price leader keeps winning every role it's the real leader for, unlike buildAiTeam's coordinated PROJECT TEAM", () => {
+  // the mid-price leader is the real capability leader across every technical role here,
   // with Muse Spark a real NEAR-equivalent alternative (within the 8%
   // band) — close enough that buildAiTeam's own portfolio coordination
-  // forces Astra to cede a 3rd role to Muse under its 2-role concentration
+  // forces the mid-price leader to cede a 3rd role to Muse under its 2-role concentration
   // limit (never a decisive-override, since the gap isn't decisive). BEST
-  // FIT GLOBAL, with no such coordination, must keep Astra everywhere.
+  // FIT GLOBAL, with no such coordination, must keep the mid-price leader everywhere.
   const aa = [
-    { slug: "gpt-6-astra", name: "GPT-6 Astra", intelligenceIndex: 45, gpqa: 0.9, hle: 0.9, codingIndex: 90, mathIndex: null, terminalBenchV2: 0.90 },
+    { slug: "gpt-6.1-sol", name: "GPT-6.1 Sol", intelligenceIndex: 45, gpqa: 0.9, hle: 0.9, codingIndex: 90, mathIndex: null, terminalBenchV2: 0.90 },
     { slug: "muse-spark", name: "Muse Spark", intelligenceIndex: 42.5, gpqa: 0.85, hle: 0.85, codingIndex: 85, mathIndex: null, terminalBenchV2: 0.85 }
   ];
   const scored = scoreAvailableModels([
-    { adapterId: "codex", models: [{ id: "gpt-6-astra" }] },
+    { adapterId: "codex", models: [{ id: "gpt-6.1-sol" }] },
     { adapterId: "opencode-go", models: [{ id: "muse-spark" }] }
   ], aa);
   const eligibility = { codex: { ok: true }, "opencode-go": { ok: true } };
@@ -1311,7 +1311,7 @@ test("bestModelPerRoleGlobal (BEST FIT GLOBAL) never cedes a role for portfolio 
   const technicalRoles = ["Explorer", "Architect", "Builder", "Debugger (fix)", "Test Runner", "Reviewer"];
   const globalByRole = Object.fromEntries(global.map((t) => [t.role, t]));
   for (const role of technicalRoles) {
-    assert.equal(globalByRole[role]?.primary?.adapterId, "codex", `BEST FIT GLOBAL must keep Astra for ${role} — no portfolio coordination applies here`);
+    assert.equal(globalByRole[role]?.primary?.adapterId, "codex", `BEST FIT GLOBAL must keep the mid-price leader for ${role} — no portfolio coordination applies here`);
     assert.equal(globalByRole[role]?.reason, null, "a clean, uncoordinated global leader needs no diversity/concentration explanation");
   }
 });
@@ -1633,8 +1633,17 @@ const c13Capacity = (claude = 80) => ({
   claude: { quotaRemainingPercent: claude }, codex: { quotaRemainingPercent: 80 }
 });
 
-test("S25 live Claude-only diagnosis keeps strong evidence without borrowing it for fix execution", () => {
-  const { models, registry } = c13LivePool();
+// Captured capability evidence with explicit synthetic top-price analysis resources.
+// S9 repin: these safety tests require frontier resources, not high index alone.
+function frontierAnalysisPool() {
+  const pool = c13LivePool();
+  return { ...pool, models: pool.models.map(model => model.adapterId === "claude"
+    && ["claude-opus-5-5", "claude-sonnet-5-5"].includes(model.modelId)
+    ? { ...model, priceInputPerMTok: 100, priceOutputPerMTok: 100 } : model) };
+}
+
+test("S25 captured Claude-only diagnosis keeps strong evidence without borrowing it for fix execution", () => {
+  const { models, registry } = frontierAnalysisPool();
   for (const build of [buildAiTeam, buildEfficientTeam]) {
     const options = { providerCapacity: c13Capacity(), teamProviders: ["claude"] };
     const team = build === buildAiTeam
@@ -1663,8 +1672,8 @@ test("S25 live Claude-only diagnosis keeps strong evidence without borrowing it 
   }
 });
 
-test("S25 live Claude-only diagnosis with the standard team off still invents no Debugger (fix) worker", () => {
-  const { models, registry } = c13LivePool();
+test("S25 captured Claude-only diagnosis with the standard team off still invents no Debugger (fix) worker", () => {
+  const { models, registry } = frontierAnalysisPool();
   for (const build of [buildAiTeam, buildEfficientTeam]) {
     const options = { providerCapacity: c13Capacity(), teamProviders: ["claude"], standardTeam: null };
     const team = build === buildAiTeam
@@ -1812,15 +1821,15 @@ const liveReserveCapacity = (codex5h = 8) => ({
     { kind: "Current session", remainingPercent: 31, resetsInMs: 9706322, timeLeftFraction: .539, paceFactor: .575 },
     { kind: "Current week (all models)", remainingPercent: 19, resetsInMs: 142906322, timeLeftFraction: .236, paceFactor: .804 }] }
 });
-const liveReserveTeam = (build, providerCapacity) => {
-  const { models, registry } = c13LivePool();
+const liveReserveTeam = (build, providerCapacity, pool = c13LivePool()) => {
+  const { models, registry } = pool;
   const eligibility = { claude: { ok: true }, codex: { ok: true } };
   return build === buildAiTeam ? build(models, eligibility, registry, undefined, { providerCapacity })
     : build(models, eligibility, registry, { providerCapacity });
 };
 for (const build of [buildAiTeam, buildEfficientTeam]) {
   test(`S23 live ${build.name}: analysis roles leave a provider below the reserve for thin-evidence peers above it`, () => {
-    const team = liveReserveTeam(build, liveReserveCapacity());
+    const team = liveReserveTeam(build, liveReserveCapacity(), frontierAnalysisPool());
     for (const role of ["Architect", "Debugger (diagnosis)"]) {
       const entry = team.find(entry => entry.role === role);
       assert.equal(entry.primary?.adapterId, "claude", `${role} stayed on ${entry.primary?.modelId}: ${entry.reason}`);

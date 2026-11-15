@@ -1,4 +1,4 @@
-// Frozen AA reference: current first-party generalist coding families from
+// Frozen AA fallback reference: current first-party generalist coding families from
 // OpenAI, Anthropic and Google, one default/highest-effort catalog identity per
 // family. Includes providers absent from the configured team. No quota, price,
 // entitlement, or live catalog determines membership. Updating the cohort or
@@ -63,10 +63,72 @@ export const FRONTIER_REFERENCE = Object.freeze({
 const values = FRONTIER_REFERENCE.pool.map(row => row.intelligenceIndex).sort((a, b) => a - b);
 export const FRONTIER_CUTOFF = values[Math.ceil(values.length * FRONTIER_REFERENCE.quantile) - 1];
 
-/** Classify normalized AA intelligence evidence, never a price or a model name. */
-export function frontierEvidence(model) {
+/** Frozen index fallback for providers/resources without any catalog price. */
+export function indexFrontierEvidence(model) {
   const value = model?.intelligenceIndex;
   const verified = model?.evidenceStatus !== "unscored" && Number.isFinite(value) && value >= 0;
   return { version: FRONTIER_REFERENCE.version, cutoff: FRONTIER_CUTOFF,
     status: verified ? (value >= FRONTIER_CUTOFF ? "frontier" : "non_frontier") : "capability_unverified" };
+}
+
+
+// Versioned catalog data, not classification rules. Superseded generations retain
+// their own price level. Catalog rows override matching reference rows; access and
+// enabled-model filters must never redefine the provider's known price levels.
+export const FRONTIER_PRICE_REFERENCE = Object.freeze({
+  version: "provider-list-price-2026-11-14/v1",
+  metric: "inputPlusOutputPerMTok",
+  source: "Catalog list prices captured for the 2026-11-14 T9 replay",
+  providers: Object.freeze({
+    claude: Object.freeze([
+      ["claude-fable-5-1", 60], ["claude-fable-5", 60],
+      ["claude-opus-5-5", 24], ["claude-sonnet-5-5", 12],
+      ["claude-haiku-4-5", 6], ["claude-haiku-5-5", 0.6]
+    ].map(Object.freeze)),
+    codex: Object.freeze([
+      ["gpt-6-astra", 60], ["gpt-6.1-sol", 12],
+      ["gpt-6.1-terra", 6], ["gpt-6-luna", 0.6]
+    ].map(Object.freeze))
+  })
+});
+const validPrice = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
+// Shared with price-tier.js without importing its role-registry dependency.
+export function listPriceOf(model) {
+  if (!validPrice(model?.priceInputPerMTok) || !validPrice(model?.priceOutputPerMTok)) return null;
+  const total = model.priceInputPerMTok + model.priceOutputPerMTok;
+  return Number.isFinite(total) ? total : null;
+}
+const priceIdentity = id => String(id ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+/** S9: provider-relative catalog list price, not a general intelligence index. */
+export function frontierEvidence(model, catalog = []) {
+  const reference = new Map(FRONTIER_PRICE_REFERENCE.providers[model?.adapterId] ?? []);
+  const normalizedReference = new Map([...reference].map(([id, price]) => [priceIdentity(id), price]));
+  const prices = new Map();
+  const normalizedPrices = new Map();
+  // Levels belong to observations, not identity keys: normalization must never
+  // erase a distinct resource's price or a level retained by the shipped table.
+  const levels = new Set(reference.values());
+  // The caller supplies the full catalog, not the enabled pool. Keep unpriced
+  // catalog rows backed by the reference rather than dropping their generations.
+  for (const row of Array.isArray(catalog) ? catalog : []) {
+    const price = listPriceOf(row);
+    if (row.adapterId === model?.adapterId && price != null) {
+      prices.set(row.modelId, price);
+      normalizedPrices.set(priceIdentity(row.modelId), price);
+      levels.add(price);
+    }
+  }
+  const identity = priceIdentity(model?.modelId);
+  const undatedId = String(model?.modelId ?? "").replace(/-\d{8}$/, "");
+  const undatedIdentity = priceIdentity(undatedId);
+  const price = prices.get(model?.modelId) ?? listPriceOf(model) ?? normalizedPrices.get(identity)
+    ?? prices.get(undatedId) ?? normalizedPrices.get(undatedIdentity)
+    ?? reference.get(model?.modelId) ?? normalizedReference.get(identity)
+    ?? reference.get(undatedId) ?? normalizedReference.get(undatedIdentity) ?? null;
+  if (price == null) return indexFrontierEvidence(model);
+  levels.add(price);
+  const cutoff = levels.size > 1 ? Math.max(...levels) : null;
+  return { version: FRONTIER_PRICE_REFERENCE.version, cutoff, price,
+    status: cutoff != null && price === cutoff ? "frontier" : "non_frontier" };
 }

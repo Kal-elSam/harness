@@ -83,7 +83,7 @@ import { loadProjectRoleCatalog } from "../intelligence/role-catalog.js";
 import { builderQuotaPool } from "../intelligence/price-tier.js";
 import { providersWithUnusedQuota } from "../intelligence/quota-pacing.js";
 import { roleTier } from "../intelligence/role-demand.js";
-import { ROLE_REGISTRY, isModelCompatibleWithRole, modelRoleCompatibility, withRoleCatalog, currentRegistry, reconcileCatalogRoles, stripReapprovalMarkers } from "../intelligence/role-registry.js";
+import { ROLE_REGISTRY, tierReapprovalDocument, isModelCompatibleWithRole, modelRoleCompatibility, withRoleCatalog, currentRegistry, reconcileCatalogRoles, stripReapprovalMarkers } from "../intelligence/role-registry.js";
 import { probeGentle } from "../observability/gentle-probe.js";
 import { buildRoleTelemetry, kairoRunToTelemetryRecord } from "../intelligence/role-telemetry.js";
 import {
@@ -1637,6 +1637,8 @@ export function createConversationService(deps = {}) {
           (Array.isArray(models) ? models : []).map(() => ({ adapterId }))));
         // Publish only complete refreshed inputs for an approved team. Keep
         // selection and gate policy shared with routeProjectExecution (T3).
+        result.projectStrategy = withRoleCatalog(loadProjectRoleCatalogImpl({ projectRoot }),
+          () => tierReapprovalDocument(projectStrategyResult, modelEvidenceCatalogFor(result.modelIntelligence)));
         if (projectStrategyResult?.status === "active" && projectStrategyResult.approvedAt) {
           try {
             await (deps.writeRoutingInputCache ?? writeRoutingInputCache)(homeDir, projectRoot, routingCacheInputs({ strategy: projectStrategyResult, teamSelectionPool, eligibility, registry,
@@ -1712,6 +1714,8 @@ export function createConversationService(deps = {}) {
         };
       }
       return runStructuralReform({
+        migrationModels: modelEvidenceCatalogFor(intelligence),
+        roleCatalog: loadProjectRoleCatalogImpl({ projectRoot }),
         readStrategy: () => readProjectStrategyImpl(homeDir, projectRoot),
         writeStrategy: (strategy) => writeProjectStrategyImpl(homeDir, projectRoot, strategy),
         readLog: () => readTeamReformImpl(homeDir, projectRoot),

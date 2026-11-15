@@ -5,6 +5,10 @@
 //   node scripts/build-standard-team.mjs --aa <model-intelligence.json> --openrouter <benchmarks.json>
 //        [--catalog <catalog.json>] [--version <id>] [--generated-at <ISO date>] [--write] [--out <path>]
 //
+// Class-only refresh: --reclassify <standard-team.json> [--version <id>] [--write]
+// Preserves the maintained ranks, removes incompatible entries and puts frontier entries last.
+// Does not invent scores or add candidates; use the evidence build to refresh preference lists.
+//
 // Inputs
 //   --aa          an Artificial Analysis model snapshot ({ fetchedAt, models: [...] }, the format of model-intelligence.json)
 //   --openrouter  an OpenRouter benchmarks file: the raw response ({ data: [...] }) or the stored snapshot ({ rows: [...] })
@@ -24,8 +28,8 @@
 // across model generations: older models still carry the frozen Artificial Analysis coding index (hundred scale) while current
 // models only have a design-arena win rate, so the fit would rank last year's models first. The intelligence index is published
 // for every model of every generation. A tier A model without an index follows the indexed ones. Models in the provider's
-// "demanding" price band (price-tier.js, the band the selector already uses) go after every other tier A model, ordered the same
-// way. Tier membership, tiers B and C, execution roles and the authority role are unchanged.
+// frontier price level go after every non-frontier entry, across evidence tiers.
+// The authority role contains only frontier entries and remains ordered by fit.
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -35,7 +39,7 @@ import { scoreAvailableModels, roleFitByModel, resolveTotalPrice } from "../src/
 import { hasCapabilityEvidence } from "../src/global/intelligence/capability-scoring.js";
 import { ROLE_REGISTRY, isModelCompatibleWithRole } from "../src/global/intelligence/role-registry.js";
 import { primaryCapabilities, roleDemandFloor } from "../src/global/intelligence/role-demand.js";
-import { providerPriceTiers } from "../src/global/intelligence/price-tier.js";
+import { frontierEvidence } from "../src/global/intelligence/frontier-reference.js";
 import { STANDARD_TEAM_SCHEMA_VERSION, normalizeStandardTeam } from "../src/global/intelligence/standard-team.js";
 
 export const DEFAULT_CATALOG = Object.freeze({
@@ -92,8 +96,9 @@ export function buildStandardTeam({ aaSnapshot, openRouterRows: rows, catalog = 
     }
   }
   const position = new Map(candidates.map((model, index) => [keyOf(model), index]));
-  // Classified against the full catalog, before any role filter, as price-tier.js requires; the price is the builder cost measure.
-  const priceTiers = providerPriceTiers(candidates.map(model => ({ ...model, priceInputPerMTok: resolveTotalPrice(registry, model), priceOutputPerMTok: 0 })));
+  // Classify against the full catalog before role filtering, using list prices,
+  // never the task-cost measure used for efficiency ordering.
+  const frontier = new Set(candidates.filter(model => frontierEvidence(model, candidates).status === "frontier").map(keyOf));
 
   const roles = {};
   for (const [role, definition] of Object.entries(ROLE_REGISTRY)) {
@@ -108,8 +113,8 @@ export function buildStandardTeam({ aaSnapshot, openRouterRows: rows, catalog = 
       const cost = resolveTotalPrice(registry, model);
       const gap = primary.some(capability => !hasCapabilityEvidence(registry, model, capability));
       const tier = !Number.isFinite(fit) ? "C" : !gap && fit >= floor ? "A" : "B";
-      const demanding = priceTiers.get(`${model.adapterId}/${model.modelId}`) === "demanding";
-      return { model, fit: Number.isFinite(fit) ? fit : null, cost: Number.isFinite(cost) ? cost : null, gap, tier, demanding, index: Number.isFinite(model.intelligenceIndex) ? model.intelligenceIndex : null, position: position.get(keyOf(model)) };
+      const demanding = frontier.has(keyOf(model));
+      return { model, fit: Number.isFinite(fit) ? fit : null, cost: Number.isFinite(cost) ? cost : null, gap, tier, demanding, frontier: demanding, index: Number.isFinite(model.intelligenceIndex) ? model.intelligenceIndex : null, position: position.get(keyOf(model)) };
     }), definition.class === "authority", definition.cellLead === true || definition.independentReview === true);
     if (audit) audit[role] = ordered.map(({ model, tier, fit, cost, index }) => ({ modelId: model.modelId, tier, fit, cost, index }));
     roles[role] = ordered.map(entry => ({ adapterId: entry.model.adapterId, modelId: entry.model.modelId }));
@@ -128,17 +133,31 @@ const compare = (...rules) => (a, b) => { for (const rule of rules) { const resu
  * builder's cost measure, then higher fit, then catalog order. Tier B (a computed fit that does not qualify): models without a
  * gap before models with one, then the same. Tier C (no usable fit): cheapest first, unknown cost last, then catalog order.
  * With `capabilityFirst` (cell lead or independent review role) tier A is ordered by intelligence index (entries without one after those with one), then higher fit, then cheapest, and
- * entries flagged `demanding` (provider's demanding price band) after every other tier A entry; tiers B and C are unchanged.
+ * frontier entries follow every non-frontier entry across evidence tiers.
  * An authority role exists for the hardest decisions and is ordered by fit alone. Entries carry `tier`, `fit` and `cost` so the
  * order can be audited (see `auditStandardTeam`).
  */
 export function orderRole(entries, authority = false, capabilityFirst = false) {
   if (authority) return [...entries].sort(compare(byFit, byCatalog));
   const rank = { A: 0, B: 1, C: 2 };
-  // Leadership and review roles: tier A by fit first, ties cheapest first; demanding-band (frontier-priced) models go last in tier A.
+  // Leadership and review roles: tier A by index, then fit and cost;
+  // frontier entries follow non-frontier entries across every tier.
   const capability = (a, b) => a.tier === "A" && capabilityFirst ? Number(a.demanding === true) - Number(b.demanding === true) || Number(a.index == null) - Number(b.index == null) || (b.index ?? 0) - (a.index ?? 0) || byFit(a, b) || byCost(a, b) : 0;
-  return [...entries].sort(compare((a, b) => rank[a.tier] - rank[b.tier], capability,
+  return [...entries].sort(compare((a, b) => Number(a.frontier === true) - Number(b.frontier === true),
+    (a, b) => rank[a.tier] - rank[b.tier], capability,
     (a, b) => a.tier === "B" ? Number(a.gap) - Number(b.gap) : 0, byCost, (a, b) => a.tier === "C" ? 0 : byFit(a, b), byCatalog));
+}
+
+/** Reclassify maintained lists without raw evidence or an invented new ranking. */
+export function reclassifyStandardTeam(document) {
+  const normalized = normalizeStandardTeam(document);
+  const catalog = Object.values(normalized.roles).flat();
+  const roles = Object.fromEntries(Object.entries(normalized.roles).map(([role, rows]) => {
+    const compatible = rows.filter(row => isModelCompatibleWithRole(row, role, catalog));
+    const frontier = row => frontierEvidence(row, catalog).status === "frontier";
+    return [role, [...compatible.filter(row => !frontier(row)), ...compatible.filter(frontier)]];
+  }));
+  return normalizeStandardTeam({ ...normalized, roles });
 }
 
 function parseArgs(argv) {
@@ -146,18 +165,23 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     if (flag === "--write") { options.write = true; continue; }
-    const name = { "--aa": "aa", "--openrouter": "openrouter", "--catalog": "catalog", "--version": "version", "--generated-at": "generatedAt", "--out": "out" }[flag];
+    const name = { "--reclassify": "reclassify", "--aa": "aa", "--openrouter": "openrouter", "--catalog": "catalog", "--version": "version", "--generated-at": "generatedAt", "--out": "out" }[flag];
     if (!name || index + 1 >= argv.length) throw new Error(`Unknown or incomplete option ${flag}. See the header of scripts/build-standard-team.mjs.`);
     options[name] = argv[index += 1];
   }
-  if (!options.aa || !options.openrouter) throw new Error("Both --aa <snapshot> and --openrouter <benchmarks> are required.");
+  if (options.reclassify && (options.aa || options.openrouter || options.catalog)) throw new Error("--reclassify cannot be combined with --aa, --openrouter or --catalog.");
+  if (!options.reclassify && (!options.aa || !options.openrouter)) throw new Error("Both --aa <snapshot> and --openrouter <benchmarks> are required, or use --reclassify <standard-team.json>.");
   return options;
 }
 
 export function main(argv, { log = text => process.stdout.write(`${text}\n`) } = {}) {
   const options = parseArgs(argv);
   const readJson = path => JSON.parse(readFileSync(resolve(path), "utf8"));
-  const document = buildStandardTeam({
+  const document = options.reclassify ? normalizeStandardTeam({
+    ...reclassifyStandardTeam(readJson(options.reclassify)),
+    ...(options.version ? { version: options.version } : {}),
+    ...(options.generatedAt ? { generatedAt: options.generatedAt } : {})
+  }) : buildStandardTeam({
     aaSnapshot: readJson(options.aa), openRouterRows: openRouterRows(readJson(options.openrouter)),
     catalog: options.catalog ? readJson(options.catalog) : DEFAULT_CATALOG, version: options.version ?? null, generatedAt: options.generatedAt ?? null
   });

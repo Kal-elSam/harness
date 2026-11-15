@@ -1,3 +1,4 @@
+import { listPriceOf } from "./frontier-reference.js";
 import { isBuildRole } from "./role-registry.js";
 
 // Price bands per provider: a role's tier picks a band inside each provider,
@@ -12,11 +13,10 @@ const TIERS = ["light", "standard", "demanding"];
 const FALLBACK = { light: ["standard", "demanding"], standard: ["light", "demanding"], demanding: ["standard", "light"] };
 
 const keyOf = model => `${model.adapterId}/${model.modelId}`;
-const valid = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
 /** List price (input + output per MTok). AA cost per task is a different unit and never substitutes. */
 export function listPrice(model) {
-  return valid(model?.priceInputPerMTok) && valid(model?.priceOutputPerMTok) ? model.priceInputPerMTok + model.priceOutputPerMTok : null;
+  return listPriceOf(model);
 }
 
 /**
@@ -119,7 +119,8 @@ export function tierBandPool(pool, models, tier) {
  */
 export function builderQuotaPool(qualified, bandPool, unusedProviders) {
   // Inputs are capability-qualified by the shared role predicate. Price is
-  // only a cost ordering here; it must never redefine compatibility.
+  // only a cost ordering here; frontier classing already used the full catalog
+  // price position in the shared predicate (S9).
   const kept = [];
   const notes = [];
   for (const provider of new Set([...(qualified ?? []), ...(bandPool ?? [])].map(model => model.adapterId))) {

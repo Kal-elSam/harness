@@ -93,7 +93,8 @@ for (const [name, build] of Object.entries(builders)) {
 
   test(`${name}: when every feasible candidate has a gap the best one is seated with the marker`, () => {
     const gapLow = row("codex", "x-gap-low", { agenticIndex: 70, intelligenceIndex: 66 });
-    const reviewer = seatFor(build([codexGap, gapLow]), "Reviewer");
+    // Both reviewers occupy the top price level, so neither can consume the Builder seat.
+    const reviewer = seatFor(build([codexGap, gapLow].map(model => ({ ...model, priceInputPerMTok: 100, priceOutputPerMTok: 100 }))), "Reviewer");
     assert.equal(reviewer.primary.modelId, "x-gap");
     assert.deepEqual(Object.keys(reviewer.evidenceGap).sort(), ["capability", "kind", "reason", "role"]);
     assert.equal(reviewer.evidenceGap.role, "Reviewer");

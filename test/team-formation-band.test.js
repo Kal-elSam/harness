@@ -4,7 +4,7 @@ import { buildProjectStrategy } from '../src/global/team/project-strategy.js';
 import { resolveProjectRoute } from '../src/global/team/project-router.js';
 
 const model = (adapterId, modelId, price, score = 100, intelligenceIndex = 50) => ({ adapterId, modelId, displayName: modelId, accessMode: 'automatic', intelligenceIndex, codingIndex: score, agenticIndex: score, gpqa: Math.min(score, 100) / 100, hle: Math.min(score, 100) / 100, priceInputPerMTok: price, priceOutputPerMTok: price });
-const fleet = [model('codex', 'luna', 1), model('codex', 'sol', 3), model('codex', 'terra', 4), model('codex', 'astra', 10, 120, 60), model('claude', 'haiku', 1), model('claude', 'sonnet', 3), model('claude', 'opus', 10, 100, 60)];
+const fleet = [model('codex', 'luna', 1), model('codex', 'sol', 3), model('codex', 'terra', 4), model('codex', 'astra', 100, 120, 60), model('claude', 'haiku', 1), model('claude', 'sonnet', 3), model('claude', 'opus', 100, 100, 60)];
 const eligibility = { codex: { ok: true }, claude: { ok: true } };
 
 test('formation assigns Backend Builder and Planner within their stamped bands', () => {

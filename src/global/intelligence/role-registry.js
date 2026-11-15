@@ -1,4 +1,4 @@
-import { frontierEvidence } from "./frontier-reference.js";
+import { frontierEvidence, indexFrontierEvidence } from "./frontier-reference.js";
 // Canonical team catalog metadata and project activation rules.
 // Portfolio-wide concentration limits remain selection policy, not role metadata.
 function deepFreeze(value) {
@@ -488,7 +488,8 @@ export function isBuildRole(role) {
 /** Shared class gate. Role-weighted component scoring and absolute floors
  * remain the qualification gate; absence of AA is not an invented score.
  * The third argument accepts a full evidence catalog to hydrate stored refs.
- * Legacy price maps are accepted but intentionally never consulted. */
+ * S9 supersedes index-only classing: catalog price position within a provider
+ * defines frontier; index evidence remains the fallback when price is unknown. */
 export function modelRoleCompatibility(model, role, catalog, registry = currentRegistry()) {
   const entry = registry[role];
   if (!model || !entry || !["authority", "analysis", "coordination", "labor", "verification"].includes(entry.class)) {
@@ -497,7 +498,7 @@ export function modelRoleCompatibility(model, role, catalog, registry = currentR
   const evidence = Array.isArray(catalog)
     ? catalog.find(row => row.adapterId === model.adapterId && row.modelId === model.modelId && Number.isFinite(row.intelligenceIndex)) ?? model
     : model;
-  const frontier = frontierEvidence(evidence).status === "frontier";
+  const frontier = frontierEvidence({ ...model, intelligenceIndex: evidence.intelligenceIndex, evidenceStatus: evidence.evidenceStatus }, catalog).status === "frontier";
   if (entry.class === "authority") return { compatible: frontier, reason: frontier ? null : "authority_requires_frontier" };
   if (!frontier) return { compatible: true, reason: null };
   if (entry.class === "labor") return { compatible: false, reason: "frontier_labor" };
@@ -509,19 +510,30 @@ export function isModelCompatibleWithRole(model, role, catalog, registry = curre
   return modelRoleCompatibility(model, role, catalog, registry).compatible;
 }
 
-/** Read-only S21 migration through the existing re-approval markers. */
+export const TIER_MIGRATION_REASONS = Object.freeze(["frontier_non_authority", "frontier_labor", "authority_requires_frontier"]);
+
+/** Read-only S9 migration through the existing re-approval markers. */
 export function tierReapprovalDocument(doc, models, recommendations = []) {
   if (doc?.status !== "active") return doc;
   let changed = false;
   const projectTeam = (doc.projectTeam ?? []).map(row => {
-    if (modelRoleCompatibility(row.model, row.role, models).reason !== "frontier_non_authority") return row;
+    const reason = modelRoleCompatibility(row.model, row.role, models).reason;
+    if (!TIER_MIGRATION_REASONS.includes(reason)) return row;
+    const evidence = models?.find(model => model.adapterId === row.model?.adapterId && model.modelId === row.model?.modelId
+      && Number.isFinite(model.intelligenceIndex)) ?? row.model;
+    const oldFrontier = indexFrontierEvidence(evidence).status === "frontier";
+    const ruleChanged = reason === "authority_requires_frontier" ? oldFrontier : !oldFrontier;
+    // Preserve the existing S21 cell-lead migration; new labor/authority
+    // migrations apply only when catalog price position changed eligibility.
+    if (!ruleChanged && reason !== "frontier_non_authority") return row;
     changed = true;
     const recommendation = recommendations.find(entry => entry.role === row.role);
     const pick = recommendation?.primary?.available ? recommendation.primary
       : recommendation?.fallback?.available ? recommendation.fallback : null;
     return { ...row, migration: { ...row.migration, assignmentChanged: true,
-      from: row.migration?.from ?? [row.role], reason: "frontier_non_authority",
-      recommendation: pick ? `${pick.displayName ?? pick.modelId} (${pick.adapterId})` : "No qualified non-frontier model available" } };
+      from: row.migration?.from ?? [row.role], reason: ruleChanged ? `catalog_price_position: ${reason}` : reason,
+      recommendation: pick ? `${pick.displayName ?? pick.modelId} (${pick.adapterId})`
+        : reason === "authority_requires_frontier" ? "No qualified frontier authority available" : "No qualified non-frontier model available" } };
   });
   return changed ? { ...doc, projectTeam, reapprovalRequired: true } : doc;
 }
@@ -644,12 +656,16 @@ export const normalizeRoleCapabilities = capabilities => capabilities && typeof 
 export const reapprovalSeats = doc => doc?.reapprovalRequired === true && Array.isArray(doc.projectTeam)
   ? doc.projectTeam.filter(row => row?.migration?.assignmentChanged === true)
     .map(row => ({ role: row.role, from: [...(row.migration.from ?? [])], model: row.model?.displayName ?? row.model?.modelId ?? null,
+      ...(row.migration.reason?.startsWith("catalog_price_position:") ? { reason: row.migration.reason } : {}),
       ...(row.migration.recommendation ? { recommendation: row.migration.recommendation } : {}) }))
   : [];
 
 /** S4: visible notice for an active team whose roles were migrated at read time and still need explicit re-approval. */
 export function formatReapprovalNotice(seats) {
   const lines = seats.map(seat => `  ${seat.role} (was ${seat.from.join(', ')}) now runs on ${seat.model ?? 'its saved model'}${seat.recommendation ? `; new recommendation: ${seat.recommendation}` : ''}`);
+  if (seats.some(seat => seat.reason?.startsWith("catalog_price_position:"))) {
+    return `Catalog price position changed the frontier rule; this team needs your re-approval.\n${lines.join("\n")}\nRun kairo team rebuild to review a compliant draft before re-approval.`;
+  }
   return `Team roles were migrated to the v2 catalog and need your re-approval; routing keeps working meanwhile.\n${lines.join('\n')}\n${seats.some(seat => seat.recommendation) ? 'Run kairo team rebuild to review a compliant draft before re-approval.' : 'Run kairo team approve --yes to save the new role ids.'}`;
 }
 

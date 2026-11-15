@@ -147,6 +147,7 @@ function snapshot({ models, eligibility, profiles, scenarios }) {
 }
 
 test("S41 all team and strategy outputs equal the pre-refactor golden", () => {
+  // S9: expected output repinned to catalog price position; golden assertions remain exact.
   // S1/S2: golden regenerated; build roles (Builder, Test Runner) lose frontier picks/fallbacks, Builder skips project raises, and quota-volume evidence cascades to Explorer.
   // S15 intentionally changes only the host-owned orchestrator fixture field; T21 adds selection.modelRoleCap.
   const golden = JSON.parse(readFileSync(new URL("./fixtures/role-registry-golden.json", import.meta.url)));

@@ -13,6 +13,7 @@
 // the previous team stays exactly as it was. Every step's I/O is injected,
 // so the decision logic has no hidden dependencies.
 
+import { tierReapprovalDocument, withRoleCatalog } from "../intelligence/role-registry.js";
 import { recommendationQualifies } from "./analyst-qualification.js";
 import { availabilityFingerprint } from "./availability-fingerprint.js";
 import { computeProposalId } from "./pending-team-proposal-store.js";
@@ -454,6 +455,9 @@ export async function runStructuralReform(context) {
   const now = context.now ?? (() => Date.now());
   const strategy = await context.readStrategy();
   if (strategy?.status !== "active" || !strategy.approvedAt) return { outcome: "skipped", reason: "no-active-team" };
+  const needsPriceReapproval = stored => Array.isArray(context.migrationModels) && withRoleCatalog(context.roleCatalog,
+    () => tierReapprovalDocument(stored, context.migrationModels).projectTeam?.some(row => row.migration?.reason?.startsWith("catalog_price_position:")));
+  if (needsPriceReapproval(strategy)) return { outcome: "kept-previous", reason: "catalog_price_position_reapproval_required" };
   const structure = await context.currentStructure();
   const decision = decideStructuralReform({ strategy, structure });
   if (decision.action === "skip") return { outcome: "skipped", reason: decision.reason };
@@ -463,6 +467,7 @@ export async function runStructuralReform(context) {
     // The team may have changed while waiting for the lock: decide again.
     const fresh = await context.readStrategy();
     if (fresh?.status !== "active" || fresh.approvedAt !== strategy.approvedAt) return { outcome: "skipped", reason: "strategy-changed" };
+    if (needsPriceReapproval(fresh)) return { outcome: "kept-previous", reason: "catalog_price_position_reapproval_required" };
     const rebuilt = await context.form({ strategy: fresh, structure, reasons: decision.reasons });
     if (!rebuilt?.projectTeam?.some(entry => entry.model && entry.assignmentState !== "blocked" && entry.pool?.length > 0)) return { outcome: "kept-previous", reason: "no-usable-provider" };
     const roles = new Set(rebuilt.projectTeam.map(entry => entry.role));

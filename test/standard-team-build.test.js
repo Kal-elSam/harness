@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildStandardTeam, openRouterRows, orderRole } from "../scripts/build-standard-team.mjs";
 import { validateStandardTeam } from "../src/global/intelligence/standard-team.js";
-import { ROLE_REGISTRY } from "../src/global/intelligence/role-registry.js";
+import { ROLE_REGISTRY, isModelCompatibleWithRole } from "../src/global/intelligence/role-registry.js";
+import { scoreAvailableModels } from "../src/global/intelligence/model-intelligence.js";
 import { frontierEvidence } from "../src/global/intelligence/frontier-reference.js";
 
 // S6 maintainer script. Offline fixtures only; the script never reads the home directory, the network or git history.
@@ -37,7 +38,9 @@ test("the script is deterministic on a fixture and its output validates against 
 test("the script never lists a frontier model for a labor role and writes the data file only with --write", () => {
   const document = JSON.parse(run([]));
   const aa = JSON.parse(readFileSync(fixture("aa.json"), "utf8")).models;
-  const frontier = new Set(aa.filter(model => frontierEvidence({ intelligenceIndex: model.intelligenceIndex }).status === "frontier").map(model => model.slug));
+  const catalog = JSON.parse(readFileSync(fixture("catalog.json"), "utf8"));
+  const candidates = scoreAvailableModels(Object.entries(catalog).map(([adapterId, ids]) => ({ adapterId, models: ids.map(id => ({ id })) })), aa);
+  const frontier = new Set(candidates.filter(model => frontierEvidence(model, candidates).status === "frontier").map(model => model.modelId));
   assert.ok(frontier.size > 0, "the fixture holds frontier models");
   const labor = Object.entries(ROLE_REGISTRY).filter(([, entry]) => entry.class === "labor").map(([role]) => role);
   assert.ok(labor.includes("Builder"));
@@ -146,4 +149,49 @@ test("the authority role is still ordered by fit on the capability fixture, and 
   const fits = audit["Frontier Authority"].map(row => row.fit);
   assert.deepEqual(fits, [...fits].sort((a, b) => b - a));
   assert.deepEqual(JSON.stringify(lead().document), JSON.stringify(document));
+});
+
+test('class-only regeneration preserves maintained order and applies the new catalog class without inventing scores', () => {
+  const document = {
+    schemaVersion: 1, version: 'test', generatedAt: '2026-11-14T00:00:00.000Z', source: 'Kairo maintainers',
+    roles: {
+      Builder: [{ adapterId: 'claude', modelId: 'claude-fable-5-1' }, { adapterId: 'claude', modelId: 'claude-haiku-4-5' }],
+      Reviewer: [{ adapterId: 'claude', modelId: 'claude-fable-5-1' }, { adapterId: 'claude', modelId: 'claude-haiku-4-5' }],
+      'Frontier Authority': [{ adapterId: 'codex', modelId: 'gpt-6.1-sol' }, { adapterId: 'codex', modelId: 'gpt-6-astra' }]
+    }
+  };
+  // A public script mode is needed when raw third-party evidence is not shipped.
+  const scratch = mkdtempSync(join(tmpdir(), 'standard-team-reclassify-'));
+  console.log(`scratch: ${scratch}`);
+  const source = join(scratch, 'source.json');
+  // Fixtures stay in the system temporary directory, never in the worktree.
+  writeFileSync(source, JSON.stringify(document));
+  const output = execFileSync(process.execPath, ['scripts/build-standard-team.mjs', '--reclassify', source], { cwd: root, encoding: 'utf8' });
+  const actual = JSON.parse(output);
+  assert.deepEqual(actual.roles.Builder, [document.roles.Builder[1]]);
+  assert.deepEqual(actual.roles.Reviewer, [...document.roles.Reviewer].reverse());
+  assert.deepEqual(actual.roles['Frontier Authority'], [document.roles['Frontier Authority'][1]]);
+  assert.equal(actual.version, 'test');
+});
+
+test('the shipped lists obey catalog-price compatibility and put frontier resources last', () => {
+  const document = JSON.parse(readFileSync(join(root, 'src/global/intelligence/standard-team.json'), 'utf8'));
+  const catalog = Object.values(document.roles).flat();
+  for (const [role, rows] of Object.entries(document.roles)) {
+    let sawFrontier = false;
+    for (const row of rows) {
+      const frontier = frontierEvidence(row, catalog).status === 'frontier';
+      assert.equal(isModelCompatibleWithRole(row, role, catalog), true, `${role}: ${row.modelId}`);
+      assert.ok(!sawFrontier || frontier, `${role}: frontier resources must follow non-frontier resources`);
+      sawFrontier ||= frontier;
+    }
+  }
+});
+
+test('class-only regeneration rejects evidence-build flags before writing anything', () => {
+  const source = join(root, 'src/global/intelligence/standard-team.json');
+  for (const flag of ['--aa', '--openrouter', '--catalog']) {
+    assert.throws(() => execFileSync(process.execPath, ['scripts/build-standard-team.mjs', '--reclassify', source, flag, 'unused', '--write'],
+      { cwd: root, encoding: 'utf8', stdio: 'pipe' }), /cannot be combined/);
+  }
 });
