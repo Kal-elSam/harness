@@ -988,6 +988,51 @@ function buildSelectionEvidence({ modelRoleCap, result, ranked, outsideBand = []
  *   state left by every role assigned before it.
  * @param {"capability"|"efficient"} mode
  */
+// Internal counterfactual only: preserves the existing cost-only explanation
+// when band/reuse selection leaves a seat unchanged. Never used for execution.
+const COST_ONLY_EXPLANATION = Symbol("cost-only-explanation");
+
+// Historical cost-only safeguard, used solely by the explanation reference.
+function costOnlyCandidates(pool) {
+  return pool.filter(entry => {
+    const peers = pool.filter(peer => peer.model.adapterId === entry.model.adapterId && Number.isFinite(peer.quotaCostWeight));
+    const maximum = Math.max(...peers.map(peer => peer.quotaCostWeight));
+    return entry.quotaCostWeight !== maximum || !peers.some(peer => peer.quotaCostWeight < maximum);
+  });
+}
+
+function withStableSelectionReasons(team, reference, models) {
+  const tiers = providerPriceTiers(models);
+  return team.map(entry => {
+    if (entry.standard) return entry;
+    const previous = reference.find(peer => peer.role === entry.role);
+    if (!previous || !entry.primary?.available) return entry;
+    const key = model => model && `${model.adapterId}/${model.modelId}`;
+    if (key(previous.primary) === key(entry.primary)) {
+      const selection = entry.selection ? { ...entry.selection } : null;
+      if (selection) for (const field of ["classReason", "capReason", "reserveReason", "reasonKind"]) {
+        delete selection[field];
+        if (previous.selection && Object.hasOwn(previous.selection, field)) selection[field] = previous.selection[field];
+      }
+      return { ...entry, reason: previous.reason, ...(selection ? { selection } : {}) };
+    }
+    if (entry.selection?.reasonKind === "builder-light-exchange") return entry;
+    if (tiers.get(key(entry.primary)) !== roleTier(entry.role)
+      || tiers.get(key(previous.primary)) === roleTier(entry.role)) return entry;
+    const bandReason = `Role price band preference: ${roleTier(entry.role)}.`;
+    return { ...entry, reason: `${entry.reason ?? ""} ${bandReason}`.trim(),
+      selection: { ...entry.selection, bandReason } };
+  });
+}
+
+// Shared availability order for formation and post-assignment exchanges.
+function availableQuotaCandidates(entries) {
+  const usable = entries.filter(entry => !entry.quotaExhausted);
+  const available = usable.length ? usable : entries;
+  const healthy = available.filter(entry => entry.knownHealthyQuota);
+  return healthy.length ? healthy : available;
+}
+
 // Reserve never broadens the qualified pool or relaxes Reviewer independence.
 function reserveCandidates(allPool, role = null, tiers = null) {
   const pressured = allPool.filter(entry => entry.quotaPolicy?.reserve);
@@ -1263,7 +1308,7 @@ function withStandardDiagnosis(team, diagnosis) {
   return team;
 }
 
-function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCap = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null) {
+function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCap = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null, costOnlyExplanation = false) {
   for (const entry of rolePools) {
     for (const key of ['pool', 'ranked', 'fullRanked', 'reviewerRanked']) {
       if (Array.isArray(entry[key])) entry[key] = entry[key].filter(candidate => isModelCompatibleWithRole(candidate.model, entry.role, catalog));
@@ -1411,7 +1456,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
     // S14: widen only this role's cap, and only to two, before losing evidence
     // or its preferred band. Independence, floor and phase eligibility stay hard.
     let modelRoleCap = baseModelRoleCap;
-    if (baseModelRoleCap < 2) {
+    if (!costOnlyExplanation && baseModelRoleCap < 2) {
       let qualified = qualifiedByRole.get(role).filter(entry =>
         !isIndependentReview(role) || !builderAdapters.has(entry.model.adapterId));
       if (isBuilder(role) && (builderProvider || builderAdapters.size)) {
@@ -1480,6 +1525,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
         .filter(entry => entry.model.adapterId === (builderProvider ?? [...builderAdapters][0]));
     }
     const beforeBuilderCost = pool;
+    if (costOnlyExplanation && isBuilder(role)) pool = costOnlyCandidates(pool);
     pool = withinPhaseBudget(pool);
     const builderRestricted = pool.length < beforeBuilderCost.length || (isBuilder(role) && builderProvider != null);
     // Catalog caps cannot hide cheaper light-role peers before reserve/cost
@@ -1490,15 +1536,12 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
     const scoredPool = pool.map(entry => ({ ...entry,
       tradeoffWeights: roleTradeoffWeights(role, projectDemand, entry.quotaPolicy?.pressure ?? 0, volumes) }));
     const builderPool = scoredPool;
-    const reserved = reserveCandidates(builderPool, role, priceTiers);
+    const reserved = reserveCandidates(builderPool, costOnlyExplanation ? null : role, costOnlyExplanation ? null : priceTiers);
     // Quota reserve/availability precede band preference, preserving downshift.
-    const usable = reserved.pool.filter(entry => !entry.quotaExhausted);
-    const available = usable.length ? usable : reserved.pool;
-    const healthy = available.filter(entry => entry.knownHealthyQuota);
-    const bandSource = healthy.length ? healthy : available;
+    const bandSource = availableQuotaCandidates(reserved.pool);
     const withRoom = bandSource.filter(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < modelRoleCap);
     const pricedBands = bandSource.some(entry => ["light", "standard", "demanding"].includes(priceTiers.get(`${entry.model.adapterId}/${entry.model.modelId}`)));
-    const reservePool = { ...reserved, pool: rolePriceCandidates(strictModelCap && pricedBands && withRoom.length ? withRoom : bandSource, role, priceTiers) };
+    const reservePool = costOnlyExplanation ? reserved : { ...reserved, pool: rolePriceCandidates(strictModelCap && pricedBands && withRoom.length ? withRoom : bandSource, role, priceTiers) };
     const unbalanced = bestTradeoffCandidates(reservePool.pool, weights);
     // Adapt the count-based surcharge to projected load: used + volume,
     // with the team's total volume as its budget (concentration caps stay counts).
@@ -1519,7 +1562,9 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
     const knownHealthy = cheapest.some(entry => entry.knownHealthyQuota);
     const costSafeWider = fullRanked?.filter(entry => entry.quotaCostWeight <= minimumCost && (!knownHealthy || entry.knownHealthyQuota));
     const initialSelectionPool = costRestricted ? cheapest : weightedPool;
-    const selectionPool = initialSelectionPool;
+    const selectionPool = costOnlyExplanation && isLightRole(role)
+      && initialSelectionPool.some(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) >= modelRoleCap)
+      ? costOnlyCandidates(initialSelectionPool) : initialSelectionPool;
     let result = independenceUnmet ? (ladder
       ? { entry: ladder.entry, reasonKind: "independent_provider", independenceReason: ladder.reason }
       : { entry: null, reasonKind: "reviewer_independence" }) : assignOneRole({
@@ -1555,7 +1600,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
         return canFitCappedRoles(remaining, usage, modelRoleCap);
       });
       const budgeted = withinPhaseBudget(feasible.length ? feasible : safe, false);
-      const allowed = rolePriceCandidates(reserveCandidates(budgeted, role, priceTiers).pool, role, priceTiers);
+      const allowed = costOnlyExplanation ? budgeted : rolePriceCandidates(reserveCandidates(budgeted, role, priceTiers).pool, role, priceTiers);
       const currentAllowed = allowed.some(entry => modelKey(entry.model) === modelKey(result.entry.model));
       if (phaseBudgeted && safe.length && !allowed.length) {
         result = { entry: null, reasonKind: "phase_budget",
@@ -1603,11 +1648,12 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
     }
     if (result) {
       result.evidenceGap = result.entry && !result.standard ? seatEvidenceGapOf(rolePool, result.entry) : null;
-      result.classReason = [classRestricted ? "Demanding class guard: excluded bottom-third AA intelligence models while stronger qualified candidates exist." : null,
-        pricedBands ? `Role price band preference: ${roleTier(role)}; quota reserve and feasible Builder/light exchanges take precedence.` : null].filter(Boolean).join(" ") || null;
+      result.classReason = classRestricted ? "Demanding class guard: excluded bottom-third AA intelligence models while stronger qualified candidates exist." : null;
       // Existing unchanged two-role demanding overrides keep their legacy reason.
-      result.capReason = modelRoleCap > baseModelRoleCap
-        ? "Evidence/band reuse: this qualified resource may hold a second role instead of a primary evidence gap or wrong-band spill."
+      result.capReason = !costOnlyExplanation && modelRoleCap > baseModelRoleCap && result.entry
+        && (modelUsage.get(familyKey(result.entry.model)) ?? 0) === 1
+        ? [result.strictCapReason,
+          "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill."].filter(Boolean).join(" ")
         : strictModelCap ? result.strictCapReason ?? null : (modelRoleCap !== 2 || classRestricted || hasCatalog || isLightRole(role)) && result.entry && (modelUsage.get(familyKey(result.entry.model)) ?? 0) >= modelRoleCap
         ? `Model cap overflow: retained a qualified model beyond the scaled cap of ${modelRoleCap} instead of crossing role classes or cost safeguards.` : null;
       result.costRestricted = costRestricted;
@@ -1650,6 +1696,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
     }
     results[role] = result;
   }
+  if (costOnlyExplanation) return { results, modelUsage, providerTechnicalUsage, standardDiagnosis };
   // S13: bands are preferences; never leave stronger Builder aptitude doing
   // light work when a true exchange preserves every hard assignment gate.
   // Every exchange strictly raises one Builder's fit; the finite candidate
@@ -1703,10 +1750,12 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
           return true;
         });
         // R3: sharing counts as room. Unknown prices cannot beat a known cheap resource.
-        const priced = feasibleLight.filter(entry => Number.isFinite(listPrice(entry.model)))
+        const lightReserve = reserveCandidates(feasibleLight, lightRole, priceTiers);
+        const quotaLight = availableQuotaCandidates(lightReserve.pool).filter(entry => !entry.quotaExhausted);
+        const priced = quotaLight.filter(entry => Number.isFinite(listPrice(entry.model)))
           .sort((a, b) => listPrice(a.model) - listPrice(b.model)
             || modelKey(a.model).localeCompare(modelKey(b.model)));
-        const forLight = priced[0] ?? feasibleLight.find(entry => modelKey(entry.model) === modelKey(builder.entry.model));
+        const forLight = priced[0] ?? quotaLight.find(entry => modelKey(entry.model) === modelKey(builder.entry.model));
         if (!forLight) continue;
         exchanged = true;
         for (const [entry, delta] of [[builder.entry, -1], [light.entry, -1], [forBuilder, 1], [forLight, 1]]) {
@@ -1720,9 +1769,30 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
         ]) {
           result.entry = entry;
           result.evidenceGap = seatEvidenceGapOf(rolePool, entry);
-          result.capReason = [result.capReason,
+          result.reasonKind = "builder-light-exchange";
+          result.costRestricted = false;
+          result.poolSize = qualifiedByRole.get(role).length;
+          result.balanceReason = null;
+          result.bandReason = null;
+          result.reserveReason = role === lightRole ? lightReserve.reason
+            : reserveCandidates([entry], role, priceTiers).reason;
+          // Retain an overflow as historical evidence, not as the new seat's cause.
+          const previousOverflow = /exceeded|overflow/i.test(result.strictCapReason ?? result.capReason ?? "")
+            ? result.strictCapReason ?? result.capReason : null;
+          result.strictCapReason = null;
+          result.capReason = [previousOverflow ? `Before exchange: ${previousOverflow}` : null,
             "Builder/light-role exchange: measured Builder fit improves by at least the margin; light work shares the cheapest qualified resource with room while floors, independence and the two-role cap remain satisfied."].filter(Boolean).join(" ");
-          result.selection = buildSelectionEvidence({ modelRoleCap: result.selection?.modelRoleCap ?? 2,
+          result.modelUsageSnapshot = new Map(modelUsage);
+          result.modelUsageSnapshot.set(familyKey(entry.model), (modelUsage.get(familyKey(entry.model)) ?? 0) - 1);
+          result.providerUsageSnapshot = new Map(providerTechnicalUsage);
+          result.providerUsageSnapshot.set(entry.model.adapterId, (providerTechnicalUsage.get(entry.model.adapterId) ?? 0) - 1);
+          result.providerVolumeBefore = {};
+          for (const peer of order) {
+            const model = peer === builderRole ? forBuilder.model : peer === lightRole ? forLight.model : results[peer]?.entry?.model;
+            if (peer !== role && model) result.providerVolumeBefore[model.adapterId] =
+              (result.providerVolumeBefore[model.adapterId] ?? 0) + roleWorkVolume(peer, volumes);
+          }
+          result.selection = buildSelectionEvidence({ modelRoleCap: 2,
             result, ranked: rolePool.evidenceOriginal ?? rolePool.reviewerRanked ?? rolePool.fullRanked ?? rolePool.ranked ?? rolePool.pool,
             pool: qualifiedByRole.get(role), role, modelUsage: result.modelUsageSnapshot,
             providerTechnicalUsage: result.providerUsageSnapshot, reviewerBuilderAdapter: isIndependentReview(role) ? proposedBuilders : null,
@@ -2013,7 +2083,12 @@ function bestEfficientModelPerRoleGlobalImpl(models, eligibility, registry, opti
  * @returns {Array<{role: string, primary: object, fallback: object|null, reason: string|null}>}
  */
 export function buildAiTeam(models, eligibility = {}, registry = null, roleCapabilities = DEFAULT_ROLE_CAPABILITIES, options = {}) {
-  return withRoleCatalog(options.roleCatalog, () => buildAiTeamImpl(models, eligibility, registry, roleCapabilities, options));
+  return withRoleCatalog(options.roleCatalog, () => {
+    const team = buildAiTeamImpl(models, eligibility, registry, roleCapabilities, options);
+    if (options[COST_ONLY_EXPLANATION]) return team;
+    const reference = buildAiTeamImpl(models, eligibility, registry, roleCapabilities, { ...options, [COST_ONLY_EXPLANATION]: true });
+    return withStandardDiagnosis(withStableSelectionReasons(team, reference, models), team.standardDiagnosis);
+  });
 }
 function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, options) {
   const { ownedEvidenceStore = null, accountKey = "default", allowSyntheticOwnedEvidence = false, providerCapacity = null, projectDemand = null, roleTelemetry = null } = options;
@@ -2074,7 +2149,7 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     return (candidates) => sortByCapabilityPriority(candidates, better, modelUsage, providerTechnicalUsage, getConfidenceRank, getOptionalFitRank);
   };
   const { results, standardDiagnosis } = assignCoordinatedTeam(rolePools, makeSorter, "capability", providerCapacity, projectDemand, volumes, options.strictModelCap === true, false, compatibilityCatalog, options.teamProviders ?? TEAM_PROVIDERS,
-    standardContext(standardTeam, models, eligibility, null));
+    standardContext(standardTeam, models, eligibility, null), options[COST_ONLY_EXPLANATION] === true);
 
   const entries = [];
   for (const { role, compute, better } of roleDefinitions) {
@@ -2174,6 +2249,9 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
       } else {
         reason = formatOwnedEvidenceReason(ownedEvidence, "quality");
       }
+    } else if (result.reasonKind === "builder-light-exchange") {
+      reason = "Reassigned a floor-qualified resource after comparing measured Builder fit.";
+      decisionType = "diversity";
     } else if (result.costRestricted) {
       reason = tradeoffReason(role, projectDemand, chosen.quotaPolicy?.pressure ?? 0, false, volumes);
       decisionType = "efficient";
@@ -2748,7 +2826,12 @@ function cheapestQualifiedAlternativeImpl(models, eligibility, registry, { role,
  * @returns {Array<{role: string, primary: object, fallback: object|null, reason: string|null}>}
  */
 export function buildEfficientTeam(models, eligibility = {}, registry = null, options = {}) {
-  return withRoleCatalog(options.roleCatalog, () => buildEfficientTeamImpl(models, eligibility, registry, options));
+  return withRoleCatalog(options.roleCatalog, () => {
+    const team = buildEfficientTeamImpl(models, eligibility, registry, options);
+    if (options[COST_ONLY_EXPLANATION]) return team;
+    const reference = buildEfficientTeamImpl(models, eligibility, registry, { ...options, [COST_ONLY_EXPLANATION]: true });
+    return withStandardDiagnosis(withStableSelectionReasons(team, reference, models), team.standardDiagnosis);
+  });
 }
 function buildEfficientTeamImpl(models, eligibility, registry, options) {
   let roleCapabilities = options.roleCapabilities ?? DEFAULT_ROLE_CAPABILITIES;
@@ -2839,7 +2922,7 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     return (candidates) => sortByEfficiencyPriority(candidates, effectiveRegistry, providerCapacity, modelUsage, providerTechnicalUsage, leader, role);
   };
   const { results, standardDiagnosis } = assignCoordinatedTeam(rolePools, makeSorter, "efficient", providerCapacity, projectDemand, volumes, options.strictModelCap === true, options.phaseProviders != null, compatibilityCatalog, options.teamProviders ?? TEAM_PROVIDERS,
-    standardContext(standardTeam, models, eligibility, options.phaseProviders ?? null));
+    standardContext(standardTeam, models, eligibility, options.phaseProviders ?? null), options[COST_ONLY_EXPLANATION] === true);
 
   const entries = [];
   for (const { role, compute, better } of roleDefinitions) {
@@ -2927,6 +3010,9 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     if (ranking.ownedPath && ownedEvidence) {
       reason = formatOwnedEvidenceReason(ownedEvidence, "efficient");
       decisionType = "owned-evidence";
+    } else if (result.reasonKind === "builder-light-exchange") {
+      reason = "Reassigned a floor-qualified resource after comparing measured Builder fit.";
+      decisionType = "diversity";
     } else if (result.costRestricted) {
       const retentionPrefix = `Meets absolute demand floor ${requiredFloor} — `;
       reason = `${retentionPrefix}${tradeoffReason(role, projectDemand, chosen.quotaPolicy?.pressure ?? 0, false, volumes)}`;

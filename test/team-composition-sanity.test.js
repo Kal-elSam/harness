@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { ROLE_CAPABILITIES } from "../src/global/intelligence/role-profiles.js";
 import { buildAiTeam, buildEfficientTeam } from "../src/global/intelligence/model-intelligence.js";
 
 const eligibility = { claude: { ok: true }, codex: { ok: true } };
@@ -150,5 +152,149 @@ for (const [mode, build] of Object.entries(builders)) {
     assert.equal(seat(team, "Quality Lead").primary.modelId, "x-standard");
     assert.notEqual(seat(team, "Quality Lead").primary.adapterId, seat(team, "Builder").primary.adapterId);
     assert.equal(team.every(entry => entry.primary.available && !entry.evidenceGap), true);
+  });
+}
+
+// F3: the independent Reviewer cannot participate in a Builder/light exchange.
+// Use the unchanged S41 inputs so reason repairs remain covered by that contract.
+for (const [mode, form] of Object.entries({
+  quality: (models, eligible, roles, providerCapacity) => buildAiTeam(models, eligible, null, roles, { providerCapacity }),
+  efficient: (models, eligible, roles, providerCapacity) => buildEfficientTeam(models, eligible, null, { providerCapacity, roleCapabilities: roles })
+})) {
+  test(`${mode}: F3 Reviewer classReason describes only the class guard on S41 inputs`, () => {
+    const golden = JSON.parse(readFileSync(new URL("./fixtures/role-registry-golden.json", import.meta.url)));
+    const roles = Object.fromEntries(["Explorer", "Architect", "Builder", "Debugger (fix)", "Test Runner", "Reviewer"]
+      .map(role => [role, ROLE_CAPABILITIES[role]]));
+    const team = form(golden.inputs.models, golden.inputs.eligibility, roles, golden.inputs.scenarios[0]);
+    const reviewer = seat(team, "Reviewer");
+    assert.ok(reviewer.primary?.available);
+    assert.doesNotMatch(reviewer.selection.classReason ?? "", /Role price band preference/);
+  });
+}
+
+for (const [mode, build] of Object.entries(builders)) {
+  test(`${mode}: F3 band-neutral seats keep their baseline reason`, () => {
+    const models = [row("claude", "single", 75, 2)];
+    const team = build(models, { Explorer: { required: ["reasoning"] } });
+    assert.doesNotMatch(team[0].reason, /Role price band preference|Builder\/light-role exchange/);
+    assert.equal(team[0].selection.classReason, undefined);
+  });
+}
+
+for (const [mode, build] of Object.entries(builders)) {
+  for (const [condition, quota] of Object.entries({ exhausted: { quotaRemainingPercent: 0, quotaPaceFactor: 0 },
+    reserve: { quotaRemainingPercent: 5, quotaPaceFactor: .1 }, unknown: {} })) {
+    test(`${mode}: F1 exchange avoids ${condition} quota while healthy light work is feasible`, () => {
+      const models = [...pool().map(model => model.modelId.includes("haiku")
+        ? { ...model, codingIndex: 80, agenticIndex: 80 } : model), row("codex", "cheap", 65, .1)];
+      const team = build(models, capabilities, { providerCapacity: { ...healthy, codex: quota } });
+      assert.equal(seat(team, "Builder").primary.modelId, "claude-haiku-5-5");
+      assert.equal(seat(team, "Test Repro Runner").primary.modelId, "claude-haiku-5-5");
+      assert.match(seat(team, "Test Repro Runner").reason, /Builder\/light-role exchange/);
+    });
+  }
+}
+
+for (const [mode, build] of Object.entries(builders)) {
+  test(`${mode}: F2 exchanged seats explain their final resources and bounded occupancy`, () => {
+    const models = pool().map(model => model.modelId.includes("haiku")
+      ? { ...model, codingIndex: 80, agenticIndex: 80 } : model);
+    const team = build(models);
+    for (const entry of team) {
+      assert.equal(entry.selection.reasonKind, entry.role === "Builder"
+        ? mode === "efficient" ? "only-adequate-floor" : null : "builder-light-exchange");
+      assert.equal(entry.selection.modelRoleCap ?? 2, 2);
+      assert.doesNotMatch(entry.reason, /Strict model cap \(1\) moved/);
+      if (entry.role === "Builder") {
+        // F3: this Builder already used Haiku at c0668a79a; its exact reason stays stable.
+        const prefix = mode === "efficient" ? "Meets absolute demand floor 0.55 — " : "";
+        assert.equal(entry.reason, `${prefix}Best capability/cost trade-off for a standard role (capability weight 0.10, cost weight 0.90) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.60, agenticExecution 0.40. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.10, cost weight 0.90).`);
+      } else assert.doesNotMatch(entry.reason, /Best capability\/cost trade-off/);
+      assert.notEqual(entry.fallback?.candidateKey, entry.primary.candidateKey);
+      const selected = entry.selection.evaluated.find(candidate => candidate.modelId === entry.primary.modelId);
+      assert.equal(selected.blockedBy, null);
+      if (entry.role !== "Builder") assert.match(entry.reason, /Builder\/light-role exchange/);
+    }
+  });
+}
+
+for (const [mode, build] of Object.entries(builders)) {
+  test(`${mode}: F4 widening a cap does not claim reuse on the resource's first seat`, () => {
+    const models = [row("claude", "haiku", 60, 2), row("claude", "sonnet", 70, 12), row("claude", "opus", 90, 30), row("codex", "x-light", 40, 1), row("codex", "x-measured", 80, 12),
+      row("codex", "x-gap", 95, 14, { codingIndex: null }), row("codex", "x-frontier", 95, 60, { codingIndex: null })];
+    const team = build(models.map(({ accessMode, ...model }) => model), { ...capabilities, Reviewer: { required: ["reasoning", "coding"] },
+      "Quality Lead": { required: ["reasoning", "coding"] } });
+    const shared = team.filter(entry => entry.primary.modelId === "x-measured");
+    assert.equal(shared.length, 2);
+    const first = shared.find(entry => (entry.selection.providerVolumeBefore.codex ?? 0) === 0);
+    assert.ok(first);
+    assert.doesNotMatch(first.reason, /Evidence\/band reuse/);
+    const second = shared.find(entry => entry !== first);
+    assert.match(second.reason, /Evidence\/band reuse: this qualified resource holds a second role/);
+  });
+}
+
+const exchangeAcrossProviders = () => [row("claude", "low", 50, 2), row("claude", "mid", 70, 12),
+  row("claude", "top", 90, 30), row("codex", "xlow", 60, 1, { codingIndex: 85, agenticIndex: 85 }),
+  row("codex", "xmid", 80, 15), row("codex", "xtop", 95, 50)];
+
+test("efficient: F6 phase workload delta rejects an otherwise feasible cross-provider exchange", () => {
+  const models = exchangeAcrossProviders();
+  const ordinary = builders.efficient(models, capabilities, { providerCapacity: {} });
+  const phased = builders.efficient(models, capabilities, { phaseProviders: ["claude", "codex"], providerCapacity: {} });
+  assert.equal(seat(ordinary, "Builder").primary.modelId, "xlow");
+  assert.equal(seat(phased, "Builder").primary.modelId, "mid");
+  assert.equal(seat(phased, "Test Repro Runner").primary.modelId, "xlow");
+  assert.equal(phased.every(entry => !/Builder\/light-role exchange/.test(entry.reason)), true);
+});
+
+for (const [mode, build] of Object.entries(builders)) {
+  test(`${mode}: F6 no priced feasible light candidate falls back to the former Builder`, () => {
+    const models = [row("claude", "weak", 50, null, { codingIndex: 70, agenticIndex: 70, costPerTask: 1 }),
+      row("claude", "strong", 50, null, { codingIndex: 90, agenticIndex: 90, costPerTask: 10 })]
+      .map(({ priceInputPerMTok, priceOutputPerMTok, ...model }) => model);
+    const team = build(models);
+    assert.equal(seat(team, "Builder").primary.modelId, "strong");
+    assert.equal(seat(team, "Test Repro Runner").primary.modelId, "weak");
+    assert.equal(team.every(entry => /Builder\/light-role exchange/.test(entry.reason)), true);
+    assert.equal(team.every(entry => !entry.evidenceGap && entry.primary.available), true);
+  });
+
+  test(`${mode}: F6 multiple Builders preserve provider unity and independent review during exchange`, () => {
+    const team = build(exchangeAcrossProviders(), { ...capabilities, "Debugger (fix)": capabilities.Builder,
+      Reviewer: { required: ["reasoning", "coding"] } }, { providerCapacity: {} });
+    for (const role of ["Builder", "Debugger (fix)"]) {
+      assert.equal(seat(team, role).primary.modelId, "mid");
+      assert.notEqual(seat(team, role).primary.adapterId, seat(team, "Reviewer").primary.adapterId);
+    }
+    assert.equal(seat(team, "Test Repro Runner").primary.modelId, "xlow");
+    assert.equal(team.every(entry => !/Builder\/light-role exchange/.test(entry.reason)), true);
+    for (const entry of team) assert.ok(team.filter(peer => peer.primary.modelId === entry.primary.modelId).length <= 2);
+  });
+}
+
+for (const [mode, build] of Object.entries(builders)) {
+  test(`${mode}: F3 band reasons appear only when the cost-only pick changes`, () => {
+    const team = build(pool());
+    assert.equal(seat(team, "Builder").selection.bandReason, "Role price band preference: standard.");
+    assert.equal(seat(team, "Builder").selection.classReason, undefined);
+    // Cost-only spends the light resource on Builder and spills the runner;
+    // both seats therefore change when role bands are enabled.
+    assert.equal(seat(team, "Test Repro Runner").selection.bandReason, "Role price band preference: light.");
+    const neutral = build([row("claude", "single", 75, 2)], { Explorer: { required: ["reasoning"] } });
+    assert.equal(neutral[0].selection.bandReason, undefined);
+    assert.doesNotMatch(neutral[0].reason, /Role price band preference/);
+  });
+
+  test(`${mode}: F2 cross-provider exchange rebuilds both fallback identities`, () => {
+    const team = build(exchangeAcrossProviders(), capabilities, { providerCapacity: {} });
+    for (const entry of team) {
+      assert.equal(entry.primary.adapterId, "codex");
+      assert.equal(entry.fallback?.adapterId, "claude");
+      assert.notEqual(`${entry.fallback?.adapterId}/${entry.fallback?.modelId}`,
+        `${entry.primary.adapterId}/${entry.primary.modelId}`);
+      assert.equal(entry.selection.reasonKind, entry.role === "Builder"
+        ? mode === "efficient" ? "only-adequate-floor" : null : "builder-light-exchange");
+    }
   });
 }

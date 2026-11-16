@@ -258,7 +258,7 @@ for (const name of ["quality", "efficient"]) {
     const team = liveBuild(name, ["Architect", "Debugger (fix)", "Explorer"], models);
     const explorer = team.find(row => row.role === "Explorer");
     assert.equal(explorer.primary?.modelId, "claude-haiku-4-5");
-    assert.match(explorer.reason, /capability\/cost trade-off/i);
+    assert.match(explorer.reason, /cap overflow/i);
     assert.equal(team.find(row => row.role === "Architect").primary?.modelId, "claude-opus-5-5");
   });
   test(`S43 ${name}: exhausted stronger models cannot displace a usable qualified demanding model`, () => {
@@ -279,6 +279,6 @@ for (const name of ["quality", "efficient"]) {
     const roleCapabilities = { Architect: { required: ["coding"] }, "Debugger (fix)": { required: ["coding"] }, Explorer: { required: ["reasoning"] } };
     const team = splitBuild(name, roleCapabilities, capacity(), eligibility, models);
     assert.equal(team.find(row => row.role === "Explorer").primary?.modelId, "claude-haiku-4-5");
-    assert.match(team.find(row => row.role === "Explorer").reason, /cap overflow|price band|trade-off/i);
+    assert.match(team.find(row => row.role === "Explorer").reason, /cap overflow/i);
   });
 }
