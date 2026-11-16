@@ -532,7 +532,9 @@ function buildAiTeamRoleDefinitions(registry, models, roleCapabilities = DEFAULT
       const missing = required.filter((capability) => evaluation.capabilities[capability] == null && !poolWideAbsent(capability));
       if (!missing.length) continue;
       const penalty = incompleteEvidencePenalty(missing.length, required.length);
-      incomplete.set(modelKey(model), { missing, present: required.filter((capability) => !missing.includes(capability)), penalty });
+      // `held` names the missing signals other evidence sources do measure; a gap repair reports only the rest.
+      incomplete.set(modelKey(model), { missing, present: required.filter((capability) => !missing.includes(capability)), penalty,
+        held: missing.filter((capability) => measuredBy(model, capability)) });
       const gap = gapValueByRole[role].get(modelKey(model));
       if (gap != null) gapValueByRole[role].set(modelKey(model), gap - penalty);
     }
@@ -936,7 +938,7 @@ function passesConcentration(candidate, role, modelUsage, providerTechnicalUsage
  * state BEFORE this role was assigned. Pure evidence; never feeds back into
  * selection.
  */
-function buildSelectionEvidence({ modelRoleCap, result, ranked, outsideBand = [], pool, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, volumes = null, excluded = null }) {
+function buildSelectionEvidence({ modelRoleCap, result, ranked, outsideBand = [], pool, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, volumes = null, excluded = null, selected = null }) {
   const inPool = new Set(pool.map((candidate) => modelKey(candidate.model)));
   const outsideKeys = new Set(outsideBand.map((candidate) => modelKey(candidate.model)));
   return {
@@ -964,7 +966,9 @@ function buildSelectionEvidence({ modelRoleCap, result, ranked, outsideBand = []
         costSource: candidate.costSource ?? "aa-cost-per-task", costScale: candidate.costScale ?? null
       } : {}),
       inBand: inPool.has(modelKey(candidate.model)),
+      // The selected resource of a repaired seat is the seat's own holder, never blocked from it.
       blockedBy: excluded?.has(modelKey(candidate.model)) ? "evidence_gap"
+        : selected && modelKey(candidate.model) === modelKey(selected) ? null
         : outsideKeys.has(modelKey(candidate.model)) ? "outside_band" : concentrationBlockCause(candidate, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, modelRoleCap),
       // S3: a candidate removed by the evidence guard names the capability it lacks; the original cohort stays listed.
       ...(excluded?.has(modelKey(candidate.model)) ? { evidenceGap: { capability: excluded.get(modelKey(candidate.model)).capability, reason: excluded.get(modelKey(candidate.model)).reason } } : {})
@@ -1218,6 +1222,18 @@ function inRoleBand(rolePools, role, list) {
  * (an entry carrying owned evidence); measured telemetry or measured quality does not, and neither does an
  * acknowledgement. The public-evidence check itself is hasCapabilityEvidence, applied when the gaps are built.
  */
+/**
+ * The incomplete-evidence clause of a seat. A gap-repair seat was chosen because its resource holds the evidence the former
+ * one lacked, so signals other sources measure are not reported missing; the clause names only what is still unmeasured.
+ */
+function seatIncompleteEvidence(info, result) {
+  if (!info || result.reasonKind !== "evidence-gap-repair" || !info.held?.length) return info;
+  const missing = info.missing.filter(capability => !info.held.includes(capability));
+  if (!missing.length) return null;
+  const required = info.missing.length + info.present.length;
+  return { missing, present: [...info.present, ...info.held], penalty: incompleteEvidencePenalty(missing.length, required) };
+}
+
 function evidenceGapOf(rolePool, entry) {
   const gap = seatEvidenceGapOf(rolePool, entry);
   return gap?.kind === "relative" ? gap : null;
@@ -1250,18 +1266,28 @@ function laterReviewUnseatable(laterRolePools, providers, builderAdapters, extra
  * Builder provider unity, the frontier class restriction and the model cap. Otherwise nothing is removed
  * and a seated candidate with a gap carries the marker. Returns true when gap candidates were removed.
  */
-function applyEvidenceGuard(rolePool, role, { builderAdapters, builderProvider, modelUsage, modelRoleCap, eligibleModels, laterRolePools }) {
-  const lists = ["pool", "ranked", "fullRanked", "reviewerRanked"];
-  const all = rolePool.reviewerRanked ?? rolePool.fullRanked ?? rolePool.ranked ?? rolePool.pool;
-  if (!all?.some(entry => evidenceGapOf(rolePool, entry))) return false;
-  let feasible = demandCandidates(all, role, rolePool.floor, { fallback: false }).pool.filter(entry => !evidenceGapOf(rolePool, entry));
+/**
+ * The gap-free, floor-qualified candidates a role could seat under reviewer independence, Builder provider unity and the
+ * frontier class restriction. One derivation for the evidence guard and for the gap repair pass, so both restrict the
+ * class from the same list: the gap-free one. `qualified` is already floor-qualified.
+ */
+function evidenceFeasibleCandidates(qualified, rolePool, role, { builderAdapters, builderProvider, eligibleModels }) {
+  let feasible = qualified.filter(entry => !evidenceGapOf(rolePool, entry));
   if (isIndependentReview(role) && builderAdapters.size) feasible = feasible.filter(entry => !builderAdapters.has(entry.model.adapterId));
   if (isBuilder(role) && (builderProvider || builderAdapters.size)) {
     feasible = feasible.filter(entry => entry.model.adapterId === (builderProvider ?? [...builderAdapters][0]));
   }
   const restricted = new Set(demandingClassCandidates(feasible, eligibleModels, role, rolePool.floor).map(entry => modelKey(entry.model)));
-  feasible = feasible.filter(entry => restricted.has(modelKey(entry.model))
-    && (modelUsage.get(familyKey(entry.model)) ?? 0) < modelRoleCap);
+  return feasible.filter(entry => restricted.has(modelKey(entry.model)));
+}
+
+function applyEvidenceGuard(rolePool, role, { builderAdapters, builderProvider, modelUsage, modelRoleCap, eligibleModels, laterRolePools }) {
+  const lists = ["pool", "ranked", "fullRanked", "reviewerRanked"];
+  const all = rolePool.reviewerRanked ?? rolePool.fullRanked ?? rolePool.ranked ?? rolePool.pool;
+  if (!all?.some(entry => evidenceGapOf(rolePool, entry))) return false;
+  const qualified = demandCandidates(all, role, rolePool.floor, { fallback: false }).pool;
+  let feasible = evidenceFeasibleCandidates(qualified, rolePool, role, { builderAdapters, builderProvider, eligibleModels })
+    .filter(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < modelRoleCap);
   if (!feasible.length) return false;
   // Lookahead: a role that fixes a provider for later roles may drop gap candidates only when every independent
   // review role still to be assigned keeps a floor-qualified candidate on another provider, whichever provider the
@@ -1824,10 +1850,14 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
    */
   function repairEvidenceGaps() {
     const roleOf = role => rolePools.find(entry => entry.role === role);
-    const classKeys = new Map();
+    // Same derivation as applyEvidenceGuard (evidenceFeasibleCandidates): the class restriction comes from the gap-free list.
+    let classKeys = new Map();
     const classAllowed = (role, entry) => {
       if (!classKeys.has(role)) {
-        classKeys.set(role, new Set(demandingClassCandidates(qualifiedByRole.get(role), eligibleModels, role, roleOf(role).floor).map(candidate => modelKey(candidate.model))));
+        // A Builder keeps no provider filter: a repair may move the Builder provider, and proposalHolds decides unity.
+        const builderAdapters = isBuilder(role) ? new Set() : new Set(order.filter(isBuilder).map(peer => results[peer]?.entry?.model.adapterId).filter(Boolean));
+        classKeys.set(role, new Set(evidenceFeasibleCandidates(qualifiedByRole.get(role), roleOf(role), role, { builderAdapters, builderProvider: null, eligibleModels })
+          .map(candidate => modelKey(candidate.model))));
       }
       return classKeys.get(role).has(modelKey(entry.model));
     };
@@ -1903,6 +1933,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
         modelUsage.set(familyKey(model), (modelUsage.get(familyKey(model)) ?? 0) + delta);
         providerTechnicalUsage.set(model.adapterId, (providerTechnicalUsage.get(model.adapterId) ?? 0) + delta);
       }
+      classKeys = new Map();
       result.entry = entry;
       result.evidenceGap = seatEvidenceGapOf(rolePool, entry);
       result.reasonKind = "evidence-gap-repair";
@@ -1928,7 +1959,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
         ranked: rolePool.evidenceOriginal ?? rolePool.reviewerRanked ?? rolePool.fullRanked ?? rolePool.ranked ?? rolePool.pool,
         pool: qualifiedByRole.get(role), role, modelUsage: result.modelUsageSnapshot,
         providerTechnicalUsage: result.providerUsageSnapshot, reviewerBuilderAdapter: isIndependentReview(role) ? builderProviders : null,
-        volumes, excluded: rolePool.evidenceExcluded ?? null });
+        volumes, excluded: rolePool.evidenceExcluded ?? null, selected: entry.model });
     };
     for (let pass = 0; pass < 2; pass++) {
       let repaired = false;
@@ -2445,7 +2476,7 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     }
     if (result.builderProviderReason) reason = `${reason ?? ""} ${result.builderProviderReason}`.trim();
     if (result.balanceReason) reason = `${reason ?? ""} ${result.balanceReason}`.trim();
-    const incomplete = incompleteByRole[role]?.get(modelKey(chosen.model));
+    const incomplete = seatIncompleteEvidence(incompleteByRole[role]?.get(modelKey(chosen.model)), result);
     if (incomplete) reason = `${reason ? `${reason} ` : ""}${incompleteEvidenceReason(incomplete)}`;
     reason = withMeasuredCostReason(reason, chosen, roleTelemetry?.roles?.[role]);
     reason = withWeightsReason(reason, evalFor(chosen.model));
@@ -3200,7 +3231,7 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     }
     if (result.builderProviderReason) reason = `${reason ?? ""} ${result.builderProviderReason}`.trim();
     if (result.balanceReason) reason = `${reason ?? ""} ${result.balanceReason}`.trim();
-    const incomplete = incompleteByRole[role]?.get(modelKey(chosen.model));
+    const incomplete = seatIncompleteEvidence(incompleteByRole[role]?.get(modelKey(chosen.model)), result);
     if (incomplete) reason = `${reason ? `${reason} ` : ""}${incompleteEvidenceReason(incomplete)}`;
     reason = withMeasuredCostReason(reason, chosen, roleTelemetry?.roles?.[role]);
     reason = withWeightsReason(reason, evalFor(chosen.model));

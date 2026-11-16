@@ -393,3 +393,79 @@ for (const [mode, build] of Object.entries(builders)) {
     assert.ok(holdsAtMostTwo(team));
   });
 }
+
+// T12e (S14): verifier follow-ups. Pools come from replayed formation runs; the five roles below are the shared set.
+const followUpRoles = {
+  Builder: { required: ["coding", "agenticExecution"] }, Reviewer: { required: ["reasoning", "coding"] },
+  "Quality Lead": { required: ["reasoning", "coding"] },
+  Deliverer: { required: ["terminalExecution", "instructionFollowing", "responseTime"] },
+  "Technical Lead": { required: ["reasoning", "coding"] }
+};
+const poolOf = rows => rows.map(([adapterId, modelId, score, coding, terminal, price]) =>
+  measuredRow(adapterId, modelId, score, price, { codingIndex: coding, ...(terminal != null ? { terminalBenchV2: terminal } : {}) }));
+// C1: claude-m4 holds the only usable coding evidence among the claude resources and sits on Quality Lead while Reviewer
+// is left on claude-m3 (coding gap). The class restriction must come from the gap-free list, as the guard derives it.
+const classRepairPool = () => poolOf([["claude", "claude-m0", 61, null, null, 40], ["codex", "codex-m1", 84, null, 0.5, 10],
+  ["claude", "claude-m2", 54, 54, null, 16], ["claude", "claude-m3", 94, null, null, 5],
+  ["claude", "claude-m4", 60, 60, null, 40], ["codex", "codex-m5", 79, 79, null, 9]]);
+// C2: codex-m3 is the only codex resource with coding evidence and is repaired onto Builder.
+const staleReasonPool = () => poolOf([["codex", "codex-m0", 83, null, 0.5, 38], ["codex", "codex-m1", 84, null, null, 19],
+  ["codex", "codex-m2", 80, null, 0.5, 20], ["codex", "codex-m3", 81, 81, null, 26]]);
+const selfBlockPool = () => poolOf([["codex", "codex-m0", 63, 63, null, 31], ["claude", "claude-m1", 42, null, 0.5, 3],
+  ["claude", "claude-m2", 63, 63, 0.5, 26], ["claude", "claude-m3", 74, null, null, 8]]);
+// C4: only the T12c cap widening resolves Deliverer here (codex-m1 holds Builder and the only terminal evidence in range).
+const wideningOnlyPool = () => poolOf([["codex", "codex-m0", 47, 47, null, 37], ["codex", "codex-m1", 76, 76, 0.5, 14],
+  ["codex", "codex-m2", 64, 64, null, 1], ["claude", "claude-m3", 87, null, 0.5, 29], ["claude", "claude-m4", 42, null, null, 17]]);
+// C4: claude-m2 holds Builder and Technical Lead and has the only terminal evidence; a third seat would resolve Deliverer.
+const threeRolePool = () => poolOf([["claude", "claude-m0", 50, null, null, 30], ["codex", "codex-m1", 62, null, null, 34],
+  ["claude", "claude-m2", 72, 72, 0.5, 13], ["claude", "claude-m3", 46, null, null, 37]]);
+
+for (const [mode, build] of Object.entries(builders)) {
+  test(`${mode}: T12e C1 the repair takes its class restriction from the gap-free list`, () => {
+    const team = build(classRepairPool(), followUpRoles, { providerCapacity: bothHealthy });
+    assert.equal(relativeGaps(team).length, 0);
+    assert.equal(seat(team, "Reviewer").primary.modelId, "claude-m4");
+    assert.notEqual(seat(team, "Reviewer").primary.adapterId, seat(team, "Builder").primary.adapterId);
+    assert.ok(holdsAtMostTwo(team));
+  });
+
+  test(`${mode}: T12e C2 a repaired seat reports incomplete evidence only for what its new resource lacks`, () => {
+    const team = build(staleReasonPool(), followUpRoles, { providerCapacity: bothHealthy });
+    const builderSeat = seat(team, "Builder");
+    assert.equal(builderSeat.primary.modelId, "codex-m3");
+    assert.match(builderSeat.reason, /Evidence gap repair: .*coding/);
+    assert.doesNotMatch(builderSeat.reason, /Missing coding evidence/);
+    const lacking = build(selfBlockPool(), followUpRoles, { providerCapacity: bothHealthy });
+    const moved = seat(lacking, "Technical Lead");
+    assert.equal(moved.primary.modelId, "claude-m3");
+    assert.match(moved.reason, /Evidence gap repair: moved from/);
+    assert.match(moved.reason, /Missing coding evidence/);
+  });
+
+  test(`${mode}: T12e C3 the selected resource of a repaired seat is never blocked from it`, () => {
+    const team = build(selfBlockPool(), followUpRoles, { providerCapacity: bothHealthy });
+    const repaired = team.filter(entry => entry.selection?.reasonKind === "evidence-gap-repair");
+    assert.ok(repaired.length >= 2);
+    for (const entry of repaired) {
+      const own = entry.selection.evaluated.find(candidate => candidate.modelId === entry.primary.modelId);
+      assert.equal(own.blockedBy, null, `${entry.role} on ${entry.primary.modelId}`);
+    }
+  });
+
+  test(`${mode}: T12e C4 the cap widening alone resolves a gap the repair pass cannot`, () => {
+    const team = build(wideningOnlyPool(), followUpRoles, { providerCapacity: bothHealthy });
+    assert.equal(seat(team, "Deliverer").primary.modelId, "codex-m1");
+    assert.equal(seat(team, "Builder").primary.modelId, "codex-m1");
+    assert.equal(relativeGaps(team).some(entry => entry.role === "Deliverer"), false);
+    assert.equal(team.filter(entry => entry.primary?.modelId === "codex-m1").length, 2);
+  });
+
+  test(`${mode}: T12e C4 a third role on one resource is refused even when it would resolve a gap`, () => {
+    const team = build(threeRolePool(), followUpRoles, { providerCapacity: bothHealthy });
+    assert.equal(team.filter(entry => entry.primary?.modelId === "claude-m2").length, 2);
+    const deliverer = seat(team, "Deliverer");
+    assert.notEqual(deliverer.primary.modelId, "claude-m2");
+    assert.equal(deliverer.evidenceGap.kind, "relative");
+    assert.equal(deliverer.evidenceGap.capability, "terminalExecution");
+  });
+}
