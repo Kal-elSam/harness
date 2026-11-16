@@ -8,6 +8,14 @@ two per resource) even when its provider is under quota reserve pressure and the
 (see `docs/intelligence.md`, the S14 cap widening). Floors, reviewer independence from the Builder provider and the
 two-roles-per-resource limit are never relaxed for this.
 
+Teams are chosen jointly, not role by role. After the coordinated assignment and the Builder/light exchange, a gap repair
+pass looks at every seat that still carries a relative gap. If a floor-qualified resource with the missing evidence has a
+free seat, it takes the gap seat. If it already holds two roles, one of its seats moves to a floor-qualified replacement that
+has no relative gap of its own (smallest drop in measured fit, then price band of the moved seat's tier, then list price) and
+the measured resource takes the gap seat. The pass runs at most two times over the team, never gives a resource a third role,
+never moves a Builder to another provider than the other Builders and never trades one gap for another. Each changed seat's
+reason starts with `Evidence gap repair:` and names the gap it resolved and the seat that moved.
+
 When no measured resource is feasible, formation keeps the gap seat and `kairo team analyze --yes` says so when it stores
 the proposal: one line per seat, naming the seat, the missing capability and the consequence:
 

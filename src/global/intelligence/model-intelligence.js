@@ -1008,6 +1008,7 @@ function withStableSelectionReasons(team, reference, models) {
     const previous = reference.find(peer => peer.role === entry.role);
     if (!previous || !entry.primary?.available) return entry;
     const key = model => model && `${model.adapterId}/${model.modelId}`;
+    if (entry.selection?.reasonKind === "evidence-gap-repair") return entry;
     if (key(previous.primary) === key(entry.primary)) {
       const selection = entry.selection ? { ...entry.selection } : null;
       if (selection) for (const field of ["classReason", "capReason", "reserveReason", "reasonKind"]) {
@@ -1016,7 +1017,7 @@ function withStableSelectionReasons(team, reference, models) {
       }
       return { ...entry, reason: previous.reason, ...(selection ? { selection } : {}) };
     }
-    if (entry.selection?.reasonKind === "builder-light-exchange") return entry;
+    if (entry.selection?.reasonKind === "builder-light-exchange" || entry.selection?.reasonKind === "evidence-gap-repair") return entry;
     if (tiers.get(key(entry.primary)) !== roleTier(entry.role)
       || tiers.get(key(previous.primary)) === roleTier(entry.role)) return entry;
     const bandReason = `Role price band preference: ${roleTier(entry.role)}.`;
@@ -1810,7 +1811,144 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       }
     }
   } while (exchanged);
+  repairEvidenceGaps();
   return { results, modelUsage, providerTechnicalUsage, standardDiagnosis };
+
+  /**
+   * S14 gap repair: teams are chosen jointly. The greedy role order may let earlier roles take the measured resource
+   * first, so a later seat is left with a relative primary-capability gap that activation refuses. For each such seat,
+   * seat a floor-qualified resource that has the evidence; when that resource is full (two roles), move one of its
+   * seats to a gap-free floor-qualified replacement first, preferring the smallest drop in measured fit, then the
+   * price band of the moved seat's tier, then list price. Every hard gate stays: floors, reviewer independence, one
+   * Builder provider, quota, class restriction, phase workload and two roles per resource. Two passes at most.
+   */
+  function repairEvidenceGaps() {
+    const roleOf = role => rolePools.find(entry => entry.role === role);
+    const classKeys = new Map();
+    const classAllowed = (role, entry) => {
+      if (!classKeys.has(role)) {
+        classKeys.set(role, new Set(demandingClassCandidates(qualifiedByRole.get(role), eligibleModels, role, roleOf(role).floor).map(candidate => modelKey(candidate.model))));
+      }
+      return classKeys.get(role).has(modelKey(entry.model));
+    };
+    const seated = role => results[role]?.entry && !results[role].standard;
+    const gapOfSeat = role => seated(role) ? evidenceGapOf(roleOf(role), results[role].entry) : null;
+    const usageOf = (proposed, key) => order.filter(role => proposed[role]).filter(role => familyKey(proposed[role].model) === key).length;
+    const currentSeats = () => Object.fromEntries(order.filter(role => results[role]?.entry).map(role => [role, results[role].entry]));
+    // A candidate for `role` under every hard gate except occupancy, which the whole proposal checks below.
+    const eligible = (role, entry) => {
+      const held = qualifiedByRole.get(role).find(candidate => modelKey(candidate.model) === modelKey(entry.model));
+      return held && !evidenceGapOf(roleOf(role), held) && !held.quotaExhausted && classAllowed(role, held) ? held : null;
+    };
+    const proposalHolds = (proposed, changed) => {
+      for (const entry of Object.values(proposed)) if (usageOf(proposed, familyKey(entry.model)) > 2) return false;
+      const builderProviders = new Set(order.filter(isBuilder).map(role => proposed[role]?.model.adapterId).filter(Boolean));
+      const before = new Set(order.filter(isBuilder).map(role => results[role]?.entry?.model.adapterId).filter(Boolean));
+      if (builderProviders.size > Math.max(1, before.size)) return false;
+      if (order.filter(isIndependentReview).some(role => proposed[role] && builderProviders.has(proposed[role].model.adapterId))) return false;
+      if (phaseBudgeted) {
+        const delta = new Map();
+        for (const role of changed) {
+          const volume = roleWorkVolume(role, volumes);
+          delta.set(results[role].entry.model.adapterId, (delta.get(results[role].entry.model.adapterId) ?? 0) - volume);
+          delta.set(proposed[role].model.adapterId, (delta.get(proposed[role].model.adapterId) ?? 0) + volume);
+        }
+        if ([...delta.values()].some(value => value > 1e-9)) return false;
+      }
+      return true;
+    };
+    const price = entry => Number.isFinite(listPrice(entry.model)) ? listPrice(entry.model) : Infinity;
+    const compare = (a, b) => a.drop - b.drop || a.band - b.band || a.price - b.price || a.key.localeCompare(b.key);
+    const planFor = gapRole => {
+      const gap = gapOfSeat(gapRole);
+      const seats = currentSeats();
+      const measured = qualifiedByRole.get(gapRole).map(entry => eligible(gapRole, entry)).filter(Boolean)
+        .filter(entry => modelKey(entry.model) !== modelKey(results[gapRole].entry.model));
+      const options = [];
+      for (const resource of measured) {
+        const key = familyKey(resource.model);
+        const proposedBase = { ...seats, [gapRole]: resource };
+        if (usageOf(seats, key) < 2) {
+          if (proposalHolds(proposedBase, [gapRole])) {
+            const bandPool = rolePriceCandidates(measured, gapRole, priceTiers);
+            options.push({ moves: [], resource, drop: -(roleFitScore(resource) ?? 0), band: bandPool.includes(resource) ? 0 : 1, price: price(resource), key: modelKey(resource.model) });
+          }
+          continue;
+        }
+        for (const heldRole of order.filter(role => role !== gapRole && seated(role)
+          && familyKey(results[role].entry.model) === key)) {
+          const candidates = qualifiedByRole.get(heldRole).map(entry => eligible(heldRole, entry)).filter(Boolean)
+            .filter(entry => familyKey(entry.model) !== key);
+          const bandPool = rolePriceCandidates(candidates, heldRole, priceTiers);
+          const currentFit = roleFitScore(results[heldRole].entry);
+          for (const replacement of candidates) {
+            const proposed = { ...proposedBase, [heldRole]: replacement };
+            if (!proposalHolds(proposed, [gapRole, heldRole])) continue;
+            const fit = roleFitScore(replacement);
+            options.push({ moves: [{ role: heldRole, entry: replacement }], resource,
+              drop: Number.isFinite(currentFit) && Number.isFinite(fit) ? currentFit - fit : 0,
+              band: bandPool.includes(replacement) ? 0 : 1, price: price(replacement), key: modelKey(replacement.model) });
+          }
+        }
+      }
+      options.sort(compare);
+      // Room first: a resource with a free seat needs no move at all.
+      return { gap, plan: options.find(option => !option.moves.length) ?? options[0] ?? null };
+    };
+    const reseat = (role, entry, reason) => {
+      const result = results[role];
+      const rolePool = roleOf(role);
+      const previous = result.entry;
+      for (const [model, delta] of [[previous.model, -1], [entry.model, 1]]) {
+        modelUsage.set(familyKey(model), (modelUsage.get(familyKey(model)) ?? 0) + delta);
+        providerTechnicalUsage.set(model.adapterId, (providerTechnicalUsage.get(model.adapterId) ?? 0) + delta);
+      }
+      result.entry = entry;
+      result.evidenceGap = seatEvidenceGapOf(rolePool, entry);
+      result.reasonKind = "evidence-gap-repair";
+      result.repairReason = reason;
+      result.costRestricted = false;
+      result.poolSize = qualifiedByRole.get(role).length;
+      result.balanceReason = null;
+      result.bandReason = null;
+      result.strictCapReason = null;
+      result.capReason = null;
+      result.reserveReason = reserveCandidates([entry], role, priceTiers).reason;
+      result.modelUsageSnapshot = new Map(modelUsage);
+      result.modelUsageSnapshot.set(familyKey(entry.model), (modelUsage.get(familyKey(entry.model)) ?? 0) - 1);
+      result.providerUsageSnapshot = new Map(providerTechnicalUsage);
+      result.providerUsageSnapshot.set(entry.model.adapterId, (providerTechnicalUsage.get(entry.model.adapterId) ?? 0) - 1);
+      result.providerVolumeBefore = {};
+      for (const peer of order) {
+        const model = peer === role ? null : results[peer]?.entry?.model;
+        if (model) result.providerVolumeBefore[model.adapterId] = (result.providerVolumeBefore[model.adapterId] ?? 0) + roleWorkVolume(peer, volumes);
+      }
+      const builderProviders = new Set(order.filter(isBuilder).map(peer => results[peer]?.entry?.model.adapterId).filter(Boolean));
+      result.selection = buildSelectionEvidence({ modelRoleCap: 2, result,
+        ranked: rolePool.evidenceOriginal ?? rolePool.reviewerRanked ?? rolePool.fullRanked ?? rolePool.ranked ?? rolePool.pool,
+        pool: qualifiedByRole.get(role), role, modelUsage: result.modelUsageSnapshot,
+        providerTechnicalUsage: result.providerUsageSnapshot, reviewerBuilderAdapter: isIndependentReview(role) ? builderProviders : null,
+        volumes, excluded: rolePool.evidenceExcluded ?? null });
+    };
+    for (let pass = 0; pass < 2; pass++) {
+      let repaired = false;
+      for (const gapRole of order) {
+        if (!gapOfSeat(gapRole)) continue;
+        const { gap, plan } = planFor(gapRole);
+        if (!plan) continue;
+        const name = entry => entry.model.displayName ?? entry.model.modelId;
+        const former = name(results[gapRole].entry);
+        const moved = plan.moves[0];
+        const movedFrom = moved ? name(results[moved.role].entry) : null;
+        if (moved) {
+          reseat(moved.role, moved.entry, `Evidence gap repair: moved from ${movedFrom} to ${name(moved.entry)} so ${movedFrom} can take ${gapRole}, which had no usable ${gap.capability} evidence; the replacement is floor-qualified and keeps every hard constraint.`);
+        }
+        reseat(gapRole, plan.resource, `Evidence gap repair: seated ${name(plan.resource)} for ${gapRole} because ${former} had no usable ${gap.capability} evidence while this resource does${moved ? `; ${moved.role} moved to ${name(moved.entry)} to free it` : ""}.`);
+        repaired = true;
+      }
+      if (!repaired) break;
+    }
+  }
 }
 
 /**
@@ -2258,6 +2396,9 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
       } else {
         reason = formatOwnedEvidenceReason(ownedEvidence, "quality");
       }
+    } else if (result.reasonKind === "evidence-gap-repair") {
+      reason = result.repairReason;
+      decisionType = "diversity";
     } else if (result.reasonKind === "builder-light-exchange") {
       reason = "Reassigned a floor-qualified resource after comparing measured Builder fit.";
       decisionType = "diversity";
@@ -3019,6 +3160,9 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     if (ranking.ownedPath && ownedEvidence) {
       reason = formatOwnedEvidenceReason(ownedEvidence, "efficient");
       decisionType = "owned-evidence";
+    } else if (result.reasonKind === "evidence-gap-repair") {
+      reason = result.repairReason;
+      decisionType = "diversity";
     } else if (result.reasonKind === "builder-light-exchange") {
       reason = "Reassigned a floor-qualified resource after comparing measured Builder fit.";
       decisionType = "diversity";

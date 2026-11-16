@@ -327,3 +327,69 @@ for (const [mode, build] of Object.entries(builders)) {
     for (const entry of team) assert.ok(team.filter(peer => peer.primary.modelId === entry.primary.modelId).length <= 2);
   });
 }
+
+// T12d (S14): gap repair with lookahead. An earlier role may hold the only measured resource while a gap-free
+// replacement exists for it; the gap seat then gets the measured resource and the earlier role moves.
+const measuredRow = (adapterId, modelId, score, price, extra) => row(adapterId, modelId, score, price, { endToEndSeconds: 20, ...extra });
+const bothHealthy = { claude: { quotaRemainingPercent: 90, quotaPaceFactor: 1 }, codex: { quotaRemainingPercent: 90, quotaPaceFactor: 1 } };
+const relativeGaps = team => team.filter(entry => entry.evidenceGap?.kind === "relative");
+const holdsAtMostTwo = team => team.every(entry => team.filter(peer => peer.primary.modelId === entry.primary.modelId).length <= 2);
+const terminalRepairPool = () => [
+  measuredRow("claude", "claude-haiku-4-5", 60, 2), measuredRow("claude", "claude-sonnet-4-5", 72, 12),
+  measuredRow("claude", "claude-opus-4-5", 88, 30), measuredRow("claude", "claude-sonnet-5-5", 76, 14),
+  measuredRow("codex", "gpt-5.6-mini", 55, 1.5), measuredRow("codex", "gpt-5.6-sol", 75, 13),
+  measuredRow("codex", "gpt-5.6-sol-x", 80, 18), measuredRow("codex", "gpt-6-astra", 90, 40, { terminalBenchV2: 0.579 }),
+  measuredRow("codex", "gpt-6-nova", 70, 10)];
+const terminalRepairRoles = {
+  Builder: { required: ["coding", "agenticExecution"] }, "Technical Lead": { required: ["reasoning", "coding"] },
+  Reviewer: { required: ["reasoning", "coding"] },
+  Deliverer: { required: ["terminalExecution", "instructionFollowing", "responseTime"] }
+};
+const codingRepairPool = () => terminalRepairPool().map(model => model.modelId === "gpt-6-astra"
+  ? model : { ...model, codingIndex: null, terminalBenchV2: undefined });
+const codingRepairRoles = {
+  Builder: { required: ["agenticExecution"] }, "Technical Lead": { required: ["reasoning"] },
+  Reviewer: { required: ["reasoning"] }, "Quality Lead": { required: ["reasoning", "coding"] }
+};
+const noReplacementPool = () => [measuredRow("claude", "claude-haiku-4-5", 35, 2), measuredRow("claude", "claude-sonnet-4-5", 45, 12),
+  measuredRow("codex", "gpt-5.6-mini", 30, 1.5), measuredRow("codex", "gpt-6-astra", 90, 40, { terminalBenchV2: 0.579 })];
+const noReplacementRoles = {
+  "Technical Lead": { required: ["reasoning", "coding"] }, Reviewer: { required: ["reasoning", "coding"] },
+  Deliverer: { required: ["terminalExecution", "instructionFollowing", "responseTime"] }
+};
+
+for (const [mode, build] of Object.entries(builders)) {
+  test(`${mode}: T12d the measured terminal resource moves to Deliverer and an earlier role takes a gap-free replacement`, () => {
+    const team = build(terminalRepairPool(), terminalRepairRoles, { providerCapacity: bothHealthy });
+    assert.equal(seat(team, "Deliverer").primary.modelId, "gpt-6-astra");
+    assert.equal(relativeGaps(team).length, 0);
+    assert.ok(holdsAtMostTwo(team));
+    const builder = seat(team, "Builder").primary.adapterId;
+    assert.equal(team.filter(entry => entry.role === "Reviewer" && entry.primary.adapterId === builder).length, 0);
+    const moved = ["Technical Lead", "Reviewer"].map(role => seat(team, role)).find(entry => entry.primary.modelId !== "gpt-6-astra");
+    assert.ok(moved, "one of the earlier roles moved off the measured resource");
+    assert.match(moved.reason, /Evidence gap repair: .*Deliverer/);
+    assert.match(seat(team, "Deliverer").reason, /Evidence gap repair: .*terminalExecution/);
+  });
+
+  test(`${mode}: T12d the measured coding resource moves to Quality Lead and an earlier role takes a gap-free replacement`, () => {
+    const team = build(codingRepairPool(), codingRepairRoles, { providerCapacity: bothHealthy });
+    assert.equal(seat(team, "Quality Lead").primary.modelId, "gpt-6-astra");
+    assert.equal(relativeGaps(team).length, 0);
+    assert.ok(holdsAtMostTwo(team));
+    const builder = seat(team, "Builder").primary.adapterId;
+    assert.equal(team.filter(entry => entry.role === "Reviewer" && entry.primary.adapterId === builder).length, 0);
+    assert.match(seat(team, "Quality Lead").reason, /Evidence gap repair: .*coding/);
+  });
+
+  test(`${mode}: T12d without a gap-free replacement the gap stays and no seat moves`, () => {
+    const team = build(noReplacementPool(), noReplacementRoles, { providerCapacity: bothHealthy });
+    assert.equal(seat(team, "Technical Lead").primary.modelId, "gpt-6-astra");
+    assert.equal(seat(team, "Reviewer").primary.modelId, "gpt-6-astra");
+    const gaps = relativeGaps(team);
+    assert.deepEqual(gaps.map(entry => entry.role), ["Deliverer"]);
+    assert.equal(gaps[0].evidenceGap.capability, "terminalExecution");
+    for (const entry of team) assert.doesNotMatch(entry.reason, /Evidence gap repair/);
+    assert.ok(holdsAtMostTwo(team));
+  });
+}
