@@ -415,3 +415,68 @@ test('MA30-B6 team show prints a sanitized blocked seat reason in text and in bl
   assert.match(shown.output, new RegExp(`${first.role}: Unavailable`));
   assert.match(shown.result.team.find(row => row.role === first.role).blockedReason, /Unavailable/);
 });
+
+// R-b (T12c): when formation must keep a relative evidence gap seat, analyze says so at storage time.
+async function gapSetup(t, { mark }) {
+  const h = await harness({ git: true, diskStrategy: true, serviceDeps: {
+    recoverRuns: async () => {},
+    writeProjectStrategy: async (home, root, next) => writeProjectStrategy(home, root, !mark ? next : {
+      ...next, projectTeam: next.projectTeam.map((entry, index) => index === 0 ? { ...entry, evidenceGap: {
+        role: entry.role, capability: 'terminalExecution', kind: 'relative',
+        reason: `No usable terminalExecution evidence for this model, a primary capability of ${entry.role}.` } } : entry) })
+  } });
+  t.after(async () => { await rm(h.root, { recursive: true, force: true }); await rm(h.home, { recursive: true, force: true }); });
+  const { runTeamCli } = await import('../src/global/team/team-cli.js');
+  const lines = [];
+  const run = async (teamAction, extra = {}) => {
+    const before = process.exitCode;
+    try {
+      process.exitCode = 0;
+      const result = await runTeamCli({ teamAction, cwd: h.root, ...extra }, { homeDir: h.home, env: {}, getService: () => h.service, log: text => lines.push(text) });
+      return { result, output: lines.at(-1), exitCode: process.exitCode };
+    } finally { process.exitCode = before; }
+  };
+  const analyst = (await h.ops.setup()).analyzers.find(a => a.recommended && a.available);
+  return { h, run, analyst };
+}
+
+test('analyze names every seat kept with an unavoidable evidence gap and says approval will be refused', async t => {
+  const { h, run, analyst } = await gapSetup(t, { mark: true });
+  const analyzed = await run('analyze', { yes: true, analyst: analyst.modelId });
+  assert.equal(analyzed.exitCode, 0);
+  const stored = await readProjectStrategy(h.home, h.root);
+  const seat = stored.projectTeam[0];
+  const warning = analyzed.output.split('\n').filter(line => line.startsWith('Evidence gap:'));
+  assert.equal(warning.length, 1, 'one line per gap seat');
+  assert.ok(warning[0].includes(seat.role));
+  assert.match(warning[0], /terminalExecution/);
+  assert.match(warning[0], /kairo team approve will be refused until the gap is resolved or you acknowledge it with kairo team assign/);
+  assert.match(analyzed.output, /Draft team created/);
+  const json = await run('analyze', { yes: true, json: true, analyst: analyst.modelId });
+  assert.equal(JSON.parse(json.output).evidenceGapWarnings.length, 1);
+  // The warning is truthful: activation still refuses the unacknowledged gap seat.
+  const refused = await run('approve', { yes: true, json: true });
+  assert.equal(refused.exitCode, 1);
+  assert.equal(refused.result.code, 'approval_blocked');
+  assert.match((refused.result.reasons ?? []).join('\n'), /capability_unverified/);
+});
+
+test('analyze prints no evidence gap line when formation keeps no gap seat', async t => {
+  const { run, analyst } = await gapSetup(t, { mark: false });
+  const analyzed = await run('analyze', { yes: true, analyst: analyst.modelId });
+  assert.equal(analyzed.exitCode, 0);
+  assert.doesNotMatch(analyzed.output, /Evidence gap:/);
+  const json = await run('analyze', { yes: true, json: true, analyst: analyst.modelId });
+  assert.equal(Object.hasOwn(JSON.parse(json.output), 'evidenceGapWarnings'), false);
+});
+
+test('the gap warning skips unmeasured markers and acknowledged seats', async () => {
+  const { evidenceGapWarnings } = await import('../src/global/team/team-cli.js');
+  const model = { adapterId: 'codex', modelId: 'm' };
+  const relative = { role: 'Deliverer', model, evidenceGap: { kind: 'relative', capability: 'terminalExecution' } };
+  const acknowledged = { ...relative, role: 'Verifier', assignmentSource: 'override', overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { ...model, role: 'Verifier' } } };
+  const lines = evidenceGapWarnings([relative, { ...relative, role: 'Documenter', evidenceGap: { kind: 'unmeasured', capability: 'instructionFollowing' } },
+    acknowledged, { role: 'Reviewer', model }]);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /Deliverer/);
+});

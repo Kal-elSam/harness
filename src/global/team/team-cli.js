@@ -216,6 +216,15 @@ function proposalRows(pending, strategy) {
   return (pending.proposal?.projectTeam ?? []).map(e => ({ role: e.role, old: current.get(e.role) ?? '-', new: proposalModel(e.model), why: explainTeamDecision(e) }));
 }
 
+// R-b: formation kept a seat whose model has no usable evidence in a primary capability because no measured resource
+// was feasible. Activation refuses such a seat until it is resolved or acknowledged; say so when the team is stored.
+export function evidenceGapWarnings(team) {
+  return (team ?? []).filter(entry => entry?.evidenceGap?.kind === 'relative' && !isCapabilityAcknowledged(entry)).map(entry => {
+    const modelId = entry.model?.modelId;
+    return `Evidence gap: ${entry.role} has no usable ${entry.evidenceGap.capability} evidence for ${proposalModel(entry.model)}; kairo team approve will be refused until the gap is resolved or you acknowledge it with ${assignCommand(entry.role, modelId)} --yes.`;
+  });
+}
+
 function proposalGrid(rows) {
   const cells = [['Role', 'Old model', 'New model', 'Why'], ...rows.map(r => [r.role, r.old, r.new, r.why ?? ''])];
   const widths = cells[0].map((_, i) => Math.max(...cells.map(row => String(row[i]).length)));
@@ -294,8 +303,10 @@ async function finishReanalysis({ options, cwd, strategy, plan, ops, service, lo
   if (analysis?.pending !== true || !analysis.proposalId) throw new ConversationOperationError('analyze_failed');
   const pending = await service.pendingTeamProposal({ cwd });
   const rows = pending ? proposalRows(pending, strategy) : [];
-  const result = { ok: true, action: 'analyze', applied: true, pending: true, proposalId: analysis.proposalId, strategyStatus: 'approved', roles: rows };
-  log(options.json ? JSON.stringify(result) : [`Proposal ${analysis.proposalId} stored. The approved team keeps routing until you approve.`, rows.length ? proposalGrid(rows) : '', proposalCommands(analysis.proposalId)].filter(Boolean).join('\n'));
+  const gapWarnings = evidenceGapWarnings(pending?.proposal?.projectTeam);
+  const result = { ok: true, action: 'analyze', applied: true, pending: true, proposalId: analysis.proposalId, strategyStatus: 'approved', roles: rows,
+    ...(gapWarnings.length ? { evidenceGapWarnings: gapWarnings } : {}) };
+  log(options.json ? JSON.stringify(result) : [`Proposal ${analysis.proposalId} stored. The approved team keeps routing until you approve.`, rows.length ? proposalGrid(rows) : '', ...gapWarnings, proposalCommands(analysis.proposalId)].filter(Boolean).join('\n'));
   return result;
 }
 
@@ -762,6 +773,10 @@ export async function runTeamCli(options, deps = {}) {
         const applied = await (action === 'analyze' ? ops.runAnalysis : ops.approveTeam)({ confirmationTarget: plan.confirmationTarget });
         result = { ok: true, applied: true, ...applied, action,
           strategyStatus: applied.strategyStatus === 'active' ? 'approved' : applied.strategyStatus };
+        if (action === 'analyze') {
+          const gapWarnings = evidenceGapWarnings((await readStrategy())?.projectTeam);
+          if (gapWarnings.length) result.evidenceGapWarnings = gapWarnings;
+        }
       }
     }
     let human;
@@ -788,7 +803,7 @@ export async function runTeamCli(options, deps = {}) {
       human = `Analyze a sanitized snapshot of this project: ${cwd}\n${goal}\nAnalyst: ${result.analyst.model} (${result.analyst.provider}). This spends provider usage.\nPreview only. Run kairo team analyze --analyst ${result.analyst.modelId}${options.goal ? ` --goal ${JSON.stringify(options.goal)}` : ''} --yes to create a draft team.`;
     }
     else if (!result.applied) human = `${strategy.reapprovalRequired ? 'Re-approve this migrated team (saves the v2 role ids)' : 'Approve this draft team'}:\n${table(result.team)}\n${result.warnings.length ? result.warnings.join('\n') + '\n' : ''}Preview only. Run kairo team approve --yes.${strategy.proposal ? `\n${formatProposalEvidence(strategy.proposal)}` : ''}`;
-    else human = action === 'analyze' ? 'Draft team created. Run kairo team show, then kairo team approve --yes.' : 'Team approved. Run kairo team roles init --yes.';
+    else human = action === 'analyze' ? [...(result.evidenceGapWarnings ?? []), 'Draft team created. Run kairo team show, then kairo team approve --yes.'].join('\n') : 'Team approved. Run kairo team roles init --yes.';
     log(options.json ? JSON.stringify(result) : human);
     if (reformLine) await markReformAnnounced(homeDir, cwd, pendingReform);
     return result;

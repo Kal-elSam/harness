@@ -1470,6 +1470,15 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       if (preferred.length && !preferred.some(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < baseModelRoleCap)) {
         modelRoleCap = 2;
       }
+      // R-a: the preferred band (price band, reserve pressure) may hold no measured resource while every candidate
+      // with room has a relative primary-capability gap. Measured evidence outranks the band: widen to two roles so the
+      // evidence guard can seat the measured resource instead of leaving the seat with a gap that activation refuses.
+      if (modelRoleCap < 2) {
+        const withRoom = qualified.filter(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < baseModelRoleCap);
+        const measuredFull = qualified.filter(entry => !evidenceGapOf(rolePool, entry)
+          && (modelUsage.get(familyKey(entry.model)) ?? 0) >= baseModelRoleCap && (modelUsage.get(familyKey(entry.model)) ?? 0) < 2);
+        if (measuredFull.length && withRoom.every(entry => evidenceGapOf(rolePool, entry))) modelRoleCap = 2;
+      }
     }
     if (applyEvidenceGuard(rolePool, role, { builderAdapters, builderProvider, modelUsage, modelRoleCap, eligibleModels, laterRolePools })) {
       qualifiedByRole.set(role, qualifiedByRole.get(role).filter(entry => !evidenceGapOf(rolePool, entry)));

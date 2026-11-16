@@ -298,3 +298,32 @@ for (const [mode, build] of Object.entries(builders)) {
     }
   });
 }
+
+// R-a (T12c): formation and activation agree. Nine resources, two providers, one measured terminalExecution
+// resource (gpt-6-astra) on a provider under quota pressure; the healthy provider holds every other candidate.
+const terminalPool = () => {
+  const measured = (adapterId, modelId, score, price, extra) => row(adapterId, modelId, score, price, { endToEndSeconds: 20, ...extra });
+  return [measured("claude", "claude-haiku-4-5", 60, 2), measured("claude", "claude-sonnet-4-5", 72, 12),
+    measured("claude", "claude-opus-4-5", 88, 30), measured("claude", "claude-sonnet-5-5", 76, 14),
+    measured("codex", "gpt-5.6-mini", 55, 1.5), measured("codex", "gpt-5.6-sol", 75, 13),
+    measured("codex", "gpt-5.6-sol-x", 80, 18), measured("codex", "gpt-6-astra", 90, 40, { terminalBenchV2: 0.579 }),
+    measured("codex", "gpt-6-nova", 70, 10)];
+};
+const terminalRoles = {
+  Builder: { required: ["coding", "terminalExecution", "agenticExecution"] }, Reviewer: { required: ["reasoning", "coding"] },
+  "Test Repro Runner": { required: ["coding", "terminalExecution"] },
+  Verifier: { required: ["terminalExecution", "instructionFollowing", "responseTime"] },
+  Deliverer: { required: ["terminalExecution", "instructionFollowing", "responseTime"] }
+};
+const pressureOnCodex = { codex: { quotaRemainingPercent: 8, quotaPaceFactor: .1 }, claude: { quotaRemainingPercent: 90, quotaPaceFactor: 1 } };
+
+for (const [mode, build] of Object.entries(builders)) {
+  test(`${mode}: R-a the only measured terminal resource takes a second role under reserve pressure instead of leaving a relative gap`, () => {
+    const team = build(terminalPool(), terminalRoles, { providerCapacity: pressureOnCodex });
+    const deliverer = seat(team, "Deliverer");
+    assert.equal(deliverer.primary.modelId, "gpt-6-astra");
+    assert.notEqual(deliverer.evidenceGap?.kind, "relative");
+    assert.equal(team.filter(entry => entry.evidenceGap?.kind === "relative" && entry.evidenceGap.capability === "terminalExecution").length, 0);
+    for (const entry of team) assert.ok(team.filter(peer => peer.primary.modelId === entry.primary.modelId).length <= 2);
+  });
+}
