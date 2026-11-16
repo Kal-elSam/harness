@@ -1,10 +1,16 @@
 // Native Codex UserPromptSubmit transport. All quota policy stays in the shared CLI.
 import { pathToFileURL } from 'node:url';
-import { readPacingContext } from './pacing-context.js';
+import { readPacingContext, readHostContext } from './pacing-context.js';
 
 export async function runCodexPacingHook(input, { run } = {}) {
   if (input?.hook_event_name !== 'UserPromptSubmit' || typeof input.cwd !== 'string' || !input.cwd.trim()) return {};
-  const additionalContext = await readPacingContext({ cwd: input.cwd, host: 'codex', run });
+  const deadline = Date.now() + 3400; // Leave stdin/output headroom inside the existing four-second hook budget.
+  const pacing = await readPacingContext({ cwd: input.cwd, host: 'codex', run });
+  const session = typeof input.session_id === 'string' && input.session_id.trim() ? input.session_id : undefined;
+  const remaining = deadline - Date.now();
+  const brief = session && remaining > 0
+    ? await readHostContext({ cwd: input.cwd, host: 'codex', session, run, timeout: Math.min(1600, remaining) }) : null;
+  const additionalContext = [pacing, brief].filter(Boolean).join('\n');
   return additionalContext ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext } } : {};
 }
 

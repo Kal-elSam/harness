@@ -27,6 +27,7 @@ test('Codex prompt hook uses bounded no-wait pacing and keeps explicit model cho
   let observed;
   const output = await runCodexPacingHook({ hook_event_name: 'UserPromptSubmit', cwd: '/project' }, {
     run: async (file, args, config) => {
+      if (args[1] === 'context') return { stdout: '' };
       observed = { file, args, config };
       return { stdout: JSON.stringify({ ok: true, stale: true, providers: {
         codex: { tier: 'WATCH', expectedDeadTimeMs: 60000, windows: [{ name: '5h', remainingPercent: 65, resetsAt: '2026-10-28T00:00:00Z' }] },
@@ -119,4 +120,48 @@ test('installed Codex hook runs the real cached pacing CLI without a model or pr
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
   assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /codex:.*65%/);
+});
+
+test('Codex appends hydration with session suppression while preserving pacing on empty/failure', async () => {
+  const { runCodexPacingHook } = await import('../src/global/hosts/codex-pacing-hook.js');
+  const snapshot = JSON.stringify({ ok: true, providers: { codex: { tier: 'WATCH', expectedDeadTimeMs: 0, windows: [] } } });
+  const input = { hook_event_name: 'UserPromptSubmit', cwd: '/project', session_id: 'session-1' };
+  const baseline = await runCodexPacingHook(input, { run: async (_, args) => ({ stdout: args[1] === 'team' ? snapshot : '' }) });
+  for (const mode of ['brief', 'empty', 'failure']) {
+    const calls = [];
+    const output = await runCodexPacingHook(input, { run: async (_, args, config) => {
+      calls.push({ args, config });
+      if (args[1] === 'team') return { stdout: snapshot };
+      if (mode === 'failure') throw new Error('timeout');
+      return { stdout: mode === 'brief' ? 'Host Context: recovered\n' : '' };
+    } });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].args.slice(1), ['context', 'hydrate', '--host', 'codex', '--session', 'session-1', '--once', '--cwd', '/project']);
+    assert.ok(calls[0].config.timeout + calls[1].config.timeout <= 3600);
+    if (mode === 'brief') assert.equal(output.hookSpecificOutput.additionalContext, baseline.hookSpecificOutput.additionalContext + '\nHost Context: recovered');
+    else assert.deepEqual(output, baseline);
+  }
+});
+
+test('Codex without a session id never hydrates; pacing output is unchanged', async () => {
+  const { runCodexPacingHook } = await import('../src/global/hosts/codex-pacing-hook.js');
+  const snapshot = JSON.stringify({ ok: true, providers: { codex: { tier: 'WATCH', expectedDeadTimeMs: 0, windows: [] } } });
+  for (const session of [undefined, '', '  ']) {
+    const calls = [];
+    const output = await runCodexPacingHook({ hook_event_name: 'UserPromptSubmit', cwd: '/project', session_id: session }, { run: async (_, args) => {
+      calls.push(args);
+      return { stdout: args[1] === 'team' ? snapshot : 'Host Context: brief' };
+    } });
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(output.hookSpecificOutput.additionalContext, /Host Context/);
+  }
+});
+
+test('Codex session hydration can stand alone when pacing is unavailable', async () => {
+  const { runCodexPacingHook } = await import('../src/global/hosts/codex-pacing-hook.js');
+  const output = await runCodexPacingHook({ hook_event_name: 'UserPromptSubmit', cwd: '/project', session_id: 's' }, { run: async (_, args) => {
+    if (args[1] === 'team') throw new Error('down');
+    return { stdout: 'Host Context: brief' };
+  } });
+  assert.equal(output.hookSpecificOutput.additionalContext, 'Host Context: brief');
 });

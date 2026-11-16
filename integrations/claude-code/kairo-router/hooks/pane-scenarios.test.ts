@@ -396,7 +396,7 @@ for (const mode of ['missing', 'timeout', 'throw'] as const) {
     expect(rows).toEqual(['Quota: unavailable', 'Routing information unavailable', 'Running: none', 'Verdicts: unavailable'])
     // The only thing the handler adds by design when nothing is available is the standard planning reminder.
     expect(w.prompts).toEqual([{ text: 'hello', context: [PLAN_REMINDER] }])
-    expect(w.calls.map(c => c.command)).toEqual([...PER_PROMPT, 'onboarding'])
+    expect(w.calls.map(c => c.command)).toEqual(['hydrate', ...PER_PROMPT, 'onboarding'])
     legible(rows)
     promptLegible(w.prompts[0].context)
     await ui.unmount()
@@ -416,8 +416,8 @@ test('j. the pane and the prompt do not read contract state: a team with no acti
   await start($)
   await $.prompt.submit({ text: 'hello' })
   const ui = await $.ui.mount(pane)
-  expect(w.calls.map(c => c.command)).toEqual([...PER_PROMPT, 'route', 'route', 'route', 'route', 'route'])
-  expect(w.calls.slice(PER_PROMPT.length)).toEqual(PLAN_ROUTE_CHECKS)
+  expect(w.calls.map(c => c.command)).toEqual(['hydrate', ...PER_PROMPT, 'route', 'route', 'route', 'route', 'route'])
+  expect(w.calls.slice(1 + PER_PROMPT.length)).toEqual(PLAN_ROUTE_CHECKS)
   const rows = await rowsOf(ui)
   expect(rows).toContain('  Builder | Model Beta (codex) | routed')
   expect(rows).not.toContain('Routing information unavailable')
@@ -454,7 +454,9 @@ test('cost: rendering the pane makes no process call and no model call; a prompt
   await $.prompt.submit({ text: 'hello' })
   // The set before M17 (ef4e28508) is the same: M17 changed no process.run or spawn site (git diff ef4e28508..HEAD on register.ts).
   // L13 item 2: since 7aefbedbb (MA54) readPlan adds one route check per ROUTED role; the count is pinned so any increase fails.
+  // The first prompt after a session start also hydrates the Host Context Brief (host continuity); no later prompt does once it succeeds or is empty.
   expect(w.calls).toEqual([
+    { command: 'hydrate', argv: 'context hydrate --host claude-code --cwd /project', timeoutMs: 2000 },
     { command: 'verdict', argv: 'team verdict --pending --json --cwd /project', timeoutMs: 2000 },
     { command: 'pacing', argv: 'team pacing --json --no-wait --cwd /project', timeoutMs: 2000 },
     { command: 'prompt-context', argv: 'team prompt-context --cwd /project', timeoutMs: 2000 },

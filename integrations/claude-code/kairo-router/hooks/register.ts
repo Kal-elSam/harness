@@ -617,6 +617,29 @@ async function agentDenial($: EngineInterface, agent: string | undefined, cwd?: 
   } catch { return undefined }
 }
 
+/** Supplemental launch acknowledgement; the core owns matching, provenance and remedy text. */
+async function decisionDenial($: EngineInterface, prompt: string | undefined, cwd?: string): Promise<string | undefined> {
+  const lines = (prompt ?? '').split(/\r?\n/)
+  const heading = lines.findIndex(line => /^\s*#{1,6}\s+Allowed edit surfaces\s*$/i.test(line))
+  if (heading < 0) return undefined
+  const surfaces: string[] = []
+  for (const line of lines.slice(heading + 1)) {
+    if (/^\s*#{1,6}\s+/.test(line)) break
+    const surface = line.trim().replace(/^[-*]\s+/, '').replace(/^`(.*)`$/, '$1')
+    if (surface) surfaces.push(surface)
+  }
+  if (!surfaces.length) return undefined
+  const protectedDecision = surfaces.some(surface => surface.startsWith('docs/decisions/'))
+  const unverifiable = 'Cannot verify decision sources for docs/decisions/; restore verification before launching this writer.'
+  try {
+    const ran = await bounded(() => $.process.run(['kairo', 'decisions', 'check', '--text', prompt ?? '',
+      ...surfaces.flatMap(surface => ['--surface', surface]), ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+    if (!ran.timedOut && ran.exitCode === 2) return `Decision Guard: ${ran.stdout.trim()}\nAdd the remedy line from Kairo to the delegated prompt.`
+    if (ran.timedOut || ran.exitCode !== 0) return protectedDecision ? unverifiable : undefined
+  } catch { return protectedDecision ? unverifiable : undefined }
+  return undefined
+}
+
 /** Dispatch instructions for an approved plan; the plan itself goes to Kairo on stdin. */
 async function dispatchContext($: EngineInterface, plan: string, cwd?: string): Promise<string | undefined> {
   try {
@@ -795,7 +818,13 @@ export const register: Register = (on, options = {}) => {
   })
 
   for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] as const) on('tool.call', { tool }, async ($, e, next) => {
-    if (e.agentId !== undefined) return next(e)
+    if (e.agentId !== undefined) {
+      const path = (e as { file_path?: string }).file_path?.replace(/\\/g, '/').replace(/^\.\//, '')
+      if ((tool === 'Write' || tool === 'Edit') && (path === 'docs/decisions/registry.json' || (cwd && path === `${cwd}/docs/decisions/registry.json`))) {
+        return { deny: 'Register decisions through kairo decisions add; do not write docs/decisions/registry.json directly.' }
+      }
+      return next(e)
+    }
     return { deny: orchestratorWriteDeny }
   })
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
@@ -811,6 +840,7 @@ export const register: Register = (on, options = {}) => {
   // Agent names whose "no route, launching unchanged" notice this session already showed: one notice per distinct agent name.
   const unroutedNoticed = new Set<string>()
   let traceFailures = 0
+  let hydrationPending = false
   let firstPrompt = true
   // Agent name -> the model its definition runs, read from the file that launches.
   const ownModels = new Map<string, string>()
@@ -818,6 +848,7 @@ export const register: Register = (on, options = {}) => {
   let loadedVersion: Promise<string | undefined> | undefined
 
   on('session.start', async ($, e, next) => {
+    if ((e as { agentId?: string }).agentId === undefined) hydrationPending = true
     cwd = e.cwd
     firstPrompt = true
     autoOpened = false
@@ -849,6 +880,16 @@ export const register: Register = (on, options = {}) => {
   })
 
   on('prompt.submit', async ($, e, next) => {
+    let brief: string | undefined
+    if (hydrationPending && (e as { agentId?: string }).agentId === undefined) {
+      try {
+        const ran = await bounded(() => $.process.run(['kairo', 'context', 'hydrate', '--host', 'claude-code', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+        if (!ran.timedOut && ran.exitCode === 0) {
+          brief = ran.stdout.trim() || undefined
+          hydrationPending = false
+        }
+      } catch { /* Keep pending so the next main prompt retries. */ }
+    }
     const shouldOnboard = firstPrompt
     firstPrompt = false
     // The spinner hook runs every frame without I/O: read the main loop's model here.
@@ -901,7 +942,7 @@ export const register: Register = (on, options = {}) => {
     }
     const reminder = PLAN_REMINDER
     const planContext = table ? `${table}\n${PLAN_TABLE_SENTENCE}` : onboardingAsk ?? reminder
-    const additions = [stale, context, planContext, options.showContext !== false && snapshot ? pacingContext(snapshot, plan) : undefined, graph].filter((s): s is string => Boolean(s))
+    const additions = [brief, stale, context, planContext, options.showContext !== false && snapshot ? pacingContext(snapshot, plan) : undefined, graph].filter((s): s is string => Boolean(s))
     return next(additions.length ? { ...e, context: [...(e.context ?? []), ...additions] } : e)
   })
 
@@ -920,7 +961,10 @@ export const register: Register = (on, options = {}) => {
 
   // Before a compaction: the main conversation only, and never for the speculative precompute pass.
   on('session.compact', async ($, e, next) => {
-    if (e.agentId === undefined && e.trigger !== 'precompute') checkpoint($, checkpointGate, 'compact', cwd)
+    if (e.agentId === undefined && e.trigger !== 'precompute') {
+      hydrationPending = true
+      checkpoint($, checkpointGate, 'compact', cwd)
+    }
     return next(e)
   })
 
@@ -1307,6 +1351,8 @@ export const register: Register = (on, options = {}) => {
         toast(`${error instanceof Error ? error.message : String(error)}; launching unchanged`)
       }
     }
+    const decisionDeny = await decisionDenial($, e.prompt, cwd)
+    if (decisionDeny) return { deny: decisionDeny }
     // Only a launch that passed every deny check is a delegation worth a checkpoint.
     checkpoint($, checkpointGate, 'delegate', cwd)
     const launchVisible = async (selected: Route | undefined, launched: typeof e, launchTraceId: string) => {

@@ -34,13 +34,27 @@ export function buildPacingContext(snapshot) {
   } catch { return null; }
 }
 
+// Shared bounded CLI transport. Policy and suppression stay in Kairo core.
+async function runContextCommand(args, { host, execPath = process.execPath, run = promisify(execFile), timeout = 1800 } = {}) {
+  return run(execPath, [kairoBin, ...args],
+    { timeout, maxBuffer: 65536, encoding: 'utf8', env: { ...process.env, KAIRO_HOST: host } });
+}
+
 // Bounded no-wait CLI call. Returns the advisory text, or null on any failure.
 // Hosts that embed their own runtime (OpenCode) pass the Node path captured at install as execPath.
-export async function readPacingContext({ cwd, host, execPath = process.execPath, run = promisify(execFile) } = {}) {
+export async function readPacingContext(options = {}) {
+  const { cwd } = options;
   if (typeof cwd !== 'string' || !cwd.trim()) return null;
   try {
-    const { stdout } = await run(execPath, [kairoBin, 'team', 'pacing', '--json', '--no-wait', '--cwd', cwd],
-      { timeout: 1800, maxBuffer: 65536, encoding: 'utf8', env: { ...process.env, KAIRO_HOST: host } });
+    const { stdout } = await runContextCommand(['team', 'pacing', '--json', '--no-wait', '--cwd', cwd], options);
     return buildPacingContext(JSON.parse(stdout));
+  } catch { return null; }
+}
+
+export async function readHostContext({ cwd, session, ...options } = {}) {
+  try {
+    const { stdout } = await runContextCommand(['context', 'hydrate', '--host', options.host,
+      ...(session ? ['--session', session, '--once'] : []), '--cwd', cwd], options);
+    return stdout.trim() || null;
   } catch { return null; }
 }

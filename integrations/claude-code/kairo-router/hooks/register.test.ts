@@ -44,6 +44,7 @@ function world(on: On, response: unknown = { decision: 'ROUTED', provider: 'code
       if (failure === 'record-pending') return new Promise(() => {})
       return { value: { exitCode: failure === 'record-exit' ? 1 : 0, stdout: '', stderr: '', timedOut: false } }
     }
+    if ((e.argv as string[])[1] === 'context') return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } }
     if (failure === 'throw') throw new Error('process unavailable')
     return { value: { exitCode: failure === 'exit' ? 1 : 0, stdout: JSON.stringify(response), stderr: '', timedOut: failure === 'timeout' } }
   })
@@ -520,7 +521,9 @@ for (const [name, rows, failure] of [
   expect(prompts[0].text).toBe('continue')
   if (name === 'pending') {
     expect(prompts[0].context).toEqual(['existing', 'Kairo: 1 delegated result waits for a verdict; after verifying, run kairo team verdict --agent NAME --result pass or fail.', planTableContext])
-    expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'verdict', '--pending', '--json', '--cwd', '/tmp/project'] })
+    // The first prompt after session start hydrates the Host Context Brief before the verdict read.
+    expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'context', 'hydrate', '--host', 'claude-code', '--cwd', '/tmp/project'] })
+    expect(w.processes[1]).toMatchObject({ argv: ['kairo', 'team', 'verdict', '--pending', '--json', '--cwd', '/tmp/project'] })
   } else expect(prompts[0].context).toEqual(['existing', planTableContext])
   expect(w.toasts).toHaveLength(0)
 })
@@ -980,6 +983,7 @@ function hookWorld(on: On, handlers: Record<string, () => unknown | Promise<unkn
     if (isNegotiated(e.argv as string[])) return { value: inactiveEnvelope(e.argv as string[]).value }
     processes.push({ ...e })
     const run = handlers[(e.argv as string[])[2]]
+    if (!run && (e.argv as string[])[1] === 'context') return { value: ok('') }
     if (!run) return { value: { exitCode: 0, stdout: JSON.stringify({ decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' }), stderr: '', timedOut: false } }
     return Promise.resolve(run()).then(value => ({ value: value as never }))
   })
@@ -2916,4 +2920,102 @@ for (const command of ["kairo team admission 'sta'tus", 'kairo team admission "s
   const input = { tool: 'Bash', command }
   expect((await $.tool.call(input as never)).deny).toBeUndefined()
   expect(w.calls).toEqual([input])
+})
+
+// Host continuity adapters delegate policy to Kairo core.
+function continuityWorld(on: On, replies: Array<{ exitCode: number, stdout: string, timedOut?: boolean }>) {
+  const hydrated: string[][] = [], checked: string[][] = [], prompts: any[] = []
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (argv[1] === 'context' || argv[1] === 'decisions') {
+      (argv[1] === 'context' ? hydrated : checked).push(argv)
+      return { value: { stderr: '', timedOut: false, ...(replies.shift() ?? { exitCode: 0, stdout: '' }) } }
+    }
+    const allowed = allowAgentCheck(e)
+    if (allowed) return allowed
+    return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.compact', () => ({ messages: MSGS }))
+  on('prompt.submit', (_, e) => { prompts.push(e); return { text: e.text } })
+  on('tool.call', () => ({ result: { unchanged: true } }))
+  return { hydrated, checked, prompts }
+}
+
+test('continuity: session start hydrates once; compaction re-arms the next prompt', async ($, on) => {
+  const w = continuityWorld(on, [{ exitCode: 0, stdout: 'Host Context: first' }, { exitCode: 0, stdout: 'Host Context: recovered' }])
+  await $.session.start({ cwd: '/tmp/project' })
+  await $.prompt.submit({ text: 'one', context: ['existing'] })
+  await $.prompt.submit({ text: 'two' })
+  expect(w.hydrated).toHaveLength(1)
+  expect(w.prompts[0].context).toContain('Host Context: first')
+  expect(w.prompts[0].context).toContain('existing')
+  expect(w.prompts[1].context).not.toContain('Host Context: first')
+  await ($.session.compact as any)({ trigger: 'auto', messages: MSGS })
+  await $.prompt.submit({ text: 'three' })
+  expect(w.hydrated).toHaveLength(2)
+  expect(w.hydrated[0]).toEqual(['kairo', 'context', 'hydrate', '--host', 'claude-code', '--cwd', '/tmp/project'])
+  expect(w.prompts[2].context).toContain('Host Context: recovered')
+})
+
+for (const failed of [{ exitCode: 1, stdout: '' }, { exitCode: 0, stdout: '', timedOut: true }]) test(`continuity: failed hydrate retries (${JSON.stringify(failed)})`, async ($, on) => {
+  const w = continuityWorld(on, [failed, { exitCode: 0, stdout: 'Host Context: retry' }])
+  await $.session.start({ cwd: '/tmp/project' })
+  await $.prompt.submit({ text: 'one' })
+  await $.prompt.submit({ text: 'two' })
+  expect(w.hydrated).toHaveLength(2)
+  expect(w.prompts[1].context).toContain('Host Context: retry')
+})
+
+test('continuity: empty brief clears pending; subagents and precompute do not re-arm it', async ($, on) => {
+  const w = continuityWorld(on, [{ exitCode: 0, stdout: '' }])
+  await $.session.start({ cwd: '/tmp/project' })
+  await ($.prompt.submit as any)({ text: 'subagent', agentId: 'sub' })
+  expect(w.hydrated).toHaveLength(0)
+  await $.prompt.submit({ text: 'one' })
+  await ($.session.compact as any)({ trigger: 'precompute', messages: MSGS })
+  await ($.session.compact as any)({ trigger: 'auto', agentId: 'sub', messages: MSGS })
+  await ($.session.start as any)({ cwd: '/tmp/other', agentId: 'sub' })
+  await $.prompt.submit({ text: 'two' })
+  expect(w.hydrated).toHaveLength(1)
+})
+
+const guardedPrompt = (surface: string) => `Build it\n## Allowed edit surfaces\n${surface}\n## Verification\nrun tests`
+for (const [label, surface, reply, denied] of [
+  ['missing acknowledgement', 'src/a.js', { exitCode: 2, stdout: 'unacknowledged\nOD-ONE approved docs/decisions/OD-ONE.md\nDecisions-Consulted: OD-ONE' }, true],
+  ['acknowledged', 'src/a.js', { exitCode: 0, stdout: 'ok' }, false],
+  ['ordinary timeout', 'odd/tasks/example.md', { exitCode: 0, stdout: '', timedOut: true }, false],
+  ['decision timeout', 'docs/decisions/new.md', { exitCode: 0, stdout: '', timedOut: true }, true],
+  ['unverifiable decision', 'docs/decisions/new.md', { exitCode: 3, stdout: 'unverifiable' }, true],
+  ['unverifiable ordinary', 'src/a.js', { exitCode: 3, stdout: 'unverifiable' }, false],
+] as const) test(`continuity: launch guard ${label}`, async ($, on) => {
+  const w = continuityWorld(on, [{ ...reply }])
+  const prompt = guardedPrompt(surface)
+  const result = await $.tool.call(agent(prompt))
+  expect(Boolean(result.deny)).toBe(denied)
+  expect(w.checked).toHaveLength(1)
+  expect(w.checked[0]).toEqual(['kairo', 'decisions', 'check', '--text', prompt, '--surface', surface])
+  if (reply.exitCode === 2) {
+    expect(result.deny).toContain('OD-ONE')
+    expect(result.deny).toContain('docs/decisions/OD-ONE.md')
+    expect(result.deny).toContain('Decisions-Consulted: OD-ONE')
+  } else if (denied) expect(result.deny).toMatch(/cannot verify/i)
+})
+
+test('continuity: heading-free launches and review actors remain untouched', async ($, on) => {
+  const w = continuityWorld(on, [])
+  expect((await $.tool.call(agent())).deny).toBeUndefined()
+  expect((await $.tool.call({ ...agent(guardedPrompt('docs/decisions/new.md')), subagent_type: 'review-risk' })).deny).toBeUndefined()
+  expect(w.checked).toHaveLength(0)
+})
+
+test('continuity: subagent registry writes use registration; main-thread write guard is unchanged', async ($, on) => {
+  continuityWorld(on, [])
+  await $.session.start({ cwd: '/tmp/project' })
+  for (const tool of ['Write', 'Edit'] as const) {
+    const input = { tool, file_path: '/tmp/project/docs/decisions/registry.json', content: '{}', old_string: 'a', new_string: 'b' }
+    expect((await $.tool.call({ ...input, agentId: 'sub' } as never)).deny).toContain('kairo decisions add')
+    expect((await $.tool.call(input as never)).deny).toContain('The orchestrator does not write files.')
+    expect((await $.tool.call({ ...input, agentId: 'sub', file_path: '/tmp/project/src/a.js' } as never)).deny).toBeUndefined()
+  }
 })
