@@ -593,3 +593,28 @@ test("Terminal-Bench 4.1 ranks in its own cohort, never blended with 4.0 or v2, 
   addEvidence(registry, claude, "terminal-bench", 50, { benchmarkVersion: "4.0", scale: "hundred", vendorReported: true });
   assert.equal(countModelBenchmarks(registry, claude, "terminalExecution"), 1, "4.0 and 4.1 still cover one family");
 });
+
+// Family selection must happen after version-local ranking, not by pooling scores.
+for (const verified of [false, true]) {
+  test(`terminal family prefers newest version at equal verification (${verified}) despite older measurement date`, () => {
+    const registry = createCapabilityRegistry();
+    for (const [model, oldValue, newValue] of [[claude, 0.9, 0.3], [codex, 0.1, 0.7]]) {
+      addEvidence(registry, model, "terminalBenchV2", oldValue, { verified, date: "2026-11-01" });
+      addEvidence(registry, model, "terminal-bench", newValue * 100, { verified, benchmarkVersion: "4.0", date: "2026-10-01" });
+    }
+    const scores = computeCapabilityPercentile(registry, [claude, codex], "terminalExecution");
+    assert.deepEqual(scores.get("claude::claude-x"), { percentile: 0, benchmarkCount: 1, verifiedCount: Number(verified) });
+    assert.deepEqual(scores.get("codex::codex-x"), { percentile: 1, benchmarkCount: 1, verifiedCount: Number(verified) });
+    assert.equal(computeCapabilityGapValue(registry, [claude, codex], "terminalExecution").get("claude::claude-x"), 0.3);
+  });
+}
+
+test("verified family evidence beats a newer vendor version without altering version-local ranks", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, claude, "terminalBenchV2", 0.8, { verified: true });
+  addEvidence(registry, codex, "terminalBenchV2", 0.6, { verified: true });
+  addEvidence(registry, claude, "terminal-bench", 10, { benchmarkVersion: "4.1", vendorReported: true });
+  addEvidence(registry, codex, "terminal-bench", 90, { benchmarkVersion: "4.1", vendorReported: true });
+  assert.equal(computeCapabilityGapValue(registry, [claude, codex], "terminalExecution").get("claude::claude-x"), 0.8);
+  assert.deepEqual(computeCapabilityPercentile(registry, [claude, codex], "terminalExecution").get("claude::claude-x"), { percentile: 1, benchmarkCount: 1, verifiedCount: 1 });
+});

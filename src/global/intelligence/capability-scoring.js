@@ -53,7 +53,7 @@
  * score, as manufacturer launch tables tend to report) — used ONLY by the
  * real-gap calculation below, never by the percentile ranking (which is
  * scale-invariant by construction).
- * @type {Array<{benchmarkId: string, family?: string, prior?: boolean, supplementary?: boolean, weight?: number, capability: Capability, metricAliases: Array<{metric: string, scale: "unit"|"hundred", versions?: string[], exceptVersions?: string[]}>}>}
+ * @type {Array<{benchmarkId: string, family?: string, benchmarkVersion?: string, prior?: boolean, supplementary?: boolean, weight?: number, capability: Capability, metricAliases: Array<{metric: string, scale: "unit"|"hundred", versions?: string[], exceptVersions?: string[]}>}>}
  */
 export const BENCHMARK_IDENTITIES = [
   { benchmarkId: "gpqa", capability: "reasoning", metricAliases: [{ metric: "gpqa", scale: "unit" }, { metric: "gpqa-diamond", scale: "hundred" }, { metric: "gpqa_diamond", scale: "unit" }] },
@@ -61,13 +61,13 @@ export const BENCHMARK_IDENTITIES = [
   { benchmarkId: "mmlu-pro", capability: "reasoning", metricAliases: [{ metric: "mmluPro", scale: "unit" }] },
   { benchmarkId: "livecodebench", capability: "coding", metricAliases: [{ metric: "liveCodeBench", scale: "unit" }] },
   { benchmarkId: "scicode", capability: "coding", metricAliases: [{ metric: "sciCode", scale: "unit" }] },
-  { benchmarkId: "terminal-bench", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
+  { benchmarkId: "terminal-bench", benchmarkVersion: "2.0", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
     { metric: "terminalBenchV2", scale: "unit" }, { metric: "terminalBenchHard", scale: "unit" },
     { metric: "terminal-bench", scale: "hundred", exceptVersions: ["4.0", "4.1"] }, { metric: "terminal-bench-science", scale: "hundred" }
   ] },
   // Different versions rank in separate cohorts; either version covers
   // the same terminal-execution evidence family.
-  { benchmarkId: "terminal-bench-v4", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
+  { benchmarkId: "terminal-bench-v4", benchmarkVersion: "4.0", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
     { metric: "terminalBenchV4", scale: "unit" },
     // S15: vendor snapshots report the version on the entry, not in the metric name.
     { metric: "terminal-bench", scale: "hundred", versions: ["4.0"] }
@@ -75,7 +75,7 @@ export const BENCHMARK_IDENTITIES = [
   // 4.1 is the independent tbench.ai leaderboard (a different task set and
   // run protocol than the 4.0 vendor tables), so it ranks in its own cohort
   // and never mixes values with 4.0; it still covers the same family.
-  { benchmarkId: "terminal-bench-v4-1", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
+  { benchmarkId: "terminal-bench-v4-1", benchmarkVersion: "4.1", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
     { metric: "terminal-bench", scale: "hundred", versions: ["4.1"] }
   ] },
   { benchmarkId: "cursorbench", capability: "softwareExecution", metricAliases: [{ metric: "cursorbench", scale: "hundred" }] },
@@ -213,7 +213,7 @@ function convertByScale(scale, value, asMagnitude = false) {
  * itself never needs this, since relative order is scale-invariant.
  * @param {ReturnType<import("./model-capability-registry.js").createCapabilityRegistry>} registry
  * @param {string} id
- * @param {{metricAliases: Array<{metric: string, scale: string}>}} identity
+ * @param {{preferNewestVersion?: boolean, metricAliases: Array<{metric: string, scale: string, benchmarkId?: string, benchmarkVersion?: string}>}} identity
  */
 function bestAcrossAliases(registry, id, identity, usableOnly = false) {
   let best = null;
@@ -222,9 +222,15 @@ function bestAcrossAliases(registry, id, identity, usableOnly = false) {
       if (usableOnly && !Number.isFinite(entry.value)) continue;
       if (alias.versions && !alias.versions.includes(entry.benchmarkVersion)) continue;
       if (alias.exceptVersions?.includes(entry.benchmarkVersion)) continue;
+      // Version precedence is opt-in for family aggregation. Ordinary alias
+      // selection retains verified-then-date precedence within its cohort.
+      const version = alias.benchmarkVersion ?? entry.benchmarkVersion ?? "";
+      const versionOrder = identity.preferNewestVersion && best
+        ? version.localeCompare(best.version, "en", { numeric: true }) : 0;
       const isBetter = !best
         || (entry.verified && !best.entry.verified)
-        || (entry.verified === best.entry.verified && Date.parse(entry.date ?? "") > Date.parse(best.entry.date ?? ""));
+        || (entry.verified === best.entry.verified && (versionOrder > 0
+          || (versionOrder === 0 && Date.parse(entry.date ?? "") > Date.parse(best.entry.date ?? ""))));
       // The evidence's OWN real scale (set by the ingestion source that
       // actually knows it) always wins over the alias's metric-name-based
       // guess — two sources can share one metric name ("hle") while
@@ -232,10 +238,35 @@ function bestAcrossAliases(registry, id, identity, usableOnly = false) {
       // Hugging Face: 0-100, verified live — DeepSeek-V4.1-Flash's real
       // HLE via HF is 63.9, not 0.639). The alias scale stays a fallback
       // only for evidence that never declared its own.
-      if (isBetter) best = { entry, scale: entry.scale ?? alias.scale };
+      if (isBetter) best = { entry, scale: entry.scale ?? alias.scale, version, benchmarkId: alias.benchmarkId };
     }
   }
   return best;
+}
+
+// Versioned cohorts remain independent for ranking. For each model, only
+// one version of their family may contribute to capability aggregation.
+// Non-versioned signals that share coverage (e.g. AA agentic and tau-airline)
+// remain distinct measurements, not competing versions of a benchmark.
+function preferredFamilyBenchmarks(registry, models, identities) {
+  const families = new Map();
+  for (const identity of identities) {
+    if (!identity.family || !identity.benchmarkVersion) continue;
+    if (!families.has(identity.family)) families.set(identity.family, []);
+    families.get(identity.family).push(...identity.metricAliases.map(alias => ({
+      ...alias, benchmarkId: identity.benchmarkId, benchmarkVersion: identity.benchmarkVersion
+    })));
+  }
+  return new Map(models.map(model => {
+    const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
+    return [modelKey(model), new Map([...families].map(([family, metricAliases]) => [
+      family, bestAcrossAliases(registry, id, { metricAliases, preferNewestVersion: true })?.benchmarkId
+    ]))];
+  }));
+}
+
+function isPreferredFamilyBenchmark(preferred, key, identity) {
+  return !identity.benchmarkVersion || preferred.get(key)?.get(identity.family) === identity.benchmarkId;
 }
 
 /**
@@ -339,6 +370,7 @@ function median(values) {
  */
 export function computeCapabilityPercentile(registry, models, capability) {
   const identities = scoringBenchmarkIdentities(capability);
+  const preferred = preferredFamilyBenchmarks(registry, models, identities);
   const perModel = new Map(models.map((m) => [modelKey(m), { percentiles: [], benchmarkCount: 0, verifiedCount: 0 }]));
   let anyComponentCohort = false;
 
@@ -347,6 +379,7 @@ export function computeCapabilityPercentile(registry, models, capability) {
     if (!percentiles.size) continue;
     if (!identity.supplementary) anyComponentCohort = true;
     for (const [key, { value, verified, weight }] of percentiles) {
+      if (!isPreferredFamilyBenchmark(preferred, key, identity)) continue;
       const bucket = perModel.get(key);
       bucket.percentiles.push({ value, weight });
       if (!identity.prior && !identity.supplementary) {
@@ -409,11 +442,13 @@ export function computeCapabilityPercentile(registry, models, capability) {
  */
 export function computeCapabilityGapValue(registry, models, capability) {
   const identities = scoringBenchmarkIdentities(capability);
+  const preferred = preferredFamilyBenchmarks(registry, models, identities);
   const perModel = new Map(models.map((m) => [modelKey(m), []]));
   let anyComponentValue = false;
 
   for (const identity of identities) {
     for (const model of models) {
+      if (!isPreferredFamilyBenchmark(preferred, modelKey(model), identity)) continue;
       const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
       const best = bestAcrossAliases(registry, id, identity);
       if (!best) continue;
