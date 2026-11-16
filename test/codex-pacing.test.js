@@ -136,7 +136,7 @@ test('Codex appends hydration with session suppression while preserving pacing o
       return { stdout: mode === 'brief' ? 'Host Context: recovered\n' : '' };
     } });
     assert.equal(calls.length, 2);
-    assert.deepEqual(calls[1].args.slice(1), ['context', 'hydrate', '--host', 'codex', '--session', 'session-1', '--once', '--cwd', '/project']);
+    assert.deepEqual(calls[1].args.slice(1), ['context', 'hydrate', '--host', 'codex', '--session', 'session-1', '--once', '--refresh-after', '1200', '--cwd', '/project']);
     assert.ok(calls[0].config.timeout + calls[1].config.timeout <= 3600);
     if (mode === 'brief') assert.equal(output.hookSpecificOutput.additionalContext, baseline.hookSpecificOutput.additionalContext + '\nHost Context: recovered');
     else assert.deepEqual(output, baseline);
@@ -164,4 +164,20 @@ test('Codex session hydration can stand alone when pacing is unavailable', async
     return { stdout: 'Host Context: brief' };
   } });
   assert.equal(output.hookSpecificOutput.additionalContext, 'Host Context: brief');
+});
+
+test('Codex hook passes a 1200 second hydration refresh; the transport omits it when not asked (B4)', async () => {
+  const { runCodexPacingHook, CODEX_REFRESH_SECONDS } = await import('../src/global/hosts/codex-pacing-hook.js');
+  const { readHostContext } = await import('../src/global/hosts/pacing-context.js');
+  assert.equal(CODEX_REFRESH_SECONDS, 1200);
+  const calls = [];
+  await runCodexPacingHook({ hook_event_name: 'UserPromptSubmit', cwd: '/project', session_id: 's' }, { run: async (_, args) => {
+    calls.push(args.slice(1));
+    return { stdout: '' };
+  } });
+  const hydrate = calls.find(args => args[0] === 'context');
+  assert.equal(hydrate[hydrate.indexOf('--refresh-after') + 1], '1200');
+  const plain = [];
+  await readHostContext({ cwd: '/p', host: 'codex', session: 's', run: async (_, args) => { plain.push(args.slice(1)); return { stdout: '' }; } });
+  assert.deepEqual(plain[0], ['context', 'hydrate', '--host', 'codex', '--session', 's', '--once', '--cwd', '/p']);
 });

@@ -97,8 +97,9 @@ Bootstrap: see README.md and docs/install.md (curl install.sh or npx ${PACKAGE_N
   ${cli} decisions add --file PATH --id ID --title TITLE --status STATUS --scope SCOPE --summary TEXT --received-at DATE --status-note TEXT [--approved-at DATE] [--supersedes ID] [--related ID] [--evidence REF] [--alias PHRASE] [--path PREFIX] [--json] [--cwd PATH]
              Scope, surface, supersedes, related, evidence, alias and path flags repeat.
              Registration is the authoritative boundary; chat-only proposals are not controlled.
-  ${cli} context hydrate [--host NAME] [--session ID] [--once] [--source NAME] [--json] [--cwd PATH]
-             Pure read unless --once and --session request a delivery marker.
+  ${cli} context hydrate [--host NAME] [--session ID] [--once [--refresh-after SECONDS]] [--source NAME] [--json] [--cwd PATH]
+             Pure read unless --once and --session request a delivery marker;
+             --refresh-after prints the brief again once the marker is that old.
   ${cli} context status [--json] [--cwd PATH]
 
 ## Governance & audit

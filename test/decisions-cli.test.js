@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runDecisions, loadRegistry } from "../src/global/session/decision-registry.js";
@@ -117,4 +117,87 @@ test("decision handlers from a subdirectory resolve the worktree root", async ()
   const result = await run(join(root, "nested"), "list");
   assert.equal(result.value.state, "ok");
   assert.equal(result.value.entries[0].id, "OWNER");
+});
+
+const dashed = "---\n## Allowed edit surfaces\nsrc/a.js\n## Verification\nseat assignment";
+test("free-text options take dash-leading values verbatim, in both forms (B1)", async () => {
+  const { parseArgs } = await import("../src/cli.js");
+  assert.equal(parseArgs(["decisions", "check", "--text", dashed]).options.text, dashed);
+  assert.equal(parseArgs(["decisions", "check", "--text", "--json"]).options.text, "--json");
+  assert.equal(parseArgs(["decisions", "check", "--text=" + dashed]).options.text, dashed);
+  assert.equal(parseArgs(["decisions", "relevant", "--text=--x=y"]).options.text, "--x=y");
+  const add = parseArgs(["decisions", "add", "--title", "--t", "--summary=--s", "--status-note", "--n"]).options;
+  assert.deepEqual([add.title, add.summary, add.statusNote], ["--t", "--s", "--n"]);
+  assert.equal(parseArgs(["context", "hydrate", "--session", "--sid"]).options.session, "--sid");
+  assert.throws(() => parseArgs(["decisions", "check", "--proposal", "--x"]));
+  assert.throws(() => parseArgs(["decisions", "check", "--text"]));
+});
+test("public CLI evaluates a prompt that starts with --- (B1)", () => {
+  const root = project(), home = tmp();
+  const cli = (...args) => spawnSync(process.execPath, [bin, ...args, "--cwd", root, "--json"], {
+    encoding: "utf8", env: { ...process.env, HARNESS_HOME: home }
+  });
+  assert.equal(cli("decisions", "add", ...addArgs).status, 0);
+  assert.equal(cli("decisions", "check", "--text", dashed).status, 2);
+  assert.equal(cli("decisions", "check", "--text=" + dashed).status, 2);
+  assert.equal(cli("decisions", "check", "--text", "---\nunrelated").status, 0);
+});
+test("surface spellings all hit the path mapping (B3)", async () => {
+  const root = project();
+  await run(root, "add", { ...input, paths: ["src/global/team/"] });
+  const canonical = realpathSync(root);
+  for (const surface of ["src/global/team/x.js", "./src/global/team/x.js", "src/global/team/../team/x.js",
+    "src//global/team/x.js", "src\\global\\team\\x.js", "`src/global/team/x.js`", " ./src/global/team/x.js ",
+    join(root, "src/global/team/x.js"), join(canonical, "src/global/team/x.js")]) {
+    const r = await run(root, "check", { text: "unrelated", surfaces: [surface] });
+    assert.equal(r.code, 2, surface);
+  }
+  assert.equal((await run(root, "check", { text: "unrelated", surfaces: ["src/global/other/x.js", "./src/other.js"] })).code, 0);
+  const rel = await run(root, "relevant", { text: "x", surfaces: ["./src/global/team/x.js"] });
+  assert.equal(rel.value.decisions[0].reason, "path");
+});
+test("add --supersedes needs Decisions-Consulted; a Supersedes line never acknowledges (B5)", async () => {
+  const root = project();
+  await run(root, "add", input);
+  const registry = join(root, "docs/decisions/registry.json");
+  const before = readFileSync(registry, "utf8");
+  writeFileSync(join(root, "new.md"), "replacement text");
+  const next = { ...input, id: "NEW", file: "new.md", supersedes: ["OWNER"] };
+  assert.equal((await run(root, "add", next)).code, 2);
+  writeFileSync(join(root, "new.md"), "replacement text\nSupersedes: OWNER");
+  assert.equal((await run(root, "add", next)).code, 2);
+  assert.equal(readFileSync(registry, "utf8"), before);
+  assert.equal((await run(root, "check", { text: "Supersedes: OWNER" })).code, 2);
+  assert.equal((await run(root, "check", { text: "Supersedes: OWNER\nDecisions-Consulted: OWNER" })).code, 0);
+  const proposed = { ...next, id: "P", file: "new.md", status: "proposed", approvedAt: undefined };
+  writeFileSync(join(root, "new.md"), "replacement text\nDecisions-Consulted: OWNER");
+  const refused = await run(root, "add", proposed);
+  assert.equal(refused.code, 1);
+  assert.equal(readFileSync(registry, "utf8"), before);
+  assert.equal((await run(root, "add", next)).code, 0);
+  const owner = (await run(root, "list")).value.entries.find(d => d.id === "OWNER");
+  assert.equal(owner.status, "superseded");
+  assert.equal(owner.approvedAt, "2026-11-16");
+  assert.equal(owner.supersededBy, "NEW");
+  assert.equal(loadRegistry(root).state, "ok");
+});
+test("unverifiable text output names the source state (advisory)", async () => {
+  const root = project();
+  await run(root, "add", input);
+  writeFileSync(join(root, "source.md"), "drift");
+  let out = "";
+  assert.equal(await runDecisions({ action: "check", cwd: root, text: "seat assignment" }, { stdout: t => { out += t; } }), 3);
+  assert.match(out, /OWNER approved source.md \(drift\)/);
+  out = "";
+  writeFileSync(join(root, "source.md"), "Owner source.");
+  await runDecisions({ action: "check", cwd: root, text: "seat assignment" }, { stdout: t => { out += t; } });
+  assert.doesNotMatch(out, /\(verified\)/);
+});
+test("a registry symlink resolving outside the project is invalid (advisory)", async () => {
+  const root = project(), outside = tmp();
+  mkdirSync(join(root, "docs/decisions"), { recursive: true });
+  writeFileSync(join(outside, "registry.json"), JSON.stringify({ version: 1, decisions: [] }));
+  symlinkSync(join(outside, "registry.json"), join(root, "docs/decisions/registry.json"));
+  assert.equal(loadRegistry(root).state, "invalid");
+  assert.equal((await run(root, "check", { text: "x" })).code, 3);
 });

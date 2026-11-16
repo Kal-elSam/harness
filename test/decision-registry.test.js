@@ -157,8 +157,13 @@ test("add creates, hashes, rejects unacknowledged proposals and explicitly super
   assert.equal(load(root).entries.length, 1);
   writeFileSync(join(root, "new.md"), "seat assignment\nSupersedes: OD-TEAM");
   assert.equal((await addDecision(next)).result, "unacknowledged", "text alone cannot authorize supersession");
+  assert.equal((await addDecision({ ...next, supersedes: ["OD-TEAM"] })).result, "unacknowledged", "explicit input alone cannot authorize supersession");
+  writeFileSync(join(root, "new.md"), "seat assignment\nDecisions-Consulted: OD-TEAM");
   assert.equal((await addDecision({ ...next, supersedes: ["OD-TEAM"] })).result, "ok");
-  assert.equal(load(root).entries.find(d => d.id === "OD-TEAM").status, "superseded");
+  const old = load(root).entries.find(d => d.id === "OD-TEAM");
+  assert.equal(old.status, "superseded");
+  assert.equal(old.approvedAt, "2026-11-16");
+  assert.equal(old.supersededBy, "NEW");
   assert.deepEqual(validateRegistry(load(root).registry, root), []);
 });
 
@@ -235,4 +240,37 @@ test("two independent processes register without a lost update", async () => {
     assert.equal(JSON.parse(r.out).result, "ok");
   }
   assert.deepEqual(load(root).entries.map(d => d.id).sort(), ["A", "B"]);
+});
+
+test("validator allows approvedAt on superseded and validates supersededBy (B5)", async () => {
+  const { validateRegistry } = await core();
+  const ok = [fixtureEntry({ status: "superseded", supersededBy: "B" }), fixtureEntry({ id: "B", supersedes: ["OD-TEAM"] })];
+  assert.deepEqual(validateRegistry({ version: 1, decisions: ok }, repoRoot), []);
+  const noDate = fixtureEntry({ status: "superseded" });
+  delete noDate.approvedAt;
+  assert.deepEqual(validateRegistry({ version: 1, decisions: [noDate] }, repoRoot), []);
+  for (const bad of [
+    [fixtureEntry({ status: "superseded", supersededBy: "GHOST" })],
+    [fixtureEntry({ supersededBy: "B" }), fixtureEntry({ id: "B" })],
+    [fixtureEntry({ status: "superseded", supersededBy: 5 })],
+    [fixtureEntry({ status: "superseded", approvedAt: "" })],
+  ]) assert.ok(validateRegistry({ version: 1, decisions: bad }, repoRoot).length > 0);
+});
+
+test("path matching normalizes surface spellings and aliases use NFKC (B3)", async () => {
+  const { relatedDecisions } = await core();
+  const registry = { state: "ok", entries: [fixtureEntry({ sourceState: "verified" })] };
+  for (const surface of ["src/team/a.js", "./src/team/a.js", "src/x/../team/a.js", "src//team/a.js", "src\\team\\a.js", "`src/team/a.js`"]) {
+    assert.ok(relatedDecisions("", [surface], registry).some(m => m.reason === "path"), surface);
+  }
+  assert.equal(relatedDecisions("", ["src/teamwork/a.js", "../src/team/a.js"], registry).length, 0);
+  assert.ok(relatedDecisions("\uFF53\uFF45\uFF41\uFF54 \uFF41\uFF53\uFF53\uFF49\uFF47\uFF4E\uFF4D\uFF45\uFF4E\uFF54", [], registry).some(m => m.reason === "alias"));
+});
+
+test("a Supersedes line never acknowledges; only Decisions-Consulted does (B5)", async () => {
+  const { checkProposal } = await core();
+  const registry = { state: "ok", entries: [fixtureEntry({ sourceState: "verified" })] };
+  assert.equal(checkProposal("Supersedes: OD-TEAM", [], registry).result, "unacknowledged");
+  assert.equal(checkProposal("x", [], registry, { supersedes: ["OD-TEAM"] }).result, "unacknowledged");
+  assert.equal(checkProposal("Decisions-Consulted: OD-TEAM", [], registry, { supersedes: ["OD-TEAM"] }).result, "ok");
 });

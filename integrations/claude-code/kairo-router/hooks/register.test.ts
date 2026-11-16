@@ -2994,7 +2994,7 @@ for (const [label, surface, reply, denied] of [
   const result = await $.tool.call(agent(prompt))
   expect(Boolean(result.deny)).toBe(denied)
   expect(w.checked).toHaveLength(1)
-  expect(w.checked[0]).toEqual(['kairo', 'decisions', 'check', '--text', prompt, '--surface', surface])
+  expect(w.checked[0]).toEqual(['kairo', 'decisions', 'check', `--text=${prompt}`, '--surface', surface])
   if (reply.exitCode === 2) {
     expect(result.deny).toContain('OD-ONE')
     expect(result.deny).toContain('docs/decisions/OD-ONE.md')
@@ -3017,5 +3017,55 @@ test('continuity: subagent registry writes use registration; main-thread write g
     expect((await $.tool.call({ ...input, agentId: 'sub' } as never)).deny).toContain('kairo decisions add')
     expect((await $.tool.call(input as never)).deny).toContain('The orchestrator does not write files.')
     expect((await $.tool.call({ ...input, agentId: 'sub', file_path: '/tmp/project/src/a.js' } as never)).deny).toBeUndefined()
+  }
+})
+
+const dashedPrompt = (surface: string) => `---\n## Allowed edit surfaces\n${surface}\n## Verification\nrun tests`
+test('continuity: a prompt starting with --- is passed as --text=VALUE and denies on exit 2 (B1)', async ($, on) => {
+  const w = continuityWorld(on, [{ exitCode: 2, stdout: 'unacknowledged\nOD-ONE approved docs/decisions/OD-ONE.md\nDecisions-Consulted: OD-ONE' }])
+  const prompt = dashedPrompt('src/a.js')
+  const result = await $.tool.call(agent(prompt))
+  expect(w.checked[0]).toEqual(['kairo', 'decisions', 'check', `--text=${prompt}`, '--surface', 'src/a.js'])
+  expect(result.deny).toContain('Decisions-Consulted: OD-ONE')
+})
+
+for (const [label, surface, denied] of [
+  ['ordinary surface', 'src/a.js', false],
+  ['decisions surface', 'docs/decisions/new.md', true],
+  ['./ decisions surface', './docs/decisions/new.md', true],
+  ['.. decisions surface', 'src/../docs/decisions/new.md', true],
+  ['backslash decisions surface', 'docs\\decisions\\new.md', true],
+] as const) test(`continuity: exit 1 from the check fails open except for decision sources: ${label} (B1)`, async ($, on) => {
+  continuityWorld(on, [{ exitCode: 1, stdout: 'Missing value for --text.' }])
+  const result = await $.tool.call(agent(dashedPrompt(surface)))
+  expect(Boolean(result.deny)).toBe(denied)
+  if (denied) expect(result.deny).toMatch(/cannot verify/i)
+})
+
+const registryWrite = (tool: string, file_path: string) => ({ tool, file_path, content: '{}', old_string: 'a', new_string: 'b', edits: [] }) as never
+for (const [label, cwd, file] of [
+  ['plain', '/tmp/project', '/tmp/project/docs/decisions/registry.json'],
+  ['relative', '/tmp/project', 'docs/decisions/registry.json'],
+  ['dot segment', '/tmp/project', '/tmp/project/./docs/decisions/registry.json'],
+  ['dot-dot segment', '/tmp/project', 'docs/../docs/decisions/registry.json'],
+  ['doubled separator', '/tmp/project', 'docs//decisions/registry.json'],
+  ['symlinked cwd spelling', '/tmp/project', '/private/tmp/project/docs/decisions/registry.json'],
+  ['subdirectory cwd, relative', '/tmp/project/sub', '../docs/decisions/registry.json'],
+  ['subdirectory cwd, absolute', '/tmp/project/sub', '/tmp/project/docs/decisions/registry.json'],
+  ['upper-case name', '/tmp/project', 'docs/decisions/REGISTRY.json'],
+  ['backslashes', '/tmp/project', 'docs\\decisions\\registry.json'],
+] as const) for (const tool of ['Write', 'Edit', 'MultiEdit'] as const) test(`continuity: subagent ${tool} registry write is denied: ${label} (B2)`, async ($, on) => {
+  continuityWorld(on, [])
+  await $.session.start({ cwd })
+  const input = registryWrite(tool, file) as { agentId?: string }
+  expect((await $.tool.call({ ...input, agentId: 'sub' } as never)).deny).toContain('kairo decisions add')
+  expect((await $.tool.call(input as never)).deny).toContain('The orchestrator does not write files.')
+})
+
+for (const tool of ['Write', 'Edit', 'MultiEdit'] as const) test(`continuity: other registry.json files stay writable for subagents: ${tool} (B2)`, async ($, on) => {
+  continuityWorld(on, [])
+  await $.session.start({ cwd: '/tmp/project' })
+  for (const file of ['/tmp/project/other/registry.json', 'registry.json', '/tmp/project/docs/registry.json', '/tmp/project/docs/decisions/registry.json.bak', '/tmp/project/docs/decisions/OD-ONE.md']) {
+    expect((await $.tool.call({ ...(registryWrite(tool, file) as object), agentId: 'sub' } as never)).deny).toBeUndefined()
   }
 })

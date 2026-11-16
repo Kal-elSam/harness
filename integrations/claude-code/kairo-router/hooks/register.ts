@@ -617,6 +617,27 @@ async function agentDenial($: EngineInterface, agent: string | undefined, cwd?: 
   } catch { return undefined }
 }
 
+/** One spelling for a path: forward slashes, resolved against `cwd`, with `.`, `..` and repeated separators collapsed. */
+function collapsePath(path: string, cwd?: string): string {
+  const slashed = path.trim().replace(/\\/g, '/')
+  const absolute = slashed.startsWith('/') || /^[a-z]:\//i.test(slashed)
+  const joined = !absolute && cwd ? `${cwd.replace(/\\/g, '/')}/${slashed}` : slashed
+  const out: string[] = []
+  for (const part of joined.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') { if (out.length && out[out.length - 1] !== '..') out.pop(); else if (!absolute) out.push('..'); continue }
+    out.push(part)
+  }
+  return (joined.startsWith('/') ? '/' : '') + out.join('/')
+}
+const REGISTRY_FILE = 'docs/decisions/registry.json'
+/** True for any spelling of the decision registry file (case-insensitive: macOS and Windows volumes fold case). */
+function isRegistryPath(path: string | undefined, cwd?: string): boolean {
+  if (!path) return false
+  const normalized = collapsePath(path, cwd).toLowerCase()
+  return normalized === REGISTRY_FILE || normalized.endsWith(`/${REGISTRY_FILE}`)
+}
+
 /** Supplemental launch acknowledgement; the core owns matching, provenance and remedy text. */
 async function decisionDenial($: EngineInterface, prompt: string | undefined, cwd?: string): Promise<string | undefined> {
   const lines = (prompt ?? '').split(/\r?\n/)
@@ -625,14 +646,14 @@ async function decisionDenial($: EngineInterface, prompt: string | undefined, cw
   const surfaces: string[] = []
   for (const line of lines.slice(heading + 1)) {
     if (/^\s*#{1,6}\s+/.test(line)) break
-    const surface = line.trim().replace(/^[-*]\s+/, '').replace(/^`(.*)`$/, '$1')
+    const surface = line.trim().replace(/^[-*]\s+/, '').replace(/^`(.*)`$/, '$1').trim()
     if (surface) surfaces.push(surface)
   }
   if (!surfaces.length) return undefined
-  const protectedDecision = surfaces.some(surface => surface.startsWith('docs/decisions/'))
+  const protectedDecision = surfaces.some(surface => { const path = collapsePath(surface).toLowerCase(); return path.startsWith('docs/decisions/') || path.includes('/docs/decisions/') })
   const unverifiable = 'Cannot verify decision sources for docs/decisions/; restore verification before launching this writer.'
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'decisions', 'check', '--text', prompt ?? '',
+    const ran = await bounded(() => $.process.run(['kairo', 'decisions', 'check', `--text=${prompt ?? ''}`,
       ...surfaces.flatMap(surface => ['--surface', surface]), ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
     if (!ran.timedOut && ran.exitCode === 2) return `Decision Guard: ${ran.stdout.trim()}\nAdd the remedy line from Kairo to the delegated prompt.`
     if (ran.timedOut || ran.exitCode !== 0) return protectedDecision ? unverifiable : undefined
@@ -819,8 +840,7 @@ export const register: Register = (on, options = {}) => {
 
   for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] as const) on('tool.call', { tool }, async ($, e, next) => {
     if (e.agentId !== undefined) {
-      const path = (e as { file_path?: string }).file_path?.replace(/\\/g, '/').replace(/^\.\//, '')
-      if ((tool === 'Write' || tool === 'Edit') && (path === 'docs/decisions/registry.json' || (cwd && path === `${cwd}/docs/decisions/registry.json`))) {
+      if (tool !== 'NotebookEdit' && isRegistryPath((e as { file_path?: string }).file_path, cwd)) {
         return { deny: 'Register decisions through kairo decisions add; do not write docs/decisions/registry.json directly.' }
       }
       return next(e)

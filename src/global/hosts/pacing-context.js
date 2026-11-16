@@ -51,10 +51,10 @@ export async function readPacingContext(options = {}) {
   } catch { return null; }
 }
 
-export async function readHostContext({ cwd, session, ...options } = {}) {
+export async function readHostContext({ cwd, session, refreshAfter, ...options } = {}) {
   try {
     const { stdout } = await runContextCommand(['context', 'hydrate', '--host', options.host,
-      ...(session ? ['--session', session, '--once'] : []), '--cwd', cwd], options);
+      ...(session ? ['--session', session, '--once', ...(refreshAfter ? ['--refresh-after', String(refreshAfter)] : [])] : []), '--cwd', cwd], options);
     return stdout.trim() || null;
   } catch { return null; }
 }

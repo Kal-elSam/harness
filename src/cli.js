@@ -1267,6 +1267,8 @@ export function parseArgs(argv) {
   return { command, options, isImplicitCommand: implicitCommand };
 }
 
+const FREE_TEXT_FLAGS = new Set(["--text", "--title", "--summary", "--status-note", "--session"]);
+
 /** Strictly scoped flags: none leak into existing commands' shared parser. */
 function parseContinuityArgs(command, args, options) {
   const action = args.shift();
@@ -1276,7 +1278,7 @@ function parseContinuityArgs(command, args, options) {
   const fields = { "--cwd": "cwd" };
   const repeat = {};
   if (command === "context" && action === "hydrate") Object.assign(fields, {
-    "--host": "host", "--session": "session", "--source": "source"
+    "--host": "host", "--session": "session", "--source": "source", "--refresh-after": "refreshAfter"
   });
   if (command === "decisions" && ["relevant", "check"].includes(action)) {
     Object.assign(fields, { "--text": "text", [action === "check" ? "--proposal" : "--file"]: action === "check" ? "proposal" : "file" });
@@ -1298,10 +1300,16 @@ function parseContinuityArgs(command, args, options) {
     const flag = equal < 0 ? token : token.slice(0, equal);
     if (!Object.hasOwn(fields, flag) && !Object.hasOwn(repeat, flag)) throw new Error("Unsupported option for " + command + " " + action + ": " + flag);
     const value = equal < 0 ? args[++index] : token.slice(equal + 1);
-    // Empty proposal text is valid; a missing value or another flag is not.
-    if (value === undefined || value.startsWith("--") || (!value && flag !== "--text")) throw new Error("Missing value for " + flag + ".");
+    // Free text is taken verbatim, even with a leading dash; empty proposal text is valid.
+    const freeText = FREE_TEXT_FLAGS.has(flag);
+    if (value === undefined || (!freeText && value.startsWith("--")) || (!value && flag !== "--text")) throw new Error("Missing value for " + flag + ".");
     if (repeat[flag]) (options[repeat[flag]] ??= []).push(value);
     else options[fields[flag]] = flag === "--cwd" ? resolve(value) : value;
+  }
+  if (options.refreshAfter !== undefined) {
+    const seconds = Number(options.refreshAfter);
+    if (!/^\d+$/.test(String(options.refreshAfter)) || !Number.isSafeInteger(seconds)) throw new Error("--refresh-after needs a whole number of seconds.");
+    options.refreshAfter = seconds;
   }
 }
 

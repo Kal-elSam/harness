@@ -3795,7 +3795,7 @@ kairo decisions add --file PATH --id ID --title TITLE --status STATUS \
   --scope SCOPE --summary TEXT --received-at DATE --status-note TEXT \
   [--approved-at DATE] [--supersedes ID] [--related ID] [--evidence REF] \
   [--alias PHRASE] [--path PREFIX] [--json] [--cwd PATH]
-kairo context hydrate [--host NAME] [--session ID] [--once] [--source NAME] [--json] [--cwd PATH]
+kairo context hydrate [--host NAME] [--session ID] [--once [--refresh-after SECONDS]] [--source NAME] [--json] [--cwd PATH]
 kairo context status [--json] [--cwd PATH]
 ```
 
@@ -3817,9 +3817,20 @@ Supersedes: EXISTING-ID
 
 Checks recognize ids, accent/case-normalized curated aliases on word boundaries,
 and governed path prefixes. A refusal names decisions, source paths and the
-header remedy. A free mention is not acknowledgement. Registration accepts
-supersession only through explicit `--supersedes`, never from the document
-alone. It validates the resulting registry under a shared exclusive lock and
+header remedy. A free mention is not acknowledgement, and neither is a
+`Supersedes` line or `--supersedes`: only `Decisions-Consulted` acknowledges.
+Surfaces are normalized before matching (backslashes, `.`, `..`, repeated
+separators, a leading `./`, surrounding backticks, and an absolute path under
+the project root become repository-relative). Free-text options (`--text`,
+`--title`, `--summary`, `--status-note`, `--session`) take the next argument
+verbatim even when it starts with a dash, and every option also accepts the
+`--option=value` form. Registration accepts supersession only through explicit
+`--supersedes`, never from the document alone, and only when the document lists
+each superseded id under `Decisions-Consulted`; a proposed decision cannot
+replace an approved one. The superseded entry keeps its `approvedAt` and gains
+`supersededBy` with the new id. A registry file that is a symbolic link
+resolving outside the project is `invalid`. Unverifiable text output names the
+source state (`drift` or `missing`). It validates the resulting registry under a shared exclusive lock and
 atomically publishes it. The lock reuses the architecture request-lock helper
 under `.ai/tasks/.requests/`; a dead holder can be taken over.
 
@@ -3837,17 +3848,24 @@ of registry problems. JSON output is one object. Status includes `state`,
 `suppressed`. Human output uses short plain lines.
 
 Hydration builds a Host Context Brief of at most 2000 characters, with registry
-digest/counts, decisions in force, source warnings, active feature next tasks,
-and the two consultation/spec-namespace rules. Large registries are bounded;
-read `decisions list` and the canonical sources for full detail.
+digest/counts, the two consultation/spec-namespace rules (always present),
+decisions in force (approved first, then proposed, in registry order), source
+warnings, and active feature next tasks sorted by name. No decision id is
+dropped silently: when the cap is reached, summaries shorten first, then only id,
+status and path are printed, then as many as fit are followed by
+`+N more decisions: run kairo decisions list`. Warnings and feature documents
+use the remaining space and each end with a `+N more` line when cut.
 
 Hydration is a pure read unless both `--once` and `--session` are supplied.
 Then a delivery marker is written only after stdout succeeds, under the
 per-project sessions directory's `context/` folder. Its filename hashes the
 canonical worktree root, host and session, so linked worktrees do not suppress
 each other despite sharing a project sessions directory. The brief prints
-again when the registry digest changes. Without a session id it never
-suppresses. `--source` identifies the calling lifecycle event; it grants no
-authority and changes no suppression identity. Host adapters invoke hydration
-at session start, resume and after compaction; their integration is a separate
-unit.
+again when the registry digest changes, or, with `--refresh-after SECONDS`,
+when the last delivery is older than that many seconds (the marker stores the
+delivery time). Without a session id it never suppresses. `--source` identifies the calling lifecycle event; it grants no
+authority and changes no suppression identity. The `kairo-router` plugin
+invokes hydration for Claude Code on the first prompt after session start and
+after compaction. Codex exposes no compaction signal, so its hook delivers the
+brief at session start and again at most every 20 minutes
+(`--refresh-after 1200`).

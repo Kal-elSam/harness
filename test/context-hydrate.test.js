@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -105,4 +105,107 @@ test("hydration from a subdirectory resolves the canonical worktree root", async
   let out = "";
   await runContext({ action: "hydrate", cwd: join(root, "nested") }, { stdout: text => { out += text; } });
   assert.match(out, /OWNER approved source.md/);
+});
+
+function withDecisions(root, count, extra = () => ({})) {
+  const path = join(root, "docs/decisions/registry.json");
+  const registry = JSON.parse(readFileSync(path));
+  for (let i = 0; i < count; i++) registry.decisions.push({ ...registry.decisions[0], id: "DEC-" + String(i).padStart(2, "0"), summary: "Summary number " + i + " " + "y".repeat(120), ...extra(i) });
+  writeFileSync(path, JSON.stringify(registry));
+}
+const RULE_LINES = [/Before proposing a design/, /feature-name#S16/];
+
+test("35 decisions: every id appears or the +N more line counts the rest, rules stay (B6)", async () => {
+  const { buildContextBrief } = await core();
+  const root = project();
+  withDecisions(root, 35);
+  const brief = buildContextBrief(root);
+  assert.ok(brief.length <= 2000, String(brief.length));
+  for (const rule of RULE_LINES) assert.match(brief, rule);
+  const shown = new Set(brief.match(/\bDEC-\d\d\b/g) ?? []);
+  const more = brief.match(/^\+(\d+) more decisions: run kairo decisions list$/m);
+  const missing = 35 - shown.size;
+  if (missing) assert.equal(Number(more?.[1]), missing, brief);
+  else assert.equal(more, null);
+  assert.ok(/OWNER/.test(brief) || more);
+});
+
+test("hydration degrades summaries first, then ids only, then counts what it cut (B6)", async () => {
+  const { buildContextBrief } = await core();
+  const few = project();
+  withDecisions(few, 3);
+  assert.match(buildContextBrief(few), /Summary number 2 y{100}/);
+  const mid = project();
+  withDecisions(mid, 14);
+  const shortened = buildContextBrief(mid);
+  assert.ok(shortened.length <= 2000);
+  assert.equal([...shortened.matchAll(/DEC-\d\d/g)].length, 14);
+  assert.doesNotMatch(shortened, /more decisions/);
+  const many = project();
+  withDecisions(many, 120);
+  const ids = buildContextBrief(many);
+  assert.match(ids, /\+\d+ more decisions: run kairo decisions list/);
+  assert.doesNotMatch(ids, /Summary number 119/);
+});
+
+test("approved decisions come before proposed, in registry order; warnings follow decisions (B6)", async () => {
+  const { buildContextBrief } = await core();
+  const root = project();
+  withDecisions(root, 2, i => i === 0 ? { status: "proposed", approvedAt: undefined } : {});
+  writeFileSync(join(root, "source.md"), "changed");
+  const lines = buildContextBrief(root).split("\n");
+  const at = pattern => lines.findIndex(line => pattern.test(line));
+  assert.ok(at(/^Host Context/) === 0);
+  assert.ok(at(/Before proposing/) < at(/^OWNER approved/));
+  assert.ok(at(/^OWNER approved/) < at(/^DEC-01 approved/));
+  assert.ok(at(/^DEC-01 approved/) < at(/^DEC-00 proposed/));
+  assert.ok(at(/^DEC-00 proposed/) < at(/^WARNING/));
+  assert.ok(at(/^WARNING/) < at(/^Feature/));
+});
+
+test("warnings and feature documents end with +N more when cut (B6)", async () => {
+  const { buildContextBrief } = await core();
+  const root = project();
+  withDecisions(root, 80, () => ({ source: { path: "gone.md", revision: "sha256:" + "0".repeat(64) } }));
+  const brief = buildContextBrief(root);
+  assert.ok(brief.length <= 2000);
+  assert.match(brief, /^\+\d+ more warnings$/m);
+});
+
+test("feature documents are listed by name, not by modification time (B6)", async () => {
+  const { buildContextBrief } = await core();
+  const root = project();
+  for (const [name, age] of [["zeta", 300], ["alpha", 100], ["mid", 200]]) {
+    const file = join(root, "odd/tasks", name + ".md");
+    writeFileSync(file, "## Tasks\n- T1 first — pending\n## Log\n");
+    const time = new Date(Date.now() - age * 1000);
+    utimesSync(file, time, time);
+  }
+  const names = [...buildContextBrief(root).matchAll(/^Feature (\S+):/gm)].map(m => m[1]);
+  assert.deepEqual(names, [...names].sort());
+  assert.ok(names.length >= 4);
+});
+
+test("once with refresh-after reprints when the marker is old and stays silent before (B4)", async () => {
+  const { runContext } = await core();
+  const root = project(), homeDir = tmp();
+  let out = "", now = Date.parse("2026-11-16T10:00:00Z");
+  const deps = { homeDir, now: () => now, stdout: t => { out += t; } };
+  const options = { action: "hydrate", cwd: root, host: "codex", session: "s", once: true, refreshAfter: 1200 };
+  await runContext(options, deps);
+  assert.match(out, /OWNER/);
+  out = "";
+  now += 1199 * 1000;
+  await runContext(options, deps);
+  assert.equal(out, "");
+  now += 2 * 1000;
+  await runContext(options, deps);
+  assert.match(out, /OWNER/);
+  out = "";
+  now += 1000 * 1000;
+  await runContext(options, deps);
+  assert.equal(out, "", "delivery time was refreshed by the reprint");
+  now += 2000 * 1000;
+  await runContext({ ...options, refreshAfter: undefined }, deps);
+  assert.equal(out, "", "without refresh-after the marker still suppresses");
 });
