@@ -148,7 +148,8 @@ function snapshot({ models, eligibility, profiles, scenarios }) {
 
 test("S41 all team and strategy outputs equal the pre-refactor golden", () => {
   // S13: standard-band Builder replaces the light-band seat in strategy scenarios 0/1.
-  // Band explanations and consequent decision evidence are pinned without changing inputs.
+  // T12b/F3: reason-only repair restores unchanged seats to their cost-only explanations.
+  // Band reasons live outside classReason; identities, scores and coverage remain pinned.
   // S9: expected output repinned to catalog price position; golden assertions remain exact.
   // S1/S2: golden regenerated; build roles (Builder, Test Runner) lose frontier picks/fallbacks, Builder skips project raises, and quota-volume evidence cascades to Explorer.
   // S15 intentionally changes only the host-owned orchestrator fixture field; T21 adds selection.modelRoleCap.
