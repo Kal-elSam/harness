@@ -107,3 +107,12 @@ test("team exec help lists the Codex adapter options and keeps the existing syno
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /Repeated --sandbox\./);
 });
+
+test("full help pins decisions and context commands and the chat-only limit", () => {
+  const text = formatHelpAll();
+  for (const pattern of [/decisions list/, /decisions relevant/, /decisions check/, /decisions add/,
+    /context hydrate/, /context status/, /--session/, /--once/, /chat-only proposals are not controlled/]) assert.match(text, pattern);
+  const docs = readFileSync(resolve(import.meta.dirname, "../docs/cli-reference.md"), "utf8");
+  assert.match(docs, /Decisions-Consulted/);
+  assert.match(docs, /chat-only proposals are not controlled/);
+});

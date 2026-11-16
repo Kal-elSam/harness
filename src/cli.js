@@ -113,6 +113,7 @@ export async function runCli(argv) {
     console.log("  intelligence aptitude-plan [--json] [--authorization request|request-stage-2] [--absolute-timeout-ms N] [--max-output-bytes N]  Dry-run adaptive qualification plan: reads own evidence (reused passes and validated fails are not re-probed), ranks pending candidates by criteria with a justification, prints a plan fingerprint, limits and AA cost estimates; planning is not authorization; 'request' prints the stage-1 binding to authorize, 'request-stage-2' the stage-2 binding resolved from stored stage-1 results; no model runs. --roles A,B limits the plan (and its binding) to those case-sensitive role names; --read-only-roles limits it to roles whose probes have no editable paths. --providers a,b is an experiment scope: it restricts the candidate pool of this one plan to those team providers (for example to validate one provider's execution path), is recorded in the plan and its fingerprint, is never persisted and never names a model (the algorithm still selects; no conditional stage 2 is planned); pass the same --providers to aptitude-run. --absolute-timeout-ms N and --max-output-bytes N (positive integers) bind the owner-approved grant limits into this plan: they set limits.absoluteTimeoutMs/maxOutputBytes values, enter the plan fingerprint and the --authorization request binding, and aptitude-run refuses, before any call, a grant whose absoluteTimeoutMs, maxOutputBytes or maxCalls differs from them; without them the limit values stay null and the plan is unchanged; pass the same flags to aptitude-run so the fresh plan is recomputed identically; the output bound covers the captured transcript, or for Builder and Test Runner the captured provider events, and is not a cap on what the provider generates. --snapshot DIGEST (with request-stage-2) names the stage-1 snapshot stored by the authorized stage-1 run; stage 2 continues from its decisions and is refused, demanding a replan and a new authorization, when the snapshot is missing or the inputs changed materially. Attempt-aware planning: a pass whose served model the provider did not confirm is pending identity reconciliation and is not planned again while the adapter's declared served-identity capability (source and version), the adapter version and the probe contract are unchanged (each candidate shows information and identityReconciliation); an adapter that declares no served-identity source can never reach QUALIFIED, so the plan reports a derived blocker (identity_mechanism_unavailable) with the affected candidates, plans no probe for that adapter, does not promote other candidates to use the budget, and --authorization request and aptitude-run refuse with the blocker named: resolve it before planning more probes.");
     console.log("  statusline  Claude Code status line: reads its JSON on stdin and prints model, context, Claude and Codex quota left, and running delegated work once each. Fails open. Set in Claude Code settings: \"statusLine\": {\"type\": \"command\", \"command\": \"kairo statusline\"}.");
     console.log("  checkpoint --trigger commit|delegate|compact [--command TEXT] [--json] [--cwd PATH]  Used by host hooks: write the checkpoint at a stable point (at most one per feature per 60 seconds); silent, exit 0, never starts or closes a session. --json (commit trigger) prints one result line: written, clean, taskType, feature, head.\n  checkpoint --decide [--cwd PATH]  Used by host hooks: reads that result plus contextPercent as JSON on stdin and prints {suggest, reason, message}; suggests a fresh session at most once per HEAD, only for a feature at a closed delivery with a clean tree, when the context fill reaches session.freshSessionSuggest.feature.contextPercent in .harness/kairo.json (default 40).");
+    console.log("  decisions list [--json] [--cwd PATH]\n  decisions relevant (--text TEXT|--file PATH) [--surface PREFIX] [--json] [--cwd PATH]\n  decisions check (--proposal PATH|--text TEXT) [--surface PREFIX] [--json] [--cwd PATH]\n  decisions add --file PATH --id ID --title TITLE --status STATUS --scope SCOPE --summary TEXT --received-at DATE --status-note TEXT [--approved-at DATE] [--supersedes ID] [--related ID] [--evidence REF] [--alias PHRASE] [--path PREFIX] [--json] [--cwd PATH]\n    List flags repeat. Registration is the authoritative boundary; chat-only proposals are not controlled.\n  context hydrate [--host NAME] [--session ID] [--once] [--source NAME] [--json] [--cwd PATH]\n  context status [--json] [--cwd PATH]  Read-only registry health; hydration suppresses only with --once and --session.");
     console.log("  continue [--feature NAME] [--host claude|codex|gentle-shell] [--model MODEL] [--print] [--cwd PATH]  Write a checkpoint (feature document, next task, branch, last commit, uncommitted count; best-effort Engram save) and start a fresh claude or codex session seeded with a resume prompt. The session model (--model, else the Claude settings model or ANTHROPIC_MODEL for claude, the Codex config model or the account catalog default for codex) is validated by the billing policy and passed explicitly; a blocked or unresolvable model starts nothing and exits 1. --print only prints the prompt (also used when stdout is not a TTY); gentle-shell prints it instead of launching. Never closes the current session.");
     console.log("  intelligence aptitude-run --authorization '<JSON>'  Check the authorization against the exact plan binding and call cap; fails closed until a production invoke bridge exists. Pass the same --roles/--read-only-roles used to request the authorization, otherwise the plan fingerprint mismatches and the run is refused.");
     return;
@@ -154,6 +155,18 @@ export async function runCli(argv) {
   if (command === "statusline") {
     const { runStatuslineCli } = await import("./global/team/statusline-cli.js");
     await runStatuslineCli({ cwd: options.cwd });
+    return;
+  }
+
+  // Context commands are local and policy-free, like continue and checkpoint.
+  if (command === "decisions") {
+    const { runDecisions } = await import("./global/session/decision-registry.js");
+    process.exitCode = await runDecisions(options);
+    return;
+  }
+  if (command === "context") {
+    const { runContext } = await import("./global/session/context-hydrate.js");
+    process.exitCode = await runContext(options);
     return;
   }
 
@@ -804,6 +817,11 @@ export function parseArgs(argv) {
     piHost: false
   };
 
+  if (command === "decisions" || command === "context") {
+    parseContinuityArgs(command, args, options);
+    return { command, options, isImplicitCommand: implicitCommand };
+  }
+
   if (RETIRED_UI_COMMANDS.has(command)) {
     // Retired commands only print the retirement notice; ignore their old positional arguments.
     while (args.length > 0 && !args[0].startsWith("-")) args.shift();
@@ -1247,6 +1265,44 @@ export function parseArgs(argv) {
   }
 
   return { command, options, isImplicitCommand: implicitCommand };
+}
+
+/** Strictly scoped flags: none leak into existing commands' shared parser. */
+function parseContinuityArgs(command, args, options) {
+  const action = args.shift();
+  const actions = command === "decisions" ? ["list", "relevant", "check", "add"] : ["hydrate", "status"];
+  if (!actions.includes(action)) throw new Error("Use kairo " + command + " " + actions.join("|") + ".");
+  options.action = action;
+  const fields = { "--cwd": "cwd" };
+  const repeat = {};
+  if (command === "context" && action === "hydrate") Object.assign(fields, {
+    "--host": "host", "--session": "session", "--source": "source"
+  });
+  if (command === "decisions" && ["relevant", "check"].includes(action)) {
+    Object.assign(fields, { "--text": "text", [action === "check" ? "--proposal" : "--file"]: action === "check" ? "proposal" : "file" });
+    repeat["--surface"] = "surfaces";
+  }
+  if (command === "decisions" && action === "add") {
+    Object.assign(fields, { "--file": "file", "--id": "id", "--title": "title", "--status": "status",
+      "--summary": "summary", "--received-at": "receivedAt", "--status-note": "statusNote", "--approved-at": "approvedAt" });
+    Object.assign(repeat, { "--scope": "scope", "--supersedes": "supersedes", "--related": "relatedDecisions",
+      "--evidence": "evidenceRefs", "--alias": "aliases", "--path": "paths" });
+    options.scope = [];
+  }
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index];
+    if (token === "--json") { options.json = true; continue; }
+    if (token === "--help" || token === "-h") { options.help = true; continue; }
+    if (token === "--once" && command === "context" && action === "hydrate") { options.once = true; continue; }
+    const equal = token.indexOf("=");
+    const flag = equal < 0 ? token : token.slice(0, equal);
+    if (!Object.hasOwn(fields, flag) && !Object.hasOwn(repeat, flag)) throw new Error("Unsupported option for " + command + " " + action + ": " + flag);
+    const value = equal < 0 ? args[++index] : token.slice(equal + 1);
+    // Empty proposal text is valid; a missing value or another flag is not.
+    if (value === undefined || value.startsWith("--") || (!value && flag !== "--text")) throw new Error("Missing value for " + flag + ".");
+    if (repeat[flag]) (options[repeat[flag]] ??= []).push(value);
+    else options[fields[flag]] = flag === "--cwd" ? resolve(value) : value;
+  }
 }
 
 const RETIRE_ACCEPTED_OPTIONS = new Set(["--dry-run", "--yes", "-y", "--json", "--help", "-h", "--cwd"]);

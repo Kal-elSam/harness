@@ -7,21 +7,6 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const registryPath = join(repoRoot, "docs", "decisions", "registry.json");
-const ALLOWED_STATUS = ["proposed", "approved", "superseded", "rejected"];
-const REQUIRED_FIELDS = [
-  "id",
-  "title",
-  "status",
-  "statusNote",
-  "scope",
-  "summary",
-  "source",
-  "receivedAt",
-  "supersedes",
-  "relatedDecisions",
-  "evidenceRefs",
-];
-
 function loadRegistry() {
   return JSON.parse(readFileSync(registryPath, "utf8"));
 }
@@ -33,24 +18,14 @@ test("registry.json parses and holds a decisions array", () => {
   assert.ok(registry.decisions.length > 0);
 });
 
-test("every entry has the required fields and an allowed status", () => {
-  for (const entry of loadRegistry().decisions) {
-    for (const field of REQUIRED_FIELDS) {
-      assert.ok(field in entry, `${entry.id}: missing ${field}`);
-    }
-    assert.ok(ALLOWED_STATUS.includes(entry.status), `${entry.id}: bad status ${entry.status}`);
-    assert.ok(Array.isArray(entry.scope) && entry.scope.length > 0, `${entry.id}: scope`);
-    assert.ok(Array.isArray(entry.supersedes), `${entry.id}: supersedes`);
-    assert.ok(Array.isArray(entry.relatedDecisions), `${entry.id}: relatedDecisions`);
-    assert.ok(Array.isArray(entry.evidenceRefs) && entry.evidenceRefs.length > 0, `${entry.id}: evidenceRefs`);
-    assert.equal(typeof entry.source?.path, "string", `${entry.id}: source.path`);
-    assert.equal(typeof entry.source?.revision, "string", `${entry.id}: source.revision`);
-  }
+test("every entry has the required fields and an allowed status", async () => {
+  const { validateRegistry } = await core();
+  assert.deepEqual(validateRegistry(loadRegistry(), repoRoot), []);
 });
 
-test("ids are unique", () => {
-  const ids = loadRegistry().decisions.map((entry) => entry.id);
-  assert.equal(new Set(ids).size, ids.length);
+test("ids are unique", async () => {
+  const { validateRegistry } = await core();
+  assert.deepEqual(validateRegistry(loadRegistry(), repoRoot), []);
 });
 
 test("every source path exists and its revision is the sha256 of the file", () => {
@@ -62,22 +37,202 @@ test("every source path exists and its revision is the sha256 of the file", () =
   }
 });
 
-test("supersedes and relatedDecisions reference existing ids", () => {
-  const { decisions } = loadRegistry();
-  const ids = new Set(decisions.map((entry) => entry.id));
-  for (const entry of decisions) {
-    for (const ref of [...entry.supersedes, ...entry.relatedDecisions]) {
-      assert.ok(ids.has(ref), `${entry.id}: unknown reference ${ref}`);
-    }
+test("supersedes and relatedDecisions reference existing ids", async () => {
+  const { validateRegistry } = await core();
+  assert.deepEqual(validateRegistry(loadRegistry(), repoRoot), []);
+});
+
+test("approvedAt is present exactly when status is approved", async () => {
+  const { validateRegistry } = await core();
+  assert.deepEqual(validateRegistry(loadRegistry(), repoRoot), []);
+});
+
+async function core() { return import("../src/global/session/decision-registry.js"); }
+
+test("canonical registry uses the shared validator", async () => {
+  const { validateRegistry } = await core();
+  assert.deepEqual(validateRegistry(loadRegistry(), repoRoot), []);
+});
+
+test("registry load states distinguish absence, invalid JSON, drift and missing sources", async () => {
+  const { loadRegistry: load } = await core();
+  const { mkdtempSync, mkdirSync, writeFileSync, unlinkSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const root = mkdtempSync(join(tmpdir(), "kairo-registry-"));
+  assert.equal(load(root).state, "absent");
+  mkdirSync(join(root, "docs/decisions"), { recursive: true });
+  const path = join(root, "docs/decisions/registry.json");
+  writeFileSync(path, "{");
+  assert.equal(load(root).state, "invalid");
+  writeFileSync(path, JSON.stringify({ version: 1, decisions: [fixtureEntry()] }));
+  assert.equal(load(root).entries[0].sourceState, "missing");
+  writeFileSync(join(root, "source.md"), "source");
+  assert.equal(load(root).entries[0].sourceState, "verified");
+  writeFileSync(join(root, "source.md"), "changed");
+  assert.equal(load(root).entries[0].sourceState, "drift");
+  unlinkSync(join(root, "source.md"));
+  assert.equal(load(root).entries[0].sourceState, "missing");
+});
+
+function fixtureEntry(extra = {}) {
+  return { id: "OD-TEAM", title: "Team", status: "approved", statusNote: "Owner approved",
+    scope: ["quota management"], summary: "Team rule", receivedAt: "2026-11-16", approvedAt: "2026-11-16",
+    source: { path: "source.md", revision: "sha256:" + createHash("sha256").update("source").digest("hex") },
+    supersedes: [], relatedDecisions: [], evidenceRefs: [], aliases: ["seat assignment", "formación de equipo"],
+    paths: ["src/team/"], ...extra };
+}
+
+test("validator rejects bad fields, duplicate ids, dangling relations and approval dates", async () => {
+  const { validateRegistry } = await core();
+  for (const value of [
+    null, {}, { version: 1, decisions: [fixtureEntry({ status: "other" })] },
+    { version: 1, decisions: [fixtureEntry(), fixtureEntry()] },
+    { version: 1, decisions: [fixtureEntry({ relatedDecisions: ["unknown"] })] },
+    { version: 1, decisions: [fixtureEntry({ approvedAt: undefined })] },
+    { version: 1, decisions: [fixtureEntry({ status: "proposed" })] },
+    { version: 1, decisions: [fixtureEntry({ paths: ["../escape"] })] },
+    { version: 1, decisions: [fixtureEntry({ aliases: "not an array" })] }
+  ]) assert.ok(validateRegistry(value, repoRoot).length > 0);
+});
+
+test("related matches ids, normalized aliases and paths; overlap remains advisory", async () => {
+  const { relatedDecisions, checkProposal } = await core();
+  const registry = { state: "ok", entries: [fixtureEntry({ sourceState: "verified" })] };
+  for (const [text, surfaces, reason] of [
+    ["od-team", [], "id"], ["FORMACION  DÉ EQUIPO", [], "alias"], ["", ["src/team/roles.js"], "path"]
+  ]) assert.ok(relatedDecisions(text, surfaces, registry).some(m => m.reason === reason && !m.advisory));
+  assert.equal(relatedDecisions("preseat assignmentpost", [], registry).length, 0);
+  assert.ok(relatedDecisions("quota allocation", [], registry).every(m => m.advisory));
+  assert.equal(checkProposal("quota allocation", [], registry).result, "ok");
+});
+
+test("proposal headers and guard results are deterministic", async () => {
+  const { parseProposalHeader, checkProposal } = await core();
+  assert.deepEqual(parseProposalHeader("intro\ndecision-id: NEW\nDECISIONS-CONSULTED: OD-TEAM, B\nSupersedes: C"),
+    { decisionId: "NEW", consulted: ["OD-TEAM", "B"], supersedes: ["C"] });
+  const registry = { state: "ok", entries: [fixtureEntry({ sourceState: "verified" })] };
+  assert.equal(checkProposal("unrelated", [], registry).result, "ok");
+  const denied = checkProposal("seat assignment", [], registry);
+  assert.equal(denied.result, "unacknowledged");
+  assert.equal(denied.decisions[0].id, "OD-TEAM");
+  assert.equal(denied.decisions[0].source.path, "source.md");
+  assert.match(denied.remedy, /Decisions-Consulted: OD-TEAM/);
+  assert.equal(checkProposal("seat assignment\nDecisions-Consulted: OD-TEAM", [], registry).result, "ok");
+  assert.equal(checkProposal("Decisions-Consulted: UNKNOWN", [], registry).result, "unknown_reference");
+  assert.equal(checkProposal("Decision-Id: OD-TEAM", [], registry).result, "duplicate_identity");
+  assert.equal(checkProposal("seat assignment", [], { ...registry, entries: [fixtureEntry({ sourceState: "drift" })] }).result, "unverifiable");
+  assert.equal(checkProposal("seat assignment", [], { ...registry, entries: [fixtureEntry({ sourceState: "missing" })] }).result, "unverifiable");
+  assert.equal(checkProposal("", [], { state: "invalid", reasons: ["bad"] }).result, "unverifiable");
+  const proposed = fixtureEntry({ status: "proposed", sourceState: "verified" });
+  delete proposed.approvedAt;
+  const advisory = checkProposal("seat assignment", [], { state: "ok", entries: [proposed] });
+  assert.equal(advisory.result, "ok");
+  assert.ok(advisory.advisories.length);
+});
+
+test("incident: project role demand and seat assignment require owner acknowledgement", async () => {
+  const { loadRegistry: load, checkProposal } = await core();
+  const text = "Feature spec: per project role demand, seat assignment and an evidence gate.";
+  const registry = load(repoRoot);
+  const denied = checkProposal(text, ["odd/tasks/evidence-standard-team.md"], registry);
+  assert.equal(denied.result, "unacknowledged");
+  assert.ok(denied.decisions.some(d => d.id === "OD-KAIRO-ADAPTIVE_TEAM_LIFECYCLE"));
+  assert.equal(checkProposal(text + "\nDecisions-Consulted: OD-KAIRO-ADAPTIVE_TEAM_LIFECYCLE",
+    ["odd/tasks/evidence-standard-team.md"], registry).result, "ok");
+});
+
+test("add creates, hashes, rejects unacknowledged proposals and explicitly supersedes", async () => {
+  const { addDecision, loadRegistry: load, validateRegistry } = await core();
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const root = mkdtempSync(join(tmpdir(), "kairo-add-"));
+  writeFileSync(join(root, "source.md"), "source");
+  const input = { ...fixtureEntry(), projectRoot: root, file: "source.md" };
+  assert.equal((await addDecision(input)).result, "ok");
+  assert.deepEqual(validateRegistry(load(root).registry, root), []);
+  assert.equal(load(root).entries[0].sourceState, "verified");
+  writeFileSync(join(root, "new.md"), "seat assignment");
+  const next = { ...input, id: "NEW", file: "new.md", source: undefined };
+  assert.equal((await addDecision(next)).result, "unacknowledged");
+  assert.equal(load(root).entries.length, 1);
+  writeFileSync(join(root, "new.md"), "seat assignment\nSupersedes: OD-TEAM");
+  assert.equal((await addDecision(next)).result, "unacknowledged", "text alone cannot authorize supersession");
+  assert.equal((await addDecision({ ...next, supersedes: ["OD-TEAM"] })).result, "ok");
+  assert.equal(load(root).entries.find(d => d.id === "OD-TEAM").status, "superseded");
+  assert.deepEqual(validateRegistry(load(root).registry, root), []);
+});
+
+test("two concurrent adds preserve both entries", async () => {
+  const { addDecision, loadRegistry: load } = await core();
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const root = mkdtempSync(join(tmpdir(), "kairo-concurrent-add-"));
+  writeFileSync(join(root, "source.md"), "source");
+  const results = await Promise.all(["A", "B"].map(id => addDecision({
+    ...fixtureEntry({ id }), file: "source.md", projectRoot: root
+  })));
+  assert.deepEqual(results.map(r => r.result), ["ok", "ok"]);
+  assert.deepEqual(load(root).entries.map(d => d.id).sort(), ["A", "B"]);
+});
+
+test("invalid field types never escape loadRegistry as exceptions", async () => {
+  const { loadRegistry: load } = await core();
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const root = mkdtempSync(join(tmpdir(), "kairo-invalid-registry-"));
+  mkdirSync(join(root, "docs/decisions"), { recursive: true });
+  for (const entry of [fixtureEntry({ paths: { some: true } }), fixtureEntry({ aliases: null }), null]) {
+    writeFileSync(join(root, "docs/decisions/registry.json"), JSON.stringify({ version: 1, decisions: [entry] }));
+    assert.equal(load(root).state, "invalid");
   }
 });
 
-test("approvedAt is present exactly when status is approved", () => {
-  for (const entry of loadRegistry().decisions) {
-    if (entry.status === "approved") {
-      assert.equal(typeof entry.approvedAt, "string", `${entry.id}: approvedAt required`);
-    } else {
-      assert.ok(!("approvedAt" in entry), `${entry.id}: approvedAt only for approved`);
-    }
+test("add never replaces an unverifiable source even with explicit supersedes", async () => {
+  const { addDecision, loadRegistry: load } = await core();
+  const { mkdtempSync, writeFileSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const root = mkdtempSync(join(tmpdir(), "kairo-add-drift-"));
+  writeFileSync(join(root, "source.md"), "source");
+  const input = { ...fixtureEntry(), projectRoot: root, file: "source.md" };
+  assert.equal((await addDecision(input)).result, "ok");
+  writeFileSync(join(root, "source.md"), "drift");
+  writeFileSync(join(root, "replacement.md"), "Replacement");
+  const path = join(root, "docs/decisions/registry.json");
+  const before = readFileSync(path, "utf8");
+  assert.equal((await addDecision({ ...input, id: "NEW", file: "replacement.md", supersedes: ["OD-TEAM"] })).result, "unverifiable");
+  assert.equal(readFileSync(path, "utf8"), before);
+  assert.equal(load(root).entries[0].sourceState, "drift");
+});
+
+test("id matching is exact, not a longer decision token", async () => {
+  const { relatedDecisions } = await core();
+  const registry = { state: "ok", entries: [fixtureEntry({ sourceState: "verified" })] };
+  assert.deepEqual(relatedDecisions("OD-TEAMWORK", [], registry), []);
+});
+
+test("two independent processes register without a lost update", async () => {
+  const { loadRegistry: load } = await core();
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { spawn } = await import("node:child_process");
+  const root = mkdtempSync(join(tmpdir(), "kairo-process-add-"));
+  writeFileSync(join(root, "source.md"), "source");
+  const moduleUrl = new URL("../src/global/session/decision-registry.js", import.meta.url).href;
+  const child = id => new Promise((resolve, reject) => {
+    const code = `import { addDecision } from ${JSON.stringify(moduleUrl)};
+      const result = await addDecision(${JSON.stringify({ ...fixtureEntry({ id }), file: "source.md", projectRoot: root })});
+      console.log(JSON.stringify(result)); process.exitCode = result.result === "ok" ? 0 : 1;`;
+    const proc = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "", err = "";
+    proc.stdout.on("data", chunk => { out += chunk; });
+    proc.stderr.on("data", chunk => { err += chunk; });
+    proc.on("error", reject);
+    proc.on("close", status => resolve({ status, out, err }));
+  });
+  const results = await Promise.all([child("A"), child("B")]);
+  for (const r of results) {
+    assert.equal(r.status, 0, r.err + r.out);
+    assert.equal(JSON.parse(r.out).result, "ok");
   }
+  assert.deepEqual(load(root).entries.map(d => d.id).sort(), ["A", "B"]);
 });

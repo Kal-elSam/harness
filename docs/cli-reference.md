@@ -3778,3 +3778,76 @@ Use focused plus affected tests per unit, and one full run per PR/slice. See [Te
 ### Routing observations
 
 `kairo team record-trace --payload JSON [--cwd PATH]` records observations without refreshing routing. Records are stored in `routing-trace.jsonl` alongside the project launch ledger. They include candidates, rejections, selected provider and model, routing decision, effective launch, fallback, quota snapshot, policy version, and consumption. Decision kinds are `valid`, `invalid`, `absent`, `denied`, and `caller_selected`. `unknown` means not observed, not zero. Effective launch evidence is `requested` for an instruction without an observed process, `dispatched` when the child process started and did not close with exit code 0, `confirmed` when the child process closed with exit code 0, or `unknown` when evidence is insufficient. An empty role is `unknown`; it is never inferred. If the parent `team exec` process is killed before the child closes, no exec trace record is written. New rows also carry `launchRecord` (`kairo.effective-launch/v1`), which keeps the recommendation, the request after quota policy, the reported model and the served model apart; `requestedModelId` in a trace row is the recommendation, not the request after policy (see "Effective launch record"). Rows carry `requestedModelId`, `dispatchedModelAlias`, `observedModelId`, `identityStatus` (`matched`, `mismatch`, `unverified`) and `identityDivergence` (`none`, `version`, `family`, `provider`, or `unverified`). A launch row (`source: "hook"` or `"exec"`) never claims an observation: a Claude alias launch is `unverified`, and `fallbackDetected` is `null` with no reason when only a same-family alias was sent, because an alias never proves a version. Provider or family differences known at launch still report `true` with a reason. After a Claude subagent stops, the hook adds one separate row with `source: "observation"` and the same `traceId` as its launch row, built from the `message.model` of the subagent's own assistant messages in its transcript (never request-shape lines or metadata files); a changed version reports `fallbackDetected: true` with a reason naming the version change, and `effectiveLaunch` then names the observed model with `confirmed` evidence. Source `hook` rows stay exactly one per launch, and every launch has its own `traceId`: a provider handover writes two hook rows with two ids, and an observation row carries the id of the launch it observes. The hook passes each observation as distinct model ids in frequency order, capped at eight, however long the transcript is. A foreground result is matched to a transcript only through the host trailer, the last `agentId:` line of the result; an id quoted earlier in the subagent's own output never selects a transcript. Codex-backed agents and `kairo-*` transport wrappers have a Claude transcript for the transport only, so they are never observed and stay `unverified`; a missing transcript path writes no observation row, while a transcript that cannot be read or names no model writes an observation row with `identityStatus` `unverified` and no observed model. Such a row may also carry `identityReason`, either `unreadable` or `no-model`; any other value is stored as `null`, so no raw error text or path is persisted. Rows expire after 8 days. For provider handovers in hook records and capacity switches in exec records, selected holds the previous route and effective holds the replacement. Failed writes are reported on stderr or by a hook toast on failures 1, 5, 25, and 125 per session, including the running count.
+
+## Decisions and host context
+
+Registration through `kairo decisions add` is the authoritative Decision Guard
+boundary. It checks deterministic acknowledgement and source provenance, not
+semantic contradictions; chat-only proposals are not controlled. Launch checks
+are supplemental. Approved decisions require acknowledgement; proposed decisions
+and scope-term overlap are advisory only.
+
+```bash
+kairo decisions list [--json] [--cwd PATH]
+kairo decisions relevant (--text TEXT|--file PATH) [--surface PREFIX] [--json] [--cwd PATH]
+kairo decisions check (--proposal PATH|--text TEXT) [--surface PREFIX] [--json] [--cwd PATH]
+kairo decisions add --file PATH --id ID --title TITLE --status STATUS \
+  --scope SCOPE --summary TEXT --received-at DATE --status-note TEXT \
+  [--approved-at DATE] [--supersedes ID] [--related ID] [--evidence REF] \
+  [--alias PHRASE] [--path PREFIX] [--json] [--cwd PATH]
+kairo context hydrate [--host NAME] [--session ID] [--once] [--source NAME] [--json] [--cwd PATH]
+kairo context status [--json] [--cwd PATH]
+```
+
+Repeat `--scope`, `--surface`, `--supersedes`, `--related`, `--evidence`,
+`--alias` and `--path` to supply multiple values. Files passed to `add` must
+be repository-relative sources; paths are resolved relative to the Git worktree root selected by `--cwd`
+(or that directory itself outside Git).
+Read commands accept either one text input or one file, not both.
+Statuses are `proposed`, `approved`, `superseded`, `rejected`;
+`--approved-at` is required exactly for `approved`.
+
+Proposal documents name consulted decisions in structured lines:
+
+```text
+Decision-Id: NEW-UNIQUE-ID
+Decisions-Consulted: EXISTING-ID, OTHER-ID
+Supersedes: EXISTING-ID
+```
+
+Checks recognize ids, accent/case-normalized curated aliases on word boundaries,
+and governed path prefixes. A refusal names decisions, source paths and the
+header remedy. A free mention is not acknowledgement. Registration accepts
+supersession only through explicit `--supersedes`, never from the document
+alone. It validates the resulting registry under a shared exclusive lock and
+atomically publishes it. The lock reuses the architecture request-lock helper
+under `.ai/tasks/.requests/`; a dead holder can be taken over.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success (including an absent registry with empty results) |
+| 1 | Usage, input or write error |
+| 2 | Unacknowledged decision, duplicate identity or unknown reference |
+| 3 | Unverifiable governed check/add: invalid registry or related approved source drift/missing |
+
+`list` and `relevant` report invalid registry state without refusing.
+`context hydrate` and `context status` always warn rather than fail because
+of registry problems. JSON output is one object. Status includes `state`,
+`digest`, `counts`, `drift` and `reasons`; hydration adds `brief` and
+`suppressed`. Human output uses short plain lines.
+
+Hydration builds a Host Context Brief of at most 2000 characters, with registry
+digest/counts, decisions in force, source warnings, active feature next tasks,
+and the two consultation/spec-namespace rules. Large registries are bounded;
+read `decisions list` and the canonical sources for full detail.
+
+Hydration is a pure read unless both `--once` and `--session` are supplied.
+Then a delivery marker is written only after stdout succeeds, under the
+per-project sessions directory's `context/` folder. Its filename hashes the
+canonical worktree root, host and session, so linked worktrees do not suppress
+each other despite sharing a project sessions directory. The brief prints
+again when the registry digest changes. Without a session id it never
+suppresses. `--source` identifies the calling lifecycle event; it grants no
+authority and changes no suppression identity. Host adapters invoke hydration
+at session start, resume and after compaction; their integration is a separate
+unit.
