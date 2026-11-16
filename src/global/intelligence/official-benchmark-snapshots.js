@@ -79,6 +79,21 @@ export const OFFICIAL_BENCHMARK_SNAPSHOTS = [
   },
   {
     source: "anthropic-official",
+    url: "https://www.anthropic.com/claude-haiku-5-5",
+    published: "2026-10-07",
+    benchmark: "terminal-bench", benchmarkVersion: "4.0",
+    caveat: "Anthropic's own reported results from the Haiku 5.5 launch comparison table; Sonnet 5.5 is listed there only \"For reference\".",
+    scores: [
+      { adapterId: "claude", modelId: "claude-haiku-5-5", value: 39.2 },
+      // Haiku 4.5 is reachable under two registry ids (the dated id and the alias); same real number for both.
+      { adapterId: "claude", modelId: "claude-haiku-4-5-20251001", value: 0.0 },
+      { adapterId: "claude", modelId: "claude-haiku-4-5", value: 0.0 },
+      { adapterId: "codex", modelId: "gpt-6-luna", value: 16.4 },
+      { adapterId: "claude", modelId: "claude-sonnet-5-5", value: 70.6 }
+    ]
+  },
+  {
+    source: "anthropic-official",
     url: "https://www.anthropic.com/claude-fable-and-mythos-5-1",
     published: "2026-09-03",
     benchmark: "terminal-bench-science", benchmarkVersion: "0.1",

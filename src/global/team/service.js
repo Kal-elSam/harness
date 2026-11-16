@@ -118,6 +118,7 @@ import { createCapabilityRegistry } from "../intelligence/model-capability-regis
 import { ingestArtificialAnalysisEvidence, ingestHuggingFaceLeaderboardEvidence, ingestOpenRouterBenchmarksEvidence } from "../intelligence/model-capability-registry-sources.js";
 import { readEffortOutcomes, ingestEffortOutcomeEvidence } from "../intelligence/effort-outcome-source.js";
 import { ingestOfficialSnapshotEvidence } from "../intelligence/official-benchmark-snapshots.js";
+import { ingestIndependentBenchmarkEvidence } from "../intelligence/independent-benchmark-snapshots.js";
 import { ingestKairoTelemetryEvidence } from "../intelligence/kairo-telemetry-source.js";
 import { buildProviderCapacity } from "../intelligence/subscription-pressure-source.js";
 
@@ -1550,6 +1551,7 @@ export function createConversationService(deps = {}) {
           );
         }
         ingestOfficialSnapshotEvidence(registry);
+        ingestIndependentBenchmarkEvidence(registry);
         try {
           const outcomes = await readEffortOutcomes(new URL("../../../scripts/effort-eval/outcome-tasks/results.jsonl", import.meta.url));
           ingestEffortOutcomeEvidence(registry, outcomes);

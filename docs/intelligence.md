@@ -31,6 +31,12 @@ Private paths (`.env`, secrets, keys) are excluded from context packs unless `--
 Remote custom providers require explicit cloud consent and cannot receive an `apiKeyEnv` credential in 0.2.0; use a built-in provider or a local custom endpoint for env-backed authentication.
 
 
+## Terminal-execution evidence sources
+
+Terminal execution is scored from the terminal-bench family. Vendor tables live in `src/global/intelligence/official-benchmark-snapshots.js` (Terminal-Bench 4.0 from OpenAI and Anthropic launch pages): always unverified and half weight. The independent Terminal-Bench 4.1 leaderboard at https://www.tbench.ai/ lives in `src/global/intelligence/independent-benchmark-snapshots.js`: hand-curated, one row per model with url, retrieved date, benchmark, version, agent and effort, ingested as verified, non-vendor evidence. Independent rows never go in the vendor file. Team formation ingests both right after the other registry sources (`src/global/team/service.js`).
+
+Version 4.1 ranks in its own cohort and 4.0 in another; both count as the one terminal-bench family, and values from different versions are never blended into one ranking. Refresh rule: both files are updated by hand, the independent one whenever the leaderboard changes (re-fetch the page, update rows, retrieved dates and effort), the vendor one only when a vendor publishes a new table.
+
 ## Team formation: role price bands and resource reuse
 
 At healthy quota, a role prefers the provider-relative price band matching its existing role tier: **standard** for Builder, **light** for light work, and **demanding** for demanding roles. The shared catalog price-band helper classifies the complete catalog before role filtering; no model or family name sets a band. Unknown prices stay neutral and a single price level can serve any tier. Role floors, class compatibility, provider access and Reviewer independence remain hard gates.

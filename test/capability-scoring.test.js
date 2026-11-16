@@ -579,3 +579,17 @@ test("S48 without effort evidence existing softwareExecution values stay identic
     assert.deepEqual(score, { percentile: 0.5, benchmarkCount: 2, verifiedCount: 0 });
   }
 });
+
+test("Terminal-Bench 4.1 ranks in its own cohort, never blended with 4.0 or v2, and shares terminal coverage", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, claude, "terminal-bench", 65.8, { benchmarkVersion: "4.1", scale: "hundred", verified: true });
+  addEvidence(registry, codex, "terminal-bench", 60.9, { benchmarkVersion: "4.1", scale: "hundred", verified: true });
+  addEvidence(registry, go, "terminal-bench", 70.6, { benchmarkVersion: "4.0", scale: "hundred", vendorReported: true });
+  const scores = computeCapabilityPercentile(registry, [claude, codex, go], "terminalExecution");
+  assert.equal(scores.get("claude::claude-x")?.percentile, 1);
+  assert.equal(scores.get("codex::codex-x")?.percentile, 0);
+  assert.equal(scores.has("opencode-go::go-x"), false, "a lone 4.0 row cannot join the 4.1 cohort");
+  assert.equal(countModelBenchmarks(registry, claude, "terminalExecution"), 1);
+  addEvidence(registry, claude, "terminal-bench", 50, { benchmarkVersion: "4.0", scale: "hundred", vendorReported: true });
+  assert.equal(countModelBenchmarks(registry, claude, "terminalExecution"), 1, "4.0 and 4.1 still cover one family");
+});

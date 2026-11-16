@@ -94,3 +94,16 @@ test("bestEvidence can still surface a manufacturer snapshot when nothing else c
   assert.equal(best.value, 96.0);
   assert.equal(best.source, "openai-official");
 });
+
+test("Anthropic's Haiku 5.5 page adds Terminal-Bench 4.0 vendor rows, unverified, with Haiku 4.5 at 0.0", () => {
+  const snapshot = OFFICIAL_BENCHMARK_SNAPSHOTS.find((s) => s.url === "https://www.anthropic.com/claude-haiku-5-5" && s.benchmark === "terminal-bench");
+  assert.ok(snapshot);
+  assert.equal(snapshot.source, "anthropic-official");
+  assert.equal(snapshot.benchmarkVersion, "4.0");
+  assert.equal(snapshot.published, "2026-10-07");
+  const value = (modelId) => snapshot.scores.find((s) => s.modelId === modelId)?.value;
+  assert.equal(value("claude-haiku-5-5"), 39.2);
+  assert.equal(value("claude-haiku-4-5-20251001"), 0.0);
+  assert.equal(value("gpt-6-luna"), 16.4);
+  assert.equal(value("claude-sonnet-5-5"), 70.6);
+});

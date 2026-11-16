@@ -63,7 +63,7 @@ export const BENCHMARK_IDENTITIES = [
   { benchmarkId: "scicode", capability: "coding", metricAliases: [{ metric: "sciCode", scale: "unit" }] },
   { benchmarkId: "terminal-bench", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
     { metric: "terminalBenchV2", scale: "unit" }, { metric: "terminalBenchHard", scale: "unit" },
-    { metric: "terminal-bench", scale: "hundred", exceptVersions: ["4.0"] }, { metric: "terminal-bench-science", scale: "hundred" }
+    { metric: "terminal-bench", scale: "hundred", exceptVersions: ["4.0", "4.1"] }, { metric: "terminal-bench-science", scale: "hundred" }
   ] },
   // Different versions rank in separate cohorts; either version covers
   // the same terminal-execution evidence family.
@@ -71,6 +71,12 @@ export const BENCHMARK_IDENTITIES = [
     { metric: "terminalBenchV4", scale: "unit" },
     // S15: vendor snapshots report the version on the entry, not in the metric name.
     { metric: "terminal-bench", scale: "hundred", versions: ["4.0"] }
+  ] },
+  // 4.1 is the independent tbench.ai leaderboard (a different task set and
+  // run protocol than the 4.0 vendor tables), so it ranks in its own cohort
+  // and never mixes values with 4.0; it still covers the same family.
+  { benchmarkId: "terminal-bench-v4-1", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
+    { metric: "terminal-bench", scale: "hundred", versions: ["4.1"] }
   ] },
   { benchmarkId: "cursorbench", capability: "softwareExecution", metricAliases: [{ metric: "cursorbench", scale: "hundred" }] },
   { benchmarkId: "effort-outcome", capability: "softwareExecution", prior: true, metricAliases: [{ metric: "effort.passRate", scale: "unit" }] },
