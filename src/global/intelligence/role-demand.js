@@ -13,6 +13,9 @@ export const TEAM_PROVIDERS = Object.freeze(["claude", "codex"]);
 // the highest-volume role defaulted to frontier pricing; project risk raises
 // apply only to analysis and decision roles. Light .35 admits cheap .392 Test Runner evidence. Thresholds are
 // policy, not task-success probabilities.
+// S13: measured Builder improvement must exceed near-equivalent evidence noise.
+export const BUILDER_FIT_MARGIN = 0.05;
+
 export const ROLE_DEMAND_FLOORS = Object.freeze({ demanding: .60, standard: .55, light: .35 });
 function tierFloor(role) {
   if (isBuildRole(role)) return ROLE_DEMAND_FLOORS[ROLE_REGISTRY[role]?.tier ?? "standard"];

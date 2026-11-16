@@ -82,7 +82,7 @@ test("quality: wider search cannot promote costlier model after cheapest reaches
 });
 
 for (const [label, build] of Object.entries(builders)) {
-  test(`${label}: cheapest independent Reviewer remains assigned when model concentration is full`, () => {
+  test(`${label}: independent Reviewer prefers its demanding band when both candidates qualify`, () => {
     for (const alternateScore of [100, 90]) {
       const rows = [
         { adapterId: "codex", modelId: "reader", intelligenceIndex: 54.4, codingIndex: null, priceInputPerMTok: 1, priceOutputPerMTok: 1 },
@@ -91,7 +91,7 @@ for (const [label, build] of Object.entries(builders)) {
       ];
       const capabilities = { Explorer: { required: ["coding"] }, Architect: { required: ["coding"] }, "Test Runner": { required: ["reasoning"] }, Builder: { required: ["reasoning"] }, Reviewer: { required: ["coding"] } };
       const team = build(rows, {}, capabilities);
-      assert.equal(team.find(row => row.role === "Reviewer").primary?.modelId, "checker");
+      assert.equal(team.find(row => row.role === "Reviewer").primary?.modelId, "other");
       assert.equal(team.find(row => row.role === "Builder").primary.adapterId, "codex");
     }
   });

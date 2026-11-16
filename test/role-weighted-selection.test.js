@@ -85,8 +85,8 @@ for (const [name, build] of Object.entries({
     const team = build();
     assert.equal(pickOf(team, "Technical Lead"), "gpt-5.6-terra");
     assert.equal(pickOf(team, "Debugger (fix)"), "claude-sonnet-5-5");
-    // S9: changed Builder eligibility also rebalances the light seats; both stay on the cheap catalog resource.
-    assert.equal(pickOf(team, "Explorer"), "gpt-6-luna");
+    // S13: band-first earlier seats rebalance light work; the selected resource remains light-band.
+    assert.equal(pickOf(team, "Explorer"), "claude-haiku-4-5");
     // S9: the captured mid-price resource is eligible for labor despite its high index.
     // Builder provider unity and independent review still apply.
     assert.equal(pickOf(team, "Test Runner"), "gpt-6-luna");

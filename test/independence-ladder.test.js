@@ -49,7 +49,7 @@ async function draftWith(t, state) {
     const before = process.exitCode;
     try {
       process.exitCode = 0;
-      const result = await runTeamCli({ teamAction, cwd: h.root, ...extra }, { homeDir: h.home, getService: () => h.service, log: x => outputs.push(x) });
+      const result = await runTeamCli({ teamAction, cwd: h.root, ...extra }, { homeDir: h.home, getService: () => h.service, env: {}, log: x => outputs.push(x) });
       return { result, output: outputs.at(-1), exitCode: process.exitCode };
     } finally { process.exitCode = before; }
   };
@@ -64,6 +64,7 @@ async function draftWith(t, state) {
 test('approval accepts a degraded role; show marks it', async t => {
   const { h, run } = await draftWith(t, 'degraded');
   const shown = await run('show', { json: true });
+  assert.equal(shown.exitCode, 0, JSON.stringify(shown.result));
   assert.equal(shown.result.team.find(r => r.status === 'draft (degraded)') != null, true);
   const approved = await run('approve', { yes: true, json: true });
   assert.equal(approved.exitCode, 0);

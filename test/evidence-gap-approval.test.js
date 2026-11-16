@@ -18,7 +18,7 @@ async function draft(t, { mark = true, kind = "relative" } = {}) {
     const before = process.exitCode;
     try {
       process.exitCode = 0;
-      const result = await runTeamCli({ teamAction, cwd: h.root, ...extra }, { homeDir: h.home, getService: () => h.service, log: text => lines.push(text) });
+      const result = await runTeamCli({ teamAction, cwd: h.root, ...extra }, { homeDir: h.home, getService: () => h.service, env: {}, log: text => lines.push(text) });
       return { result, output: lines.at(-1), exitCode: process.exitCode };
     } finally { process.exitCode = before; }
   };
@@ -77,6 +77,8 @@ test("the team output shows the gap on affected rows only and leaves other rows 
   const plain = await draft(t, { mark: false });
   const shown = await marked.run("show", { json: true });
   const baseline = await plain.run("show", { json: true });
+  assert.equal(shown.exitCode, 0, JSON.stringify(shown.result));
+  assert.equal(baseline.exitCode, 0, JSON.stringify(baseline.result));
   const rows = shown.result.team;
   const gapRow = rows.find(row => row.role === marked.role);
   assert.equal(gapRow.evidenceGap.capability, "coding");
@@ -102,6 +104,7 @@ test("approval through the service accepts an unmeasured seat without acknowledg
 test("an unmeasured gap shows its own suffix and line", async t => {
   const { run, role } = await draft(t, { kind: "unmeasured" });
   const shown = await run("show", { json: true });
+  assert.equal(shown.exitCode, 0, JSON.stringify(shown.result));
   const gapRow = shown.result.team.find(row => row.role === role);
   assert.equal(gapRow.evidenceGap.kind, "unmeasured");
   assert.match(gapRow.status, /\(unmeasured: coding\)/);

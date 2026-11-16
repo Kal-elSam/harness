@@ -249,7 +249,7 @@ for (const name of ["quality", "efficient"]) {
 }
 
 for (const name of ["quality", "efficient"]) {
-  test(`S43 ${name}: light utility ties overflow cheap model instead of promoting provider maximum`, () => {
+  test(`S43 ${name}: light band wins a utility tie without needing cap overflow`, () => {
     const models = [
       { ...liveRows[2], intelligenceIndex: 54.4, gpqa: .90, hle: .90, mmluPro: null, priceInputPerMTok: 1, priceOutputPerMTok: 1 },
       { ...liveRows[0], intelligenceIndex: 54.3, gpqa: .899, hle: .899, mmluPro: null, priceInputPerMTok: 1.0001, priceOutputPerMTok: 1.0001 },
@@ -258,7 +258,8 @@ for (const name of ["quality", "efficient"]) {
     const team = liveBuild(name, ["Architect", "Debugger (fix)", "Explorer"], models);
     const explorer = team.find(row => row.role === "Explorer");
     assert.equal(explorer.primary?.modelId, "claude-haiku-4-5");
-    assert.match(explorer.reason, /cap overflow/i);
+    assert.match(explorer.reason, /capability\/cost trade-off/i);
+    assert.equal(team.find(row => row.role === "Architect").primary?.modelId, "claude-opus-5-5");
   });
   test(`S43 ${name}: exhausted stronger models cannot displace a usable qualified demanding model`, () => {
     const models = liveRows.filter(row => ["claude-haiku-4-5", "gpt-6-astra", "gpt-6.1-sol"].includes(row.modelId));
@@ -278,6 +279,6 @@ for (const name of ["quality", "efficient"]) {
     const roleCapabilities = { Architect: { required: ["coding"] }, "Debugger (fix)": { required: ["coding"] }, Explorer: { required: ["reasoning"] } };
     const team = splitBuild(name, roleCapabilities, capacity(), eligibility, models);
     assert.equal(team.find(row => row.role === "Explorer").primary?.modelId, "claude-haiku-4-5");
-    assert.match(team.find(row => row.role === "Explorer").reason, /cap overflow/i);
+    assert.match(team.find(row => row.role === "Explorer").reason, /cap overflow|price band|trade-off/i);
   });
 }

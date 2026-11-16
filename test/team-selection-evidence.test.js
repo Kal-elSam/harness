@@ -98,11 +98,11 @@ test("dfd018 QUALITY Architect: calibrated .60 floor admits Claude while S19 rol
   assert.equal(cause("claude-sonnet-5").inBand, true);
 });
 
-test("dfd018 EFFICIENT Architect: ranked list is evaluated without a false Claude Opus concentration block", () => {
+test("dfd018 EFFICIENT Architect: band-first prior seats expose the actual Claude Opus cap block", () => {
   const { strategy } = dfdWalk();
   const architect = strategy.efficientTeam.find((row) => row.role === "Architect");
   const opus = architect.selection.evaluated.find((row) => row.modelId === "claude-opus-5");
-  assert.equal(opus.blockedBy, null);
+  assert.equal(opus.blockedBy, "model_cap");
   assert.equal(architect.selection.evaluated.length >= 5, true);
 });
 
