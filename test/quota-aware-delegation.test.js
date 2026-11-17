@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveProjectRoute } from "../src/global/team/project-router.js";
+import { resolveProjectRoute, claudeAccessFor } from "./helpers/claude-access.js";
 import { buildProviderCapacity } from "../src/global/intelligence/subscription-pressure-source.js";
 import { resolveModelCost } from "../src/global/intelligence/model-cost.js";
 const rows = [
@@ -77,7 +77,7 @@ test("service forwards live quota into preview explanation shown by conversation
     readPlan: async () => ({ status: {} }), readProjectStrategy: async () => ({ ...strategy, roleCapabilities: args.roleCapabilities })
   });
   service.snapshot = async () => ({ modelIntelligence: { eligibility: args.eligibility, scoredAll: rows,
-    providerCapacity: { codex: { quotaRemainingPercent: 0 } } } });
+    providerCapacity: { codex: { quotaRemainingPercent: 0 } }, modelEntitlement: { claude: claudeAccessFor(rows) } } });
   const preview = await service.planExecution({ cwd: "/repo", taskId: "task", role: "Explorer" });
   // Only capability-qualified alternatives may execute; price cannot rescue the .30 peer.
   assert.equal(preview.model, "qualified");

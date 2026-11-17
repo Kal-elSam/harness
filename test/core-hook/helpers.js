@@ -37,9 +37,18 @@ export async function matrixWorld(label, { team, pools } = {}) {
   const sessions = join(dirs.harness, '.harness', 'sessions', projectKeyForPath(dirs.project));
   const cachePath = join(sessions, 'routing-input-cache.json');
   const poolOf = role => pools?.[role] ?? [SOL, SONNET];
-  const writeCache = changes => writeFile(cachePath, JSON.stringify({ schema: 'kairo.routing-input-cache/v2', generatedAt: Date.now(), approvedAt: strategy.approvedAt,
-    roles: Object.fromEntries(projectTeam.map(([role]) => [role, { pool: poolOf(role) }])), eligibility: { codex: { ok: true }, claude: { ok: true } }, modelEntitlement: {},
-    providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } }, models: [SOL, LUNA, HAIKU, SONNET], registry: null, ...changes }));
+  // Access policy: an absent Claude entry is no evidence, so the sandbox carries allowed entries written by the store's own writer.
+  const { seedClaudeAccess, claudeAccessFor } = await import('../helpers/claude-access.js');
+  const access = await seedClaudeAccess(dirs.harness, [SONNET.modelId, HAIKU.modelId, ...Object.keys(claudeAccessFor([projectTeam, pools]))]);
+  const writeCache = async changes => writeFile(cachePath, JSON.stringify({ schema: 'kairo.routing-input-cache/v2', generatedAt: Date.now(), approvedAt: strategy.approvedAt,
+    roles: Object.fromEntries(projectTeam.map(([role]) => [role, { pool: poolOf(role) }])), eligibility: { codex: { ok: true }, claude: { ok: true } }, modelEntitlement: access,
+    providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } }, models: [SOL, LUNA, HAIKU, SONNET], registry: null, ...changes,
+    // Explicit entries a test sets (denied, unverified) win; the seeded allowed entries fill in the rest. Claude models a test adds are seeded first.
+    modelEntitlement: await (async () => {
+      const added = Object.keys(claudeAccessFor(changes ?? {}));
+      const seeded = added.length ? await seedClaudeAccess(dirs.harness, added) : { claude: {} };
+      return { ...access, ...changes?.modelEntitlement, claude: { ...access.claude, ...seeded.claude, ...changes?.modelEntitlement?.claude } };
+    })() }));
   await writeCache();
   const taskDir = id => join(dirs.project, '.ai', 'tasks', id);
   const registerTask = async (id = 'task-1') => {
@@ -73,7 +82,7 @@ export async function matrixWorld(label, { team, pools } = {}) {
     return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr, json };
   };
   const projectKey = projectKeyForPath(dirs.project);
-  return { projectKey, dirs, sessions, cachePath, writeCache, registerTask, setContract, contractPath, writer, exhaust, breakLedger, breakTask, ledgerPath, directive };
+  return { projectKey, dirs, sessions, cachePath, access, writeCache, registerTask, setContract, contractPath, writer, exhaust, breakLedger, breakTask, ledgerPath, directive };
 }
 
 
@@ -95,8 +104,11 @@ export async function realFlowWorld(t, { assignments = [['Technical Lead', 'cx-l
   const h = await harness({ git: true, diskStrategy: true, serviceDeps: { recoverRuns: async () => {}, computeProjectProfile: async () => PROFILE,
     createBootstrapAnalyzerAdapter: () => ({ checkEligibility: async () => ({ eligible: true, isolation: 'verified' }), analyze: async () => ({ status: 'answered', answer: ANALYSIS }) }) } });
   t.after(async () => { await rm(h.root, { recursive: true, force: true }); await rm(h.home, { recursive: true, force: true }); });
+  // Access policy: an absent Claude entry is no evidence, so the sandbox carries allowed entries written by the store's own writer.
+  const { seedClaudeAccess } = await import('../helpers/claude-access.js');
+  const access = await seedClaudeAccess(h.home, models.filter(m => m.adapterId === 'claude' && m.entitlement === 'allowed').map(m => m.modelId));
   Object.assign(h.modelIntelligence, { scoredAll: [], manualSelectionScoredPool: [], unscoredModels: models, eligibility: { codex: { ok: true }, claude: { ok: true } },
-    registry: createCapabilityRegistry(), claudeEntitlement: {} });
+    registry: createCapabilityRegistry(), claudeEntitlement: access.claude });
   const plan = await h.ops.planSetup({ action: 'run_analysis', analyzerKey: 'codex::cx-lead' });
   await h.ops.runAnalysis({ confirmationTarget: plan.confirmationTarget });
   const run = async (teamAction, extra = {}) => runTeamCli({ teamAction, cwd: h.root, ...extra }, { homeDir: h.home, env: {}, getService: () => h.service, log: () => {} });
@@ -115,7 +127,7 @@ export async function realFlowWorld(t, { assignments = [['Technical Lead', 'cx-l
     const approved = await readStrategy(h.home, h.root);
     return writeRoutingInputCache(h.home, h.root, routingCacheInputs({ strategy: approved, teamSelectionPool: h.modelIntelligence.manualSelectionScoredPool, eligibility: h.modelIntelligence.eligibility,
       registry: h.modelIntelligence.registry, ownedEvidenceStore: await createPersistentRoleAptitudeEvidenceStore({ homeDir: h.home }), accountKey: 'default', roleCatalog: loadProjectRoleCatalog({ projectRoot: h.root }),
-      modelEntitlement: {}, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } }, scoredAll: h.modelIntelligence.scoredAll, unscoredModels: h.modelIntelligence.unscoredModels, now: Date.now() }));
+      modelEntitlement: access, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } }, scoredAll: h.modelIntelligence.scoredAll, unscoredModels: h.modelIntelligence.unscoredModels, now: Date.now() }));
   };
   const routing = await refreshRouting();
   const { admissionContractPath } = await import('../../src/global/team/admission-contract.js');

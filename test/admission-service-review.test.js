@@ -9,6 +9,7 @@ import { admissionContractPath } from '../src/global/team/admission-contract.js'
 import { appendLaunchRecord, appendOutcomeRecord } from '../src/global/team/launch-ledger.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
+import { seedClaudeAccess } from './helpers/claude-access.js';
 
 // F1: the conversation service (plan preview and execution) is a core-owned route. For a linked Architect task it must
 // apply the same per-task exclusion as team route and team exec, in the preview and again before launch.
@@ -37,10 +38,12 @@ async function world(t, { contract = CONTRACT, writer = 'claude', codexOk = fals
   // S121: this contract carries an effective activation, so the service negotiates V1 and the core needs the same stored team and routing inputs the route reads.
   // The shared scorer derives Reviewer independence from the stored team, so the core's copy seats the Reviewer only (as the T1 world does).
   await writeProjectStrategy(home, root, { ...strategy, projectTeam: [{ role: 'Reviewer', model: sol, assignmentSource: 'recommended' }] });
+  // Access policy: an absent Claude entry is no evidence, so the sandbox carries allowed entries written by the store's own writer.
+  const access = await seedClaudeAccess(home, [haiku.modelId, sonnet.modelId]);
   const cachePath = routingInputCachePath(home, root);
   await mkdir(dirname(cachePath), { recursive: true });
   await writeFile(cachePath, JSON.stringify({ schema: ROUTING_INPUT_CACHE_SCHEMA, generatedAt: Date.now(), approvedAt: strategy.approvedAt, models: [sol, haiku, sonnet],
-    roles: { Reviewer: { pool: [sol, sonnet] } }, eligibility: { codex: { ok: codexOk }, claude: { ok: true } }, modelEntitlement: {}, providerCapacity: {} }));
+    roles: { Reviewer: { pool: [sol, sonnet] } }, eligibility: { codex: { ok: codexOk }, claude: { ok: true } }, modelEntitlement: access, providerCapacity: {} }));
   const launches = [];
   const service = createConversationService({ homeDir: home, resolveRoot: async () => root, readProjectStrategy: async () => strategy, listRunRecords: async () => [],
     readUsageSamples: async () => [], now: () => Date.now(), teamProviders: ['codex', 'claude'],
@@ -48,7 +51,7 @@ async function world(t, { contract = CONTRACT, writer = 'claude', codexOk = fals
     launchRun: async args => { launches.push(args); return { runId: args.runId }; },
     // The service launches through deps.startRun: this is the counter that proves zero invocations.
     startRun: async args => { launches.push(args); return { runId: args.runId, metadata: {}, completion: null }; } });
-  service.snapshot = async () => ({ modelIntelligence: { scoredAll: [sol, haiku, sonnet], eligibility: { codex: { ok: codexOk, reason: 'temporarily unavailable' }, claude: { ok: true } }, providerCapacity: {} } });
+  service.snapshot = async () => ({ modelIntelligence: { scoredAll: [sol, haiku, sonnet], eligibility: { codex: { ok: codexOk, reason: 'temporarily unavailable' }, claude: { ok: true } }, providerCapacity: {}, modelEntitlement: access } });
   return { service, root, launches };
 }
 

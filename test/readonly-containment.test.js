@@ -17,6 +17,7 @@ import {
 } from "../src/global/runtime/run-permissions.js";
 import { startRun } from "../src/global/runtime/run-manager.js";
 import { createConversationService } from "../src/global/team/service.js";
+import { seedClaudeAccess } from "./helpers/claude-access.js";
 
 const TASK = "Analyze the repo";
 const WRITE_FLAGS = [
@@ -290,10 +291,12 @@ async function e2e(adapterId, { preflightHooks = null } = {}) {
       return started;
     }
   });
+  // Access policy: an absent Claude entry is no evidence, so the sandbox carries an allowed entry written by the store's own writer.
+  const access = adapterId === "claude" ? await seedClaudeAccess(homeDir, [model.modelId]) : {};
   const realSnapshot = service.snapshot.bind(service);
   service.snapshot = async (args) => {
     const snap = await realSnapshot(args);
-    return { ...snap, modelIntelligence: { ...snap.modelIntelligence, eligibility: { [adapterId]: { ok: true } } } };
+    return { ...snap, modelIntelligence: { ...snap.modelIntelligence, eligibility: { [adapterId]: { ok: true } }, modelEntitlement: access } };
   };
   const target = { role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: model.candidateKey };
   const cleanup = async () => { await rm(root, { recursive: true, force: true }); await rm(homeDir, { recursive: true, force: true }); };

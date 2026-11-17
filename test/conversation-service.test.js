@@ -1,4 +1,5 @@
 import test from "node:test";
+import { claudeAccessFor } from "./helpers/claude-access.js";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1530,7 +1531,10 @@ function serviceWithEligibility(overrides, eligibility, modelEntitlement = null)
   const realSnapshot = service.snapshot.bind(service);
   service.snapshot = async (args) => {
     const snap = await realSnapshot(args);
-    const entitlement = modelEntitlement ? { modelEntitlement } : {};
+    // Access policy: an absent Claude entry is no evidence, so the Claude models this world's team mentions carry allowed entries; explicit entries win.
+    const strategy = await overrides.readProjectStrategy?.();
+    const claude = { ...claudeAccessFor(strategy), ...snap.modelIntelligence?.modelEntitlement?.claude, ...modelEntitlement?.claude };
+    const entitlement = { modelEntitlement: { ...snap.modelIntelligence?.modelEntitlement, ...modelEntitlement, claude } };
     return { ...snap, modelIntelligence: { ...snap.modelIntelligence, eligibility, ...entitlement } };
   };
   return service;

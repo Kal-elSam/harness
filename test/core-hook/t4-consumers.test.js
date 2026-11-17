@@ -40,7 +40,7 @@ function serviceFor(w) {
   const service = createConversationService({ homeDir: w.dirs.harness, resolveRoot: async () => w.dirs.project, listRunRecords: async () => [], readUsageSamples: async () => [],
     now: () => Date.now(), teamProviders: ['codex', 'claude'] });
   service.snapshot = async () => ({ modelIntelligence: { scoredAll: [SOL, LUNA, HAIKU, SONNET], eligibility: { codex: { ok: true }, claude: { ok: true } }, providerCapacity: {},
-    modelEntitlement: {}, models: [SOL, LUNA, HAIKU, SONNET] } });
+    modelEntitlement: w.access, models: [SOL, LUNA, HAIKU, SONNET] } }); // access seeded through the store's writer (matrixWorld)
   return service;
 }
 const providerOfSpawn = s => /claude/.test(s.command) ? 'claude' : /codex/.test(s.command) ? 'codex' : s.command;

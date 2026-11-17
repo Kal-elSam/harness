@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { seedClaudeAccess } from './helpers/claude-access.js';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -59,7 +60,9 @@ async function approval(t, { team, contract }) {
   const strategy = { ...active(team), status: 'suggested', roleCapabilities: requirements(team.map(row => row.role)) };
   const h = await harness({ strategy, serviceDeps: { teamProviders: BOTH, env: {}, loadProjectRoleCatalog: () => loadProjectRoleCatalog({ projectRoot: dir }) } });
   t.after(() => Promise.all([rm(h.root, { recursive: true, force: true }), rm(h.home, { recursive: true, force: true })]));
-  Object.assign(h.modelIntelligence, { scoredAll: models, manualSelectionScoredPool: models, eligibility });
+  // Access policy: an absent Claude entry is no evidence, so the sandbox carries allowed entries written by the store's own writer.
+  const access = await seedClaudeAccess(h.home, models.filter(model => model.adapterId === 'claude').map(model => model.modelId));
+  Object.assign(h.modelIntelligence, { scoredAll: models, manualSelectionScoredPool: models, eligibility, claudeEntitlement: access.claude });
   const path = admissionContractPath(h.home, h.root);
   if (contract !== undefined) {
     await mkdir(dirname(path), { recursive: true });
