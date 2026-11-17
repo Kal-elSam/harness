@@ -634,6 +634,9 @@ export function buildTeamSelectionPool(scoredAll, completeCatalog) {
   // must not call this helper.
   for (const identity of completeCatalog) {
     if (seen.has(identity.candidateKey)) continue;
+    // Same lifecycle restriction as the scored pool: a superseded identity
+    // never enters team selection, scored or not (applyLifecycle already ran).
+    if (identity.lifecycle === "superseded") continue;
     if (identity.entitlement === ENTITLEMENT.DENIED) continue;
     if (!AUTOMATIC_ENTITLEMENTS.has(identity.entitlement)) continue;
     pool.push({
