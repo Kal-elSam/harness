@@ -181,7 +181,10 @@ export function stripDisplayVariant(rawDisplayName) {
 // (claude-models.js, "documented" — hand-maintained, regular naming).
 // Version "4-8" parses as generation 4.8, "5" as 5.0 — real, verified
 // against this session's live audit: opus-4-6 < opus-4-7 < opus-4-8 <
-// opus-5; sonnet-4-6 < sonnet-5; fable-5 < fable-5-1.
+// opus-5; sonnet-4-6 < sonnet-5; fable-5 < fable-5-1. An optional trailing
+// date segment of exactly eight digits (claude-haiku-4-5-20251001) is the
+// same family and generation as its undated form; any other suffix stays
+// unrecognized.
 //
 // glm-{version}[-tier]: OpenCode Go's GLM models. A tier suffix (e.g.
 // "-flash") produces a DIFFERENT lineageKey ("glm-flash") from the bare
@@ -212,7 +215,7 @@ export function stripDisplayVariant(rawDisplayName) {
 // (null) rather than inventing a lineage split.
 const EFFORT_SUFFIX_WORDS = new Set(["low", "medium", "high", "xhigh", "max", "none", "fast", "thinking"]);
 const LINEAGE_PARSERS = [
-  { pattern: /^claude-(opus|sonnet|fable|haiku)-(\d+(?:-\d+)?)$/, resolve: (m) => ({ lineageKey: `claude-${m[1]}`, generation: parseVersionToken(m[2]) }) },
+  { pattern: /^claude-(opus|sonnet|fable|haiku)-(\d+(?:-\d{1,2})?)(?:-\d{8})?$/, resolve: (m) => ({ lineageKey: `claude-${m[1]}`, generation: parseVersionToken(m[2]) }) },
   // A real, separate id ordering this session's own live integration
   // verification caught: Claude's documented catalog uses
   // "claude-{tier}-{version}" (claude-sonnet-5), but Cursor's own
