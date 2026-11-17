@@ -3,10 +3,12 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { quotaPressure } from "../src/global/intelligence/quota-pacing.js";
-import { rolesWhere, isModelCompatibleWithRole } from "../src/global/intelligence/role-registry.js";
+import { rolesWhere, roleView, isModelCompatibleWithRole } from "../src/global/intelligence/role-registry.js";
 
 const HELP = `Usage: node scripts/replay-phase-b.mjs --proposal PATH [--routing-cache PATH]
   --max-compositions N  Maximum eligible compositions (default 100000)
+  --light-scenario no-band  Remove the band gate for registry light-tier roles
+  --light-floor F        Also replace all light floors with F in [0,1]
   --json                Print structured JSON instead of text
   --help                Print this help
 Offline, read-only: no proposal approval or production selection changes.
@@ -20,6 +22,12 @@ Missing or invalid gapValue/volumeWeight makes R unknown.
 Text summarizes tied winners by role and lists at most 12 frontier compositions
 with counted overflow; JSON retains all composition and sensitivity details.
 Unknown terms never enter rankings; T is always unknown.
+Light scenarios are what-if inputs, not qualifications; owned verified outcomes
+are the proof. Role-local admission still faces the whole-team constraints.
+The light table shows floorToAdmit<=gapValue: lower the floor to that threshold
+or below (zero is the mathematical minimum); other gates may still exclude it.
+Capability diagnostics inspect explicit per-row capabilityValues (unit values),
+not aggregate gapValue, before any later capability-weight replay.
 `;
 const SOURCES = {
   Q: "proxy: sum(selection.evaluated.costPerTask * selection.evaluated.volumeWeight); costSource/costScale retained; not measured subscription quota",
@@ -74,7 +82,7 @@ const dominates = (a, b) => comparable(a) && comparable(b)
   && axes.every(k => a.terms[k].value <= b.terms[k].value)
   && axes.some(k => a.terms[k].value < b.terms[k].value);
 
-function replay(document, cache, inputs, maximum) {
+function replay(document, cache, inputs, maximum, scenario = null) {
   const proposal = document.proposal;
   if (document.schema !== "kairo.pending-team-proposal/v1" || !proposal || !Array.isArray(proposal.projectTeam) || !proposal.projectTeam.length) throw Error("Invalid pending proposal input");
   if (proposal.status === "approved" || proposal.approvedAt) throw Error("Input is not a pending proposal");
@@ -84,6 +92,8 @@ function replay(document, cache, inputs, maximum) {
   const unclassified = [...evaluations].flatMap(([role, rows]) => rows
     .filter(row => row.blockedBy && !CLASSIFICATION[row.blockedBy])
     .map(row => ({ role, candidate: key(row), blockedBy: row.blockedBy })));
+  const tiers = roleView("tier");
+  const lightRoles = [];
   const roles = proposal.projectTeam.map(seat => {
     if (!key(seat.model) || !Array.isArray(seat.pool)) throw Error("Invalid stored seat or pool");
     const evaluated = evaluations.get(seat.role) ?? [];
@@ -91,20 +101,24 @@ function replay(document, cache, inputs, maximum) {
     const utility = seat.pool.find(r => key(r) === key(seat.model))?.utility;
     const constraints = [];
     const candidates = [];
-    for (const pooled of seat.pool) {
+    const light = scenario && tiers[seat.role] === "light";
+    const requiredFloor = light && scenario.floor !== null ? scenario.floor : seat.decisionEvidence?.requiredFloor;
+    // Stored pools can omit band-excluded rows. Reconsider the evaluated cohort
+    // only for scenario light roles, through the same gates and exact search.
+    for (const pooled of light ? evaluated : seat.pool) {
       const row = evaluated.find(r => key(r) === key(pooled));
       const reasons = [];
       if (!row) reasons.push("missing_evaluation");
       else {
         if (row.blockedBy && !CLASSIFICATION[row.blockedBy]) {
           reasons.push("unclassified");
-        } else if (row.blockedBy && CLASSIFICATION[row.blockedBy].replay !== "recompute") reasons.push(row.blockedBy);
+        } else if (row.blockedBy && CLASSIFICATION[row.blockedBy].replay !== "recompute" && !(light && row.blockedBy === "outside_band")) reasons.push(row.blockedBy);
         // The stored cohort has already passed production access/class filtering.
         // A false inBand caused by an order-dependent gate is not permanent:
         // independence filtering changes the pool before evidence is built (:1524).
-        if (row.inBand !== true && CLASSIFICATION[row.blockedBy]?.replay !== "recompute") reasons.push("stored_not_in_band");
-        if (!unit(row.gapValue) || !unit(seat.decisionEvidence?.requiredFloor)) reasons.push("unknown_capability_floor");
-        else if (row.gapValue < seat.decisionEvidence.requiredFloor) reasons.push("capability_floor");
+        if (!light && row.inBand !== true && CLASSIFICATION[row.blockedBy]?.replay !== "recompute") reasons.push("stored_not_in_band");
+        if (!unit(row.gapValue) || !unit(requiredFloor)) reasons.push("unknown_capability_floor");
+        else if (row.gapValue < requiredFloor) reasons.push("capability_floor");
         if (cache?.eligibility?.[row.adapterId]?.ok === false) reasons.push("access");
         if (cache?.models?.length && !isModelCompatibleWithRole(row, seat.role, cache.models)) reasons.push("class_compatibility");
         const cap = capacity[row.adapterId];
@@ -112,6 +126,27 @@ function replay(document, cache, inputs, maximum) {
       }
       constraints.push({ candidate: key(pooled), storedBlock: row?.blockedBy ?? null, reasons });
       if (!reasons.length) candidates.push({ ...row, key: key(pooled), terms: seatTerms(row, capacity[row.adapterId]) });
+    }
+    if (light) {
+      const table = evaluated.map(row => {
+        const reasons = constraints.find(c => c.candidate === key(row))?.reasons ?? ["missing_evaluation"];
+        return {
+          candidate: key(row), gapValue: unit(row.gapValue) ? row.gapValue : null,
+          costPerTask: nonnegative(row.costPerTask) ? row.costPerTask : null,
+          storedBlock: row.blockedBy ?? null,
+          meetsStoredFloor: unit(row.gapValue) && unit(seat.decisionEvidence?.requiredFloor)
+            ? row.gapValue >= seat.decisionEvidence.requiredFloor : null,
+          floorToAdmit: unit(row.gapValue) ? row.gapValue : null,
+          admitted: reasons.length === 0, reasons
+        };
+      });
+      // A role-local minimum, not a promise that a complete composition can seat it.
+      // Unknown-cost candidates are not comparable, not a veto on known costs.
+      const admitted = table.filter(c => c.admitted && c.costPerTask !== null);
+      const cheapest = [...admitted].sort((a, b) => a.costPerTask - b.costPerTask
+        || (a.candidate < b.candidate ? -1 : a.candidate > b.candidate ? 1 : 0))[0]?.candidate ?? null;
+      lightRoles.push({ role: seat.role, storedFloor: seat.decisionEvidence?.requiredFloor ?? null,
+        requiredFloor: requiredFloor ?? null, candidates: table, cheapestAdmitted: cheapest });
     }
     candidates.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
     if (new Set(candidates.map(c => c.key)).size !== candidates.length) throw Error("Duplicate candidate in role pool");
@@ -154,7 +189,29 @@ function replay(document, cache, inputs, maximum) {
     return total;
   }
   const eligibleCount = count(0);
+  let lightScenario;
+  if (scenario) {
+    const capabilities = roleView("capabilities");
+    const components = [...evaluations].flatMap(([role, rows]) => rows.map(row => {
+      const required = capabilities[role]?.required;
+      const absent = required?.filter(name => !unit(row.capabilityValues?.[name])) ?? ["unknown role capability definition"];
+      return { role, candidate: key(row), capabilities: absent };
+    }));
+    const missing = components.filter(row => row.capabilities.length);
+    lightScenario = {
+      name: scenario.floor === null ? "no-band" : `no-band; light-floor=${scenario.floor}`,
+      tierSource: "role-registry.roleView(tier)",
+      warning: "what-if, not a qualification: a candidate admitted by a lowered floor or a removed band has no proof of ability; owned verified outcomes are the proof.",
+      admission: "Role-local admission only; Reviewer independence and the two-role model cap still apply to every composition. Cheapest compares admitted candidates with known costs; unknown costs are not comparable.",
+      floorMeaning: "floorToAdmit<=gapValue is the threshold to lower to, not a minimum required ability; any lower floor also clears it, but other gates may still exclude it.",
+      roles: lightRoles,
+      capabilityInputs: { complete: missing.length === 0, missing, candidates: components,
+        source: "selection.evaluated[].capabilityValues for each role's required capabilities",
+        explanation: "missing input: per-candidate per-capability capabilityValues; aggregate gapValue cannot reweight capabilities. Explicit component values are needed for a later replay of different capability weights." }
+    };
+  }
   const header = {
+    ...(lightScenario ? { lightScenario } : {}),
     schema: "kairo.phase-b-replay/v1", inputs, sources: SOURCES, direction: "lower is better for Q, R and S",
     blockClassification: CLASSIFICATION, unclassified, eligibleCount: String(eligibleCount),
     bindingConstraints: ["stored class/access/floor cohort; inBand unless composition-blocked", "conservative evidence_gap exclusion", "Reviewer providers differ from every Builder provider", "at most two roles per model"],
@@ -231,6 +288,26 @@ function textReport(report) {
   const lines = ["Phase B whole-team replay (offline, read-only; no proposal approval)", report.direction];
   for (const [axis, source] of Object.entries(report.sources)) lines.push(`${axis}: ${source}`);
   for (const input of report.inputs) lines.push(`Input ${input.path} sha256=${input.sha256}`);
+  if (report.lightScenario) {
+    const scenario = report.lightScenario;
+    lines.push(`Scenario: ${scenario.name}; tier source: ${scenario.tierSource}`,
+      scenario.warning, scenario.admission, scenario.floorMeaning, "Light-role table:");
+    for (const role of scenario.roles) {
+      lines.push(`Light role ${role.role}: storedFloor=${role.storedFloor ?? "unknown"}; scenarioFloor=${role.requiredFloor ?? "unknown"}`);
+      for (const c of role.candidates) lines.push(
+        `${role.role} ${c.candidate}: gapValue=${c.gapValue ?? "unknown"}; costPerTask=${c.costPerTask ?? "unknown"}; storedBlock=${c.storedBlock ?? "none"}; meetsStoredFloor=${c.meetsStoredFloor ?? "unknown"}; floorToAdmit<=${c.floorToAdmit ?? "unknown"}; admitted=${c.admitted}; reasons=${c.reasons.join("+") || "none"}`);
+      const cheapest = role.candidates.find(c => c.candidate === role.cheapestAdmitted);
+      const unknown = role.candidates.filter(c => c.admitted && c.costPerTask === null).map(c => c.candidate).sort();
+      lines.push(`Cheapest admitted ${role.role}: ${role.cheapestAdmitted ?? "none"}; costPerTask=${cheapest?.costPerTask ?? "unknown"}; not comparable (unknown cost)=${unknown.join(",") || "none"} (role-local, before composition constraints)`);
+    }
+    lines.push(`Per-capability values: ${scenario.capabilityInputs.complete ? "complete" : "incomplete"}; source: ${scenario.capabilityInputs.source}`);
+    if (!scenario.capabilityInputs.complete) lines.push(scenario.capabilityInputs.explanation);
+    for (const role of new Set(scenario.capabilityInputs.candidates.map(c => c.role))) {
+      const missing = scenario.capabilityInputs.missing.filter(c => c.role === role);
+      const capabilities = [...new Set(missing.flatMap(c => c.capabilities))].sort();
+      lines.push(`Capability input ${role}: missing candidates=${missing.length}; capabilities=${capabilities.join(",") || "none"}`);
+    }
+  }
   if (report.error) return [...lines, `Eligible compositions: ${report.eligibleCount}`, report.error].join("\n");
   const byId = new Map(report.compositions.map(c => [c.id, c]));
   const unknown = new Set(report.unknownCompositions);
@@ -276,10 +353,14 @@ try {
     const flag = argv[i];
     if (flag === "--help") { process.stdout.write(HELP); process.exit(0); }
     if (flag === "--json") { options.json = true; jsonOutput = true; continue; }
-    if (!["--proposal", "--routing-cache", "--max-compositions"].includes(flag) || !argv[i + 1] || argv[i + 1].startsWith("--")) throw Error(`Invalid argument: ${flag}; see --help`);
+    if (!["--proposal", "--routing-cache", "--max-compositions", "--light-scenario", "--light-floor"].includes(flag) || !argv[i + 1] || argv[i + 1].startsWith("--")) throw Error(`Invalid argument: ${flag}; see --help`);
     if (options[flag]) throw Error(`Duplicate argument: ${flag}`);
     options[flag] = argv[++i];
   }
+  if (options["--light-scenario"] && options["--light-scenario"] !== "no-band") throw Error("--light-scenario must be no-band");
+  const floor = options["--light-floor"];
+  if (floor !== undefined && (!floor.trim() || !unit(Number(floor)))) throw Error("--light-floor must be a number between 0 and 1");
+  const scenario = options["--light-scenario"] || floor !== undefined ? { floor: floor === undefined ? null : Number(floor) } : null;
   const bound = options["--max-compositions"] ?? "100000";
   if (!/^[1-9]\d*$/.test(bound) || !Number.isSafeInteger(Number(bound))) throw Error("--max-compositions must be a positive safe integer");
   if (!options["--proposal"]) throw Error("--proposal PATH is required; see --help");
@@ -290,7 +371,7 @@ try {
   };
   const proposal = read(options["--proposal"]);
   const cache = options["--routing-cache"] ? read(options["--routing-cache"]) : null;
-  const report = replay(proposal, cache, inputs, Number(bound));
+  const report = replay(proposal, cache, inputs, Number(bound), scenario);
   process.stdout.write((options.json ? JSON.stringify(report, null, 2) : textReport(report)) + "\n");
   if (report.error) process.exitCode = 1;
 } catch (error) {

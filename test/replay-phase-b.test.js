@@ -201,3 +201,147 @@ test("C2: readable counts, deterministic extremes, counted frontier overflow and
   const missing = invoke(p => { delete p.efficientTeam[2].selection.evaluated[0].costPerTask; }); ok(missing);
   assert.match(missing.stdout, /Unrankable Explorer: harbor::cedar.*missing costPerTask/);
 });
+
+const lightFixture = JSON.parse(readFileSync(new URL("./fixtures/replay-phase-b/light-proposal.json", import.meta.url)));
+const lightEdit = (p, cache, document) => Object.assign(document, structuredClone(lightFixture));
+const lightRows = p => p.efficientTeam.find(r => r.role === "Deliverer").selection.evaluated;
+const lightRole = d => d.lightScenario.roles.find(r => r.role === "Deliverer");
+function scenario(edit = () => {}, extra = ["--light-scenario", "no-band", "--json"]) {
+  return invoke((p, c, d) => { lightEdit(p, c, d); edit(d.proposal, c); }, extra);
+}
+
+test("S18(a): default text and JSON match committed replay byte for byte", () => {
+  const path = "test/fixtures/replay-phase-b/proposal.json";
+  const before = hash(path);
+  for (const [extension, flags] of [["txt", []], ["json", ["--json"]]]) {
+    const r = spawnSync(process.execPath, ["scripts/replay-phase-b.mjs", "--proposal", path, ...flags], { encoding: "utf8" });
+    ok(r);
+    assert.equal(createHash("sha256").update(r.stdout).digest("hex"), JSON.parse(readFileSync(new URL("./fixtures/replay-phase-b/baseline-hashes.json", import.meta.url)))[extension], "stdout bytes match pre-task capture");
+    assert.equal(hash(path), before);
+  }
+});
+
+test("S18(b): no-band restores only floor-qualified light candidates, reusing constraints", () => {
+  const r = scenario(); ok(r);
+  const d = r.json(), role = lightRole(d);
+  assert.deepEqual(role.candidates.filter(c => c.admitted).map(c => c.candidate), ["harbor::willow", "harbor::oak"]);
+  assert.ok(d.compositions.some(c => c.seats.Deliverer === "harbor::willow"));
+  assert.ok(d.compositions.every(c => c.seats.Deliverer !== "harbor::reed"));
+  for (const c of d.compositions) {
+    assert.notEqual(c.seats.Builder.split("::")[0], c.seats.Reviewer.split("::")[0]);
+    assert.ok(Object.values(c.seats).every(k => Object.values(c.seats).filter(x => x === k).length <= 2));
+  }
+  assert.equal(r.run().stdout, r.stdout);
+  const implicit = scenario(p => { lightRows(p)[1].blockedBy = null; }); ok(implicit);
+  assert.equal(lightRole(implicit.json()).candidates[1].admitted, true);
+  for (const block of ["evidence_gap", "future_guard"]) {
+    const hard = scenario(p => { lightRows(p)[1].blockedBy = block; }); ok(hard);
+    assert.equal(lightRole(hard.json()).candidates[1].admitted, false);
+  }
+  const nonlight = scenario(p => { p.efficientTeam[0].selection.evaluated[0].blockedBy = "outside_band"; }); ok(nonlight);
+  assert.ok(nonlight.json().compositions.every(c => c.seats.Builder !== "harbor::cedar"));
+  const bound = scenario(() => {}, ["--light-scenario", "no-band", "--max-compositions", "1", "--json"]);
+  assert.equal(bound.status, 1);
+  assert.equal(bound.json().eligibleCount, d.eligibleCount);
+  assert.match(bound.json().error, /exceeds/);
+  const access = scenario((p, c) => { c.eligibility.harbor.ok = false; }); ok(access);
+  assert.equal(access.json().eligibleCount, "0");
+});
+
+test("S18(c): light-floor changes all light floors only, validates inclusive unit range", () => {
+  const r = scenario(() => {}, ["--light-floor", "0.25", "--json"]); ok(r);
+  const d = r.json();
+  assert.ok(lightRole(d).candidates.every(c => c.admitted));
+  assert.ok(d.lightScenario.roles.every(role => role.requiredFloor === .25));
+  assert.ok(d.compositions.some(c => c.seats.Deliverer === "harbor::reed"));
+  const nonlight = scenario(p => { p.efficientTeam[0].selection.evaluated[0].gapValue = .4; }, ["--light-floor", "0", "--json"]); ok(nonlight);
+  assert.ok(nonlight.json().compositions.every(c => c.seats.Builder !== "harbor::cedar"));
+  for (const value of ["0", "1"]) { const boundary = scenario(() => {}, ["--light-floor", value, "--json"]); ok(boundary); }
+  for (const value of ["-0.1", "1.1", "NaN", "Infinity", "garbage", " "]) {
+    const invalid = scenario(() => {}, ["--light-floor", value]);
+    assert.equal(invalid.status, 1); assert.match(invalid.stderr, /light-floor/);
+  }
+  const invalidScenario = scenario(() => {}, ["--light-scenario", "anything"]);
+  assert.equal(invalidScenario.status, 1); assert.match(invalidScenario.stderr, /light-scenario/);
+});
+
+test("S18(d): light table includes every evaluation and cheapest admitted role candidate", () => {
+  const r = scenario(() => {}, ["--light-floor", "0.25"]); ok(r);
+  for (const pattern of [/Light-role table/, /gapValue=/, /costPerTask=/, /storedBlock=/, /meetsStoredFloor=/, /floorToAdmit<=/, /admitted=/, /Cheapest admitted Deliverer: harbor::reed/]) assert.match(r.stdout, pattern);
+  for (const name of ["reed", "willow", "oak"]) assert.match(r.stdout, new RegExp(`Deliverer harbor::${name}`));
+  const j = scenario(); ok(j);
+  const role = lightRole(j.json());
+  assert.equal(role.candidates.length, 3);
+  assert.equal(role.cheapestAdmitted, "harbor::willow");
+  assert.deepEqual(role.candidates[0], { candidate: "harbor::reed", gapValue: .25, costPerTask: .1, storedBlock: "outside_band", meetsStoredFloor: false, floorToAdmit: .25, admitted: false, reasons: ["capability_floor"] });
+  const unknown = scenario(p => { delete lightRows(p)[0].gapValue; }); ok(unknown);
+  assert.equal(lightRole(unknown.json()).candidates[0].floorToAdmit, null);
+  assert.equal(lightRole(unknown.json()).candidates[0].admitted, false);
+  const none = scenario(p => { for (const row of lightRows(p)) row.blockedBy = "evidence_gap"; }); ok(none);
+  assert.equal(lightRole(none.json()).cheapestAdmitted, null);
+});
+
+test("S18(d) C3: known-cost admitted candidates remain comparable with unknown costs", () => {
+  const edit = p => { delete lightRows(p)[2].costPerTask; };
+  const text = scenario(edit, ["--light-floor", "0.25"]); ok(text);
+  assert.match(text.stdout, /Cheapest admitted Deliverer: harbor::reed; costPerTask=0.1; not comparable \(unknown cost\)=harbor::oak/);
+  const json = scenario(edit, ["--light-floor", "0.25", "--json"]); ok(json);
+  assert.equal(lightRole(json.json()).cheapestAdmitted, "harbor::reed");
+  const tie = scenario(p => {
+    edit(p); lightRows(p)[1].costPerTask = .1;
+    lightRows(p).reverse();
+  }, ["--light-floor", "0.25", "--json"]); ok(tie);
+  assert.equal(lightRole(tie.json()).cheapestAdmitted, "harbor::reed");
+  const unknown = scenario(p => { for (const row of lightRows(p)) delete row.costPerTask; }, ["--light-floor", "0.25"]); ok(unknown);
+  assert.match(unknown.stdout, /Cheapest admitted Deliverer: none; costPerTask=unknown; not comparable \(unknown cost\)=harbor::oak,harbor::reed,harbor::willow/);
+});
+
+test("S18(e): exported registry tier accessor identifies light roles without copied tiers", () => {
+  const r = scenario(); ok(r);
+  assert.equal(r.json().lightScenario.tierSource, "role-registry.roleView(tier)");
+  assert.deepEqual(r.json().lightScenario.roles.map(r => r.role), ["Explorer", "Documenter", "Deliverer"]);
+  const text = scenario(() => {}, ["--light-scenario", "no-band"]); ok(text);
+  assert.match(text.stdout, /tier source: role-registry.roleView\(tier\)/);
+  assert.match(readFileSync(new URL("../scripts/replay-phase-b.mjs", import.meta.url), "utf8"), /roleView\("tier"\)/);
+});
+
+test("S18(f): scenario reports what-if, not qualification, with owned-outcome proof caveat", () => {
+  for (const flags of [["--light-scenario", "no-band"], ["--light-floor", "0.29"]]) {
+    const r = scenario(() => {}, flags); ok(r);
+    assert.match(r.stdout, /Scenario:.*no-band/);
+    if (flags[0] === "--light-floor") assert.match(r.stdout, /light-floor=0.29/);
+    assert.match(r.stdout, /what-if.*not a qualification/);
+    assert.match(r.stdout, /lowered floor or.*removed band.*no proof of ability/);
+    assert.match(r.stdout, /owned verified outcomes are the proof/);
+  }
+  const help = spawnSync(process.execPath, ["scripts/replay-phase-b.mjs", "--help"], { encoding: "utf8" }); ok(help);
+  assert.match(help.stdout, /--light-scenario no-band/); assert.match(help.stdout, /--light-floor F/);
+});
+
+test("S18(g): report names missing per-candidate capability inputs, never substitutes aggregate fit", () => {
+  const r = scenario(); ok(r);
+  assert.equal(r.json().lightScenario.capabilityInputs.complete, false);
+  assert.ok(r.json().lightScenario.capabilityInputs.missing.some(row => row.role === "Deliverer" && row.candidate === "harbor::reed" && row.capabilities.includes("terminalExecution")));
+  const text = scenario(() => {}, ["--light-scenario", "no-band"]); ok(text);
+  assert.match(text.stdout, /Per-capability values: incomplete/);
+  assert.match(text.stdout, /missing input:.*per-candidate.*capabilityValues/);
+  assert.match(text.stdout, /gapValue.*cannot.*reweight/);
+  const lines = text.stdout.split("\n").filter(line => line.startsWith("Capability input "));
+  const inputs = r.json().lightScenario.capabilityInputs;
+  const roles = [...new Set(inputs.candidates.map(row => row.role))];
+  assert.equal(lines.length, roles.length);
+  for (const role of roles) {
+    const missing = inputs.missing.filter(row => row.role === role);
+    const capabilities = [...new Set(missing.flatMap(row => row.capabilities))].sort();
+    assert.ok(lines.includes(`Capability input ${role}: missing candidates=${missing.length}; capabilities=${capabilities.join(",") || "none"}`));
+  }
+  assert.match(text.stdout, /Capability input Deliverer: missing candidates=3; capabilities=.*terminalExecution/);
+  const present = scenario(p => {
+    for (const role of p.efficientTeam) for (const row of role.selection.evaluated) row.capabilityValues = {
+      coding: .8, terminalExecution: .8, agenticExecution: .8, reasoning: .8,
+      instructionFollowing: .8, responseTime: .8, softwareExecution: .8
+    };
+  }); ok(present);
+  assert.equal(present.json().lightScenario.capabilityInputs.complete, true);
+  assert.equal(present.json().lightScenario.capabilityInputs.missing.length, 0);
+});
