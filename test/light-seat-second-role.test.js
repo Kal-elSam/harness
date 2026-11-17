@@ -197,3 +197,127 @@ test("C2: an unmeasured primary capability does not hide the cheaper qualified m
   assert.match(deliverer.selection.capReason, SECOND_ROLE);
   assert.equal(blockOf(deliverer, "a-mid"), null);
 });
+
+// Advisories left by the native review of D1 (T21). A2 reproduced; A1, A3, A4 and A5 are pins on the observed behavior.
+const roleCapabilities = names => Object.fromEntries(names.map(name => [name, { required: CODING }]));
+const both = (rows, names, capacity, extra = {}) => [
+  buildAiTeam(rows, eligibility, null, roleCapabilities(names), { strictModelCap: true, providerCapacity: capacity, ...extra }),
+  buildEfficientTeam(rows, eligibility, null, { strictModelCap: true, providerCapacity: capacity, roleCapabilities: roleCapabilities(names), ...extra })
+];
+
+test("A1: a relative-gap candidate and a once-used pricier model never earn the light role a second role on the pricier one", () => {
+  const rows = [
+    { adapterId: "codex", modelId: "cheap", codingIndex: 80, agenticIndex: 80, costPerTask: 1, accessMode: "automatic" },
+    { adapterId: "claude", modelId: "occupied", codingIndex: 95, agenticIndex: 40, costPerTask: 2.1, accessMode: "automatic" },
+    { adapterId: "claude", modelId: "free", codingIndex: 40, agenticIndex: 5, costPerTask: 2, accessMode: "automatic" },
+    { adapterId: "claude", modelId: "gapped", codingIndex: null, agenticIndex: 90, costPerTask: 3, accessMode: "automatic" }
+  ];
+  const roles = { "Technical Lead": { required: ["coding"] }, Builder: { required: ["agenticExecution"] }, Deliverer: { required: ["coding"] } };
+  const healthy = { codex: { quotaRemainingPercent: 90, quotaPaceFactor: 1 }, claude: { quotaRemainingPercent: 90, quotaPaceFactor: 1 } };
+  for (const team of [
+    buildAiTeam(rows, eligibility, null, roles, { strictModelCap: true, providerCapacity: healthy }),
+    buildEfficientTeam(rows, eligibility, null, { strictModelCap: true, providerCapacity: healthy, roleCapabilities: roles })
+  ]) {
+    assert.equal(seat(team, "Technical Lead").primary.modelId, "occupied");
+    assert.equal(seat(team, "Builder").primary.modelId, "cheap");
+    const deliverer = seat(team, "Deliverer");
+    assert.equal(deliverer.primary.modelId, "free");
+    assert.equal(blockOf(deliverer, "occupied"), "model_cap");
+    assert.equal(Boolean(deliverer.evidenceGap), false);
+    assert.doesNotMatch(deliverer.selection.capReason, SECOND_ROLE);
+    assert.deepEqual(holdersOf(team), { occupied: 1, cheap: 1, free: 1 });
+  }
+});
+
+test("A2: the evidence/band widening keeps owning a seat whose candidates are all full, the light allowance does not narrow it", () => {
+  const unmeasured = (adapterId, modelId, intelligence, agentic, price) => ({ adapterId, modelId, intelligenceIndex: intelligence,
+    codingIndex: null, agenticIndex: agentic, priceInputPerMTok: price / 2, priceOutputPerMTok: price / 2, accessMode: "automatic" });
+  const rows = [unmeasured("codex", "a-low", 44, 25, 6.2), unmeasured("codex", "a-top", 94, 65, 26.2), unmeasured("claude", "b-mid", 66, 28, 13.3)];
+  const capacity = { codex: { quotaRemainingPercent: 54, quotaPaceFactor: 1 }, claude: { quotaRemainingPercent: 38, quotaPaceFactor: 1 } };
+  const roles = { "Technical Lead": { required: CODING }, "Test Repro Runner": { required: CODING }, Reviewer: { required: ["reasoning", "coding"] } };
+  for (const team of [
+    buildAiTeam(rows, eligibility, null, roles, { strictModelCap: true, providerCapacity: capacity }),
+    buildEfficientTeam(rows, eligibility, null, { strictModelCap: true, providerCapacity: capacity, roleCapabilities: roles })
+  ]) {
+    const runner = seat(team, "Test Repro Runner");
+    assert.equal(runner.primary.modelId, "a-top");
+    assert.equal(seat(team, "Technical Lead").primary.modelId, "a-top");
+    assert.equal(seat(team, "Reviewer").primary.modelId, "b-mid");
+    // Both models hold one role when this seat is assigned: the widening gives both room, as before D1.
+    assert.equal(blockOf(runner, "a-top"), null);
+    assert.equal(blockOf(runner, "b-mid"), null);
+    assert.doesNotMatch(runner.selection.capReason, SECOND_ROLE);
+  }
+});
+
+test("A3: the second-role sentence only explains a light role seated on a model that holds a second role", () => {
+  let state = 20260101;
+  const next = () => (state = (state * 1664525 + 1013904223) % 4294967296) / 4294967296;
+  const light = new Set(["Deliverer", "Explorer", "Test Repro Runner"]);
+  let sentences = 0;
+  for (let index = 0; index < 150; index++) {
+    const rows = Array.from({ length: 3 + Math.floor(next() * 3) }, (_, k) => row(next() < 0.5 ? "codex" : "claude", `m${k}`,
+      Math.round(5 + next() * 90), Math.round((1 + next() * 30) * 10) / 10));
+    const names = ["Builder", "Deliverer", "Technical Lead", "Test Repro Runner", "Explorer"].filter(() => next() < 0.6);
+    if (!names.includes("Deliverer")) names.push("Deliverer");
+    const capacity = { codex: { quotaRemainingPercent: 20 + Math.floor(next() * 80), quotaPaceFactor: 1 },
+      claude: { quotaRemainingPercent: 20 + Math.floor(next() * 80), quotaPaceFactor: 1 } };
+    for (const team of both(rows, names, capacity)) {
+      const holders = holdersOf(team.filter(entry => entry.primary));
+      for (const entry of team) {
+        const reason = entry.selection?.capReason ?? "";
+        if (!SECOND_ROLE.test(reason)) continue;
+        sentences++;
+        assert.equal(light.has(entry.role), true, `${entry.role} is not a light role`);
+        assert.equal(holders[entry.primary.modelId] >= 2, true, `${entry.role} seated on ${entry.primary.modelId} holding one role`);
+        assert.doesNotMatch(reason, /exceeded|Evidence\/band reuse/);
+      }
+    }
+  }
+  assert.equal(sentences > 0, true);
+});
+
+test("A4: seats and exchange decision do not depend on candidate row order when two models tie for the cheapest", () => {
+  const rows = [measured("weak", 80, 1), measured("weak-twin", 80, 1), measured("strong", 90, 10)];
+  for (const ordered of [rows, [...rows].reverse(), [rows[1], rows[2], rows[0]]]) {
+    const team = buildOne(ordered, ["Builder", "Deliverer"]);
+    assert.equal(seat(team, "Builder").primary.modelId, "weak");
+    assert.equal(seat(team, "Deliverer").primary.modelId, "weak-twin");
+    for (const entry of team) assert.doesNotMatch(entry.selection.capReason ?? "", /Builder\/light-role exchange|second role/);
+    assert.deepEqual(holdersOf(team), { weak: 1, "weak-twin": 1 });
+  }
+});
+
+test("A5: a reserve flag on the cheaper model's provider keeps the light role off the reserved models", () => {
+  for (const capacity of [
+    { codex: { quotaRemainingPercent: 8, quotaPaceFactor: 0.1 }, claude: { quotaRemainingPercent: 90, quotaPaceFactor: 1 } },
+    { codex: { quotaRemainingPercent: 30, quotaPaceFactor: 0.5 }, claude: { quotaRemainingPercent: 90, quotaPaceFactor: 1 } }
+  ]) {
+    for (const team of both(models(), ["Builder", "Deliverer"], capacity)) {
+      assert.equal(seat(team, "Builder").primary.modelId, "b-top");
+      const deliverer = seat(team, "Deliverer");
+      assert.equal(deliverer.primary.modelId, "b-top");
+      assert.deepEqual(deliverer.selection.evaluated.filter(candidate => candidate.reserve).map(candidate => candidate.modelId).sort(), ["a-low", "a-mid"]);
+      assert.doesNotMatch(deliverer.selection.capReason, SECOND_ROLE);
+      assert.deepEqual(holdersOf(team), { "b-top": 2 });
+    }
+  }
+});
+
+test("A5: a reserve flag on the pricier provider leaves the second role on the cheaper model, explained by the evidence/band widening", () => {
+  for (const capacity of [
+    { codex: { quotaRemainingPercent: 95, quotaPaceFactor: 1 }, claude: { quotaRemainingPercent: 8, quotaPaceFactor: 0.1 } },
+    { codex: { quotaRemainingPercent: 60, quotaPaceFactor: 1 }, claude: { quotaRemainingPercent: 25, quotaPaceFactor: 0.6 } }
+  ]) {
+    for (const team of both(models(), ["Builder", "Deliverer"], capacity)) {
+      assert.equal(seat(team, "Builder").primary.modelId, "a-mid");
+      const deliverer = seat(team, "Deliverer");
+      assert.equal(deliverer.primary.modelId, "a-mid");
+      assert.equal(blockOf(deliverer, "a-mid"), null);
+      assert.deepEqual(deliverer.selection.evaluated.filter(candidate => candidate.reserve).map(candidate => candidate.modelId).sort(), ["b-low", "b-top"]);
+      assert.match(deliverer.selection.capReason, /Evidence\/band reuse/);
+      assert.doesNotMatch(deliverer.selection.capReason, SECOND_ROLE);
+      assert.deepEqual(holdersOf(team), { "a-mid": 2 });
+    }
+  }
+});

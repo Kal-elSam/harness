@@ -1499,6 +1499,15 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       if (preferred.length && !preferred.some(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < baseModelRoleCap)) {
         modelRoleCap = 2;
       }
+      // R-a: the preferred band (price band, reserve pressure) may hold no measured resource while every candidate
+      // with room has a relative primary-capability gap. Measured evidence outranks the band: widen to two roles so the
+      // evidence guard can seat the measured resource instead of leaving the seat with a gap that activation refuses.
+      if (modelRoleCap < 2) {
+        const withRoom = qualified.filter(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < baseModelRoleCap);
+        const measuredFull = qualified.filter(entry => !evidenceGapOf(rolePool, entry)
+          && (modelUsage.get(familyKey(entry.model)) ?? 0) >= baseModelRoleCap && (modelUsage.get(familyKey(entry.model)) ?? 0) < 2);
+        if (measuredFull.length && withRoom.every(entry => evidenceGapOf(rolePool, entry))) modelRoleCap = 2;
+      }
       // D1 (S13 R3/R4): a light role takes the cheapest floor-qualified resource with room, and a resource holding one
       // role has room for a second. A pricier free resource must not push the light role past a cheaper qualified one;
       // the selector's own cost ordering decides who is cheapest. Every other gate stays hard and unchanged.
@@ -1529,15 +1538,6 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
           // The allowance belongs to the cheapest qualified candidates only; every other candidate keeps the base cap.
           secondRoleKeys = new Set(cheapestQualified.map(entry => familyKey(entry.model)));
         }
-      }
-      // R-a: the preferred band (price band, reserve pressure) may hold no measured resource while every candidate
-      // with room has a relative primary-capability gap. Measured evidence outranks the band: widen to two roles so the
-      // evidence guard can seat the measured resource instead of leaving the seat with a gap that activation refuses.
-      if (modelRoleCap < 2) {
-        const withRoom = qualified.filter(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < baseModelRoleCap);
-        const measuredFull = qualified.filter(entry => !evidenceGapOf(rolePool, entry)
-          && (modelUsage.get(familyKey(entry.model)) ?? 0) >= baseModelRoleCap && (modelUsage.get(familyKey(entry.model)) ?? 0) < 2);
-        if (measuredFull.length && withRoom.every(entry => evidenceGapOf(rolePool, entry))) modelRoleCap = 2;
       }
     }
     const capOf = entry => secondRoleKeys && !secondRoleKeys.has(familyKey(entry.model)) ? baseModelRoleCap : modelRoleCap;

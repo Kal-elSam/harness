@@ -153,3 +153,56 @@ test("narrowing never empties the pool: without a priced catalog the pool stays 
   assert.equal(route.distribution.poolSize, 8);
   assert.doesNotMatch(route.distribution.reason, /price band/);
 });
+
+// Advisories left by the native review of the light-band distribution (T21). Both are pins on the observed behavior.
+const bareRoute = (role, { pool, seat, ledger = [], entry = {} }) => resolveProjectRoute({
+  role, strategy: strategyFor(role, seat, entry), eligibility, providerCapacity, pool,
+  roleCapabilities: { [role]: { required: ["reasoning"] } }, ledger, now: NOW
+});
+function simulateBare(role, runs, options) {
+  const ledger = [];
+  const routes = [];
+  for (let i = 0; i < runs; i++) {
+    const route = bareRoute(role, { ...options, ledger });
+    routes.push(route);
+    ledger.push({ adapterId: route.provider, modelId: route.model.modelId, status: "completed", at: NOW - 1000 });
+  }
+  return routes;
+}
+const countsOf = routes => {
+  const counts = {};
+  for (const route of routes) counts[keyOf(route)] = (counts[keyOf(route)] ?? 0) + 1;
+  return counts;
+};
+
+test("without a priced catalog the bands come from the pool and the approved model", () => {
+  // Neither priceCatalog nor models is given: the catalog is the pool plus the approved model and its fallback.
+  const fromPool = simulateBare("Explorer", 40, { pool: full, seat: alphaPremium });
+  assert.deepEqual(countsOf(fromPool), { "alpha/a-light": 20, "beta/b-light": 20 });
+  const last = fromPool.at(-1);
+  assert.equal(last.distribution.applied, true);
+  assert.match(last.distribution.reason, /Price band narrowing removed alpha\/a-standard, alpha\/a-premium, beta\/b-standard, beta\/b-premium: a light role/);
+  // The approved model prices alpha's demanding band, so a-standard is removed although the pool never held a-top.
+  const fromSeat = simulateBare("Explorer", 40, { pool: [alphaLight, alphaStandard, betaLight], seat: alphaTop });
+  assert.deepEqual(countsOf(fromSeat), { "alpha/a-light": 20, "beta/b-light": 20 });
+  assert.match(fromSeat.at(-1).distribution.reason, /Price band narrowing removed alpha\/a-standard: a light role/);
+  // The fallback prices it the same way.
+  const fromFallback = simulateBare("Explorer", 40, { pool: [alphaLight, alphaStandard, betaLight], seat: alphaLight, entry: { fallback: alphaTop } });
+  assert.deepEqual(countsOf(fromFallback), { "alpha/a-light": 20, "beta/b-light": 20 });
+  assert.match(fromFallback.at(-1).distribution.reason, /Price band narrowing removed alpha\/a-standard: a light role/);
+});
+
+test("a pool already inside the light bands is not narrowed and a provider without prices keeps its whole pool", () => {
+  const inBand = routeOf("Explorer", { pool: [alphaLight, betaLight], seat: alphaLight });
+  assert.equal(inBand.distribution.applied, true);
+  assert.equal(inBand.distribution.poolSize, 2);
+  assert.doesNotMatch(inBand.distribution.reason, /price band/i);
+  const unpricedBeta = [betaLight, betaStandard].map(({ priceInputPerMTok, priceOutputPerMTok, ...rest }) => rest);
+  const pool = [alphaLight, alphaStandard, ...unpricedBeta];
+  const routes = simulate("Explorer", 40, { pool, models: [alphaLight, alphaStandard, alphaPremium, alphaTop], seat: alphaStandard });
+  assert.deepEqual(countsOf(routes), { "alpha/a-light": 20, "beta/b-light": 10, "beta/b-standard": 10 });
+  const last = routes.at(-1);
+  assert.equal(last.distribution.applied, true);
+  assert.match(last.distribution.reason, /Price band narrowing removed alpha\/a-standard: a light role/);
+  assert.doesNotMatch(last.distribution.reason, /beta\/b-(light|standard):/);
+});
