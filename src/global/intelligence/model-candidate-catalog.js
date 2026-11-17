@@ -50,6 +50,7 @@ import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
  * @property {string|null} lineageKey - real, recognized model family/lineage (see LINEAGE_PARSERS) — null when the modelId doesn't match any recognized, conservative pattern. Never guessed.
  * @property {number|null} generation - a real, comparable version number within that lineage — null whenever lineageKey is null.
  * @property {"current"|"superseded"|"unknown"} lifecycle - "superseded" when a real, strictly newer generation under the SAME lineageKey is present on the SAME adapterId, or when a Cursor re-export of a Claude lineage lags a newer generation on the canonical `claude` adapter; "current" otherwise for recognized lineages; "unknown" whenever lineageKey is null. An unknown lineage NEVER excludes a candidate from anything downstream. Cursor exposing Claude Opus 5.5 must never supersede Claude's allowed Opus 5.
+ * @property {boolean} newerGenerationKnown - true when a strictly newer generation of the same lineage is present in the catalog (same adapter, or a Cursor re-export of a Claude lineage lagging the `claude` adapter), regardless of entitlement; false otherwise and whenever lineageKey is null. Lineage information only: it never changes lifecycle or any pool.
  * @property {{inputPerMTok: number, outputPerMTok: number}|null} resourceCost - real, provider-reported cost, when the provider actually reports one (OpenCode Go today) — never estimated or carried over from a different model.
  */
 
@@ -347,7 +348,28 @@ function applyLifecycle(catalog) {
       maxProvenGenerationByAdapterLineage.set(key, candidate.generation);
     }
   }
-  return catalog.map((candidate) => {
+  // Entitlement-blind maximum: lineage presence, not access proof.
+  const maxKnownGenerationByAdapterLineage = new Map();
+  for (const candidate of catalog) {
+    if (candidate.lineageKey == null) continue;
+    const key = `${candidate.adapterId}::${candidate.lineageKey}`;
+    const current = maxKnownGenerationByAdapterLineage.get(key);
+    if (current == null || candidate.generation > current) {
+      maxKnownGenerationByAdapterLineage.set(key, candidate.generation);
+    }
+  }
+  const newerGenerationKnownFor = (candidate) => {
+    if (candidate.lineageKey == null) return false;
+    const sameMax = maxKnownGenerationByAdapterLineage.get(`${candidate.adapterId}::${candidate.lineageKey}`);
+    if (sameMax != null && candidate.generation < sameMax) return true;
+    if (candidate.adapterId === "cursor" && candidate.lineageKey.startsWith("claude-")) {
+      const claudeMax = maxKnownGenerationByAdapterLineage.get(`claude::${candidate.lineageKey}`);
+      if (claudeMax != null && candidate.generation < claudeMax) return true;
+    }
+    return false;
+  };
+  return catalog.map((identity) => {
+    const candidate = { ...identity, newerGenerationKnown: newerGenerationKnownFor(identity) };
     if (candidate.lineageKey == null) return { ...candidate, lifecycle: "unknown" };
     const sameAdapterMax = maxProvenGenerationByAdapterLineage.get(
       `${candidate.adapterId}::${candidate.lineageKey}`
