@@ -28,6 +28,7 @@ import { hasKnownHealthyQuota } from "../intelligence/model-cost.js";
 import { buildAiTeam, cheapestQualifiedAlternative } from "../intelligence/model-intelligence.js";
 
 import { selectDistributedModel } from "../intelligence/model-distribution.js";
+import { tierBandPool } from "../intelligence/price-tier.js";
 import { estimateTaskCost, admit } from "../intelligence/task-admission.js";
 import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
 import { resolveManualModel } from "./manual-picks.js";
@@ -116,7 +117,7 @@ const modelKey = model => `${model.adapterId}/${model.modelId}`;
  * needs no distribution. Pressure uses the same live test as quota rerouting;
  * when no safe candidate remains, leave the existing reroute path in control.
  */
-function distributeAcrossPool({ role, pool, ledger, capacity, providerCapacity, now, eligibility, modelEntitlement, preferred = null }) {
+function distributeAcrossPool({ role, pool, ledger, capacity, providerCapacity, now, eligibility, modelEntitlement, preferred = null, priceCatalog = null, keepKey = null }) {
   if (pool == null) return null;
   if (!Array.isArray(pool)) return { applied: false, reason: "Distribution skipped: pool unavailable." };
   if (ledger != null && !Array.isArray(ledger)) return { applied: false, reason: "Distribution skipped: run ledger unavailable." };
@@ -127,13 +128,28 @@ function distributeAcrossPool({ role, pool, ledger, capacity, providerCapacity, 
     seen.add(modelKey(m));
     return true;
   });
-  const excludedForPressure = candidates.filter(m => underQuotaPressure(providerCapacity?.[m.adapterId])).map(modelKey);
-  const safeCandidates = candidates.filter(m => !underQuotaPressure(providerCapacity?.[m.adapterId]));
+  // S19: a light role rotates inside each provider's light price band. Bands come from the provider's full priced
+  // catalog (tierBandPool); a narrowing that would empty the pool is ignored.
+  let bandNotice = "";
+  let bandPool = candidates;
+  if (priceCatalog && currentRegistry()[role]?.tier === "light") {
+    const banded = tierBandPool(candidates, priceCatalog, "light");
+    // An explicit override seat keeps its own model whatever its band (keepKey).
+    const kept = new Set([...banded.pool.map(modelKey), ...(keepKey ? [keepKey] : [])]);
+    const narrowed = candidates.filter(m => kept.has(modelKey(m)));
+    if (narrowed.length && narrowed.length < candidates.length) {
+      bandPool = narrowed;
+      bandNotice = ` Price band narrowing removed ${candidates.filter(m => !kept.has(modelKey(m))).map(modelKey).join(", ")}: a light role uses each provider's light price band.`;
+      if (banded.note) bandNotice += ` ${banded.note}`;
+    }
+  }
+  const excludedForPressure = bandPool.filter(m => underQuotaPressure(providerCapacity?.[m.adapterId])).map(modelKey);
+  const safeCandidates = bandPool.filter(m => !underQuotaPressure(providerCapacity?.[m.adapterId]));
   const pressureNotice = excludedForPressure.length
     ? ` Excluded ${excludedForPressure.join(", ")} for quota pressure.` : "";
   if (!safeCandidates.length && excludedForPressure.length) return {
     applied: false, excludedForPressure,
-    reason: `Distribution skipped: no pressure-safe candidate; quota re-route applies.${pressureNotice}`
+    reason: `Distribution skipped: no pressure-safe candidate; quota re-route applies.${bandNotice}${pressureNotice}`
   };
   if (candidates.length < 2) return null;
   const result = selectDistributedModel({ role, candidates: safeCandidates, capacity, ledger: ledger ?? [], now, preferred });
@@ -141,7 +157,7 @@ function distributeAcrossPool({ role, pool, ledger, capacity, providerCapacity, 
   return {
     applied: true, poolSize: safeCandidates.length, chosen: modelKey(result.pick), pick: result.pick,
     targets: result.targets, actuals: result.actuals, deficits: result.deficits,
-    excludedForPressure, reason: result.explanation + pressureNotice
+    excludedForPressure, reason: result.explanation + bandNotice + pressureNotice
   };
 }
 
@@ -571,8 +587,8 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       && !providerCapacity[candidate.adapterId]?.exhaustion) : null;
   if (phaseModel) { model = phaseModel; assignmentSource = 'phase'; }
 
-  // The pool is already limited to the role's price band; an approved model
-  // outside it (e.g. a demanding model on a light role) yields to the pool.
+  // The pool is limited to the role's compatibility band (a light role's price band is applied at distribution, S19);
+  // an approved model outside it (e.g. a demanding model on a light role) yields to the pool.
   if (!pinned && !phaseModel && Array.isArray(pool) && pool.length && !pool.some(candidate => modelKey(candidate) === modelKey(model))) {
     const inBand = pool.filter(candidate => routableAlternative(candidate, eligibility, modelEntitlement))
       .sort((a, b) => (Number.isFinite(b.utility) ? b.utility : 0) - (Number.isFinite(a.utility) ? a.utility : 0))[0];
@@ -588,7 +604,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       const value = providerCapacity[candidate.adapterId];
       return !Number.isFinite(value?.quotaRemainingPercent) && !value?.quotaWindows?.some(window => Number.isFinite(window.remainingPercent));
     });
-    const dist = (phaseModel || pinned || allQuotaUnknown) ? null : distributeAcrossPool({ role, pool, ledger, capacity: distributionCapacity ?? providerCapacity, providerCapacity, now, eligibility, modelEntitlement, preferred: model });
+    const dist = (phaseModel || pinned || allQuotaUnknown) ? null : distributeAcrossPool({ role, pool, ledger, capacity: distributionCapacity ?? providerCapacity, providerCapacity, now, eligibility, modelEntitlement, preferred: model, priceCatalog: catalog, keepKey: entry.assignmentSource === "override" ? modelKey(approvedModel) : null });
     if (dist?.applied) {
       const { pick, ...explanation } = dist;
       trace.distribution = explanation;
