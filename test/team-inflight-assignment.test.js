@@ -41,7 +41,9 @@ function world() {
       return { metadata: { state: "running", startedAt: "now", updatedAt: "now" } };
     }
   });
-  service.snapshot = async () => ({ modelIntelligence: { eligibility: { codex: { ok: true }, claude: { ok: true } } } });
+  // Access policy: an absent Claude entry is no evidence, so the Claude model the proposal seats carries a confirmed entry.
+  service.snapshot = async () => ({ modelIntelligence: { eligibility: { codex: { ok: true }, claude: { ok: true } },
+    claudeEntitlement: { [CLAUDE.modelId]: { status: "allowed", reason: null } }, modelEntitlement: { claude: { [CLAUDE.modelId]: { status: "allowed", reason: null } } } } });
   return { store, service };
 }
 

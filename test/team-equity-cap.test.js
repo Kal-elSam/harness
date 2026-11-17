@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildProjectStrategy } from "../src/global/team/project-strategy.js";
-import { resolveProjectRoute } from "../src/global/team/project-router.js";
+import { resolveProjectRoute } from "./helpers/claude-access.js";
 
 const eligibility = { codex: { ok: true }, claude: { ok: true } };
 // Real registry roles: S3 gives every role a class, so ad hoc role names have none.

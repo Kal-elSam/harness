@@ -39,7 +39,9 @@ export async function noAaHome(t, { models = [unscored('codex', 'cx-lead'), unsc
     ...serviceDeps } });
   t.after(async () => { await rm(h.root, { recursive: true, force: true }); await rm(h.home, { recursive: true, force: true }); });
   Object.assign(h.modelIntelligence, { scoredAll: [], manualSelectionScoredPool: [], unscoredModels: models,
-    eligibility: { codex: { ok: true }, claude: { ok: true } }, registry: createCapabilityRegistry(), claudeEntitlement: {} });
+    eligibility: { codex: { ok: true }, claude: { ok: true } }, registry: createCapabilityRegistry(),
+    // Access policy: an absent Claude entry is no evidence, so a Claude model marked allowed carries a confirmed entry.
+    claudeEntitlement: Object.fromEntries(models.filter(m => m.adapterId === 'claude' && m.entitlement === 'allowed').map(m => [m.modelId, { status: 'allowed', reason: null }])) });
   const plan = await h.ops.planSetup({ action: 'run_analysis', analyzerKey: 'codex::cx-lead' });
   assert.equal(plan.decision, 'READY');
   await h.ops.runAnalysis({ confirmationTarget: plan.confirmationTarget });
@@ -314,7 +316,7 @@ const un = (modelId, adapterId = 'codex') => ({ adapterId, modelId, displayName:
 const sc = (modelId, adapterId, index = 40) => ({ adapterId, modelId, displayName: modelId, accessMode: 'automatic', intelligenceIndex: index, codingIndex: 90, gpqa: .8, hle: .7, priceInputPerMTok: 1, priceOutputPerMTok: 1, utility: 5 });
 const ROUTE_MODELS = [un('cx-lead'), sc('codex-alt', 'codex'), sc('claude-alt', 'claude')];
 const routeOf = (team, { role = 'Technical Lead', eligibility = { codex: { ok: true }, claude: { ok: true } }, providerCapacity = {}, models = ROUTE_MODELS, pool, extra = {} } = {}) =>
-  resolveProjectRoute({ role, strategy: { status: 'active', approvedAt: 'a', profileFingerprint: 'fp', orchestrator: { source: 'host' }, projectTeam: team }, models, eligibility, providerCapacity, modelEntitlement: {}, ...(pool ? { pool } : {}), ...extra });
+  resolveProjectRoute({ role, strategy: { status: 'active', approvedAt: 'a', profileFingerprint: 'fp', orchestrator: { source: 'host' }, projectTeam: team }, models, eligibility, providerCapacity, modelEntitlement: { claude: Object.fromEntries(models.filter(m => m.adapterId === 'claude').map(m => [m.modelId, { status: 'allowed', reason: null }])) }, ...(pool ? { pool } : {}), ...extra });
 const LEAD = { adapterId: 'codex', modelId: 'cx-lead', displayName: 'cx-lead', accessMode: 'automatic' };
 
 test('MA30-A R6: an acknowledged seat routes to exactly its model, with the unverified and manual statement, never replaced by a pool or tier band', () => {
@@ -382,7 +384,7 @@ async function routedWorld(t) {
   const strategy = await h.strategy();
   const models = [unscored('codex', 'cx-lead'), unscored('codex', 'cx-test'), unscored('claude', 'cl-review')].map(({ entitlement, lifecycle, ...m }) => m);
   await writeRoutingInputCache(h.home, h.root, { generatedAt: Date.now(), approvedAt: strategy.approvedAt, roles: { 'Technical Lead': { pool: [] }, 'Quality Lead': { pool: [] } },
-    eligibility: { codex: { ok: true }, claude: { ok: true } }, modelEntitlement: {}, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } }, models, registry: null });
+    eligibility: { codex: { ok: true }, claude: { ok: true } }, modelEntitlement: { claude: { 'cl-review': { status: 'allowed', reason: null } } }, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } }, models, registry: null });
   return { h, strategy };
 }
 

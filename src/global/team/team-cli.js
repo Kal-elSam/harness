@@ -438,7 +438,7 @@ async function runVerifyAccessCli(options, deps) {
       const count = status => provider.models.filter(model => model.status === status).length;
       lines.push(`${provider.providerId}: ${count('allowed')} allowed, ${count('denied')} rejected, ${count('unverified')} unverified${provider.error ? `; ${provider.error}` : ''}`);
       for (const model of provider.models) {
-        lines.push(`  ${model.modelId}: ${model.status}; age ${model.age ?? 'unknown'}; ${model.reason}`);
+        lines.push(`  ${model.modelId}: ${model.status}; age ${model.age ?? 'unknown'}; ${model.reason}${model.cause ? ` (cause: ${model.cause})` : ''}`);
       }
     }
     log(options.json ? JSON.stringify(result) : lines.join('\n'));

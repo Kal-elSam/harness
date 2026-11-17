@@ -326,14 +326,10 @@ export function computeBootstrapAnalystCatalog({
   const activeProviderScoredAll = manualSelectionScoredPool.filter((model) => (
     teamProviders.includes(model.adapterId) && !isAccessDenied(model)
   ));
-  // scoredAll (the Recommendation Pool) already excludes superseded
-  // candidates (buildRecommendationPool); unscoredModels doesn't go
-  // through that pool, so the same real "not superseded" rule is applied
-  // here too — defense in depth, never trusting the caller alone to have
-  // already filtered a real, proven-stale candidate out.
+  // Lifecycle never excludes a candidate here: superseded is lineage
+  // information, and access (denied) is the only exclusion.
   const activeProviderUnscored = unscoredModels.filter((model) => (
     teamProviders.includes(model.adapterId)
-    && model.lifecycle !== "superseded"
     && !isAccessDenied(model)
   ));
 
@@ -805,7 +801,7 @@ export function isStrategyStale(strategy, currentProfile) {
 // window, not a way to silently mutate an already-running team.
 
 /**
- * The real edit catalog for one role — every real, non-superseded
+ * The real edit catalog for one role — every real
  * candidate (scored AND unscored) from active providers, each with
  * its own real accessMode/availability/evidenceStatus and (when the
  * registry has real evidence for it) a real RoleEvaluation for this
@@ -831,12 +827,9 @@ export function computeProjectTeamEditCatalog(role, {
   const teamScored = manualSelectionScoredPool.filter((model) => (
     teamProviders.includes(model.adapterId) && !BLOCKED_ENTITLEMENTS.has(model.entitlement)
   ));
-  // Same "not superseded" real rule the Recommendation Pool applies to
-  // scoredAll — unscoredModels doesn't go through that pool, so it's
-  // applied here too, defense in depth, never trusting the caller alone.
+  // Lifecycle never excludes a candidate: access is the only exclusion.
   const teamUnscored = unscoredModels.filter((model) => (
     teamProviders.includes(model.adapterId)
-    && model.lifecycle !== "superseded"
     && !BLOCKED_ENTITLEMENTS.has(model.entitlement)
   ));
   // Same real registry-seeding every other role computation relies on

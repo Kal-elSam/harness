@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROLE_REGISTRY, isModelCompatibleWithRole } from '../src/global/intelligence/role-registry.js';
 import { buildAiTeam, buildEfficientTeam, scoreAvailableModels } from '../src/global/intelligence/model-intelligence.js';
-import { resolveProjectRoute } from '../src/global/team/project-router.js';
+import { resolveProjectRoute } from './helpers/claude-access.js';
 import { runTeamCli } from '../src/global/team/team-cli.js';
 import { routeSeat, renderTeamRoutesTree } from '../src/global/team/team-routes-view.js';
 import { writeProjectStrategy, writeTeamReform, readTeamReform } from '../src/global/team/project-strategy-store.js';

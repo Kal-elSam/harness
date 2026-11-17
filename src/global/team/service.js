@@ -1439,12 +1439,11 @@ export function createConversationService(deps = {}) {
           { modelEntitlement }
         );
         // The Recommendation Pool: scoredAllRaw joined with its real
-        // identity, with genuinely superseded generations excluded —
+        // identity (superseded generations stay: lineage only) —
         // QUALITY/EFFICIENT TEAM and ProjectStrategy consume THIS, never
-        // scoredAllRaw directly, so an old generation Cursor still
-        // re-exposes (e.g. Claude Sonnet 4) naturally stops competing
-        // without buildAiTeam/buildEfficientTeam's own ranking logic
-        // needing to know why. Access-mode-manual candidates may stay in
+        // scoredAllRaw directly. An old generation Cursor still
+        // re-exposes (e.g. Claude Sonnet 4) competes like any other candidate,
+        // on its access and evidence. Access-mode-manual candidates may stay in
         // it, but per-model entitlement fails closed: unverified Claude is
         // reserved for the separate explicit manual-selection pool below.
         const { recommendationPool: scoredAll, manualSelectionPool: manualSelectionScoredPool, deniedPool: deniedScoredPool } = buildScoredCandidatePools(
@@ -1493,23 +1492,17 @@ export function createConversationService(deps = {}) {
         const analystUnscoredModels = completeCandidateCatalog
           .filter((candidate) => (
             candidate.evidenceStatus === "unscored"
-            && candidate.lifecycle !== "superseded"
             && candidate.entitlement !== ENTITLEMENT.DENIED
           ))
           .map(toUnscoredRow);
         const unscoredModels = completeCandidateCatalog
-          // Same "not superseded" real rule the Recommendation Pool
-          // applies to SCORED candidates (buildRecommendationPool) — an
-          // unscored candidate with a real, proven newer same-lineage
-          // successor is exactly as stale as a scored one would be, and
-          // must never surface in /models --evidence's UNSCORED list or
-          // the projectTeam edit catalog as if it were still current.
+          // Lifecycle never excludes an unscored candidate (superseded is lineage
+          // information only); access does.
           // "Unavailable" (denied OR unverified) means absent here too —
           // this exact array is what aiTeamDetailLines() (/models
           // --evidence) renders directly, unfiltered by anything else.
           .filter((candidate) => (
             candidate.evidenceStatus === "unscored"
-            && candidate.lifecycle !== "superseded"
             && !BLOCKED_ENTITLEMENTS.has(candidate.entitlement)
           ))
           .map(toUnscoredRow);
@@ -1620,8 +1613,8 @@ export function createConversationService(deps = {}) {
           // can call buildAiTeam/buildEfficientTeam again with the
           // project's own real roleCapabilities, instead of only ever
           // filtering the generic global team by role name. `scoredAll`
-          // here is the entitlement-safe Recommendation Pool (superseded,
-          // denied, and unverified Claude already excluded), not the raw
+          // here is the entitlement-safe Recommendation Pool (denied
+          // and unverified Claude already excluded), not the raw
           // scoreAvailableModels() output
           // — see scoredAllRaw/completeCandidateCatalog above.
           scoredAll, manualSelectionScoredPool, deniedScoredPool, registry, providerCapacity,
@@ -1950,7 +1943,7 @@ export function createConversationService(deps = {}) {
               const attempted = refresh && verification.probed.includes(modelId);
               const entry = attempted ? verification.results.find(result => result.modelId === modelId) : resolved[modelId];
               const status = entry?.status ?? ENTITLEMENT.UNVERIFIED;
-              return { modelId, status, age: age(entry?.probedAt),
+              return { modelId, status, age: age(entry?.probedAt), cause: entry?.cause ?? null,
                 reason: entry?.reason || (status === ENTITLEMENT.ALLOWED ? 'Claude entitlement probe allowed'
                   : status === ENTITLEMENT.DENIED ? 'Claude entitlement probe denied'
                     : refresh ? 'Claude entitlement probe returned no conclusive result'
@@ -2643,7 +2636,7 @@ export function createConversationService(deps = {}) {
     },
     /**
      * The real projectTeam edit catalog for one role (section 4 —
-     * "Edición persistida del PROJECT TEAM") — every real, non-superseded
+     * "Edición persistida del PROJECT TEAM") — every real
      * candidate from active providers, with its own real
      * availability/evidenceStatus/role evaluation. Read-only; never
      * writes anything, never consumes quota.
@@ -2660,7 +2653,7 @@ export function createConversationService(deps = {}) {
      * currently-listed edit-catalog candidate) or an implicit reset (the
      * role's own real recommended candidate chosen again). Rejects a role
      * outside this project's team, a candidate no longer in the real
-     * current catalog (superseded/disappeared), or any strategy that
+     * current catalog (disappeared or no longer accessible), or any strategy that
      * isn't SUGGESTED (active/stale stay read-only in this increment).
      * Never runs anything, never consumes quota — this only ever changes
      * what a LATER approved run would delegate to.
@@ -2679,7 +2672,7 @@ export function createConversationService(deps = {}) {
       }
       const catalog = await this.getProjectTeamEditCatalog({ cwd, role });
       const candidate = catalog.models.find((model) => model.candidateKey === candidateKey);
-      if (!candidate) throw new Error(`"${candidateKey}" is not a real, current candidate for ${role} — it may be superseded or no longer available.`);
+      if (!candidate) throw new Error(`"${candidateKey}" is not a real, current candidate for ${role} — it may no longer be available.`);
       // Choosing a model that has no capability evaluation for this role is the explicit acknowledgement; no other
       // operation writes it. The record belongs to this role and this model and is replaced by the next choice.
       const seat = (existing.projectTeam ?? []).find(entry => entry.role === role);

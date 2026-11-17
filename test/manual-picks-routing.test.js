@@ -132,7 +132,9 @@ test('routeProjectExecution keeps a manual pick, counts it, and moves it when qu
   const make = eligibility => {
     const service = createConversationService({ homeDir: home, resolveRoot: async () => '/repo', now: () => NOW,
       readProjectStrategy: async () => strategy, listRunRecords: async () => [] });
+    // Access policy: an absent Claude entry is no evidence, so the Claude models here carry confirmed access.
     service.snapshot = async () => ({ modelIntelligence: { eligibility, scoredAll: models,
+      modelEntitlement: { claude: Object.fromEntries(models.filter(m => m.adapterId === 'claude').map(m => [m.modelId, { status: 'allowed', reason: null }])) },
       providerCapacity: { codex: { quotaRemainingPercent: 50 }, claude: { quotaRemainingPercent: 50 } } } });
     return service;
   };

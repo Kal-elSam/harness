@@ -61,6 +61,17 @@ const AUTOMATIC_ENTITLEMENTS = new Set([ENTITLEMENT.ALLOWED, ENTITLEMENT.NOT_APP
 // entitlement map at all, whatever a caller might accidentally pass).
 const ENTITLEMENT_TRACKED_ADAPTERS = new Set(["claude", "cursor"]);
 
+// Adapters whose ONLY access proof is the per-model entitlement map: an absent
+// entry is "no evidence", never granted access. Every other adapter proves
+// availability another way (Codex account model list, Cursor pool probes, OpenCode
+// catalogs) and keeps its own rule. Claude "always needs live proof" (see resolveEntitlement).
+const ENTITLEMENT_PROOF_REQUIRED_ADAPTERS = new Set(["claude"]);
+
+/** True when an absent entitlement entry for this adapter means no access evidence. */
+export function requiresEntitlementProof(adapterId) {
+  return ENTITLEMENT_PROOF_REQUIRED_ADAPTERS.has(adapterId);
+}
+
 /**
  * Resolves per-model entitlement orthogonal to accessMode, via one central
  * rule shared by both tracked adapters — never a Claude-only branch.
@@ -526,19 +537,18 @@ export function buildCompleteCandidateCatalog(providerCatalogs, aaModels, deps =
 /**
  * Shared hydration for every real, scored selection candidate (from
  * scoreAvailableModels — the same real AA-matched pool buildAiTeam/
- * buildEfficientTeam already consume) that is NOT superseded, enriched
+ * buildEfficientTeam already consume), enriched
  * with its real ModelCandidateIdentity fields via a candidateKey join.
  * Deliberately does NOT recompute capability/role fit itself — that
  * stays model-intelligence.js's own job; a caller feeds this pool's
  * output straight into buildAiTeam/buildEfficientTeam/
  * bestModelPerRoleGlobal/etc. as their own `models` argument, in place
- * of raw scoreAvailableModels() output, so QUALITY/EFFICIENT TEAM
- * naturally stop considering a real, superseded old generation without
- * either team's own ranking logic needing to know why.
+ * of raw scoreAvailableModels() output.
  *
- * "current" and "unknown" lifecycle candidates are BOTH kept — an
- * unrecognized lineage never excludes a real candidate from being
- * recommended, only a PROVEN newer same-lineage successor does. Manual-
+ * Every lifecycle value ("current", "superseded", "unknown") is kept: a
+ * newer generation never retires an older one by itself — "superseded" is
+ * lineage information, and the older generation stays eligible while it is
+ * accessible. Manual-
  * only real candidates (Cursor, OpenCode Go today) are kept too.
  *
  * This is an internal, unfiltered-on-unverified building block — not a
@@ -566,7 +576,6 @@ function hydrateScoredCandidatePool(scoredAll, completeCatalog) {
     // scoreAvailableModels vs buildCompleteCandidateCatalog — defensive,
     // never excludes: an un-joined candidate is treated as lineage-
     // unknown, exactly like any other real unrecognized lineage.
-    if (identity?.lifecycle === "superseded") continue;
     const fallbackEntitlement = scored.adapterId === "claude"
       ? ENTITLEMENT.UNVERIFIED
       : ENTITLEMENT.NOT_APPLICABLE;
@@ -583,7 +592,7 @@ function hydrateScoredCandidatePool(scoredAll, completeCatalog) {
       lifecycle: identity?.lifecycle ?? "unknown",
       resourceCost: identity?.resourceCost ?? null
     };
-    // Denied entitlement is the same class as superseded for SELECTION: it is
+    // Denied entitlement excludes a candidate from SELECTION: it is
     // not a selectable candidate anywhere. It is still returned apart
     // (`denied`) so a caller can keep its benchmark evidence in a comparison
     // and report the exclusion cause; it is never part of a selection pool.
@@ -626,10 +635,10 @@ function dedupeDatedAliases(pool) {
  * an audit/evidence-only structure, never offered as a real human
  * selection surface itself (see that function's own doc for exactly
  * which UI catalogs filter it further before any human ever sees a
- * candidate from it). Denied and superseded candidates enter neither pool.
+ * candidate from it). Denied candidates enter neither pool; a superseded one is admitted like any other lifecycle value.
  * @param {Array<object>} scoredAll
  * @param {Array<ModelCandidateIdentity>} completeCatalog
- * `deniedPool` (T24) holds the verified-DENIED, non-superseded scored candidates:
+ * `deniedPool` (T24) holds the verified-DENIED scored candidates:
  * never selectable, kept only as comparison evidence and exclusion causes.
  * @returns {{recommendationPool: Array<RecommendationPoolCandidate>, manualSelectionPool: Array<RecommendationPoolCandidate>, deniedPool: Array<RecommendationPoolCandidate>}}
  */
@@ -656,9 +665,8 @@ export function buildTeamSelectionPool(scoredAll, completeCatalog) {
   // must not call this helper.
   for (const identity of completeCatalog) {
     if (seen.has(identity.candidateKey)) continue;
-    // Same lifecycle restriction as the scored pool: a superseded identity
-    // never enters team selection, scored or not (applyLifecycle already ran).
-    if (identity.lifecycle === "superseded") continue;
+    // Lifecycle is lineage information only: a superseded identity is admitted like
+    // any other lifecycle value, on its access and its own evidence.
     if (identity.entitlement === ENTITLEMENT.DENIED) continue;
     if (!AUTOMATIC_ENTITLEMENTS.has(identity.entitlement)) continue;
     pool.push({

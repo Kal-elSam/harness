@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveProjectRoute } from '../src/global/team/project-router.js';
+import { resolveProjectRoute } from './helpers/claude-access.js';
 
 const now = Date.parse('2026-10-22T12:00:00Z');
 const model = (adapterId, modelId, price, score = 100) => ({ adapterId, modelId, displayName: modelId, accessMode: 'automatic', intelligenceIndex: score, codingIndex: score, agenticIndex: score, priceInputPerMTok: price, priceOutputPerMTok: price });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fixture } from './team-route-fixture.test.js';
+import { fixture, withClaudeAccess } from './team-route-fixture.test.js';
 import { createConversationService } from '../src/global/team/service.js';
 import { readTeamRoute, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
@@ -45,7 +45,7 @@ async function route(t, { path, role, pacing, frontierOnly = false, provider, ma
     const service = createConversationService({ homeDir: f.home, resolveRoot: async () => f.cwd,
       readProjectStrategy: async () => strategy, listRunRecords: async () => [],
       readUsageSamples: async () => [], now: () => now });
-    service.snapshot = async () => ({ modelIntelligence: { scoredAll: models, eligibility, providerCapacity } });
+    service.snapshot = async () => ({ modelIntelligence: { scoredAll: models, eligibility, providerCapacity, modelEntitlement: withClaudeAccess({ models }).modelEntitlement } });
     return service.routeProjectExecution(role, f.cwd);
   }
   await f.cache({ roles: { [role]: { pool: frontierOnly ? [astra] : models } }, models, eligibility, providerCapacity, generatedAt: now });
@@ -103,7 +103,7 @@ async function claudeRoute(t, path) {
   if (path === 'service') {
     const service = createConversationService({ homeDir: f.home, resolveRoot: async () => f.cwd,
       readProjectStrategy: async () => strategy, listRunRecords: async () => [], readUsageSamples, now: () => now });
-    service.snapshot = async () => ({ modelIntelligence: { scoredAll: models, eligibility, providerCapacity } });
+    service.snapshot = async () => ({ modelIntelligence: { scoredAll: models, eligibility, providerCapacity, modelEntitlement: withClaudeAccess({ models }).modelEntitlement } });
     return service.routeProjectExecution('Builder', f.cwd);
   }
   await f.cache({ roles: { Builder: { pool: models } }, models, eligibility, providerCapacity, generatedAt: now });

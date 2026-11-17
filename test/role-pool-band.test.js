@@ -15,7 +15,7 @@ import { LEGACY_DEFAULT_ROLE_CAPABILITIES } from './helpers/legacy-default-team.
 // S4 flipped the default team to the v2 roles; these fixtures pin the legacy role set so the selection mechanics they assert stay unchanged.
 const buildAiTeam = (models, eligibility, registry, capabilities = LEGACY_DEFAULT_ROLE_CAPABILITIES, options) => buildAiTeamPolicy(models, eligibility, registry, capabilities, options);
 const buildEfficientTeam = (models, eligibility, registry, options = {}) => buildEfficientTeamPolicy(models, eligibility, registry, { roleCapabilities: LEGACY_DEFAULT_ROLE_CAPABILITIES, ...options });
-import { resolveProjectRoute } from '../src/global/team/project-router.js';
+import { resolveProjectRoute } from './helpers/claude-access.js';
 import { projectDemand, roleDemandFloor } from '../src/global/intelligence/role-demand.js';
 import { withRoleCatalog, ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
 

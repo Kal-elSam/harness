@@ -10,7 +10,7 @@ import { providerPriceTiers } from '../src/global/intelligence/price-tier.js';
 import { isModelCompatibleWithRole, normalizeRoleDocument } from '../src/global/intelligence/role-registry.js';
 import { loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
 import { buildProjectStrategy, qualifiedRolePool, assertCompatibleProjectTeam } from '../src/global/team/project-strategy.js';
-import { resolveProjectRoute } from '../src/global/team/project-router.js';
+import { resolveProjectRoute } from './helpers/claude-access.js';
 import { harness } from './helpers/setup-harness.js';
 import { readTeamRoute, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
 import { createRoleAptitudeEvidenceStore } from '../src/global/intelligence/role-aptitude-evidence.js';

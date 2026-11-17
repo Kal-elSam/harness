@@ -18,7 +18,7 @@ import { readNegotiationRequired } from './admission-contract.js';
 import { classifyCodexExecution, prepareVerifiedCodexLaunch } from './codex-provider-evidence.js';
 import { detectExhaustion } from './exhaustion.js';
 import { codexAgentMessageText } from '../runtime/codex-agent-message.js';
-import { buildCompleteCandidateCatalog } from '../intelligence/model-candidate-catalog.js';
+import { buildCompleteCandidateCatalog, requiresEntitlementProof } from '../intelligence/model-candidate-catalog.js';
 import { readProjectStrategy } from './project-strategy-store.js';
 import { resolveTeamProviders } from '../profile.js';
 import { listRunRecords } from '../runtime/run-store.js';
@@ -47,13 +47,14 @@ export async function readExecutableProviderCatalogs({ cwd } = {}) {
 /**
  * Executability from the same complete candidate catalog routing uses, with no
  * approved team required. Automatic access and allowed/not_applicable entitlement
- * only; superseded generations and unknown ids fail closed. Claude has no
- * entitlement map here, so it stays unverified unless the routing cache proves it.
+ * only; unknown ids fail closed, a superseded generation is lineage information and
+ * stays executable. Claude has no entitlement map here, so it stays unverified
+ * (no access evidence) and is not executable here; the routing cache can prove it.
  */
 export async function isCatalogModelExecutable({ provider, model, cwd, readCatalogs = readExecutableProviderCatalogs }) {
   const catalog = buildCompleteCandidateCatalog(await readCatalogs({ cwd }), [], {});
   const entry = catalog.find(row => row.adapterId === provider && row.modelId === model);
-  return Boolean(entry && entry.lifecycle !== 'superseded' && entry.accessMode === 'automatic'
+  return Boolean(entry && entry.accessMode === 'automatic'
     && ['allowed', 'not_applicable'].includes(entry.entitlement));
 }
 
@@ -69,7 +70,9 @@ export async function isTeamModelExecutable({ homeDir, projectRoot, provider, mo
   const entry = cache.models?.find(row => row.adapterId === provider && row.modelId === model);
   if (!entry || entry.accessMode !== 'automatic') return false;
   const entitlement = cache.modelEntitlement?.[provider]?.[model];
-  return !entitlement || ['allowed', 'not_applicable'].includes(entitlement.status);
+  // An absent entry is no evidence for an adapter whose only access proof is the entitlement map (Claude).
+  if (!entitlement) return !requiresEntitlementProof(provider);
+  return ['allowed', 'not_applicable'].includes(entitlement.status);
 }
 
 /** Final assistant message of a `codex exec --json` stream, or null when it has none. */

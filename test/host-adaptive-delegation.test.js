@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { resolveProjectRoute } from '../src/global/team/project-router.js';
+import { resolveProjectRoute } from './helpers/claude-access.js';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { fixture, tree } from './team-route-fixture.test.js';

@@ -31,6 +31,7 @@ import { selectDistributedModel } from "../intelligence/model-distribution.js";
 import { tierBandPool } from "../intelligence/price-tier.js";
 import { estimateTaskCost, admit } from "../intelligence/task-admission.js";
 import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
+import { requiresEntitlementProof } from "../intelligence/model-candidate-catalog.js";
 import { resolveManualModel } from "./manual-picks.js";
 
 /**
@@ -56,6 +57,8 @@ export const PROJECT_ROUTE_DECISION = {
 };
 
 const ROUTABLE_ENTITLEMENTS = new Set([ENTITLEMENT.ALLOWED, ENTITLEMENT.NOT_APPLICABLE]);
+// Access policy: for adapters whose only proof is the entitlement map, an absent entry is NO EVIDENCE, never granted access.
+const NO_ACCESS_EVIDENCE = "no_evidence";
 
 function assignmentRef(model, assignmentSource) {
   if (!model) return null;
@@ -71,9 +74,10 @@ function hintLast(route) {
 
 /**
  * Live entitlement gate: only when `modelEntitlement[model.adapterId][model.modelId]`
- * is PRESENT and status is denied or unverified. Missing key (empty `{}`,
- * or the adapter/model absent) keeps existing callers/tests green — no
- * gate. Namespaced by adapterId so two adapters that happen to share a raw
+ * is PRESENT and status is denied or unverified. A missing key (empty `{}`,
+ * or the adapter/model absent) does not gate adapters proven another way; for
+ * an adapter whose only proof is this map (Claude) it is "no access evidence"
+ * and blocks. Namespaced by adapterId so two adapters that happen to share a raw
  * modelId (e.g. Cursor proxying a Claude model under the same id) never
  * collide.
  * @param {object} model
@@ -82,7 +86,11 @@ function hintLast(route) {
  */
 function blockingEntitlement(model, modelEntitlement) {
   const entry = modelEntitlement?.[model?.adapterId]?.[model?.modelId];
-  if (!entry || typeof entry !== "object") return null;
+  if (!entry || typeof entry !== "object") {
+    return requiresEntitlementProof(model?.adapterId)
+      ? { status: NO_ACCESS_EVIDENCE, reason: "no access evidence for this model", temporary: false }
+      : null;
+  }
   if (entry.status === ENTITLEMENT.DENIED || entry.status === ENTITLEMENT.UNVERIFIED) {
     return {
       status: entry.status,
@@ -95,8 +103,10 @@ function blockingEntitlement(model, modelEntitlement) {
 
 /**
  * Fallback may only be suggested when it is currently automatically
- * executable AND its entitlement is allowed/not_applicable — or the key
- * is missing (default ok). Denied/unverified fallbacks stay null.
+ * executable AND its entitlement is allowed/not_applicable. A missing key is
+ * accepted only for adapters proven another way; an adapter whose proof is
+ * the entitlement map has no access evidence without it. Denied/unverified
+ * fallbacks stay null.
  */
 function routableAlternative(model, eligibility, modelEntitlement = {}) {
   if (!model) return null;
@@ -106,6 +116,7 @@ function routableAlternative(model, eligibility, modelEntitlement = {}) {
   if (entry && typeof entry === "object" && !ROUTABLE_ENTITLEMENTS.has(entry.status)) {
     return null;
   }
+  if (!(entry && typeof entry === "object") && requiresEntitlementProof(model.adapterId)) return null;
   return { provider: model.adapterId, model };
 }
 
@@ -203,7 +214,7 @@ function underQuotaPressure(capacity) {
  * 3.5 Live model entitlement (when `modelEntitlement[adapterId][modelId]`
  *    is present and status is denied or unverified) -> WAIT_FOR_PROJECT_TEAM with
  *    blockedAssignment naming the real CLI reason when available.
- *    Empty `{}` skips this gate.
+ *    Empty `{}` skips this gate for adapters proven another way; an absent Claude entry is no evidence (not executable).
  * 4. The assigned provider isn't currently eligible (quota/availability
  *    changed since the strategy was approved) -> WAIT_FOR_PROJECT_TEAM,
  *    with `blockedAssignment` naming the real unavailable model/reason and
@@ -232,7 +243,7 @@ function underQuotaPressure(capacity) {
  *   built/approved.
  * @param {Record<string, Record<string, {status?: string, reason?: string|null}>>} [args.modelEntitlement] -
  *   live per-model entitlement, namespaced by adapter (adapterId → modelId → {status, reason}).
- *   Empty `{}` (default) does not gate — keeps pre-entitlement callers green.
+ *   Empty `{}` (default) does not gate adapters proven another way (Codex, Cursor, OpenCode); for Claude an absent entry is no access evidence and not executable.
  * @param {object} [args.providerCapacity] - Live quota %, reset windows and pace by provider.
  * @param {object[]} [args.models] - Real scored candidates, not synthetic fallbacks.
  * @param {object[]} [args.priceCatalog] - Full provider catalog for band classification, independent of selection constraints.
@@ -472,6 +483,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     if (!bandAllowed(candidate) || (independent && !independentAllowed(candidate)) || !qualified.has(modelKey(candidate))) return 'unqualified';
     const entitlement = modelEntitlement[candidate.adapterId]?.[candidate.modelId];
     if (entitlement && !ROUTABLE_ENTITLEMENTS.has(entitlement.status)) return 'not entitled';
+    if (!entitlement && requiresEntitlementProof(candidate.adapterId)) return 'not entitled';
     if (!isAutomatic(candidate)) return 'unqualified';
     // Non-quota ineligibility (CLI missing, unavailable) never contributes a reset wait.
     const ineligible = eligibility[candidate.adapterId];
@@ -485,7 +497,8 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   };
   for (const candidate of alternatives) {
     const reason = rejection(candidate);
-    if (reason) recordRejection(candidate, reason, modelEntitlement[candidate.adapterId]?.[candidate.modelId]?.reason ?? eligibility[candidate.adapterId]?.reason);
+    if (reason) recordRejection(candidate, reason, modelEntitlement[candidate.adapterId]?.[candidate.modelId]?.reason
+      ?? (requiresEntitlementProof(candidate.adapterId) && !modelEntitlement[candidate.adapterId]?.[candidate.modelId] ? 'no access evidence' : eligibility[candidate.adapterId]?.reason));
   }
   const allRoutable = () => alternatives.filter(candidate => !rejection(candidate));
 
@@ -633,7 +646,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
         ? "account entitlement denied"
         : "account entitlement unverified");
     // S7: unverified (stale or never probed) evidence is recoverable; temporary limits and denials are not.
-    const hint = entitlementBlock.status === ENTITLEMENT.UNVERIFIED && !entitlementBlock.temporary
+    const hint = (entitlementBlock.status === ENTITLEMENT.UNVERIFIED || entitlementBlock.status === NO_ACCESS_EVIDENCE) && !entitlementBlock.temporary
       ? ` ${REPROBE_HINT}` : "";
     // Rank substitutes with the same quota/task-cost policy as normal selection.
     const replacement = lockedSeat ? null : cheapestQualifiedAlternative(models, eligibility, registry, {

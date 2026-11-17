@@ -62,7 +62,7 @@ export function traceAnalystRanking({ providerCatalogs, aaModels, eligibility = 
   const { recommendationPool, manualSelectionPool, deniedPool } = buildScoredCandidatePools(scoredAllRaw, complete);
   const analystUnscored = complete
     .filter((candidate) => (
-      candidate.evidenceStatus === "unscored" && candidate.lifecycle !== "superseded" && candidate.entitlement !== ENTITLEMENT.DENIED
+      candidate.evidenceStatus === "unscored" && candidate.entitlement !== ENTITLEMENT.DENIED
     ))
     .map((candidate) => ({
       adapterId: candidate.adapterId, modelId: candidate.modelId, displayName: candidate.rawDisplayName,
@@ -91,8 +91,7 @@ export function traceAnalystRanking({ providerCatalogs, aaModels, eligibility = 
     const placed = positionByKey.get(identity.candidateKey) ?? null;
     let stage = "main";
     let reason = null;
-    if (identity.lifecycle === "superseded") { stage = "excluded"; reason = "superseded by a newer generation in the same lineage"; }
-    else if (identity.entitlement === ENTITLEMENT.DENIED) { stage = "excluded"; reason = "access denied (verified)"; }
+    if (identity.entitlement === ENTITLEMENT.DENIED) { stage = "excluded"; reason = "access denied (verified)"; }
     else if (!catalogRow) { stage = "excluded"; reason = exclusion ? `excluded: ${exclusion.cause}` : "not in the ask-supported catalog"; }
     else if (!placed) { stage = "not_listed"; reason = catalogRow.accessVerified === false ? "access unverified" : catalogRow.cause ?? "not available now"; }
     else stage = placed.listing;

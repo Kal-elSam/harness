@@ -21,7 +21,7 @@ function setup({ models = catalog, runs = [], extra = {} } = {}) {
     homeDir: "/unused", resolveRoot: async () => "/repo", now: () => NOW,
     readProjectStrategy: async () => strategy, listRunRecords: async () => runs, ...extra
   });
-  service.snapshot = async () => ({ modelIntelligence: { eligibility, scoredAll: models, providerCapacity } });
+  service.snapshot = async () => ({ modelIntelligence: { eligibility, scoredAll: models, providerCapacity, modelEntitlement: { claude: Object.fromEntries(models.filter(m => m.adapterId === 'claude').map(m => [m.modelId, { status: 'allowed', reason: null }])) } } }); // access policy: an absent Claude entry is no evidence
   return service;
 }
 const record = (agentId, model) => ({ agentId, model, role: "Explorer", cwd: "/repo", state: "completed", startedAt: new Date(NOW - 1000).toISOString() });
@@ -46,7 +46,7 @@ test("a model added to the catalog joins the pool on the next routing call", asy
     homeDir: "/unused", resolveRoot: async () => "/repo", now: () => NOW,
     readProjectStrategy: async () => strategy, listRunRecords: async () => []
   });
-  service.snapshot = async () => ({ modelIntelligence: { eligibility, scoredAll: models, providerCapacity } });
+  service.snapshot = async () => ({ modelIntelligence: { eligibility, scoredAll: models, providerCapacity, modelEntitlement: { claude: Object.fromEntries(models.filter(m => m.adapterId === 'claude').map(m => [m.modelId, { status: 'allowed', reason: null }])) } } }); // access policy: an absent Claude entry is no evidence
   assert.equal((await service.routeProjectExecution("Explorer", "/repo")).distribution.poolSize, 2);
   models = [...catalog.slice(0, 2), row("opencode-go", "go-new", 91)];
   const route = await service.routeProjectExecution("Explorer", "/repo");

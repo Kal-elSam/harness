@@ -28,7 +28,8 @@ import { projectKeyForPath } from "../src/global/next/project-key.js";
 
 const FIXTURE_PATH = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "team-selection-repro-dfd018.json");
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8"));
-const BLOCK_CAUSES = [null, "model_cap", "provider_cap", "reviewer_independence"];
+// evidence_gap: an older generation that lacks a primary capability is now evaluated (superseded models compete) and carries that cause.
+const BLOCK_CAUSES = [null, "model_cap", "provider_cap", "reviewer_independence", "evidence_gap"];
 
 function dfdWalk() {
   const providerCatalogs = [
@@ -66,7 +67,8 @@ test("buildAiTeam / buildEfficientTeam entries carry selection with reasonKind, 
       assert.ok("reasonKind" in sel && "poolSize" in sel);
       assert.ok(Array.isArray(sel.evaluated) && sel.evaluated.length > 0);
       for (const row of sel.evaluated) {
-        assert.deepEqual(Object.keys(row).sort(), ["adapterId", "blockedBy", "candidateKey", "gapValue", "inBand", "modelId", "pressureShift", "reserve", "tradeoffWeights", "volumeWeight"]);
+        // evidenceGap is optional: an older generation that lacks a primary capability carries it (superseded models now compete).
+        assert.deepEqual(Object.keys(row).filter((key) => key !== "evidenceGap").sort(), ["adapterId", "blockedBy", "candidateKey", "gapValue", "inBand", "modelId", "pressureShift", "reserve", "tradeoffWeights", "volumeWeight"]);
         assert.ok(BLOCK_CAUSES.includes(row.blockedBy), `cause ${row.blockedBy}`);
         assert.equal(typeof row.inBand, "boolean");
       }
@@ -101,7 +103,11 @@ test("dfd018 QUALITY Architect: calibrated .60 floor admits Claude while S19 rol
 test("dfd018 EFFICIENT Architect: band-first prior seats expose the actual Claude Opus cap block", () => {
   const { strategy } = dfdWalk();
   const architect = strategy.efficientTeam.find((row) => row.role === "Architect");
-  const opus = architect.selection.evaluated.find((row) => row.modelId === "claude-opus-5");
+  // E1 (superseded is lineage only): the older cheaper Opus competes for Reviewer and frees claude-opus-5 for Architect.
+  const reviewer = strategy.efficientTeam.find((row) => row.role === "Reviewer");
+  assert.equal(architect.model.modelId, "claude-opus-5");
+  assert.equal(reviewer.model.modelId, "claude-opus-4-8");
+  const opus = architect.selection.evaluated.find((row) => row.modelId === "claude-opus-4-8");
   assert.equal(opus.blockedBy, "model_cap");
   assert.equal(architect.selection.evaluated.length >= 5, true);
 });

@@ -105,7 +105,9 @@ export function proposalWorld({ strategy = structuredClone(ACTIVE_TEAM), eligibi
       ...overrides
     });
     service.snapshot = async () => ({
-      modelIntelligence: { scoredAll, eligibility: shared.eligibility, registry: createCapabilityRegistry(), providerCapacity: null }
+      modelIntelligence: { scoredAll, eligibility: shared.eligibility, registry: createCapabilityRegistry(), providerCapacity: null,
+        // Access policy: an absent Claude entry is no evidence, so every Claude model in this world carries a confirmed entry.
+        claudeEntitlement: Object.fromEntries(scoredAll.filter((m) => m.adapterId === "claude").map((m) => [m.modelId, { status: "allowed", reason: null }])) }
     });
     return service;
   };

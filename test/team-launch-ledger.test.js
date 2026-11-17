@@ -91,7 +91,7 @@ test('T3 service merges launch records with run-store work', async t => {
     readProjectStrategy: async () => strategy, listRunRecords: async () => [
       { cwd: f.cwd, role: 'Builder', agentId: 'claude', model: 'son-a', state: 'completed', startedAt: new Date().toISOString() }
     ] });
-  service.snapshot = async () => ({ modelIntelligence: { eligibility: f.inputs.eligibility, scoredAll: models, providerCapacity: f.inputs.providerCapacity } });
+  service.snapshot = async () => ({ modelIntelligence: { eligibility: f.inputs.eligibility, modelEntitlement: f.inputs.modelEntitlement, scoredAll: models, providerCapacity: f.inputs.providerCapacity } });
   assert.equal((await service.routeProjectExecution('Builder', f.cwd)).provider, 'codex');
   assert.equal(record(f).status, 0);
   assert.equal(record(f).status, 0);

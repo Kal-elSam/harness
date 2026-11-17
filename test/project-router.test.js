@@ -1,6 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveProjectRoute, PROJECT_ROUTE_DECISION } from "../src/global/team/project-router.js";
+import { resolveProjectRoute as routeWithEvidence, PROJECT_ROUTE_DECISION } from "../src/global/team/project-router.js";
+
+// Access policy: an absent Claude entitlement entry is no evidence, so fixtures that do not exercise access
+// supply confirmed access for every Claude model they mention. Tests of the access policy itself pass their own map.
+function claudeModelsIn(value, found = new Map(), seen = new Set()) {
+  if (!value || typeof value !== "object" || seen.has(value)) return found;
+  seen.add(value);
+  if (value.adapterId === "claude" && typeof value.modelId === "string") found.set(value.modelId, { status: "allowed", reason: null });
+  for (const child of Object.values(value)) claudeModelsIn(child, found, seen);
+  return found;
+}
+function resolveProjectRoute(args) {
+  if (args?.modelEntitlement !== undefined) return routeWithEvidence(args);
+  return routeWithEvidence({ ...args, modelEntitlement: { claude: Object.fromEntries(claudeModelsIn(args)) } });
+}
 
 function claudeModel(overrides = {}) {
   return { candidateKey: "claude::builder-model", adapterId: "claude", modelId: "builder-model", displayName: "Builder Model", accessMode: "automatic", ...overrides };
@@ -311,12 +325,18 @@ test("REGRESSION: resolveProjectRoute blocks a real, active Cursor (Fable-via-Cu
   assert.match(route.why, /Other Models quota exhausted/);
 });
 
-test("empty modelEntitlement {} does not gate — keeps pre-entitlement callers green", () => {
+test("empty modelEntitlement {} gates a Claude model (no access evidence) but not adapters proven another way", () => {
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel(), assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({
+  const route = routeWithEvidence({
     role: "Builder", strategy, eligibility: { claude: { ok: true } }, modelEntitlement: {}
   });
-  assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED);
+  assert.equal(route.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
+  assert.match(route.why, /no access evidence/);
+  const cursor = routeWithEvidence({
+    role: "Builder", strategy: activeStrategy([{ role: "Builder", model: cursorModel(), assignmentSource: "recommended" }]),
+    eligibility: { cursor: { ok: true } }, modelEntitlement: {}
+  });
+  assert.equal(cursor.decision, PROJECT_ROUTE_DECISION.ROUTED);
 });
 
 test("REGRESSION: a Claude model and a Cursor-proxied model sharing the same raw modelId never collide — each adapter's entitlement is independent", () => {

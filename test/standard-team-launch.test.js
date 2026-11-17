@@ -33,12 +33,14 @@ const rowsOf = async path => (await readFile(path, 'utf8').catch(() => '')).spli
 
 async function world(t) {
   const models = [unscored('codex', 'cx-lead'), unscored('codex', 'cx-test'), unscored('claude', 'claude-haiku-5-5', 'allowed'), unscored('claude', 'claude-sonnet-5-5', 'allowed')];
+  // Access policy: an absent Claude entry is no evidence, so each Claude model marked allowed carries a confirmed entry.
+  const claudeAccess = Object.fromEntries(models.filter(m => m.adapterId === 'claude' && m.entitlement === 'allowed').map(m => [m.modelId, { status: 'allowed', reason: null }]));
   const h = await harness({ git: true, diskStrategy: true, serviceDeps: { recoverRuns: async () => {}, computeProjectProfile: async () => PROFILE,
     createBootstrapAnalyzerAdapter: () => ({ checkEligibility: async () => ({ eligible: true, isolation: 'verified' }), analyze: async () => ({ status: 'answered', answer: ANALYSIS }) }) } });
   t.after(async () => { await rm(h.root, { recursive: true, force: true }); await rm(h.home, { recursive: true, force: true }); });
   // The harness replaces the service snapshot: the formation reads the selection pool from scoredAll, so the unscored identities are in it.
   Object.assign(h.modelIntelligence, { scoredAll: models, manualSelectionScoredPool: models, unscoredModels: models, eligibility: { codex: { ok: true }, claude: { ok: true } },
-    registry: createCapabilityRegistry(), claudeEntitlement: {} });
+    registry: createCapabilityRegistry(), claudeEntitlement: claudeAccess });
   const plan = await h.ops.planSetup({ action: 'run_analysis', analyzerKey: 'codex::cx-lead' });
   await h.ops.runAnalysis({ confirmationTarget: plan.confirmationTarget });
   const run = async (teamAction, extra = {}) => { const saved = process.exitCode; process.exitCode = 0;
@@ -48,7 +50,7 @@ async function world(t) {
   const approved = await run('approve', { yes: true, json: true });
   const refreshRouting = async () => writeRoutingInputCache(h.home, h.root, routingCacheInputs({ strategy: await readProjectStrategy(h.home, h.root), teamSelectionPool: h.modelIntelligence.scoredAll,
     eligibility: h.modelIntelligence.eligibility, registry: h.modelIntelligence.registry, ownedEvidenceStore: await createPersistentRoleAptitudeEvidenceStore({ homeDir: h.home }), accountKey: 'default',
-    roleCatalog: loadProjectRoleCatalog({ projectRoot: h.root }), modelEntitlement: {}, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } },
+    roleCatalog: loadProjectRoleCatalog({ projectRoot: h.root }), modelEntitlement: { claude: claudeAccess }, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } },
     scoredAll: [], unscoredModels: h.modelIntelligence.unscoredModels, now: Date.now() }));
   await refreshRouting();
   const contract = admissionContractPath(h.home, h.root);

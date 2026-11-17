@@ -19,13 +19,13 @@ function pools(models, entitlement) {
 
 const allowed = { status: ENTITLEMENT.ALLOWED };
 
-test("an unscored superseded automatic identity is not in the team selection pool", () => {
+test("an unscored superseded automatic identity is admitted to the team selection pool like any other lifecycle", () => {
   const { catalog, team } = pools(["claude-haiku-4-5", "claude-haiku-5-5"], {
     "claude-haiku-4-5": allowed,
     "claude-haiku-5-5": allowed
   });
   assert.equal(catalog.find((c) => c.modelId === "claude-haiku-4-5").lifecycle, "superseded");
-  assert.equal(team.includes("claude-haiku-4-5"), false);
+  assert.equal(team.includes("claude-haiku-4-5"), true);
   assert.equal(team.includes("claude-haiku-5-5"), true);
 });
 
@@ -59,11 +59,10 @@ test("the recommendation pool is unaffected by unscored identities", () => {
   assert.deepEqual(recommendation, []);
 });
 
-test("the dated Haiku 4.5 id never re-enters team selection beside an allowed Haiku 5.5", () => {
+test("the dated Haiku 4.5 id competes in team selection beside an allowed Haiku 5.5", () => {
   const { team } = pools([DATED_HAIKU, "claude-haiku-5-5"], {
     [DATED_HAIKU]: allowed,
     "claude-haiku-5-5": allowed
   });
-  assert.equal(team.includes(DATED_HAIKU), false);
-  assert.deepEqual(team, ["claude-haiku-5-5"]);
+  assert.deepEqual(team, [DATED_HAIKU, "claude-haiku-5-5"]);
 });

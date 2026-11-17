@@ -23,8 +23,10 @@ test("trace reports identity, evidence, exclusion and final position for every c
   assert.equal(fable.benchmarks.gpqa, 0.937, "evidence is the snapshot's own value, untouched");
 
   const old = byKey(trace, "claude::claude-opus-4-8");
-  assert.equal(old.stage, "excluded");
-  assert.match(old.reason, /superseded/);
+  // Superseded is lineage information, not an exclusion: the older generation is listed like any other candidate.
+  assert.equal(old.identity.lifecycle, "superseded");
+  assert.equal(old.stage, "main");
+  assert.equal(old.reason, null);
 
   const cursorOpus = byKey(trace, "cursor::claude-opus-5-thinking-high");
   assert.equal(cursorOpus.evidenceStatus, "unscored", "no AA match for the Cursor effort id: a data gap, not a code outcome");
