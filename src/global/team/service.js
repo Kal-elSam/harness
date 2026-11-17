@@ -55,7 +55,7 @@ import { askProvider } from "../intelligence/quick-ask.js";
 import { resolveAssignmentAvailability } from "./assignment-availability.js";
 import { computeProjectProfile } from "./project-profile.js";
 import {
-  BLOCKED_ENTITLEMENTS, buildProjectStrategy, computeBootstrapAnalystCatalog, qualifiedRolePool, assertCompatibleProjectTeam,
+  BLOCKED_ENTITLEMENTS, buildProjectStrategy, computeBootstrapAnalystCatalog, qualifiedRolePool, storedProjectDemand, assertCompatibleProjectTeam,
   isStrategyStale, computeProjectTeamEditCatalog, applyProjectTeamOverride, resetProjectTeamAssignment
 } from "./project-strategy.js";
 
@@ -554,7 +554,7 @@ function teamRole(role, model, providers, intelligence) {
  */
 export function routingCacheInputs({ strategy, teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCatalog, modelEntitlement, providerCapacity, scoredAll, unscoredModels = [], now }) {
   const roles = Object.fromEntries((strategy.projectTeam ?? []).map(seat => {
-    const pool = qualifiedRolePool({ role: seat.role, models: teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCapabilities: strategy.roleCapabilities, roleCatalog }).all;
+    const pool = qualifiedRolePool({ role: seat.role, models: teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCapabilities: strategy.roleCapabilities, roleCatalog, projectDemand: storedProjectDemand(strategy) }).all;
     // S6: a standard seat has no evidence-qualified pool by definition. Its own model, and only that one, stays qualified through the
     // cache, so a cached route and the launch decision can represent it; no other unscored model is admitted by this.
     const own = isStandardSeat(seat) && seat.model?.adapterId && seat.model?.modelId
@@ -2869,7 +2869,7 @@ export function createConversationService(deps = {}) {
         try {
           const roleCatalog = loadProjectRoleCatalogImpl({ projectRoot });
           const banded = qualifiedRolePool({ role, models, eligibility, registry, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCapabilities: strategy.roleCapabilities,
-            roleCatalog });
+            roleCatalog, projectDemand: storedProjectDemand(strategy) });
           let { pool, note: bandNote } = banded;
           const records = await listRuns(homeDir);
           const launches = await readRoutingLaunchLedger(homeDir, projectRoot);

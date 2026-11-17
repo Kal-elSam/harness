@@ -21,7 +21,7 @@ import { resolveTeamProviders } from '../profile.js';
 import { createCapabilityRegistry } from '../intelligence/model-capability-registry.js';
 import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
 import { resolveProjectRoute, PROJECT_ROUTE_DECISION } from './project-router.js';
-import { qualifiedRolePool } from './project-strategy.js';
+import { qualifiedRolePool, storedProjectDemand } from './project-strategy.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { builderQuotaPool } from '../intelligence/price-tier.js';
 import { withRoleCatalog, currentRegistry } from '../intelligence/role-registry.js';
@@ -268,7 +268,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     // capability evidence, never from price peers or a manual pick alone.
     if (provider && !bandedPool.some(row => row.adapterId === provider)) {
       bandedPool = qualifiedRolePool({ role, models: configuredModels, eligibility, registry, ownedEvidenceStore: owned.store, accountKey: owned.accountKey,
-        roleCapabilities: normalizeRoleCapabilities(strategy.roleCapabilities), roleCatalog: catalog }).pool;
+        roleCapabilities: normalizeRoleCapabilities(strategy.roleCapabilities), roleCatalog: catalog, projectDemand: storedProjectDemand(strategy) }).pool;
     }
     // Quota-aware S26: Builders take the cheapest qualified model unless pacing projects unused quota.
     if (withRoleCatalog(catalog, () => currentRegistry()[role]?.builder === true)) {

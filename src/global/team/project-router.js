@@ -2,7 +2,7 @@ import { TEAM_PROVIDERS } from "../intelligence/role-demand.js";
 import { isSeatCapabilityVerified, seatNeedsCapabilityAcknowledgement, isCapabilityAcknowledged } from "../intelligence/role-aptitude-selection.js";
 const FRONTIER_LABOR_REASON = "Frontier AA capability models cannot perform labor roles.";
 import { modelRoleCompatibility, tierReapprovalDocument, reapprovalSeats, formatReapprovalNotice, isModelCompatibleWithRole, withRoleCatalog, currentRegistry, roleIdsOnRead, normalizeRoleDocument, normalizeRoleCapabilities } from '../intelligence/role-registry.js';
-import { currentTeamPhase } from './project-strategy.js';
+import { currentTeamPhase, storedProjectDemand } from './project-strategy.js';
 import { resolveActiveHost, hostRouteInputs, hostAllowsProvider } from '../hosts/active-host.js';
 // Deterministic role -> real model resolver for Kairo's approved
 // ProjectStrategy.projectTeam. This is pure routing logic over already-
@@ -312,6 +312,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   let { model, assignmentSource, fallback = null } = entry;
   const approvedModel = model;
   const qualificationModels = models;
+  const projectDemand = storedProjectDemand(strategy);
   model = models.find(candidate => candidate.adapterId === model.adapterId && candidate.modelId === model.modelId) ?? model;
   // Hydrate stored references from the full evidence catalog. Quota and host
   // filtering must not change capability-based frontier classification.
@@ -457,7 +458,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     .map(candidate => [modelKey(candidate), candidate])).values()].filter(candidate => !lockedSeat || isSeatModel(candidate) || candidate === manualModel);
   const qualified = new Set([model, fallback, ...(pool ?? []), manualModel].filter(Boolean).map(modelKey));
   cheapestQualifiedAlternative(qualificationModels, Object.fromEntries(teamProviders.map(provider => [provider, { ok: true }])), registry, {
-    role, roleCapabilities, priceCatalog: catalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey,
+    role, roleCapabilities, priceCatalog: catalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand,
     accept: candidate => { qualified.add(modelKey(candidate)); return false; }
   });
   trace.rejections = new Map();
@@ -492,7 +493,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // distribution pool or persisted fallback. Resolve it before rejecting the team.
   if (!bandAllowed(model)) {
     model = [manualModel, ...(pool ?? []), fallback, ...allRoutable()].find(candidate => candidate && bandAllowed(candidate) && routableAlternative(candidate, eligibility, modelEntitlement))
-      ?? cheapestQualifiedAlternative(qualificationModels, eligibility, registry, { role, roleCapabilities, roleCatalog: { registry: currentRegistry() },
+      ?? cheapestQualifiedAlternative(qualificationModels, eligibility, registry, { role, roleCapabilities, roleCatalog: { registry: currentRegistry() }, projectDemand,
         priceCatalog: catalog, accept: candidate => bandAllowed(candidate) && (!independent || independentAllowed(candidate)) && routableAlternative(candidate, eligibility, modelEntitlement) });
     assignmentSource = 'tier-band';
     if (!model) return blocked(role, strategyFingerprint, `No role-compatible model is available for ${role}.`);
@@ -636,7 +637,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       ? ` ${REPROBE_HINT}` : "";
     // Rank substitutes with the same quota/task-cost policy as normal selection.
     const replacement = lockedSeat ? null : cheapestQualifiedAlternative(models, eligibility, registry, {
-      role, roleCapabilities, providerCapacity, priceCatalog: catalog,
+      role, roleCapabilities, providerCapacity, priceCatalog: catalog, projectDemand,
       accept: candidate => !rejection(candidate)
     }) ?? allRoutable()[0];
     if (replacement) return {
@@ -659,7 +660,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // Missing readings alone are not pressure; preserve the chosen provider.
   if (!distributed && !trace.admission && underQuotaPressure(capacity)) {
     const alternative = lockedSeat ? null : cheapestQualifiedAlternative(models, eligibility, registry, {
-      role, roleCapabilities, providerCapacity, priceCatalog: catalog,
+      role, roleCapabilities, providerCapacity, priceCatalog: catalog, projectDemand,
       accept: candidate => candidate.adapterId !== model.adapterId
         && bandAllowed(candidate) && (!independent || independentAllowed(candidate))
         && !!routableAlternative(candidate, eligibility, modelEntitlement)

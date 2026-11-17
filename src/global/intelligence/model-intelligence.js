@@ -2997,10 +2997,10 @@ function efficientPublicRoleRanking(models, eligibility, compute, better, gaps, 
 
 // Live routing shares the team's evidence tier, aptitude floor, and AA cost.
 // Qualify against the full pool BEFORE rejecting pressured/unroutable routes.
-export function cheapestQualifiedAlternative(models, eligibility, registry, { role, roleCapabilities = ROLE_CAPABILITIES, providerCapacity, accept, roleCatalog = null, priceCatalog = models, ownedEvidenceStore = null, accountKey = "default" }) {
-  return withRoleCatalog(roleCatalog, () => cheapestQualifiedAlternativeImpl(models, eligibility, registry, { role, roleCapabilities, providerCapacity, accept, priceCatalog, ownedEvidenceStore, accountKey }));
+export function cheapestQualifiedAlternative(models, eligibility, registry, { role, roleCapabilities = ROLE_CAPABILITIES, providerCapacity, accept, roleCatalog = null, priceCatalog = models, ownedEvidenceStore = null, accountKey = "default", projectDemand = null }) {
+  return withRoleCatalog(roleCatalog, () => cheapestQualifiedAlternativeImpl(models, eligibility, registry, { role, roleCapabilities, providerCapacity, accept, priceCatalog, ownedEvidenceStore, accountKey, projectDemand }));
 }
-function cheapestQualifiedAlternativeImpl(models, eligibility, registry, { role, roleCapabilities, providerCapacity, accept, priceCatalog, ownedEvidenceStore, accountKey }) {
+function cheapestQualifiedAlternativeImpl(models, eligibility, registry, { role, roleCapabilities, providerCapacity, accept, priceCatalog, ownedEvidenceStore, accountKey, projectDemand }) {
   const owned = collectOwnedEvidenceCompetitors({
     models: models.filter(model => isModelCompatibleWithRole(model, role, priceCatalog)),
     eligibility, store: ownedEvidenceStore, role, accountKey
@@ -3012,6 +3012,9 @@ function cheapestQualifiedAlternativeImpl(models, eligibility, registry, { role,
   }
   const aaModels = models.filter(model => model.evidenceStatus !== "unscored");
   const effectiveRegistry = ensureRegistry(aaModels, registry);
+  // D2: qualify with the same effective capabilities seating uses, so a capability seating treats as optional
+  // (no usable pool evidence) never drops a model that clears the role floor there.
+  roleCapabilities = poolAwareRoleCapabilities(effectiveRegistry, aaModels, roleCapabilities, eligibility, projectDemand);
   const { roleDefinitions, evaluationsByRole, gapValueByRole } = buildAiTeamRoleDefinitions(effectiveRegistry, aaModels, roleCapabilities);
   const definition = roleDefinitions.find(entry => entry.role === role);
   if (!definition) return null;

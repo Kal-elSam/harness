@@ -450,6 +450,15 @@ export function computeBootstrapAnalystCatalog({
 }
 
 /**
+ * The project demand a stored strategy was formed with, as far as capability qualification reads it: the verified
+ * assessment record (`demandAssessment` is the `assessment` of the formation-time project demand). Null when the
+ * strategy carries none, which is what its own seating saw.
+ */
+export function storedProjectDemand(strategy) {
+  return strategy?.demandAssessment ? { assessment: strategy.demandAssessment } : null;
+}
+
+/**
  * The full set of models Kairo's own logic qualifies for one role right now:
  * every eligible candidate of every provider that clears the role's capability
  * floor (the exact qualification cheapestQualifiedAlternative applies), each
@@ -457,10 +466,10 @@ export function computeBootstrapAnalystCatalog({
  * functions; no scoring is written here. Entitlement and executability are
  * enforced by the router on every member.
  */
-export function qualifiedRolePool({ role, models, eligibility, registry, roleCapabilities, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default" }) {
+export function qualifiedRolePool({ role, models, eligibility, registry, roleCapabilities, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default", projectDemand = null }) {
   const qualified = [];
   cheapestQualifiedAlternative(models, eligibility, registry, {
-    role, roleCatalog, ownedEvidenceStore, accountKey, ...(roleCapabilities ? { roleCapabilities } : {}), providerCapacity: {},
+    role, roleCatalog, ownedEvidenceStore, accountKey, projectDemand, ...(roleCapabilities ? { roleCapabilities } : {}), providerCapacity: {},
     accept: candidate => { qualified.push(candidate); return false; }
   });
   let utilityByKey = new Map();
@@ -526,8 +535,8 @@ export function structuralReasons(before, after) {
 }
 
 /** The role's price band and its band-first pool across the given models (compact refs). */
-function roleShape(role, { models, eligibility, registry, roleCapabilities, roleCatalog }) {
-  const { pool } = qualifiedRolePool({ role, models, eligibility, registry, roleCapabilities, roleCatalog });
+function roleShape(role, { models, eligibility, registry, roleCapabilities, roleCatalog, projectDemand }) {
+  const { pool } = qualifiedRolePool({ role, models, eligibility, registry, roleCapabilities, roleCatalog, projectDemand });
   return {
     band: withRoleCatalog(roleCatalog, () => roleTier(role)),
     pool: pool.map(({ adapterId, modelId, displayName, utility }) => ({ adapterId, modelId, displayName: displayName ?? null, utility }))
@@ -617,7 +626,7 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
   // S14: the profile's own risks/architecture raise demand floors for THIS project only.
   const projectDemand = deriveProjectDemand(profile);
   const roleBandPools = Object.fromEntries(Object.keys(roleCapabilities).map(role => [role,
-    qualifiedRolePool({ role, models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey }).pool]));
+    qualifiedRolePool({ role, models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand }).pool]));
   const aiTeam = buildAiTeam(activeProviderScored, eligibility, registry, roleCapabilities, { strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity, projectDemand, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
   const efficientTeam = buildEfficientTeam(activeProviderScored, eligibility, registry, { strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity, projectDemand, roleCapabilities, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
 
@@ -706,7 +715,7 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
     // The team is roles and bands: `model` stays the default pick, `band` and
     // `pool` are what per-launch routing chooses from across configured providers.
     // Opt-in (`teamShape`): the service sets it; direct callers keep the legacy shape.
-    const evidenceShape = teamShape ? roleShape(role, { models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog }) : {};
+    const evidenceShape = teamShape ? roleShape(role, { models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog, projectDemand }) : {};
     // S6: a standard seat has no evidence-qualified pool by definition; its pool is the seat and its fallback, so a re-form and routing see a usable seat.
     const shape = teamShape && resolved.standard && !evidenceShape.pool?.length
       ? { ...evidenceShape, pool: [resolved.model, resolved.fallback].filter(Boolean).map(({ adapterId, modelId, displayName }) => ({ adapterId, modelId, displayName: displayName ?? null, utility: 0 })) }
