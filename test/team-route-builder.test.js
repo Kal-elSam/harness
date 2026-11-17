@@ -70,10 +70,11 @@ for (const path of ['service', 'cache']) {
     });
   }
   for (const pacing of ['tight', 'unused', 'unknown']) {
-    test(`${path} Explorer uses its capability-qualified pool when quota is ${pacing}`, async t => {
+    test(`${path} Explorer stays inside its provider's light price band when quota is ${pacing}`, async t => {
       const r = await route(t, { path, role: 'Explorer', pacing });
       assert.equal(r.decision, 'ROUTED', JSON.stringify(r));
-      assert.equal(r.model.modelId, 'gpt-6.1-sol', 'Explorer is not restricted to the old provider-relative light price band');
+      assert.equal(r.provider, 'codex');
+      assert.equal(r.model.modelId, 'gpt-5.6-terra', 'a light role stays inside its provider light price band at distribution (evidence-standard-team S19)');
     });
   }
 }
