@@ -938,7 +938,7 @@ function passesConcentration(candidate, role, modelUsage, providerTechnicalUsage
  * state BEFORE this role was assigned. Pure evidence; never feeds back into
  * selection.
  */
-function buildSelectionEvidence({ modelRoleCap, result, ranked, outsideBand = [], pool, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, volumes = null, excluded = null, selected = null }) {
+function buildSelectionEvidence({ modelRoleCap, capOf = null, result, ranked, outsideBand = [], pool, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, volumes = null, excluded = null, selected = null }) {
   const inPool = new Set(pool.map((candidate) => modelKey(candidate.model)));
   const outsideKeys = new Set(outsideBand.map((candidate) => modelKey(candidate.model)));
   return {
@@ -969,7 +969,7 @@ function buildSelectionEvidence({ modelRoleCap, result, ranked, outsideBand = []
       // The selected resource of a repaired seat is the seat's own holder, never blocked from it.
       blockedBy: excluded?.has(modelKey(candidate.model)) ? "evidence_gap"
         : selected && modelKey(candidate.model) === modelKey(selected) ? null
-        : outsideKeys.has(modelKey(candidate.model)) ? "outside_band" : concentrationBlockCause(candidate, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, modelRoleCap),
+        : outsideKeys.has(modelKey(candidate.model)) ? "outside_band" : concentrationBlockCause(candidate, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, capOf ? capOf(candidate) : modelRoleCap),
       // S3: a candidate removed by the evidence guard names the capability it lacks; the original cohort stays listed.
       ...(excluded?.has(modelKey(candidate.model)) ? { evidenceGap: { capability: excluded.get(modelKey(candidate.model)).capability, reason: excluded.get(modelKey(candidate.model)).reason } } : {})
     }))
@@ -1483,6 +1483,8 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
     // S14: widen only this role's cap, and only to two, before losing evidence
     // or its preferred band. Independence, floor and phase eligibility stay hard.
     let modelRoleCap = baseModelRoleCap;
+    let lightSecondRole = false;
+    let secondRoleKeys = null;
     if (!costOnlyExplanation && baseModelRoleCap < 2) {
       let qualified = qualifiedByRole.get(role).filter(entry =>
         !isIndependentReview(role) || !builderAdapters.has(entry.model.adapterId));
@@ -1497,6 +1499,37 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       if (preferred.length && !preferred.some(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < baseModelRoleCap)) {
         modelRoleCap = 2;
       }
+      // D1 (S13 R3/R4): a light role takes the cheapest floor-qualified resource with room, and a resource holding one
+      // role has room for a second. A pricier free resource must not push the light role past a cheaper qualified one;
+      // the selector's own cost ordering decides who is cheapest. Every other gate stays hard and unchanged.
+      if (modelRoleCap < 2 && isLightRole(role)) {
+        // Same candidate set the free-resource case sees: only a relative primary-capability gap removes a candidate;
+        // an unmeasured capability is a marker, not a blocker, so it does not hide a cheaper qualified resource.
+        const lightPreferred = rolePriceCandidates(reserveCandidates(qualified.filter(entry => !evidenceGapOf(rolePool, entry)
+          && (modelUsage.get(familyKey(entry.model)) ?? 0) < 2), role, priceTiers).pool, role, priceTiers);
+        const cheapestQualified = lightPreferred.length
+          ? bestTradeoffCandidates(lightPreferred, roleTradeoffWeights(role, projectDemand, 0, volumes)) : [];
+        // The Builder/light exchange below already gives a stronger Builder the pricier resource and the light role the
+        // cheaper one; a second role here would only block that exchange, so it stays the single owner of that case.
+        const exchangeApplies = order.filter(isBuilder).some(builderRole => {
+          const builder = results[builderRole];
+          if (!builder?.entry || builder.standard) return false;
+          const builderFit = roleFitScore(builder.entry);
+          return cheapestQualified.some(entry => modelKey(entry.model) === modelKey(builder.entry.model))
+            && lightPreferred.some(entry => {
+              const forBuilder = qualifiedByRole.get(builderRole).find(peer => modelKey(peer.model) === modelKey(entry.model));
+              return forBuilder && !cheapestQualified.includes(entry)
+                && roleFitScore(forBuilder) - builderFit >= BUILDER_FIT_MARGIN;
+            });
+        });
+        if (!exchangeApplies && cheapestQualified.length
+          && !cheapestQualified.some(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < baseModelRoleCap)) {
+          modelRoleCap = 2;
+          lightSecondRole = true;
+          // The allowance belongs to the cheapest qualified candidates only; every other candidate keeps the base cap.
+          secondRoleKeys = new Set(cheapestQualified.map(entry => familyKey(entry.model)));
+        }
+      }
       // R-a: the preferred band (price band, reserve pressure) may hold no measured resource while every candidate
       // with room has a relative primary-capability gap. Measured evidence outranks the band: widen to two roles so the
       // evidence guard can seat the measured resource instead of leaving the seat with a gap that activation refuses.
@@ -1507,6 +1540,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
         if (measuredFull.length && withRoom.every(entry => evidenceGapOf(rolePool, entry))) modelRoleCap = 2;
       }
     }
+    const capOf = entry => secondRoleKeys && !secondRoleKeys.has(familyKey(entry.model)) ? baseModelRoleCap : modelRoleCap;
     if (applyEvidenceGuard(rolePool, role, { builderAdapters, builderProvider, modelUsage, modelRoleCap, eligibleModels, laterRolePools })) {
       qualifiedByRole.set(role, qualifiedByRole.get(role).filter(entry => !evidenceGapOf(rolePool, entry)));
     }
@@ -1563,6 +1597,11 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
     const beforeBuilderCost = pool;
     if (costOnlyExplanation && isBuilder(role)) pool = costOnlyCandidates(pool);
     pool = withinPhaseBudget(pool);
+    if (secondRoleKeys) {
+      const atBase = list => list.filter(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < capOf(entry));
+      if (atBase(pool).length) pool = atBase(pool);
+      if (fullRanked && atBase(fullRanked).length) fullRanked = atBase(fullRanked);
+    }
     const builderRestricted = pool.length < beforeBuilderCost.length || (isBuilder(role) && builderProvider != null);
     // Catalog caps cannot hide cheaper light-role peers before reserve/cost
     // selection. Prefer a cheap overflow to a cap-driven class promotion.
@@ -1624,7 +1663,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       // Provider shares are a preference, never permission to overflow while
       // another budget-qualified model has room. Dead-time admission is applied
       // to phase pools before coordination, not by hiding capped alternatives.
-      const room = entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < modelRoleCap;
+      const room = entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < capOf(entry);
       const safe = candidates.filter(room);
       const remaining = order.slice(order.indexOf(role) + 1)
         .map(next => qualifiedByRole.get(next))
@@ -1689,7 +1728,9 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       result.capReason = !costOnlyExplanation && modelRoleCap > baseModelRoleCap && result.entry
         && (modelUsage.get(familyKey(result.entry.model)) ?? 0) === 1
         ? [result.strictCapReason,
-          "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill."].filter(Boolean).join(" ")
+          lightSecondRole && secondRoleKeys.has(familyKey(result.entry.model)) && !result.strictCapReason?.includes("exceeded")
+            ? "Light role took a second role on a cheaper qualified model instead of seating a pricier free one."
+            : "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill."].filter(Boolean).join(" ")
         : strictModelCap ? result.strictCapReason ?? null : (modelRoleCap !== 2 || classRestricted || hasCatalog || isLightRole(role)) && result.entry && (modelUsage.get(familyKey(result.entry.model)) ?? 0) >= modelRoleCap
         ? `Model cap overflow: retained a qualified model beyond the scaled cap of ${modelRoleCap} instead of crossing role classes or cost safeguards.` : null;
       result.costRestricted = costRestricted;
@@ -1703,7 +1744,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       result.modelUsageSnapshot = modelUsageSnapshot;
       result.providerUsageSnapshot = providerUsageSnapshot;
       if (!result.standard) result.selection = buildSelectionEvidence({
-        modelRoleCap, result, ranked: evidenceRanked, outsideBand: rolePool.outsideBand ?? [], pool: isBuilder(role) ? beforeBuilderCost : classRestricted ? beforeClassPool : pool, role,
+        modelRoleCap, capOf, result, ranked: evidenceRanked, outsideBand: rolePool.outsideBand ?? [], pool: isBuilder(role) ? beforeBuilderCost : classRestricted ? beforeClassPool : pool, role,
         modelUsage: modelUsageSnapshot, providerTechnicalUsage: providerUsageSnapshot,
         reviewerBuilderAdapter: isIndependentReview(role) ? builderAdapters : null, volumes, excluded: rolePool.evidenceExcluded ?? null
       });
