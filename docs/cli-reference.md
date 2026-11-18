@@ -1058,6 +1058,33 @@ at most five blast-radius symbols whose file still exists and is not under
 1500 characters. It prints nothing when no symbol is relevant or `codegraph` is
 missing. Set the plugin option `showCodeGraph` to `false` to turn it off.
 
+## Provider environment policy
+
+`src/global/runtime/provider-env.js` is the single place that decides which
+environment variables a provider CLI starts with. It never changes `process.env`
+or your credentials; it builds a new object per launch.
+
+- Strict allowlist per provider (`claude`, `codex`, `opencode`, `pi`, `cursor`,
+  `gemini`, `generic`) and kind (`exec`, `review`, `usage`, `models`,
+  `auth-status`, `login-status`, `sandbox`, `probe`, `version`): `PATH`, `HOME`,
+  `USER`, locale, `TMPDIR`, proxy, certificate and `XDG_*` variables plus the
+  provider's own config home (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
+  `PI_CODING_AGENT_DIR`). macOS Keychain and official login sessions keep
+  working.
+- Claude and Codex run on the subscription login only: no API key, token, base
+  URL or cloud-routing variable survives. A violating environment fails with a
+  message that names the variables and never prints a value; there is no silent
+  fallback to a pay-per-token API.
+- Cursor and OpenCode keep their own documented auth variable (`CURSOR_API_KEY`,
+  `OPENCODE_API_KEY`) only for launch, model, usage and probe kinds. Pi and Gemini
+  authenticate by provider API keys by design, so those keys are an explicit
+  opt-in for that provider's own launch only.
+- Denylist mode exists only for `generic` and needs a written reason.
+- The policy does not verify a login: an `unverified` session is never treated as
+  `verified`.
+- `provider-env-manifest.js` lists every file that starts a child process; the
+  inventory test fails when a new spawn site is not classified.
+
 ## Claude Code launch router plugin
 
 From this repository, install explicitly:
