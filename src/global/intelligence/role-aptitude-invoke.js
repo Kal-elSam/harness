@@ -80,6 +80,30 @@ function readAnswer(homeDir, runId, maxBytes, role) {
   throw new Error(`run has no structured output with ${role} fields`);
 }
 
+/** Version of this bridge adapter, recorded on every new evidence row (bump when its identity or launch behavior changes). */
+export const ROLE_APTITUDE_INVOKE_ADAPTER_VERSION = "role-aptitude-invoke/1";
+
+/**
+ * The model the provider CLI itself reported as running, read from the run's own events before they are scrubbed.
+ * The only source is the Claude `system`/`init` event (the launch args pass `--model`; the event states what started).
+ * `codex exec --json` emits no served-model field, so Codex is never confirmed; nothing is guessed or copied from the
+ * requested id. Returns null unless the CLI confirmed a non-empty id.
+ */
+function confirmedServedModel(homeDir, runId, adapterId) {
+  if (adapterId !== "claude" || typeof runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)) return null;
+  try {
+    for (const line of readFileSync(runPaths(homeDir, runId).eventsPath, "utf8").split("\n")) {
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (event?.type === "agent.system" && event.source === "claude" && event.data?.subtype === "init"
+        && typeof event.data.model === "string" && event.data.model.trim()) {
+        return { servedModelId: event.data.model.trim(), identitySource: "provider_output" };
+      }
+    }
+  } catch { /* No readable events: the identity stays unconfirmed. */ }
+  return null;
+}
+
 const DIAGNOSTIC_MAX = 300;
 /** Redact credentials, emails and absolute home paths from one stderr line. */
 function sanitizeDiagnosticLine(line) {
@@ -277,7 +301,8 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
       const metrics = runMetrics(record);
       const after = snapshot(workspaceRoot);
       const changed = [...new Set([...before.keys(), ...after.keys()])].filter(path => before.get(path) !== after.get(path)).sort();
-      const result = { ...metrics, workspaceRoot, snapshotPaths: { changed }, dispose: workspace.dispose };
+      const servedModel = confirmedServedModel(homeDir, run.runId, identity.adapterId);
+      const result = { ...metrics, workspaceRoot, snapshotPaths: { changed }, dispose: workspace.dispose, ...(servedModel ? { servedModel } : {}) };
       if (record?.state !== "completed") return { ...result, launchDiagnostic: extractLaunchDiagnostic(homeDir, run.runId, record), transcriptRetained: scrubRunArtifacts(homeDir, run.runId), errorKind: /timed?\s*out|timeout/i.test(record?.error ?? "") ? "timeout" : "run_failed", error: record?.error ?? "run did not complete" };
       try {
         const parsed = captureTranscript ? readAnswer(homeDir, run.runId, limits.maxOutputBytes, probe.role) : { structured: {}, fileWrites: [] };
@@ -299,6 +324,7 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
         ? CLAUDE_PREFLIGHT_CANCELLATION_LIMITATION
         : null;
       const launchDiagnostic = runHandle && record ? extractLaunchDiagnostic(homeDir, runHandle.runId, record) : null;
+      const servedModel = runHandle && record ? confirmedServedModel(homeDir, runHandle.runId, identity.adapterId) : null;
       // A live run may still write; scrub only once its completion settled.
       const transcriptRetained = !runHandle ? false : cleanupFailed ? true : scrubRunArtifacts(homeDir, runHandle.runId);
       if (runHandle && cleanupFailed && cleanupCompletion) cleanupCompletion.then(() => scrubRunArtifacts(homeDir, runHandle.runId), () => {});
@@ -308,6 +334,7 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
         dispose: workspaceRetained ? () => cleanupCompletion.then(() => workspace.dispose()) : workspace.dispose,
         ...runMetrics(record),
         ...(launchDiagnostic ? { launchDiagnostic } : {}),
+        ...(servedModel ? { servedModel } : {}),
         errorKind: timedOut || /timed?\s*out|timeout/i.test(error.message) ? "timeout" : "run_failed",
         error: `${error.message}${cleanupFailed ? "; cleanup failed within grace period" : ""}${cancellationError ? `; cancellation failed: ${cancellationError}` : ""}`,
         cleanupFailed, workspaceRetained,
@@ -318,5 +345,5 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
       clearTimeout(timer);
       ctx.signal?.removeEventListener("abort", onAbort);
     }
-  });
+  }, { adapterVersion: ROLE_APTITUDE_INVOKE_ADAPTER_VERSION });
 }

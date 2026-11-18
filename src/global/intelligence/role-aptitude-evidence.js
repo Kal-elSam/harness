@@ -32,9 +32,68 @@ import { writeAtomicJson } from "../runtime/write-atomic-json.js";
  *   failedChecks?: string[],
  *   artifactRefs?: string[],
  *   validatorId?: string|null,
- *   validatorVersion?: string|null
+ *   validatorVersion?: string|null,
+ *   identity?: RoleAptitudeIdentity
  * }} RoleAptitudeAttempt
  */
+
+/**
+ * Additive identity of a NEW attempt. Rows stored before this field existed simply have no `identity`; reading never
+ * synthesizes one and nothing infers equivalence between model ids from it.
+ *   requestedModelId    the model id Kairo asked the CLI to run;
+ *   servedModelId       the model the provider itself reported, or null (never copied from requestedModelId);
+ *   identitySource      "provider_output" | "bridge_receipt" when servedModelId is confirmed, otherwise "none";
+ *   identityConfidence  "confirmed" (reliable provider confirmation) | "unconfirmed";
+ *   provider, adapterVersion (null when the adapter declares none), probeId, probeVersion.
+ * @typedef {{
+ *   requestedModelId: string, servedModelId: string|null, identitySource: "provider_output"|"bridge_receipt"|"none",
+ *   identityConfidence: "confirmed"|"unconfirmed", provider: string, adapterVersion: string|null, probeId: string, probeVersion: string
+ * }} RoleAptitudeIdentity
+ */
+const CONFIRMING_SOURCES = new Set(["provider_output", "bridge_receipt"]);
+const nonEmpty = value => typeof value === "string" && value.trim() !== "";
+
+/**
+ * Build the identity of one attempt. `served` is `{ servedModelId, identitySource }` as reported by the adapter; it counts
+ * only with a recognised confirming source and a non-empty string id. Anything else leaves servedModelId null.
+ */
+export function buildAttemptIdentity({ requestedModelId, provider, adapterVersion = null, probeId, probeVersion, served = null }) {
+  const confirmed = served && typeof served === "object" && nonEmpty(served.servedModelId) && CONFIRMING_SOURCES.has(served.identitySource);
+  return {
+    requestedModelId,
+    servedModelId: confirmed ? served.servedModelId : null,
+    identitySource: confirmed ? served.identitySource : "none",
+    identityConfidence: confirmed ? "confirmed" : "unconfirmed",
+    provider,
+    adapterVersion: nonEmpty(adapterVersion) ? adapterVersion : null,
+    probeId,
+    probeVersion: String(probeVersion)
+  };
+}
+
+/**
+ * Whether a row's identity allows its pass to count as approval: always for a historical row (no `identity`, never
+ * reinterpreted), otherwise only a provider-confirmed served model equal to the requested one.
+ * @param {RoleAptitudeIdentity|undefined|null} identity
+ */
+export function identityPermitsApproval(identity) {
+  if (!identity) return true;
+  return identity.identityConfidence === "confirmed" && identity.servedModelId === identity.requestedModelId;
+}
+
+/** Throws unless `identity` is a complete, self-consistent identity object (no coercion, no repair). */
+function assertIdentity(identity) {
+  const fail = why => { throw new Error(`role-aptitude-evidence: invalid identity (${why})`); };
+  if (!identity || typeof identity !== "object" || Array.isArray(identity)) fail("not an object");
+  for (const key of ["requestedModelId", "provider", "probeId", "probeVersion"]) if (!nonEmpty(identity[key])) fail(key);
+  if (identity.adapterVersion !== null && !nonEmpty(identity.adapterVersion)) fail("adapterVersion");
+  if (identity.identityConfidence === "confirmed") {
+    if (!nonEmpty(identity.servedModelId) || !CONFIRMING_SOURCES.has(identity.identitySource)) fail("confirmed without a served model and source");
+  } else if (identity.identityConfidence === "unconfirmed") {
+    if (identity.servedModelId !== null || identity.identitySource !== "none") fail("unconfirmed with a served model or source");
+  } else fail("identityConfidence");
+  return identity;
+}
 
 const VALIDATED_VERDICTS = new Set(["pass", "fail"]);
 const ORIGINS = new Set(["synthetic", "operational", "unknown"]);
@@ -70,7 +129,8 @@ function cloneAttempt(attempt) {
     failedChecks: Array.isArray(attempt.failedChecks) ? attempt.failedChecks.map(failedCheckName).filter(Boolean).slice(0, 10) : [],
     artifactRefs: Array.isArray(attempt.artifactRefs) ? [...attempt.artifactRefs] : [],
     validatorId: attempt.validatorId ?? null,
-    validatorVersion: attempt.validatorVersion ?? null
+    validatorVersion: attempt.validatorVersion ?? null,
+    ...(attempt.identity == null ? {} : { identity: { ...attempt.identity } })
   };
 }
 
@@ -139,6 +199,7 @@ export function createRoleAptitudeEvidenceStore() {
       if (!["pending", "pass", "fail", "error"].includes(attempt.verdict)) {
         throw new Error(`role-aptitude-evidence: invalid verdict "${attempt.verdict}"`);
       }
+      if (attempt.identity != null) assertIdentity(attempt.identity);
       const stored = cloneAttempt(attempt);
       const entry = entryFor(stored);
       entry.history.push(stored);
@@ -260,6 +321,7 @@ function persistentAttempt(attempt) {
       throw new Error(`role-aptitude-evidence: invalid ${key}`);
     }
   }
+  if (metadata.identity !== undefined) assertIdentity(metadata.identity);
   return metadata;
 }
 

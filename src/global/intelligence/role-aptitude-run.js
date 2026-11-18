@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { harnessHomePaths, resolveHomeDir } from "../paths.js";
 import { assertOperationalAuthorization } from "./role-aptitude-authorization.js";
-import { failedCheckName, stableDigest } from "./role-aptitude-evidence.js";
+import { failedCheckName, identityPermitsApproval, stableDigest } from "./role-aptitude-evidence.js";
 import { getRoleAptitudeProbe } from "./role-aptitude-probes.js";
 import { runOperationalProbe, createOperationalCallLedger } from "./role-aptitude-runner.js";
 
@@ -23,7 +23,8 @@ export function resolveStageTwo(plan, stageOneResults) {
       const rows = stageOneResults.filter(row => row.role === entry.role);
       const stage2 = Array.isArray(entry.stage2) ? entry.stage2 : [];
       if (stage2.length && !rows.length) fail(`stage 2 is not requestable: no stage 1 results for role ${entry.role}`);
-      const passed = rows.some(row => row.verdict === "pass");
+      // A pass whose served model the provider did not confirm (or that differs from the requested one) approves nothing.
+      const passed = rows.some(row => row.verdict === "pass" && row.identityConfirmed !== false);
       return { ...entry, stage2: stage2.filter(item => item.reason !== "fallback-if-stage1-fails" || !passed) };
     })
   };
@@ -289,6 +290,7 @@ export async function executeAuthorizedAptitudeRun({
         return output;
       };
       guarded.executionKind = activeAdapter.executionKind;
+      guarded.adapterVersion = activeAdapter.adapterVersion;
       const outcome = await runOperationalProbe({
         probeId: call.probeId, authorization: grant, store: { ...evidenceStore, recordAttempt: fields => evidenceStore.recordAttempt({ ...fields, ...(durationMs === null ? {} : { durationMs }) }) },
         invokeAdapter: guarded, ledger, bridge, providerPolicy, sessionInspectionPermission
@@ -304,6 +306,7 @@ export async function executeAuthorizedAptitudeRun({
         ...(outcome.workspaceRoot ? { workspaceRoot: outcome.workspaceRoot } : {}),
         ...(outcome.preflightCancellationLimitation ? { preflightCancellationLimitation: outcome.preflightCancellationLimitation } : {}),
         errorKind: errorCode, errorCode,
+        ...(identityPermitsApproval(outcome.attempt?.identity) ? {} : { identityConfirmed: false }),
         // Rule names only; failedCheckName strips interpolated model values.
         ...(outcome.verdict === "fail" ? { failedChecks: (outcome.validation?.reasons ?? []).map(failedCheckName).filter(Boolean) } : {}),
         // Fixed text only: provider and model output never reaches reports.
@@ -341,7 +344,8 @@ export function stageOneResultsFromEvidence(plan, evidenceStore, { accountKey } 
       adapterId: model.adapterId, modelId: model.modelId, accountKey, role: entry.role, probeId, probeVersion: probe.probeVersion
     });
     if (stored && ["pass", "fail"].includes(stored.verdict)) {
-      results.push({ role: entry.role, provider: model.adapterId, modelId: model.modelId, probeId, verdict: stored.verdict });
+      results.push({ role: entry.role, provider: model.adapterId, modelId: model.modelId, probeId, verdict: stored.verdict,
+        ...(identityPermitsApproval(stored.identity) ? {} : { identityConfirmed: false }) });
     }
   }
   return results;

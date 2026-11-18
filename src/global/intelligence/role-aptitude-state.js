@@ -6,6 +6,9 @@
 //   PENDING_QUALIFICATION everything else: missing, insufficient, stale, wrong-account, non-operational,
 //                         technical error, timeout, unreadable store. The precise cause stays in `reason`.
 // Absence of evidence is never an aptitude failure and a timeout or error is never a verdict.
+// Identity: a row written with an `identity` object (requested/served model, source, confidence) is QUALIFIED only when the
+// provider confirmed the served model and it equals the requested one; otherwise PENDING `identity_unconfirmed` or
+// `identity_mismatch`. A row without `identity` is historical: it is never reinterpreted and no identity is inferred for it.
 // Only QUALIFIED may later enable production eligibility; this module adds no consumer in the router or
 // strategy layers. PENDING may take part in probe planning only. It never writes, migrates or merges records.
 //
@@ -33,7 +36,7 @@ import { readFileSync } from "node:fs";
 import { readFile as nodeReadFile } from "node:fs/promises";
 import { join } from "node:path";
 import { harnessHomePaths, resolveHomeDir } from "../paths.js";
-import { normalizeAccountKey, readEvidenceFile, stableDigest } from "./role-aptitude-evidence.js";
+import { identityPermitsApproval, normalizeAccountKey, readEvidenceFile, stableDigest } from "./role-aptitude-evidence.js";
 
 export { stableDigest };
 import { ROLE_APTITUDE_FIXTURES_ROOT, listRelativeFiles } from "./role-aptitude-probes.js";
@@ -49,7 +52,8 @@ export const APTITUDE_STATES = Object.freeze({
 
 export const PENDING_REASONS = Object.freeze([
   "no_evidence", "insufficient_evidence", "stale_probe_version", "stale_validator_version", "account_mismatch",
-  "non_operational_origin", "technical_error", "timeout", "evidence_unreadable", "stale_age"
+  "non_operational_origin", "technical_error", "timeout", "evidence_unreadable", "stale_age",
+  "identity_unconfirmed", "identity_mismatch"
 ]);
 
 // Demonstration of equivalence (T42): the evaluation contract was recomputed from the tree BEFORE the rename commit
@@ -261,6 +265,11 @@ export function aptitudeStateOf({ candidate, role, probe, evidence, contract, ta
     if (head.origin !== "operational") return pending("non_operational_origin", detail);
     if (head.verdict === "fail") return { state: APTITUDE_STATES.NOT_QUALIFIED, reason: "validated_fail_current_version", detail };
     if (head.executionKind !== "real-bridge") return pending("non_operational_origin", detail);
+    // Rows written since identity capture only: a pass counts when the provider confirmed it ran the model that was requested.
+    // A row without `identity` is historical and is never reinterpreted (and no identity is inferred for it).
+    if (!identityPermitsApproval(head.identity)) {
+      return pending(head.identity.identityConfidence === "confirmed" ? "identity_mismatch" : "identity_unconfirmed", detail);
+    }
     return { state: APTITUDE_STATES.QUALIFIED, reason: "validated_pass_current_contract", detail };
   }
   if (validated.length) return pending("stale_validator_version", withHistory({ ...base, evidenceRef: digestOf(candidate, required, validated.at(-1)) }));
