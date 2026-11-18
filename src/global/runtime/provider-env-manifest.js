@@ -71,7 +71,7 @@ export const PROVIDER_ENV_MANIFEST = Object.freeze([
   adopted("src/global/cli-probe.js", "routed", ["version", "probe"], "probeCommand and isExecutableAvailable run provider CLIs with --version or --help through createProviderSpawnSync"),
   // Provider connections and setup.
   adopted("src/global/provider-connections/runner.js", "routed", "login-status", "login and status argv of the connections backend through createProviderSpawn; the secret list delegates to provider-env.js"),
-  adopted("src/global/team/setup-bootstrap.js", "generic", "probe", "claude plugin marketplace add and install: generic denylist mode with a written reason (git, ssh and proxy variables are needed)"),
+  adopted("src/global/team/setup-bootstrap.js", "generic", "probe", "claude plugin marketplace add and install: generic denylist mode with a written reason (git, ssh and proxy variables are needed); GH_TOKEN stays stripped, its only door is a setupSecret for the private-marketplace-clone operation and no private-token flow exists today"),
   // Execution adapters: they build the launch environment that the supervisor spawns.
   adopted("src/global/runtime/execution-adapters/claude.js", "claude", ["exec", "auth-status"], "buildProviderEnv for the launch and the bounded auth status", { launchEnv: true }),
   adopted("src/global/runtime/execution-adapters/codex.js", "codex", "exec", "buildProviderEnv codex/exec replaces the scrub denylist", { launchEnv: true }),
@@ -114,6 +114,9 @@ export const PROVIDER_ENV_MANIFEST = Object.freeze([
   { file: "global-template/components/orchestrator/extensions/pi/kairo-minion.js", provider: "pi", kind: "exec", category: "provider-real", policy: "provider-env", status: "adopted",
     adoption: "portable-generated",
     reason: "spawnMinionProcess builds the pi child environment through a policy block generated from provider-env.js (scripts/gen-pi-portable-env.mjs, markers BEGIN/END GENERATED) and asserts it right before spawn; the template is copied alone and cannot import src/, and it protects both when kairo starts the parent Pi and when the template runs standalone" },
+  // Developer script that runs a provider CLI: adopted, it launches claude through createProviderSpawn with the minimal claude/version
+  // allowlist (it replaced the package.json script that ran `claude plugin test` with the caller's whole environment).
+  adopted("scripts/run-router-plugin-test.mjs", "claude", "version", "npm run test:router-plugin: claude plugin test on the router plugin through createProviderSpawn (claude/version allowlist: no billing key, no token, no subscription token)"),
   // Scripts that run no provider.
   external("scripts/check-published-release.mjs", "git (rev-parse, merge-base, ls-remote) through execSync; the registry is read with fetch"),
   external("scripts/check-release-commit.mjs", "git log through execSync for the attribution guard"),

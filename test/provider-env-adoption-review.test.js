@@ -261,13 +261,13 @@ test("quick-ask cursor: CURSOR_API_KEY and CURSOR_API_ENDPOINT are disabled by d
 });
 
 for (const provider of ["opencode-go", "opencode-zen"]) {
-  test(`quick-ask ${provider}: only OPENCODE_API_KEY survives and the read-only agent config reaches the child`, async (t) => {
+  test(`quick-ask ${provider}: OPENCODE_API_KEY does not survive (no authorization) and the read-only agent config reaches the child`, async (t) => {
     const world = makeWorld(t);
     fakeBin(world, "opencode", { reply: `${JSON.stringify({ type: "text", part: { text: "answer" } })}\n` });
     const result = await askProvider({ provider, question: "q", model: "m", cwd: world.cwd, sourceEnv: sourceEnv(world), timeoutMs: 10_000 });
     assert.equal(result.status, "answered", result.error ?? "");
     const seen = readDump(world, "opencode");
-    assertPolicy(seen, world, { own: ["OPENCODE_API_KEY"], label: `quick-ask ${provider}` });
+    assertPolicy(seen, world, { own: [], label: `quick-ask ${provider}` });
     assert.ok(seen[KAIRO_ASK_CONFIG_ENV], "per-run read-only agent config is still injected");
   });
 }
@@ -320,7 +320,7 @@ for (const [adapterId, options] of [
   ["claude", { homeKey: "CLAUDE_CONFIG_DIR" }],
   ["codex", { homeKey: "CODEX_HOME" }],
   ["cursor", { own: [] }],
-  ["opencode-go", { own: ["OPENCODE_API_KEY"] }]
+  ["opencode-go", { own: [] }]
 ]) {
   test(`role-aptitude-invoke ${adapterId}: the spawned child gets the canonical policy environment and no evidence file holds a canary`, async (t) => {
     const world = makeWorld(t);
@@ -371,12 +371,12 @@ test("role-aptitude-invoke: a provider without an environment policy is refused,
 // opencode CLI backend
 // ---------------------------------------------------------------------------------------------------------------------------
 
-test("opencode-cli: runOpencodeJson rebuilds a raw environment, keeping only OPENCODE_API_KEY", async (t) => {
+test("opencode-cli: runOpencodeJson rebuilds a raw environment and strips OPENCODE_API_KEY (no authorization)", async (t) => {
   const world = makeWorld(t);
   fakeBin(world, "opencode", { reply: `${JSON.stringify({ type: "text", part: { text: "hi" } })}\n` });
   const result = await runOpencodeJson({ modelRef: "opencode-go/m", prompt: "p", cwd: world.cwd, env: sourceEnv(world), timeoutMs: 10_000 });
   assert.equal(result.status, 0);
-  assertPolicy(readDump(world, "opencode"), world, { own: ["OPENCODE_API_KEY"], label: "opencode-cli" });
+  assertPolicy(readDump(world, "opencode"), world, { own: [], label: "opencode-cli" });
   assertNoCanary(result, "opencode-cli result");
 });
 
@@ -384,7 +384,7 @@ test("opencode-cli: an injected spawn function receives only the policy environm
   const world = makeWorld(t);
   const { calls, spawnImpl } = recordingSpawn();
   await runOpencodeJson({ modelRef: "opencode-go/m", prompt: "p", cwd: world.cwd, env: sourceEnv(world), spawnImpl, timeoutMs: 1_000 });
-  assertPolicy(calls[0].options.env, world, { own: ["OPENCODE_API_KEY"], label: "opencode-cli injected" });
+  assertPolicy(calls[0].options.env, world, { own: [], label: "opencode-cli injected" });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------

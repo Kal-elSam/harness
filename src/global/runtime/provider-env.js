@@ -29,8 +29,15 @@ import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from "node:child_proce
 //    Keychain: cursor-sandbox.js) is not blocked: HOME/XDG survive for every kind.
 //  - opencode: OPENCODE_API_KEY is opencode's own documented auth variable (intelligence/types.js) and the same variable keys
 //    OpenCode Go (subscription plan) and OpenCode Zen (pay as you go); the key alone cannot tell which tier serves a request
-//    (execution-adapters/opencode.js, docs/intelligence.md). The owner decision did not cover it, so it is kept as before
-//    (no authorization asked) and its modality is "none-verified": see "Decisions needed" in the task report.
+//    (execution-adapters/opencode.js, docs/intelligence.md). It follows the same consent model as pi, gemini and cursor: stripped
+//    from every launch unless an authorization scoped to opencode and the kind names the tier ("go" or "zen"). The tier is never
+//    inferred from the key or from the presence of the variable. Zen is metered pay as you go: its authorized key reports modality
+//    "api-key-authorized". Go is a subscription plan, but nothing can prove that a given key is a Go key, so even an authorized Go key
+//    reports "none-verified" and the record says tierVerified false: unattended metered consumption stays blocked because no call
+//    site passes an authorization. opencode's own login store (auth.json under HOME and XDG_DATA_HOME, read as
+//    ~/.local/share/opencode/auth.json by observability/opencode-usage.js) is never blocked: HOME and XDG_* survive for every kind. The
+//    repo names no opencode config-home variable: OPENCODE_CONFIG_CONTENT is injected by quick-ask.js through extraEnv after the
+//    allowlist and is not a credential, so no provider home is added.
 //  - pi, gemini: their API keys are pay-per-token by nature. They are never passed because they exist in the source env:
 //    they pass only with an explicit authorization scoped to exactly that provider and kind. The repo holds no evidence of
 //    a subscription or OAuth login path for either (no adapter, probe or doc names a login store or a config-home variable
@@ -39,19 +46,31 @@ import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from "node:child_proce
 //
 // Consent (billing credentials)
 //  - A provider-owned billing or API-key variable (BILLING_CONSENT below) is stripped from every launch unless the caller passes
-//    `authorization: { provider, kind, authorizedBy, reason }` whose provider and kind equal the launch exactly. An
+//    `authorization: { provider, kind, authorizedBy, reason }` (plus `tier` for opencode) whose provider and kind equal the launch exactly. An
 //    authorization for pi/exec never admits gemini, nor pi/review. A key found in process.env or in any sourceEnv is never
 //    consent. No call site passes an authorization today. A future explicit setting (owner choice, scoped per provider and
 //    execution kind) plugs in at the call site by reading that setting and passing the object to createProviderSpawn,
 //    spawnProvider, buildProviderEnv or assertProviderEnv; nothing else in this module changes.
-//  - Use is recorded in the safe record as names only: provider, kind, authorizedBy and the admitted variable names. Never
-//    the reason text and never a value.
+//  - Use is recorded in the safe record as names only: provider, kind, authorizedBy, the admitted variable names and, for opencode,
+//    the tier. Never the reason text and never a value.
+//
+// Source-host and registry tokens (AMBIENT_SECRET_KEYS: GH_TOKEN, GITHUB_TOKEN, GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN, NPM_TOKEN,
+// NODE_AUTH_TOKEN)
+//  - They never reach a provider process. Every provider and kind strips them, `keep` cannot name them (refused), `extraEnv` cannot
+//    carry them (assertProviderEnv refuses) and a generic denylist `keep` cannot name them either.
+//  - The only door is `setupSecret: { name, operation, reason }`, an explicit and bounded private-setup operation. It is accepted only
+//    for provider generic, in denylist mode, and only for an entry of SETUP_SECRET_OPERATIONS (today: GH_TOKEN for the
+//    "private-marketplace-clone" operation of generic/probe). Anything else throws. It admits that one variable and nothing else,
+//    and the safe record names only the variable and the operation. Today NO call site passes one: team/setup-bootstrap.js has no
+//    private-token flow and keeps GH_TOKEN stripped. The single place to enable it is that installRouter call: pass
+//    `setupSecret` to its createProviderSpawnSync once an owner-approved private marketplace flow exists.
 //
 // Authentication modality (describeProviderEnv.modality)
 //  - "subscription": the only credential route left in the launch is the provider's subscription or login session. It says
 //    nothing about whether that session is valid (see the rule above on unverified sessions).
-//  - "api-key-authorized": an authorized billing key is present in the launch.
-//  - "none-verified": no verified subscription route exists for the provider (pi, gemini, opencode, generic).
+//  - "api-key-authorized": an authorized billing key is present in the launch (for opencode only a "zen" authorization).
+//  - "none-verified": no verified subscription route exists for the provider (pi, gemini, opencode, generic), including an
+//    authorized opencode "go" key: the tier cannot be proved from the key.
 //
 // Secrets that are not billing (SECRET_ENV_KEYS, isSecretEnvKey)
 //  - Denylist mode (generic) strips every billing variable and every known secret-bearing name (tokens, cloud credentials, ssh
@@ -156,11 +175,11 @@ const ALL = PROVIDER_ENV_KINDS;
 const SUBSCRIPTION_TOKEN_KEYS = new Set(Object.values(SUBSCRIPTION_AUTH).flatMap((entry) => entry.keys));
 
 // Provider-owned billing or API-key variables, by provider and the kinds that could launch with them.
-//  - consent "required": stripped unless an authorization scoped to the exact provider and kind is given (cursor, pi, gemini).
-//  - consent "not-required": the owner decision did not cover it, kept as before and reported "none-verified" (opencode).
+// Every entry needs consent: stripped unless an authorization scoped to the exact provider and kind is given. `tiers` (opencode) says
+// the authorization must also name one of those values.
 const BILLING_CONSENT = Object.freeze({
   cursor: { keys: ["CURSOR_API_KEY", "CURSOR_API_ENDPOINT"], kinds: ["exec", "models", "usage", "auth-status", "probe"], consent: "required", payPerTokenByNature: false },
-  opencode: { keys: ["OPENCODE_API_KEY"], kinds: ["exec", "models", "usage", "auth-status", "probe"], consent: "not-required", payPerTokenByNature: false },
+  opencode: { keys: ["OPENCODE_API_KEY"], kinds: ["exec", "models", "usage", "auth-status", "probe"], consent: "required", payPerTokenByNature: false, tiers: ["go", "zen"] },
   pi: { keys: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GOOGLE_API_KEY", "GEMINI_API_KEY"], kinds: ["exec", "review"], consent: "required", payPerTokenByNature: true },
   gemini: { keys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"], kinds: ["exec"], consent: "required", payPerTokenByNature: true }
 });
@@ -184,6 +203,19 @@ const SECRET_KEYS = new Set(SECRET_ENV_KEYS);
 const SECRET_FAMILY_PATTERN = /^(?:AWS_|AZURE_|GCP_|GCLOUD_|GOOGLE_CLOUD_)/i;
 const SECRET_SUFFIX_PATTERN = /(?:^|_)(?:TOKEN|SECRET|SECRET_KEY|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?)$/i;
 export const isSecretEnvKey = (key) => SECRET_KEYS.has(upper(key)) || SECRET_FAMILY_PATTERN.test(String(key)) || SECRET_SUFFIX_PATTERN.test(String(key));
+
+// Source-host and registry tokens: a provider process never receives them (see the header). Only a setupSecret can admit one, and
+// only for a private-setup operation listed here.
+export const AMBIENT_SECRET_ENV_KEYS = Object.freeze([
+  "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "NPM_TOKEN", "NODE_AUTH_TOKEN"
+]);
+const AMBIENT_SECRET_KEYS = new Set(AMBIENT_SECRET_ENV_KEYS);
+const isAmbientSecret = (key) => AMBIENT_SECRET_KEYS.has(upper(key));
+// The explicit allow table of bounded private-setup operations: variable name -> the only operations, providers, kinds and mode that
+// may carry it. Adding a row here is a security decision.
+const SETUP_SECRET_OPERATIONS = Object.freeze({
+  GH_TOKEN: Object.freeze([Object.freeze({ operation: "private-marketplace-clone", provider: "generic", kind: "probe", mode: "denylist" })])
+});
 
 // Trust boundaries of provider "generic" (denylist mode). Every generic caller, the commands it can run and the environment it
 // receives. Default for generic: every billing variable and every secret-bearing name is stripped; a `keep` entry is explicit
@@ -233,8 +265,35 @@ function checkAuthorization(authorization, provider, kind) {
     throw policyError("A billing authorization needs provider, kind, authorizedBy and reason, all non-empty strings. Nothing was launched.",
       { provider, kind, code: "provider_env_authorization_invalid" });
   }
+  const tiers = BILLING_CONSENT[authorization.provider]?.tiers;
+  if (tiers && !tiers.includes(authorization.tier)) {
+    throw policyError(`An authorization for ${authorization.provider} must name its tier (${tiers.join(" or ")}): one key name serves both and the tier is never inferred. Nothing was launched.`,
+      { provider, kind, code: "provider_env_authorization_invalid" });
+  }
   return authorization;
 }
+
+/**
+ * Validates an explicit private-setup secret request. Returns null when none was given. Malformed or outside the allow table throws
+ * (names only): an operation that asks for a secret it may not have must fail loudly, never silently run without or with it.
+ */
+function checkSetupSecret(setupSecret, provider, kind, denylist) {
+  if (setupSecret === undefined || setupSecret === null) return null;
+  const valid = typeof setupSecret === "object" && !Array.isArray(setupSecret)
+    && isNonEmptyString(setupSecret.name) && isNonEmptyString(setupSecret.operation) && isNonEmptyString(setupSecret.reason);
+  if (!valid) {
+    throw policyError("A setupSecret needs name, operation and reason, all non-empty strings. Nothing was launched.", { provider, kind, code: "provider_env_setup_secret_invalid" });
+  }
+  const allowed = (SETUP_SECRET_OPERATIONS[setupSecret.name] ?? []).some((row) => row.operation === setupSecret.operation
+    && row.provider === provider && row.kind === kind && (row.mode !== "denylist" || denylist));
+  if (!allowed) {
+    throw policyError(`The setupSecret ${String(setupSecret.name)} for operation ${String(setupSecret.operation)} is not allowed for ${provider}/${kind}${denylist ? "" : " outside denylist mode"}: only an operation on the setup allow table may carry it. Nothing was launched.`,
+      { provider, kind, variables: [String(setupSecret.name)], code: "provider_env_setup_secret_refused" });
+  }
+  return setupSecret;
+}
+
+const setupSecretNames = (setupSecret) => new Set(setupSecret ? [setupSecret.name] : []);
 
 /** The authorization that applies to exactly this provider and kind, or null. Scope isolation lives here. */
 function scopedAuthorization(provider, kind, authorization) {
@@ -244,18 +303,21 @@ function scopedAuthorization(provider, kind, authorization) {
   return billing && billing.consent === "required" ? checked : null;
 }
 
-/** Billing variable names a launch may carry: the provider's own consent-free keys, plus the authorized ones in scope. */
+/** Billing variable names a launch may carry: only the ones an authorization in scope admits. */
 function admittedBillingKeys(provider, kind, authorization) {
   const billing = billingFor(provider, kind);
   if (!billing) return new Set();
-  if (billing.consent === "not-required") return new Set(billing.keys);
   return new Set(scopedAuthorization(provider, kind, authorization) ? billing.keys : []);
 }
 
+// An authorized key is "api-key-authorized" except an opencode "go" key: Go is a subscription plan and the key cannot prove it is one.
+const authorizedModality = (scoped) => (scoped.provider === "opencode" && scoped.tier === "go" ? "none-verified" : "api-key-authorized");
+
 function resolveModality(provider, kind, env, authorization) {
-  if (scopedAuthorization(provider, kind, authorization)) {
+  const scoped = scopedAuthorization(provider, kind, authorization);
+  if (scoped) {
     const keys = billingFor(provider, kind).keys;
-    if (Object.keys(env ?? {}).some((key) => keys.includes(key) && present(env[key]))) return "api-key-authorized";
+    if (Object.keys(env ?? {}).some((key) => keys.includes(key) && present(env[key]))) return authorizedModality(scoped);
   }
   return STATIC_MODALITY[provider];
 }
@@ -272,7 +334,7 @@ export function providerEnvPolicy(provider, kind, { denylistReason, authorizatio
     optIn: billing ? [...billing.keys] : [],
     authorizationRequired: billing?.consent === "required",
     authorized,
-    modality: authorized ? "api-key-authorized" : STATIC_MODALITY[provider],
+    modality: authorized ? authorizedModality(scopedAuthorization(provider, kind, authorization)) : STATIC_MODALITY[provider],
     payPerTokenByNature: Boolean(billing?.payPerTokenByNature),
     ...(denylistReason && provider === "generic" ? { denylistReason: String(denylistReason) } : {})
   };
@@ -282,6 +344,8 @@ const present = (value) => value != null && value !== "";
 
 function refusedKeepNames({ provider, keep, admitted }) {
   return [...keep].filter((key) => (isBillingEnvKey(key) && !admitted.has(key))
+    // Source-host and registry tokens only travel as a setupSecret, never through keep.
+    || isAmbientSecret(key)
     // The Claude subscription token is a secret: only Claude (and the generic host session of the claude CLI) may name it.
     || (SUBSCRIPTION_TOKEN_KEYS.has(upper(key)) && provider !== "claude" && provider !== "generic"));
 }
@@ -293,27 +357,32 @@ function refusedKeepNames({ provider, keep, admitted }) {
  *     Claude subscription token only for claude and generic). In denylist mode it exempts a secret-bearing name from the strip.
  *   denylistReason: generic only; switches to "everything except billing keys and secrets" and must say why an allowlist is not viable.
  *   authorization: explicit consent for the provider-owned billing keys of exactly this provider and kind (see the header).
+ *   setupSecret: `{ name, operation, reason }`, an explicit bounded private-setup operation that admits one source-host token in
+ *     generic denylist mode (see the header). Anything outside the SETUP_SECRET_OPERATIONS allow table throws.
  */
-export function buildProviderEnv({ provider, kind, sourceEnv = process.env, keep = [], denylistReason, authorization } = {}) {
+export function buildProviderEnv({ provider, kind, sourceEnv = process.env, keep = [], denylistReason, authorization, setupSecret } = {}) {
   requireKnown(provider, kind);
   const source = sourceEnv ?? {};
+  const setup = checkSetupSecret(setupSecret, provider, kind, denylistReason !== undefined);
   const admitted = admittedBillingKeys(provider, kind, authorization);
   const refusedKeep = refusedKeepNames({ provider, keep, admitted });
   if (denylistReason !== undefined) {
     if (provider !== "generic") throw policyError(`Denylist mode is only available to provider generic, not ${provider}.`, { provider, kind, code: "provider_env_denylist_refused" });
     if (typeof denylistReason !== "string" || !denylistReason.trim()) throw policyError("Denylist mode needs a written reason.", { provider, kind, code: "provider_env_denylist_refused" });
-    if (refusedKeep.length) throw policyError(`The keep list of ${provider}/${kind} names variables the policy refuses (billing without authorization, or the Claude subscription token outside claude): ${refusedKeep.join(", ")}.`, { provider, kind, variables: refusedKeep });
+    if (refusedKeep.length) throw policyError(`The keep list of ${provider}/${kind} names variables the policy refuses (billing without authorization, a source-host or registry token, or the Claude subscription token outside claude): ${refusedKeep.join(", ")}.`, { provider, kind, variables: refusedKeep });
     const kept = new Set(keep);
+    const setupNames = setupSecretNames(setup);
     const env = {};
     for (const [key, value] of Object.entries(source)) {
       if (!present(value) || isBillingEnvKey(key)) continue;
-      if (isSecretEnvKey(key) && !kept.has(key)) continue;
+      if (isSecretEnvKey(key) && !kept.has(key) && !setupNames.has(key)) continue;
+      if (isAmbientSecret(key) && !setupNames.has(key)) continue;
       env[key] = value;
     }
     return env;
   }
   const allowed = new Set([...BASELINE_KEYS, ...PROVIDER_HOME_KEYS[provider], ...subscriptionAuthKeys(provider, kind), ...admitted]);
-  if (refusedKeep.length) throw policyError(`The keep list of ${provider}/${kind} names variables the policy refuses (billing without authorization, or the Claude subscription token outside claude): ${refusedKeep.join(", ")}.`, { provider, kind, variables: refusedKeep });
+  if (refusedKeep.length) throw policyError(`The keep list of ${provider}/${kind} names variables the policy refuses (billing without authorization, a source-host or registry token, or the Claude subscription token outside claude): ${refusedKeep.join(", ")}.`, { provider, kind, variables: refusedKeep });
   for (const key of keep) allowed.add(key);
   const env = {};
   for (const [key, value] of Object.entries(source)) {
@@ -346,10 +415,14 @@ export function portableProviderEnvPolicy(provider = "pi", kind = "exec") {
   });
 }
 
-/** Throws ProviderEnvPolicyError (variable names only) when a billing variable survives that the policy does not admit. */
-export function assertProviderEnv({ provider, kind, env, authorization } = {}) {
+/**
+ * Throws ProviderEnvPolicyError (variable names only) when a billing variable survives that the policy does not admit, or when a
+ * source-host or registry token (AMBIENT_SECRET_ENV_KEYS) is present that no valid setupSecret admits.
+ */
+export function assertProviderEnv({ provider, kind, env, authorization, setupSecret, denylistReason } = {}) {
   requireKnown(provider, kind);
   const admitted = admittedBillingKeys(provider, kind, authorization);
+  const setupNames = setupSecretNames(checkSetupSecret(setupSecret, provider, kind, provider === "generic" && denylistReason !== undefined));
   const offending = Object.keys(env ?? {}).filter((key) => isBillingEnvKey(key) && !admitted.has(key) && present(env[key]));
   if (offending.length) {
     throw policyError(
@@ -358,30 +431,45 @@ export function assertProviderEnv({ provider, kind, env, authorization } = {}) {
       { provider, kind, variables: offending }
     );
   }
+  const tokens = Object.keys(env ?? {}).filter((key) => isAmbientSecret(key) && !setupNames.has(key) && present(env[key]));
+  if (tokens.length) {
+    throw policyError(
+      `Provider environment policy for ${provider}/${kind} forbids source-host and registry tokens: ${tokens.sort().join(", ")}. `
+      + "Nothing was launched; they only travel through an explicit setupSecret of a bounded private-setup operation.",
+      { provider, kind, variables: tokens }
+    );
+  }
   return env;
 }
 
 /**
  * Safe record of a launch environment: provider, kind, mode, authentication modality and variable names. Values never appear.
  * When an explicit authorization admitted billing variables that are present, it adds `authorization` with names only
- * (provider, kind, authorizedBy and the admitted variable names; never the reason text).
+ * (provider, kind, authorizedBy and the admitted variable names, plus the tier for opencode; never the reason text). An
+ * opencode record also says tierVerified false (the key cannot prove the tier) and consumption "metered" (zen) or "unverified" (go).
+ * An admitted setupSecret that is present adds `setupSecret: { name, operation }`.
  */
-export function describeProviderEnv({ provider, kind, env, denylistReason, authorization } = {}) {
+export function describeProviderEnv({ provider, kind, env, denylistReason, authorization, setupSecret } = {}) {
   const { mode } = providerEnvPolicy(provider, kind, { denylistReason });
   const modality = resolveModality(provider, kind, env, authorization);
   const record = { provider, kind, mode, modality, variables: Object.keys(env ?? {}).sort() };
-  if (modality === "api-key-authorized") {
-    const scoped = scopedAuthorization(provider, kind, authorization);
-    const used = billingFor(provider, kind).keys.filter((key) => present(env?.[key])).sort();
+  const scoped = scopedAuthorization(provider, kind, authorization);
+  const used = scoped ? billingFor(provider, kind).keys.filter((key) => present(env?.[key])).sort() : [];
+  if (scoped && used.length) {
     record.authorization = { provider: scoped.provider, kind: scoped.kind, authorizedBy: scoped.authorizedBy, variables: used };
+    if (scoped.provider === "opencode") {
+      Object.assign(record.authorization, { tier: scoped.tier, tierVerified: false, consumption: scoped.tier === "zen" ? "metered" : "unverified" });
+    }
   }
+  const setup = checkSetupSecret(setupSecret, provider, kind, provider === "generic" && denylistReason !== undefined);
+  if (setup && present(env?.[setup.name])) record.setupSecret = { name: setup.name, operation: setup.operation };
   return record;
 }
 
-function prepareLaunch({ provider, kind, sourceEnv, extraEnv, keep, denylistReason, authorization, onRecord }) {
-  const env = { ...buildProviderEnv({ provider, kind, sourceEnv, keep, denylistReason, authorization }), ...(extraEnv ?? {}) };
-  assertProviderEnv({ provider, kind, env, authorization });
-  onRecord?.(describeProviderEnv({ provider, kind, env, denylistReason, authorization }));
+function prepareLaunch({ provider, kind, sourceEnv, extraEnv, keep, denylistReason, authorization, setupSecret, onRecord }) {
+  const env = { ...buildProviderEnv({ provider, kind, sourceEnv, keep, denylistReason, authorization, setupSecret }), ...(extraEnv ?? {}) };
+  assertProviderEnv({ provider, kind, env, authorization, setupSecret, denylistReason });
+  onRecord?.(describeProviderEnv({ provider, kind, env, denylistReason, authorization, setupSecret }));
   return env;
 }
 
@@ -389,26 +477,27 @@ function prepareLaunch({ provider, kind, sourceEnv, extraEnv, keep, denylistReas
  * Spawn-compatible function that is the launch boundary for one provider and kind: the environment of every call is
  * rebuilt from options.env (default process.env) through the allowlist and asserted before spawnImpl runs.
  */
-export function createProviderSpawn({ provider, kind, spawnImpl = nodeSpawn, extraEnv, keep, denylistReason, authorization, onRecord } = {}) {
+export function createProviderSpawn({ provider, kind, spawnImpl = nodeSpawn, extraEnv, keep, denylistReason, authorization, setupSecret, onRecord } = {}) {
   requireKnown(provider, kind);
   checkAuthorization(authorization, provider, kind);
+  checkSetupSecret(setupSecret, provider, kind, denylistReason !== undefined);
   return (command, args, options = {}) => {
-    const env = prepareLaunch({ provider, kind, sourceEnv: options?.env ?? process.env, extraEnv, keep, denylistReason, authorization, onRecord });
+    const env = prepareLaunch({ provider, kind, sourceEnv: options?.env ?? process.env, extraEnv, keep, denylistReason, authorization, setupSecret, onRecord });
     return spawnImpl(command, args, { ...options, env });
   };
 }
 
-export function createProviderSpawnSync({ provider, kind, spawnImpl = nodeSpawnSync, extraEnv, keep, denylistReason, authorization, onRecord } = {}) {
-  return createProviderSpawn({ provider, kind, spawnImpl, extraEnv, keep, denylistReason, authorization, onRecord });
+export function createProviderSpawnSync({ provider, kind, spawnImpl = nodeSpawnSync, extraEnv, keep, denylistReason, authorization, setupSecret, onRecord } = {}) {
+  return createProviderSpawn({ provider, kind, spawnImpl, extraEnv, keep, denylistReason, authorization, setupSecret, onRecord });
 }
 
 /** Starts a provider process. Same arguments as child_process.spawn plus the policy fields; sourceEnv replaces options.env. */
-export function spawnProvider({ provider, kind, command, args = [], options = {}, sourceEnv, spawnImpl, extraEnv, keep, denylistReason, authorization, onRecord } = {}) {
-  const launch = createProviderSpawn({ provider, kind, spawnImpl, extraEnv, keep, denylistReason, authorization, onRecord });
+export function spawnProvider({ provider, kind, command, args = [], options = {}, sourceEnv, spawnImpl, extraEnv, keep, denylistReason, authorization, setupSecret, onRecord } = {}) {
+  const launch = createProviderSpawn({ provider, kind, spawnImpl, extraEnv, keep, denylistReason, authorization, setupSecret, onRecord });
   return launch(command, args, sourceEnv === undefined ? options : { ...options, env: sourceEnv });
 }
 
-export function spawnProviderSync({ provider, kind, command, args = [], options = {}, sourceEnv, spawnImpl, extraEnv, keep, denylistReason, authorization, onRecord } = {}) {
-  const launch = createProviderSpawnSync({ provider, kind, spawnImpl, extraEnv, keep, denylistReason, authorization, onRecord });
+export function spawnProviderSync({ provider, kind, command, args = [], options = {}, sourceEnv, spawnImpl, extraEnv, keep, denylistReason, authorization, setupSecret, onRecord } = {}) {
+  const launch = createProviderSpawnSync({ provider, kind, spawnImpl, extraEnv, keep, denylistReason, authorization, setupSecret, onRecord });
   return launch(command, args, sourceEnv === undefined ? options : { ...options, env: sourceEnv });
 }

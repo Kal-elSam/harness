@@ -34,10 +34,10 @@ const BILLING_FAMILIES = Object.freeze([
   "GOOGLE_GENERATIVE_AI_API_KEY", "OPENROUTER_API_KEY", "CURSOR_API_KEY", "CURSOR_API_ENDPOINT", "OPENCODE_API_KEY"
 ]);
 // The provider's own key that survives with no authorization (see provider-env.js). cursor, pi and gemini keys are billing
-// credentials that need an explicit authorization no call site gives, so they never reach a child; opencode is kept as before
-// (the key of the Go plan and of Zen share one name, the owner decision did not cover it).
+// credentials that need an explicit authorization no call site gives, so they never reach a child; opencode is the same: its one key
+// serves the Go plan and Zen, so it needs an authorization that names the tier and no call site gives one.
 const OWN_KEYS = Object.freeze({
-  claude: [], codex: [], cursor: [], opencode: ["OPENCODE_API_KEY"], pi: [], gemini: []
+  claude: [], codex: [], cursor: [], opencode: [], pi: [], gemini: []
 });
 const BINARY = { claude: "claude", codex: "codex", cursor: "cursor-agent", opencode: "opencode", pi: "pi", gemini: "gemini" };
 const chatgptStore = { auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: { access_token: "a-token", refresh_token: "r-token" } };
@@ -109,7 +109,7 @@ function assertProviderEnvShape(env, provider, f) {
 
 // 1. kairo team exec end to end, every provider.
 for (const provider of Object.keys(BINARY)) {
-  test(`team exec ${provider}: billing keys never reach the child (opencode keeps its key as before), login variables do, nothing leaks`, async (t) => {
+  test(`team exec ${provider}: billing keys never reach the child (the opencode key included), login variables do, nothing leaks`, async (t) => {
     const f = await fixture(t);
     assert.equal(await runTeamExecCli({ provider, model: "model-x", cwd: f.root }, f.deps), 0, f.errors.join(""));
     assertProviderEnvShape(await readDump(f, provider), provider, f);

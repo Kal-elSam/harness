@@ -28,18 +28,19 @@ const NEEDED = {
 };
 const PROVIDER_HOME = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", pi: "PI_CODING_AGENT_DIR" };
 // Provider -> kinds in which its own API-credential variables could ever be carried, and whether that needs consent.
-// "required": stripped unless an authorization scoped to exactly that provider and kind is given (cursor, pi, gemini).
-// "not-required": kept as before because the owner decision did not cover it (opencode: Go plan key and Zen PAYG key share the name).
+// "required": stripped unless an authorization scoped to exactly that provider and kind is given (cursor, pi, gemini, opencode).
+// opencode additionally needs the authorization to name the tier ("go" or "zen"): the Go plan key and the Zen PAYG key share one name.
 const BILLING = {
   cursor: { keys: ["CURSOR_API_KEY", "CURSOR_API_ENDPOINT"], kinds: ["exec", "models", "usage", "auth-status", "probe"], consent: "required" },
-  opencode: { keys: ["OPENCODE_API_KEY"], kinds: ["exec", "models", "usage", "auth-status", "probe"], consent: "not-required" },
+  opencode: { keys: ["OPENCODE_API_KEY"], kinds: ["exec", "models", "usage", "auth-status", "probe"], consent: "required" },
   pi: { keys: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GOOGLE_API_KEY", "GEMINI_API_KEY"], kinds: ["exec", "review"], consent: "required" },
   gemini: { keys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"], kinds: ["exec"], consent: "required" }
 };
 const billingKeys = (provider, kind) => (BILLING[provider]?.kinds.includes(kind) ? BILLING[provider].keys : []);
-// Without any authorization only the consent-free provider keys survive.
-const optedIn = (provider, kind) => (BILLING[provider]?.consent === "not-required" ? billingKeys(provider, kind) : []);
-const authFor = (provider, kind) => ({ provider, kind, authorizedBy: "owner-test", reason: "controlled test" });
+// Without any authorization no provider key survives: a key in the environment is never consent.
+const optedIn = () => [];
+// An opencode authorization must name the tier; "zen" is the metered one.
+const authFor = (provider, kind, extra = {}) => ({ provider, kind, authorizedBy: "owner-test", reason: "controlled test", ...(provider === "opencode" ? { tier: "zen" } : {}), ...extra });
 const ALL_PROVIDERS = ["claude", "codex", "opencode", "pi", "cursor", "gemini", "generic"];
 const ALL_KINDS = ["exec", "review", "usage", "models", "auth-status", "login-status", "sandbox", "probe", "version"];
 const mixedEnv = () => ({
@@ -182,10 +183,11 @@ test("assertProviderEnv throws with variable names only, never values", () => {
       return true;
     });
   }
-  // A provider's own key is accepted only with an authorization for exactly that provider and kind (or, for opencode, as before).
+  // A provider's own key is accepted only with an authorization for exactly that provider and kind.
   assert.throws(() => assertProviderEnv({ provider: "cursor", kind: "exec", env: { CURSOR_API_KEY: CANARY } }), ProviderEnvPolicyError);
   assert.doesNotThrow(() => assertProviderEnv({ provider: "cursor", kind: "exec", env: { CURSOR_API_KEY: CANARY }, authorization: authFor("cursor", "exec") }));
-  assert.doesNotThrow(() => assertProviderEnv({ provider: "opencode", kind: "exec", env: { OPENCODE_API_KEY: CANARY } }));
+  assert.throws(() => assertProviderEnv({ provider: "opencode", kind: "exec", env: { OPENCODE_API_KEY: CANARY } }), ProviderEnvPolicyError);
+  assert.doesNotThrow(() => assertProviderEnv({ provider: "opencode", kind: "exec", env: { OPENCODE_API_KEY: CANARY }, authorization: authFor("opencode", "exec") }));
   assert.throws(() => assertProviderEnv({ provider: "codex", kind: "exec", env: { CURSOR_API_KEY: CANARY }, authorization: authFor("cursor", "exec") }), ProviderEnvPolicyError);
 });
 
@@ -290,14 +292,14 @@ test("fake binary end to end: minimal env, canary absent from stdout, stderr, er
 
 // ---- P1-C closure part C: consent model, modality, secrets and generic trust boundary ----
 
-const GATED = ["pi", "gemini", "cursor"];
+const GATED = ["pi", "gemini", "cursor", "opencode"];
 const KEYS_ENV = () => ({ ...NEEDED, ...Object.fromEntries(BILLING_SAMPLE.map((key) => [key, CANARY])) });
 
 for (const provider of ALL_PROVIDERS) {
   for (const kind of ALL_KINDS) {
     test(`consent ${provider}/${kind}: a key in the source env is never consent, an exact authorization is`, () => {
       const source = KEYS_ENV();
-      // 1. no authorization: only the consent-free keys (opencode) can survive.
+      // 1. no authorization: no provider key survives, whatever the environment holds.
       const without = buildProviderEnv({ provider, kind, sourceEnv: source });
       for (const key of BILLING_SAMPLE) assert.equal(Object.hasOwn(without, key), optedIn(provider, kind).includes(key), `${provider}/${kind} ${key} without authorization`);
       // 2. an authorization for exactly this provider and kind admits only that provider's own keys for that kind.
@@ -542,4 +544,178 @@ test("portableProviderEnvPolicy refuses the generic denylist provider and unknow
   assert.throws(() => portableProviderEnvPolicy("generic", "exec"), ProviderEnvPolicyError);
   assert.throws(() => portableProviderEnvPolicy("nope", "exec"), ProviderEnvPolicyError);
   assert.throws(() => portableProviderEnvPolicy("pi", "nope"), ProviderEnvPolicyError);
+});
+
+// ---- Security closure after P1-C: OPENCODE_API_KEY consent and tier, GH_TOKEN setup secret ----
+
+const OPENCODE_KINDS = ["exec", "models", "usage", "auth-status", "probe"];
+const opencodeSource = () => ({ ...NEEDED, OPENCODE_API_KEY: CANARY, GH_TOKEN: CANARY });
+
+test("opencode: OPENCODE_API_KEY is never consent; HOME and XDG keep opencode's own login store reachable", () => {
+  for (const kind of ALL_KINDS) {
+    const env = buildProviderEnv({ provider: "opencode", kind, sourceEnv: opencodeSource() });
+    assert.equal(Object.hasOwn(env, "OPENCODE_API_KEY"), false, `opencode/${kind}`);
+    // opencode's own login store is auth.json under HOME / XDG_DATA_HOME (opencode-usage.js readOpenCodeGoUsage): never stripped.
+    assert.equal(env.HOME, NEEDED.HOME, `opencode/${kind} HOME`);
+    assert.equal(env.XDG_DATA_HOME, NEEDED.XDG_DATA_HOME, `opencode/${kind} XDG_DATA_HOME`);
+    assert.equal(env.XDG_CONFIG_HOME, NEEDED.XDG_CONFIG_HOME, `opencode/${kind} XDG_CONFIG_HOME`);
+    assert.doesNotThrow(() => assertProviderEnv({ provider: "opencode", kind, env }));
+  }
+  const policy = providerEnvPolicy("opencode", "exec");
+  assert.equal(policy.authorizationRequired, true);
+  assert.equal(policy.authorized, false);
+  assert.equal(policy.modality, "none-verified");
+});
+
+test("opencode: an authorization must name the tier go or zen, and a tier alone is not consent", () => {
+  const bare = { provider: "opencode", kind: "exec", authorizedBy: "owner-test", reason: "controlled test" };
+  for (const bad of [bare, { ...bare, tier: "" }, { ...bare, tier: "free" }, { ...bare, tier: "ZEN" }, { ...bare, tier: 1 }, { ...bare, tier: ["go"] }]) {
+    assert.throws(() => buildProviderEnv({ provider: "opencode", kind: "exec", sourceEnv: opencodeSource(), authorization: bad }), (error) => {
+      assert.ok(error instanceof ProviderEnvPolicyError);
+      assert.equal(error.code, "provider_env_authorization_invalid");
+      assert.doesNotMatch(`${error.message}${JSON.stringify(error)}`, new RegExp(CANARY));
+      return true;
+    }, JSON.stringify(bad));
+    assert.throws(() => createProviderSpawn({ provider: "opencode", kind: "exec", authorization: bad }), ProviderEnvPolicyError);
+  }
+  for (const tier of ["go", "zen"]) {
+    const env = buildProviderEnv({ provider: "opencode", kind: "exec", sourceEnv: opencodeSource(), authorization: { ...bare, tier } });
+    assert.equal(env.OPENCODE_API_KEY, CANARY, tier);
+  }
+  // a tier on another provider's authorization is ignored and admits nothing for opencode
+  assert.equal(Object.hasOwn(buildProviderEnv({ provider: "opencode", kind: "exec", sourceEnv: opencodeSource(), authorization: authFor("pi", "exec", { tier: "zen" }) }), "OPENCODE_API_KEY"), false);
+});
+
+test("opencode: authorization is scoped to provider and kind; keep and extraEnv cannot carry the key around it", () => {
+  for (const kind of OPENCODE_KINDS) {
+    for (const other of ALL_KINDS) {
+      const env = buildProviderEnv({ provider: "opencode", kind: other, sourceEnv: opencodeSource(), authorization: authFor("opencode", kind) });
+      assert.equal(Object.hasOwn(env, "OPENCODE_API_KEY"), kind === other, `auth ${kind} launching ${other}`);
+    }
+  }
+  for (const provider of ["claude", "codex", "pi", "cursor", "gemini", "generic"]) {
+    assert.equal(Object.hasOwn(buildProviderEnv({ provider, kind: "exec", sourceEnv: opencodeSource(), authorization: authFor("opencode", "exec") }), "OPENCODE_API_KEY"), false, provider);
+  }
+  assert.throws(() => buildProviderEnv({ provider: "opencode", kind: "exec", sourceEnv: opencodeSource(), keep: ["OPENCODE_API_KEY"] }), ProviderEnvPolicyError);
+  const spawn = createProviderSpawn({ provider: "opencode", kind: "exec", spawnImpl: () => { throw new Error("must not start"); }, extraEnv: { OPENCODE_API_KEY: CANARY } });
+  assert.throws(() => spawn("opencode", [], { env: { PATH: "/bin" } }), ProviderEnvPolicyError);
+});
+
+test("opencode modality: zen is metered api-key-authorized, go stays none-verified because the key cannot prove the tier", () => {
+  const authorization = (tier) => authFor("opencode", "exec", { tier });
+  const modalityOf = (tier) => {
+    const env = buildProviderEnv({ provider: "opencode", kind: "exec", sourceEnv: opencodeSource(), authorization: authorization(tier) });
+    return describeProviderEnv({ provider: "opencode", kind: "exec", env, authorization: authorization(tier) });
+  };
+  const zen = modalityOf("zen");
+  assert.equal(zen.modality, "api-key-authorized");
+  assert.deepEqual(zen.authorization, { provider: "opencode", kind: "exec", authorizedBy: "owner-test", variables: ["OPENCODE_API_KEY"], tier: "zen", tierVerified: false, consumption: "metered" });
+  const go = modalityOf("go");
+  assert.equal(go.modality, "none-verified");
+  assert.deepEqual(go.authorization, { provider: "opencode", kind: "exec", authorizedBy: "owner-test", variables: ["OPENCODE_API_KEY"], tier: "go", tierVerified: false, consumption: "unverified" });
+  assert.equal(providerEnvPolicy("opencode", "exec", { authorization: authorization("zen") }).modality, "api-key-authorized");
+  assert.equal(providerEnvPolicy("opencode", "exec", { authorization: authorization("go") }).modality, "none-verified");
+  // names only: neither the value nor the reason text is ever recorded; with no key in the env nothing is "used"
+  assert.doesNotMatch(JSON.stringify([zen, go]), new RegExp(CANARY));
+  const quiet = describeProviderEnv({ provider: "opencode", kind: "exec", env: NEEDED, authorization: authorization("zen") });
+  assert.equal(quiet.modality, "none-verified");
+  assert.equal(Object.hasOwn(quiet, "authorization"), false);
+  // the tier is never inferred from the presence of the key
+  const unauthorized = describeProviderEnv({ provider: "opencode", kind: "exec", env: buildProviderEnv({ provider: "opencode", kind: "exec", sourceEnv: opencodeSource() }) });
+  assert.equal(unauthorized.modality, "none-verified");
+  assert.equal(Object.hasOwn(unauthorized, "authorization"), false);
+});
+
+const AMBIENT_TOKENS = ["GH_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN"];
+const SETUP = { name: "GH_TOKEN", operation: "private-marketplace-clone", reason: `private marketplace clone ${CANARY}-reason` };
+
+for (const provider of ALL_PROVIDERS.filter((name) => name !== "generic")) {
+  for (const kind of ALL_KINDS) {
+    test(`GH_TOKEN ${provider}/${kind}: GH_TOKEN, GITHUB_TOKEN and NPM_TOKEN never reach a provider process, whatever keep, extraEnv or setupSecret say`, () => {
+      const source = { ...NEEDED, ...Object.fromEntries(AMBIENT_TOKENS.map((key) => [key, CANARY])) };
+      const env = buildProviderEnv({ provider, kind, sourceEnv: source });
+      for (const key of AMBIENT_TOKENS) assert.equal(Object.hasOwn(env, key), false, `${key} stripped`);
+      for (const key of AMBIENT_TOKENS) {
+        assert.throws(() => buildProviderEnv({ provider, kind, sourceEnv: source, keep: [key] }), (error) => {
+          assert.ok(error instanceof ProviderEnvPolicyError);
+          assert.deepEqual([...error.variables], [key]);
+          assert.doesNotMatch(`${error.message}${JSON.stringify(error)}${error.stack}`, new RegExp(CANARY));
+          return true;
+        }, `${key} keep`);
+        const calls = [];
+        const spawn = createProviderSpawn({ provider, kind, spawnImpl: (c, a, o) => { calls.push(o); return {}; }, extraEnv: { [key]: CANARY } });
+        assert.throws(() => spawn("x", [], { env: { PATH: "/bin" } }), ProviderEnvPolicyError, `${key} extraEnv`);
+        assert.equal(calls.length, 0, `${key} extraEnv: nothing was spawned`);
+        assert.throws(() => assertProviderEnv({ provider, kind, env: { PATH: "/bin", [key]: CANARY } }), ProviderEnvPolicyError, `${key} assert`);
+      }
+      // a setupSecret is for provider generic only: a provider launch that asks for it is refused, nothing is built
+      assert.throws(() => buildProviderEnv({ provider, kind, sourceEnv: source, setupSecret: SETUP }), (error) => {
+        assert.ok(error instanceof ProviderEnvPolicyError);
+        assert.equal(error.code, "provider_env_setup_secret_refused");
+        assert.doesNotMatch(`${error.message}${JSON.stringify(error)}${error.stack}`, new RegExp(CANARY));
+        return true;
+      });
+      assert.throws(() => createProviderSpawn({ provider, kind, setupSecret: SETUP }), ProviderEnvPolicyError);
+    });
+  }
+}
+
+test("GH_TOKEN setupSecret: only generic/probe in denylist mode for the private marketplace clone, GH_TOKEN alone", () => {
+  const source = { ...NEEDED, GH_TOKEN: CANARY, GITHUB_TOKEN: CANARY, NPM_TOKEN: CANARY, [OAUTH]: CANARY, OPENAI_API_KEY: CANARY, SSH_AUTH_SOCK: "/s" };
+  const base = { provider: "generic", kind: "probe", sourceEnv: source, denylistReason: "claude plugin management needs the git, ssh and proxy environment" };
+  // without the setupSecret nothing changes: GH_TOKEN is stripped
+  assert.equal(Object.hasOwn(buildProviderEnv(base), "GH_TOKEN"), false);
+  const env = buildProviderEnv({ ...base, setupSecret: SETUP });
+  assert.equal(env.GH_TOKEN, CANARY);
+  for (const key of ["GITHUB_TOKEN", "NPM_TOKEN", OAUTH, "OPENAI_API_KEY", "SSH_AUTH_SOCK"]) assert.equal(Object.hasOwn(env, key), false, key);
+  assert.doesNotThrow(() => assertProviderEnv({ provider: "generic", kind: "probe", env, setupSecret: SETUP, denylistReason: base.denylistReason }));
+  // the boundary re-checks: the same env without the setupSecret is refused
+  assert.throws(() => assertProviderEnv({ provider: "generic", kind: "probe", env }), ProviderEnvPolicyError);
+  // generic keep cannot name an ambient token any more: the setupSecret is the only way
+  for (const key of AMBIENT_TOKENS) assert.throws(() => buildProviderEnv({ ...base, keep: [key] }), ProviderEnvPolicyError, key);
+  // refused scopes: other kind, allowlist mode, other operation, other name, malformed
+  for (const [overrides, code] of [
+    [{ kind: "exec", setupSecret: SETUP }, "provider_env_setup_secret_refused"],
+    [{ kind: "exec", denylistReason: undefined, setupSecret: SETUP }, "provider_env_setup_secret_refused"],
+    [{ denylistReason: undefined, setupSecret: SETUP }, "provider_env_setup_secret_refused"],
+    [{ setupSecret: { ...SETUP, operation: "anything-else" } }, "provider_env_setup_secret_refused"],
+    [{ setupSecret: { ...SETUP, name: "GITHUB_TOKEN" } }, "provider_env_setup_secret_refused"],
+    [{ setupSecret: { ...SETUP, name: "NPM_TOKEN" } }, "provider_env_setup_secret_refused"],
+    [{ setupSecret: { ...SETUP, name: "gh_token" } }, "provider_env_setup_secret_refused"],
+    [{ setupSecret: { name: "GH_TOKEN", operation: SETUP.operation } }, "provider_env_setup_secret_invalid"],
+    [{ setupSecret: { ...SETUP, reason: " " } }, "provider_env_setup_secret_invalid"],
+    [{ setupSecret: "GH_TOKEN" }, "provider_env_setup_secret_invalid"],
+    [{ setupSecret: ["GH_TOKEN"] }, "provider_env_setup_secret_invalid"]
+  ]) {
+    assert.throws(() => buildProviderEnv({ ...base, ...overrides }), (error) => {
+      assert.ok(error instanceof ProviderEnvPolicyError);
+      assert.equal(error.code, code, JSON.stringify(overrides));
+      assert.doesNotMatch(`${error.message}${JSON.stringify(error)}${error.stack}`, new RegExp(CANARY));
+      return true;
+    }, JSON.stringify(overrides));
+  }
+});
+
+test("GH_TOKEN setupSecret: the record carries names only (name and operation), never the value or the reason", () => {
+  const records = [];
+  const seen = [];
+  const spawn = createProviderSpawn({
+    provider: "generic", kind: "probe", spawnImpl: (c, a, o) => { seen.push(o.env); return {}; }, denylistReason: "claude plugin management",
+    setupSecret: SETUP, onRecord: (record) => records.push(record)
+  });
+  spawn("claude", ["plugin", "marketplace", "add", "x"], { env: { ...NEEDED, GH_TOKEN: CANARY, GITHUB_TOKEN: CANARY } });
+  assert.equal(seen[0].GH_TOKEN, CANARY);
+  assert.equal(Object.hasOwn(seen[0], "GITHUB_TOKEN"), false);
+  assert.deepEqual(records[0].setupSecret, { name: "GH_TOKEN", operation: "private-marketplace-clone" });
+  assert.ok(records[0].variables.includes("GH_TOKEN"));
+  assert.doesNotMatch(JSON.stringify(records), new RegExp(CANARY), "neither the value nor the reason text is recorded");
+  // no GH_TOKEN in the source: nothing was admitted, nothing is recorded
+  const quiet = [];
+  createProviderSpawn({ provider: "generic", kind: "probe", spawnImpl: () => ({}), denylistReason: "r", setupSecret: SETUP, onRecord: (r) => quiet.push(r) })("claude", [], { env: NEEDED });
+  assert.equal(Object.hasOwn(quiet[0], "setupSecret"), false);
+  // a launch without the setupSecret never mentions one
+  const none = [];
+  createProviderSpawn({ provider: "generic", kind: "probe", spawnImpl: () => ({}), denylistReason: "r", onRecord: (r) => none.push(r) })("claude", [], { env: { ...NEEDED, GH_TOKEN: CANARY } });
+  assert.equal(Object.hasOwn(none[0], "setupSecret"), false);
+  assert.equal(none[0].variables.includes("GH_TOKEN"), false);
 });

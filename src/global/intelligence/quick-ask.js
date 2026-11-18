@@ -52,7 +52,8 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 // tokens) that have nothing to do with the question being asked. Every provider's environment is now decided once by the
 // canonical policy (runtime/provider-env.js) at the exact point of the spawn: claude and codex run on the subscription login
 // only, cursor's CURSOR_API_KEY/CURSOR_API_ENDPOINT are disabled by default (explicit authorization required, none given here) and
-// opencode keeps OPENCODE_API_KEY as before (its entitlement is unverified).
+// opencode's OPENCODE_API_KEY is disabled too (one key serves the Go plan and Zen pay as you go; an authorization must name the tier and none is
+// given here): opencode runs on its own login store, which HOME and XDG_* keep reachable.
 // `askProvider` wraps the injected spawn once per provider, so even a raw sourceEnv with billing variables cannot reach a child.
 const askSpawn = (provider, spawn, extraEnv) => createProviderSpawn({ provider, kind: "exec", spawnImpl: spawn, extraEnv });
 

@@ -138,10 +138,10 @@ function filesUnder(dir, skip, out = []) {
   return out;
 }
 
-// Provider keys that survive with no authorization (provider-env.js header): only opencode, kept as before. cursor's key and
-// endpoint are billing credentials that need an explicit authorization no probe passes, so no cursor probe carries them.
+// Provider keys that survive with no authorization (provider-env.js header): none. cursor's key and endpoint and opencode's key
+// are billing credentials that need an explicit authorization no probe passes, so no probe carries them.
 const CURSOR_OPT_IN = [];
-const OPENCODE_OPT_IN = ["OPENCODE_API_KEY"];
+const OPENCODE_OPT_IN = [];
 
 const PROBES = [
   { id: "claude-usage", file: "src/global/observability/claude-usage.js", fn: "readClaudeUsage", binary: "claude", provider: "claude", optIn: [], tokenKept: true,

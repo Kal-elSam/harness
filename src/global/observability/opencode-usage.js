@@ -120,7 +120,7 @@ export function parseOpenCodeStats(text) {
 function readStats({ spawn = defaultSpawn, env, timeoutMs = STATS_TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
     let child;
-    // Launch boundary: opencode/usage allowlist over env (default: a copy of process.env); OPENCODE_API_KEY is opencode's own opt-in.
+    // Launch boundary: opencode/usage allowlist over env (default: a copy of process.env); OPENCODE_API_KEY is stripped (it needs an authorization naming the tier, none here); the login store under HOME/XDG stays reachable.
     try { child = createProviderSpawn({ provider: "opencode", kind: "usage", spawnImpl: spawn })("opencode", ["stats", "--days", "7", "--models"], { env, stdio: ["ignore", "pipe", "pipe"] }); }
     catch { resolve(unknown("OpenCode stats unavailable", "opencode stats --days 7 --models")); return; }
     let output = "";

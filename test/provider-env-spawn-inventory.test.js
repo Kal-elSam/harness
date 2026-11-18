@@ -142,6 +142,19 @@ export function entryProblems(entry, { providers, kinds }) {
 
 const entries = PROVIDER_ENV_MANIFEST;
 const byFile = new Map(entries.map((entry) => [entry.file, entry]));
+
+test("the router plugin test script is an adopted claude/version entry that imports the launch boundary itself", () => {
+  const entry = byFile.get("scripts/run-router-plugin-test.mjs");
+  assert.ok(entry, "scripts/run-router-plugin-test.mjs is missing from the manifest");
+  assert.equal(entry.category, "provider-real");
+  assert.equal(entry.status, "adopted");
+  assert.equal(entry.provider, "claude");
+  assert.equal(entry.kind, "version");
+  assert.ok(importsDirectly(entry.file) && /\bcreateProviderSpawn\s*\(/.test(read(entry.file)));
+  const code = read(entry.file).replace(/^\s*\/\/.*$/gm, "");
+  assert.equal(code.match(/process\.env\b/g).length, 1, "the only process.env is the default source the policy rebuilds from");
+  assert.match(code, /sourceEnv\s*=\s*process\.env/);
+});
 const pendingEntries = entries.filter((entry) => entry.status === "pending-adoption");
 const shapeContext = { providers: new Set([...PROVIDER_ENV_PROVIDERS, "routed"]), kinds: new Set(PROVIDER_ENV_KINDS) };
 
@@ -274,10 +287,11 @@ test("adopted spawn sites keep no private environment or billing list", () => {
 
 // Notes, not gates: places outside the scanned roots that can start a provider. They print so the owner sees them; package.json
 // scripts are a gate because a new one that runs a provider CLI needs a classification decision.
-const PACKAGE_SCRIPT_PROVIDER_NOTES = {
-  "test:router-plugin": "claude plugin test validates the router plugin locally: no model run, no billing route; a developer-run script, never started by kairo"
-};
-test("package.json scripts run a provider CLI only when noted with a reason", () => {
+// No package.json script may run a provider CLI directly any more: test:router-plugin used to (with the caller's whole environment)
+// and now runs scripts/run-router-plugin-test.mjs, an adopted provider-real manifest entry that launches claude through
+// createProviderSpawn. The noted exception is gone; a script that runs a provider CLI again needs a decision recorded here.
+const PACKAGE_SCRIPT_PROVIDER_NOTES = {};
+test("package.json scripts run a provider CLI only when noted with a reason (none is noted: test:router-plugin is adopted)", () => {
   const scripts = JSON.parse(read("package.json")).scripts ?? {};
   const providerScripts = Object.entries(scripts).filter(([, command]) => invokesProviderBinary(`#!/bin/sh\n${command}`, "script.sh")).map(([name]) => name);
   assert.deepEqual(providerScripts.filter((name) => !PACKAGE_SCRIPT_PROVIDER_NOTES[name]), [], "a package.json script runs a provider CLI: classify it, note it here with a reason, or route it through kairo");

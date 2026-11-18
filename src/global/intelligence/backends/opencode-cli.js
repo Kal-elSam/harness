@@ -45,6 +45,7 @@ export function runOpencodeJson({
 
   return new Promise((resolve, reject) => {
     // Launch boundary: opencode's env is rebuilt from `env` (default process.env) through the canonical policy and asserted.
+    // OPENCODE_API_KEY is stripped (no authorization naming the tier is passed); the CLI uses its own login store under HOME/XDG.
     const child = createProviderSpawn({ provider: "opencode", kind: "exec", spawnImpl })(EXECUTABLE, args, {
       cwd,
       env,

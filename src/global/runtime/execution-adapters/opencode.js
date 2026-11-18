@@ -60,8 +60,10 @@ function buildOpencodeLaunch({ task, cwd, model, permissions = [], env = process
   }
   if (model) args.push("--model", model);
   args.push(task);
-  // OPENCODE_API_KEY (Go plan key and Zen PAYG key share one name, so it is unverified as a subscription credential) is kept as before
-  // by provider-env.js, which reports modality "none-verified"; nothing else billing survives.
+  // OPENCODE_API_KEY (Go plan key and Zen PAYG key share one name, so it cannot prove a subscription) is stripped like every other
+  // billing variable: it passes only with an explicit authorization naming the tier (provider-env.js), and this launch passes none.
+  // opencode keeps working on its own login store (auth.json under HOME / XDG_DATA_HOME), which the allowlist never blocks. The
+  // adapter shares one id for Go and Zen, and the tier is never inferred from the key or from the model ref here.
   return { command: EXECUTABLE, args, cwd, env: assertProviderEnv({ provider: "opencode", kind: "exec", env: buildProviderEnv({ provider: "opencode", kind: "exec", sourceEnv: env }) }) };
 }
 

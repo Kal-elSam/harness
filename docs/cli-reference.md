@@ -1104,13 +1104,26 @@ result safely (`describeProviderEnv`: variable names only, never values).
   every secret-bearing name (see "Trust boundaries of generic commands"); a caller
   that needs one names it in `keep`, with a reason in the code.
 - Billing credentials need consent. The provider-owned API-key variables of `pi`,
-  `gemini` and `cursor` are never passed because they exist in the environment: a
-  key found in `process.env` is not consent. They pass only with an explicit
-  authorization object `{ provider, kind, authorizedBy, reason }` given by the
-  caller, scoped to exactly that provider and kind (an authorization for `pi` /
-  `exec` admits neither `gemini` nor `pi` / `review`). `keep` and `extraEnv` cannot
-  carry them around the check. No call site passes an authorization today, so these
-  providers run without their API keys.
+  `gemini`, `cursor` and `opencode` are never passed because they exist in the
+  environment: a key found in `process.env` is not consent. They pass only with an
+  explicit authorization object `{ provider, kind, authorizedBy, reason }` given by
+  the caller, scoped to exactly that provider and kind (an authorization for `pi` /
+  `exec` admits neither `gemini` nor `pi` / `review`). For `opencode` the
+  authorization must also name the `tier`, `"go"` or `"zen"`. `keep` and `extraEnv`
+  cannot carry them around the check. No call site passes an authorization today, so
+  these providers run without their API keys (opencode runs on its own login store).
+- Source-host and registry tokens (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
+  `GITHUB_ENTERPRISE_TOKEN`, `NPM_TOKEN`, `NODE_AUTH_TOKEN`) never reach a provider
+  process, whatever `keep`, `extraEnv` or the caller environment say: `keep` naming
+  one is refused and `assertProviderEnv` refuses one in the launch environment. The
+  only door is `setupSecret: { name, operation, reason }`, for an explicit, bounded
+  private-setup operation. It is accepted only for provider `generic`, kind `probe`,
+  in denylist mode, for the operation `private-marketplace-clone` and only for
+  `GH_TOKEN` (the allow table `SETUP_SECRET_OPERATIONS` in `provider-env.js`);
+  anything else throws and nothing is launched. The safe record names only the
+  variable and the operation. Today no call site passes one: the setup router
+  install (`team/setup-bootstrap.js`) has no private-token flow and keeps `GH_TOKEN`
+  stripped. The single place to enable it is its `createProviderSpawnSync` call.
 
 ### Authentication contract per provider
 
@@ -1119,7 +1132,7 @@ result safely (`describeProviderEnv`: variable names only, never values).
 | `claude` | subscription login only | `CLAUDE_CONFIG_DIR`; `CLAUDE_CODE_OAUTH_TOKEN` (the subscription token of `claude setup-token`, a secret) for `exec`, `auth-status`, `usage` and `probe` only. No `ANTHROPIC_*`, `CLAUDE_CODE_USE_*` or cloud-routing variable. |
 | `codex` | ChatGPT subscription login only | `CODEX_HOME`. No `OPENAI_*`, `AZURE_OPENAI_*`, `CODEX_API_*` or access-token variable. |
 | `cursor` | its own login session (config home through `HOME` / `XDG_*`, macOS Keychain). `CURSOR_API_KEY` / `CURSOR_API_ENDPOINT` are disabled by default for automatic launches while their billing mode is unverified | the two variables only with an authorization for exactly `cursor` and the kind (`exec`, `models`, `usage`, `auth-status`, `probe`). `login-status`, `version` and `sandbox` never carry them. |
-| `opencode` | its own login, `OPENCODE_API_KEY` | the key, for `exec`, `models`, `usage`, `auth-status` and `probe`, as before: the same variable keys the OpenCode Go plan and OpenCode Zen (pay as you go), so its entitlement is unverified (modality `none-verified`). Pending an owner decision. |
+| `opencode` | its own login store (`auth.json` under `HOME` / `XDG_DATA_HOME`, never blocked). `OPENCODE_API_KEY` is disabled by default: one variable keys both the OpenCode Go plan and OpenCode Zen (pay as you go) and the key cannot tell which tier serves a request | the key only with an authorization for exactly `opencode`, the kind (`exec`, `models`, `usage`, `auth-status`, `probe`) and a `tier` (`go` or `zen`, never inferred). A `zen` key reports modality `api-key-authorized` (metered); a `go` key reports `none-verified` because nothing proves a given key is a Go key, so unattended metered consumption stays blocked. The record adds `tier`, `tierVerified: false` and `consumption` (`metered` or `unverified`). |
 | `pi` | provider API keys, pay-per-token by nature (flagged `payPerTokenByNature`). No subscription or OAuth login path is verified in this repository | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `GOOGLE_API_KEY`, `GEMINI_API_KEY` only with an authorization for exactly `pi` and `exec` or `review`; `PI_CODING_AGENT_DIR` always. |
 | `gemini` | provider API keys, pay-per-token by nature. No subscription or OAuth login path is verified in this repository | `GEMINI_API_KEY`, `GOOGLE_API_KEY` only with an authorization for exactly `gemini` and `exec`; only `HOME` / `XDG_*` otherwise. |
 | `generic` | none | denylist mode only, with a written reason; every billing variable is removed. |
@@ -1138,7 +1151,7 @@ provider's login; it does not say the session is valid), `api-key-authorized` (a
 authorized billing key is present; the record adds `authorization` with provider,
 kind, `authorizedBy` and the variable names, never the reason or a value) or
 `none-verified` (no verified subscription route: `pi`, `gemini`, `opencode`,
-`generic`). Unverified never counts as verified. A future explicit setting plugs in
+`generic`, and an authorized opencode `go` key). Unverified never counts as verified. A future explicit setting plugs in
 at a call site by passing the authorization object to `createProviderSpawn`,
 `spawnProvider`, `buildProviderEnv` or `assertProviderEnv`; no user-facing setting
 exists yet.
@@ -1156,14 +1169,29 @@ or `CREDENTIALS`):
 | Caller | Commands it can run | Secrets kept (explicit `keep`) and why |
 | --- | --- | --- |
 | `kairo continue` (`session/continue.js`) | the user's own host session: `claude`, `codex` | `SSH_AUTH_SOCK`, `SSH_AGENT_PID` (the session runs git over ssh for the user); `CLAUDE_CODE_OAUTH_TOKEN` only when the host is `claude`. `GH_TOKEN` and `GITHUB_TOKEN` are not kept. |
-| setup router install (`team/setup-bootstrap.js`) | `claude plugin marketplace add`, `claude plugin install` | `SSH_AUTH_SOCK`, `SSH_AGENT_PID` (the plugin repository is cloned over git/ssh). Never the token: plugin management is not a model run. |
+| setup router install (`team/setup-bootstrap.js`) | `claude plugin marketplace add`, `claude plugin install` | `SSH_AUTH_SOCK`, `SSH_AGENT_PID` (the plugin repository is cloned over git/ssh). Never the token: plugin management is not a model run. `GH_TOKEN` stays stripped; a private marketplace would need an explicit `setupSecret` for `private-marketplace-clone` here and none exists today. |
 | KairoBench (`intelligence/kairobench-runner.js`) | verification commands chosen by a benchmark task | none: a task-chosen command is untrusted input. |
 | `cli-probe.js` (not a provider binary) | `sysctl`, `git`, `graphify`, `hermes`, `gentle-ai`, `which` | none: probes only read versions and status. |
 
 Behavior change to know: a generic command no longer inherits `GH_TOKEN`,
 `GITHUB_TOKEN`, `NPM_TOKEN`, `AWS_*`, the ssh agent or the Claude subscription token
-unless the table above keeps it. A private plugin marketplace that authenticates
-through a token variable would need that variable added to the setup `keep` list.
+unless the table above keeps it. `keep` can no longer name `GH_TOKEN`, `GITHUB_TOKEN`,
+`NPM_TOKEN` and the other source-host or registry tokens: a private plugin marketplace
+that authenticates through `GH_TOKEN` needs an explicit `setupSecret` (see "What is
+enforced"), not a `keep` entry.
+
+### Router plugin test (`npm run test:router-plugin`)
+
+The script runs `scripts/run-router-plugin-test.mjs`, which launches
+`claude plugin test integrations/claude-code/kairo-router` through
+`createProviderSpawn` (provider `claude`, kind `version`, the least privileged
+kind). The child no longer receives the caller's whole environment: only the
+baseline variables and `CLAUDE_CONFIG_DIR`, with no API key, no token and no
+subscription token. The exit code and the output of `claude plugin test` pass
+through unchanged; `--print-env` also prints the safe record (names only) to
+stderr. `test/provider-env-router-plugin.test.js` checks it with a fake `claude`. No
+real `claude plugin test` was run to prove it needs no login; if it ever does,
+change the kind in the script on purpose.
 
 ### Pi minion template (portable policy)
 
@@ -1476,6 +1504,7 @@ kairo intelligence models
 kairo intelligence context --json
 kairo intelligence route --task "explain architecture"
 kairo intelligence ask --prompt "Summarize project risks" --json
+kairo intelligence aptitude-plan [--json] [--roles A,B] [--authorization request|request-stage-2]   # dry run, never invokes a model
 kairo aa-key status [--json]               # Artificial Analysis key: source and whether set; never the key
 printf '%s\n' "$KEY" | kairo aa-key set   # add or replace; reads stdin or a hidden prompt, never an argument
 kairo aa-key check [--json]                # the only command that calls the network; explains each failure
