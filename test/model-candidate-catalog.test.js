@@ -478,11 +478,14 @@ test("INTEGRATION: feeding the Recommendation Pool into buildAiTeam as its `mode
   // The older opus-4-6 scores higher; lifecycle no longer hides it.
   // S21 keeps frontier models off cell leads; this fixture pins lifecycle filtering, so it uses a registry without that restriction.
   const mechanics = { roleCatalog: { registry: Object.fromEntries(Object.entries(ROLE_REGISTRY).map(([role, entry]) => [role, { ...entry, cellLead: false }])) } };
-  const teamFromRawScored = buildAiTeam(scoredAll, eligibility, undefined, undefined, mechanics);
+  // T38: two Claude models hold at most four roles under the hard cap, and the composition search keeps the most critical seats;
+  // the lifecycle assertion is about the Technical Lead, so only that role is built.
+  const techLeadOnly = { "Technical Lead": ROLE_REGISTRY["Technical Lead"].capabilities };
+  const teamFromRawScored = buildAiTeam(scoredAll, eligibility, undefined, techLeadOnly, mechanics);
   assert.equal(teamFromRawScored.find((t) => t.role === "Technical Lead").primary.modelId, "claude-opus-4-6");
 
   // The Recommendation Pool keeps it: the newer generation gets no automatic priority.
-  const teamFromPool = buildAiTeam(recommendationPool, eligibility, undefined, undefined, mechanics);
+  const teamFromPool = buildAiTeam(recommendationPool, eligibility, undefined, techLeadOnly, mechanics);
   assert.equal(teamFromPool.find((t) => t.role === "Technical Lead").primary.modelId, "claude-opus-4-6");
 });
 

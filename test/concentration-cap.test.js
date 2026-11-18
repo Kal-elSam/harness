@@ -46,9 +46,13 @@ test('only-qualified model never exceeds the cap: the roles beyond it are incomp
     eligibility: { codex: { ok: true } } }, { model: row('only', 90) });
   const sole = mixed.projectTeam.filter(entry => entry.model?.modelId === 'only');
   // Hard cap (L126): the sole qualified coding model holds at most two roles; the other coding roles stay incomplete.
+  // T38: the two seats it holds are the most critical of the contested set (Architect: demanding tier, high risk, two roles of
+  // the team depend on it; Refactorer: writes the project and depends on that plan), chosen by the composition search and not by
+  // the greedy order; Explorer (light, low risk, nothing depends on it) is the first seat left incomplete.
   assert.equal(sole.length, 2);
+  assert.deepEqual(sole.map(entry => entry.role).sort(), ['Architect', 'Refactorer']);
   const incomplete = mixed.projectTeam.filter(entry => !entry.model);
-  assert.deepEqual(incomplete.map(entry => entry.role), ['Debugger (fix)', 'Test Author', 'Docs Writer', 'Refactorer']);
+  assert.deepEqual(incomplete.map(entry => entry.role), ['Explorer', 'Debugger (fix)', 'Test Author', 'Docs Writer']);
   for (const entry of incomplete) {
     assert.match(entry.reason, /Strict model cap \(2\)/);
     assert.doesNotMatch(entry.reason, /only qualified|exceeded|exception/i);

@@ -203,7 +203,9 @@ test("buildAiTeam names a real primary and eligible fallback for each of the six
     [{ adapterId: "claude", models: [{ id: "model-a" }] }, { adapterId: "codex", models: [{ id: "model-b" }] }], aa
   );
   const eligibility = { claude: { ok: true }, codex: { ok: true } };
-  const team = buildAiTeam(scored, eligibility);
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const team = buildAiTeam(scored, eligibility, null, onlyRoles("Explorer"));
   const explorer = team.find((t) => t.role === "Explorer");
   assert.equal(explorer.primary.adapterId, "claude");
   assert.equal(explorer.primary.available, true);
@@ -263,10 +265,13 @@ test("buildAiTeam keeps capability tiebreaks within absolute demand tiers", () =
   // L126 re-pin: one model per provider and the hard cap of two roles each seat at most six of the eight roles; the old
   // seats gave claude four roles and opencode-go three. Reviewer (independent of the Builder's provider) and Test Designer
   // stay incomplete because the other two models are full.
+  // T38 re-pin: the composition search decides which two seats stay incomplete. Test Designer (standard tier, quality requirement)
+  // outranks Explorer and Test Runner (light, nothing the Builders depend on); Explorer and Test Runner tie on criticality and the
+  // search ends on aptitude, then price, then a stable key, so Explorer keeps the seat on the capability leader.
   assert.deepEqual(Object.fromEntries(team.map(entry => [entry.role, entry.primary?.adapterId])), {
     Explorer: "codex", Architect: "claude", Builder: "opencode-go",
-    "Debugger (fix)": "opencode-go", "Test Runner": "codex", Reviewer: undefined,
-    "Debugger (diagnosis)": "claude", "Test Designer": undefined
+    "Debugger (fix)": "opencode-go", "Test Runner": undefined, Reviewer: undefined,
+    "Debugger (diagnosis)": "claude", "Test Designer": "codex"
   });
   assert.match(byRole["Explorer"].reason, /\S/);
 
@@ -346,7 +351,9 @@ test("buildAiTeam preserves demanding classes before the soft provider cap and d
     { adapterId: "claude", models: [{ id: "claude-a" }, { id: "claude-b" }] },
     { adapterId: "codex", models: [{ id: "codex-model" }] }
   ], aa);
-  const team = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } });
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const team = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } }, null, onlyRoles("Explorer", "Architect", "Builder", "Debugger (fix)", "Test Runner", "Reviewer"));
   const byRole = Object.fromEntries(team.map((t) => [t.role, t]));
 
   // Explorer/Architect/Builder: Claude covers these first (real capability
@@ -618,11 +625,13 @@ test("buildEfficientTeam applies absolute demand floors and coordinates equal-co
   const team = buildEfficientTeam(scored, { claude: { ok: true }, codex: { ok: true } });
   // Both models now clear the absolute floors; concentration breaks cost ties.
   // L126 re-pin: two models hold at most four of the eight roles under the hard cap of two.
-  // The Reviewer must differ from the Builder's provider and the only other model is full, so it stays incomplete.
+  // T38 re-pin: the composition search seats the four most critical coverable roles. The Reviewer (independent of the Builder's
+  // provider) and Debugger (diagnosis) (read by Debugger (fix)) cover more criticality than Explorer and Test Runner (light, low
+  // risk, nothing depends on them), so those two stay incomplete together with Debugger (fix) and Test Designer.
   assert.deepEqual(Object.fromEntries(team.map(entry => [entry.role, entry.primary?.adapterId])), {
-    Explorer: "claude", Architect: "codex", Builder: "claude",
-    "Debugger (fix)": undefined, "Test Runner": "codex", Reviewer: undefined,
-    "Debugger (diagnosis)": undefined, "Test Designer": undefined
+    Explorer: undefined, Architect: "claude", Builder: "claude",
+    "Debugger (fix)": undefined, "Test Runner": undefined, Reviewer: "codex",
+    "Debugger (diagnosis)": "codex", "Test Designer": undefined
   });
 
 });
@@ -723,7 +732,9 @@ test("buildEfficientTeam prefers a real, meaningfully cheaper near-equivalent ov
   // Checked on Explorer — the first role assigned in this fixture (Kimi
   // also clears the intelligence floor here), so the portfolio's own
   // 2-role concentration limit can't yet have contaminated the result.
-  const team = buildEfficientTeam(scored, { claude: { ok: true }, "opencode-go": { ok: true } });
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const team = buildEfficientTeam(scored, { claude: { ok: true }, "opencode-go": { ok: true } }, null, { roleCapabilities: onlyRoles("Explorer") });
   const explorer = team.find((t) => t.role === "Explorer");
   assert.equal(explorer.primary.adapterId, "opencode-go", "the cheaper, near-equivalent real option should win over the raw leader");
   assert.match(explorer.reason, /lower real full input\+output price/);
@@ -784,7 +795,9 @@ test("buildAiTeam falls back to usage-based diversity when near-equivalent alter
   );
   // Neither model reports a real price — must not crash or fabricate a
   // preference; behavior should match the pre-existing usage-based tiebreak.
-  const team = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } });
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const team = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } }, null, onlyRoles("Test Runner"));
   const tester = team.find((t) => t.role === "Test Runner");
   assert.ok(["claude", "codex"].includes(tester.primary.adapterId));
 });
@@ -883,7 +896,9 @@ test("buildEfficientTeam prefers real higher throughput as the tie-break when BO
   const scored = scoreAvailableModels(
     [{ adapterId: "claude", models: [{ id: "claude-model" }] }, { adapterId: "codex", models: [{ id: "codex-model" }] }], aa
   );
-  const team = buildEfficientTeam(scored, { claude: { ok: true }, codex: { ok: true } });
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const team = buildEfficientTeam(scored, { claude: { ok: true }, codex: { ok: true } }, null, { roleCapabilities: onlyRoles("Explorer") });
   const explorer = team.find((t) => t.role === "Explorer");
   assert.equal(explorer.primary.adapterId, "codex", "the real 3x faster option should win the tie when neither retention nor price distinguish them");
 });
@@ -1061,7 +1076,9 @@ test("a role's optional metric can be satisfied by real registry evidence from a
   registry.addEvidence(claudeId, { metric: "gpqa", value: 0.60, source: "other-source", verified: true });
   registry.addEvidence(codexId, { metric: "gpqa", value: 0.95, source: "other-source", verified: true });
 
-  const team = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } }, registry);
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const team = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } }, registry, onlyRoles("Explorer"));
   const explorer = team.find((t) => t.role === "Explorer");
   assert.equal(explorer.primary.adapterId, "codex", "gpqa evidence from a non-AA source in the registry must actually decide the pick, not just show as /models corroboration");
 });
@@ -1085,7 +1102,9 @@ test("buildEfficientTeam prefers Kairo's own observed real duration over AA's re
 
   // Checked on Explorer — the first role assigned in this fixture, so the
   // portfolio's own concentration limits can't contaminate the result.
-  const team = buildEfficientTeam(scored, { claude: { ok: true }, codex: { ok: true } }, registry);
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const team = buildEfficientTeam(scored, { claude: { ok: true }, codex: { ok: true } }, registry, { roleCapabilities: onlyRoles("Explorer") });
   const explorer = team.find((t) => t.role === "Explorer");
   assert.equal(explorer.primary.adapterId, "codex", "real observed duration must win over AA's reported throughput, which alone would have picked claude here");
 });
@@ -1174,7 +1193,9 @@ test("S23 reserve headroom overrides observed efficiency on a depleted provider"
   // models tie exactly on intelligence, so the same real cost evidence
   // decides there too), before the portfolio's own 2-role concentration
   // limit could contaminate a later role's result.
-  const team = buildEfficientTeam(scored, { codex: { ok: true }, claude: { ok: true } }, registry, { providerCapacity });
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const team = buildEfficientTeam(scored, { codex: { ok: true }, claude: { ok: true } }, registry, { providerCapacity, roleCapabilities: onlyRoles("Explorer") });
   const explorer = team.find((t) => t.role === "Explorer");
   assert.equal(explorer.primary.adapterId, "codex", "reserve moves to qualified headroom before exhaustion");
   assert.match(explorer.reason, /Quota reserve/);
@@ -1195,7 +1216,9 @@ test("real provider quota still decides as a last resort when no per-model signa
 
   // Checked on Explorer — the first role assigned in this fixture (both
   // models tie exactly on intelligence, so quota decides there first).
-  const team = buildEfficientTeam(scored, { claude: { ok: true }, codex: { ok: true } }, null, { providerCapacity });
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const team = buildEfficientTeam(scored, { claude: { ok: true }, codex: { ok: true } }, null, { providerCapacity, roleCapabilities: onlyRoles("Explorer") });
   const explorer = team.find((t) => t.role === "Explorer");
   assert.equal(explorer.primary.adapterId, "codex", "with no other real signal, quota headroom is a legitimate last-resort tiebreak");
   assert.match(explorer.reason, /Quota reserve/);
@@ -1216,7 +1239,9 @@ test("provider quota is resolved per-adapter, not per-model — two models under
   const providerCapacity = { claude: { adapterId: "claude", quotaRemainingPercent: 90 }, codex: { adapterId: "codex", quotaRemainingPercent: 5 } };
   // Checked on Explorer — the first role assigned in this fixture, before
   // the portfolio's own concentration state could contaminate the result.
-  const team = buildEfficientTeam(scored, { claude: { ok: true }, codex: { ok: true } }, null, { providerCapacity });
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const team = buildEfficientTeam(scored, { claude: { ok: true }, codex: { ok: true } }, null, { providerCapacity, roleCapabilities: onlyRoles("Explorer") });
   const explorer = team.find((t) => t.role === "Explorer");
   assert.equal(explorer.primary.adapterId, "claude", "the provider with more real headroom should win when nothing else distinguishes the candidates");
 });
@@ -1290,7 +1315,9 @@ test("Explorer's reasoning requirement is satisfied by the real ingestHuggingFac
     { metric: "hle", fetchedAt: "2026-09-12" }
   );
 
-  const team = buildAiTeam(scored, { claude: { ok: true }, "opencode-go": { ok: true } }, registry);
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const team = buildAiTeam(scored, { claude: { ok: true }, "opencode-go": { ok: true } }, registry, onlyRoles("Explorer"));
   const explorer = team.find((t) => t.role === "Explorer");
   assert.equal(explorer.primary.adapterId, "opencode-go", "real hle evidence from the actual production Hugging Face ingestion pipeline must decide this, not just AA's tied intelligence");
 });
@@ -1314,7 +1341,7 @@ test("bestModelPerRoleGlobal (BEST FIT GLOBAL) never cedes a role for portfolio 
 
   const coordinated = buildAiTeam(scored, eligibility);
   const coordinatedByRole = Object.fromEntries(coordinated.map((t) => [t.role, t]));
-  assert.ok(Object.values(coordinatedByRole).some((t) => t.primary.adapterId === "opencode-go"), "sanity check: buildAiTeam must actually hand at least one role to Muse under real portfolio concentration");
+  assert.ok(Object.values(coordinatedByRole).some((t) => t.primary?.adapterId === "opencode-go"), "sanity check: buildAiTeam must actually hand at least one role to Muse under real portfolio concentration");
 
   const global = bestModelPerRoleGlobal(scored, eligibility, null, LEGACY_DEFAULT_ROLE_CAPABILITIES);
   const technicalRoles = ["Explorer", "Architect", "Builder", "Debugger (fix)", "Test Runner", "Reviewer"];
@@ -1393,7 +1420,9 @@ test("decisionEvidence's receipt corresponds exactly to the selected candidate �
     { adapterId: "codex", models: [{ id: "middle-model" }] }
   ], aa);
   const eligibility = { claude: { ok: true }, codex: { ok: true } };
-  const efficient = buildEfficientTeam(scored, eligibility).find((t) => t.role === "Explorer");
+  // T38: the composition search keeps the more critical seats when the hard cap cannot seat every role, so this test builds only
+  // the role(s) it asserts; the asserted behavior is about them, not about which seats the cap leaves open.
+  const efficient = buildEfficientTeam(scored, eligibility, null, { roleCapabilities: onlyRoles("Explorer") }).find((t) => t.role === "Explorer");
   // Whichever model was actually chosen, its own real benchmark count is
   // what coverage.reasoning.have reports — never the leader's.
   const chosenHasGpqaHle = efficient.primary.adapterId === "codex";

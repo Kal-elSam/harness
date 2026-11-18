@@ -1354,8 +1354,10 @@ function standardSeatEntry(role, result, registry, roleCapabilities) {
 }
 
 /** Why a role the standard list covers still has no seat, keyed by role. Carried on the returned array, never serialized. */
-function withStandardDiagnosis(team, diagnosis) {
+function withStandardDiagnosis(team, diagnosis, composition = null) {
   if (diagnosis && Object.keys(diagnosis).length) Object.defineProperty(team, "standardDiagnosis", { value: diagnosis, enumerable: false });
+  // T38: the composition search trace of a team whose greedy pass left seats incomplete; hidden from enumeration like the diagnosis.
+  if (composition) Object.defineProperty(team, "composition", { value: composition, enumerable: false });
   return team;
 }
 
@@ -1388,7 +1390,167 @@ function providerCapExcessTrace(result, role, held) {
 // Hard limit of roles per model (L126). The scaled cap may be lower, never higher.
 const HARD_MODEL_ROLE_CAP = 2;
 
-function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCapRequested = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null, costOnlyExplanation = false) {
+// T38 (S23 composition): when the greedy pass leaves seats incomplete under the hard cap, a bounded deterministic search over whole
+// compositions decides which seats stay incomplete. Objective, in lexicographic order: (a) coverage of the roles the task needs,
+// weighted by contextual criticality; (b) aptitude (fit regret beyond each role's near-equivalence band, never relative to the greedy seat); (c) efficiency (price
+// band, list price), then the provider distribution against the capacity-derived shares; then a stable key. The node budget
+// bounds the work; when it runs out the greedy composition is kept and the trace says so.
+const COMPOSITION_SEARCH_NODE_BUDGET = 20000;
+const COMPOSITION_TIER_WEIGHT = Object.freeze({ demanding: 3, standard: 2, light: 1 });
+const COMPOSITION_RISK_WEIGHT = Object.freeze({ high: 3, medium: 2, low: 1 });
+const MICRO = 1e6;
+const toMicro = value => Math.round(value * MICRO);
+const COMPOSITION_PRODUCER_PERMISSIONS = new Set(["scoped-write", "docs-only", "authorized-delivery"]);
+const COMPOSITION_EPSILON = 1e-9;
+// Diagnostic option `compositionSearchBudget` (a positive integer) lowers or raises the node budget; anything else keeps the default.
+const compositionBudgetOf = options => Number.isInteger(options?.compositionSearchBudget) && options.compositionSearchBudget > 0
+  ? options.compositionSearchBudget : COMPOSITION_SEARCH_NODE_BUDGET;
+
+/**
+ * Contextual criticality of each role of the task team, in micro-units. Never an absolute by role name: it adds the role's demand
+ * tier, the cost of a mistake (registry risk level), the number of roles of this very team that depend on its output, whether
+ * the role produces a deliverable in the project (registry permission: a write role, which the task contract needs to be done),
+ * and the quality requirement of the task (its floor, which already carries the project demand). The tier and risk weights are
+ * ordinal (1 to 3); each dependent role and a deliverable-producing permission add one; the floor adds at most one.
+ */
+function compositionCriticality(roles, floorOf) {
+  const dependsOn = role => getRoleProfile(role)?.dependencies?.dependsOn ?? [];
+  const produces = role => COMPOSITION_PRODUCER_PERMISSIONS.has(currentRegistry()[role]?.permission);
+  return new Map(roles.map(role => {
+    const dependents = roles.filter(peer => peer !== role && dependsOn(peer).includes(role)).length;
+    const quality = Math.min(1, Math.max(0, Number.isFinite(floorOf(role)) ? floorOf(role) : 0));
+    return [role, toMicro((COMPOSITION_TIER_WEIGHT[roleTier(role)] ?? 2) + (COMPOSITION_RISK_WEIGHT[getRoleProfile(role)?.riskLevel] ?? 2)
+      + dependents + (produces(role) ? 1 : 0) + quality)];
+  }));
+}
+
+/**
+ * Bounded deterministic branch and bound over seat assignments. `movable` roles carry their candidate options (sorted by the
+ * caller) and may also stay incomplete; `fixed` seats (standard seats) only occupy capacity. Only a composition that covers
+ * strictly more criticality than the baseline (the greedy composition) is ever returned, so an equal or worse alternative never
+ * replaces it. Hard gates enforced here: the model cap, the Builder provider limit, Builder and Reviewer provider independence,
+ * and (phase budgeting) no provider above its baseline volume. Role enumeration order never matters: roles are sorted by
+ * criticality then name and ties end on a stable key.
+ */
+function searchComposition({ movable, fixed, criticality, builderRoles, reviewRoles, independenceRequired, builderProvider, builderProviderLimit,
+  hardCap, shares, volumeOf, phaseVolumes, baselineKeys, maxNodes }) {
+  const crit = role => criticality.get(role) ?? 0;
+  const roles = [...movable].sort((a, b) => crit(b.role) - crit(a.role) || a.role.localeCompare(b.role));
+  const hasBuilderRole = [...criticality.keys()].some(role => builderRoles.has(role));
+  const fixedBuilder = fixed.some(seat => builderRoles.has(seat.role));
+  const score = chosen => {
+    const seatedBuilder = fixedBuilder || roles.some(entry => builderRoles.has(entry.role) && chosen.get(entry.role));
+    const value = role => reviewRoles.has(role) && hasBuilderRole && !seatedBuilder ? 0 : crit(role);
+    const volume = new Map();
+    let coverage = 0, loss = 0, band = 0, price = 0, total = 0;
+    const seat = (role, adapterId) => {
+      coverage += value(role);
+      const weight = volumeOf(role);
+      volume.set(adapterId, (volume.get(adapterId) ?? 0) + weight);
+      total += weight;
+    };
+    for (const item of fixed) seat(item.role, item.adapterId);
+    for (const entry of roles) {
+      const option = chosen.get(entry.role);
+      if (!option) continue;
+      seat(entry.role, option.adapterId);
+      loss += option.loss; band += option.bandMiss; price += option.price;
+    }
+    let spread = 0;
+    if (total > 0 && shares.size) for (const provider of new Set([...shares.keys(), ...volume.keys()])) spread += Math.abs((volume.get(provider) ?? 0) / total - (shares.get(provider) ?? 0));
+    const key = roles.map(entry => `${entry.role}=${chosen.get(entry.role)?.key ?? "-"}`).join("|");
+    const incomplete = roles.filter(entry => !chosen.get(entry.role)).map(entry => entry.role);
+    return { coverage, loss, band, price, spread, key, incomplete, volume };
+  };
+  const better = (a, b) => {
+    if (a.coverage !== b.coverage) return a.coverage > b.coverage;
+    if (a.loss !== b.loss) return a.loss < b.loss;
+    if (a.band !== b.band) return a.band < b.band;
+    if (Math.abs(a.price - b.price) > COMPOSITION_EPSILON) return a.price < b.price;
+    if (Math.abs(a.spread - b.spread) > COMPOSITION_EPSILON) return a.spread < b.spread;
+    return a.key.localeCompare(b.key) < 0;
+  };
+  const chosen = new Map();
+  const baselineChosen = new Map(roles.map(entry => [entry.role, entry.options.find(option => option.key === baselineKeys.get(entry.role)) ?? null]));
+  const baseline = score(baselineChosen);
+  const usage = new Map(), builderProviders = new Map(), reviewProviders = new Map();
+  const bump = (map, key, delta) => map.set(key, (map.get(key) ?? 0) + delta);
+  for (const item of fixed) {
+    bump(usage, item.family, 1);
+    if (builderRoles.has(item.role)) bump(builderProviders, item.adapterId, 1);
+    if (reviewRoles.has(item.role)) bump(reviewProviders, item.adapterId, 1);
+  }
+  // Roles are sorted by criticality, so the best `count` of the remaining roles are the next `count` entries: prefix sums give
+  // their total in constant time.
+  const prefix = new Array(roles.length + 1).fill(0);
+  for (let i = 0; i < roles.length; i++) prefix[i + 1] = prefix[i] + crit(roles[i].role);
+  const fixedCoverage = fixed.reduce((sum, item) => sum + crit(item.role), 0);
+  const admits = (role, option) => {
+    if ((usage.get(option.family) ?? 0) >= hardCap) return false;
+    if (builderRoles.has(role)) {
+      if (builderProvider != null && option.adapterId !== builderProvider) return false;
+      const providers = new Set([...builderProviders.entries()].filter(([, count]) => count > 0).map(([provider]) => provider));
+      providers.add(option.adapterId);
+      if (providers.size > builderProviderLimit) return false;
+      if (independenceRequired && (reviewProviders.get(option.adapterId) ?? 0) > 0) return false;
+    }
+    if (reviewRoles.has(role) && independenceRequired && (builderProviders.get(option.adapterId) ?? 0) > 0) return false;
+    return true;
+  };
+  const kept = [];
+  let best = null, nodes = 0, evaluated = 0, pruned = 0, exhausted = false, partial = { coverage: 0, loss: 0, band: 0, price: 0 };
+  const recurse = index => {
+    if (exhausted) return;
+    if (++nodes > maxNodes) { exhausted = true; return; }
+    // Optimistic ceiling: the remaining roles cannot use more seats than the models they could still take have room for.
+    const families = new Set();
+    let room = 0;
+    for (let i = index; i < roles.length; i++) for (const option of roles[i].options) {
+      if (!families.has(option.family)) { families.add(option.family); room += Math.max(0, hardCap - (usage.get(option.family) ?? 0)); }
+    }
+    const ceiling = fixedCoverage + partial.coverage + prefix[Math.min(roles.length, index + room)] - prefix[index];
+    const threshold = best ? best.coverage : baseline.coverage;
+    if (ceiling < threshold || (ceiling === threshold && (!best || partial.loss > best.loss
+      || (partial.loss === best.loss && (partial.band > best.band
+        || (partial.band === best.band && partial.price > best.price + COMPOSITION_EPSILON)))))) { pruned++; return; }
+    if (index === roles.length) {
+      const phaseOk = !phaseVolumes || [...score(chosen).volume].every(([provider, volume]) => volume <= (phaseVolumes.get(provider) ?? 0) + COMPOSITION_EPSILON);
+      if (!phaseOk) return;
+      const leaf = score(chosen);
+      evaluated++;
+      const summary = { ...leaf, assignment: new Map(chosen) };
+      delete summary.volume;
+      kept.push(summary);
+      if (kept.length > 12) { kept.sort((a, b) => better(a, b) ? -1 : 1); kept.length = 8; }
+      if (leaf.coverage > baseline.coverage && (!best || better(leaf, best))) best = summary;
+      return;
+    }
+    const { role, options } = roles[index];
+    for (const option of options) {
+      if (!admits(role, option)) continue;
+      chosen.set(role, option);
+      bump(usage, option.family, 1);
+      if (builderRoles.has(role)) bump(builderProviders, option.adapterId, 1);
+      if (reviewRoles.has(role)) bump(reviewProviders, option.adapterId, 1);
+      partial.coverage += crit(role); partial.loss += option.loss; partial.band += option.bandMiss; partial.price += option.price;
+      recurse(index + 1);
+      partial.coverage -= crit(role); partial.loss -= option.loss; partial.band -= option.bandMiss; partial.price -= option.price;
+      bump(usage, option.family, -1);
+      if (builderRoles.has(role)) bump(builderProviders, option.adapterId, -1);
+      if (reviewRoles.has(role)) bump(reviewProviders, option.adapterId, -1);
+      chosen.delete(role);
+      if (exhausted) return;
+    }
+    chosen.set(role, null);
+    recurse(index + 1);
+    chosen.delete(role);
+  };
+  recurse(0);
+  kept.sort((a, b) => better(a, b) ? -1 : 1);
+  return { baseline, best: exhausted ? null : best, kept, nodes, evaluated, pruned, exhausted, maxNodes };
+}
+
+function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCapRequested = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null, costOnlyExplanation = false, compositionBudget = COMPOSITION_SEARCH_NODE_BUDGET) {
   // L126: the model cap is a hard 2 on every path. strictModelCap false used to select a looser, overflowing rule; that rule
   // is removed, so the option no longer changes the cap and both values take the strict path.
   const strictModelCap = true;
@@ -1959,8 +2121,8 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       }
     }
   } while (exchanged);
-  repairEvidenceGaps();
-  return { results, modelUsage, providerTechnicalUsage, standardDiagnosis };
+  const composition = repairEvidenceGaps();
+  return { results, modelUsage, providerTechnicalUsage, standardDiagnosis, composition };
 
   /**
    * S14 gap repair: teams are chosen jointly. The greedy role order may let earlier roles take the measured resource
@@ -2151,6 +2313,174 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
         repaired = true;
       }
       if (!repaired) break;
+    }
+    return repairComposition();
+
+    /**
+     * T38 composition repair. After the greedy pass, the exchanges and the one-move repairs, a seat can stay incomplete because
+     * every qualified model holds the hard cap. The greedy order then decides which seats are lost, not the task. This search
+     * looks at whole compositions (reseat, swap, choose which seats stay incomplete) inside a fixed node budget and adopts one
+     * only when it covers strictly more criticality than the greedy composition; see searchComposition for the objective.
+     * Every hard gate stays: floors, evidence guard, class and quota eligibility (only `eligible` candidates are seated), the
+     * model cap, Builder provider unity, Reviewer independence and phase workload. It never seats an unqualified model.
+     */
+    function repairComposition() {
+      const incompleteNow = order.filter(role => !results[role]?.entry && results[role]?.reasonKind === "model_cap");
+      if (!incompleteNow.length) return null;
+      const fixed = order.filter(role => results[role]?.entry && results[role].standard)
+        .map(role => ({ role, adapterId: results[role].entry.model.adapterId, family: familyKey(results[role].entry.model) }));
+      // The search moves Builders and Reviewers together, so the class restriction cannot depend on where the greedy pass happened to
+      // seat the Builders: it is derived from the gap-free list without a provider filter, and independence is a search constraint.
+      const compositionClassKeys = new Map();
+      const eligibleForComposition = (role, candidate) => {
+        if (!compositionClassKeys.has(role)) {
+          compositionClassKeys.set(role, new Set(evidenceFeasibleCandidates(qualifiedByRole.get(role), roleOf(role), role,
+            { builderAdapters: new Set(), builderProvider: null, eligibleModels }).map(entry => modelKey(entry.model))));
+        }
+        const held = qualifiedByRole.get(role).find(entry => modelKey(entry.model) === modelKey(candidate.model));
+        return held && !evidenceGapOf(roleOf(role), held) && !held.quotaExhausted && compositionClassKeys.get(role).has(modelKey(held.model)) ? held : null;
+      };
+      const fit = entry => { const value = roleFitScore(entry); return Number.isFinite(value) ? value : 0; };
+      const priceOf = entry => Number.isFinite(listPrice(entry.model)) ? listPrice(entry.model) : 1e6;
+      const movable = [];
+      for (const role of order) {
+        const current = results[role]?.entry && !results[role].standard ? results[role].entry : null;
+        if (!current && !incompleteNow.includes(role)) continue;
+        const entries = new Map();
+        for (const candidate of qualifiedByRole.get(role)) {
+          const held = eligibleForComposition(role, candidate);
+          if (held) entries.set(modelKey(held.model), held);
+        }
+        if (current && !entries.has(modelKey(current.model))) entries.set(modelKey(current.model), current);
+        if (!entries.size) continue;
+        const list = [...entries.values()];
+        const inBand = new Set(rolePriceCandidates(list, role, priceTiers).map(entry => modelKey(entry.model)));
+        // Aptitude regret: how far the candidate's fit falls below the role's best eligible fit, beyond the role's own near-equivalence
+        // band (inside the band candidates are equivalent and efficiency decides). It never depends on the greedy seat.
+        const bestFit = Math.max(...list.map(fit));
+        const band = nearEquivalenceBandFor(role);
+        const regret = entry => bestFit > 0 ? Math.max(0, (bestFit - fit(entry)) / bestFit - band) : 0;
+        const options = list.map(entry => ({ key: modelKey(entry.model), entry, adapterId: entry.model.adapterId, family: familyKey(entry.model),
+          fit: fit(entry), loss: toMicro(regret(entry)), bandMiss: inBand.has(modelKey(entry.model)) ? 0 : 1, price: priceOf(entry) }))
+          .sort((a, b) => a.loss - b.loss || a.bandMiss - b.bandMiss || a.price - b.price || a.key.localeCompare(b.key));
+        movable.push({ role, options, currentKey: current ? modelKey(current.model) : null });
+      }
+      const floorOf = role => roleOf(role)?.floor;
+      const criticality = compositionCriticality(order, floorOf);
+      const builderRoles = new Set(order.filter(isBuilder));
+      const reviewRoles = new Set(order.filter(isIndependentReview));
+      const builderProviderLimit = Math.max(1, new Set(order.filter(isBuilder).map(role => results[role]?.entry?.model.adapterId).filter(Boolean)).size);
+      const phaseVolumes = phaseBudgeted ? new Map() : null;
+      if (phaseVolumes) for (const role of order) {
+        const model = results[role]?.entry?.model;
+        if (model) phaseVolumes.set(model.adapterId, (phaseVolumes.get(model.adapterId) ?? 0) + roleWorkVolume(role, volumes));
+      }
+      const search = searchComposition({ movable, fixed, criticality, builderRoles, reviewRoles, independenceRequired, builderProvider,
+        builderProviderLimit, hardCap: HARD_MODEL_ROLE_CAP, shares, volumeOf: role => roleWorkVolume(role, volumes), phaseVolumes,
+        baselineKeys: new Map(movable.map(entry => [entry.role, entry.currentKey])), maxNodes: compositionBudget });
+      const num = value => Math.round(value) / MICRO;
+      const nameOf = entry => entry.model.displayName ?? entry.model.modelId;
+      const adopted = Boolean(search.best);
+      const before = Object.fromEntries(movable.map(entry => [entry.role, entry.currentKey]));
+      const changes = adopted ? movable.filter(entry => (search.best.assignment.get(entry.role)?.key ?? null) !== entry.currentKey) : [];
+      const constraints = ["model cap: at most 2 roles per model", "floors, evidence guard, class and quota eligibility: only qualified candidates are seated",
+        builderProviderLimit > 1 || builderProvider == null ? "Builder provider unity" : `Builder provider unity (${builderProvider})`,
+        ...(independenceRequired ? ["Reviewer provider independence from every Builder"] : []),
+        ...(phaseBudgeted ? ["phase provider workload never rises"] : [])];
+      const describe = leaf => ({ incompleteSeats: leaf.incomplete, coverage: num(leaf.coverage), aptitudeLoss: num(leaf.loss), priceBandMisses: leaf.band,
+        listPrice: Math.round(leaf.price * 1e6) / 1e6 });
+      const reasonAgainst = (leaf, winner) => !winner ? "not better than the greedy composition: no composition within the budget covers more criticality"
+        : leaf.coverage < winner.coverage ? `lower coverage (${num(leaf.coverage)} against ${num(winner.coverage)}): it leaves ${leaf.incomplete.join(", ") || "no seat"} incomplete`
+        : leaf.loss > winner.loss ? `same coverage, more aptitude lost (${num(leaf.loss)} against ${num(winner.loss)})`
+        : leaf.band > winner.band ? "same coverage and aptitude, more seats outside their price band"
+        : Math.abs(leaf.price - winner.price) > COMPOSITION_EPSILON ? "same coverage and aptitude, higher list price"
+        : "same coverage, aptitude and price, worse provider distribution or stable-key order";
+      const trace = {
+        algorithm: "bounded deterministic branch and bound",
+        objective: ["coverage of the roles the task needs, weighted by contextual criticality", "aptitude (fit regret beyond each role's near-equivalence band)", "efficiency (price band, list price), then provider distribution"],
+        search: { exhausted: search.exhausted, evaluated: search.evaluated, nodes: search.nodes, pruned: search.pruned, maxNodes: search.maxNodes },
+        constraints,
+        criticality: Object.fromEntries(order.map(role => [role, num(criticality.get(role))])),
+        greedy: describe(search.baseline),
+        adopted,
+        chosen: adopted ? describe(search.best) : null,
+        alternatives: { evaluated: search.evaluated + 1,
+          rejected: [{ composition: "greedy", ...describe(search.baseline), reason: adopted ? reasonAgainst(search.baseline, search.best) : "kept: no composition within the budget covers more criticality" },
+            ...search.kept.filter(leaf => leaf !== search.best).slice(0, 3).map(leaf => ({ composition: "searched", ...describe(leaf), reason: reasonAgainst(leaf, search.best ?? search.baseline) }))] }
+      };
+      if (!adopted) {
+        trace.justification = search.exhausted
+          ? `The composition search ran out of its budget of ${search.maxNodes} nodes after ${search.evaluated} compositions and could not prove an optimal composition; the greedy composition is kept.`
+          : `No valid composition covers more criticality than the greedy one (${search.evaluated} alternatives evaluated, ${search.pruned} branches pruned by the coverage bound); ${search.baseline.incomplete.join(", ")} stay incomplete because every qualified model is held by a seat of equal or higher criticality or blocked by another hard constraint.`;
+        trace.coveredSeats = order.filter(role => results[role]?.entry);
+        trace.incompleteSeats = order.filter(role => !results[role]?.entry).map(role => ({ role, criticality: num(criticality.get(role)), reasonKind: results[role]?.reasonKind ?? null,
+          ...(results[role]?.capDiscarded ? { reason: results[role].capDiscarded.map(item => `${item.candidateKey}: ${item.reason}`).join("; ") } : {}) }));
+        // The owner decision requires the trace to be recorded even when the greedy composition stands: every seat the cap left incomplete carries it.
+        for (const role of incompleteNow) if (results[role]?.reasonKind === "model_cap") results[role].composition = trace;
+        return trace;
+      }
+      // Detach every changed seat first so occupancy never passes the cap while the new seats are applied.
+      for (const change of changes) {
+        const result = results[change.role];
+        if (result.entry) {
+          for (const model of [result.entry.model]) {
+            modelUsage.set(familyKey(model), (modelUsage.get(familyKey(model)) ?? 0) - 1);
+            providerTechnicalUsage.set(model.adapterId, (providerTechnicalUsage.get(model.adapterId) ?? 0) - 1);
+          }
+          result.entry = null;
+        }
+      }
+      const coverageGain = `covered criticality ${num(search.baseline.coverage)} to ${num(search.best.coverage)}`;
+      for (const change of changes) {
+        const target = search.best.assignment.get(change.role);
+        if (!target) continue;
+        const restriction = results[change.role].capRestriction;
+        const was = change.currentKey ? change.options.find(option => option.key === change.currentKey) : null;
+        reseat(change.role, target.entry, was
+          ? `Composition repair: moved ${change.role} from ${nameOf(was.entry)} to ${nameOf(target.entry)} so a more critical seat could be covered (${coverageGain}); the replacement is floor-qualified and keeps every hard constraint.`
+          : `Composition repair: seated ${nameOf(target.entry)} for ${change.role} after the greedy order left it incomplete${restriction ? ` (${restriction})` : ""} (${coverageGain}); the composition keeps every hard constraint.`, "cap-repair");
+        delete results[change.role].capRestriction;
+        delete results[change.role].capDiscarded;
+        delete results[change.role].capLimit;
+        delete standardDiagnosis[change.role];
+      }
+      const finalBuilderProviders = new Set(order.filter(isBuilder).map(role => results[role]?.entry?.model.adapterId).filter(Boolean));
+      const left = order.filter(role => !results[role]?.entry && (results[role]?.reasonKind === "model_cap" || changes.some(change => change.role === role)));
+      for (const role of left) {
+        const result = results[role];
+        const rolePool = roleOf(role);
+        const load = entry => modelUsage.get(familyKey(entry.model)) ?? 0;
+        const seen = new Set();
+        const discarded = [];
+        for (const entry of rolePool.evidenceOriginal ?? rolePool.reviewerRanked ?? rolePool.fullRanked ?? rolePool.ranked ?? rolePool.pool) {
+          const key = modelKey(entry.model);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const held = qualifiedByRole.get(role).some(peer => modelKey(peer.model) === key);
+          const reason = rolePool.evidenceExcluded?.has(key) ? "evidence gap in a primary capability"
+            : !held ? "does not clear this role's quality floor or class restriction"
+            : isBuilder(role) && builderProvider != null && entry.model.adapterId !== builderProvider ? "Builder provider unity"
+            : isIndependentReview(role) && independenceRequired && finalBuilderProviders.has(entry.model.adapterId) ? "reviewer independence from the Builder's provider"
+            : load(entry) >= HARD_MODEL_ROLE_CAP ? `model cap (${load(entry)} of ${HARD_MODEL_ROLE_CAP} roles used)`
+            : "kept out by the composition search: seating it would cost more criticality than it covers";
+          discarded.push({ candidateKey: entry.model.candidateKey ?? `${entry.model.adapterId}::${entry.model.modelId}`, reason });
+        }
+        const restriction = `Strict model cap (${HARD_MODEL_ROLE_CAP}): no qualified model for this role has room once the more critical seats are covered.`;
+        const wasSeated = changes.some(change => change.role === role);
+        Object.assign(result, { entry: null, reasonKind: "model_cap", capLimit: HARD_MODEL_ROLE_CAP, capRestriction: restriction, capDiscarded: discarded,
+          evidenceGap: null, strictCapReason: `${restriction} The team is incomplete for this seat; the composition search left it incomplete because it is the least critical seat that cannot be covered without exceeding the cap.` });
+        if (wasSeated) { delete result.repairReason; result.capReason = null; }
+        result.selection = buildSelectionEvidence({ modelRoleCap: HARD_MODEL_ROLE_CAP, result, ranked: rolePool.evidenceOriginal ?? rolePool.reviewerRanked ?? rolePool.fullRanked ?? rolePool.ranked ?? rolePool.pool,
+          outsideBand: rolePool.outsideBand ?? [], pool: qualifiedByRole.get(role), role, modelUsage, providerTechnicalUsage,
+          reviewerBuilderAdapter: isIndependentReview(role) ? finalBuilderProviders : null, volumes, excluded: rolePool.evidenceExcluded ?? null });
+      }
+      trace.coveredSeats = order.filter(role => results[role]?.entry);
+      trace.incompleteSeats = left.map(role => ({ role, criticality: num(criticality.get(role)),
+        reason: results[role].capDiscarded.map(item => `${item.candidateKey}: ${item.reason}`).join("; ") }));
+      trace.changes = changes.map(change => ({ role: change.role, from: change.currentKey, to: search.best.assignment.get(change.role)?.key ?? null }));
+      trace.justification = `Composition search (compositions evaluated: ${search.evaluated}, branches pruned: ${search.pruned}, budget ${search.maxNodes} nodes, not exhausted): ${coverageGain}. ${left.map(role => `${role} (criticality ${num(criticality.get(role))})`).join(", ")} ${left.length === 1 ? "stays" : "stay"} incomplete: with the model cap of ${HARD_MODEL_ROLE_CAP}, covering ${left.length === 1 ? "it" : "them"} would uncover seats of higher criticality. Aptitude regret beyond the near-equivalence bands: ${num(search.best.loss)}.`;
+      for (const role of left) results[role].composition = trace;
+      return trace;
     }
   }
 }
@@ -2438,7 +2768,7 @@ export function buildAiTeam(models, eligibility = {}, registry = null, roleCapab
     const team = buildAiTeamImpl(models, eligibility, registry, roleCapabilities, options);
     if (options[COST_ONLY_EXPLANATION]) return team;
     const reference = buildAiTeamImpl(models, eligibility, registry, roleCapabilities, { ...options, [COST_ONLY_EXPLANATION]: true });
-    return withStandardDiagnosis(withStableSelectionReasons(team, reference, models), team.standardDiagnosis);
+    return withStandardDiagnosis(withStableSelectionReasons(team, reference, models), team.standardDiagnosis, team.composition);
   });
 }
 function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, options) {
@@ -2499,8 +2829,8 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     const getOptionalFitRank = (model) => roleOptionalEvaluations?.get(modelKey(model))?.capabilityPercentile ?? 0;
     return (candidates) => sortByCapabilityPriority(candidates, better, modelUsage, providerTechnicalUsage, getConfidenceRank, getOptionalFitRank);
   };
-  const { results, standardDiagnosis } = assignCoordinatedTeam(rolePools, makeSorter, "capability", providerCapacity, projectDemand, volumes, options.strictModelCap === true, false, compatibilityCatalog, options.teamProviders ?? TEAM_PROVIDERS,
-    standardContext(standardTeam, models, eligibility, null), options[COST_ONLY_EXPLANATION] === true);
+  const { results, standardDiagnosis, composition } = assignCoordinatedTeam(rolePools, makeSorter, "capability", providerCapacity, projectDemand, volumes, options.strictModelCap === true, false, compatibilityCatalog, options.teamProviders ?? TEAM_PROVIDERS,
+    standardContext(standardTeam, models, eligibility, null), options[COST_ONLY_EXPLANATION] === true, compositionBudgetOf(options));
 
   const entries = [];
   for (const { role, compute, better } of roleDefinitions) {
@@ -2532,7 +2862,8 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     if (result?.reasonKind === "model_cap") {
       entries.push({ role, primary: null, fallback: null, reason: [result.strictCapReason, standardDiagnosis[role]].filter(Boolean).join(" "),
         selection: result.selection, assignmentState: "blocked", failureCode: "model_cap",
-        ...(result.capRestriction ? { restriction: result.capRestriction, discardedCandidates: result.capDiscarded } : {}) });
+        ...(result.capRestriction ? { restriction: result.capRestriction, discardedCandidates: result.capDiscarded } : {}),
+        ...(result.composition ? { composition: result.composition } : {}) });
       continue;
     }
     if (result?.reasonKind === "reviewer_independence") {
@@ -2665,7 +2996,7 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
       decisionEvidence: buildDecisionEvidence({ evaluation, requiredCapabilities, decisionType, ownedEvidence })
     });
   }
-  return withStandardDiagnosis(withProjectReason(withPolicyReasons(entries, volumes), projectDemand), standardDiagnosis);
+  return withStandardDiagnosis(withProjectReason(withPolicyReasons(entries, volumes), projectDemand), standardDiagnosis, composition);
 }
 
 // The real, per-MODEL signals EFFICIENT TEAM checks, in priority order, to
@@ -3188,7 +3519,7 @@ export function buildEfficientTeam(models, eligibility = {}, registry = null, op
     const team = buildEfficientTeamImpl(models, eligibility, registry, options);
     if (options[COST_ONLY_EXPLANATION]) return team;
     const reference = buildEfficientTeamImpl(models, eligibility, registry, { ...options, [COST_ONLY_EXPLANATION]: true });
-    return withStandardDiagnosis(withStableSelectionReasons(team, reference, models), team.standardDiagnosis);
+    return withStandardDiagnosis(withStableSelectionReasons(team, reference, models), team.standardDiagnosis, team.composition);
   });
 }
 function buildEfficientTeamImpl(models, eligibility, registry, options) {
@@ -3279,8 +3610,8 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     const { leader } = rolePools.find((r) => r.role === role);
     return (candidates) => sortByEfficiencyPriority(candidates, effectiveRegistry, providerCapacity, modelUsage, providerTechnicalUsage, leader, role);
   };
-  const { results, standardDiagnosis } = assignCoordinatedTeam(rolePools, makeSorter, "efficient", providerCapacity, projectDemand, volumes, options.strictModelCap === true, options.phaseProviders != null, compatibilityCatalog, options.teamProviders ?? TEAM_PROVIDERS,
-    standardContext(standardTeam, models, eligibility, options.phaseProviders ?? null), options[COST_ONLY_EXPLANATION] === true);
+  const { results, standardDiagnosis, composition } = assignCoordinatedTeam(rolePools, makeSorter, "efficient", providerCapacity, projectDemand, volumes, options.strictModelCap === true, options.phaseProviders != null, compatibilityCatalog, options.teamProviders ?? TEAM_PROVIDERS,
+    standardContext(standardTeam, models, eligibility, options.phaseProviders ?? null), options[COST_ONLY_EXPLANATION] === true, compositionBudgetOf(options));
 
   const entries = [];
   for (const { role, compute, better } of roleDefinitions) {
@@ -3312,7 +3643,8 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     if (result?.reasonKind === "model_cap") {
       entries.push({ role, primary: null, fallback: null, reason: [result.strictCapReason, standardDiagnosis[role]].filter(Boolean).join(" "),
         selection: result.selection, assignmentState: "blocked", failureCode: "model_cap",
-        ...(result.capRestriction ? { restriction: result.capRestriction, discardedCandidates: result.capDiscarded } : {}) });
+        ...(result.capRestriction ? { restriction: result.capRestriction, discardedCandidates: result.capDiscarded } : {}),
+        ...(result.composition ? { composition: result.composition } : {}) });
       continue;
     }
     if (result?.reasonKind === "reviewer_independence") {
@@ -3427,5 +3759,5 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
   const team = withProjectReason(withPolicyReasons(entries, volumes), projectDemand);
   return withStandardDiagnosis(options.phaseProviders ? team.map(entry => ({ ...entry,
     qualifiedAlternatives: (qualifiedLadders.get(entry.role) ?? []).map(candidate => toTeamModel(candidate.model, true, effectiveRegistry))
-  })) : team, standardDiagnosis);
+  })) : team, standardDiagnosis, composition);
 }

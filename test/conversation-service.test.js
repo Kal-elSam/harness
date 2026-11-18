@@ -1285,10 +1285,12 @@ test("snapshot lets AI TEAM recommend a real, accessible, launchable opencode-go
   // candidate's real evidence (intelligenceIndex/codingIndex composite
   // fallback, no terminalExecution) actually covers among the six real
   // roles — Economy is no longer one of them (see role-profiles.js).
-  const explorer = snapshot.modelIntelligence.aiTeam.find((t) => t.role === "Explorer");
-  assert.equal(explorer.primary.adapterId, "opencode-go");
-  assert.equal(explorer.primary.available, true);
-  assert.deepEqual(explorer.primary.corroboration, [{ metric: "hle", value: 62.5, source: "huggingface-leaderboard" }]);
+  // T38: the single Go model holds at most two roles under the hard cap, and the composition search gives them to the most
+  // critical coverable seats (Builder and Technical Lead) instead of Explorer; the recommendation is asserted on the seats it holds.
+  const goSeats = snapshot.modelIntelligence.aiTeam.filter((t) => t.primary?.adapterId === "opencode-go");
+  assert.ok(goSeats.length >= 1 && goSeats.length <= 2, "the Go model is recommended for at least one seat and never above the cap");
+  for (const seat of goSeats) assert.equal(seat.primary.available, true);
+  assert.ok(goSeats.some((seat) => JSON.stringify(seat.primary.corroboration) === JSON.stringify([{ metric: "hle", value: 62.5, source: "huggingface-leaderboard" }])));
 });
 
 test("snapshot always excludes opencode-zen from FIT's automatic candidates, independent of its catalog", async () => {

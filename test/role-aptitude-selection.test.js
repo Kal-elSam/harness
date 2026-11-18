@@ -128,7 +128,8 @@ test("synthetic pass never enables production competition", () => {
       evidenceStatus: "unscored"
     }
   ];
-  const team = buildAiTeam(models, { codex: { ok: true }, "opencode-go": { ok: true } }, null, undefined, {
+  // T38: the composition search keeps the most critical seats when the hard cap cannot seat every role, so only the asserted role is built.
+  const team = buildAiTeam(models, { codex: { ok: true }, "opencode-go": { ok: true } }, null, onlyRole("Explorer"), {
     ownedEvidenceStore: store
   });
   const explorer = team.find((e) => e.role === "Explorer");
@@ -163,13 +164,14 @@ test("owned evidence is isolated by accountKey and probe version", () => {
     scored("claude", "gpt-b", 90, 90)
   ];
   const eligibility = { codex: { ok: true }, claude: { ok: true } };
-  const teamA = buildAiTeam(models, eligibility, null, undefined, {
+  // T38: the composition search keeps the most critical seats when the hard cap cannot seat every role, so only the asserted role is built.
+  const teamA = buildAiTeam(models, eligibility, null, onlyRole("Explorer"), {
     ownedEvidenceStore: store,
     accountKey: "acct-a"
   });
   assert.equal(teamA.find((e) => e.role === "Explorer")?.primary.modelId, "gpt-a");
 
-  const teamB = buildAiTeam(models, eligibility, null, undefined, {
+  const teamB = buildAiTeam(models, eligibility, null, onlyRole("Explorer"), {
     ownedEvidenceStore: store,
     accountKey: "acct-b"
   });
@@ -235,7 +237,8 @@ test("blocked provider cannot win via owned evidence", () => {
   const team = buildAiTeam(models, {
     codex: { ok: false, reason: "quota" },
     claude: { ok: true }
-  }, null, undefined, { ownedEvidenceStore: store });
+  // T38: the composition search keeps the most critical seats when the hard cap cannot seat every role, so only the asserted role is built.
+  }, null, onlyRole("Architect"), { ownedEvidenceStore: store });
   const architect = team.find((e) => e.role === "Architect");
   assert.notEqual(architect?.primary.modelId, "gpt-blocked");
 });
@@ -303,7 +306,8 @@ test("without ownedEvidenceStore, public AA path unchanged", () => {
     scored("codex", "gpt-weak", 20, 20),
     scored("claude", "claude-strong", 90, 90)
   ];
-  const team = buildAiTeam(models, { codex: { ok: true }, claude: { ok: true } });
+  // T38: the composition search keeps the most critical seats when the hard cap cannot seat every role, so only the asserted role is built.
+  const team = buildAiTeam(models, { codex: { ok: true }, claude: { ok: true } }, null, onlyRole("Explorer"));
   const explorer = team.find((e) => e.role === "Explorer");
   assert.equal(explorer.primary.modelId, "claude-strong");
   assert.notEqual(explorer.decisionEvidence?.decisionType, "owned-evidence");
