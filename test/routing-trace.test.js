@@ -81,7 +81,7 @@ test('team exec records caller selection and survives trace failure', async () =
   for (const fail of [false, true]) {
     const home = mkdtempSync(join(tmpdir(), 'trace-exec-')); const output = [], errors = [], rows = [];
     const code = await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'Builder' }, {
-      homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']), stdout: { write: x => output.push(String(x)) }, stderr: { write: x => errors.push(String(x)) }, isModelExecutable: async () => true, readCatalogs: async () => [],
+      homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']), stdout: { write: x => output.push(String(x)) }, stderr: { write: x => errors.push(String(x)) }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ readCatalogs: async () => [],
       appendRoutingTrace: async (...args) => { if (fail) throw new Error('trace unavailable'); const { appendRoutingTrace } = await import('../src/global/team/routing-trace.js'); rows.push(await appendRoutingTrace(...args)); },
       spawn: () => { const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); queueMicrotask(() => { child.stdout.end('answer\n'); child.stderr.end(); child.emit('close', 0, null); }); return child; },
     });
@@ -125,7 +125,7 @@ test('team exec traces the switched capacity fallback against the previous model
   let launches = 0;
   const code = await runTeamExecCli({ provider: 'codex', model: 'first', role: 'Builder' }, {
     homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']), stdout: { write() {} }, stderr: { write() {} },
-    isModelExecutable: async () => true, appendLaunchRecord: async () => {}, appendOutcomeRecord: async () => {},
+    isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ appendLaunchRecord: async () => {}, appendOutcomeRecord: async () => {},
     nextExecRoute: async () => ({ provider: 'claude', model: { modelId: 'next' } }),
     appendRoutingTrace: async (...args) => rows.push(await appendRoutingTrace(...args)),
     spawn: () => {
@@ -186,7 +186,7 @@ test('exec records only after close and preserves failures', async () => {
     const home = mkdtempSync(join(tmpdir(), 'trace-exec-evidence-')), rows = [], out = [], err = [];
     let closed = false, spawned = false;
     const code = await runTeamExecCli({ provider: 'codex', model: mode === 'validation' ? '' : 'gpt-test', noRecord: true }, {
-      homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']), stdout: { write: x => out.push(String(x)) }, stderr: { write: x => err.push(String(x)) }, isModelExecutable: async () => true,
+      homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']), stdout: { write: x => out.push(String(x)) }, stderr: { write: x => err.push(String(x)) }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */
       appendRoutingTrace: async (_h, _r, row) => { assert.ok(closed || mode === 'spawn'); rows.push(row); if (mode === 'trace') throw new Error('trace unavailable'); },
       spawn: () => { spawned = true; if (mode === 'spawn') throw new Error('spawn failed'); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); queueMicrotask(() => { child.stdout.end('answer\n'); child.stderr.end(); closed = true; child.emit('close', mode === 'failure' ? 3 : 0, null); }); return child; },
     });
@@ -209,7 +209,7 @@ test('exec starts before a busy trace lock and preserves its result', async () =
   mkdirSync(routingTracePath(home, home) + '.lock', { recursive: true });
   const output = [], errors = []; let closed = false;
   const code = await runTeamExecCli({ provider: 'codex', model: 'gpt-test', noRecord: true }, {
-    homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']), stdout: { write: x => output.push(String(x)) }, stderr: { write: x => errors.push(String(x)) }, isModelExecutable: async () => true,
+    homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']), stdout: { write: x => output.push(String(x)) }, stderr: { write: x => errors.push(String(x)) }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */
     spawn: () => { const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); queueMicrotask(() => { child.stdout.end('answer\n'); child.stderr.end(); closed = true; child.emit('close', 0, null); }); return child; },
   });
   assert.equal(closed, true); assert.equal(code, 0); assert.equal(output.join(''), 'answer\n');
@@ -570,4 +570,13 @@ test('C3 trace: a name claim is labelled, governance is observable and the provi
   assert.equal('nameClaim' in plain, false);
   assert.notEqual(plain.governance, 'observable');
   assert.equal('nameClaim' in buildRoutingTrace({ ...input, nameClaim: 'unauthenticated' }, Date.now(), undefined, catalog), false);
+});
+
+test('exec trace rows carry session only from the closed set verified|unverified and only for exec; others are dropped', async () => {
+  const { buildRoutingTrace } = await import('../src/global/team/routing-trace.js');
+  const exec = { source: 'exec', role: 'Builder', agent: 'kairo-codex', selectedProvider: 'codex', selectedModel: 'gpt-test', effectiveLaunch: { agent: 'kairo-codex', provider: 'codex', model: 'gpt-test' } };
+  assert.equal(buildRoutingTrace({ ...exec, session: 'unverified' }, Date.now()).session, 'unverified');
+  assert.equal(buildRoutingTrace({ ...exec, session: 'verified' }, Date.now()).session, 'verified');
+  for (const session of ['chatgpt', '', 3, null, undefined, { x: 1 }]) assert.equal('session' in buildRoutingTrace({ ...exec, session }, Date.now()), false, String(session));
+  assert.equal('session' in buildRoutingTrace({ ...exec, source: 'hook', session: 'verified' }, Date.now()), false, 'a hook row never claims a session');
 });

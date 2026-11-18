@@ -2,7 +2,7 @@ import { mkdir, open, readFile, rmdir, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { launchLedgerPath, readExhaustionMarkers, acknowledgedSeatLaunch } from './launch-ledger.js';
+import { launchLedgerPath, readExhaustionMarkers, acknowledgedSeatLaunch, EXEC_SESSION_STATES } from './launch-ledger.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
@@ -212,6 +212,8 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
     quotaSnapshot: quotaSnapshot(input.quotaSnapshot), policyVersion: { frontier: FRONTIER_REFERENCE.version, strategyFingerprint: text(input.strategyFingerprint) },
     capabilityUsed: text(input.capabilityUsed) ?? 'unknown', estimatedConsumption: 'unknown', observedConsumption: 'unknown', attempts: Number.isInteger(input.attempts) && input.attempts > 0 ? input.attempts : 'unknown', rework: 'unknown', outcome: ['completed', 'failed', 'exhausted', 'stopped', 'unknown'].includes(input.outcome) ? input.outcome : 'unknown', verdict: 'unknown',
     // Only an object the in-process classifier produced may appear; any other value, including a JSON payload, is dropped whole.
+    // Exec only, closed set: whether the provider proved a subscription session for this launch; any other value is dropped.
+    ...(input.source === 'exec' && EXEC_SESSION_STATES.includes(input.session) ? { session: input.session } : {}),
     ...(input.source === 'exec' && isClassifiedCodexEvidence(input.providerEvidence) ? { providerEvidence: providerEvidence(input.providerEvidence) } : {}),
   };
 }

@@ -18,7 +18,7 @@ const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec
 function harness(w) {
   const spawns = [], err = [], out = [];
   const deps = {
-    homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, stdin: [Buffer.from('do the work')],
+    homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ stdin: [Buffer.from('do the work')],
     stderr: { write: chunk => { err.push(String(chunk)); } }, stdout: { write: chunk => { out.push(String(chunk)); } },
     spawn: (command, args) => {
       spawns.push({ command, args });

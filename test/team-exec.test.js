@@ -21,6 +21,7 @@ async function setup(t, result = {}) {
     stderr: { write: x => errors.push(String(x)) },
     isModelExecutable: async () => true,
     readCatalogs: async () => [],
+    requireSubscriptionSession: false, // fake binaries and temp CODEX_HOME carry no ChatGPT session; the session check has its own tests (exec-credential-isolation)
     spawn: (command, args, options) => {
       calls.push({ command, args, options });
       const child = new EventEmitter();
@@ -224,6 +225,9 @@ if (error) { (${JSON.stringify(structured)} ? process.stdout : process.stderr).w
 process.stdout.write(${JSON.stringify(name === 'codex' ? '{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}\n' : 'answer\n')});
 `, { mode: 0o755 });
   }
+  // The production CLI requires a ChatGPT subscription session for Codex: a fake store (mode and placeholder values only, no real token).
+  await mkdir(join(f.home, '.codex'), { recursive: true });
+  await writeFile(join(f.home, '.codex', 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { access_token: 'fake-access', refresh_token: 'fake-refresh' } }));
   const env = { ...process.env, HOME: f.home, HARNESS_HOME: f.home, PATH: bin + ':' + process.env.PATH };
   for (const key of ['KAIRO_HOST', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CLAUDECODE', 'OPENCODE_CLIENT']) delete env[key];
   const cacheBefore = await readFile(f.path, 'utf8');

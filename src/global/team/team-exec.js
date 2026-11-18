@@ -6,6 +6,8 @@ import { resolveExecutionAdapter } from '../runtime/execution-adapters/index.js'
 import gemini from '../runtime/execution-adapters/gemini.js';
 import { resolveCodexHomeDir } from '../runtime/execution-adapters/codex-trust.js';
 import { resolveHomeDir } from '../paths.js';
+import { classifyCodexLoginStatus } from '../architect/architect-codex.js';
+import { assertCodexSubscriptionSession, scrubCodexBillingEnv, SubscriptionSessionError, SUBSCRIPTION_SESSION_ERRORS } from '../runtime/execution-adapters/subscription-env.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readRoutingInputCache, readRoutingLaunchLedger, readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA, ROUTING_INPUT_CACHE_TTL_MS } from './routing-input-cache.js';
 import { appendLaunchRecord, appendOutcomeRecord, acknowledgedSeatLaunch, launchLedgerPath } from './launch-ledger.js';
@@ -112,6 +114,23 @@ function capacityFailure(result, provider) {
   return diagnostics.find(({ text }) => pattern.test(text))?.reason ?? null;
 }
 
+/**
+ * Codex subscription session before any ledger write or spawn, without blocking a valid login that lives in the OS keychain.
+ *   auth file present: API-key mode or no subscription tokens refuse (assertCodexSubscriptionSession); subscription tokens are ok.
+ *   auth file absent: the provider's own \`codex login status\` (scrubbed env, short timeout) decides. ChatGPT is ok; an API-key login or an
+ *   explicit "Not logged in" refuses; anything else (no binary, failure, timeout, unparsable) is unknown and proceeds as 'unverified' -
+ *   the billing variables are scrubbed from the child, so a paid fallback is impossible.
+ * Returns 'verified' or 'unverified'. Throws SubscriptionSessionError with a safe, token-free message.
+ */
+export async function checkCodexSession({ env, cwd, deps = {} }) {
+  if (assertCodexSubscriptionSession({ env: scrubCodexBillingEnv(env), cwd, allowMissingStore: true }).mode === 'chatgpt') return 'verified';
+  const { state } = await (deps.codexLoginStatus ?? classifyCodexLoginStatus)({ env, cwd, timeoutMs: deps.sessionCheckTimeoutMs });
+  if (state === 'chatgpt') return 'verified';
+  if (state === 'api_key') throw new SubscriptionSessionError('Codex reports a login using an API key (pay-per-token); ChatGPT subscription login is required. Nothing was launched and no API-key fallback is used.', SUBSCRIPTION_SESSION_ERRORS.CODEX_API_KEY_MODE);
+  if (state === 'not_logged_in') throw new SubscriptionSessionError('Codex reports it is not logged in; run `codex login` (ChatGPT). Nothing was launched and no API-key fallback is used.', SUBSCRIPTION_SESSION_ERRORS.CODEX_SESSION_MISSING);
+  return 'unverified';
+}
+
 /** Reuse team route with a request-local rejection; never mutate approval or cached entitlement. */
 async function nextExecRoute({ homeDir, projectRoot, role, provider, model, env, taskId }) {
   if (!role) return null;
@@ -155,7 +174,7 @@ async function decideExecV1({ options, rawTaskId, attemptKind, handover, homeDir
 /** Execute one routed task, preserving argv, output bytes, and the child's exit code. */
 export async function runTeamExecCli(options, deps = {}) {
   const stderr = deps.stderr ?? process.stderr;
-  let record, projectRoot, homeDir, childResult, launchAttempted = false, traceInput, launchRecorded = false, startedAt = Date.now();
+  let sessionState = null, record, projectRoot, homeDir, childResult, launchAttempted = false, traceInput, launchRecorded = false, startedAt = Date.now();
   const oneLine = value => String(value ?? '').replace(/[\r\n]+/g, ' ');
   const writeTrace = async (evidence, outcome) => {
     try {
@@ -169,7 +188,8 @@ export async function runTeamExecCli(options, deps = {}) {
   // Explicit lifecycle facts of one execution, written beside the legacy status. The confirmed model stays an explicit null: no adapter
   // output here proves which model actually answered, so it is never guessed from the requested one.
   const execFacts = (state, reasonCode, { exitCode = null, signal = null, forced = false } = {}) => ({ state, ...(reasonCode ? { reasonCode } : {}),
-    provider: options.provider, requestedModel: options.model, confirmedModel: null, exitCode, signal, forced, durationMs: Math.max(0, Date.now() - startedAt) });
+    provider: options.provider, requestedModel: options.model, confirmedModel: null, exitCode, signal, forced, durationMs: Math.max(0, Date.now() - startedAt),
+    ...(sessionState ? { session: sessionState } : {}) });
   // True only when the row is durably in the ledger; otherwise evidence and a structured stderr line were already produced.
   const writeOutcome = async row => (await persistOutcome({ append: deps.appendOutcomeRecord ?? appendOutcomeRecord, args: [homeDir, projectRoot],
     ledgerPath: launchLedgerPath(homeDir, projectRoot), intended: row, stderr })).ok;
@@ -258,7 +278,12 @@ export async function runTeamExecCli(options, deps = {}) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const executionId = attempt === 0 ? firstExecutionId : randomUUID();
       await admit(attempt === 0 ? 'initial' : 'handover');
+      // Codex must hold a ChatGPT subscription session; the check runs before the ledger write and the spawn.
+      // deps.requireSubscriptionSession === false is an in-process test opt-out only; the CLI passes no deps, so production always checks.
+      const session = options.provider === 'codex' && deps.requireSubscriptionSession !== false
+        ? await checkCodexSession({ env: deps.env ?? process.env, cwd: projectRoot, deps }) : null;
       const launch = adapter.buildLaunch({ task, cwd: projectRoot, model: options.model, env: deps.env ?? process.env });
+      sessionState = session;
       // Keep effort translation at this CLI boundary; ordinary adapter callers and
       // launches without an explicit effort retain their existing argv unchanged.
       const verifying = options.verifyProvider === true && options.provider === 'codex';
@@ -305,7 +330,7 @@ export async function runTeamExecCli(options, deps = {}) {
           : unverified ? { kind: unverified.traceClass, code: unverified.reasonCode, reason: `directive ${unverified.row}: manual seat with unverified capability; recorded, no credit` } : { kind: 'caller_selected' },
         ...(unverified ? { directive: { id: unverified.id, protocolVersion: unverified.stamps.protocolVersion, row: unverified.row, action: unverified.action, reasonCode: unverified.reasonCode,
           traceClass: unverified.traceClass, credit: unverified.credit, attemptId: unverified.stamps.attemptId, identityState: unverified.identity.state, activation: unverified.activation } } : {}),
-        selectionReason: switchReason, attempts: attempt + 1,
+        selectionReason: switchReason, attempts: attempt + 1, ...(sessionState ? { session: sessionState } : {}),
         effectiveLaunch: { agent: `kairo-${options.provider}`, provider: options.provider, model: options.model },
       };
       // MA2b (B1): an admitted (negotiated or degraded) launch is rechecked against a confirmed exhaustion of the provider that will run, after
@@ -408,7 +433,7 @@ export async function runTeamExecCli(options, deps = {}) {
       await writeOutcome({ ...record, status: 'failed', reason: oneLine(error.message).slice(0, 500),
         exec: execFacts('failed', spawned ? 'provider_error' : 'launch_error', {}) });
     }
-    stderr.write(oneLine(error.message) + '\n');
+    stderr.write((error?.name === 'SubscriptionSessionError' && error.code ? `${error.code}: ` : '') + oneLine(error.message) + '\n');
     return childResult?.code || 1;
   }
 }

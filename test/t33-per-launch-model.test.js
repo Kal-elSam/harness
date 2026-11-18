@@ -26,7 +26,7 @@ async function exec(t, { stdout = '', stderr = '', code = 0, provider = 'codex',
   const code_ = await runTeamExecCli({ provider, model: 'gpt-test', cwd: home, noRecord: true, role }, {
     homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']),
     stdout: { write: x => output.push(String(x)) }, stderr: { write: () => {} },
-    isModelExecutable: async () => true,
+    isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */
     spawn: () => {
       const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
       queueMicrotask(() => { child.stdout.end(stdout); child.stderr.end(stderr); child.emit('close', code, null); });

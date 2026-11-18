@@ -42,7 +42,7 @@ const rowsOf = async path => (await readFile(path, 'utf8').catch(() => '')).spli
 /** The wrapper's invocation: provider and model from the redirect, the delegated role, the task text with its markers, no record (the hook owns the ledger). */
 function exec(w, { task = TASK, noRecord = true, role = ROLE, provider = 'codex', model = 'ql-unscored', answers = [] } = {}) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, stdin: [Buffer.from(task)],
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ stdin: [Buffer.from(task)],
     stderr: { write: chunk => { err.push(String(chunk)); } }, stdout: { write() {} },
     readTeamRoute: async args => { const answer = await readTeamRoute(args); answers.push({ args, answer }); return answer; },
     spawn: (command, args) => {

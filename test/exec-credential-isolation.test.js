@@ -154,3 +154,86 @@ test("codex absent auth store: strict launch refuses explicitly before spawn, de
   const launch = codex.buildLaunch({ task: "t", cwd: f.root, env: f.env });
   for (const key of PAID_CODEX) assert.equal(launch.env[key], undefined, key);
 });
+
+// Keychain-aware session check: with no auth.json the provider's own `codex login status` decides (scrubbed env, short timeout).
+// The fake codex answers `login status` with STATUS_BODY and records that it ran; any other call is the dump script of the fixture.
+async function statusFixture(t, { body, store = null, hang = false } = {}) {
+  const f = await fixture(t, { store });
+  const marker = join(f.root, "status-called"), statusEnv = join(f.root, "status-env.json");
+  const dumpScript = (await readFile(join(f.root, "bin", "codex"), "utf8")).split("\n").slice(1).join("\n");
+  const answer = hang ? "exec sleep 30" : `printf '%s\\n' ${JSON.stringify(body.text)} >&${body.fd ?? 1}\nexit ${body.exit ?? 0}`;
+  await writeFile(join(f.root, "bin", "codex"), `#!/bin/sh\nif [ "$1" = login ]; then\n: > ${JSON.stringify(marker)}\nnode -e 'require("fs").writeFileSync(${JSON.stringify(statusEnv)}, JSON.stringify(process.env))'\n${answer}\nfi\n${dumpScript}`);
+  const captured = [];
+  const { appendOutcomeRecord } = await import("../src/global/team/launch-ledger.js");
+  f.deps.appendOutcomeRecord = (...args) => { captured.push(args[2]); return appendOutcomeRecord(...args); };
+  return { ...f, marker, statusEnv, captured };
+}
+const run = (f, extra = {}) => runTeamExecCli({ provider: "codex", model: "gpt-test", cwd: f.root }, { ...f.deps, ...extra });
+const ledgerFiles = async (f) => (await walk(f.root)).filter((file) => /launch-ledger|routing-trace|\.jsonl$/.test(file));
+
+test("keychain-style session (no auth.json, status says Logged in using ChatGPT) is not blocked and the status ran with a scrubbed env", async (t) => {
+  const f = await statusFixture(t, { body: { text: "Logged in using ChatGPT" } });
+  assert.equal(await run(f), 0, f.errors.join(""));
+  assert.equal(await exists(f.dump), true, "the provider was launched");
+  const statusEnv = await readDump(f.statusEnv);
+  for (const key of PAID_CODEX) assert.equal(statusEnv[key], undefined, `${key} reached the status command`);
+  assert.equal(f.captured.at(-1).exec.session, "verified");
+  await assertNoCanary(f);
+});
+
+for (const [name, body, code] of [
+  ["explicit Not logged in (exit 1, stderr)", { text: "Not logged in", fd: 2, exit: 1 }, SUBSCRIPTION_SESSION_ERRORS.CODEX_SESSION_MISSING],
+  ["an API-key login", { text: "Logged in using an API key - sk-***", exit: 0 }, SUBSCRIPTION_SESSION_ERRORS.CODEX_API_KEY_MODE]
+]) test(`no auth.json and status reports ${name}: refused before ledger and spawn with a safe code`, async (t) => {
+  const f = await statusFixture(t, { body });
+  assert.notEqual(await run(f), 0);
+  assert.equal(await exists(f.dump), false, "the provider was spawned");
+  assert.match(f.errors.join(""), new RegExp(`${code}: .*no API-key fallback`));
+  assert.deepEqual(await ledgerFiles(f), [], "a launch row or trace was written for a refused launch");
+  await assertNoCanary(f);
+});
+
+test("no auth.json and an unparsable status proceeds and is flagged session unverified", async (t) => {
+  const f = await statusFixture(t, { body: { text: "something we do not recognize", exit: 0 } });
+  assert.equal(await run(f), 0, f.errors.join(""));
+  assert.equal(await exists(f.dump), true);
+  assert.equal(f.captured.at(-1).exec.session, "unverified");
+  // Persisted for real: the ledger outcome row and the trace row both say unverified.
+  const ledger = (await readFile((await walk(f.root)).find((file) => file.endsWith("launch-ledger.jsonl")), "utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(ledger.find((row) => row.source === "outcome").exec.session, "unverified");
+  const trace = (await readFile((await walk(f.root)).find((file) => file.endsWith("routing-trace.jsonl")), "utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(trace.at(-1).session, "unverified");
+});
+
+test("no auth.json and a failing status command (exit 3, no known text) proceeds as unverified", async (t) => {
+  const f = await statusFixture(t, { body: { text: "boom", fd: 2, exit: 3 } });
+  assert.equal(await run(f), 0, f.errors.join(""));
+  assert.equal(f.captured.at(-1).exec.session, "unverified");
+});
+
+test("a hanging status command is killed at the timeout and treated as unknown", async (t) => {
+  const f = await statusFixture(t, { hang: true });
+  const started = Date.now();
+  assert.equal(await run(f, { sessionCheckTimeoutMs: 300 }), 0, f.errors.join(""));
+  assert.ok(Date.now() - started < 5000, "the launch waited far longer than the session timeout");
+  assert.equal(f.captured.at(-1).exec.session, "unverified");
+});
+
+test("auth.json with subscription tokens passes without consulting the status command", async (t) => {
+  const f = await statusFixture(t, { body: { text: "Not logged in", fd: 2, exit: 1 }, store: chatgptStore });
+  assert.equal(await run(f), 0, f.errors.join(""));
+  assert.equal(await exists(f.marker), false, "status was consulted although the auth file proved a session");
+});
+
+test("auth.json in API-key mode refuses without consulting the status command", async (t) => {
+  const f = await statusFixture(t, { body: { text: "Logged in using ChatGPT" }, store: { auth_mode: "apikey", OPENAI_API_KEY: CANARY } });
+  assert.notEqual(await run(f), 0);
+  assert.equal(await exists(f.marker), false);
+  assert.match(f.errors.join(""), new RegExp(SUBSCRIPTION_SESSION_ERRORS.CODEX_API_KEY_MODE));
+  assert.deepEqual(await ledgerFiles(f), []);
+});
+
+test("team exec non-codex providers are not subject to the Codex session requirement", async (t) => {
+  const f = await fixture(t, { store: null });
+  assert.equal(await runTeamExecCli({ provider: "claude", model: "sonnet-test", cwd: f.root }, f.deps), 0, f.errors.join(""));
+});

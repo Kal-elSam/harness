@@ -163,3 +163,15 @@ for (let i = 0; i < 8; i++) await appendOutcomeRecord(${JSON.stringify(w.home)},
   assert.equal(new Set(lines.map(row => row.executionId)).size, 32);
   await assert.rejects(fsStat(lock), /ENOENT/);
 });
+
+test('exec session persists only from the closed set verified|unverified; an unknown value is dropped and legacy exec facts read the same', async t => {
+  const w = await world(t);
+  const exec = { state: 'completed', provider: 'codex', requestedModel: 'sol', exitCode: 0 };
+  for (const session of ['verified', 'unverified', 'chatgpt', '', 7, null, undefined]) {
+    await appendOutcomeRecord(w.home, w.project, { ...base, status: 'completed', exec: { ...exec, session } }, { now: () => NOW });
+  }
+  const sessions = (await rows(w)).map(row => row.exec.session);
+  assert.deepEqual(sessions, ['verified', 'unverified', undefined, undefined, undefined, undefined, undefined]);
+  const [legacyShape] = (await rows(w)).slice(2);
+  assert.deepEqual(Object.keys(legacyShape.exec), ['state', 'provider', 'requestedModel', 'confirmedModel', 'exitCode', 'signal', 'forced', 'durationMs'], 'no session key unless proven');
+});

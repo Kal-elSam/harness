@@ -881,6 +881,21 @@ dollar signs and angle brackets in the task are passed unchanged. Stdout and
 stderr stream unchanged; Kairo exits with the child's exit code. No retry or
 model substitution occurs. A signal exit uses `128 + signal number`.
 
+Subscription-only credentials: pay-per-token and billing-route variables (for example
+`OPENAI_API_KEY`, `CODEX_API_KEY`, `ANTHROPIC_API_KEY`, base URLs, Bedrock and Vertex switches)
+are removed from the child environment, so a paid fallback is impossible. Before the ledger
+write and the spawn, `team exec` checks the Codex session without blocking a valid login that
+lives in the OS keychain: an `auth.json` in API-key mode or without subscription tokens refuses
+(`codex_auth_api_key_mode`, `codex_subscription_session_missing`); an `auth.json` with
+subscription tokens passes; with no `auth.json` Kairo asks the provider itself (`codex login status`,
+scrubbed environment, 5 second limit, killed on timeout). `Logged in using ChatGPT` passes;
+`Logged in using an API key` or an explicit `Not logged in` refuses with the same two codes and
+a secret-free message, leaving no ledger row; a missing binary, a failure, a timeout or
+unrecognized text is unknown and the launch proceeds with the session recorded as `unverified`
+in the outcome facts. Claude is not pre-checked at launch (`claude auth status` would add a
+provider process to every launch and the adapter preflight does not receive the child
+environment); the Claude child simply runs with its billing variables removed.
+
 Timeout and cancellation: the child runs in its own process group with a wall-clock
 limit of **one hour by default** (a routed coding task can legitimately run for
 tens of minutes; an unbounded run keeps a hung CLI and its ledger row forever).

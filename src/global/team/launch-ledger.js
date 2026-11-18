@@ -247,6 +247,9 @@ export async function runRecordLaunchCli(options, deps = {}) {
   }
 }
 
+/** Closed set of session verdicts an exec outcome may carry: the provider proved a subscription session, or could not be asked. */
+export const EXEC_SESSION_STATES = Object.freeze(['verified', 'unverified']);
+
 /**
  * Explicit lifecycle column of an exec outcome: only known keys, an explicit null for an unverified confirmed model, and a state that
  * agrees with the legacy status (a failed state can never sit on a completed row, and a completed state never on a failed one).
@@ -260,7 +263,8 @@ function execColumn(exec, status) {
   const text = value => typeof value === 'string' && value ? value.slice(0, 200) : null;
   const int = value => Number.isInteger(value) ? value : null;
   return { state: exec.state, ...(exec.reasonCode ? { reasonCode: exec.reasonCode } : {}), provider: text(exec.provider), requestedModel: text(exec.requestedModel),
-    confirmedModel: text(exec.confirmedModel), exitCode: int(exec.exitCode), signal: text(exec.signal), forced: exec.forced === true, durationMs: int(exec.durationMs) };
+    confirmedModel: text(exec.confirmedModel), exitCode: int(exec.exitCode), signal: text(exec.signal), forced: exec.forced === true, durationMs: int(exec.durationMs),
+    ...(EXEC_SESSION_STATES.includes(exec.session) ? { session: exec.session } : {}) };
 }
 
 /** Exhaustion markers are immutable observations, not launch counts. */

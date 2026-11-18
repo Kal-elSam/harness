@@ -94,7 +94,7 @@ test('a launch with no task marker keeps its exact prompt: no role line is added
 // ---- the gate keeps its rule: a role the team does not have is still denied, and a prompt cannot name a route the role lacks ----------------------
 function execIn(w, { options = {}, task }) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, stdin: [Buffer.from(task)], stderr: { write: c => { err.push(String(c)); } }, stdout: { write() {} },
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ stdin: [Buffer.from(task)], stderr: { write: c => { err.push(String(c)); } }, stdout: { write() {} },
     spawn: (command, args) => { spawns.push({ command, args }); const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); setImmediate(() => c.emit('close', 0, null)); return c; } };
   return runTeamExecCli({ provider: 'codex', model: 'sol', cwd: w.dirs.project, noRecord: true, ...options }, deps).then(code => ({ code, spawns, err: err.join('') }));
 }
