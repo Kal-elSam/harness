@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildAptitudePlan } from "../src/global/intelligence/role-aptitude-plan.js";
 import { buildAptitudeAuthorizationRequest } from "../src/global/intelligence/role-aptitude-run.js";
@@ -289,4 +289,187 @@ test("known limitation: stage 2 after settled stage-1 evidence is refused, never
   assert.ok(second.roles[0].excluded.length > 0);
   const results = stageOneResultsFromEvidence(second, store);
   assert.throws(() => buildAptitudeAuthorizationRequest({ plan: second, stage: 2, stageOneResults: results }), /authorization refused/);
+});
+
+// ---- T42 item 4: evaluation is per (candidate, role, probe); calls cover only the missing probes ----
+const second = { role: "Builder", probeId: "builder.second-v1", probeVersion: "1", validatorId: "builder.second-v1", validatorVersion: "1" };
+const duoArgs = { probes: [probe, second], candidates: [price("pa", "a", 1, 1, 5)], capabilityByRole: { Builder: new Map([["pa::a", .6]]) }, teamProviders: ["pa"] };
+const probeRow = (definition, over = {}) => row("pa", "a", { probeId: definition.probeId, validatorId: definition.validatorId, ...over });
+const lookup = id => ({ probeId: id, role: "Builder" });
+const planned = plan => [...plan.roles[0].stage1, ...plan.roles[0].stage2.map(item => item.model)].map(keyOf);
+
+test("multi-probe role: one valid pass schedules only the missing probe, costs and maxCalls count only that probe", async () => {
+  const plan = buildAptitudePlan({ ...duoArgs, evidence: await reader([probeRow(probe)]) });
+  const item = entryOf(plan, "pa::a");
+  assert.deepEqual([item.state, item.reason], ["PENDING_QUALIFICATION", "insufficient_evidence"]);
+  assert.deepEqual(item.missingProbes, [second.probeId]);
+  assert.deepEqual(item.reusedProbes, [probe.probeId]);
+  assert.deepEqual(plan.roles[0].probes, [probe.probeId, second.probeId].sort());
+  assert.deepEqual(plan.roles[0].probesByCandidate["pa::a"], [second.probeId]);
+  assert.equal(plan.roles[0].estimate["pa::a"].calls, 1);
+  assert.equal(plan.totals.calls, 1);
+  assert.equal(plan.limits.maxCalls.value, 1);
+  const request = buildAptitudeAuthorizationRequest({ plan, probeLookup: lookup });
+  assert.deepEqual(request.calls.map(call => call.probeId), [second.probeId]);
+  assert.equal(request.maxCalls, 1);
+  // Full coverage is still required: with neither probe present both are scheduled.
+  const none = buildAptitudePlan({ ...duoArgs, evidence: await reader([]) });
+  assert.deepEqual(none.roles[0].probesByCandidate["pa::a"], [probe.probeId, second.probeId].sort());
+  assert.equal(none.totals.calls, 2);
+  assert.equal(entryOf(none, "pa::a").reason, "no_evidence");
+});
+
+test("multi-probe role: all probes valid is evidence_reused; a validated fail on any probe is NOT_QUALIFIED for the role", async () => {
+  const both = buildAptitudePlan({ ...duoArgs, evidence: await reader([probeRow(probe), probeRow(second)]) });
+  assert.equal(entryOf(both, "pa::a").state, "QUALIFIED");
+  assert.equal(both.roles[0].excluded[0].reason, "evidence_reused");
+  assert.deepEqual(planned(both), []);
+  assert.equal(both.totals.calls, 0);
+  // A validated fail on one required probe version prevents qualification for that probe version, even if the other probe passed or is missing.
+  for (const rows of [[probeRow(probe, { verdict: "fail" }), probeRow(second)], [probeRow(probe, { verdict: "fail" })], [probeRow(probe), probeRow(second, { verdict: "fail" })]]) {
+    const failed = buildAptitudePlan({ ...duoArgs, evidence: await reader(rows) });
+    assert.equal(entryOf(failed, "pa::a").state, "NOT_QUALIFIED");
+    assert.equal(failed.roles[0].excluded[0].reason, "validated_fail_current_version");
+    assert.deepEqual(planned(failed), []);
+  }
+  // A technical error on the missing probe keeps the partial coverage pending and plannable.
+  const errored = buildAptitudePlan({ ...duoArgs, evidence: await reader([probeRow(probe), probeRow(second, { verdict: "error", failedChecks: ["no workspace"] })]) });
+  assert.deepEqual([entryOf(errored, "pa::a").state, entryOf(errored, "pa::a").reason], ["PENDING_QUALIFICATION", "insufficient_evidence"]);
+  assert.deepEqual(entryOf(errored, "pa::a").missingProbes, [second.probeId]);
+});
+
+test("single-probe role keeps its existing behavior: one call per selected candidate for its only probe", async () => {
+  const plan = buildAptitudePlan({ ...realArgs, evidence: await reader([row("codex", "luna-current")]) });
+  const role = plan.roles[0];
+  for (const model of [...role.stage1, ...role.stage2.map(item => item.model)]) {
+    assert.deepEqual(role.probesByCandidate[keyOf(model)], [probe.probeId]);
+    assert.equal(role.estimate[keyOf(model)].calls, 1);
+  }
+  const reused = entryOf(plan, "codex::luna-current");
+  assert.deepEqual([reused.missingProbes, reused.reusedProbes], [[], [probe.probeId]]);
+  assert.equal(plan.totals.calls, role.stage1.length + role.stage2.length);
+});
+
+// ---- T42 items 1, 3, 9: an experiment scope restricts the pool for ONE plan; it never selects a model ----
+const scoped = (providers, extra = {}) => buildAptitudePlan({ ...realArgs, experimentScope: { providers }, ...extra });
+
+test("experiment scope restricts the pool, records experimentScope persisted:false and leaves the choice to the algorithm", async () => {
+  const evidence = await reader([row("codex", "luna-current")]);
+  const plan = scoped(["codex"], { evidence });
+  assert.deepEqual(plan.experimentScope, { providers: ["codex"], persisted: false });
+  const role = plan.roles[0];
+  assert.equal(role.stage1.length, 1);
+  assert.equal(role.stage1[0].adapterId, "codex");
+  assert.deepEqual(role.stage2, [], "an experiment plan never plans a conditional second stage");
+  assert.ok(role.criteria.every(item => item.adapterId === "codex"), "pool is restricted to the scoped provider");
+  assert.equal(plan.totals.calls, 1);
+  assert.equal(plan.limits.maxCalls.value, 1);
+  const picked = role.criteria.find(item => item.key === keyOf(role.stage1[0]));
+  assert.equal(picked.rank, 1, "the chosen candidate is the algorithm's rank 1");
+  assert.match(picked.justification, /state PENDING_QUALIFICATION/);
+  assert.match(plan.stage2Policy, /experiment scope/i);
+  const request = buildAptitudeAuthorizationRequest({ plan });
+  assert.equal(request.calls.length, 1);
+  assert.equal(request.maxCalls, 1);
+  assert.deepEqual(request.experimentScope, { providers: ["codex"], persisted: false });
+  assert.equal(request.calls[0].provider, "codex");
+  // Unscoped plans declare no scope and are not affected.
+  const unscoped = buildAptitudePlan({ ...realArgs, evidence });
+  assert.equal(unscoped.experimentScope, null);
+  assert.ok(unscoped.roles[0].criteria.some(item => item.adapterId === "claude"));
+});
+
+test("a different or absent experiment scope is a different plan, and a binding of another scope is refused", async () => {
+  const { executeAuthorizedAptitudeRun } = await import("../src/global/intelligence/role-aptitude-run.js");
+  const evidence = await reader([row("codex", "luna-current")]);
+  const codex = scoped(["codex"], { evidence });
+  const claude = scoped(["claude"], { evidence });
+  const both = scoped(["claude", "codex"], { evidence });
+  const none = buildAptitudePlan({ ...realArgs, evidence });
+  const prints = new Set([codex.fingerprint, claude.fingerprint, both.fingerprint, none.fingerprint]);
+  assert.equal(prints.size, 4);
+  assert.equal(scoped(["codex", "codex"], { evidence }).fingerprint, codex.fingerprint, "duplicates normalize");
+  const bindingOf = plan => buildAptitudeAuthorizationRequest({ plan }).planFingerprint;
+  assert.equal(new Set([codex, claude, none].map(bindingOf)).size, 3);
+  for (const [authorizedFor, runWith] of [[none, codex], [codex, none], [claude, codex]]) {
+    await assert.rejects(executeAuthorizedAptitudeRun({ plan: runWith, authorization: { ...buildAptitudeAuthorizationRequest({ plan: authorizedFor }), grants: [] } }), /authorization refused/);
+  }
+});
+
+test("invalid experiment scopes are rejected explicitly", () => {
+  for (const [value, message] of [
+    [{ providers: ["nope"] }, /Unknown aptitude experiment provider\(s\): nope/], [{ providers: [] }, /at least one provider/],
+    [{ providers: "codex" }, /at least one provider/], [{ providers: ["codex", ""] }, /non-empty/], [{}, /at least one provider/]
+  ]) assert.throws(() => buildAptitudePlan({ ...realArgs, experimentScope: value }), message);
+  assert.throws(() => buildAptitudePlan({ ...realArgs, candidates: realCandidates.filter(model => model.adapterId !== "claude"), experimentScope: { providers: ["claude"] }, teamProviders: ["codex", "claude"] }), /no candidates for experiment provider\(s\): claude/);
+});
+
+test("the experiment scope is consumed only by the planner, run binding and CLI: never by router, strategy, team or catalog code", () => {
+  const files = [];
+  const walk = dir => { for (const name of readdirSync(dir)) { const path = join(dir, name); statSync(path).isDirectory() ? walk(path) : path.endsWith(".js") && files.push(path); } };
+  walk(join(root, "src"));
+  const consumers = files.filter(path => /experimentScope|aptitudeProviders/.test(readFileSync(path, "utf8"))).map(path => relative(root, path)).sort();
+  assert.deepEqual(consumers, ["src/cli.js", "src/global/intelligence-cli.js", "src/global/intelligence/role-aptitude-plan.js", "src/global/intelligence/role-aptitude-run.js"]);
+});
+
+// ---- T42 item 8: the fingerprint covers every materially relevant input ----
+test("the fingerprint is the digest of its exposed inputs, which include selection, budget, limits, scope, contracts and evidence", async () => {
+  const { stableDigest } = await state();
+  const evidence = await reader([row("codex", "luna-current")]);
+  const plan = scoped(["codex"], { evidence });
+  assert.equal(stableDigest(plan.fingerprintInputs), plan.fingerprint);
+  const inputs = plan.fingerprintInputs;
+  for (const key of ["criteriaVersion", "weights", "explorationBudget", "limits", "aliasTable", "teamProviders", "experimentScope", "evidence", "roles"]) assert.ok(key in inputs, key);
+  assert.ok(inputs.limits.maxCalls.value >= 0 && "enforced" in inputs.limits.absoluteTimeoutMs && "requiredInGrant" in inputs.limits.maxOutputBytes);
+  const role = inputs.roles[0];
+  assert.deepEqual(Object.keys(role).sort(), ["calls", "candidates", "contracts", "role"]);
+  assert.ok(role.calls.stage1.length === 1 && Array.isArray(role.calls.stage2));
+  for (const mutate of [
+    value => { value.limits.maxCalls.value += 1; }, value => { value.limits.absoluteTimeoutMs.requiredInGrant = false; },
+    value => { value.limits.maxOutputBytes.enforced = false; }, value => { value.explorationBudget.maxConsideredPerRole = 1; },
+    value => { value.experimentScope = null; }, value => { value.roles[0].contracts[0].contractDigest = "0".repeat(64); },
+    value => { value.roles[0].calls.stage1[0].modelId = "other"; }, value => { value.roles[0].candidates[0].evidenceRef = "0".repeat(64); },
+    value => { value.criteriaVersion = "2"; }, value => { value.weights.cheapness = .31; }
+  ]) {
+    const copy = structuredClone(inputs);
+    mutate(copy);
+    assert.notEqual(stableDigest(copy), plan.fingerprint, mutate.toString());
+  }
+});
+
+test("selection, budget, scope, role contract and evidence changes each give a new fingerprint and refuse the old authorization", async () => {
+  const { executeAuthorizedAptitudeRun } = await import("../src/global/intelligence/role-aptitude-run.js");
+  const evidence = await reader([row("codex", "luna-current")]);
+  const base = buildAptitudePlan({ ...realArgs, evidence });
+  const variants = {
+    selection: buildAptitudePlan({ ...realArgs, candidates: realCandidates.filter(model => !base.roles[0].stage1.some(picked => keyOf(picked) === keyOf(model))), evidence }),
+    budgetShape: buildAptitudePlan({ ...realArgs, evidence, explorationBudget: { maxConsideredPerRole: 32 } }),
+    budgetSelection: buildAptitudePlan({ ...realArgs, evidence, explorationBudget: { maxStage1ModelsPerProvider: 2 } }),
+    scope: scoped(["codex"], { evidence }),
+    contract: buildAptitudePlan({ ...realArgs, probes: [{ ...probe, prompt: "a different task" }], evidence }),
+    evidence: buildAptitudePlan({ ...realArgs, evidence: await reader([row("codex", "luna-current", { verdict: "fail" })]) })
+  };
+  assert.notDeepEqual(variants.selection.roles[0].stage1.map(keyOf), base.roles[0].stage1.map(keyOf));
+  assert.notDeepEqual(variants.budgetSelection.roles[0].stage1.map(keyOf), base.roles[0].stage1.map(keyOf));
+  assert.deepEqual(variants.budgetShape.roles[0].stage1.map(keyOf), base.roles[0].stage1.map(keyOf), "budget alone, selection untouched");
+  assert.notEqual(variants.contract.roles[0].contracts[0].contractDigest, base.roles[0].contracts[0].contractDigest);
+  const old = { ...buildAptitudeAuthorizationRequest({ plan: base }), grants: [] };
+  for (const [name, plan] of Object.entries(variants)) {
+    assert.notEqual(plan.fingerprint, base.fingerprint, name);
+    await assert.rejects(executeAuthorizedAptitudeRun({ plan, authorization: old }), /authorization refused/, name);
+  }
+  assert.throws(() => buildAptitudePlan({ ...realArgs, explorationBudget: { maxStage1ModelsPerProvider: 0 } }), /exploration budget/);
+});
+
+test("quota and cost drift that leaves the selection unchanged does not change the fingerprint (the binding pins the exact calls)", async () => {
+  const evidence = await reader([row("codex", "luna-current")]);
+  const base = buildAptitudePlan({ ...realArgs, evidence });
+  const drift = buildAptitudePlan({ ...realArgs, evidence,
+    providerCapacity: { codex: { quotaRemainingPercent: 11, quotaPaceFactor: .38 }, claude: { quotaRemainingPercent: 36, quotaPaceFactor: .69 } },
+    candidates: realCandidates.map(model => (model.costPerTask == null ? model : { ...model, costPerTask: model.costPerTask * 1.01 })) });
+  assert.deepEqual(drift.roles[0].stage1.map(keyOf), base.roles[0].stage1.map(keyOf));
+  assert.deepEqual(drift.roles[0].stage2.map(item => keyOf(item.model)), base.roles[0].stage2.map(item => keyOf(item.model)));
+  assert.notEqual(drift.roles[0].criteria[0].score, base.roles[0].criteria[0].score, "the drift is real");
+  assert.equal(drift.fingerprint, base.fingerprint);
+  assert.equal(buildAptitudeAuthorizationRequest({ plan: drift }).planFingerprint, buildAptitudeAuthorizationRequest({ plan: base }).planFingerprint);
 });

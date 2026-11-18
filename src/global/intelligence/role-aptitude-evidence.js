@@ -3,6 +3,7 @@
 // distinct heads per (adapterId, modelId, accountKey, role, probeId, probeVersion).
 // The in-memory API stays synchronous; persistent callers await flush at their
 // async boundary before reporting completion.
+import { createHash } from "node:crypto";
 import { readFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { harnessHomePaths, resolveHomeDir } from "../paths.js";
@@ -212,6 +213,20 @@ export function createRoleAptitudeEvidenceStore() {
 
 export { evidenceKey, normalizeAccountKey };
 
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).filter(key => value[key] !== undefined).sort()
+      .map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/** sha256 over key-sorted JSON, so equal data hashes equal regardless of property order. */
+export function stableDigest(value) {
+  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+}
+
 /**
  * Validator reasons may interpolate model-controlled values (written paths,
  * "got" values, thrown messages). Keep only the fixed rule text before them.
@@ -248,19 +263,36 @@ function persistentAttempt(attempt) {
   return metadata;
 }
 
-async function readPersistentAttempts(path) {
+/**
+ * Explicit, read-only contract for the persisted evidence file. Never throws and never turns a failure into rows:
+ *   { ok: true, attempts }                       validated, normalized rows (no free-form error text);
+ *   { ok: false, code: "missing", detail }       no file yet (legitimate: no evidence recorded);
+ *   { ok: false, code: "unreadable", detail }    the file could not be read (permissions, directory, I/O);
+ *   { ok: false, code: "corrupt", detail }       bytes are not JSON (includes truncated and empty files);
+ *   { ok: false, code: "schema_mismatch", detail } JSON of another schema, or a row that fails validation.
+ * `detail` is a fixed code or message, never file content. Callers decide policy: the persistent store refuses
+ * writes on any non-missing failure and the planner reader maps it to PENDING evidence_unreadable (fail closed).
+ * @param {string} path
+ * @param {{ readFile?: (path: string, encoding: string) => Promise<string> }} [deps]
+ */
+export async function readEvidenceFile(path, { readFile: read = readFile } = {}) {
   let bytes;
-  try { bytes = await readFile(path, "utf8"); }
+  try { bytes = await read(path, "utf8"); }
   catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
+    if (error?.code === "ENOENT") return { ok: false, code: "missing", detail: "no evidence file yet" };
+    return { ok: false, code: "unreadable", detail: typeof error?.code === "string" ? error.code : "read_failed" };
   }
-  const data = JSON.parse(bytes);
+  let data;
+  try { data = JSON.parse(bytes); }
+  catch { return { ok: false, code: "corrupt", detail: "evidence file is not valid JSON" }; }
   if (data?.schemaVersion !== 1 || !Array.isArray(data.attempts)) {
-    throw new Error("unsupported evidence schema");
+    return { ok: false, code: "schema_mismatch", detail: "unsupported evidence schema" };
   }
-  return data.attempts.map(persistentAttempt);
+  try { return { ok: true, attempts: data.attempts.map(persistentAttempt) }; }
+  catch (error) { return { ok: false, code: "schema_mismatch", detail: String(error?.message ?? "invalid evidence row").slice(0, 200) }; }
 }
+
+const readFailure = result => Object.assign(new Error(`${result.code}: ${result.detail}`), { code: result.code });
 
 /**
  * Same synchronous evidence interface, plus flush(): await it before exit or
@@ -274,9 +306,12 @@ export async function createPersistentRoleAptitudeEvidenceStore({
   const path = harnessHomePaths(homeDir).roleAptitudeEvidencePath;
   const store = createRoleAptitudeEvidenceStore();
   let readError = null;
-  try {
-    for (const row of await readPersistentAttempts(path)) store.recordAttempt(row);
-  } catch (error) { readError = error; }
+  const loaded = await readEvidenceFile(path);
+  if (loaded.ok) for (const row of loaded.attempts) store.recordAttempt(row);
+  else if (loaded.code !== "missing") readError = readFailure(loaded);
+  const readStatus = () => (readError
+    ? { ok: false, code: readError.code, detail: readError.message.slice(readError.code.length + 2) }
+    : { ok: true, missing: !loaded.ok });
   const refuse = cause => new Error(
     "role-aptitude-evidence: corrupt or unreadable evidence file; writes refused until fixed or moved",
     { cause }
@@ -285,6 +320,8 @@ export async function createPersistentRoleAptitudeEvidenceStore({
   let writing = Promise.resolve();
   return {
     ...store,
+    /** Explicit outcome of the load at construction: { ok: true, missing } or { ok: false, code, detail }. */
+    readStatus,
     recordAttempt(attempt) {
       if (readError) throw refuse(readError);
       const row = persistentAttempt(attempt);
@@ -297,9 +334,9 @@ export async function createPersistentRoleAptitudeEvidenceStore({
       pending = [];
       writing = writing.then(async () => {
         if (!rows.length) return;
-        let existing;
-        try { existing = await readPersistentAttempts(path); }
-        catch (error) { throw refuse(error); }
+        const current = await readEvidenceFile(path);
+        if (!current.ok && current.code !== "missing") throw refuse(readFailure(current));
+        const existing = current.ok ? current.attempts : [];
         await mkdir(dirname(path), { recursive: true });
         await writeAtomicJson(path, { schemaVersion: 1, attempts: [...existing, ...rows] }, atomicWriteDeps);
       });

@@ -131,15 +131,15 @@ test("readEvidenceReader never reads outside the evidence path and classifies fa
   }
 });
 
-test("role identity: aliases default to no equivalence and evidence under an alias stays historical", async () => {
+test("role identity: an alias counts only with a demonstrated contract digest; without it evidence stays historical", async () => {
   const { canonicalRoleId, ROLE_ALIAS_TABLE, evidenceRoleNames } = await state();
+  // No current contract reference (no digest recomputed) means no equivalence, whatever the table says.
   assert.equal(canonicalRoleId("Debugger", "2"), "Debugger");
   assert.equal(canonicalRoleId("Debugger (fix)", "2"), "Debugger (fix)");
   const entry = ROLE_ALIAS_TABLE.entries.find(item => item.alias === "Debugger");
   assert.equal(entry.canonical, "Debugger (fix)");
-  assert.equal(entry.equivalent, false);
-  assert.match(entry.reason, /semantics changed \(diagnosis vs fix\) unverified/);
   assert.deepEqual(evidenceRoleNames("Debugger (fix)", "2"), ["Debugger (fix)"]);
+  // A probe definition that is not the demonstrated one (here: only identity fields, no prompt/fixture/validator) never matches.
   const debuggerProbe = { role: "Debugger (fix)", probeId: "debugger.root-cause-v1", probeVersion: "2", validatorId: "debugger.root-cause-v1", validatorVersion: "2" };
   const historical = row({ role: "Debugger", probeId: debuggerProbe.probeId, probeVersion: "2", validatorId: debuggerProbe.validatorId, validatorVersion: "2" });
   const result = await stateOf([historical], {}, luna, debuggerProbe);
@@ -147,18 +147,88 @@ test("role identity: aliases default to no equivalence and evidence under an ali
   assert.deepEqual(result.detail.historicalUnderAlias, [{ role: "Debugger", equivalent: false, attempts: 1, latestVerdict: "pass" }]);
 });
 
-test("an explicit versioned alias declaration makes the old role count only for the declared probe versions", async () => {
-  const { aptitudeStateOf, evidenceReaderFromAttempts, canonicalRoleId, evidenceRoleNames } = await state();
-  const table = { version: "t", entries: [{ alias: "Debugger", canonical: "Debugger (fix)", equivalent: true, probeVersions: ["2"], reason: "declared by owner" }] };
-  assert.equal(canonicalRoleId("Debugger", "2", table), "Debugger (fix)");
-  assert.equal(canonicalRoleId("Debugger", "3", table), "Debugger");
-  assert.deepEqual(evidenceRoleNames("Debugger (fix)", "2", table), ["Debugger (fix)", "Debugger"]);
-  const make = version => ({ role: "Debugger (fix)", probeId: "debugger.root-cause-v1", probeVersion: version, validatorId: "debugger.root-cause-v1", validatorVersion: version });
+test("an explicit alias declaration needs equivalent:true, a contractDigest, the probe id, the listed version and a matching current digest", async () => {
+  const { aptitudeStateOf, evidenceReaderFromAttempts, canonicalRoleId, evidenceRoleNames, currentContractDigest } = await state();
+  const make = (version, extra = {}) => ({ role: "Debugger (fix)", probeId: "debugger.root-cause-v1", probeVersion: version, validatorId: "debugger.root-cause-v1", validatorVersion: version, prompt: "p", editablePaths: ["a.js"], ...extra });
+  const digest = currentContractDigest(make("2"));
+  const declare = (over = {}) => ({ version: "t", entries: [{ alias: "Debugger", canonical: "Debugger (fix)", equivalent: true, probeId: "debugger.root-cause-v1", probeVersions: ["2"], contractDigest: digest, reason: "demonstrated", ...over }] });
+  const ref = { probeId: "debugger.root-cause-v1", digest };
+  assert.equal(canonicalRoleId("Debugger", "2", declare(), ref), "Debugger (fix)");
+  assert.equal(canonicalRoleId("Debugger", "3", declare(), ref), "Debugger");
+  assert.deepEqual(evidenceRoleNames("Debugger (fix)", "2", declare(), ref), ["Debugger (fix)", "Debugger"]);
+  for (const bad of [{ contractDigest: undefined }, { contractDigest: "0".repeat(64) }, { equivalent: false }, { probeId: "other" }]) {
+    assert.deepEqual(evidenceRoleNames("Debugger (fix)", "2", declare(bad), ref), ["Debugger (fix)"], JSON.stringify(bad));
+  }
   const old = version => row({ role: "Debugger", probeId: "debugger.root-cause-v1", probeVersion: version, validatorId: "debugger.root-cause-v1", validatorVersion: version });
-  const evidence2 = evidenceReaderFromAttempts([old("2")]);
-  assert.equal(aptitudeStateOf({ candidate: luna, role: "Debugger (fix)", probe: make("2"), evidence: evidence2, table }).state, "QUALIFIED");
-  const evidence3 = evidenceReaderFromAttempts([old("3")]);
-  assert.equal(aptitudeStateOf({ candidate: luna, role: "Debugger (fix)", probe: make("3"), evidence: evidence3, table }).state, "PENDING_QUALIFICATION");
+  const stateFor = (probeDef, table, rows) => aptitudeStateOf({ candidate: luna, role: "Debugger (fix)", probe: probeDef, evidence: evidenceReaderFromAttempts(rows), table });
+  const counted = stateFor(make("2"), declare(), [old("2")]);
+  assert.equal(counted.state, "QUALIFIED");
+  assert.equal(counted.detail.viaAlias.alias, "Debugger");
+  assert.equal(counted.detail.viaAlias.contractDigest, digest);
+  // The probe definition changed (prompt, editable paths, validator version): the alias stops counting by itself.
+  for (const changed of [make("2", { prompt: "changed" }), make("2", { editablePaths: ["a.js", "b.js"] }), make("2", { validatorVersion: "3" })]) {
+    const after = stateFor(changed, declare(), [old("2")]);
+    assert.equal(after.state, "PENDING_QUALIFICATION");
+    assert.equal(after.detail.viaAlias, undefined);
+  }
+  assert.equal(stateFor(make("3"), declare(), [old("3")]).state, "PENDING_QUALIFICATION");
+  // Rows keep their original provenance and are never rewritten.
+  const rows = [old("2")];
+  const before = structuredClone(rows);
+  stateFor(make("2"), declare(), rows);
+  assert.deepEqual(rows, before);
+});
+
+test("the evaluation contract digest excludes the role label and covers every field that changes what is graded", async () => {
+  const { contractDigestOf, contractPartsOf } = await state();
+  const base = { role: "Tester", probeId: "t.edge", probeVersion: "1", validatorId: "t.edge", validatorVersion: "1", prompt: "add tests", editablePaths: ["test/x.test.js"], fixtureId: "f", expectedFile: "e.json", expectedArtifact: "test/x.test.js", workspaceExtraDir: null };
+  const parts = { fixtureDigest: "a".repeat(64), validatorDigest: "b".repeat(64) };
+  const digest = contractDigestOf(base, parts);
+  assert.match(digest, /^[0-9a-f]{64}$/);
+  assert.equal(contractDigestOf({ ...base, role: "Test Runner" }, parts), digest);
+  assert.equal(Object.hasOwn(contractPartsOf(base, parts), "role"), false);
+  for (const [name, probe, extra] of [
+    ["prompt", { ...base, prompt: "add other tests" }, {}], ["editablePaths", { ...base, editablePaths: [] }, {}],
+    ["probeId", { ...base, probeId: "other" }, {}], ["probeVersion", { ...base, probeVersion: "2" }, {}],
+    ["validatorId", { ...base, validatorId: "o" }, {}], ["validatorVersion", { ...base, validatorVersion: "2" }, {}],
+    ["fixtureId", { ...base, fixtureId: "g" }, {}], ["expectedFile", { ...base, expectedFile: "x.json" }, {}],
+    ["expectedArtifact", { ...base, expectedArtifact: "z" }, {}], ["workspaceExtraDir", { ...base, workspaceExtraDir: "extra" }, {}],
+    ["fixtureDigest", base, { fixtureDigest: "c".repeat(64) }], ["validatorDigest", base, { validatorDigest: "d".repeat(64) }]
+  ]) {
+    assert.notEqual(contractDigestOf(probe, { ...parts, ...extra }), digest, name);
+  }
+});
+
+test("Debugger and Tester aliases are active only because their contract was demonstrated unchanged by the role rename", async () => {
+  const { ROLE_ALIAS_TABLE, currentContractDigest, aptitudeStateOf, evidenceReaderFromAttempts } = await state();
+  const { listRoleAptitudeProbes } = await import("../src/global/intelligence/role-aptitude-probes.js");
+  const probes = listRoleAptitudeProbes();
+  for (const [alias, canonical, probeId, version] of [["Debugger", "Debugger (fix)", "debugger.root-cause-v1", "2"], ["Tester", "Test Runner", "tester.edge-coverage-v1", "1"]]) {
+    const entry = ROLE_ALIAS_TABLE.entries.find(item => item.alias === alias);
+    const live = probes.find(item => item.probeId === probeId);
+    assert.equal(live.role, canonical);
+    assert.equal(entry.canonical, canonical);
+    assert.equal(entry.equivalent, true);
+    assert.equal(entry.probeId, probeId);
+    assert.deepEqual(entry.probeVersions, [version]);
+    assert.equal(entry.contractDigest, currentContractDigest(live), "the registered digest must equal the digest recomputed from the live probe");
+    assert.equal(entry.proof.before.contractDigest, entry.proof.after.contractDigest);
+    assert.equal(entry.proof.after.contractDigest, entry.contractDigest);
+    assert.match(entry.proof.before.commit, /^[0-9a-f]{9,}\^$/);
+    assert.match(entry.proof.diffSummary, /role label/i);
+    for (const part of ["prompt", "editablePaths", "fixture", "validatorSource"]) assert.equal(entry.proof.identical.includes(part), true, part);
+    // Evidence stored under the pre-rename role counts, with its provenance shown, for exactly this probe version.
+    const stored = row({ role: alias, probeId, probeVersion: version, validatorId: live.validatorId, validatorVersion: live.validatorVersion });
+    const result = aptitudeStateOf({ candidate: luna, role: canonical, probe: live, evidence: evidenceReaderFromAttempts([stored]) });
+    assert.equal(result.state, "QUALIFIED");
+    assert.equal(result.detail.viaAlias.alias, alias);
+    // A different probe version never rides on the alias.
+    const other = aptitudeStateOf({ candidate: luna, role: canonical, probe: { ...live, probeVersion: "9" }, evidence: evidenceReaderFromAttempts([stored]) });
+    assert.equal(other.state, "PENDING_QUALIFICATION");
+    // A change of the live prompt invalidates the alias without touching the table.
+    const drifted = aptitudeStateOf({ candidate: luna, role: canonical, probe: { ...live, prompt: `${live.prompt} extra` }, evidence: evidenceReaderFromAttempts([stored]) });
+    assert.equal(drifted.state, "PENDING_QUALIFICATION");
+  }
 });
 
 test("only QUALIFIED enables production eligibility and the production path is untouched", async () => {

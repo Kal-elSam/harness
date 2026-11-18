@@ -48,14 +48,35 @@
 // c.capability and d.cost <= c.cost. `prunedBy` names d. A candidate with unknown capability or cost is never
 // pruned, and neither an older model's evidence nor cheapness alone ever prunes it.
 //
-// Fingerprint: sha256 over criteria version, weights, budget, limits shape, alias table, team providers, the
-// per-candidate state/reason/attempt count/latest verdict/evidence digest, the capability values used with their
-// known flags and the role contracts. No raw prompts, outputs, tokens or authentication data enter it, and quota
-// or cost drift does not: the authorization binding already pins the exact calls.
+// Per-probe evaluation (T42): state is computed per (candidate, role, probe). A role is QUALIFIED for a candidate
+// only when EVERY probe of the role is QUALIFIED (full coverage is never relaxed); one validated fail on any
+// required probe version makes the role NOT_QUALIFIED for that version; partial coverage is PENDING
+// `insufficient_evidence` and names the missing probes. Calls, estimates, totals and maxCalls count only the probes
+// still missing (`probesByCandidate`); probes already QUALIFIED are reused, never re-run.
+//
+// Experiment scope (T42): `experimentScope: { providers }` restricts the candidate POOL for ONE plan (an integration
+// experiment, for example validating one provider's execution path). It is recorded as
+// `experimentScope: { providers, persisted: false }`, enters the fingerprint, is consumed by no router, strategy or
+// team code and is never written anywhere. It never names a model: the algorithm still chooses the candidate from
+// the restricted pool. A scoped plan plans no conditional stage 2: stage 2 needs the stored stage-1 snapshot and a
+// new authorization (role-aptitude-run.js), never an experiment plan.
+//
+// Fingerprint (`plan.fingerprint` = sha256 of `plan.fingerprintInputs`, so anyone can recompute it). MATERIAL inputs:
+//   selection and exact calls (stage 1 and stage 2 members with the probes each runs), exploration budget,
+//   limits as exposed (maxCalls value, enforced/requiredInGrant flags of timeout and output bytes, tokens enforced
+//   flag), experiment scope, criteria version and weights, alias table (including contract digests) and team
+//   providers, candidate states with reason, attempts, latest verdict, evidence digest and per-probe
+//   missing/reused lists, capability values with known flags, role contracts (probe id/version, validator
+//   id/version and the evaluation-contract digest), evidence summary (readability, store status, account, max age).
+// EXCLUDED on purpose: quota headroom, cost and USD, score, rank and token estimates. They drift continuously and
+//   only matter through the selection, which IS material: drift that flips the selection changes the fingerprint,
+//   drift that does not leaves a plan that is still the one authorized. The authorization binding additionally
+//   pins the exact calls, call cap and snapshot digest. No raw prompts, outputs, tokens or authentication data
+//   enter it.
 import { withQuotaCosts } from "./model-cost.js";
 import { nearEquivalenceBandFor, TEAM_PROVIDERS } from "./role-demand.js";
 import { measuredRoleCosts } from "./role-telemetry.js";
-import { APTITUDE_STATES, ROLE_ALIAS_TABLE, aptitudeStateOf, stableDigest } from "./role-aptitude-state.js";
+import { APTITUDE_STATES, ROLE_ALIAS_TABLE, aptitudeStateOf, currentContractDigest, stableDigest } from "./role-aptitude-state.js";
 
 // Conservative fixture-run allowance including context/tool turns, not a spending grant.
 export const DEFAULT_APTITUDE_TOKENS_PER_CALL = 200_000;
@@ -118,28 +139,65 @@ function headroomOf(capacity) {
   return { value: UNKNOWN_HEADROOM, known: false };
 }
 
-/** One state per (candidate, role): any validated fail blocks, all probes QUALIFIED qualifies, else PENDING. */
+/**
+ * One state per (candidate, role) from one state per probe: any validated fail blocks, all probes QUALIFIED
+ * qualifies, otherwise PENDING (`insufficient_evidence` when some probes already qualify).
+ */
 function roleState(model, role, roleProbes, evidence, table) {
-  const results = roleProbes.map(probe => aptitudeStateOf({ candidate: model, role, probe, evidence, table }));
-  if (!results.length) return { state: APTITUDE_STATES.PENDING, reason: "no_evidence", detail: { attempts: 0, latestVerdict: null, evidenceRef: stableDigest({ none: true }) } };
-  const decisive = results.find(item => item.state === APTITUDE_STATES.NOT_QUALIFIED)
-    ?? (results.every(item => item.state === APTITUDE_STATES.QUALIFIED) ? results[0] : results.find(item => item.state === APTITUDE_STATES.PENDING));
-  const historical = results.flatMap(item => item.detail.historicalUnderAlias ?? []);
+  const perProbe = roleProbes.map(probe => ({ probeId: probe.probeId, result: aptitudeStateOf({ candidate: model, role, probe, evidence, table }) }));
+  if (!perProbe.length) {
+    return { state: APTITUDE_STATES.PENDING, reason: "no_evidence", missingProbes: [], reusedProbes: [],
+      detail: { attempts: 0, latestVerdict: null, evidenceRef: stableDigest({ none: true }) } };
+  }
+  const qualified = perProbe.filter(item => item.result.state === APTITUDE_STATES.QUALIFIED);
+  const pendingProbes = perProbe.filter(item => item.result.state === APTITUDE_STATES.PENDING);
+  const failed = perProbe.find(item => item.result.state === APTITUDE_STATES.NOT_QUALIFIED);
+  let decisive;
+  let state;
+  let reason;
+  if (failed) { decisive = failed.result; state = APTITUDE_STATES.NOT_QUALIFIED; reason = decisive.reason; }
+  else if (!pendingProbes.length) { decisive = perProbe[0].result; state = APTITUDE_STATES.QUALIFIED; reason = decisive.reason; }
+  else { decisive = pendingProbes[0].result; state = APTITUDE_STATES.PENDING; reason = qualified.length ? "insufficient_evidence" : decisive.reason; }
+  const historical = perProbe.flatMap(item => item.result.detail.historicalUnderAlias ?? []);
+  const viaAlias = perProbe.flatMap(item => (item.result.detail.viaAlias ? [item.result.detail.viaAlias] : []));
   return {
-    state: decisive.state, reason: decisive.reason,
+    state, reason, reusedProbes: qualified.map(item => item.probeId),
+    missingProbes: state === APTITUDE_STATES.PENDING ? pendingProbes.map(item => item.probeId) : [],
     detail: {
-      attempts: results.reduce((sum, item) => sum + (item.detail.attempts ?? 0), 0), latestVerdict: decisive.detail.latestVerdict ?? null,
-      evidenceRef: results.length === 1 ? decisive.detail.evidenceRef : stableDigest(results.map(item => item.detail.evidenceRef)),
-      ...(historical.length ? { historicalUnderAlias: historical } : {})
+      attempts: perProbe.reduce((sum, item) => sum + (item.result.detail.attempts ?? 0), 0), latestVerdict: decisive.detail.latestVerdict ?? null,
+      evidenceRef: perProbe.length === 1 ? decisive.detail.evidenceRef : stableDigest(perProbe.map(item => item.result.detail.evidenceRef)),
+      ...(historical.length ? { historicalUnderAlias: historical } : {}),
+      ...(viaAlias.length ? { viaAlias } : {})
     }
   };
+}
+
+function normalizeBudget(override) {
+  const budget = { ...APTITUDE_EXPLORATION_BUDGET, ...(override ?? {}) };
+  for (const name of ["maxConsideredPerRole", "maxStage1ModelsPerProvider"]) {
+    if (!Number.isSafeInteger(budget[name]) || budget[name] < 1) throw new Error(`Invalid aptitude exploration budget: ${name} must be a positive integer`);
+  }
+  return budget;
+}
+
+function normalizeScope(scope, teamProviders, candidates) {
+  if (scope == null) return null;
+  const list = scope.providers;
+  if (!Array.isArray(list) || !list.length) throw new Error("Invalid aptitude experiment scope: at least one provider is required");
+  if (list.some(name => typeof name !== "string" || !name.trim())) throw new Error("Invalid aptitude experiment scope: provider names must be non-empty strings");
+  const providers = [...new Set(list.map(name => name.trim()))].sort();
+  const unknown = providers.filter(name => !teamProviders.includes(name));
+  if (unknown.length) throw new Error(`Unknown aptitude experiment provider(s): ${unknown.join(", ")}. Valid providers: ${[...teamProviders].sort().join(", ")}`);
+  const empty = providers.filter(name => !candidates.some(model => model.adapterId === name));
+  if (empty.length) throw new Error(`Invalid aptitude experiment scope: no candidates for experiment provider(s): ${empty.join(", ")}`);
+  return { providers, persisted: false };
 }
 
 const ordering = (a, b) => (b.score - a.score)
   || ((a.cost ?? Infinity) === (b.cost ?? Infinity) ? 0 : (a.cost ?? Infinity) < (b.cost ?? Infinity) ? -1 : 1)
   || byKey(a.key, b.key);
 
-function planRole({ role, probes, models, providerCapacity, roleTelemetry, capabilityByRole, evidence, table }) {
+function planRole({ role, probes, models, providerCapacity, roleTelemetry, capabilityByRole, evidence, table, budget, planStage2 }) {
   const sorted = [...models].sort((a, b) => byKey(keyOf(a), keyOf(b)));
   const weights = new Map(withQuotaCosts(sorted.map(model => ({ model })), {}, undefined, measuredRoleCosts(roleTelemetry, role))
     .map(entry => [keyOf(entry.model), entry.quotaCostWeight]));
@@ -165,6 +223,7 @@ function planRole({ role, probes, models, providerCapacity, roleTelemetry, capab
       detail: verdict.detail, capability: capabilityKnown ? capabilityOf(model) : null, capabilityKnown,
       utility: capabilityKnown ? utilityOf(model) : provisional, uncertainty, cost, costNorm, headroom: head.value, headroomKnown: head.known,
       coverage: 0, costUsd: estimateModel(model, 1, roleTelemetry?.roles?.[role]?.get(key)).usd,
+      missingProbes: verdict.missingProbes, reusedProbes: verdict.reusedProbes,
       excluded: null, rank: null, score: null
     };
   });
@@ -190,14 +249,14 @@ function planRole({ role, probes, models, providerCapacity, roleTelemetry, capab
   for (const row of open) row.score = round(base(row) + APTITUDE_WEIGHTS.coverage * row.coverage, 9);
   const ranked = [...open].sort(ordering);
   ranked.forEach((row, index) => { row.rank = index + 1; });
-  for (const row of ranked.slice(APTITUDE_EXPLORATION_BUDGET.maxConsideredPerRole)) row.excluded = { reason: "exploration_budget" };
+  for (const row of ranked.slice(budget.maxConsideredPerRole)) row.excluded = { reason: "exploration_budget" };
   const pool = ranked.filter(row => !row.excluded);
 
   const stage1Rows = [];
   const perProvider = new Map();
   for (const row of pool) {
     const taken = perProvider.get(row.adapterId) ?? 0;
-    if (taken < APTITUDE_EXPLORATION_BUDGET.maxStage1ModelsPerProvider) { perProvider.set(row.adapterId, taken + 1); stage1Rows.push(row); }
+    if (taken < budget.maxStage1ModelsPerProvider) { perProvider.set(row.adapterId, taken + 1); stage1Rows.push(row); }
   }
   const stage1Keys = new Set(stage1Rows.map(row => row.key));
   const floor = stage1Rows.length ? Math.min(...stage1Rows.map(row => row.score)) : null;
@@ -208,8 +267,8 @@ function planRole({ role, probes, models, providerCapacity, roleTelemetry, capab
   const inBand = rest.filter(row => row.capabilityKnown && bestFirst != null
     && Math.abs(row.capability - bestFirst) / (Math.abs(bestFirst) || 1) <= band);
   const strongest = pool.filter(row => row.capabilityKnown).reduce((best, row) => (!best || row.capability > best.capability ? row : best), null);
-  const stage2Rows = inBand.map(row => ({ row, reason: "within-near-equivalence-band" }));
-  if (strongest && !stage1Keys.has(strongest.key) && !inBand.includes(strongest) && !roleCovered) {
+  const stage2Rows = planStage2 ? inBand.map(row => ({ row, reason: "within-near-equivalence-band" })) : [];
+  if (planStage2 && strongest && !stage1Keys.has(strongest.key) && !inBand.includes(strongest) && !roleCovered) {
     stage2Rows.push({ row: strongest, reason: "fallback-if-stage1-fails" });
   }
   const stage2Keys = new Set(stage2Rows.map(item => item.row.key));
@@ -238,27 +297,33 @@ function planRole({ role, probes, models, providerCapacity, roleTelemetry, capab
     costNorm: round(row.costNorm), headroom: round(row.headroom), headroomKnown: row.headroomKnown,
     score: row.score, rank: row.rank, selection: row.selection, evidenceRef: row.detail.evidenceRef,
     attempts: row.detail.attempts, latestVerdict: row.detail.latestVerdict,
+    missingProbes: row.missingProbes, reusedProbes: row.reusedProbes,
     ...(row.detail.historicalUnderAlias ? { historicalUnderAlias: row.detail.historicalUnderAlias } : {}),
+    ...(row.detail.viaAlias ? { viaAlias: row.detail.viaAlias } : {}),
     ...(row.excluded ? { excluded: row.excluded } : {}), justification: row.justification
   }));
   const excluded = settledRows.map(row => ({ key: row.key, adapterId: row.adapterId, modelId: row.modelId, state: row.state,
     reason: row.excluded.reason, ...(row.excluded.evidenceRef ? { evidenceRef: row.excluded.evidenceRef } : {}),
     ...(row.excluded.prunedBy ? { prunedBy: row.excluded.prunedBy } : {}) }));
+  const probesByCandidate = Object.fromEntries([...stage1Rows, ...stage2Rows.map(item => item.row)]
+    .sort((a, b) => byKey(a.key, b.key)).map(row => [row.key, [...row.missingProbes]]));
   return {
     stage1: stage1Rows.map(row => row.model), stage2: stage2Rows.map(item => ({ model: item.row.model, reason: item.reason })),
-    candidates: order.map(row => row.model), criteria, excluded, excludedHighValue
+    candidates: order.map(row => row.model), criteria, excluded, excludedHighValue, probesByCandidate
   };
 }
 
 /** Pure dry-run plan. Totals include conditional stage 2, never an authorization. */
-export function buildAptitudePlan({ probes = [], candidates = [], teamProviders = TEAM_PROVIDERS, providerCapacity = {}, roleTelemetry = null, capabilityByRole = {}, roles: onlyRoles, evidence, aliasTable = ROLE_ALIAS_TABLE } = {}) {
+export function buildAptitudePlan({ probes = [], candidates = [], teamProviders = TEAM_PROVIDERS, providerCapacity = {}, roleTelemetry = null, capabilityByRole = {}, roles: onlyRoles, evidence, aliasTable = ROLE_ALIAS_TABLE, experimentScope, explorationBudget } = {}) {
   if (onlyRoles != null) {
     const valid = [...new Set(probes.map(probe => probe.role))];
     const unknown = onlyRoles.filter(role => !valid.includes(role));
     if (unknown.length) throw new Error(`Unknown aptitude role(s): ${unknown.join(", ")}. Valid roles: ${valid.join(", ")}`);
     probes = probes.filter(probe => onlyRoles.includes(probe.role));
   }
-  const eligible = candidates.filter(model => teamProviders.includes(model.adapterId));
+  const scope = normalizeScope(experimentScope, teamProviders, candidates);
+  const budget = normalizeBudget(explorationBudget);
+  const eligible = candidates.filter(model => teamProviders.includes(model.adapterId) && (!scope || scope.providers.includes(model.adapterId)));
   const byRole = new Map();
   for (const probe of probes) {
     if (!byRole.has(probe.role)) byRole.set(probe.role, new Map());
@@ -268,15 +333,17 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
   const roles = [...byRole].map(([role, byId]) => {
     const unique = [...new Map(eligible.map(model => [keyOf(model), model])).values()];
     const roleProbes = [...byId.values()].sort((a, b) => byKey(a.probeId, b.probeId));
-    const planned = planRole({ role, probes: roleProbes, models: unique, providerCapacity, roleTelemetry, capabilityByRole, evidence, table: aliasTable });
+    const planned = planRole({ role, probes: roleProbes, models: unique, providerCapacity, roleTelemetry, capabilityByRole, evidence, table: aliasTable, budget, planStage2: !scope });
     const estimate = Object.fromEntries([...planned.stage1, ...planned.stage2.map(entry => entry.model)].map(model => {
-      const value = estimateModel(model, byId.size, roleTelemetry?.roles?.[role]?.get(keyOf(model)));
+      const value = estimateModel(model, planned.probesByCandidate[keyOf(model)].length, roleTelemetry?.roles?.[role]?.get(keyOf(model)));
       totals.calls += value.calls;
       totals.tokens += value.tokens;
       totals.usd = totals.usd == null || value.usd == null ? null : totals.usd + value.usd;
       return [keyOf(model), value];
     }));
-    return { role, probes: [...byId.keys()], ...planned, estimate };
+    const contracts = roleProbes.map(probe => ({ probeId: probe.probeId, probeVersion: probe.probeVersion ?? null, validatorId: probe.validatorId ?? null,
+      validatorVersion: probe.validatorVersion ?? null, contractDigest: currentContractDigest(probe) }));
+    return { role, probes: roleProbes.map(probe => probe.probeId), contracts, ...planned, estimate };
   });
   const headroom = Object.entries(providerCapacity ?? {}).flatMap(([provider, capacity]) => {
     const remaining = capacity?.quotaRemainingPercent;
@@ -285,7 +352,7 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
       ? [{ provider, value: remaining * pace }] : [];
   }).sort((a, b) => b.value - a.value || a.provider.localeCompare(b.provider));
   const limits = {
-    maxCalls: { value: totals.calls, enforced: true, by: "executor call cap and per-model ledger", note: "envelope including conditional stage 2; the authorization binds the exact number" },
+    maxCalls: { value: totals.calls, enforced: true, by: "executor call cap and per-model ledger", note: scope ? "experiment scope: stage 1 only, no conditional stage 2; the authorization binds the exact number" : "envelope including conditional stage 2; the authorization binds the exact number" },
     absoluteTimeoutMs: { value: null, requiredInGrant: true, enforced: true, by: "runner deadline aborts the call; cleanup gets a bounded grace period and an unsettled call retains its workspace" },
     maxOutputBytes: { value: null, requiredInGrant: true, enforced: true, enforcedAs: "bound applied when the captured answer is read; not a cap on what the provider generates" },
     tokens: { value: totals.tokens, enforced: false, label: "estimate (not enforced by the execution mechanism)" }
@@ -297,30 +364,41 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
     note: "a run is refused when a provider API key is present in the run environment or billing cannot be verified; bridge receipts are mandatory"
   };
   const evidenceInfo = { consulted: evidence != null, readable: evidence == null ? null : evidence.readable === true,
-    accountKey: evidence?.accountKey ?? null, maxAgeMs: evidence?.maxAgeMs ?? null };
+    storeStatus: evidence?.storeStatus ?? null, accountKey: evidence?.accountKey ?? null, maxAgeMs: evidence?.maxAgeMs ?? null };
   const byState = {};
   for (const entry of roles) for (const item of entry.criteria) byState[item.state] = (byState[item.state] ?? 0) + 1;
-  const fingerprint = stableDigest({
-    criteriaVersion: APTITUDE_CRITERIA_VERSION, weights: APTITUDE_WEIGHTS, explorationBudget: APTITUDE_EXPLORATION_BUDGET,
-    limits: Object.fromEntries(Object.entries(limits).map(([name, value]) => [name, { enforced: value.enforced, requiredInGrant: value.requiredInGrant ?? false }])),
-    aliasTable: stableDigest(aliasTable), teamProviders: [...teamProviders].sort(), evidence: evidenceInfo,
+  const fingerprintInputs = {
+    criteriaVersion: APTITUDE_CRITERIA_VERSION, weights: APTITUDE_WEIGHTS, explorationBudget: budget,
+    limits: Object.fromEntries(Object.entries(limits).map(([name, value]) => [name, name === "tokens"
+      ? { enforced: value.enforced } : { value: value.value, enforced: value.enforced, requiredInGrant: value.requiredInGrant ?? false }])),
+    aliasTable: stableDigest(aliasTable), teamProviders: [...teamProviders].sort(), experimentScope: scope, evidence: evidenceInfo,
     roles: roles.map(entry => ({
       role: entry.role,
-      contracts: [...byRole.get(entry.role).values()].sort((a, b) => byKey(a.probeId, b.probeId))
-        .map(probe => ({ probeId: probe.probeId, probeVersion: probe.probeVersion ?? null, validatorId: probe.validatorId ?? null, validatorVersion: probe.validatorVersion ?? null })),
+      contracts: entry.contracts,
+      calls: {
+        stage1: entry.stage1.map(model => ({ key: keyOf(model), adapterId: model.adapterId, modelId: model.modelId, probes: entry.probesByCandidate[keyOf(model)] }))
+          .sort((a, b) => byKey(a.key, b.key)),
+        stage2: entry.stage2.map(item => ({ key: keyOf(item.model), adapterId: item.model.adapterId, modelId: item.model.modelId, reason: item.reason, probes: entry.probesByCandidate[keyOf(item.model)] }))
+          .sort((a, b) => byKey(a.key, b.key))
+      },
       candidates: [...entry.criteria].sort((a, b) => byKey(a.key, b.key)).map(item => ({
         key: item.key, state: item.state, reason: item.reason, attempts: item.attempts, latestVerdict: item.latestVerdict,
-        evidenceRef: item.evidenceRef, capability: item.capability, capabilityKnown: item.capabilityKnown
+        evidenceRef: item.evidenceRef, capability: item.capability, capabilityKnown: item.capabilityKnown,
+        selection: item.selection, missingProbes: item.missingProbes, reusedProbes: item.reusedProbes
       }))
     })).sort((a, b) => byKey(a.role, b.role))
-  });
+  };
+  const fingerprint = stableDigest(fingerprintInputs);
   return {
-    readOnly: true, planningIsNotAuthorization: true, criteriaVersion: APTITUDE_CRITERIA_VERSION, fingerprint,
+    readOnly: true, planningIsNotAuthorization: true, criteriaVersion: APTITUDE_CRITERIA_VERSION, fingerprint, fingerprintInputs,
+    experimentScope: scope,
     roles, totals, headroomProvider: headroom[0]?.provider ?? null,
-    weights: APTITUDE_WEIGHTS, explorationBudget: APTITUDE_EXPLORATION_BUDGET, limits, authModality,
+    weights: APTITUDE_WEIGHTS, explorationBudget: budget, limits, authModality,
     evidence: { ...evidenceInfo, byState }, aliasTable: { version: aliasTable?.version ?? null },
     defaults: { tokensPerCall: DEFAULT_APTITUDE_TOKENS_PER_CALL },
-    stage2Policy: "Stage 2 runs only after stage 1 deterministic validator results and only with a new authorization; fallback runs only if no stage-1 model passes.",
+    stage2Policy: scope
+      ? "Experiment scope: no conditional stage 2 is planned. A later stage 2 needs the stored stage-1 snapshot of an authorized run, its stage-1 results and a new authorization; the scope is never persisted."
+      : "Stage 2 runs only after stage 1 deterministic validator results and only with a new authorization; fallback runs only if no stage-1 model passes.",
     totalsAssumption: "Upper planning envelope including conditional stage 2; not committed spend. USD uses Artificial Analysis prices, null when unavailable."
   };
 }

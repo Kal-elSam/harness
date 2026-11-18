@@ -1504,7 +1504,7 @@ kairo intelligence models
 kairo intelligence context --json
 kairo intelligence route --task "explain architecture"
 kairo intelligence ask --prompt "Summarize project risks" --json
-kairo intelligence aptitude-plan [--json] [--roles A,B] [--authorization request|request-stage-2]   # dry run, never invokes a model; adaptive qualification planner: reuses own evidence (QUALIFIED/NOT_QUALIFIED/PENDING_QUALIFICATION), prints criteria, fingerprint and limits; planning is not authorization
+kairo intelligence aptitude-plan [--json] [--roles A,B] [--providers a,b] [--authorization request|request-stage-2 [--snapshot DIGEST]]   # dry run, never invokes a model; adaptive qualification planner: reuses own evidence (QUALIFIED/NOT_QUALIFIED/PENDING_QUALIFICATION), prints criteria, fingerprint and limits; planning is not authorization; --providers is an experiment scope for this one plan (never persisted, never names a model, no stage 2 planned); request-stage-2 continues from the stage-1 snapshot (--snapshot, from the stage-1 run report) and refuses after a material change
 kairo aa-key status [--json]               # Artificial Analysis key: source and whether set; never the key
 printf '%s\n' "$KEY" | kairo aa-key set   # add or replace; reads stdin or a hidden prompt, never an argument
 kairo aa-key check [--json]                # the only command that calls the network; explains each failure

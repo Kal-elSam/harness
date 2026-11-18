@@ -106,7 +106,7 @@ export async function runCli(argv) {
     console.log("  test affected [--base REF | --stdin] [--run] [--cwd ROOT]  List/run affected tests; unknown impact recommends the full suite.\n  test audit (--run [--cache FILE] | --cache FILE) [--cwd ROOT]  Measure per-file time and report redundancy candidates; --run executes all test files once.");
     printHelp({ all: options.helpAll === true });
     console.log("  obsidian config --vault ABSOLUTE_PATH  Persist the Obsidian vault path (~/.harness/obsidian.json); never guessed.\n  obsidian status [--json]  Read-only summary of the vault Kairo/ folder.\n  obsidian publish [--project NAME] [--project-dir PATH] [--max-per-kind N] [--yes] [--json]  Mirror curated Engram decisions/architecture/bugs and read-only Graphify report (newest N per kind/project, default 10), project hubs (Kairo/projects/NAME.md) and Kairo/Home.md under Kairo/; dry run unless --yes. Refuses notes edited since the last publish; never deletes.");
-    console.log("  intelligence aptitude-plan [--json] [--authorization request|request-stage-2]  Dry-run adaptive qualification plan: reads own evidence (reused passes and validated fails are not re-probed), ranks pending candidates by criteria with a justification, prints a plan fingerprint, limits and AA cost estimates; planning is not authorization; 'request' prints the stage-1 binding to authorize, 'request-stage-2' the stage-2 binding resolved from stored stage-1 results; no model runs. --roles A,B limits the plan (and its binding) to those case-sensitive role names; --read-only-roles limits it to roles whose probes have no editable paths.");
+    console.log("  intelligence aptitude-plan [--json] [--authorization request|request-stage-2]  Dry-run adaptive qualification plan: reads own evidence (reused passes and validated fails are not re-probed), ranks pending candidates by criteria with a justification, prints a plan fingerprint, limits and AA cost estimates; planning is not authorization; 'request' prints the stage-1 binding to authorize, 'request-stage-2' the stage-2 binding resolved from stored stage-1 results; no model runs. --roles A,B limits the plan (and its binding) to those case-sensitive role names; --read-only-roles limits it to roles whose probes have no editable paths. --providers a,b is an experiment scope: it restricts the candidate pool of this one plan to those team providers (for example to validate one provider's execution path), is recorded in the plan and its fingerprint, is never persisted and never names a model (the algorithm still selects; no conditional stage 2 is planned); pass the same --providers to aptitude-run. --snapshot DIGEST (with request-stage-2) names the stage-1 snapshot stored by the authorized stage-1 run; stage 2 continues from its decisions and is refused, demanding a replan and a new authorization, when the snapshot is missing or the inputs changed materially.");
     console.log("  statusline  Claude Code status line: reads its JSON on stdin and prints model, context, Claude and Codex quota left, and running delegated work once each. Fails open. Set in Claude Code settings: \"statusLine\": {\"type\": \"command\", \"command\": \"kairo statusline\"}.");
     console.log("  checkpoint --trigger commit|delegate|compact [--command TEXT] [--json] [--cwd PATH]  Used by host hooks: write the checkpoint at a stable point (at most one per feature per 60 seconds); silent, exit 0, never starts or closes a session. --json (commit trigger) prints one result line: written, clean, taskType, feature, head.\n  checkpoint --decide [--cwd PATH]  Used by host hooks: reads that result plus contextPercent as JSON on stdin and prints {suggest, reason, message}; suggests a fresh session at most once per HEAD, only for a feature at a closed delivery with a clean tree, when the context fill reaches session.freshSessionSuggest.feature.contextPercent in .harness/kairo.json (default 40).");
     console.log("  continue [--feature NAME] [--host claude|codex|gentle-shell] [--print] [--cwd PATH]  Write a checkpoint (feature document, next task, branch, last commit, uncommitted count; best-effort Engram save) and start a fresh claude or codex session seeded with a resume prompt. --print only prints the prompt (also used when stdout is not a TTY); gentle-shell prints it instead of launching. Never closes the current session.");
@@ -1013,6 +1013,10 @@ export function parseArgs(argv) {
     else if (arg === "--roles" && command === "intelligence") options.aptitudeRoles = parseRoleList(args[++index]);
     else if (arg.startsWith("--roles=") && command === "intelligence") options.aptitudeRoles = parseRoleList(arg.slice("--roles=".length));
     else if (arg === "--read-only-roles" && command === "intelligence") options.aptitudeReadOnlyRoles = true;
+    else if (arg === "--providers" && command === "intelligence") options.aptitudeProviders = parseProviderList(args[++index]);
+    else if (arg.startsWith("--providers=") && command === "intelligence") options.aptitudeProviders = parseProviderList(arg.slice("--providers=".length));
+    else if (arg === "--snapshot" && command === "intelligence") options.aptitudeSnapshot = args[++index] ?? "";
+    else if (arg.startsWith("--snapshot=") && command === "intelligence") options.aptitudeSnapshot = arg.slice("--snapshot=".length);
     else if (arg === "--vault" && command === "obsidian") options.obsidianVault = args[++index];
     else if (arg.startsWith("--vault=") && command === "obsidian") options.obsidianVault = arg.slice("--vault=".length);
     else if (arg === "--project" && command === "obsidian") options.obsidianProject = args[++index];
@@ -1519,6 +1523,15 @@ function parseFleetAction(args, options) {
 
 function parseRoleList(value) {
   return [...new Set((value ?? "").split(",").map(role => role.trim()).filter(Boolean))];
+}
+
+// Experiment scope of one aptitude plan: provider ids only (never model ids); validated against the team providers by the planner.
+function parseProviderList(value) {
+  const providers = [...new Set((value ?? "").split(",").map(item => item.trim()).filter(Boolean))];
+  if (!providers.length) throw new Error("--providers requires a comma-separated list of provider ids");
+  const invalid = providers.find(item => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(item));
+  if (invalid) throw new Error(`--providers: invalid provider id "${invalid}"`);
+  return providers;
 }
 
 function parsePathList(value) {

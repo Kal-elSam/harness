@@ -12,7 +12,10 @@ import { BRAND } from "./brand/index.js";
 import { formatCliCommand } from "./brand/cli.js";
 import { resolveSessionOverride } from "./intelligence-session.js";
 
-import { buildAptitudeAuthorizationRequest, executeAuthorizedAptitudeRun, stageOneResultsFromEvidence } from "./intelligence/role-aptitude-run.js";
+import {
+  buildAptitudeAuthorizationRequest, createStage1SnapshotStore, executeAuthorizedAptitudeRun, planFromStage1Snapshot,
+  stage1SnapshotMaterialChanges, stageOneResultsFromEvidence
+} from "./intelligence/role-aptitude-run.js";
 import { readEvidenceReader, unreadableEvidenceReader } from "./intelligence/role-aptitude-state.js";
 import { createRunInvokeAdapter } from "./intelligence/role-aptitude-invoke.js";
 import { startRun } from "./runtime/run-manager.js";
@@ -49,7 +52,16 @@ export async function runIntelligenceCli(options, packageManifest, deps = {}) {
       const result = await assertOperationalAuthorization(grant, authorizationContext);
       if (!result.ok) throw new Error(`aptitude-run: authorization refused (${result.code}): ${result.reason}`);
     }
-    const plan = await printAptitudePlan(options, deps, true);
+    const freshPlan = await printAptitudePlan(options, deps, true);
+    const stage = authorization.stage ?? 1;
+    let plan = freshPlan;
+    // Stage 2 of an adaptive plan continues from the stored stage-1 snapshot, never from a replan.
+    if (stage === 2 && typeof freshPlan.fingerprint === "string") {
+      if (!authorization.snapshotDigest) {
+        throw new Error("aptitude-run: stage 2 requires the stage-1 snapshot binding (snapshotDigest); request it with --authorization request-stage-2 --snapshot <digest>");
+      }
+      plan = await authorizedStageTwoPlan(authorization.snapshotDigest, { deps, homeDir: deps.homeDir ?? resolveHomeDir(), plan: freshPlan });
+    }
     const evidenceStore = deps.evidenceStore ?? await createPersistentRoleAptitudeEvidenceStore({
       homeDir: deps.homeDir ?? resolveHomeDir()
     });
@@ -69,9 +81,10 @@ export async function runIntelligenceCli(options, packageManifest, deps = {}) {
       homeDir: deps.homeDir ?? resolveHomeDir(), startRun: deps.startRun ?? startRun
     }));
     const report = await executeAuthorizedAptitudeRun({
-      plan, stage: authorization.stage ?? 1, authorization,
+      plan, stage, authorization,
       invokeAdapter: deps.invokeAdapter ? captureTokens(deps.invokeAdapter) : undefined,
       createInvokeAdapter,
+      snapshotStore: deps.snapshotStore ?? createStage1SnapshotStore({ homeDir: deps.homeDir ?? resolveHomeDir() }),
       evidenceStore: { ...evidenceStore, recordAttempt: fields => {
         const recorded = evidenceStore.recordAttempt({ ...fields, tokens });
         tokens = null;
@@ -429,6 +442,19 @@ async function runIntelligenceAsk({
   return outcome;
 }
 
+/**
+ * The stage-2 plan derived from the stored stage-1 snapshot (read-only). Refuses, demanding a replan and a new
+ * authorization, when the snapshot is missing, damaged or the current inputs differ materially from it.
+ */
+async function authorizedStageTwoPlan(digest, { deps, homeDir, plan }) {
+  const store = deps.snapshotStore ?? createStage1SnapshotStore({ homeDir });
+  const read = await store.read(digest);
+  if (!read.ok) throw new Error(`aptitude: stage-1 snapshot unavailable (${read.code}): ${read.detail}; replan and request a new authorization`);
+  const changes = stage1SnapshotMaterialChanges(read.snapshot, plan);
+  if (changes.length) throw new Error(`aptitude: stage-1 snapshot is stale: material change (${changes.join(", ")}); replan and request a new authorization`);
+  return planFromStage1Snapshot(read.snapshot);
+}
+
 async function printAptitudePlan(options, deps, silent = false) {
   const preflightProject = deps.preflightProject ?? (async args => {
     const { createConversationService } = await import("./team/service.js");
@@ -463,14 +489,23 @@ async function printAptitudePlan(options, deps, silent = false) {
   let evidence;
   try { evidence = deps.evidenceReader ?? await readEvidenceReader({ homeDir, accountKey: deps.accountKey }); }
   catch (error) { evidence = unreadableEvidenceReader(error); }
-  const plan = (deps.buildAptitudePlan ?? buildAptitudePlan)({ probes, candidates, capabilityByRole, roles, evidence,
+  // Experiment scope: restricts the candidate pool of THIS plan only; it is recorded in the plan and never stored.
+  const experimentScope = options.aptitudeProviders ? { providers: options.aptitudeProviders } : undefined;
+  const plan = (deps.buildAptitudePlan ?? buildAptitudePlan)({ probes, candidates, capabilityByRole, roles, evidence, experimentScope,
     teamProviders: deps.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: options.cwd ?? undefined }), providerCapacity: inputs.providerCapacity, roleTelemetry });
   if (silent) return plan;
   if (options.aptitudeAuthorization === "request-stage-2") {
     // Stage 2 is resolved from stored stage-1 results before authorization is requested.
     const store = deps.evidenceStore ?? await createPersistentRoleAptitudeEvidenceStore({ homeDir });
-    const stageOneResults = stageOneResultsFromEvidence(plan, store, { accountKey: deps.accountKey });
-    const request = buildAptitudeAuthorizationRequest({ plan, stage: 2, stageOneResults });
+    let stagePlan = plan;
+    if (typeof plan.fingerprint === "string") {
+      if (!options.aptitudeSnapshot) {
+        throw new Error("aptitude-plan: request-stage-2 requires --snapshot <digest> (the snapshotDigest of the authorized stage-1 run report); replan and authorize stage 1 again otherwise");
+      }
+      stagePlan = await authorizedStageTwoPlan(options.aptitudeSnapshot, { deps, homeDir, plan });
+    }
+    const stageOneResults = stageOneResultsFromEvidence(stagePlan, store, { accountKey: deps.accountKey });
+    const request = buildAptitudeAuthorizationRequest({ plan: stagePlan, stage: 2, stageOneResults });
     console.log(JSON.stringify(request, null, 2));
     return request;
   }
@@ -483,6 +518,7 @@ async function printAptitudePlan(options, deps, silent = false) {
   else {
     console.log("Role aptitude plan — dry run, no model invoked (Artificial Analysis prices); planning is not authorization");
     console.log(`Criteria v${plan.criteriaVersion}, fingerprint ${plan.fingerprint}`);
+    if (plan.experimentScope) console.log(`Experiment scope: providers ${plan.experimentScope.providers.join(", ")} (this plan only, never persisted); the algorithm still selects the candidate; no conditional stage 2 is planned`);
     console.log(`Evidence: ${plan.evidence?.consulted ? (plan.evidence.readable ? "own store read (read-only)" : "own store UNREADABLE, every candidate stays PENDING_QUALIFICATION") : "not consulted"}`);
     console.log(`Most paced quota headroom: ${plan.headroomProvider ?? "unknown"}`);
     console.log(`Default tokens/call: ${plan.defaults.tokensPerCall} (conservative context/tool-turn allowance)`);
@@ -506,7 +542,7 @@ async function printAptitudePlan(options, deps, silent = false) {
     console.log("Authorization binding: kairo intelligence aptitude-plan --authorization request --json");
     console.log("Run: kairo intelligence aptitude-run --authorization '<JSON binding plus grants>'");
     console.log("Grants require provider, modelId, accountKey, exact roles, maxCalls, absoluteTimeoutMs, maxOutputBytes, billingCertainty=no_additional_charge, verifiedIdentity; bridge receipts are mandatory.");
-    console.log("Stage 2 binding (resolved from stored stage 1 results): kairo intelligence aptitude-plan --authorization request-stage-2");
+    console.log("Stage 2 binding (derived from the stage-1 snapshot stored by the authorized run, plus its stage 1 results): kairo intelligence aptitude-plan --authorization request-stage-2 --snapshot <snapshotDigest of the run report>");
     console.log("Stage 2 additionally requires stage=2 binding, stage1Report and issuedAt after stage1Report.completedAt.");
   }
   return plan;

@@ -13,13 +13,33 @@
 // `maxAgeMs` to the evidence reader; older validated rows then become PENDING `stale_age`.
 //
 // Role identity: evidence is keyed by the probe's role name. Role names were renamed after evidence was
-// stored (see ROLE_ALIAS_TABLE). Aliases DEFAULT to no equivalence; only an entry with `equivalent: true`
-// and an explicit list of probe versions makes alias-keyed evidence count, and nothing is rewritten.
+// stored (see ROLE_ALIAS_TABLE). Equivalence is never asserted: an entry counts only when it is `equivalent: true`,
+// names the probe id and versions, and carries the `contractDigest` of the evaluation contract, AND that digest
+// equals the digest recomputed from the CURRENT probe definition at evaluation time. A changed prompt, editable
+// path set, fixture, validator version or validator code therefore turns the alias off by itself (fail closed).
+// Alias-keyed rows are never rewritten or migrated and keep their provenance (`viaAlias`).
+//
+// Evaluation contract (what is graded; the role LABEL is deliberately not part of it): probe id, probe version,
+// validator id and version, prompt digest, editable paths, fixture id, expected file and artifact, extra workspace
+// dir, a content digest of the whole fixture directory (workspace, extras and expected answers) and a digest of the
+// validator function source. Limit: helper functions the validator calls are not in the source digest; the
+// validator version is the declared bump rule for them.
+//
+// Store reads go through the one read contract of role-aptitude-evidence.js (readEvidenceFile); this module has no
+// parser of its own. A missing file means "no evidence yet"; every other failure is PENDING `evidence_unreadable`.
 
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile as nodeReadFile } from "node:fs/promises";
+import { join } from "node:path";
 import { harnessHomePaths, resolveHomeDir } from "../paths.js";
-import { createRoleAptitudeEvidenceStore, normalizeAccountKey } from "./role-aptitude-evidence.js";
+import { normalizeAccountKey, readEvidenceFile, stableDigest } from "./role-aptitude-evidence.js";
+
+export { stableDigest };
+import { ROLE_APTITUDE_FIXTURES_ROOT, listRelativeFiles } from "./role-aptitude-probes.js";
+import {
+  validateArchitect, validateBuilder, validateDebugger, validateExplorer, validateReviewer, validateTester
+} from "./role-aptitude-validators.js";
 
 export const APTITUDE_STATES = Object.freeze({
   QUALIFIED: "QUALIFIED",
@@ -32,60 +52,113 @@ export const PENDING_REASONS = Object.freeze([
   "non_operational_origin", "technical_error", "timeout", "evidence_unreadable", "stale_age"
 ]);
 
+// Demonstration of equivalence (T42): the evaluation contract was recomputed from the tree BEFORE the rename commit
+// (2ffeb01b6^, git archive into a scratch directory) and from the current tree with the same function. Every part
+// below was byte-identical; only the role label changed (and run metadata `role` passed to the launcher, which is
+// not model-visible). The stored rows (2026-10-20) post-date the last change of the probe, fixture and validator
+// source (3c9073138 and 357f3a7e4), so they were produced under exactly this contract.
+const PROOF = (probeId, contractDigest) => Object.freeze({
+  before: Object.freeze({ commit: "2ffeb01b6^", probeId, contractDigest }),
+  after: Object.freeze({ commit: "2ffeb01b6", probeId, contractDigest }),
+  identical: Object.freeze(["probeId", "probeVersion", "validatorId", "validatorVersion", "prompt", "editablePaths", "fixture", "expectedFile", "expectedArtifact", "validatorSource"]),
+  diffSummary: "role label only: Debugger to Debugger (fix) and Tester to Test Runner in probe definitions, validator dispatch and answer-field tables; prompt, editable paths, fixture bytes, probe id/version, validator id/version and validator function source unchanged"
+});
+
 /**
- * Versioned role-identity aliases. Default stance: NOT equivalent. An entry becomes effective only when
- * `equivalent` is true and the evidence's probe version is listed in `probeVersions`.
- * Observed discrepancy (stored rows keyed by the pre-split role names, current probes keyed by the new ones):
- *   "Debugger" -> "Debugger (fix)" (probe debugger.root-cause, same probe id/version/validator, role label renamed);
- *   "Tester"   -> "Test Runner"    (probe tester.edge-coverage, same renaming commit).
+ * Versioned role-identity aliases. An entry is effective only when `equivalent` is true, `probeId` matches, the
+ * evidence's probe version is listed in `probeVersions` and `contractDigest` equals the digest recomputed from the
+ * current probe. `proof` records how equivalence was demonstrated; it is documentation, never consulted.
+ * Observed discrepancy: stored rows keyed by the pre-split role names, current probes keyed by the new ones.
  */
 export const ROLE_ALIAS_TABLE = Object.freeze({
-  version: "1",
+  version: "2",
   entries: Object.freeze([
     Object.freeze({
-      alias: "Debugger", canonical: "Debugger (fix)", equivalent: false, probeVersions: Object.freeze([]),
-      reason: "semantics changed (diagnosis vs fix) unverified"
+      alias: "Debugger", canonical: "Debugger (fix)", equivalent: true, probeId: "debugger.root-cause-v1", probeVersions: Object.freeze(["2"]),
+      contractDigest: "44f41ee35bcc44c9f308dfd5d630324a45fad8f4acd74f0ac1afe919851ca20f",
+      reason: "the role rename changed only the label; the graded contract is identical before and after",
+      proof: PROOF("debugger.root-cause-v1", "44f41ee35bcc44c9f308dfd5d630324a45fad8f4acd74f0ac1afe919851ca20f")
     }),
     Object.freeze({
-      alias: "Tester", canonical: "Test Runner", equivalent: false, probeVersions: Object.freeze([]),
-      reason: "semantics changed (tester split into execution and quality seats) unverified"
+      alias: "Tester", canonical: "Test Runner", equivalent: true, probeId: "tester.edge-coverage-v1", probeVersions: Object.freeze(["1"]),
+      contractDigest: "7c88695305e863b986cb5e27e85747db0342098500677c6b560d6dba0aec96e2",
+      reason: "the role rename changed only the label; the graded contract is identical before and after",
+      proof: PROOF("tester.edge-coverage-v1", "7c88695305e863b986cb5e27e85747db0342098500677c6b560d6dba0aec96e2")
     })
   ])
 });
 
-const declared = (entry, probeVersion) => entry.equivalent === true
+const declared = (entry, probeVersion, ref) => entry.equivalent === true
+  && typeof entry.contractDigest === "string" && entry.contractDigest.length > 0
+  && ref != null && entry.probeId === ref.probeId && entry.contractDigest === ref.digest
   && (entry.probeVersions ?? []).map(String).includes(String(probeVersion));
 
-/** Canonical role id for evidence recorded under `roleName`; unchanged unless an alias is declared equivalent. */
-export function canonicalRoleId(roleName, probeVersion, table = ROLE_ALIAS_TABLE) {
-  const entry = (table?.entries ?? []).find(item => item.alias === roleName && declared(item, probeVersion));
+/** Canonical role id for evidence recorded under `roleName`; unchanged unless an alias is demonstrated for `ref`. */
+export function canonicalRoleId(roleName, probeVersion, table = ROLE_ALIAS_TABLE, ref) {
+  const entry = (table?.entries ?? []).find(item => item.alias === roleName && declared(item, probeVersion, ref));
   return entry ? entry.canonical : roleName;
 }
 
 /** Role names whose stored evidence counts for `role` at `probeVersion` (the role itself first). */
-export function evidenceRoleNames(role, probeVersion, table = ROLE_ALIAS_TABLE) {
-  return [role, ...(table?.entries ?? []).filter(item => item.canonical === role && declared(item, probeVersion)).map(item => item.alias)];
+export function evidenceRoleNames(role, probeVersion, table = ROLE_ALIAS_TABLE, ref) {
+  return [role, ...(table?.entries ?? []).filter(item => item.canonical === role && declared(item, probeVersion, ref)).map(item => item.alias)];
 }
 
-function canonicalJson(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.keys(value).filter(key => value[key] !== undefined).sort()
-      .map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
-  }
-  return JSON.stringify(value ?? null);
+const sha256 = value => createHash("sha256").update(value).digest("hex");
+
+/** The fields of a probe that define what is graded. The role label is not one of them. */
+export function contractPartsOf(probe, { fixtureDigest = null, validatorDigest = null } = {}) {
+  return {
+    probeId: probe?.probeId ?? null,
+    probeVersion: probe?.probeVersion == null ? null : String(probe.probeVersion),
+    validatorId: probe?.validatorId ?? null,
+    validatorVersion: probe?.validatorVersion == null ? null : String(probe.validatorVersion),
+    fixtureId: probe?.fixtureId ?? null,
+    expectedFile: probe?.expectedFile ?? null,
+    expectedArtifact: probe?.expectedArtifact ?? null,
+    workspaceExtraDir: probe?.workspaceExtraDir ?? null,
+    editablePaths: [...(probe?.editablePaths ?? [])].sort(),
+    promptDigest: typeof probe?.prompt === "string" ? sha256(probe.prompt) : null,
+    fixtureDigest, validatorDigest
+  };
 }
 
-/** sha256 over key-sorted JSON, so equal data hashes equal regardless of property order. */
-export function stableDigest(value) {
-  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+export const contractDigestOf = (probe, parts) => stableDigest(contractPartsOf(probe, parts));
+
+/** Content digest of every file under `dir` (relative path and bytes); null when the directory cannot be read. */
+export function directoryDigest(dir) {
+  try { return stableDigest(listRelativeFiles(dir).map(path => [path, sha256(readFileSync(join(dir, path)))])); }
+  catch { return null; }
 }
+
+const VALIDATOR_FUNCTIONS = Object.freeze({
+  "explorer.find-symbol-v1": validateExplorer, "architect.plan-fix-v1": validateArchitect, "builder.apply-fix-v1": validateBuilder,
+  "debugger.root-cause-v1": validateDebugger, "tester.edge-coverage-v1": validateTester, "reviewer.findings-v1": validateReviewer
+});
+
+/** Digest of the validator function source for a validator id; null when no function is registered for it. */
+export const validatorSourceDigest = validatorId => (Object.hasOwn(VALIDATOR_FUNCTIONS, validatorId) ? sha256(VALIDATOR_FUNCTIONS[validatorId].toString()) : null);
+
+const fixtureDigests = new Map();
+const fixtureDigestOf = fixtureId => {
+  if (typeof fixtureId !== "string" || !fixtureId) return null;
+  if (!fixtureDigests.has(fixtureId)) fixtureDigests.set(fixtureId, directoryDigest(join(ROLE_APTITUDE_FIXTURES_ROOT, fixtureId)));
+  return fixtureDigests.get(fixtureId);
+};
+
+/** Evaluation-contract digest of the CURRENT probe definition, recomputed from the repository files. */
+export const currentContractDigest = probe => contractDigestOf(probe, {
+  fixtureDigest: fixtureDigestOf(probe?.fixtureId), validatorDigest: validatorSourceDigest(probe?.validatorId)
+});
+
+const aliasRefFor = (role, probe, table) => ((table?.entries ?? []).some(entry => entry.canonical === role && entry.equivalent === true)
+  ? { probeId: probe?.probeId, digest: currentContractDigest(probe) } : undefined);
 
 /** Reader over an array of stored attempts (file order = chronological order). */
-export function evidenceReaderFromAttempts(rows, { accountKey = "default", maxAgeMs = null, now = () => Date.now() } = {}) {
+export function evidenceReaderFromAttempts(rows, { accountKey = "default", maxAgeMs = null, now = () => Date.now(), storeStatus = "present" } = {}) {
   const attempts = Array.isArray(rows) ? rows : [];
   return {
-    readable: true,
+    readable: true, storeStatus,
     accountKey: normalizeAccountKey(accountKey),
     maxAgeMs: Number.isFinite(maxAgeMs) && maxAgeMs > 0 ? maxAgeMs : null,
     now,
@@ -97,31 +170,21 @@ export function evidenceReaderFromAttempts(rows, { accountKey = "default", maxAg
 export function unreadableEvidenceReader(cause) {
   return {
     readable: false, accountKey: "default", maxAgeMs: null, now: () => Date.now(), attemptsFor: () => [],
-    errorCode: typeof cause?.code === "string" ? cause.code : "read_failed"
+    storeStatus: "unreadable", errorCode: typeof cause?.code === "string" ? cause.code : "read_failed",
+    ...(typeof cause?.detail === "string" ? { errorDetail: cause.detail } : {})
   };
 }
 
 /**
- * Read the persistent evidence file WITHOUT writing and WITHOUT ever treating a failure as empty evidence.
- * ENOENT means "never written" (readable, no rows); any other failure, bad JSON, wrong schema or an invalid
- * row yields an unreadable reader. Row validation reuses the owned in-memory store.
+ * Read the persistent evidence file WITHOUT writing and WITHOUT ever treating a failure as empty evidence, through
+ * the store's own read contract (readEvidenceFile). A missing file means "never written" (readable, no rows,
+ * storeStatus "missing"); every other failure yields an unreadable reader that carries the contract's code.
  */
 export async function readEvidenceReader({ homeDir = resolveHomeDir(), readFile = nodeReadFile, ...options } = {}) {
-  const path = harnessHomePaths(homeDir).roleAptitudeEvidencePath;
-  let text;
-  try { text = await readFile(path, "utf8"); }
-  catch (error) {
-    return error?.code === "ENOENT" ? evidenceReaderFromAttempts([], options) : unreadableEvidenceReader(error);
-  }
-  try {
-    const data = JSON.parse(text);
-    if (data?.schemaVersion !== 1 || !Array.isArray(data.attempts)) throw new Error("unsupported evidence schema");
-    const validator = createRoleAptitudeEvidenceStore();
-    for (const attempt of data.attempts) validator.recordAttempt(attempt);
-    return evidenceReaderFromAttempts(data.attempts, options);
-  } catch (error) {
-    return unreadableEvidenceReader(error);
-  }
+  const result = await readEvidenceFile(harnessHomePaths(homeDir).roleAptitudeEvidencePath, { readFile });
+  if (result.ok) return evidenceReaderFromAttempts(result.attempts, options);
+  if (result.code === "missing") return evidenceReaderFromAttempts([], { ...options, storeStatus: "missing" });
+  return unreadableEvidenceReader({ code: result.code, detail: result.detail });
 }
 
 /** Only QUALIFIED can ever enable production eligibility. Exported for later use; nothing consumes it yet. */
@@ -141,7 +204,9 @@ function summarize(attempt) {
   } : null;
 }
 
-const digestOf = (candidate, probe, attempt) => stableDigest({ adapterId: candidate.adapterId, modelId: candidate.modelId, probeId: probe.probeId, attempt: summarize(attempt) });
+// Evidence digests identify the model by adapter and model id only: price, quota or catalog drift on the candidate object must never move them.
+const identityOf = candidate => ({ adapterId: candidate?.adapterId, modelId: candidate?.modelId });
+const digestOf = (candidate, probe, attempt) => stableDigest({ ...identityOf(candidate), probeId: probe.probeId, attempt: summarize(attempt) });
 
 function classifyError(attempt) {
   if (attempt.errorKind === "timeout") return "timeout";
@@ -161,15 +226,16 @@ export function aptitudeStateOf({ candidate, role, probe, evidence, contract, ta
   let all;
   try {
     if (!evidence || evidence.readable !== true || typeof evidence.attemptsFor !== "function") {
-      return pending("evidence_unreadable", { consulted: Boolean(evidence), attempts: 0, evidenceRef: stableDigest({ unreadable: true, candidate, probeId: required.probeId }) });
+      return pending("evidence_unreadable", { consulted: Boolean(evidence), attempts: 0, evidenceRef: stableDigest({ unreadable: true, candidate: identityOf(candidate), probeId: required.probeId }) });
     }
     all = evidence.attemptsFor(candidate.adapterId, candidate.modelId);
     if (!Array.isArray(all)) throw new Error("attempts are not a list");
   } catch {
-    return pending("evidence_unreadable", { consulted: true, attempts: 0, evidenceRef: stableDigest({ unreadable: true, candidate, probeId: required.probeId }) });
+    return pending("evidence_unreadable", { consulted: true, attempts: 0, evidenceRef: stableDigest({ unreadable: true, candidate: identityOf(candidate), probeId: required.probeId }) });
   }
   const account = normalizeAccountKey(evidence.accountKey);
-  const names = evidenceRoleNames(role, required.probeVersion, table);
+  const ref = aliasRefFor(role, probe, table);
+  const names = evidenceRoleNames(role, required.probeVersion, table, ref);
   const forProbe = all.filter(item => item.probeId === required.probeId);
   const ofRole = forProbe.filter(item => names.includes(item.role));
   const sameAccount = ofRole.filter(item => normalizeAccountKey(item.accountKey) === account);
@@ -187,7 +253,8 @@ export function aptitudeStateOf({ candidate, role, probe, evidence, contract, ta
   const matching = validated.filter(validatorOk);
   const head = matching.at(-1);
   if (head) {
-    const detail = withHistory({ ...base, evidenceRef: digestOf(candidate, required, head), finishedAt: head.finishedAt ?? null });
+    const viaAlias = head.role !== role ? { alias: head.role, canonical: role, probeId: required.probeId, probeVersion: String(required.probeVersion), contractDigest: ref?.digest ?? null } : null;
+    const detail = withHistory({ ...base, evidenceRef: digestOf(candidate, required, head), finishedAt: head.finishedAt ?? null, ...(viaAlias ? { viaAlias } : {}) });
     const aged = evidence.maxAgeMs != null && Number.isFinite(Date.parse(head.finishedAt))
       && Number(evidence.now()) - Date.parse(head.finishedAt) > evidence.maxAgeMs;
     if (aged) return pending("stale_age", detail);
@@ -205,5 +272,5 @@ export function aptitudeStateOf({ candidate, role, probe, evidence, contract, ta
   const otherAccount = ofRole.filter(item => String(item.probeVersion) === String(required.probeVersion));
   if (otherAccount.length) return pending("account_mismatch", withHistory({ attempts: 0, latestVerdict: null, evidenceRef: digestOf(candidate, required, otherAccount.at(-1)) }));
   if (sameAccount.length) return pending("stale_probe_version", withHistory({ attempts: 0, latestVerdict: null, evidenceRef: digestOf(candidate, required, sameAccount.at(-1)) }));
-  return pending("no_evidence", withHistory({ attempts: 0, latestVerdict: null, evidenceRef: stableDigest({ none: true, candidate, probeId: required.probeId, probeVersion: required.probeVersion }) }));
+  return pending("no_evidence", withHistory({ attempts: 0, latestVerdict: null, evidenceRef: stableDigest({ none: true, candidate: identityOf(candidate), probeId: required.probeId, probeVersion: required.probeVersion }) }));
 }

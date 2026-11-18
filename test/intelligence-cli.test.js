@@ -9,6 +9,7 @@ async function temporaryHome(t) {
 }
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "../src/cli.js";
@@ -642,4 +643,155 @@ test("aptitude plan wiring never touches the router, strategy or approved-team m
   const source = readFileSync(join(packageRoot, "src/global/intelligence-cli.js"), "utf8");
   const slice = source.slice(source.indexOf("async function printAptitudePlan"));
   assert.doesNotMatch(slice, /project-router|project-strategy|approvedTeam|writeAtomicJson|writeFile/);
+});
+
+// ---- T42: experiment scope (--providers), snapshot-bound stage 2, read-only planning ----
+const scopeDeps = (homeDir, extra = {}) => ({
+  homeDir, readAgentSessionTelemetry: async () => ({ records: [] }), listRunRecords: async () => [],
+  teamProviders: ["claude", "codex"],
+  preflightProject: async () => ({ candidates: { scoredAll: [
+    { adapterId: "codex", modelId: "cx-a", costPerTask: 1 }, { adapterId: "codex", modelId: "cx-near", costPerTask: 4 },
+    { adapterId: "claude", modelId: "cl-b", costPerTask: 2 }
+  ] } }),
+  createRealBridgeInvokeAdapter: () => assert.fail("tests must never construct a real bridge adapter"),
+  ...extra
+});
+const withCapability = async () => {
+  const { buildAptitudePlan } = await import("../src/global/intelligence/role-aptitude-plan.js");
+  const caps = new Map([["codex::cx-a", .6], ["codex::cx-near", .61], ["claude::cl-b", .59]]);
+  return args => buildAptitudePlan({ ...args, capabilityByRole: Object.fromEntries(["Explorer", "Builder"].map(role => [role, caps])) });
+};
+
+test("--providers and --snapshot parse as plan options and the help states the experiment scope; model pinning has no option", () => {
+  assert.deepEqual(parseArgs(["intelligence", "aptitude-plan", "--providers", "codex,claude,codex"]).options.aptitudeProviders, ["codex", "claude"]);
+  assert.deepEqual(parseArgs(["intelligence", "aptitude-run", "--providers=codex"]).options.aptitudeProviders, ["codex"]);
+  assert.equal(parseArgs(["intelligence", "aptitude-plan", "--json"]).options.aptitudeProviders, undefined);
+  assert.equal(parseArgs(["intelligence", "aptitude-plan", "--authorization", "request-stage-2", "--snapshot", "a".repeat(64)]).options.aptitudeSnapshot, "a".repeat(64));
+  for (const bad of ["", "a b", "x/y", ","]) assert.throws(() => parseArgs(["intelligence", "aptitude-plan", "--providers", bad]), /--providers/);
+  for (const pin of ["--candidate", "--pin", "--candidate-model"]) assert.throws(() => parseArgs(["intelligence", "aptitude-plan", pin, "m"]), /Unknown option/);
+  // The pre-existing global --model flag is not read by any aptitude planning code.
+  const aptitudeSource = readFileSync(join(packageRoot, "src/global/intelligence-cli.js"), "utf8");
+  assert.doesNotMatch(aptitudeSource, /options\.model\b/);
+  const help = runKairo(["help", "--all"]).stdout;
+  assert.match(help, /--providers/);
+  assert.match(help, /experiment scope/i);
+  assert.match(help, /never persisted/i);
+  assert.match(help, /--snapshot/);
+});
+
+test("aptitude-plan --providers restricts one plan, records the scope, selects by criteria and writes nothing anywhere", async t => {
+  const { runIntelligenceCli } = await import("../src/global/intelligence-cli.js");
+  const { readdir } = await import("node:fs/promises");
+  t.mock.method(console, "log", () => {});
+  const homeDir = await temporaryHome(t);
+  const buildAptitudePlan = await withCapability();
+  const deps = scopeDeps(homeDir, { buildAptitudePlan });
+  const plan = await runIntelligenceCli({ intelligenceAction: "aptitude-plan", aptitudeProviders: ["codex"], aptitudeRoles: ["Builder"], json: true }, {}, deps);
+  assert.deepEqual(plan.experimentScope, { providers: ["codex"], persisted: false });
+  assert.deepEqual(plan.roles[0].stage1.map(model => model.adapterId), ["codex"]);
+  assert.equal(plan.roles[0].criteria.every(item => item.adapterId === "codex"), true);
+  assert.equal(plan.totals.calls, 1);
+  const request = await runIntelligenceCli({ intelligenceAction: "aptitude-plan", aptitudeProviders: ["codex"], aptitudeRoles: ["Builder"], aptitudeAuthorization: "request" }, {}, deps);
+  assert.equal(request.calls.length, 1);
+  assert.equal(request.maxCalls, 1);
+  assert.deepEqual(request.experimentScope, { providers: ["codex"], persisted: false });
+  assert.equal(request.stage1Snapshot.snapshotDigest, request.snapshotDigest);
+  const unscoped = await runIntelligenceCli({ intelligenceAction: "aptitude-plan", aptitudeRoles: ["Builder"], json: true }, {}, deps);
+  assert.equal(unscoped.experimentScope, null);
+  assert.notEqual(unscoped.fingerprint, plan.fingerprint);
+  assert.deepEqual(await readdir(homeDir), [], "planning and requesting an authorization never write to the home directory");
+  // The scope is applied to this plan only: nothing is remembered for the next call.
+  const again = await runIntelligenceCli({ intelligenceAction: "aptitude-plan", aptitudeRoles: ["Builder"], json: true }, {}, deps);
+  assert.equal(again.fingerprint, unscoped.fingerprint);
+});
+
+test("aptitude-plan rejects unknown experiment providers explicitly", async t => {
+  const { runIntelligenceCli } = await import("../src/global/intelligence-cli.js");
+  t.mock.method(console, "log", () => {});
+  const homeDir = await temporaryHome(t);
+  await assert.rejects(runIntelligenceCli({ intelligenceAction: "aptitude-plan", aptitudeProviders: ["nope"], json: true }, {}, scopeDeps(homeDir)), /Unknown aptitude experiment provider\(s\): nope/);
+  await assert.rejects(runIntelligenceCli({ intelligenceAction: "aptitude-plan", aptitudeProviders: ["opencode"], json: true }, {}, scopeDeps(homeDir)), /Unknown aptitude experiment provider/);
+});
+
+async function stageTwoFixture(t) {
+  const { runIntelligenceCli } = await import("../src/global/intelligence-cli.js");
+  const { asTestDoubleInvokeAdapter } = await import("../src/global/intelligence/role-aptitude-runner.js");
+  const { buildSingleCallAuthorization } = await import("../src/global/intelligence/role-aptitude-authorization.js");
+  const { createScriptedOperationalBridge, scriptedReceiptsForClaim } = await import("../src/global/intelligence/role-aptitude-bridge.js");
+  t.mock.method(console, "log", () => {});
+  const homeDir = await temporaryHome(t);
+  const buildAptitudePlan = await withCapability();
+  const answer = { structured: { definitionPath: "src/compute-total.js", emptyArrayBehavior: "throws TypeError", citations: [{ path: "src/compute-total.js", line: 1 }] }, tokenUsage: { total: 3 } };
+  let invokes = 0;
+  const base = scopeDeps(homeDir, { buildAptitudePlan, accountKey: "test", teamProviders: ["codex"],
+    preflightProject: async () => ({ candidates: { scoredAll: [{ adapterId: "codex", modelId: "cx-a", costPerTask: 1 }, { adapterId: "codex", modelId: "cx-near", costPerTask: 4 }] } }),
+    invokeAdapter: asTestDoubleInvokeAdapter(() => { invokes++; return answer; }) });
+  const planOptions = { intelligenceAction: "aptitude-plan", aptitudeRoles: ["Explorer"] };
+  const grantFor = (modelId, request) => buildSingleCallAuthorization({ provider: "codex", modelId, accountKey: "test", roles: ["Explorer"], maxCalls: request.maxCalls, absoluteTimeoutMs: 1000, maxOutputBytes: 1000 });
+  const execute = (authorization, grant) => runIntelligenceCli({ intelligenceAction: "aptitude-run", aptitudeRoles: ["Explorer"], aptitudeAuthorization: JSON.stringify({ ...authorization, grants: [grant] }) }, {},
+    { ...base, authorizationContext: { bridge: createScriptedOperationalBridge(scriptedReceiptsForClaim(grant)) } });
+  return { runIntelligenceCli, homeDir, base, planOptions, grantFor, execute, invokes: () => invokes };
+}
+
+test("an authorized stage-1 run persists the snapshot and stage 2 continues from it, not from a replan", async t => {
+  const f = await stageTwoFixture(t);
+  const { readdir } = await import("node:fs/promises");
+  const request = await f.runIntelligenceCli({ ...f.planOptions, aptitudeAuthorization: "request" }, {}, f.base);
+  assert.deepEqual(request.calls.map(call => call.modelId), ["cx-a"]);
+  const snapshotDir = (await import("../src/global/intelligence/role-aptitude-run.js")).createStage1SnapshotStore({ homeDir: f.homeDir }).directory;
+  await assert.rejects(readdir(snapshotDir), /ENOENT/, "requesting writes nothing");
+  const report = await f.execute(request, f.grantFor("cx-a", request));
+  assert.equal(report.snapshotDigest, request.snapshotDigest);
+  assert.deepEqual(await readdir(snapshotDir), [`${request.snapshotDigest}.json`]);
+  // A fresh replan now sees the stage-1 evidence and moves on to other candidates: it is a different plan.
+  const replanned = await f.runIntelligenceCli({ ...f.planOptions, json: true }, {}, f.base);
+  assert.notEqual(replanned.fingerprint, request.planFingerprint);
+  const request2 = await f.runIntelligenceCli({ ...f.planOptions, aptitudeAuthorization: "request-stage-2", aptitudeSnapshot: request.snapshotDigest }, {}, f.base);
+  assert.equal(request2.stage, 2);
+  assert.deepEqual(request2.calls.map(call => call.modelId), ["cx-near"]);
+  assert.equal(request2.snapshotDigest, request.snapshotDigest);
+  assert.equal(request2.stage1Snapshot, undefined);
+  const before = f.invokes();
+  const grant2 = f.grantFor("cx-near", request2);
+  const report2 = await f.execute({ ...request2, stage1Report: { completedAt: report.completedAt, results: report.results }, issuedAt: new Date(Date.now() + 5000).toISOString() }, grant2);
+  assert.equal(report2.stage, 2);
+  assert.equal(f.invokes() - before, 1);
+});
+
+test("stage 2 is refused without a usable snapshot or after a material change, and demands replanning", async t => {
+  const f = await stageTwoFixture(t);
+  const { createStage1SnapshotStore } = await import("../src/global/intelligence/role-aptitude-run.js");
+  const { writeFile, chmod } = await import("node:fs/promises");
+  const request = await f.runIntelligenceCli({ ...f.planOptions, aptitudeAuthorization: "request" }, {}, f.base);
+  const stage2 = (extra = {}, deps = f.base) => f.runIntelligenceCli({ ...f.planOptions, aptitudeAuthorization: "request-stage-2", ...extra }, {}, deps);
+  await assert.rejects(stage2(), /request-stage-2 requires --snapshot/);
+  await assert.rejects(stage2({ aptitudeSnapshot: "not-hex" }), /snapshot.*invalid_digest|64 lowercase hex/);
+  await assert.rejects(stage2({ aptitudeSnapshot: request.snapshotDigest }), /snapshot unavailable \(missing\).*replan/i);
+  const store = createStage1SnapshotStore({ homeDir: f.homeDir });
+  await store.write(request.stage1Snapshot);
+  // Without stage-1 results the continuation is refused, exactly as before.
+  await assert.rejects(stage2({ aptitudeSnapshot: request.snapshotDigest }), /no stage 1 results/);
+  const first = await f.execute(request, f.grantFor("cx-a", request)).catch(error => error);
+  assert.equal(first instanceof Error, false, "stage 1 reruns idempotently against the already stored snapshot");
+  const ok = await stage2({ aptitudeSnapshot: request.snapshotDigest });
+  assert.deepEqual(ok.calls.map(call => call.modelId), ["cx-near"]);
+  // Material changes: another candidate set, another scope, another provider set.
+  const grown = { ...f.base, preflightProject: async () => ({ candidates: { scoredAll: [
+    { adapterId: "codex", modelId: "cx-a", costPerTask: 1 }, { adapterId: "codex", modelId: "cx-near", costPerTask: 4 }, { adapterId: "codex", modelId: "cx-new", costPerTask: 1 }] } }) };
+  await assert.rejects(stage2({ aptitudeSnapshot: request.snapshotDigest }, grown), /material change \(candidateSet\).*replan.*new authorization/i);
+  await assert.rejects(stage2({ aptitudeSnapshot: request.snapshotDigest, aptitudeProviders: ["codex"] }), /material change \(experimentScope/i);
+  // A damaged stored snapshot is refused, never repaired.
+  await chmod(store.pathFor(request.snapshotDigest), 0o600);
+  await writeFile(store.pathFor(request.snapshotDigest), "{broken");
+  await assert.rejects(stage2({ aptitudeSnapshot: request.snapshotDigest }), /snapshot unavailable \(corrupt\)/);
+});
+
+test("a stage-2 run authorization without the snapshot binding is refused for a fingerprinted plan", async t => {
+  const f = await stageTwoFixture(t);
+  const request = await f.runIntelligenceCli({ ...f.planOptions, aptitudeAuthorization: "request" }, {}, f.base);
+  const report = await f.execute(request, f.grantFor("cx-a", request));
+  const unbound = { ...request, stage: 2, calls: [], issuedAt: new Date(Date.now() + 5000).toISOString(), stage1Report: { completedAt: report.completedAt, results: report.results } };
+  delete unbound.snapshotDigest;
+  delete unbound.stage1Snapshot;
+  await assert.rejects(f.execute(unbound, f.grantFor("cx-near", request)), /stage 2 requires the stage-1 snapshot binding/);
 });
