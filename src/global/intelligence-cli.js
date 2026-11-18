@@ -13,6 +13,7 @@ import { formatCliCommand } from "./brand/cli.js";
 import { resolveSessionOverride } from "./intelligence-session.js";
 
 import { buildAptitudeAuthorizationRequest, executeAuthorizedAptitudeRun, stageOneResultsFromEvidence } from "./intelligence/role-aptitude-run.js";
+import { readEvidenceReader, unreadableEvidenceReader } from "./intelligence/role-aptitude-state.js";
 import { createRunInvokeAdapter } from "./intelligence/role-aptitude-invoke.js";
 import { startRun } from "./runtime/run-manager.js";
 import { createPersistentRoleAptitudeEvidenceStore } from "./intelligence/role-aptitude-evidence.js";
@@ -458,7 +459,11 @@ async function printAptitudePlan(options, deps, silent = false) {
     const readOnly = readOnlyAptitudeRoles(probes);
     roles = roles ? roles.filter(role => readOnly.includes(role)) : readOnly;
   }
-  const plan = (deps.buildAptitudePlan ?? buildAptitudePlan)({ probes, candidates, capabilityByRole, roles,
+  // Own evidence is consulted read-only before planning; a failed read is an unreadable reader (never QUALIFIED).
+  let evidence;
+  try { evidence = deps.evidenceReader ?? await readEvidenceReader({ homeDir, accountKey: deps.accountKey }); }
+  catch (error) { evidence = unreadableEvidenceReader(error); }
+  const plan = (deps.buildAptitudePlan ?? buildAptitudePlan)({ probes, candidates, capabilityByRole, roles, evidence,
     teamProviders: deps.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: options.cwd ?? undefined }), providerCapacity: inputs.providerCapacity, roleTelemetry });
   if (silent) return plan;
   if (options.aptitudeAuthorization === "request-stage-2") {
@@ -476,18 +481,25 @@ async function printAptitudePlan(options, deps, silent = false) {
   }
   if (options.json) console.log(JSON.stringify(plan, null, 2));
   else {
-    console.log("Role aptitude plan — dry run, no model invoked (Artificial Analysis prices)");
+    console.log("Role aptitude plan — dry run, no model invoked (Artificial Analysis prices); planning is not authorization");
+    console.log(`Criteria v${plan.criteriaVersion}, fingerprint ${plan.fingerprint}`);
+    console.log(`Evidence: ${plan.evidence?.consulted ? (plan.evidence.readable ? "own store read (read-only)" : "own store UNREADABLE, every candidate stays PENDING_QUALIFICATION") : "not consulted"}`);
     console.log(`Most paced quota headroom: ${plan.headroomProvider ?? "unknown"}`);
     console.log(`Default tokens/call: ${plan.defaults.tokensPerCall} (conservative context/tool-turn allowance)`);
     for (const entry of plan.roles) {
       console.log(`\n${entry.role}: ${entry.probes.join(", ")}`);
-      console.log(`  Cheap-first candidates: ${entry.candidates.map(model => `${model.adapterId}::${model.modelId}`).join(", ")}`);
-      for (const model of entry.stage1) console.log(`  Stage 1: ${model.adapterId}::${model.modelId}`);
-      for (const { model, reason } of entry.stage2) console.log(`  Stage 2 (conditional): ${model.adapterId}::${model.modelId} — ${reason}`);
+      console.log(`  Ranked candidates: ${entry.candidates.map(model => `${model.adapterId}::${model.modelId}`).join(", ")}`);
+      const justification = model => entry.criteria.find(item => item.key === `${model.adapterId}::${model.modelId}`)?.justification;
+      for (const model of entry.stage1) console.log(`  Stage 1: ${model.adapterId}::${model.modelId} — ${justification(model)}`);
+      for (const { model, reason } of entry.stage2) console.log(`  Stage 2 (conditional): ${model.adapterId}::${model.modelId} — ${reason}; ${justification(model)}`);
+      for (const item of entry.excluded) console.log(`  Excluded: ${item.key} — ${item.reason}${item.prunedBy ? ` by ${item.prunedBy}` : ""} (${item.state})`);
+      for (const item of entry.excludedHighValue) console.log(`  Left out by one-per-provider: ${item.key} (score ${item.score}, rank ${item.rank}) behind ${item.displacedBy}`);
       for (const [key, value] of Object.entries(entry.estimate)) {
         console.log(`  ${key}: calls=${value.calls}, tokens=${value.tokens} (${value.tokenSource}), USD=${value.usd ?? "unknown"}; ${value.priceAssumption}`);
       }
     }
+    console.log(`\nLimits: maxCalls ${plan.limits.maxCalls.value} (enforced by ${plan.limits.maxCalls.by}); absoluteTimeoutMs and maxOutputBytes are set in each grant (enforced: timeout aborts the call; output bytes bound the answer read); tokens ${plan.limits.tokens.value} — ${plan.limits.tokens.label}`);
+    console.log(`Auth: ${plan.authModality.modality}; billingCertainty=${plan.authModality.billingCertaintyRequired}; pay-as-you-go: no`);
     console.log(`\nTotals: calls=${plan.totals.calls}, tokens=${plan.totals.tokens}, USD=${plan.totals.usd ?? "unknown"}`);
     console.log(plan.totalsAssumption);
     console.log(plan.stage2Policy);

@@ -108,3 +108,31 @@ node scripts/build-standard-team.mjs --reclassify src/global/intelligence/standa
 
 
 The generated date defaults to the snapshot's `fetchedAt` (override with `--generated-at`), so the same inputs always give the same file. The script never uses the network.
+
+## Adaptive qualification planner (`aptitude-plan`)
+
+`kairo intelligence aptitude-plan` decides which role-aptitude probes buy the most useful evidence for composing teams. It is a dry run: it never runs a model, never writes, and **planning is not authorization** (`planningIsNotAuthorization: true`). Probes still run only through `aptitude-run` with an explicit authorization bound to the plan.
+
+**Qualification state** (`role-aptitude-state.js`, read-only). Per candidate, role and current probe contract:
+
+| State | Meaning |
+| --- | --- |
+| `QUALIFIED` | current, validated, operational real-bridge pass for the same probe id, probe version, validator version and account |
+| `NOT_QUALIFIED` | validated operational fail for the current probe and validator version (never from an error or timeout) |
+| `PENDING_QUALIFICATION` | everything else, with a precise `reason`: `no_evidence`, `insufficient_evidence`, `stale_probe_version`, `stale_validator_version`, `account_mismatch`, `non_operational_origin`, `technical_error`, `timeout`, `evidence_unreadable`, `stale_age` |
+
+Absence of evidence is never an aptitude failure and a timeout is never a verdict. A failed or corrupt store read always yields `PENDING` `evidence_unreadable`, never `QUALIFIED`. There is no age limit by default; an explicit `maxAgeMs` on the evidence reader turns older validated rows into `stale_age`. Only `QUALIFIED` may later enable production eligibility (`isProductionEligibleState`); nothing in the router, strategy or approved teams consumes this state, and `PENDING` is never accepted by the production path.
+
+**Role identity.** Stored rows keep the role name current when they were written. The role split renamed the probe roles `Debugger` to `Debugger (fix)` and `Tester` to `Test Runner` (same probe ids, versions and validators), so rows under the old names never matched the current probes. `ROLE_ALIAS_TABLE` (versioned) records this and **defaults to no equivalence**: such rows stay visible as `historicalUnderAlias` but do not count. An entry counts only with `equivalent: true` and an explicit list of probe versions. No row is migrated, merged or rewritten.
+
+**Evidence reuse.** A `QUALIFIED` candidate is excluded from new probes (`excluded: evidence_reused`, with a digest of the deciding row); `NOT_QUALIFIED` is excluded as `validated_fail_current_version` until the probe or validator version changes. `PENDING` candidates are eligible and scored.
+
+**Scoring.** Terms are dimensionless in [0, 1]: `utility` (capability as a fraction of the best known capability in the role), `uncertainty` (from the evidence reason, wider when capability is unknown), `coverage` (1 for the best-ranked open candidate of a provider when the role has no `QUALIFIED` candidate), `cheapness` (1 minus `x/(1+x)` of the cost over the role median; unknown cost is worst) and `headroom` (provider quota pace or remaining share; unknown is neutral 0.5). Weights (sum 1): utility 0.15, uncertainty 0.25, coverage 0.10, cheapness 0.30, headroom 0.20. A more expensive or quota-heavier evaluation lowers the score when the other terms are equal. **Unknown capability is never treated as the maximum**: it takes the role-median utility with `capabilityKnown: false` and a wider uncertainty, only to decide what to investigate. There is no preference for any provider, model or generation. Order is total and independent of enumeration: score, then lower cost, then `adapterId::modelId`.
+
+**Budget and structure.** Stage 1 keeps one model per provider (`explorationBudget.maxStage1ModelsPerProvider`), at most 64 ranked candidates per role. A candidate that scored at least as high as a selected stage-1 model but was left out by the one-per-provider rule is listed in `excludedHighValue`. Stage 2 keeps its rules (near-equivalence band, plus a strongest-known fallback only when the role has no `QUALIFIED` candidate). The stage-2 flow after stage 1 re-derives the plan from evidence, so requesting stage 2 after stage-1 evidence exists is refused rather than guessed: the next plan promotes the next-ranked pending candidates to stage 1. Pinning the stage-1 group across runs is a known follow-up, not part of this planner.
+
+**Dominance.** A candidate is pruned (`dominated`, `prunedBy`) only when a `QUALIFIED` candidate of the same provider has known capability at least as high and known cost at most as high. A candidate with unknown capability or cost is never pruned.
+
+**Fingerprint and authorization.** `fingerprint` is a sha256 over the criteria version, weights, budget, alias table, team providers, per-candidate state, reason, attempt count, latest verdict, evidence digest, capability values with their known flags and the role contracts. It holds no prompts, outputs, tokens or authentication data. `--authorization request` folds it into the binding, so any material change of the plan invalidates an earlier authorization.
+
+**Limits.** `limits` states what the execution mechanism really enforces: `maxCalls` (executor cap and per-model ledger), `absoluteTimeoutMs` (the runner aborts the call; cleanup has a bounded grace period) and `maxOutputBytes` (a bound applied when the captured answer is read, not a cap on generation) are set in each grant. The token figure is `estimate (not enforced by the execution mechanism)`. `authModality` reports the run path: subscription login through the subscription bridge, `billingCertainty` `no_additional_charge` required, no pay-as-you-go API.

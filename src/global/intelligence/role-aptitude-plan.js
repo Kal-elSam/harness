@@ -1,11 +1,79 @@
+// Adaptive role-aptitude qualification planner (dry run, never an authorization).
+//
+// DESIGN (units, normalization, limits and tie-breaks are fixed BEFORE the weights).
+//
+// Question answered: which evaluations buy the most useful evidence for composing teams, per role, within a
+// bounded exploration budget? Cheapest-first is not the goal; it only breaks ties between equal benefit.
+//
+// State per (candidate, role): QUALIFIED | NOT_QUALIFIED | PENDING_QUALIFICATION (role-aptitude-state.js).
+//   QUALIFIED     -> excluded from new probes, reason `evidence_reused` (+ digest of the deciding row).
+//   NOT_QUALIFIED -> excluded, reason `validated_fail_current_version` (planned again only when the probe
+//                    or validator version changes, which turns the state into PENDING).
+//   PENDING       -> eligible and scored. Reuse never discards or rewrites a stored record.
+//
+// Terms, all dimensionless in [0, 1]:
+//   utility     capability / best KNOWN capability of the role's considered candidates (fraction of the role best).
+//               Unknown capability is NEVER the maximum: it takes the median utility of the known candidates
+//               (0.5 when none is known), `capabilityKnown: false`, and a wider uncertainty. The provisional
+//               value only decides what to investigate; it is not an aptitude claim and is never stored.
+//   uncertainty information still missing: by evidence reason (no_evidence/unreadable/account mismatch 0.6,
+//               stale or non-operational or insufficient 0.5, error/timeout/age 0.4), plus 0.4 when capability
+//               is unknown, capped at 1. Settled states carry 0.
+//   coverage    1 when the role has no QUALIFIED candidate and the candidate is the best-ranked open candidate
+//               of its provider (before this term), else 0.
+//   cheapness   1 - costNorm. costNorm = x / (1 + x), x = cost / median finite cost of the role's considered
+//               candidates (cost 0 -> 0; no median -> any positive cost is 1). cost = selection-only
+//               task-equivalent cost of the repo's comparable cost weight (model-cost.js, measured role cost
+//               when known), WITHOUT the quota divisor so quota is not counted twice. Unknown cost is the worst
+//               (costNorm 1), never zero. `costUsd` is the per-call USD estimate from estimateModel, reported
+//               next to it: per-model USD collapses when only a task cost is published, so it is not the order key.
+//   headroom    provider capacity factor: quota pace factor when known, else remaining percent / 100, clamped to
+//               [0, 1]; exhausted provider 0; unknown 0.5 with `headroomKnown: false`. Low headroom penalizes.
+// Score = sum(weight * term) over utility, uncertainty, coverage, cheapness, headroom (weights sum to 1, so
+// score is in [0, 1]); rounded to 9 decimals so equal inputs compare equal. Higher is better; a more expensive
+// or quota-heavier evaluation lowers the score when the other terms are equal.
+//
+// Total order (independent of enumeration order): score desc, then lower cost (unknown last), then
+// `adapterId::modelId` lexicographic. All inputs are sorted by that key before any computation.
+//
+// Exploration budget (bounded, explicit): at most `maxConsideredPerRole` ranked candidates per role; stage 1 is
+// one model per provider (`maxStage1ModelsPerProvider`), the existing per-stage structure. Any candidate whose
+// score is at least the lowest selected stage-1 score but that the one-per-provider rule left out is recorded in
+// `excludedHighValue`, so the structure is visible and never a silent quota. Stage 2 keeps its existing rules
+// (near-equivalence band of the best stage-1 capability, plus a strongest-known fallback only when the role has
+// no QUALIFIED candidate) and uses the same ranking.
+//
+// Dominance (prune only with proof): d prunes c only when d is QUALIFIED (valid, same role contract, operational
+// provenance, current), both are of the same provider, both capability and cost are KNOWN, d.capability >=
+// c.capability and d.cost <= c.cost. `prunedBy` names d. A candidate with unknown capability or cost is never
+// pruned, and neither an older model's evidence nor cheapness alone ever prunes it.
+//
+// Fingerprint: sha256 over criteria version, weights, budget, limits shape, alias table, team providers, the
+// per-candidate state/reason/attempt count/latest verdict/evidence digest, the capability values used with their
+// known flags and the role contracts. No raw prompts, outputs, tokens or authentication data enter it, and quota
+// or cost drift does not: the authorization binding already pins the exact calls.
 import { withQuotaCosts } from "./model-cost.js";
 import { nearEquivalenceBandFor, TEAM_PROVIDERS } from "./role-demand.js";
 import { measuredRoleCosts } from "./role-telemetry.js";
+import { APTITUDE_STATES, ROLE_ALIAS_TABLE, aptitudeStateOf, stableDigest } from "./role-aptitude-state.js";
 
 // Conservative fixture-run allowance including context/tool turns, not a spending grant.
 export const DEFAULT_APTITUDE_TOKENS_PER_CALL = 200_000;
+export const APTITUDE_CRITERIA_VERSION = "1";
+export const APTITUDE_WEIGHTS = Object.freeze({ utility: .15, uncertainty: .25, coverage: .10, cheapness: .30, headroom: .20 });
+export const APTITUDE_EXPLORATION_BUDGET = Object.freeze({ maxConsideredPerRole: 64, maxStage1ModelsPerProvider: 1,
+  topGroupRule: "score >= lowest selected stage-1 score" });
+const UNCERTAINTY = Object.freeze({
+  no_evidence: .6, evidence_unreadable: .6, account_mismatch: .6, stale_probe_version: .5, stale_validator_version: .5,
+  non_operational_origin: .5, insufficient_evidence: .5, technical_error: .4, timeout: .4, stale_age: .4
+});
+const UNKNOWN_CAPABILITY_WIDENING = .4;
+const UNKNOWN_HEADROOM = .5;
 const keyOf = model => `${model.adapterId}::${model.modelId}`;
 const nonnegative = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const round = (value, places = 6) => Math.round(value * 10 ** places) / 10 ** places;
+const clamp01 = value => Math.min(1, Math.max(0, value));
+const byKey = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function estimateModel(model, calls, measured) {
   const hasMeasured = nonnegative(measured?.medianTokens);
@@ -36,8 +104,154 @@ export function readOnlyAptitudeRoles(probes = []) {
     .every(probe => !(probe.editablePaths?.length > 0)));
 }
 
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted.length ? (sorted[Math.floor(sorted.length / 2)] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2 : null;
+}
+
+function headroomOf(capacity) {
+  const remaining = capacity?.quotaRemainingPercent;
+  const pace = capacity?.quotaPaceFactor;
+  if (remaining === 0 || pace === 0) return { value: 0, known: true };
+  if (nonnegative(pace)) return { value: clamp01(pace), known: true };
+  if (nonnegative(remaining) && remaining <= 100) return { value: clamp01(remaining / 100), known: true };
+  return { value: UNKNOWN_HEADROOM, known: false };
+}
+
+/** One state per (candidate, role): any validated fail blocks, all probes QUALIFIED qualifies, else PENDING. */
+function roleState(model, role, roleProbes, evidence, table) {
+  const results = roleProbes.map(probe => aptitudeStateOf({ candidate: model, role, probe, evidence, table }));
+  if (!results.length) return { state: APTITUDE_STATES.PENDING, reason: "no_evidence", detail: { attempts: 0, latestVerdict: null, evidenceRef: stableDigest({ none: true }) } };
+  const decisive = results.find(item => item.state === APTITUDE_STATES.NOT_QUALIFIED)
+    ?? (results.every(item => item.state === APTITUDE_STATES.QUALIFIED) ? results[0] : results.find(item => item.state === APTITUDE_STATES.PENDING));
+  const historical = results.flatMap(item => item.detail.historicalUnderAlias ?? []);
+  return {
+    state: decisive.state, reason: decisive.reason,
+    detail: {
+      attempts: results.reduce((sum, item) => sum + (item.detail.attempts ?? 0), 0), latestVerdict: decisive.detail.latestVerdict ?? null,
+      evidenceRef: results.length === 1 ? decisive.detail.evidenceRef : stableDigest(results.map(item => item.detail.evidenceRef)),
+      ...(historical.length ? { historicalUnderAlias: historical } : {})
+    }
+  };
+}
+
+const ordering = (a, b) => (b.score - a.score)
+  || ((a.cost ?? Infinity) === (b.cost ?? Infinity) ? 0 : (a.cost ?? Infinity) < (b.cost ?? Infinity) ? -1 : 1)
+  || byKey(a.key, b.key);
+
+function planRole({ role, probes, models, providerCapacity, roleTelemetry, capabilityByRole, evidence, table }) {
+  const sorted = [...models].sort((a, b) => byKey(keyOf(a), keyOf(b)));
+  const weights = new Map(withQuotaCosts(sorted.map(model => ({ model })), {}, undefined, measuredRoleCosts(roleTelemetry, role))
+    .map(entry => [keyOf(entry.model), entry.quotaCostWeight]));
+  const costOf = model => (nonnegative(weights.get(keyOf(model))) ? weights.get(keyOf(model)) : null);
+  const medianCost = median(sorted.flatMap(model => (costOf(model) == null ? [] : [costOf(model)])));
+  const capabilityOf = model => capabilityByRole?.[role]?.get(keyOf(model));
+  const knownCaps = sorted.filter(model => nonnegative(capabilityOf(model))).map(capabilityOf);
+  const bestCap = knownCaps.length ? Math.max(...knownCaps) : null;
+  const utilityOf = model => (bestCap > 0 ? clamp01(capabilityOf(model) / bestCap) : .5);
+  const provisional = median(knownCaps.map(value => (bestCap > 0 ? clamp01(value / bestCap) : .5))) ?? .5;
+  const rows = sorted.map(model => {
+    const key = keyOf(model);
+    const capabilityKnown = nonnegative(capabilityOf(model));
+    const verdict = roleState(model, role, probes, evidence, table);
+    const cost = costOf(model);
+    const x = cost == null ? Infinity : medianCost > 0 ? cost / medianCost : cost > 0 ? Infinity : 0;
+    const costNorm = x === Infinity ? 1 : x / (1 + x);
+    const head = headroomOf(providerCapacity?.[model.adapterId]);
+    const settled = verdict.state !== APTITUDE_STATES.PENDING;
+    const uncertainty = settled ? 0 : Math.min(1, (UNCERTAINTY[verdict.reason] ?? .6) + (capabilityKnown ? 0 : UNKNOWN_CAPABILITY_WIDENING));
+    return {
+      model, key, adapterId: model.adapterId, modelId: model.modelId, state: verdict.state, reason: verdict.reason,
+      detail: verdict.detail, capability: capabilityKnown ? capabilityOf(model) : null, capabilityKnown,
+      utility: capabilityKnown ? utilityOf(model) : provisional, uncertainty, cost, costNorm, headroom: head.value, headroomKnown: head.known,
+      coverage: 0, costUsd: estimateModel(model, 1, roleTelemetry?.roles?.[role]?.get(key)).usd,
+      excluded: null, rank: null, score: null
+    };
+  });
+  const base = row => APTITUDE_WEIGHTS.utility * row.utility + APTITUDE_WEIGHTS.uncertainty * row.uncertainty
+    + APTITUDE_WEIGHTS.cheapness * (1 - row.costNorm) + APTITUDE_WEIGHTS.headroom * row.headroom;
+  // Settled states leave the open pool; dominance prunes only on proof.
+  for (const row of rows) {
+    if (row.state === APTITUDE_STATES.QUALIFIED) row.excluded = { reason: "evidence_reused", evidenceRef: row.detail.evidenceRef };
+    else if (row.state === APTITUDE_STATES.NOT_QUALIFIED) row.excluded = { reason: "validated_fail_current_version", evidenceRef: row.detail.evidenceRef };
+  }
+  const anchors = rows.filter(row => row.state === APTITUDE_STATES.QUALIFIED && row.capabilityKnown && row.cost != null);
+  for (const row of rows.filter(item => !item.excluded && item.capabilityKnown && item.cost != null)) {
+    const dominator = anchors.filter(anchor => anchor.adapterId === row.adapterId && anchor.capability >= row.capability && anchor.cost <= row.cost)
+      .sort((a, b) => a.cost - b.cost || byKey(a.key, b.key))[0];
+    if (dominator) row.excluded = { reason: "dominated", prunedBy: dominator.key, evidenceRef: dominator.detail.evidenceRef };
+  }
+  const open = rows.filter(row => !row.excluded);
+  const roleCovered = rows.some(row => row.state === APTITUDE_STATES.QUALIFIED);
+  for (const row of open) row.score = base(row);
+  const leaders = new Map();
+  for (const row of [...open].sort(ordering)) if (!leaders.has(row.adapterId)) leaders.set(row.adapterId, row);
+  for (const leader of leaders.values()) leader.coverage = roleCovered ? 0 : 1;
+  for (const row of open) row.score = round(base(row) + APTITUDE_WEIGHTS.coverage * row.coverage, 9);
+  const ranked = [...open].sort(ordering);
+  ranked.forEach((row, index) => { row.rank = index + 1; });
+  for (const row of ranked.slice(APTITUDE_EXPLORATION_BUDGET.maxConsideredPerRole)) row.excluded = { reason: "exploration_budget" };
+  const pool = ranked.filter(row => !row.excluded);
+
+  const stage1Rows = [];
+  const perProvider = new Map();
+  for (const row of pool) {
+    const taken = perProvider.get(row.adapterId) ?? 0;
+    if (taken < APTITUDE_EXPLORATION_BUDGET.maxStage1ModelsPerProvider) { perProvider.set(row.adapterId, taken + 1); stage1Rows.push(row); }
+  }
+  const stage1Keys = new Set(stage1Rows.map(row => row.key));
+  const floor = stage1Rows.length ? Math.min(...stage1Rows.map(row => row.score)) : null;
+  const firstScores = [...stage1Rows, ...rows.filter(row => row.state === APTITUDE_STATES.QUALIFIED)].filter(row => row.capabilityKnown).map(row => row.capability);
+  const bestFirst = firstScores.length ? Math.max(...firstScores) : null;
+  const band = nearEquivalenceBandFor(role);
+  const rest = pool.filter(row => !stage1Keys.has(row.key));
+  const inBand = rest.filter(row => row.capabilityKnown && bestFirst != null
+    && Math.abs(row.capability - bestFirst) / (Math.abs(bestFirst) || 1) <= band);
+  const strongest = pool.filter(row => row.capabilityKnown).reduce((best, row) => (!best || row.capability > best.capability ? row : best), null);
+  const stage2Rows = inBand.map(row => ({ row, reason: "within-near-equivalence-band" }));
+  if (strongest && !stage1Keys.has(strongest.key) && !inBand.includes(strongest) && !roleCovered) {
+    stage2Rows.push({ row: strongest, reason: "fallback-if-stage1-fails" });
+  }
+  const stage2Keys = new Set(stage2Rows.map(item => item.row.key));
+  const excludedHighValue = floor == null ? [] : rest.filter(row => row.score >= floor).map(row => ({
+    key: row.key, score: row.score, rank: row.rank, reason: "one_per_provider_structure",
+    displacedBy: stage1Rows.find(item => item.adapterId === row.adapterId).key, alsoInStage2: stage2Keys.has(row.key)
+  }));
+
+  const total = pool.length;
+  for (const row of rows) {
+    const selection = row.excluded ? "excluded" : stage1Keys.has(row.key) ? "stage1" : stage2Keys.has(row.key) ? "stage2" : "unselected";
+    row.selection = selection;
+    row.justification = row.excluded
+      ? `excluded: ${row.excluded.reason}${row.excluded.prunedBy ? ` by ${row.excluded.prunedBy}` : ""}; state ${row.state}/${row.reason}`
+      : `rank ${row.rank}/${total} score ${row.score}: state ${row.state}/${row.reason}; `
+        + `utility ${round(row.utility, 3)} (${row.capabilityKnown ? "capability known" : "capability unknown, provisional role median"}); `
+        + `uncertainty ${round(row.uncertainty, 3)}; coverage ${row.coverage}; cost ${row.cost == null ? "unknown" : round(row.cost, 4)} (norm ${round(row.costNorm, 3)}); `
+        + `headroom ${round(row.headroom, 3)} (${row.headroomKnown ? "known" : "unknown, neutral"})`;
+  }
+  const settledRows = rows.filter(row => row.excluded).sort((a, b) => byKey(a.key, b.key));
+  const order = [...ranked, ...settledRows.filter(row => !ranked.includes(row))];
+  const criteria = order.map(row => ({
+    key: row.key, adapterId: row.adapterId, modelId: row.modelId, state: row.state, reason: row.reason,
+    capability: row.capability, capabilityKnown: row.capabilityKnown, utility: round(row.utility), uncertainty: round(row.uncertainty),
+    coverage: row.coverage, costUsd: row.costUsd == null ? null : round(row.costUsd, 9), cost: row.cost == null ? null : round(row.cost, 9),
+    costNorm: round(row.costNorm), headroom: round(row.headroom), headroomKnown: row.headroomKnown,
+    score: row.score, rank: row.rank, selection: row.selection, evidenceRef: row.detail.evidenceRef,
+    attempts: row.detail.attempts, latestVerdict: row.detail.latestVerdict,
+    ...(row.detail.historicalUnderAlias ? { historicalUnderAlias: row.detail.historicalUnderAlias } : {}),
+    ...(row.excluded ? { excluded: row.excluded } : {}), justification: row.justification
+  }));
+  const excluded = settledRows.map(row => ({ key: row.key, adapterId: row.adapterId, modelId: row.modelId, state: row.state,
+    reason: row.excluded.reason, ...(row.excluded.evidenceRef ? { evidenceRef: row.excluded.evidenceRef } : {}),
+    ...(row.excluded.prunedBy ? { prunedBy: row.excluded.prunedBy } : {}) }));
+  return {
+    stage1: stage1Rows.map(row => row.model), stage2: stage2Rows.map(item => ({ model: item.row.model, reason: item.reason })),
+    candidates: order.map(row => row.model), criteria, excluded, excludedHighValue
+  };
+}
+
 /** Pure dry-run plan. Totals include conditional stage 2, never an authorization. */
-export function buildAptitudePlan({ probes = [], candidates = [], teamProviders = TEAM_PROVIDERS, providerCapacity = {}, roleTelemetry = null, capabilityByRole = {}, roles: onlyRoles } = {}) {
+export function buildAptitudePlan({ probes = [], candidates = [], teamProviders = TEAM_PROVIDERS, providerCapacity = {}, roleTelemetry = null, capabilityByRole = {}, roles: onlyRoles, evidence, aliasTable = ROLE_ALIAS_TABLE } = {}) {
   if (onlyRoles != null) {
     const valid = [...new Set(probes.map(probe => probe.role))];
     const unknown = onlyRoles.filter(role => !valid.includes(role));
@@ -47,44 +261,22 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
   const eligible = candidates.filter(model => teamProviders.includes(model.adapterId));
   const byRole = new Map();
   for (const probe of probes) {
-    if (!byRole.has(probe.role)) byRole.set(probe.role, new Set());
-    byRole.get(probe.role).add(probe.probeId);
+    if (!byRole.has(probe.role)) byRole.set(probe.role, new Map());
+    if (!byRole.get(probe.role).has(probe.probeId)) byRole.get(probe.role).set(probe.probeId, probe);
   }
   const totals = { calls: 0, tokens: 0, usd: 0 };
-  const roles = [...byRole].map(([role, ids]) => {
+  const roles = [...byRole].map(([role, byId]) => {
     const unique = [...new Map(eligible.map(model => [keyOf(model), model])).values()];
-    const ordered = withQuotaCosts(unique.map(model => ({ model })), providerCapacity,
-      undefined, measuredRoleCosts(roleTelemetry, role))
-      .sort((a, b) => a.quotaCostWeight - b.quotaCostWeight || keyOf(a.model).localeCompare(keyOf(b.model)))
-      .map(entry => entry.model);
-    const seenProviders = new Set();
-    const stage1 = ordered.filter(model => {
-      if (seenProviders.has(model.adapterId)) return false;
-      seenProviders.add(model.adapterId);
-      return true;
-    });
-    const capability = model => capabilityByRole[role]?.get(keyOf(model));
-    const known = model => nonnegative(capability(model));
-    const firstScores = stage1.filter(known).map(capability);
-    const bestFirst = firstScores.length ? Math.max(...firstScores) : null;
-    const strongest = ordered.filter(known).reduce((best, model) =>
-      !best || capability(model) > capability(best) ? model : best, null);
-    const stage1Keys = new Set(stage1.map(keyOf));
-    const stage2 = ordered.filter(model => !stage1Keys.has(keyOf(model))).flatMap(model => {
-      const value = capability(model);
-      if (known(model) && bestFirst != null && Math.abs(value - bestFirst) / (Math.abs(bestFirst) || 1) <= nearEquivalenceBandFor(role)) {
-        return [{ model, reason: "within-near-equivalence-band" }];
-      }
-      return model === strongest ? [{ model, reason: "fallback-if-stage1-fails" }] : [];
-    });
-    const estimate = Object.fromEntries([...stage1, ...stage2.map(entry => entry.model)].map(model => {
-      const value = estimateModel(model, ids.size, roleTelemetry?.roles?.[role]?.get(keyOf(model)));
+    const roleProbes = [...byId.values()].sort((a, b) => byKey(a.probeId, b.probeId));
+    const planned = planRole({ role, probes: roleProbes, models: unique, providerCapacity, roleTelemetry, capabilityByRole, evidence, table: aliasTable });
+    const estimate = Object.fromEntries([...planned.stage1, ...planned.stage2.map(entry => entry.model)].map(model => {
+      const value = estimateModel(model, byId.size, roleTelemetry?.roles?.[role]?.get(keyOf(model)));
       totals.calls += value.calls;
       totals.tokens += value.tokens;
       totals.usd = totals.usd == null || value.usd == null ? null : totals.usd + value.usd;
       return [keyOf(model), value];
     }));
-    return { role, probes: [...ids], candidates: ordered, stage1, stage2, estimate };
+    return { role, probes: [...byId.keys()], ...planned, estimate };
   });
   const headroom = Object.entries(providerCapacity ?? {}).flatMap(([provider, capacity]) => {
     const remaining = capacity?.quotaRemainingPercent;
@@ -92,8 +284,41 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
     return nonnegative(remaining) && remaining <= 100 && nonnegative(pace) && pace <= 4
       ? [{ provider, value: remaining * pace }] : [];
   }).sort((a, b) => b.value - a.value || a.provider.localeCompare(b.provider));
+  const limits = {
+    maxCalls: { value: totals.calls, enforced: true, by: "executor call cap and per-model ledger", note: "envelope including conditional stage 2; the authorization binds the exact number" },
+    absoluteTimeoutMs: { value: null, requiredInGrant: true, enforced: true, by: "runner deadline aborts the call; cleanup gets a bounded grace period and an unsettled call retains its workspace" },
+    maxOutputBytes: { value: null, requiredInGrant: true, enforced: true, enforcedAs: "bound applied when the captured answer is read; not a cap on what the provider generates" },
+    tokens: { value: totals.tokens, enforced: false, label: "estimate (not enforced by the execution mechanism)" }
+  };
+  const authModality = {
+    modality: "subscription login through the subscription bridge",
+    billingCertaintyRequired: "no_additional_charge",
+    payAsYouGo: false,
+    note: "a run is refused when a provider API key is present in the run environment or billing cannot be verified; bridge receipts are mandatory"
+  };
+  const evidenceInfo = { consulted: evidence != null, readable: evidence == null ? null : evidence.readable === true,
+    accountKey: evidence?.accountKey ?? null, maxAgeMs: evidence?.maxAgeMs ?? null };
+  const byState = {};
+  for (const entry of roles) for (const item of entry.criteria) byState[item.state] = (byState[item.state] ?? 0) + 1;
+  const fingerprint = stableDigest({
+    criteriaVersion: APTITUDE_CRITERIA_VERSION, weights: APTITUDE_WEIGHTS, explorationBudget: APTITUDE_EXPLORATION_BUDGET,
+    limits: Object.fromEntries(Object.entries(limits).map(([name, value]) => [name, { enforced: value.enforced, requiredInGrant: value.requiredInGrant ?? false }])),
+    aliasTable: stableDigest(aliasTable), teamProviders: [...teamProviders].sort(), evidence: evidenceInfo,
+    roles: roles.map(entry => ({
+      role: entry.role,
+      contracts: [...byRole.get(entry.role).values()].sort((a, b) => byKey(a.probeId, b.probeId))
+        .map(probe => ({ probeId: probe.probeId, probeVersion: probe.probeVersion ?? null, validatorId: probe.validatorId ?? null, validatorVersion: probe.validatorVersion ?? null })),
+      candidates: [...entry.criteria].sort((a, b) => byKey(a.key, b.key)).map(item => ({
+        key: item.key, state: item.state, reason: item.reason, attempts: item.attempts, latestVerdict: item.latestVerdict,
+        evidenceRef: item.evidenceRef, capability: item.capability, capabilityKnown: item.capabilityKnown
+      }))
+    })).sort((a, b) => byKey(a.role, b.role))
+  });
   return {
-    readOnly: true, roles, totals, headroomProvider: headroom[0]?.provider ?? null,
+    readOnly: true, planningIsNotAuthorization: true, criteriaVersion: APTITUDE_CRITERIA_VERSION, fingerprint,
+    roles, totals, headroomProvider: headroom[0]?.provider ?? null,
+    weights: APTITUDE_WEIGHTS, explorationBudget: APTITUDE_EXPLORATION_BUDGET, limits, authModality,
+    evidence: { ...evidenceInfo, byState }, aliasTable: { version: aliasTable?.version ?? null },
     defaults: { tokensPerCall: DEFAULT_APTITUDE_TOKENS_PER_CALL },
     stage2Policy: "Stage 2 runs only after stage 1 deterministic validator results and only with a new authorization; fallback runs only if no stage-1 model passes.",
     totalsAssumption: "Upper planning envelope including conditional stage 2; not committed spend. USD uses Artificial Analysis prices, null when unavailable."

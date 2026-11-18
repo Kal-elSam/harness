@@ -569,3 +569,77 @@ test("CLI report carries error verdict, tokens and launch diagnostic for a faile
   assert.deepEqual(row.tokenUsage, { input: 7, output: 3, total: 10 });
   assert.deepEqual(row.launchDiagnostic, { exitCode: 1, stderrFirstLine: "unexpected argument --nope" });
 });
+
+async function snapshotTree(dir) {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const out = {};
+  for (const entry of await readdir(dir, { withFileTypes: true, recursive: true })) {
+    const path = join(entry.parentPath ?? entry.path, entry.name);
+    out[path] = entry.isFile() ? await readFile(path, "utf8") : "<dir>";
+  }
+  return out;
+}
+
+async function planWithEvidenceFile(t, evidenceText) {
+  const { runIntelligenceCli } = await import("../src/global/intelligence-cli.js");
+  const { harnessHomePaths } = await import("../src/global/paths.js");
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const home = await temporaryHome(t);
+  const path = harnessHomePaths(home).roleAptitudeEvidencePath;
+  await mkdir(dirname(path), { recursive: true });
+  if (evidenceText !== null) await writeFile(path, evidenceText);
+  const before = await snapshotTree(home);
+  const logs = [];
+  t.mock.method(console, "log", line => logs.push(line));
+  const plan = await runIntelligenceCli({ intelligenceAction: "aptitude-plan", cwd: packageRoot, aptitudeRoles: ["Builder"] }, {}, {
+    homeDir: home, teamProviders: ["codex"],
+    readAgentSessionTelemetry: async () => ({ records: [] }), listRunRecords: async () => [],
+    preflightProject: async () => ({ candidates: { scoredAll: [
+      { adapterId: "codex", modelId: "reused", costPerTask: 1, priceInputPerMTok: 1, priceOutputPerMTok: 2 },
+      { adapterId: "codex", modelId: "fresh", costPerTask: 2, priceInputPerMTok: 1, priceOutputPerMTok: 2 }
+    ] } })
+  });
+  assert.deepEqual(await snapshotTree(home), before, "planning must not write or create any file under the harness home");
+  return { plan, logs };
+}
+
+test("aptitude plan reads own evidence read-only, reuses a valid pass and shows state, justification and fingerprint", async t => {
+  const { probeForRole } = await import("../src/global/intelligence/role-aptitude-probes.js");
+  const builder = probeForRole("Builder");
+  const rows = [{ adapterId: "codex", modelId: "reused", accountKey: "default", role: "Builder", probeId: builder.probeId,
+    probeVersion: builder.probeVersion, verdict: "pass", origin: "operational", executionKind: "real-bridge",
+    validatorId: builder.validatorId, validatorVersion: builder.validatorVersion, finishedAt: "2026-10-20T17:00:00.000Z", durationMs: 1 }];
+  const { plan, logs } = await planWithEvidenceFile(t, JSON.stringify({ schemaVersion: 1, attempts: rows }));
+  const role = plan.roles[0];
+  assert.deepEqual(role.excluded.map(item => [item.key, item.reason]), [["codex::reused", "evidence_reused"]]);
+  assert.deepEqual(role.stage1.map(model => model.modelId), ["fresh"]);
+  assert.match(plan.fingerprint, /^[0-9a-f]{64}$/);
+  const text = logs.join("\n");
+  assert.match(text, /planning is not authorization/);
+  assert.match(text, /fingerprint [0-9a-f]{64}/);
+  assert.match(text, /Stage 1: codex::fresh — rank 1\/1 .*state PENDING_QUALIFICATION\/no_evidence/);
+  assert.match(text, /Excluded: codex::reused — evidence_reused \(QUALIFIED\)/);
+  assert.match(text, /estimate \(not enforced by the execution mechanism\)/);
+  assert.match(text, /billingCertainty=no_additional_charge; pay-as-you-go: no/);
+});
+
+test("aptitude plan with an unreadable evidence store is PENDING evidence_unreadable and leaves the file untouched", async t => {
+  for (const text of ["{not json", JSON.stringify({ schemaVersion: 9, attempts: [] })]) {
+    const { plan, logs } = await planWithEvidenceFile(t, text);
+    assert.ok(plan.roles[0].criteria.every(item => item.state === "PENDING_QUALIFICATION" && item.reason === "evidence_unreadable"));
+    assert.equal(plan.roles[0].excluded.length, 0);
+    assert.match(logs.join("\n"), /UNREADABLE/);
+  }
+});
+
+test("aptitude plan with no evidence file yet is PENDING no_evidence", async t => {
+  const { plan } = await planWithEvidenceFile(t, null);
+  assert.ok(plan.roles[0].criteria.every(item => item.reason === "no_evidence"));
+});
+
+test("aptitude plan wiring never touches the router, strategy or approved-team modules", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(join(packageRoot, "src/global/intelligence-cli.js"), "utf8");
+  const slice = source.slice(source.indexOf("async function printAptitudePlan"));
+  assert.doesNotMatch(slice, /project-router|project-strategy|approvedTeam|writeAtomicJson|writeFile/);
+});

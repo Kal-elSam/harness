@@ -28,6 +28,9 @@ export function resolveStageTwo(plan, stageOneResults) {
 
 /** Separate hash binding: existing grants bind identity/roles, not stage/probes.
  * This fingerprint is not an identity or billing receipt and cannot replace one.
+ * A plan that carries its own fingerprint (criteria, evidence summary, role contracts, capability data)
+ * folds it in, so any material change of the plan invalidates an earlier authorization. Plans without
+ * one keep the previous binding formula.
  */
 export function buildAptitudeAuthorizationRequest({ plan: rawPlan, stage = 1, maxCalls, stageOneResults } = {}) {
   if (stage !== 1 && stage !== 2) fail("stage binding must be 1 or 2");
@@ -48,7 +51,7 @@ export function buildAptitudeAuthorizationRequest({ plan: rawPlan, stage = 1, ma
   if (new Set(calls.map(key)).size !== calls.length) fail("duplicate calls in plan binding");
   const cap = maxCalls ?? calls.length;
   if (!Number.isSafeInteger(cap) || cap < 1 || cap > calls.length) fail("invalid maximum call binding");
-  const binding = { stage, calls, maxCalls: cap };
+  const binding = { stage, calls, maxCalls: cap, ...(typeof plan.fingerprint === "string" ? { planDigest: plan.fingerprint } : {}) };
   return { ...binding, planFingerprint: createHash("sha256").update(JSON.stringify(binding)).digest("hex") };
 }
 
