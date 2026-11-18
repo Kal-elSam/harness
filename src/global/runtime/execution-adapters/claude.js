@@ -1,5 +1,6 @@
 import { createExecutionAdapter, parseNdjsonLine, buildPermissionsArgs } from "./create-execution-adapter.js";
 import { assertReadOnlyExclusive } from "../run-permissions.js";
+import { isClaudeBillingEnvKey } from "./subscription-env.js";
 import {
   isReadOnlyPermissions, verifyClaudeReadOnlySandbox, wrapWithWriteSandbox
 } from "../readonly-containment.js";
@@ -25,6 +26,8 @@ export const CLAUDE_AUTH_ERRORS = Object.freeze({
 export function buildClaudeExecutionEnv(sourceEnv = process.env) {
   const env = Object.create(null);
   for (const key of SAFE_ENV_KEYS) {
+    // Defense in depth: an allowlist entry can never carry a billing-route switch (rules live in subscription-env.js).
+    if (isClaudeBillingEnvKey(key)) continue;
     if (sourceEnv[key] != null && sourceEnv[key] !== "") env[key] = sourceEnv[key];
   }
   return env;

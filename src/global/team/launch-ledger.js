@@ -1,5 +1,5 @@
 // Launch and outcome history shares the routing-input cache's project scope.
-import { mkdir, open, readFile, rmdir, stat } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,6 +18,7 @@ import { classifyCursorPool } from '../observability/cursor-entitlement.js';
 import { invalidateCursorPoolAccess, readCursorAccessCache, writeCursorAccessCache } from '../observability/cursor-entitlement-store.js';
 
 import { resolveTaskIdentity, isResolvedTaskIdentity, validExecutionId } from './task-identity.js';
+import { EXEC_STATES, EXEC_REASON_CODES, STATE_TO_STATUS } from './exec-lifecycle.js';
 
 const RETENTION_MS = 8 * 86400000;
 const STALE_LOCK_MS = 30000;
@@ -129,22 +130,51 @@ export async function appendLaunchRecord(homeDir, projectRoot, record, deps = {}
   return appendLedgerRecord(homeDir, projectRoot, record, 'launch', deps);
 }
 
-async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = Date.now } = {}) {
-  const path = launchLedgerPath(homeDir, projectRoot);
-  const lock = path + '.lock';
-  await mkdir(dirname(path), { recursive: true });
-  // Never steal a live lock. A lock older than STALE_LOCK_MS can only belong to a
-  // crashed writer (one append takes milliseconds), so it is removed and retried.
+/**
+ * Take the ledger lock (a directory; mkdir is atomic). A lock older than STALE_LOCK_MS can only belong to a crashed writer (one
+ * append takes milliseconds). Breaking it is serialized by a claim directory and identity-checked: the claimant removes the lock
+ * only when it is still the very directory (inode and mtime) that was judged stale, so a fresh lock another process took in
+ * between is never destroyed and two breakers can never remove each other's fresh lock.
+ * Returns the owner token the release must present.
+ */
+async function acquireLedgerLock(lock, now, onStale) {
+  const token = randomUUID(), claim = lock + '.breaking';
   for (let attempt = 0; ; attempt++) {
-    try { await mkdir(lock); break; }
+    try { await mkdir(lock); await writeFile(join(lock, 'owner'), token).catch(() => {}); return token; }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      const age = await stat(lock).then(s => now() - s.mtimeMs, () => 0);
-      if (age > STALE_LOCK_MS) { await rmdir(lock).catch(() => {}); continue; }
+      const seen = await stat(lock).catch(() => null);
+      if (seen && now() - seen.mtimeMs > STALE_LOCK_MS) {
+        await onStale?.(lock);
+        if (await mkdir(claim).then(() => true, () => false)) {
+          try {
+            const again = await stat(lock).catch(() => null);
+            if (again && again.ino === seen.ino && again.mtimeMs === seen.mtimeMs) await rm(lock, { recursive: true, force: true });
+          } finally { await rm(claim, { recursive: true, force: true }); }
+          continue;
+        }
+        // Another process is breaking it; a claim older than the stale window belongs to a crashed breaker.
+        const held = await stat(claim).catch(() => null);
+        if (held && now() - held.mtimeMs > STALE_LOCK_MS) await rm(claim, { recursive: true, force: true });
+      }
       if (attempt >= 100) throw new Error('Launch ledger is busy; recording skipped.');
       await delay(20);
     }
   }
+}
+
+/** Release only a lock this writer still owns; a lock another process took over is left alone. */
+async function releaseLedgerLock(lock, token) {
+  const owner = await readFile(join(lock, 'owner'), 'utf8').catch(() => null);
+  if (owner !== null && owner !== token) return;
+  await rm(lock, { recursive: true, force: true });
+}
+
+async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = Date.now, onStaleLock } = {}) {
+  const path = launchLedgerPath(homeDir, projectRoot);
+  const lock = path + '.lock';
+  await mkdir(dirname(path), { recursive: true });
+  const token = await acquireLedgerLock(lock, now, onStaleLock);
   try {
     const at = now();
     const text = await readText(path);
@@ -176,13 +206,16 @@ async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = 
         ...(record.retry === true ? { retry: true } : {}),
         // S23: consumption (for example tokens) is kept next to the attempt; absent or malformed values add nothing.
         ...(record.consumption && typeof record.consumption === 'object' && !Array.isArray(record.consumption) ? { consumption: record.consumption } : {}),
-        ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}) } : {}) };
+        ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}),
+        ...(record.exec ? { exec: record.exec } : {}) } : {}) };
+    // One write of one complete line. A torn tail left by a crash (no trailing newline) is closed first, so the new row never
+    // glues onto it and both stay separately readable or ignorable.
     const handle = await open(path, 'a');
-    try { await handle.write(JSON.stringify(row) + '\n'); }
+    try { await handle.write((text && !text.endsWith('\n') ? '\n' : '') + JSON.stringify(row) + '\n'); await handle.sync(); }
     finally { await handle.close(); }
     return row;
   } finally {
-    await rmdir(lock);
+    await releaseLedgerLock(lock, token);
   }
 }
 
@@ -214,10 +247,27 @@ export async function runRecordLaunchCli(options, deps = {}) {
   }
 }
 
+/**
+ * Explicit lifecycle column of an exec outcome: only known keys, an explicit null for an unverified confirmed model, and a state that
+ * agrees with the legacy status (a failed state can never sit on a completed row, and a completed state never on a failed one).
+ */
+function execColumn(exec, status) {
+  if (!exec || typeof exec !== 'object' || Array.isArray(exec)) throw new Error('Invalid exec facts.');
+  if (!EXEC_STATES.includes(exec.state) || exec.state === 'unknown' || exec.state === 'launched') throw new Error(`Invalid exec state "${exec.state}".`);
+  if (exec.reasonCode !== undefined && !EXEC_REASON_CODES.includes(exec.reasonCode) && exec.reasonCode !== 'launch_error') throw new Error(`Invalid exec reason code "${exec.reasonCode}".`);
+  if ((exec.state === 'completed') !== (status === 'completed') || (exec.state !== 'completed' && !['failed', 'exhausted'].includes(status))
+      || (exec.state !== 'failed' && exec.state !== 'completed' && STATE_TO_STATUS[exec.state] !== status)) throw new Error(`Exec state "${exec.state}" does not agree with status "${status}".`);
+  const text = value => typeof value === 'string' && value ? value.slice(0, 200) : null;
+  const int = value => Number.isInteger(value) ? value : null;
+  return { state: exec.state, ...(exec.reasonCode ? { reasonCode: exec.reasonCode } : {}), provider: text(exec.provider), requestedModel: text(exec.requestedModel),
+    confirmedModel: text(exec.confirmedModel), exitCode: int(exec.exitCode), signal: text(exec.signal), forced: exec.forced === true, durationMs: int(exec.durationMs) };
+}
+
 /** Exhaustion markers are immutable observations, not launch counts. */
 export async function appendOutcomeRecord(homeDir, projectRoot, record, deps = {}) {
   if (!['completed', 'failed', 'exhausted'].includes(record.status)) throw new Error('Invalid --status. Use completed|failed|exhausted.');
   if (record.result != null && !['pass', 'fail'].includes(record.result)) throw new Error('Invalid --result. Use pass|fail.');
+  if (record.exec !== undefined) record = { ...record, exec: execColumn(record.exec, record.status) };
   const at = (deps.now ?? Date.now)();
   let expiresAt;
   if (record.status === 'exhausted') {
@@ -328,6 +378,23 @@ export async function readOutcomeRecords(homeDir, projectRoot) {
   return [...attributedOutcomes(await readText(launchLedgerPath(homeDir, projectRoot))).values()];
 }
 
+/**
+ * State of a pending-verdict row as the record itself proves it: the explicit lifecycle state when present, otherwise the legacy
+ * status. A row whose status cannot be read (legacy gaps, foreign values) is 'unknown' and is listed, never dropped or promoted.
+ */
+function recordedState(row) {
+  if (EXEC_STATES.includes(row.exec?.state) && row.exec.state !== 'unknown') return row.exec.state;
+  return ['completed', 'failed'].includes(row.status) ? row.status : 'unknown';
+}
+
+/** Outcomes still awaiting a verdict, each with its state, reason and execution reference. Read-only; legacy rows are untouched. */
+export async function readPendingVerdicts(homeDir, projectRoot) {
+  const raw = new Map();
+  const outcomes = attributedOutcomes(await readText(launchLedgerPath(homeDir, projectRoot)), raw);
+  return [...outcomes].filter(([, row]) => row.result == null && row.status !== 'exhausted')
+    .map(([key, row]) => ({ ...row, verdict: 'pending', state: recordedState(row), executionId: raw.get(key).executionId }));
+}
+
 export async function runVerdictCli(options, deps = {}) {
   const log = deps.log ?? console.log;
   try {
@@ -339,11 +406,12 @@ export async function runVerdictCli(options, deps = {}) {
     const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     const homeDir = deps.homeDir ?? resolveHomeDir();
     if (options.pending) {
-      const rows = (await readOutcomeRecords(homeDir, projectRoot)).filter(row => row.result == null && row.status !== 'exhausted');
-      // The Identity column appears only when a row carries identity evidence; legacy output is unchanged.
+      const rows = await readPendingVerdicts(homeDir, projectRoot);
+      // The Identity column appears only when a row carries identity evidence; State, Reason and Execution are appended after the legacy columns.
       const withIdentity = rows.some(hasIdentity);
+      const cell = value => String(value ?? '').replace(/[\t\r\n]+/g, ' ').trim() || '-';
       log(options.json ? JSON.stringify(rows) : rows.length
-        ? [`Agent\tModel\tFinished${withIdentity ? '\tIdentity' : ''}`, ...rows.map(row => `${row.agent}\t${row.modelId}\t${row.at}${withIdentity ? `\t${hasIdentity(row) ? identityLabel(row) : '-'}` : ''}`)].join('\n')
+        ? [`Agent\tModel\tFinished${withIdentity ? '\tIdentity' : ''}\tState\tReason\tExecution`, ...rows.map(row => `${row.agent}\t${row.modelId}\t${row.at}${withIdentity ? `\t${hasIdentity(row) ? identityLabel(row) : '-'}` : ''}\t${row.state}\t${cell(row.reason)}\t${cell(row.executionId)}`)].join('\n')
         : 'No pending verdicts.');
       return rows;
     }

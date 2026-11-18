@@ -2,14 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { resolveTaskIdentity, extractTaskMarker } from './task-identity.js';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { constants } from 'node:os';
 import { resolveExecutionAdapter } from '../runtime/execution-adapters/index.js';
 import gemini from '../runtime/execution-adapters/gemini.js';
 import { resolveCodexHomeDir } from '../runtime/execution-adapters/codex-trust.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readRoutingInputCache, readRoutingLaunchLedger, readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA, ROUTING_INPUT_CACHE_TTL_MS } from './routing-input-cache.js';
-import { appendLaunchRecord, appendOutcomeRecord, acknowledgedSeatLaunch } from './launch-ledger.js';
+import { appendLaunchRecord, appendOutcomeRecord, acknowledgedSeatLaunch, launchLedgerPath } from './launch-ledger.js';
+import { superviseChild, persistOutcome, writeRecoveryEvidence, resolveExecTimeoutMs, resolveKillGraceMs, cancelExitCode, EXEC_EXIT } from './exec-lifecycle.js';
 import { appendRoutingTrace } from './routing-trace.js';
 import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
 import { LAUNCH_DIRECTIVE_SCHEMA } from './launch-decision.js';
@@ -155,7 +155,8 @@ async function decideExecV1({ options, rawTaskId, attemptKind, handover, homeDir
 /** Execute one routed task, preserving argv, output bytes, and the child's exit code. */
 export async function runTeamExecCli(options, deps = {}) {
   const stderr = deps.stderr ?? process.stderr;
-  let record, projectRoot, homeDir, childResult, launchAttempted = false, traceInput;
+  let record, projectRoot, homeDir, childResult, launchAttempted = false, traceInput, launchRecorded = false, startedAt = Date.now();
+  const oneLine = value => String(value ?? '').replace(/[\r\n]+/g, ' ');
   const writeTrace = async (evidence, outcome) => {
     try {
       await (deps.appendRoutingTrace ?? appendRoutingTrace)(homeDir, projectRoot, {
@@ -165,6 +166,13 @@ export async function runTeamExecCli(options, deps = {}) {
       try { stderr.write(`Routing trace recording failed: ${String(error?.message ?? error).replace(/[\r\n]+/g, ' ')}\n`); } catch { /* Diagnostics must not affect execution. */ }
     }
   };
+  // Explicit lifecycle facts of one execution, written beside the legacy status. The confirmed model stays an explicit null: no adapter
+  // output here proves which model actually answered, so it is never guessed from the requested one.
+  const execFacts = (state, reasonCode, { exitCode = null, signal = null, forced = false } = {}) => ({ state, ...(reasonCode ? { reasonCode } : {}),
+    provider: options.provider, requestedModel: options.model, confirmedModel: null, exitCode, signal, forced, durationMs: Math.max(0, Date.now() - startedAt) });
+  // True only when the row is durably in the ledger; otherwise evidence and a structured stderr line were already produced.
+  const writeOutcome = async row => (await persistOutcome({ append: deps.appendOutcomeRecord ?? appendOutcomeRecord, args: [homeDir, projectRoot],
+    ledgerPath: launchLedgerPath(homeDir, projectRoot), intended: row, stderr })).ok;
   try {
     for (const key of ['provider', 'model']) {
       if (typeof options[key] !== 'string' || !options[key].trim() || options[key].startsWith('-')) {
@@ -195,6 +203,9 @@ export async function runTeamExecCli(options, deps = {}) {
     if (!executable) {
       throw new Error(`Model "${options.model}" is not executable for ${options.provider}; refresh with kairo team route --refresh.`);
     }
+    // Resolved before any launch: an invalid KAIRO_EXEC_TIMEOUT_MS or --timeout refuses with nothing launched.
+    const execEnv = deps.env ?? process.env;
+    const timeoutMs = resolveExecTimeoutMs(options.timeoutMs, execEnv), killGraceMs = resolveKillGraceMs(execEnv);
     const chunks = [];
     for await (const chunk of deps.stdin ?? process.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     const task = Buffer.concat(chunks).toString('utf8');
@@ -282,7 +293,10 @@ export async function runTeamExecCli(options, deps = {}) {
       // Markers: P12u (decided above) or, on any other path, the acknowledged seat itself, read here (the same rule the trace row of this launch follows).
       const seatMarked = Boolean(unverified) || (options.role && await acknowledgedSeatLaunch(homeDir, projectRoot, { role: options.role, adapterId: options.provider, modelId: options.model }));
       record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}), ...(seatMarked ? { override: true, capabilityUsed: 'unverified' } : {}) };
-      if (record) await (deps.appendLaunchRecord ?? appendLaunchRecord)(homeDir, projectRoot, record);
+      if (record) {
+        try { await (deps.appendLaunchRecord ?? appendLaunchRecord)(homeDir, projectRoot, record); launchRecorded = true; }
+        catch (error) { error.kairoPersistence = true; throw error; }
+      }
       childResult = undefined;
       traceInput = {
         source: 'exec', ...taskIdentity, taskIdentity, executionId, parentExecutionId: attempt === 0 ? null : firstExecutionId, role: options.role, agent: `kairo-${options.provider}`,
@@ -301,20 +315,11 @@ export async function runTeamExecCli(options, deps = {}) {
         throw new Error(`Launch refused (confirmed exhaustion of ${options.provider} appeared after admission): nothing was launched.`);
       }
       launchAttempted = true;
-      childResult = await new Promise((resolve, reject) => {
-        const child = (deps.spawn ?? spawn)(launch.command, launch.args, {
-          cwd: launch.cwd, env: launch.env, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        const out = [], err = [];
+      startedAt = Date.now();
+      childResult = await superviseChild({ spawn: deps.spawn ?? spawn, command: launch.command, args: launch.args,
+        spawnOptions: { cwd: launch.cwd, env: launch.env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] }, timeoutMs, graceMs: killGraceMs, signals: deps.signals ?? process,
         // Codex emits raw JSONL; buffer it and return the final assistant message instead.
-        child.stdout.on('data', chunk => { out.push(Buffer.from(chunk)); if (options.provider !== 'codex') (deps.stdout ?? process.stdout).write(chunk); });
-        child.stderr.on('data', chunk => { err.push(Buffer.from(chunk)); stderr.write(chunk); });
-        child.once('error', reject);
-        child.once('close', (code, signal) => resolve({
-          code: code ?? (signal && constants.signals[signal] ? 128 + constants.signals[signal] : 1),
-          stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'),
-        }));
-      });
+        onStdout: chunk => { if (options.provider !== 'codex') (deps.stdout ?? process.stdout).write(chunk); }, onStderr: chunk => stderr.write(chunk) });
       launchAttempted = false;
       if (verifying) {
         try {
@@ -322,8 +327,10 @@ export async function runTeamExecCli(options, deps = {}) {
             executionId, cwd: launch.cwd, codexHome: verifiedCodex.codexHome, result: childResult }, deps.codexEvidenceDeps) };
         } catch { /* Evidence is observability only: it never changes the child result. */ }
       }
-      await writeTrace(childResult.code === 0 ? 'confirmed' : 'dispatched', childResult.code === 0 ? 'completed' : 'failed');
-      const capacityReason = capacityFailure(childResult, options.provider);
+      const terminated = childResult.termination;
+      await writeTrace(childResult.code === 0 && !terminated ? 'confirmed' : 'dispatched', terminated ? (terminated.kind === 'cancelled' ? 'stopped' : 'failed') : childResult.code === 0 ? 'completed' : 'failed');
+      // A timeout or cancellation is final: never replayed on another provider.
+      const capacityReason = terminated ? null : capacityFailure(childResult, options.provider);
       if (!capacityReason || attempt === 1) break;
       let next = null;
       if (options.launchProtocol !== undefined) {
@@ -344,16 +351,15 @@ export async function runTeamExecCli(options, deps = {}) {
         stderr.write('No in-band alternative is available; failing with the original provider error.\n');
         break;
       }
-      if (record) await (deps.appendOutcomeRecord ?? appendOutcomeRecord)(homeDir, projectRoot, {
-        ...record, status: 'failed', reason: capacityReason,
-      });
+      if (record) await writeOutcome({ ...record, status: 'failed', reason: capacityReason, exec: execFacts('failed', 'provider_error', { exitCode: childResult.code }) });
       switchedFrom = { adapterId: options.provider, modelId: options.model };
       switchReason = capacityReason;
       stderr.write(`Switched ${options.provider}/${options.model} -> ${next.provider}/${next.model.modelId}: ${capacityReason.replace(/[\r\n]+/g, ' ')}\n`);
       options = { ...options, provider: next.provider, model: next.model.modelId, effort: next.effort };
       adapter = resolveExecutionAdapter(options.provider);
     }
-    const exhaustion = detectExhaustion(`${childResult.stdout}\n${childResult.stderr}`, { provider: options.provider, exitCode: childResult.code });
+    const terminated = childResult.termination;
+    const exhaustion = terminated ? null : detectExhaustion(`${childResult.stdout}\n${childResult.stderr}`, { provider: options.provider, exitCode: childResult.code });
     const stdout = deps.stdout ?? process.stdout;
     if (exhaustion) {
       // Same contract as the hand-built agents; the fallback is the Claude-native Kairo agent of the role.
@@ -363,18 +369,46 @@ export async function runTeamExecCli(options, deps = {}) {
       const message = lastCodexAgentMessage(childResult.stdout);
       stdout.write(message === null ? childResult.stdout : `${message}\n`);
     }
-    if (record) await (deps.appendOutcomeRecord ?? appendOutcomeRecord)(homeDir, projectRoot, {
-      ...record, status: exhaustion ? 'exhausted' : childResult.code === 0 ? 'completed' : 'failed',
-      ...(exhaustion ? { reason: exhaustion.reason } : {}),
-    });
-    return childResult.code;
+    let finalCode = childResult.code, outcome;
+    if (terminated?.kind === 'timeout') {
+      const reason = `Execution timed out after ${timeoutMs} ms; the provider process group was terminated (${terminated.forced ? 'SIGKILL after the grace period' : 'SIGTERM'}).`;
+      stderr.write(reason + '\n');
+      finalCode = EXEC_EXIT.timeout;
+      outcome = { status: 'failed', reason, exec: execFacts('timed_out', 'timeout', { exitCode: childResult.code, forced: terminated.forced }) };
+    } else if (terminated) {
+      const reason = `Execution cancelled by ${terminated.signal}; the provider process group was terminated (${terminated.forced ? 'SIGKILL after the grace period' : 'SIGTERM'}).`;
+      stderr.write(reason + '\n');
+      finalCode = cancelExitCode(terminated.signal);
+      outcome = { status: 'failed', reason, exec: execFacts('cancelled', 'cancelled', { exitCode: childResult.code, signal: terminated.signal, forced: terminated.forced }) };
+    } else if (exhaustion) {
+      outcome = { status: 'exhausted', reason: exhaustion.reason, exec: execFacts('failed', 'provider_error', { exitCode: childResult.code }) };
+    } else if (childResult.code === 0) {
+      outcome = { status: 'completed', exec: execFacts('completed', null, { exitCode: 0 }) };
+    } else {
+      outcome = { status: 'failed', exec: execFacts('failed', 'provider_error', { exitCode: childResult.code }) };
+    }
+    if (record) {
+      const persisted = await writeOutcome({ ...record, ...outcome });
+      // Completed only when the process exited 0 AND the outcome is durable: a zero exit never reads as success without the record.
+      if (!persisted && finalCode === 0) finalCode = EXEC_EXIT.persistenceFailure;
+    }
+    return finalCode;
   } catch (error) {
     if (launchAttempted) await writeTrace('requested', 'failed');
     // A spawn failure still terminates its recorded launch; validation failures do not count.
-    if (record && !childResult) {
-      await (deps.appendOutcomeRecord ?? appendOutcomeRecord)(homeDir, projectRoot, { ...record, status: 'failed' }).catch(() => {});
+    if (error?.kairoPersistence) {
+      // The launch row itself could not be written; nothing was spawned. Keep the intended row as evidence and say so explicitly.
+      const evidencePath = await writeRecoveryEvidence(launchLedgerPath(homeDir, projectRoot), { ...record, status: 'launched', exec: { state: 'launched' } }, error);
+      stderr.write(JSON.stringify({ schema: 'kairo.persistence-failure/v1', surface: 'launch-ledger', reason: /busy/i.test(error.message) ? 'lock_timeout' : 'io_error', code: error.code ?? null, recorded: false, state: 'launched', evidence: evidencePath }) + '\n');
+      stderr.write(oneLine(error.message) + '\n');
+      return EXEC_EXIT.persistenceFailure;
     }
-    stderr.write(String(error.message).replace(/[\r\n]+/g, ' ') + '\n');
+    if (record && launchRecorded && !childResult) {
+      const spawned = launchAttempted;
+      await writeOutcome({ ...record, status: 'failed', reason: oneLine(error.message).slice(0, 500),
+        exec: execFacts('failed', spawned ? 'provider_error' : 'launch_error', {}) });
+    }
+    stderr.write(oneLine(error.message) + '\n');
     return childResult?.code || 1;
   }
 }

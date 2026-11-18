@@ -81,3 +81,85 @@ test('S23: a missing or malformed consumption adds nothing, and an old record wi
   const before = await readOutcomeRecords(w.home, w.project);
   assert.ok(before.length >= 1 && before.every(row => !('consumption' in row)));
 });
+
+// T39 P1-B: durable, tear-tolerant appends, identity-checked lock breaking and the explicit exec lifecycle column.
+import { spawn } from 'node:child_process';
+import { utimes, stat as fsStat } from 'node:fs/promises';
+import { rmSync, mkdirSync, writeFileSync } from 'node:fs';
+
+test('a torn tail is closed by the next append: the new row stays readable and the torn line is ignored', async t => {
+  const w = await world(t);
+  await appendLaunchRecord(w.home, w.project, base, { now: () => NOW });
+  const path = launchLedgerPath(w.home, w.project);
+  await writeFile(path, (await readFile(path, 'utf8')) + '{"at":"2026-11-11T12:00:00.000Z","role":"Reviewer","agent":"team-rev');
+  await appendOutcomeRecord(w.home, w.project, { ...base, status: 'completed' }, { now: () => NOW });
+  const lines = (await readFile(path, 'utf8')).split('\n').filter(Boolean);
+  assert.equal(lines.length, 3);
+  assert.equal(JSON.parse(lines[2]).status, 'completed');
+  const outcomes = await readOutcomeRecords(w.home, w.project);
+  assert.deepEqual(outcomes.map(o => o.status), ['completed']);
+});
+
+test('a torn line alone never reads as an outcome or a success', async t => {
+  const w = await world(t);
+  const path = launchLedgerPath(w.home, w.project);
+  await mkdir(join(path, '..'), { recursive: true });
+  await writeFile(path, '{"at":"2026-11-11T12:00:00.000Z","source":"outcome","status":"comp');
+  assert.deepEqual(await readOutcomeRecords(w.home, w.project), []);
+});
+
+test('the exec lifecycle column keeps only known facts, an explicit null confirmed model, and agrees with the status', async t => {
+  const w = await world(t);
+  const exec = { state: 'timed_out', reasonCode: 'timeout', provider: 'codex', requestedModel: 'sol', confirmedModel: undefined, exitCode: 143, signal: null, forced: true, durationMs: 12, secret: 'sk-x' };
+  await appendOutcomeRecord(w.home, w.project, { ...base, status: 'failed', reason: 'late', exec }, { now: () => NOW });
+  const [row] = await rows(w);
+  assert.deepEqual(row.exec, { state: 'timed_out', reasonCode: 'timeout', provider: 'codex', requestedModel: 'sol', confirmedModel: null, exitCode: 143, signal: null, forced: true, durationMs: 12 });
+  await assert.rejects(appendOutcomeRecord(w.home, w.project, { ...base, status: 'completed', exec }, { now: () => NOW }), /does not agree/);
+  await assert.rejects(appendOutcomeRecord(w.home, w.project, { ...base, status: 'failed', exec: { state: 'completed' } }, { now: () => NOW }), /does not agree/);
+  await assert.rejects(appendOutcomeRecord(w.home, w.project, { ...base, status: 'failed', exec: { state: 'bogus' } }, { now: () => NOW }), /Invalid exec state/);
+  assert.equal((await rows(w)).length, 1, 'a rejected record writes nothing');
+});
+
+test('breaking a stale lock never destroys a fresh lock another process took in between', async t => {
+  const w = await world(t);
+  const path = launchLedgerPath(w.home, w.project), lock = path + '.lock';
+  await mkdir(lock, { recursive: true });
+  const old = new Date(Date.now() - 60000);
+  await utimes(lock, old, old);
+  const onStaleLock = async () => { // another process breaks the stale lock and takes a fresh one, then our break runs
+    await rm(lock, { recursive: true, force: true }); await mkdir(lock); await writeFile(join(lock, 'owner'), 'foreign-owner');
+  };
+  await assert.rejects(appendLaunchRecord(w.home, w.project, base, { onStaleLock }), /busy/);
+  assert.equal(await readFile(join(lock, 'owner'), 'utf8'), 'foreign-owner', 'the live lock survived');
+});
+
+test('release leaves a lock another process owns now', async t => {
+  const w = await world(t);
+  const lock = launchLedgerPath(w.home, w.project) + '.lock';
+  await appendLaunchRecord(w.home, w.project, () => { // while this writer holds the lock, a foreign owner replaces it
+    rmSync(lock, { recursive: true, force: true }); mkdirSync(lock); writeFileSync(join(lock, 'owner'), 'foreign-owner');
+    return base;
+  }, { now: () => NOW });
+  assert.equal(await readFile(join(lock, 'owner'), 'utf8'), 'foreign-owner');
+});
+
+test('concurrent processes appending behind a stale lock lose nothing and duplicate nothing', async t => {
+  const w = await world(t);
+  const path = launchLedgerPath(w.home, w.project), lock = path + '.lock';
+  await mkdir(lock, { recursive: true });
+  const old = new Date(Date.now() - 60000);
+  await utimes(lock, old, old);
+  const worker = index => new Promise((resolve, reject) => {
+    const code = `import { appendOutcomeRecord } from ${JSON.stringify(new URL('../src/global/team/launch-ledger.js', import.meta.url).href)};
+for (let i = 0; i < 8; i++) await appendOutcomeRecord(${JSON.stringify(w.home)}, ${JSON.stringify(w.project)}, { role: 'Reviewer', agent: 'a', adapterId: 'codex', modelId: 'm', status: 'completed', executionId: 'w${index}-' + String(i).padStart(4, '0') + '-xxxxxxxx' });`;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', c => { err += c; });
+    child.once('exit', status => status === 0 ? resolve() : reject(new Error(err)));
+  });
+  await Promise.all([0, 1, 2, 3].map(worker));
+  const lines = (await readFile(path, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
+  assert.equal(lines.length, 32);
+  assert.equal(new Set(lines.map(row => row.executionId)).size, 32);
+  await assert.rejects(fsStat(lock), /ENOENT/);
+});

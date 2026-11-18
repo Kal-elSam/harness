@@ -5,6 +5,7 @@ import { assertReadOnlyExclusive, normalizePermissions } from "../run-permission
 import { isReadOnlyPermissions, verifyCodexReadOnlySandbox } from "../readonly-containment.js";
 import { buildCodexWriteProfile, verifyCodexWriteSandbox } from "../codex-write-containment.js";
 import { prepareCodexTrust } from "./codex-trust.js";
+import { assertCodexSubscriptionSession, scrubCodexBillingEnv } from "./subscription-env.js";
 
 const EXECUTABLE = "codex";
 
@@ -35,7 +36,7 @@ function buildCodexReadOnlyArgs() {
   return ["--sandbox", "read-only", "--ignore-user-config"];
 }
 
-function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false, env: launchEnv }) {
+function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false, requireSubscriptionSession = false, env: launchEnv }) {
   let strictArgs;
   if (requireVerifiedWriteContainment) {
     if (normalizePermissions(permissions).some((p) => ["force", "yolo", "read-only"].includes(p))) {
@@ -71,7 +72,10 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
   // normalization; an omitted cwd is the current directory) and that canonical directory is the launch cwd; the child
   // environment is finalized once (a set CODEX_HOME made absolute) and that same object is both read from and returned.
   let launchCwd = cwd;
-  let effectiveEnv = launchEnv ?? process.env;
+  // Subscription-only child: pay-per-token and billing-route variables are removed from every Codex launch (everything the
+  // subscription login needs is kept), and a store that is not a ChatGPT session refuses the launch before any spawn.
+  let effectiveEnv = scrubCodexBillingEnv(launchEnv ?? process.env);
+  assertCodexSubscriptionSession({ env: effectiveEnv, cwd, allowMissingStore: !requireSubscriptionSession });
   if (!readOnly) {
     const trust = prepareCodexTrust({ cwd, env: effectiveEnv, ignoreUserConfig: strictArgs !== undefined });
     args.unshift(...trust.args);

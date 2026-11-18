@@ -398,8 +398,11 @@ test('R2b without --verify-provider launch, trace row and ledger rows stay as be
   const call = f.calls[0];
   assert.equal(call.command, 'codex');
   assert.deepEqual(call.args, ['--model', 'gpt-test', 'exec', '--json', '--approve-for-me', prompt]);
-  // The child receives the very environment the Codex trust lookup used (deps.env here; process.env in production).
-  assert.equal(call.options.env, f.env);
+  // The child receives the environment the Codex trust lookup used (deps.env minus the paid-API variables, which the subscription-only
+  // launch removes; every other variable is untouched).
+  const { OPENAI_API_KEY, OPENAI_BASE_URL, ...subscriptionEnv } = f.env;
+  assert.deepEqual({ ...call.options.env }, subscriptionEnv);
+  assert.equal(call.options.env.OPENAI_API_KEY, undefined);
   assert.equal(call.options.env.CODEX_HOME, f.codexHome);
   assert.equal(f.output.join(''), 'answer\n');
   assert.equal((await readTrace(f))[0].providerEvidence, undefined);

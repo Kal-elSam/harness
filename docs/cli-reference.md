@@ -881,6 +881,38 @@ dollar signs and angle brackets in the task are passed unchanged. Stdout and
 stderr stream unchanged; Kairo exits with the child's exit code. No retry or
 model substitution occurs. A signal exit uses `128 + signal number`.
 
+Timeout and cancellation: the child runs in its own process group with a wall-clock
+limit of **one hour by default** (a routed coding task can legitimately run for
+tens of minutes; an unbounded run keeps a hung CLI and its ledger row forever).
+`--timeout SECONDS` or `KAIRO_EXEC_TIMEOUT_MS` (milliseconds, `0` disables) changes
+it; the flag wins over the variable, and an invalid value refuses the launch with
+nothing started. On timeout, or on SIGINT, SIGTERM or SIGHUP sent to `kairo team exec`,
+Kairo sends SIGTERM to the whole group, escalates to SIGKILL after a grace period
+(`KAIRO_EXEC_KILL_GRACE_MS`, default 5000), sweeps the group once more so no
+descendant is orphaned, then records the outcome. A timeout or cancellation is
+final and never switches provider. Exit codes decided by Kairo: `124` timeout,
+`130` SIGINT, `143` SIGTERM, `129` SIGHUP, `74` persistence failure after a zero
+exit; a provider failure keeps the child's own exit code, and a spawn failure is `1`.
+
+Outcome record: each outcome row keeps its legacy `status` (`completed`, `failed`,
+`exhausted`) and adds an `exec` object with the explicit state (`completed`, `failed`,
+`timed_out`, `cancelled`), a reason code (`timeout`, `cancelled`, `provider_error`,
+`launch_error`), provider, requested model, the confirmed model (always an explicit
+`null` unless the provider output proves it; never guessed), exit code, signal, whether
+SIGKILL was needed and the duration. A run is `completed` only when the process exited
+0 and the row is durably written (fsync). If the write fails (after one retry), Kairo
+prints a `kairo.persistence-failure/v1` line on stderr, keeps the intended row as
+`launch-ledger.recovery/<execution id>.<state>.json` next to the ledger (no stdout,
+environment or tokens) and exits `74` instead of `0`; a failed provider run keeps its own
+exit code. A torn ledger line is ignored and never reads as an outcome.
+
+`kairo team verdict --pending` lists, after the legacy columns, the State
+(`completed`, `failed`, `timed_out`, `cancelled` or `unknown` for a record whose state
+cannot be determined), the Reason and the Execution id of each outcome awaiting a
+verdict; `--json` adds `state`, `executionId` and `verdict: "pending"`. Pending is never
+success, nothing is expired or deleted, and records written before these fields
+existed list unchanged with `unknown` only when their status is unreadable.
+
 Optional `--effort LEVEL` passes the selected effort unchanged: Codex receives
 `-c model_reasoning_effort="LEVEL"`, Claude receives `--effort LEVEL`, and
 OpenCode receives `provider/model#LEVEL` (its model variant syntax). An existing

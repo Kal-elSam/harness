@@ -4,6 +4,7 @@ import {
   runBoundedProcess
 } from "../runtime/review/review-exec.js";
 import { buildCodexCliEnv } from "../runtime/review/review-codex.js";
+import { scrubCodexBillingEnv } from "../runtime/execution-adapters/subscription-env.js";
 
 export const ARCHITECT_CODEX_ERRORS = Object.freeze({
   INVALID_JSONL: "invalid_jsonl",
@@ -47,11 +48,9 @@ export function buildArchitectPrompt(task, { contextPack = null } = {}) {
 }
 
 export function buildArchitectCodexEnv(sourceEnv = process.env) {
-  const env = buildCodexCliEnv(sourceEnv);
   // M1 is subscription-only. Never let an ambient API key or alternate paid
-  // endpoint turn subscription exhaustion into PAYG.
-  for (const key of ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE"]) delete env[key];
-  return env;
+  // endpoint turn subscription exhaustion into PAYG (shared rules: subscription-env.js).
+  return scrubCodexBillingEnv(buildCodexCliEnv(sourceEnv));
 }
 
 export async function verifyCodexSubscriptionAuth({

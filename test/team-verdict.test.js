@@ -149,7 +149,7 @@ test('legacy outcome rows keep the old verdict message, pending table and teleme
   const f = await fixture(t);
   await f.outcome('model-a');
   const table = f.cli('verdict', '--pending');
-  assert.match(table.stdout.split('\n')[0], /^Agent\tModel\tFinished$/);
+  assert.match(table.stdout.split('\n')[0], /^Agent\tModel\tFinished\tState\tReason\tExecution$/); // T39 P1-B: the legacy columns keep their place; the last three are added
   const ran = f.verdict('--result', 'pass');
   assert.equal(ran.stdout.trim(), 'Verdict pass: task-builder (model-a).');
   const { creditedOutcomes } = await import('../src/global/team/model-identity.js');
@@ -262,4 +262,64 @@ test('an invalid admission configuration is reported on stderr for plain and jso
   assert.deepEqual([row.result, row.admission.state], ['fail', 'invalid']);
   assert.match(json.stderr, /invalid/);
   const unbound = (await f.rows()).length; assert.equal(unbound, 2);
+});
+
+// T39 P1-B: the pending list shows state, reason and execution reference, and still reads every historical record.
+const LEGACY_LEDGER = [
+  // Legacy-format rows copied from real ledgers: no executionId, no exec column, no state field.
+  '{"at":"2026-10-01T10:00:00.000Z","role":"Builder","agent":"task-builder","adapterId":"codex","modelId":"legacy-ok","source":"launch","taskId":null,"taskIdStatus":"unlinked"}',
+  '{"at":"2026-10-01T10:05:00.000Z","role":"Builder","agent":"task-builder","adapterId":"codex","modelId":"legacy-ok","source":"outcome","status":"completed"}',
+  '{"at":"2026-10-01T11:05:00.000Z","role":"Builder","agent":"task-builder","adapterId":"codex","modelId":"legacy-failed","source":"outcome","status":"failed","reason":"boom"}',
+  '{"at":"2026-10-01T12:05:00.000Z","role":"Builder","agent":"task-builder","adapterId":"codex","modelId":"legacy-nostatus","source":"outcome"}',
+  '{"at":"2026-10-01T13:05:00.000Z","role":"Builder","agent":"task-builder","adapterId":"codex","modelId":"legacy-weird","source":"outcome","status":"stopped"}',
+  '{"at":"2026-10-01T14:05:00.000Z","role":"Builder","agent":"task-builder","adapterId":"codex","modelId":"legacy-exhausted","source":"outcome","status":"exhausted","reason":"limit","expiresAt":"2026-10-01T15:00:00.000Z"}',
+  '{"at":"2026-10-01T15:05:00.000Z","role":"Builder","agent":"task-builder","adapterId":"codex","modelId":"legacy-resolved","source":"outcome","status":"completed","result":"pass"}',
+  '{"at":"2026-10-01T16:05:00.000Z","role":"Builder","agent":"task-builder","adapterId":"codex","modelId":"torn","source":"outcome","stat',
+].join('\n') + '\n';
+const pendingRows = async f => {
+  const out = []; await runVerdictCli({ pending: true, json: true, cwd: f.cwd }, { homeDir: f.home, resolveRoot: async () => f.cwd, log: x => out.push(x) });
+  return JSON.parse(out[0]);
+};
+
+test('historical records list with their old fields, an explicit unknown state, and are never altered or promoted to success', async t => {
+  const f = await fixture(t);
+  await mkdir(join(f.path, '..'), { recursive: true });
+  await writeFile(f.path, LEGACY_LEDGER);
+  const rows = await pendingRows(f);
+  assert.deepEqual(rows.map(r => [r.modelId, r.state]), [['legacy-ok', 'completed'], ['legacy-failed', 'failed'], ['legacy-nostatus', 'unknown'], ['legacy-weird', 'unknown']]);
+  assert.ok(rows.every(r => r.verdict === 'pending' && r.executionId === null && r.result === undefined));
+  assert.equal(rows[1].reason, 'boom');
+  for (const [i, legacy] of [1, 2, 3, 4].map((n, i) => [i, JSON.parse(LEGACY_LEDGER.split('\n')[n])])) {
+    for (const [key, value] of Object.entries(legacy)) assert.deepEqual(rows[i][key], value, `${legacy.modelId}.${key}`);
+  }
+  assert.equal(await readFile(f.path, 'utf8'), LEGACY_LEDGER, 'listing never rewrites the ledger');
+});
+
+test('the table keeps the legacy columns in place and appends State, Reason and Execution', async t => {
+  const f = await fixture(t);
+  await mkdir(join(f.path, '..'), { recursive: true });
+  await writeFile(f.path, LEGACY_LEDGER);
+  const ran = f.cli('verdict', '--pending');
+  assert.equal(ran.status, 0, ran.stderr);
+  const lines = ran.stdout.trim().split('\n');
+  assert.equal(lines[0], 'Agent\tModel\tFinished\tState\tReason\tExecution');
+  assert.equal(lines[1], 'task-builder\tlegacy-ok\t2026-10-01T10:05:00.000Z\tcompleted\t-\t-');
+  assert.equal(lines[2], 'task-builder\tlegacy-failed\t2026-10-01T11:05:00.000Z\tfailed\tboom\t-');
+  assert.equal(lines[3], 'task-builder\tlegacy-nostatus\t2026-10-01T12:05:00.000Z\tunknown\t-\t-');
+  assert.equal(lines.length, 5);
+});
+
+test('new lifecycle rows show their state, reason and execution reference', async t => {
+  const f = await fixture(t);
+  const exec = { state: 'timed_out', reasonCode: 'timeout', provider: 'codex', requestedModel: 'model-t', confirmedModel: null, exitCode: 143, signal: null, forced: false, durationMs: 5 };
+  await f.outcome('model-t', { status: 'failed', reason: 'Execution timed out after 300 ms', executionId: 'abcdef12-0000-4000-8000-000000000001', exec });
+  const [row] = await pendingRows(f);
+  assert.deepEqual([row.state, row.executionId, row.reason, row.verdict, row.exec.reasonCode], ['timed_out', 'abcdef12-0000-4000-8000-000000000001', 'Execution timed out after 300 ms', 'pending', 'timeout']);
+  const text = f.cli('verdict', '--pending').stdout.trim().split('\n');
+  assert.match(text[1], /\ttimed_out\tExecution timed out after 300 ms\tabcdef12-0000-4000-8000-000000000001$/);
+});
+
+test('an empty or fully resolved ledger still prints the legacy message', async t => {
+  const f = await fixture(t);
+  assert.equal(f.cli('verdict', '--pending').stdout.trim(), 'No pending verdicts.');
 });
