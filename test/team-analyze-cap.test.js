@@ -68,7 +68,7 @@ function assertCap(strategy) {
     loads.set(key, assigned);
   }
   for (const [model, entries] of loads) {
-    const exceptions = entries.filter(entry => /only qualified|every qualified model is full|only adequate option.*Builder provider reservation/i.test(entry.reason ?? ''));
+    const exceptions = entries.filter(entry => /only qualified|every qualified model is full|only adequate option.*Builder provider reservation|only adequate option: reviewer independence from the Builder's provider leaves only full models/i.test(entry.reason ?? ''));
     assert.ok(entries.length <= cap + exceptions.length, `${model} has ${entries.length} roles, cap ${cap}, explained exceptions ${exceptions.length}`);
   }
 }

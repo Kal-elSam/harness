@@ -17,6 +17,7 @@ for (const [name, build] of Object.entries(builders)) {
     const rows = [row("codex", 58, .1), row("claude", 70, 2)];
     for (const role of ["Architect", "Debugger (diagnosis)", "Reviewer"]) assert.equal(build(rows, role)[0].primary.adapterId, "claude");
     for (const role of ["Explorer", "Test Runner", "Debugger (fix)"]) assert.equal(build(rows, role)[0].primary.adapterId, "codex");
+    // S25: .62 against .70 is comparable quality, so cost still decides inside it and the cheap codex stays.
     assert.equal(build([row("codex", 62, .1), row("claude", 70, 2)], "Builder")[0].primary.adapterId, "codex");
     assert.equal(build([row("codex", 40, .1), row("claude", 70, 2)], "Builder")[0].primary.adapterId, "claude");
   });
@@ -39,12 +40,13 @@ for (const [name, build] of Object.entries(builders)) {
     assert.equal(reviewer.failureCode, "reviewer_independence");
     assert.match(reviewer.reason, /different provider/i);
   });
-  test(`${name}: S34 multi-capability Builder at .56 meets the .55 floor and trades cost`, () => {
+  test(`${name}: S34 multi-capability Builder at .56 meets the .55 floor but quality outranks cost`, () => {
     const roles = { Builder: { required: ["reasoning", "coding"] } };
     const rows = [row("codex", 56, .1), row("claude", 70, 2)];
     const entry = name === "quality" ? buildAiTeam(rows, eligibility, null, roles)[0]
       : buildEfficientTeam(rows, eligibility, null, { roleCapabilities: roles })[0];
-    assert.equal(entry.primary.adapterId, "codex", entry.reason);
+    // S25: the .56 model is qualified, but the stronger .70 model wins under quality-first weights (old expectation: codex).
+    assert.equal(entry.primary.adapterId, "claude", entry.reason);
     assert.doesNotMatch(entry.reason ?? "", /No candidate meets/i);
   });
   test(`${name}: unknown quota is last resort only after role qualification`, () => {

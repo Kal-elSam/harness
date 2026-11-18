@@ -140,7 +140,8 @@ export function bestTradeoffCandidates(entries, { capability: capabilityWeight, 
   // weakest candidate over the pool spread, with a floor on the span so a pool of
   // near-equals is not stretched into a full 0..1 difference. Raw gap values differ
   // by ~0.05 while normalized cost spans ~0.2-1, so unscaled they could never matter.
-  const capabilityOf = entry => entry.ownedEvidence?.verdict === "pass" ? 1 : (entry.gapValue ?? 0);
+  // S25: a pass verdict proves aptitude for one contract, not capability 1.0; capability is the measured fit.
+  const capabilityOf = entry => entry.gapValue ?? 0;
   const capabilities = pool.map(capabilityOf);
   const weakest = Math.min(...capabilities);
   const span = Math.max(CAPABILITY_REFERENCE_SPAN, Math.max(...capabilities) - weakest);

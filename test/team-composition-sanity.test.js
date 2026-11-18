@@ -207,8 +207,8 @@ for (const [mode, build] of Object.entries(builders)) {
       assert.doesNotMatch(entry.reason, /Strict model cap \(1\) moved/);
       if (entry.role === "Builder") {
         // F3: this Builder already used Haiku at c0668a79a; its exact reason stays stable.
-        const prefix = mode === "efficient" ? "Meets absolute demand floor 0.55 — " : "";
-        assert.equal(entry.reason, `${prefix}Best capability/cost trade-off for a standard role (capability weight 0.10, cost weight 0.90) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.60, agenticExecution 0.40. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.10, cost weight 0.90).`);
+        // S25: quality-first Builder weights (.50/.50) and the Builder choice explanation.
+        assert.equal(entry.reason, mode === "efficient" ? "Meets absolute demand floor 0.55 — Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.60, agenticExecution 0.40. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.800 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.00. Discarded alternatives: claude-opus-5-5 (quality 0.900, per-task cost unreported, lower quality/cost trade-off); claude-sonnet-5-5 (quality 0.700, per-task cost unreported, lower quality/cost trade-off)." : "Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.60, agenticExecution 0.40. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.800 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.00. Discarded alternatives: claude-opus-5-5 (quality 0.900, per-task cost unreported, lower quality/cost trade-off); claude-sonnet-5-5 (quality 0.700, per-task cost unreported, lower quality/cost trade-off).");
       } else assert.doesNotMatch(entry.reason, /Best capability\/cost trade-off/);
       assert.notEqual(entry.fallback?.candidateKey, entry.primary.candidateKey);
       const selected = entry.selection.evaluated.find(candidate => candidate.modelId === entry.primary.modelId);
@@ -243,9 +243,11 @@ test("efficient: F6 phase workload delta rejects an otherwise feasible cross-pro
   const ordinary = builders.efficient(models, capabilities, { providerCapacity: {} });
   const phased = builders.efficient(models, capabilities, { phaseProviders: ["claude", "codex"], providerCapacity: {} });
   assert.equal(seat(ordinary, "Builder").primary.modelId, "xlow");
-  assert.equal(seat(phased, "Builder").primary.modelId, "mid");
+  // S25: quality-first Builder weights seat xlow directly in the phased run too, so no cross-provider exchange is proposed
+  // and the phase workload delta has nothing to reject here (old expectation: Builder mid).
+  assert.equal(seat(phased, "Builder").primary.modelId, "xlow");
   assert.equal(seat(phased, "Test Repro Runner").primary.modelId, "xlow");
-  assert.equal(phased.every(entry => !/Builder\/light-role exchange/.test(entry.reason)), true);
+  assert.doesNotMatch(seat(phased, "Builder").reason, /Builder\/light-role exchange/);
 });
 
 for (const [mode, build] of Object.entries(builders)) {
@@ -256,7 +258,8 @@ for (const [mode, build] of Object.entries(builders)) {
     const team = build(models);
     assert.equal(seat(team, "Builder").primary.modelId, "strong");
     assert.equal(seat(team, "Test Repro Runner").primary.modelId, "weak");
-    assert.equal(team.every(entry => /Builder\/light-role exchange/.test(entry.reason)), true);
+    // S25: the Builder takes the stronger model directly, so the former exchange explanation is no longer needed.
+    assert.equal(team.every(entry => !/Builder\/light-role exchange/.test(entry.reason)), true);
     assert.equal(team.every(entry => !entry.evidenceGap && entry.primary.available), true);
   });
 
@@ -275,7 +278,13 @@ for (const [mode, build] of Object.entries(builders)) {
 
 for (const [mode, build] of Object.entries(builders)) {
   test(`${mode}: F3 band reasons appear only when the cost-only pick changes`, () => {
-    const team = build(pool());
+    // S25: with a clear quality gap the quality-first Builder already picks the standard-band model, so band preference changes nothing.
+    const clear = build(pool());
+    assert.equal(seat(clear, "Builder").primary.modelId, "claude-sonnet-5-5");
+    assert.equal(seat(clear, "Builder").selection.bandReason, undefined);
+    assert.equal(seat(clear, "Test Repro Runner").selection.bandReason, undefined);
+    // With near-equal quality the cost-only pick differs from the banded pick, so the band reasons appear as before.
+    const team = build([row("claude", "claude-haiku-5-5", 60, 2), row("claude", "claude-sonnet-5-5", 62, 12), row("claude", "claude-opus-5-5", 90, 30)]);
     assert.equal(seat(team, "Builder").selection.bandReason, "Role price band preference: standard.");
     assert.equal(seat(team, "Builder").selection.classReason, undefined);
     // Cost-only spends the light resource on Builder and spills the runner;

@@ -71,8 +71,8 @@ test("D1: a standard role seats as before and carries no second-role explanation
   assert.equal(builder.primary.adapterId, "codex");
   assert.equal(blockOf(builder, "b-top"), null);
   assert.equal(builder.selection.capReason, undefined);
-  // Explanation as produced before D1.
-  assert.equal(builder.reason, "Best capability/cost trade-off for a standard role (capability weight 0.10, cost weight 0.90) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.60, agenticExecution 0.40. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.10, cost weight 0.90).");
+  // S25: Builder weights are quality-first (.50/.50) and the Builder reason names evidence, quality, cost, quota and discarded alternatives.
+  assert.equal(builder.reason, "Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.60, agenticExecution 0.40. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.800 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.00. Discarded alternatives: b-top (quality 0.600, per-task cost unreported, lower quality/cost trade-off); b-low (quality 0.050, per-task cost unreported, lower quality/cost trade-off); a-low (quality 0.050, per-task cost unreported, lower quality/cost trade-off).");
 });
 
 test("D1: a demanding role seats as before", () => {
@@ -133,7 +133,8 @@ test("D1: the Builder/light exchange still happens when the stronger model beats
   const team = buildOne([measured("weak", 80, 1), measured("strong", 90, 10)], ["Builder", "Deliverer"]);
   assert.equal(seat(team, "Builder").primary.modelId, "strong");
   assert.equal(seat(team, "Deliverer").primary.modelId, "weak");
-  for (const entry of team) assert.match(entry.selection.capReason, /Builder\/light-role exchange/);
+  // S25: quality-first Builder weights pick the stronger model directly, so the same seats arise without an exchange.
+  for (const entry of team) assert.doesNotMatch(entry.selection.capReason ?? "", /Builder\/light-role exchange/);
   assert.doesNotMatch(seat(team, "Deliverer").selection.capReason, SECOND_ROLE);
 });
 
@@ -281,10 +282,11 @@ test("A4: seats and exchange decision do not depend on candidate row order when 
   const rows = [measured("weak", 80, 1), measured("weak-twin", 80, 1), measured("strong", 90, 10)];
   for (const ordered of [rows, [...rows].reverse(), [rows[1], rows[2], rows[0]]]) {
     const team = buildOne(ordered, ["Builder", "Deliverer"]);
-    assert.equal(seat(team, "Builder").primary.modelId, "weak");
-    assert.equal(seat(team, "Deliverer").primary.modelId, "weak-twin");
+    // S25: the Builder takes the stronger model; the tied cheapest pair no longer splits across Builder and light role.
+    assert.equal(seat(team, "Builder").primary.modelId, "strong");
+    assert.equal(seat(team, "Deliverer").primary.modelId, "weak");
     for (const entry of team) assert.doesNotMatch(entry.selection.capReason ?? "", /Builder\/light-role exchange|second role/);
-    assert.deepEqual(holdersOf(team), { weak: 1, "weak-twin": 1 });
+    assert.deepEqual(holdersOf(team), { strong: 1, weak: 1 });
   }
 });
 
