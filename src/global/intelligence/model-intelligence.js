@@ -1735,7 +1735,11 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       const phaseSafe = withinPhaseBudget(feasible.length ? feasible : safe, false);
       const knownQuota = phaseSafe.filter(entry => Number.isFinite(providerCapacity?.[entry.model.adapterId]?.quotaRemainingPercent));
       const budgeted = knownQuota.length ? knownQuota : phaseSafe;
-      const allowed = costOnlyExplanation ? budgeted : rolePriceCandidates(reserveCandidates(budgeted, role, priceTiers).pool, role, priceTiers);
+      // The set the cap step may keep or move to follows the selection pass order: reserve, then quota availability (known healthy
+      // quota first), then the price band. Without the availability step a pick the selection pass made on known healthy quota
+      // (for example a provider whose depleted window resets within 15 minutes) was moved by this step to a candidate the pass
+      // had already discarded, and the move was reported as a cap move although no model held a role.
+      const allowed = costOnlyExplanation ? budgeted : rolePriceCandidates(availableQuotaCandidates(reserveCandidates(budgeted, role, priceTiers).pool), role, priceTiers);
       const currentAllowed = allowed.some(entry => modelKey(entry.model) === modelKey(result.entry.model));
       if (phaseBudgeted && safe.length && !allowed.length) {
         result = { entry: null, reasonKind: "phase_budget",

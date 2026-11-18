@@ -571,14 +571,25 @@ for (const [name, build] of Object.entries(builders)) {
       }
     });
   }
-  // L126 re-pin, OPEN DECISION: the legacy rule (strictModelCap false) kept Codex usable inside the 15-minute reset window
-  // (gpt-6-astra). That rule is removed with the legacy path; the strict path, already used by every project team, seats the
-  // role on Claude through quota balancing even in that window (verified on the base commit with strictModelCap true).
-  // The expectation now pins that observed behavior; whether the 15-minute exemption must also hold on the strict path is
-  // a separate owner decision, not changed here.
-  test(`S23 live ${name}: a reset under 15 minutes follows the strict path quota balancing (see L126 open decision)`, () => {
-    const pick = build(liveRows, "Planner", { providerCapacity: liveCapacity(.2) })[0];
-    assert.equal(pick.primary.modelId, "claude-sonnet-5-5");
+  // L128 (T37): an imminent reset (under 15 minutes) is not depletion. Codex is the only provider with known healthy quota, the
+  // selection pass picks its qualified candidate, and no model holds a role, so the strict cap has nothing to move. The pick must
+  // follow quality, quota and efficiency, never a "cap move" that only re-applies the price band to a different candidate set.
+  test(`S23 live ${name}: a reset under 15 minutes keeps Codex usable and the pick is not a cap move`, () => {
+    const providerCapacity = liveCapacity(.2);
+    const entry = build(liveRows, "Planner", { providerCapacity })[0];
+    const chosen = entry.selection.evaluated.find(row => row.candidateKey === `${entry.primary.adapterId}::${entry.primary.modelId}`);
+    assert.equal(entry.primary.modelId, "gpt-6-astra");
+    assert.equal(chosen.blockedBy, null, "the pick respects every concentration limit");
+    assert.ok(Number.isFinite(providerCapacity.codex.quotaRemainingPercent), "the picked provider has known quota");
+    assert.ok(providerCapacity.codex.quotaWindows.every(window => window.resetsInMs > 15 * 60000 ? window.remainingPercent > 10 : true),
+      "no window outside the imminent-reset span is inside the reserve");
+    assert.doesNotMatch(entry.reason, /Strict model cap/, "no model holds a role, so the cap moved nothing");
+    assert.notEqual(entry.selection.reasonKind, "diversity");
+    assert.ok(!entry.selection.capReason);
+    // The strict option takes the same path: both values give the same seat.
+    assert.equal(build(liveRows, "Planner", { providerCapacity, strictModelCap: true })[0].primary.modelId, "gpt-6-astra");
+    // Outside the imminent-reset span the same capacity hands the role to Claude (reserve), so the exemption is the deciding factor.
+    assert.equal(build(liveRows, "Planner", { providerCapacity: liveCapacity(.75) })[0].primary.adapterId, "claude");
   });
   test(`S23 live ${name}: healthy quota leaves assignments unchanged`, () => {
     const providerCapacity = { claude: capacity(80), codex: capacity(80) };

@@ -1851,17 +1851,32 @@ const liveReserveTeam = (build, providerCapacity, pool = c13LivePool()) => {
 for (const build of [buildAiTeam, buildEfficientTeam]) {
   test(`S23 live ${build.name}: analysis roles leave a provider below the reserve for thin-evidence peers above it`, () => {
     const team = liveReserveTeam(build, liveReserveCapacity(), frontierAnalysisPool());
-    // L126 re-pin, OPEN DECISION: the legacy rule (strictModelCap false) moved both analysis roles to Claude. That rule is
-    // removed; the strict path, already used by every project team, moves Debugger (diagnosis) only (verified on the base
-    // commit with strictModelCap true, where this test fails identically) and keeps Architect on Codex with the reserve
-    // reason "no qualified cheaper model exists". Restoring the Architect handoff on the strict path is a separate decision.
-    const expectedProvider = { Architect: "codex", "Debugger (diagnosis)": "claude" };
+    // L128 (T37): the legacy rule moved both analysis roles to Claude; the strict path moves Debugger (diagnosis) only. The split
+    // is explained by hard constraints, not by a provider limit or the reserve: the Builders sit on Codex, Reviewer must be
+    // independent so its only floor-qualified Claude model (opus) must hold it, opus holds at most two roles, and the only
+    // floor-qualified replacement of the role it gives up is a Codex model. The cap repair reports that reason.
+    const seatOf = role => team.find(entry => entry.role === role);
+    const usage = new Map();
+    for (const entry of team.filter(entry => entry.primary)) usage.set(entry.primary.modelId, (usage.get(entry.primary.modelId) ?? 0) + 1);
+    assert.ok([...usage.values()].every(count => count <= 2), `a model holds more than two roles: ${[...usage]}`);
+    const builderProviders = new Set(team.filter(entry => /Builder|Debugger \(fix\)/.test(entry.role) && entry.primary).map(entry => entry.primary.adapterId));
+    assert.deepEqual([...builderProviders], ["codex"], "Builders keep one provider");
+    assert.notEqual(seatOf("Reviewer").primary.adapterId, "codex", "Reviewer stays independent of the Builder provider");
+    assert.equal(seatOf("Reviewer").primary.modelId, "claude-opus-5-5");
     for (const role of ["Architect", "Debugger (diagnosis)"]) {
-      const entry = team.find(entry => entry.role === role);
-      assert.equal(entry.primary?.adapterId, expectedProvider[role], `${role} stayed on ${entry.primary?.modelId}: ${entry.reason}`);
+      const entry = seatOf(role);
+      assert.ok(entry.primary, `${role} must be assigned`);
       assert.notEqual(entry.primary.modelId, "claude-haiku-4-5", `${role}: ${entry.reason}`);
     }
-    const fix = team.find(entry => entry.role === "Debugger (fix)");
+    const moved = ["Architect", "Debugger (diagnosis)"].filter(role => seatOf(role).primary.adapterId === "codex");
+    assert.equal(moved.length, 1, "exactly the seat the Reviewer's independence displaced leaves opus");
+    const displaced = seatOf(moved[0]);
+    assert.equal(displaced.selection.reasonKind, "cap-repair");
+    assert.match(displaced.reason, /Strict model cap repair: moved from claude-opus-5-5 to gpt-6-astra so claude-opus-5-5 can take Reviewer/);
+    // Quality: the replacement is not worse than the seat it replaced, so the move is not a quality sacrifice for the reserve.
+    const fit = (entry, key) => entry.selection.evaluated.find(row => row.candidateKey === key).gapValue;
+    assert.ok(fit(displaced, "codex::gpt-6-astra") >= fit(displaced, "claude::claude-opus-5-5"), "the replacement keeps or raises the fit");
+    const fix = seatOf("Debugger (fix)");
     assert.equal(fix.primary.adapterId, "codex", "reserve cannot borrow frontier analysis evidence to qualify a Claude worker");
     assert.match(fix.reason, /no qualified cheaper model/i);
   });
