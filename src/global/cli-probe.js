@@ -1,23 +1,65 @@
 import { spawnSync } from "node:child_process";
+import { basename } from "node:path";
+import { ProviderEnvPolicyError, createProviderSpawnSync } from "./runtime/provider-env.js";
 
 const DEFAULT_TIMEOUT_MS = 5000;
 
-export function isExecutableAvailable(command, { env = process.env } = {}) {
-  const result = spawnSync("which", [command], { encoding: "utf8", env });
+// Provider CLIs that probeCommand can be asked to run, by executable name. Anything else is not a provider launch.
+const PROVIDER_BINARIES = Object.freeze({
+  claude: "claude", codex: "codex", "cursor-agent": "cursor", cursor: "cursor", opencode: "opencode", pi: "pi", gemini: "gemini"
+});
+const VERSION_ARG = /^(?:--version|-V|-v|version)$/;
+const GENERIC_DENYLIST_REASON = "probeCommand also runs commands that are not provider CLIs (sysctl, git, graphify, hermes, gentle-ai); "
+  + "their environment needs cannot be enumerated, so only the billing and API-credential variables are removed.";
+
+// The launch boundary of every probe. The provider and kind come from the caller or from the command: a provider CLI
+// gets its allowlist (a version query is kind "version", any other probe is kind "probe"), a command that is not a
+// provider CLI gets the denylist of provider "generic". The environment is rebuilt from env (a copy of process.env by
+// default) and asserted here, whatever the caller passed.
+function launcher({ command, args, provider, kind, spawnImpl, allowlistOnly = false }) {
+  const inferred = PROVIDER_BINARIES[basename(String(command))];
+  const resolvedProvider = provider ?? inferred ?? "generic";
+  const resolvedKind = kind ?? (args.some((arg) => VERSION_ARG.test(String(arg))) ? "version" : "probe");
+  const denylist = resolvedProvider === "generic" && !allowlistOnly;
+  return createProviderSpawnSync({
+    provider: resolvedProvider, kind: resolvedKind, spawnImpl,
+    ...(denylist ? { denylistReason: GENERIC_DENYLIST_REASON } : {})
+  });
+}
+
+export function isExecutableAvailable(command, { env, spawnImpl = spawnSync } = {}) {
+  let result;
+  try {
+    // which only needs PATH: the allowlist of provider "generic" is enough and drops everything else.
+    result = launcher({ command: "which", args: [], provider: "generic", kind: "probe", spawnImpl, allowlistOnly: true })("which", [command], { encoding: "utf8", env });
+  } catch (error) {
+    if (error instanceof ProviderEnvPolicyError) return false;
+    throw error;
+  }
   return result.status === 0 && result.stdout.trim().length > 0;
 }
 
 export function probeCommand(command, args = [], {
   cwd = process.cwd(),
-  env = process.env,
-  timeoutMs = DEFAULT_TIMEOUT_MS
+  env,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  provider,
+  kind,
+  spawnImpl = spawnSync
 } = {}) {
-  const result = spawnSync(command, args, {
-    cwd,
-    env,
-    encoding: "utf8",
-    timeout: timeoutMs
-  });
+  let result;
+  try {
+    result = launcher({ command, args, provider, kind, spawnImpl })(command, args, {
+      cwd,
+      env,
+      encoding: "utf8",
+      timeout: timeoutMs
+    });
+  } catch (error) {
+    // A refused launch is a failed probe, never a spawn; the message names variables or ids only.
+    if (!(error instanceof ProviderEnvPolicyError)) throw error;
+    return { ok: false, status: null, stdout: "", stderr: "", error: error.message, timedOut: false };
+  }
 
   return {
     ok: result.status === 0,

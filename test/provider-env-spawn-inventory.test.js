@@ -103,6 +103,35 @@ test("pending adoption entries are printed so the remaining work is visible", ()
   console.log(`provider-env inventory: ${detectedSpawnFiles().length} spawn files, ${entries.length} manifest entries, ${pendingEntries.length} pending adoption\n${lines.join("\n")}`);
 });
 
-test("no call site is pending adoption", { todo: "call sites adopt provider-env.js in the next P1-C steps" }, () => {
+test("no call site is pending adoption", () => {
   assert.deepEqual(pendingEntries.map((entry) => entry.file), []);
+});
+
+// Reaching provider-env.js transitively is not enough (almost everything reaches it through some import). An adopted entry must
+// import it itself and use a launch-boundary or environment-policy function, or name in `via` the adopted file that is its boundary.
+const POLICY_CALL = /\b(?:createProviderSpawn(?:Sync)?|spawnProvider(?:Sync)?|buildProviderEnv|assertProviderEnv)\s*\(/;
+const importsDirectly = (file) => /from\s+["'][^"']*provider-env\.js["']/.test(read(file));
+const usesPolicy = (file) => importsDirectly(file) && POLICY_CALL.test(read(file));
+
+test("every adopted entry imports provider-env.js itself and calls the policy, or names the adopted boundary file that does", () => {
+  const adopted = entries.filter((entry) => entry.status === "adopted" && entry.file !== PROVIDER_ENV_FILE);
+  assert.ok(adopted.length >= 35, `only ${adopted.length} adopted entries`);
+  for (const entry of adopted) {
+    if (entry.via === undefined) {
+      assert.ok(usesPolicy(entry.file), `${entry.file} is adopted but does not import provider-env.js and call the policy itself; name its boundary in via`);
+      continue;
+    }
+    const boundary = byFile.get(entry.via);
+    assert.ok(boundary, `${entry.file} via ${entry.via} is not in the manifest`);
+    assert.equal(boundary.status, "adopted", `${entry.via} (boundary of ${entry.file}) must be adopted`);
+    assert.ok(boundary.via === undefined && usesPolicy(entry.via), `${entry.via} (boundary of ${entry.file}) must itself import provider-env.js and call the policy`);
+    assert.ok(importsOf(entry.file).includes(entry.via) || read(entry.file).includes(entry.via.split("/").at(-1)), `${entry.file} does not use its boundary ${entry.via}`);
+  }
+});
+
+test("adopted spawn sites keep no private environment or billing list", () => {
+  const privateList = /const\s+\w*(?:SAFE_ENV_KEYS|CLI_ENV_KEYS|SECRET_ENV_KEYS)\w*\s*=\s*(?:Object\.freeze\()?\[/;
+  const offenders = entries.filter((entry) => entry.status === "adopted" && entry.policy === "provider-env" && entry.file !== PROVIDER_ENV_FILE
+    && privateList.test(read(entry.file))).map((entry) => entry.file);
+  assert.deepEqual(offenders, []);
 });

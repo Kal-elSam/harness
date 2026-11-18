@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createProviderSpawnSync } from '../runtime/provider-env.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readProjectStrategy } from './project-strategy-store.js';
@@ -62,12 +63,18 @@ async function localEmptyGuidance({ usable, runTeam, options, cwd, quiet }) {
 const guidedEmptyGuidance = ({ facts, ...rest }) => localEmptyGuidance({ ...rest,
   usable: facts.hosts.filter(fact => hostReadiness(fact).state === 'ready').map(fact => HOST_ADAPTER[fact.id]).filter(Boolean) });
 
-async function installRouter({ homeDir, cwd, env }) {
+/** Installs the kairo-router plugin through the claude CLI. Exported so the launch environment is testable. */
+export async function installRouter({ homeDir, cwd, env }) {
   const cli = findOnPath('claude', env);
   if (!cli) return 'skipped (claude CLI not on PATH)';
   if (await routerInstalled({ homeDir, cwd, env })) return 'already installed';
+  // `claude plugin ...` is a plugin-management command, not a model run, and it clones a repository, so it needs the user's git,
+  // ssh and proxy variables: denylist mode of the canonical provider environment policy. No billing or API-credential variable
+  // reaches it, whatever the caller's environment holds; the check runs at the point the process is created.
+  const run = createProviderSpawnSync({ provider: 'generic', kind: 'probe', spawnImpl: execFileSync,
+    denylistReason: 'claude plugin management needs the full git, ssh and proxy environment of the user; billing variables are removed' });
   for (const args of [['plugin', 'marketplace', 'add', 'Kal-elSam/harness'], ['plugin', 'install', 'kairo-router@kairo']]) {
-    execFileSync(cli, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+    run(cli, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
   }
   return 'installed';
 }

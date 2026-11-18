@@ -2,6 +2,7 @@ import { REVIEW_AGENTS, REVIEW_SCOPE_MODES } from "./review-types.js";
 import { ReviewExecError, assertBoundedProcessOk, runBoundedProcess } from "./review-exec.js";
 import { buildScopedReviewPatch } from "./review-patch.js";
 import { validateReviewOutput } from "./review-validate.js";
+import { buildProviderEnv } from "../provider-env.js";
 
 export const REVIEW_PI_ERROR_CODES = Object.freeze({
   INVALID_JSONL: "invalid_jsonl", MISSING_AGENT_MESSAGE: "missing_agent_message",
@@ -10,11 +11,6 @@ export const REVIEW_PI_ERROR_CODES = Object.freeze({
 
 const EXECUTABLE = "pi";
 const READ_ONLY_TOOLS = "read,grep,find,ls";
-const CLI_ENV_KEYS = Object.freeze([
-  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TERM",
-  "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GOOGLE_API_KEY", "GEMINI_API_KEY",
-  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"
-]);
 
 function requireSnapshotCwd(snapshot) {
   const cwd = snapshot?.cwd;
@@ -39,13 +35,12 @@ export function buildPiReviewArgs(snapshot, { model = null } = {}) {
   return args;
 }
 
-/** Preserve only env needed to start/authenticate the CLI. */
+/**
+ * Canonical pi/review policy (provider-env.js). Pi authenticates by provider API keys by design (pay-per-token by nature), so
+ * the module opts those keys in for pi review only; they are refused for every other provider.
+ */
 export function buildPiCliEnv(sourceEnv = process.env) {
-  const env = Object.create(null);
-  for (const key of CLI_ENV_KEYS) {
-    if (sourceEnv[key] != null && sourceEnv[key] !== "") env[key] = sourceEnv[key];
-  }
-  return env;
+  return buildProviderEnv({ provider: "pi", kind: "review", sourceEnv });
 }
 
 function scopeRefLine(snapshot) {
@@ -156,7 +151,7 @@ export async function runPiReview({
   const result = await runProcess({
     command: EXECUTABLE, args: buildPiReviewArgs(snapshot, { model: requestedModel }), cwd,
     env: buildPiCliEnv(env), stdin: buildPiReviewStdin(snapshot, patch),
-    spawnImpl, timeoutMs, terminationGraceMs, killGraceMs
+    provider: "pi", kind: "review", spawnImpl, timeoutMs, terminationGraceMs, killGraceMs
   });
   assertBoundedProcessOk(result);
   const parsed = parsePiReviewJsonl(result.stdout);

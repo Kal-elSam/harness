@@ -44,6 +44,7 @@ import { constants as fsConstants } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { prepareCodexTrust, resolveCodexHomeDir } from "../runtime/execution-adapters/codex-trust.js";
+import { assertProviderEnv, buildProviderEnv } from "../runtime/provider-env.js";
 
 const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 
@@ -51,20 +52,11 @@ const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 // question — mirrors service.js's own BOOTSTRAP_ANALYST_TIMEOUT_MS.
 const DEFAULT_TIMEOUT_MS = 600_000;
 
-const SAFE_ENV_KEYS = Object.freeze([
-  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
-  "TMPDIR", "TERM", "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-  "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS"
-]);
-
+// The child environment comes from the canonical codex/sandbox policy (runtime/provider-env.js): subscription login only, no
+// billing variable. CODEX_HOME is always set explicitly from the single resolved value, never re-derived from sourceEnv, so the
+// child env can never disagree with the SBPL profile's CODEX_HOME.
 function buildSandboxedCodexEnv(sourceEnv = process.env, resolvedCodexHome) {
-  const env = Object.create(null);
-  for (const key of SAFE_ENV_KEYS) {
-    if (key === "CODEX_HOME") continue; // set below from the single resolved value
-    if (sourceEnv[key] != null && sourceEnv[key] !== "") env[key] = sourceEnv[key];
-  }
-  // Always set explicitly — never independently re-derived from sourceEnv —
-  // so the child env can never disagree with the SBPL profile's CODEX_HOME.
+  const env = buildProviderEnv({ provider: "codex", kind: "sandbox", sourceEnv });
   env.CODEX_HOME = resolvedCodexHome;
   return env;
 }
@@ -256,6 +248,8 @@ export async function runCodexSandboxedBootstrap({
     const result = await new Promise((resolve) => {
       let child;
       try {
+        // Final validation at the launch itself (names-only refusal, nothing spawned).
+        assertProviderEnv({ provider: "codex", kind: "sandbox", env });
         // Explicit pipe+end (not inherit): the ratatui sidecar's own stdin is
         // the JSONL control channel — never let Codex read it as a prompt.
         child = spawn("sandbox-exec", args, { cwd: trust.cwd, env, stdio: ["pipe", "pipe", "pipe"] });

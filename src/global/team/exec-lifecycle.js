@@ -6,6 +6,7 @@ import { constants } from 'node:os';
 import { dirname, join } from 'node:path';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
 import { validExecutionId } from './task-identity.js';
+import { createProviderSpawn } from '../runtime/provider-env.js';
 
 /**
  * Default wall-clock limit for one provider child: one hour. A routed coding task legitimately runs for tens of minutes, so a
@@ -59,11 +60,16 @@ export const cancelExitCode = signal => signal === 'SIGINT' ? EXEC_EXIT.cancelle
  * is swept once more after the leader closes, so no descendant outlives a timeout or cancellation.
  * Resolves { code, stdout, stderr, termination } where termination is null or { kind: 'timeout'|'cancelled', signal, forced };
  * rejects on a spawn error. A test double without a pid falls back to child.kill().
+ *
+ * This is the launch boundary of `kairo team exec`: `provider` is required and the environment of the child is rebuilt from
+ * spawnOptions.env through the canonical provider environment policy (allowlist, then assertion) at the exact point the process is
+ * created, so a caller or adapter that hands over a raw environment cannot reach a billing route. A missing or unknown provider, or
+ * an extraEnv/keep that names a billing variable, rejects with a message that names variables only, and nothing is spawned.
  */
-export function superviseChild({ spawn, command, args, spawnOptions, timeoutMs, graceMs, signals = process, platform = process.platform, killProcess = process.kill, onStdout, onStderr }) {
+export function superviseChild({ spawn, provider, extraEnv, keep, command, args, spawnOptions, timeoutMs, graceMs, signals = process, platform = process.platform, killProcess = process.kill, onStdout, onStderr }) {
   return new Promise((resolve, reject) => {
     const group = platform !== 'win32';
-    const child = spawn(command, args, { ...spawnOptions, ...(group ? { detached: true } : {}) });
+    const child = createProviderSpawn({ provider, kind: 'exec', spawnImpl: spawn, extraEnv, keep })(command, args, { ...spawnOptions, ...(group ? { detached: true } : {}) });
     const out = [], err = [];
     let termination = null, settled = false, graceTimer, settleTimer, deadlineTimer;
     const send = signal => {

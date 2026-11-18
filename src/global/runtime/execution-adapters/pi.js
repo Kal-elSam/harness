@@ -1,5 +1,6 @@
 import { createExecutionAdapter, parseNdjsonLine } from "./create-execution-adapter.js";
 import { isExecutableAvailable, probeCommand } from "../../cli-probe.js";
+import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
 
 const EXECUTABLE = "pi";
 const READ_ONLY_TOOLS = "read,grep,find,ls";
@@ -63,7 +64,8 @@ export function buildPiLaunch({
     command: EXECUTABLE,
     args,
     cwd,
-    env
+    // Pi authenticates by provider API keys by design: its own keys are an explicit opt-in for this launch only (provider-env.js).
+    env: assertProviderEnv({ provider: "pi", kind: "exec", env: buildProviderEnv({ provider: "pi", kind: "exec", sourceEnv: env }) })
   };
 }
 

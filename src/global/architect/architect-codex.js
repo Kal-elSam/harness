@@ -3,8 +3,7 @@ import {
   assertBoundedProcessOk,
   runBoundedProcess
 } from "../runtime/review/review-exec.js";
-import { buildCodexCliEnv } from "../runtime/review/review-codex.js";
-import { scrubCodexBillingEnv } from "../runtime/execution-adapters/subscription-env.js";
+import { buildProviderEnv } from "../runtime/provider-env.js";
 
 export const ARCHITECT_CODEX_ERRORS = Object.freeze({
   INVALID_JSONL: "invalid_jsonl",
@@ -49,10 +48,10 @@ export function buildArchitectPrompt(task, { contextPack = null } = {}) {
   ].join("\n");
 }
 
-export function buildArchitectCodexEnv(sourceEnv = process.env) {
+export function buildArchitectCodexEnv(sourceEnv = process.env, kind = "exec") {
   // M1 is subscription-only. Never let an ambient API key or alternate paid
-  // endpoint turn subscription exhaustion into PAYG (shared rules: subscription-env.js).
-  return scrubCodexBillingEnv(buildCodexCliEnv(sourceEnv));
+  // endpoint turn subscription exhaustion into PAYG: the canonical codex policy (provider-env.js) owns the allowlist.
+  return buildProviderEnv({ provider: "codex", kind, sourceEnv });
 }
 
 export async function verifyCodexSubscriptionAuth({
@@ -61,7 +60,8 @@ export async function verifyCodexSubscriptionAuth({
   const result = await runProcess({
     command: "codex",
     args: ["login", "status"],
-    env: buildArchitectCodexEnv(env),
+    env: buildArchitectCodexEnv(env, "login-status"),
+    provider: "codex", kind: "login-status",
     stdin: null,
     timeoutMs: AUTH_TIMEOUT_MS,
     stdoutLimit: AUTH_OUTPUT_LIMIT,
@@ -90,7 +90,7 @@ export async function classifyCodexLoginStatus({
   let result;
   try {
     result = await runProcess({
-      command: "codex", args: ["login", "status"], cwd, env: buildArchitectCodexEnv(env), stdin: null,
+      command: "codex", args: ["login", "status"], cwd, env: buildArchitectCodexEnv(env, "login-status"), provider: "codex", kind: "login-status", stdin: null,
       timeoutMs, terminationGraceMs: 200, killGraceMs: 500, stdoutLimit: AUTH_OUTPUT_LIMIT, stderrLimit: AUTH_OUTPUT_LIMIT
     });
   } catch { return { state: "unknown" }; }
@@ -162,6 +162,7 @@ export async function runArchitectCodex({
     args: buildArchitectCodexArgs({ cwd, model }),
     cwd,
     env: codexEnv,
+    provider: "codex", kind: "exec",
     stdin: buildArchitectPrompt(task, { contextPack }),
     spawnImpl,
     timeoutMs

@@ -20,7 +20,9 @@ import { consumeRunHandoff } from "./run-handoff.js";
 import { isRunCancelRequested } from "./run-cancel-signal.js";
 import { readSupervisorLock, touchSupervisorLock, writeSupervisorLock } from "./run-supervisor-lock.js";
 import { shouldPersistTranscript } from "./run-redact.js";
+import { createProviderSpawn } from "./provider-env.js";
 import {
+  ORCH_RUNTIME_ENV,
   buildOrchestratedRuntimeEnv,
   normalizeRunStrategy,
   resolveOrchestratedExtensionPath
@@ -183,18 +185,33 @@ export async function supervisePreparedRun({
     }), { captureTranscript: shouldPersistTranscript(captureTranscript) });
     throw error;
   }
-  const child = spawnImpl(launch.command, launch.args, {
-    cwd: launch.cwd,
-    env: buildOrchestratedRuntimeEnv({
-      homeDir,
-      rootRunId: runId,
-      rootTaskId: metadata.lineage?.taskId,
-      cliVersion: metadata.cliVersion,
-      strategy,
-      baseEnv: launch.env ?? process.env
-    }),
-    stdio: ["ignore", "pipe", "pipe"]
-  });
+  // The launch boundary: the environment is rebuilt through the canonical provider environment policy (allowlist, then assertion)
+  // right where the process is created, so an adapter that hands back a raw or missing env still cannot reach a billing route.
+  // The orchestrated runtime variables are kairo's own and are carried explicitly; an unknown adapter id refuses with nothing spawned.
+  let child;
+  try {
+    child = createProviderSpawn({ provider: adapter.id, kind: "exec", spawnImpl, keep: Object.values(ORCH_RUNTIME_ENV) })(launch.command, launch.args, {
+      cwd: launch.cwd,
+      env: buildOrchestratedRuntimeEnv({
+        homeDir,
+        rootRunId: runId,
+        rootTaskId: metadata.lineage?.taskId,
+        cliVersion: metadata.cliVersion,
+        strategy,
+        baseEnv: launch.env ?? process.env
+      }),
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+  } catch (error) {
+    if (error?.name !== "ProviderEnvPolicyError") throw error;
+    // A refused environment spawns nothing: the run fails with the names-only reason, like any launch the adapter refuses.
+    metadata = transitionRunState(metadata, RUN_STATES.FAILED, { error: error.message });
+    await writeRunState(homeDir, metadata);
+    await appendRunEvent(homeDir, createRunEvent({
+      runId, type: "run.failed", data: { error: error.message }
+    }), { captureTranscript: shouldPersistTranscript(captureTranscript) });
+    throw error;
+  }
   activeProcesses?.set(runId, child);
 
   let stdoutBuffer = "";

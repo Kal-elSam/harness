@@ -85,7 +85,8 @@ Background facts (verified 2026-11-14, not requirements): Artificial Analysis do
 - T36 (S23 case 6, strict global model cap, owner decision L126): the model cap is min(2, scaled cap) on every path (strictModelCap false maps to the strict path), the provider technical cap of 3 stays soft with `selection.providerCapExcess` traceability, case (6) of test/provider-fairness-spec.test.js is a real test, 61 pinned tests re-pinned (L127), README and docs/cli-reference.md updated. Case (5) (rebalance trigger wired to the real callers, with anti-oscillation tests) is the next step and is not part of T36. Route: delegated, one writer. Risk: item 3 (shared selection contract: the cap on every team path). Status: done. Commit: 393bc4bd2.
 - T37 (S23, owner decision L128, strict model cap closing): the two behaviors T36 left open (Planner when a provider window resets within 15 minutes; Architect and Debugger with a provider below the reserve) reproduced with deterministic fixtures against the base commit 86f5785ae, judged against the policy (restrictions, aptitude, availability, efficiency, composition; no per-provider rigid limit), and tests made to assert criteria and invariants. Route: delegated, one writer. Risk: item 3 (shared selection contract: the cap step of the strict selector). Status: done pending parent check. Commit: 41c2a21f4.
 - T38 (S23 composition, owner decision L133, mandatory before S26): composition priority of seats when the hard cap makes a complete team impossible. A bounded deterministic composition search after the greedy pass (src/global/intelligence/model-intelligence.js, searchComposition and repairComposition) chooses which seats stay incomplete by contextual criticality (coverage of mandatory roles first, then aptitude, then efficiency, capacity and provider distribution), never by enumeration order; trace in `composition`. Tests: test/composition-priority.test.js (world: test/helpers/composition-priority-world.js). Route: delegated, one writer. Risk: item 3 (shared selection contract: which seats a capped team leaves incomplete). Status: done pending parent check (see L134). Commit: 2a5982015.
-- T39 (operational diagnosis of Kairo Runtime, owner message L141; diagnostic only, no implementation; S23 case (5) and S26 stay pending until the owner reviews scope): audit Task Contract to execution, results and registry; real versus mock-only components; provider invocation by subscription; model selection, quota, concurrent reservation, persistence, error handling; blockers for real dynamic cells and cross-provider review; root causes, reproducible evidence and a minimal correction plan (L143, PROPOSED, NOT AUTHORIZED). Route: delegated read-only explorers. Commit: 72df96218 (diagnosis docs). P1 hardening (owner-authorized, L144-L145): d7e0e25ec plus a follow-up pending commit.
+- T39 (operational diagnosis of Kairo Runtime, owner message L141; diagnostic only, no implementation; S23 case (5) and S26 stay pending until the owner reviews scope): audit Task Contract to execution, results and registry; real versus mock-only components; provider invocation by subscription; model selection, quota, concurrent reservation, persistence, error handling; blockers for real dynamic cells and cross-provider review; root causes, reproducible evidence and a minimal correction plan (L143, PROPOSED, NOT AUTHORIZED). Route: delegated read-only explorers. Commit: 72df96218 (diagnosis docs). P1 hardening (owner-authorized, L144-L145): d7e0e25ec, c58ba970c (P1 follow-up) and 3cd1bbb2b (P1-C step 1: canonical provider-env module and spawn inventory guard). P1-C step 2 and 3 pending commit (see T40, L148-L150).
+- T40 (P1-C, owner authorization L148; one canonical provider environment policy applied at the launch boundary of every provider process; no router, team composition, quota, qualification or S26 change): step 1 provider-env.js module, provider-env-manifest.js, test/provider-env.test.js, test/provider-env-spawn-inventory.test.js (3cd1bbb2b); step 2 groups 1 to 3 adopt every spawn site (group 1 launch and exec paths, group 2 review, architect, quick-ask, aptitude, sandboxes, evidence; group 3 usage, quota and model probes, cli-probe, provider connections); step 3 final step: CLAUDE_CODE_OAUTH_TOKEN as Claude subscription auth, manifest flipped to zero pending, strict adoption test, docs/cli-reference.md. Tests: test/provider-env-adoption-launch.test.js, test/provider-env-adoption-review.test.js, test/provider-env-adoption-probes.test.js. Route: delegated, one writer per group, final step by one writer. Risk: item 3 (shared launch environment of every provider CLI) and item 2 (credentials). Status: done pending parent check and commit (see L150). Commit: pending (steps 2 and 3 uncommitted).
 
 ## Log
 
@@ -649,3 +650,141 @@ P1 solo se considerará cerrado cuando la ruta actual sea segura y observable ba
   - Decisions: --timeout SECONDS flag (already parsed generically by cli.js) plus KAIRO_EXEC_TIMEOUT_MS (0 disables), default 1 hour, kill grace KAIRO_EXEC_KILL_GRACE_MS 5000; exit codes 124 timeout, 130 SIGINT, 143 SIGTERM, 129 SIGHUP, 74 persistence failure after a zero exit, provider failure keeps the child code, spawn failure 1; additive exec object on outcome rows (state, reasonCode, provider, requestedModel, confirmedModel, exitCode, signal, forced, durationMs) beside the legacy status; confirmed model always an explicit null (never guessed); recovery sidecar launch-ledger.recovery/<execId>.<state>.json plus a kairo.persistence-failure/v1 stderr line; ledger lock fix (claim directory plus inode and mtime identity check, owner-checked release), fsync on append, torn-tail newline repair; verdict list columns State, Reason, Execution (and JSON state, executionId, verdict pending).
   - Follow-up state (PARTIAL): requiring the session in team-exec broke 16 tests in 4 files outside the builder's surface (per-file runs): test/core-hook/exec-v1.test.js 4, redirect-wrapper-exec.test.js 5, t4-consumers.test.js 2, unverified-review-exec.test.js 5. Each runs the production CLI with a hermetic CODEX_HOME that holds no auth.json; the fix is a fake subscription auth.json (mode and placeholder values only) in their hermeticCodexHome. Needs owner or coordinator authorization of those files. In-process tests use the deps.requireSubscriptionSession === false opt-out (the CLI passes no deps, so production always requires it).
   - Extra findings: review-codex.js CLI_ENV_KEYS leak; role-aptitude-invoke.js and provider-connections/allowlist.js env lists; review-pi.js; CODEX_AUTH usage unclear; hook-side outcome loss (register.ts:1069-1094) untouched; cli.js help lacks --timeout for team exec; recovery sidecar is not reconciled into the ledger; descendants can outlive a SIGKILL of the exec parent; no Windows process-group kill.
+- L148 (2026-11-18, owner, P1-C authorization, verbatim, in Spanish; the full text follows):
+"Autorizo P1-C: centralización y aplicación de la política de entorno para todos los procesos de proveedores de Kairo Runtime.
+
+### 1. Política única
+
+Implementar `provider-env.js` como fuente canónica para preparar y validar el entorno de ejecución.
+
+- Priorizar allowlists específicas por proveedor y tipo de comando.
+- Utilizar denylist únicamente cuando una allowlist estricta no sea viable, documentando el motivo.
+- Eliminar las listas duplicadas y evitar políticas divergentes.
+- Aplicar la validación final en el límite de lanzamiento de cada proceso, no solamente en sus llamadores.
+- Prohibir fallbacks silenciosos hacia APIs de pago por tokens.
+- No modificar `process.env` global ni las credenciales originales del usuario.
+
+### 2. Cobertura obligatoria
+
+Inventariar y proteger todas las rutas de spawn, incluyendo:
+
+- Claude Code y Codex.
+- `team exec`.
+- `review-codex.js` y `review-pi.js`.
+- Adaptadores de Pi, OpenCode, Gemini y Cursor.
+- Architect, quick-ask y sandbox.
+- Sondas de uso, cuotas y descubrimiento de modelos.
+- Hooks y cualquier otra ruta que lance procesos de proveedores.
+
+No asumir que la lista anterior es exhaustiva. Identificar las llamadas reales a `spawn`, `exec`, `execFile` y sus wrappers.
+
+Si alguna ruta necesita un tratamiento diferente, documentar su contrato de autenticación y justificarlo.
+
+### 3. Suscripciones y autenticación
+
+Kairo debe operar mediante las suscripciones y sesiones autorizadas, sin introducir facturación por API de pago.
+
+Preservar únicamente las variables necesarias para cada proveedor, incluyendo las relacionadas con HOME, PATH, configuración local, certificados o proxies cuando correspondan.
+
+Mantener compatibilidad con sesiones de macOS Keychain y los mecanismos oficiales de autenticación.
+
+No asumir que un estado `unverified` significa `verified`. Conservar esa incertidumbre en la traza y no utilizarla para aprobar gates que exijan acceso confirmado.
+
+Ante una configuración incompatible con la política, fallar explícitamente sin exponer secretos.
+
+### 4. Pruebas de seguridad
+
+Implementar pruebas focalizadas con binarios falsos que capturen el entorno recibido.
+
+Cubrir cada ruta de lanzamiento y verificar:
+
+- Ausencia de credenciales de facturación por API.
+- Preservación de autenticación por suscripción.
+- Entornos con credenciales mezcladas.
+- Variables heredadas inesperadas.
+- Entorno válido sin credenciales de API.
+- Rechazo seguro de configuraciones incompatibles.
+- Ausencia de secretos en logs, trazas y errores.
+- Compatibilidad con registros y configuraciones anteriores.
+
+Probar también los wrappers indirectos para evitar que omitan la política.
+
+Las pruebas deben fallar antes de la corrección cuando reproduzcan una exposición real.
+
+### 5. Arquitectura y mantenibilidad
+
+Evitar que cada adaptador implemente su propia sanitización.
+
+Separar claramente:
+
+- Construcción del entorno permitido.
+- Validación de la política de autenticación.
+- Ejecución del proceso.
+- Registro seguro del resultado.
+
+Mantener contratos pequeños, cohesivos y verificables. No introducir una capa genérica innecesariamente compleja.
+
+### 6. Restricciones
+
+- No ejecutar proveedores reales ni probes de aptitud.
+- No instalar dependencias.
+- No modificar credenciales globales.
+- No hacer push ni despliegues.
+- No modificar router, composición de equipos, cuotas, calificación o S26.
+- Seguir OD-KAIRO-TEST-FITNESS con pruebas focalizadas e impactadas.
+- No reescribir tests para ocultar regresiones.
+
+### 7. Criterio de cierre
+
+P1-C estará completo únicamente cuando:
+
+1. Todas las rutas de lanzamiento identificadas apliquen la política unificada.
+2. Ninguna ruta cubierta pueda transmitir accidentalmente credenciales de APIs de pago.
+3. Las sesiones legítimas de suscripción sigan funcionando según las pruebas.
+4. La cobertura demuestre protección tanto en lanzamientos directos como indirectos.
+5. Exista evidencia reproducible de las pruebas.
+6. El ODD registre decisiones, limitaciones, rutas cubiertas y resultados.
+
+Actualizar el ODD con el commit `c58ba970c` y documentar P1-C por separado.
+
+Si alguna ruta requiere romper compatibilidad, cambiar el método de autenticación o ampliar el alcance funcional, detener esa parte y reportar la decisión necesaria.
+
+Sin push, instalación ni despliegue."
+- L149 (2026-11-18, owner, catalog design request, verbatim, in Spanish; DESIGN REQUEST, NOT AUTHORIZED IMPLEMENTATION; it must not interfere with P1-C; first deliverable is a diagnosis of sources, a technical proposal, a test matrix and an integration plan):
+"Agregar al diseño del catálogo dinámico de Kairo Runtime el descubrimiento y mantenimiento automático de modelos de Claude Code.
+
+Evidencia actual: el selector de Claude Code muestra Opus 5.5, Fable 5.2, Sonnet 5.5 y Haiku 5.5, además de More models. El entitlement persistido de Kairo contiene modelos anteriores y omite opciones nuevas.
+
+Objetivo: Kairo debe mantenerse actualizado con los modelos realmente disponibles en las suscripciones conectadas, sin listas hardcodeadas ni aprobaciones automáticas de aptitud.
+
+Requisitos:
+
+1. Investigar y utilizar las fuentes soportadas por Claude Code para descubrir modelos. No depender de scraping del selector ni de formatos privados inestables como contrato permanente.
+
+2. Separar modelos documentados, ofrecidos por el cliente, acceso verificado, aptitud demostrada y elegibilidad para routing.
+
+3. Conservar ID exacto, alias, familia, proveedor, versión del CLI, fuente, fecha, evidencia y estado. Registrar también timeouts, errores de acceso y pruebas no ejecutadas.
+
+4. Detectar automáticamente modelos nuevos, versiones retiradas y cambios de acceso mediante comparación de snapshots.
+
+5. Implementar TTL, persistencia y refresco incremental sin sondeos continuos ni ejecución automática de modelos.
+
+6. Permitir herencia de evidencia de familia solo como contexto provisional, sin promover automáticamente a QUALIFIED o ROUTABLE.
+
+7. Mantener la restricción de suscripciones: prohibir uso de APIs de pago y créditos adicionales no autorizados. Tratar especialmente Fable y cualquier modelo con facturación especial.
+
+8. Integrar el adaptador con el catálogo dinámico común de Kairo, reutilizable por Claude, Codex, OpenCode y otros proveedores. No crear sistemas independientes con reglas contradictorias.
+
+9. Una actualización del catálogo no puede modificar silenciosamente equipos aprobados. Debe generar un evento de reevaluación sujeto a los contratos existentes.
+
+10. Entregar primero un diagnóstico de fuentes disponibles, propuesta técnica, matriz de pruebas y plan de integración. No interferir con P1-C, actualmente prioritario.
+
+Sin ejecutar probes reales, instalar, desplegar ni hacer push."
+  - Diagnosis findings so far (read-only, from the catalog diagnosis; no implementation): (a) the Claude model list is hardcoded in DOCUMENTED_MODELS with 13 ids and no Fable 5.2; (b) there is no snapshot diff, so new, retired or access-changed models are not detected; (c) refreshRoutingInputs auto-reform contradicts S11 and S21 when a provider has zero catalog models; (d) the SDK supportedModels and accountInfo are the only documented non-scraping source, and their quota semantics are unknown; (e) GET /v1/models needs a paid API key, so it is excluded by the subscription-only rule; (f) Fable is billed without asking in `-p` mode, so it needs special handling and never an automatic probe. The persisted Kairo entitlement lists older models and omits the options the Claude Code selector now shows.
+- L150 (2026-11-18, T40 P1-C report, steps 2 and 3, uncommitted). P1-C does not make multi-provider orchestration operational; operational state remains NOT VALIDATED; S23 case (5) and S26 stay pending.
+  - Decisions (owner-confirmed by the coordinator): kairo continue and setup-bootstrap use the generic denylist with written reasons (interactive host session and `claude plugin` management need the user's git, ssh and editor variables); exec providers drop SSH_AUTH_SOCK, GH_TOKEN, NPM_TOKEN and every other non-allowlisted variable (strict, no keep entries added; `keep` exists per launch for a task that needs one); CLAUDE_CODE_OAUTH_TOKEN (the subscription token of `claude setup-token`) is subscription auth, kept for claude exec, auth-status, usage, probe and models and dropped for every other provider and kind (no billing pattern matches it; generic denylist mode keeps it because it is not billing); test/codex-trust-override.test.js keeps its intent (the trust lookup and the child use the same built env object) with deepEqual, notEqual against the caller object and process.env, and CODEX_HOME equality.
+  - Covered routes: 35 provider launch sites in src/global/runtime/provider-env-manifest.js, all `adopted`, zero pending; 27 files are listed not-a-provider with a reason. Group 1 (launch and exec): 13 (team-exec via exec-lifecycle, exec-lifecycle, run-supervisor, run-manager via run-supervisor, continue, codex-write-containment, setup-bootstrap, six execution adapters). Groups 2 and 3: 22 (review-exec, review-codex, review-pi, quick-ask, role-aptitude-invoke, kairobench-runner, opencode-cli, architect-codex, codex-sandbox, cursor-sandbox, codex-provider-evidence; nine observability probes claude-model-entitlement, claude-usage, codex-models, codex-usage, cursor-auth, cursor-entitlement, cursor-models, opencode-models, opencode-usage; cli-probe; provider-connections runner with allowlist delegating to provider-env.js). The inventory test now has zero todo, and requires every adopted entry to import provider-env.js and call the policy itself, or to name the adopted boundary file that does (team-exec, run-manager), and to keep no private SAFE, CLI or SECRET env list.
+  - RED/GREEN reported by the writers: group 1 28 of 30 RED on old code, 30 of 30 GREEN; group 2 33 of 37 RED (19 exposure or missing refusal, 14 only the SSL_CERT_FILE baseline), 37 of 37 GREEN; group 3 55 of 58 RED, 58 of 58 GREEN. Final step: CLAUDE_CODE_OAUTH_TOKEN 6 of 132 RED in test/provider-env.test.js (claude exec, usage, models, auth-status, probe plus the not-billing test) then 132 of 132 GREEN; the claude auth check now names provider claude and kind auth-status (test added, RED by construction because the call passed no provider); the inventory todo became a real test.
+  - Existing tests changed, with the reason: test/role-aptitude-invoke.test.js (a fixture variable keep_me encoded the old unfiltered env; the policy drops it by design); test/codex-trust-override.test.js, the two tests that pin the launch env identity (the old assertions required the launch env to be the caller's own object and process.env itself, which was the exposure; the intent is kept as above). No assertion on behavior was loosened.
+  - Limitations: a billing variable is stripped, not refused (refusal only for a billing name in extraEnv or keep, an unknown provider or kind, an adapter without a known provider id, or a Codex API-key store); exec providers drop SSH_AUTH_SOCK, GH_TOKEN, NPM_TOKEN; the Windows baseline lacks SystemRoot, USERPROFILE and APPDATA; interactive provider logins keep only a small display and session list (BROWSER, DISPLAY, WAYLAND_DISPLAY, XAUTHORITY, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS) via keep; spawnDetachedSupervisor passes process.env to Kairo's own worker, which is not a provider and whose provider launch is rebuilt at the spawn; evidence is fixture based (fake binaries dump the environment), no real provider was run, and the macOS Keychain path was validated only with a fake status command. One provider path outside the scan: global-template/components/orchestrator/extensions/pi/kairo-minion.js spawns `pi` with the env of its parent Pi process (spawnMinionProcess). It is a standalone extension installed into the user's Pi, so it cannot import provider-env.js and a private list there would diverge; its parent env already came through the pi allowlist when Kairo launched Pi, so it adds nothing, but a Pi started by hand passes its own shell env. Not adopted; decision needed.
+  - Still open for the owner: Pi and Gemini are pay-per-token by nature and stay an explicit opt-in (their authentication method is unchanged); CURSOR_API_KEY is kept as Cursor's own opt-in but it is not proven non-metered; the Fable probe may bill credits (see L149).

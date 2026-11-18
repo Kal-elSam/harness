@@ -5,7 +5,7 @@
 // response for account access — fail-closed, never inventing allowed.
 
 import { spawn as defaultSpawn } from "node:child_process";
-import { buildClaudeExecutionEnv } from "../runtime/execution-adapters/claude.js";
+import { createProviderSpawn } from "../runtime/provider-env.js";
 import { confirmedExhaustionReason } from "../intelligence/quick-ask.js";
 
 export const ENTITLEMENT = Object.freeze({
@@ -160,9 +160,10 @@ export async function probeClaudeModelEntitlement({
 function probeAttempt({ modelId, spawn, cwd, env, timeoutMs, killGraceMs }) {
   let child;
   try {
-    child = spawn("claude", probeArgv(modelId), {
+    // Launch boundary: claude/probe allowlist (subscription login only); a refusal is caught below as a spawn failure.
+    child = createProviderSpawn({ provider: "claude", kind: "probe", spawnImpl: spawn })("claude", probeArgv(modelId), {
       cwd,
-      env: buildClaudeExecutionEnv(env),
+      env,
       stdio: ["ignore", "pipe", "pipe"]
     });
   } catch (error) {

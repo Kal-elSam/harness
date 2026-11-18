@@ -1,4 +1,5 @@
 import { spawn as defaultSpawn } from "node:child_process";
+import { createProviderSpawn } from "../runtime/provider-env.js";
 
 const DEFAULT_TIMEOUT_MS = 2500;
 const SOURCE = "codex app-server account/rateLimits/read";
@@ -92,12 +93,13 @@ function writeRequest(child, id, method, params) {
 export async function readCodexUsage({
   spawn = defaultSpawn,
   cwd = process.cwd(),
-  env = process.env,
+  env,
   timeoutMs = DEFAULT_TIMEOUT_MS
 } = {}) {
   let child;
   try {
-    child = spawn("codex", ["app-server", "--listen", "stdio://"], {
+    // Launch boundary: the environment is rebuilt from env (default: a copy of process.env) through the codex/usage allowlist.
+    child = createProviderSpawn({ provider: "codex", kind: "usage", spawnImpl: spawn })("codex", ["app-server", "--listen", "stdio://"], {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"]

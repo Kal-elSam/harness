@@ -89,6 +89,34 @@ for (const provider of ["claude", "codex", "opencode", "pi", "cursor", "gemini",
   }
 }
 
+// CLAUDE_CODE_OAUTH_TOKEN comes from `claude setup-token`: a subscription credential of the official headless login, not billing.
+const OAUTH = "CLAUDE_CODE_OAUTH_TOKEN";
+const OAUTH_KINDS = ["exec", "auth-status", "usage", "probe", "models"];
+for (const provider of ["claude", "codex", "opencode", "pi", "cursor", "gemini"]) {
+  for (const kind of ["exec", "review", "usage", "models", "auth-status", "login-status", "sandbox", "probe", "version"]) {
+    test(`${OAUTH} ${provider}/${kind}: kept only for Claude subscription kinds, never printed`, () => {
+      const source = { ...NEEDED, [OAUTH]: CANARY };
+      const env = buildProviderEnv({ provider, kind, sourceEnv: source });
+      const expected = provider === "claude" && OAUTH_KINDS.includes(kind);
+      assert.equal(Object.hasOwn(env, OAUTH), expected, `${provider}/${kind}`);
+      if (expected) assert.equal(env[OAUTH], CANARY);
+      assert.doesNotThrow(() => assertProviderEnv({ provider, kind, env }));
+      assert.ok(!JSON.stringify(describeProviderEnv({ provider, kind, env })).includes(CANARY), "values never appear in the record");
+    });
+  }
+}
+
+test(`${OAUTH} is subscription auth, not a billing key, and mixed with billing keys only it survives for claude`, () => {
+  assert.equal(isBillingEnvKey(OAUTH), false);
+  assert.equal(isClaudeBillingEnvKey(OAUTH), false);
+  assert.equal(isCodexBillingEnvKey(OAUTH), false);
+  assert.equal(BILLING_ENV_KEYS.includes(OAUTH), false);
+  const env = buildProviderEnv({ provider: "claude", kind: "exec", sourceEnv: { ...mixedEnv(), [OAUTH]: CANARY } });
+  assert.equal(env[OAUTH], CANARY);
+  assert.deepEqual(Object.keys(env).filter(isBillingEnvKey), []);
+  assert.equal(providerEnvPolicy("claude", "exec").optIn.includes(OAUTH), false, "it is not an API-credential opt-in");
+});
+
 test("login-status and version never carry provider API credentials, even for opt-in providers", () => {
   for (const provider of ["cursor", "opencode", "pi", "gemini"]) {
     for (const kind of ["login-status", "version", "sandbox"]) {

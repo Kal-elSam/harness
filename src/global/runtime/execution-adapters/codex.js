@@ -5,7 +5,8 @@ import { assertReadOnlyExclusive, normalizePermissions } from "../run-permission
 import { isReadOnlyPermissions, verifyCodexReadOnlySandbox } from "../readonly-containment.js";
 import { buildCodexWriteProfile, verifyCodexWriteSandbox } from "../codex-write-containment.js";
 import { prepareCodexTrust } from "./codex-trust.js";
-import { assertCodexSubscriptionSession, scrubCodexBillingEnv } from "./subscription-env.js";
+import { assertCodexSubscriptionSession } from "./subscription-env.js";
+import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
 
 const EXECUTABLE = "codex";
 
@@ -72,9 +73,11 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
   // normalization; an omitted cwd is the current directory) and that canonical directory is the launch cwd; the child
   // environment is finalized once (a set CODEX_HOME made absolute) and that same object is both read from and returned.
   let launchCwd = cwd;
-  // Subscription-only child: pay-per-token and billing-route variables are removed from every Codex launch (everything the
-  // subscription login needs is kept), and a store that is not a ChatGPT session refuses the launch before any spawn.
-  let effectiveEnv = scrubCodexBillingEnv(launchEnv ?? process.env);
+  // Subscription-only child: the launch environment comes from the canonical provider environment policy (allowlist: no
+  // pay-per-token or billing-route variable survives, HOME, PATH, proxies, certificates, XDG_* and CODEX_HOME do), and a store
+  // that is not a ChatGPT session refuses the launch before any spawn. The process boundary asserts the same policy again.
+  let effectiveEnv = buildProviderEnv({ provider: "codex", kind: "exec", sourceEnv: launchEnv ?? process.env });
+  assertProviderEnv({ provider: "codex", kind: "exec", env: effectiveEnv });
   assertCodexSubscriptionSession({ env: effectiveEnv, cwd, allowMissingStore: !requireSubscriptionSession });
   if (!readOnly) {
     const trust = prepareCodexTrust({ cwd, env: effectiveEnv, ignoreUserConfig: strictArgs !== undefined });

@@ -4,6 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { resolveHomeDir, harnessHomePaths } from "../paths.js";
 import { projectKeyForPath } from "../next/project-key.js";
 import { resolveActiveHost } from "../hosts/active-host.js";
+import { createProviderSpawnSync } from "../runtime/provider-env.js";
 
 const DONE_WORDS = /\b(done|complete|completed|closed)\b/i;
 const DONE_TOKEN = /^(done|complete|completed|closed)$/i;
@@ -189,7 +190,19 @@ export function runContinue(options = {}, overrides = {}) {
     deps.stdout(`Start a fresh ${hostId} session and paste the prompt above (the positional prompt is unverified for ${hostId}).\n`);
     return 0;
   }
-  const result = deps.spawn(command, [prompt], { stdio: "inherit", cwd: root });
+  // The host session is the user's own interactive session, so its environment cannot be enumerated (editor, ssh agent, git and
+  // terminal variables): denylist mode of the canonical policy. Every billing or API-credential variable is removed at the point
+  // the process is created, and the host keeps running on its subscription login. The caller's environment is never mutated.
+  const launch = createProviderSpawnSync({ provider: "generic", kind: "exec", spawnImpl: deps.spawn,
+    denylistReason: "interactive host session inherits the user's shell environment, which cannot be enumerated; billing variables are removed" });
+  let result;
+  try {
+    result = launch(command, [prompt], { stdio: "inherit", cwd: root, env: deps.env });
+  } catch (error) {
+    if (error?.name !== "ProviderEnvPolicyError") throw error;
+    deps.stderr(`kairo continue: ${error.message}\n`);
+    return 1;
+  }
   if (result?.error) {
     deps.stderr(`kairo continue: cannot start ${command}: ${result.error.message}\n`);
     return 1;

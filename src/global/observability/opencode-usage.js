@@ -1,6 +1,7 @@
 import { spawn as defaultSpawn } from "node:child_process";
 import { join } from "node:path";
 import { resolveHomeDir } from "../paths.js";
+import { createProviderSpawn } from "../runtime/provider-env.js";
 
 const GO_URL = "https://opencode.ai/zen/go/v1/usage";
 const DEFAULT_TIMEOUT_MS = 4000;
@@ -116,10 +117,11 @@ export function parseOpenCodeStats(text) {
   };
 }
 
-function readStats({ spawn = defaultSpawn, timeoutMs = STATS_TIMEOUT_MS } = {}) {
+function readStats({ spawn = defaultSpawn, env, timeoutMs = STATS_TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
     let child;
-    try { child = spawn("opencode", ["stats", "--days", "7", "--models"], { stdio: ["ignore", "pipe", "pipe"] }); }
+    // Launch boundary: opencode/usage allowlist over env (default: a copy of process.env); OPENCODE_API_KEY is opencode's own opt-in.
+    try { child = createProviderSpawn({ provider: "opencode", kind: "usage", spawnImpl: spawn })("opencode", ["stats", "--days", "7", "--models"], { env, stdio: ["ignore", "pipe", "pipe"] }); }
     catch { resolve(unknown("OpenCode stats unavailable", "opencode stats --days 7 --models")); return; }
     let output = "";
     let settled = false;
@@ -141,14 +143,15 @@ export async function readOpenCodeGoUsage({
   return readGoUsage({ readFile, fetchImpl, authPath, timeoutMs });
 }
 
-export async function readOpenCodeStats({ spawn = defaultSpawn, timeoutMs = STATS_TIMEOUT_MS } = {}) {
-  return readStats({ spawn, timeoutMs });
+export async function readOpenCodeStats({ spawn = defaultSpawn, env, timeoutMs = STATS_TIMEOUT_MS } = {}) {
+  return readStats({ spawn, env, timeoutMs });
 }
 
 export async function readOpenCodeUsage({
   readFile = (path, encoding) => import("node:fs/promises").then((fs) => fs.readFile(path, encoding)),
   fetchImpl = globalThis.fetch,
   spawn = defaultSpawn,
+  env,
   homeDir = resolveHomeDir(),
   authPath = join(homeDir, ".local/share/opencode/auth.json"),
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -156,7 +159,7 @@ export async function readOpenCodeUsage({
 } = {}) {
   const [go, zen] = await Promise.all([
     readOpenCodeGoUsage({ readFile, fetchImpl, authPath, homeDir, timeoutMs }),
-    readOpenCodeStats({ spawn, timeoutMs: statsTimeoutMs })
+    readOpenCodeStats({ spawn, env, timeoutMs: statsTimeoutMs })
   ]);
   return { go, zen };
 }

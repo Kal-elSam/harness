@@ -1,5 +1,6 @@
 import { createExecutionAdapter, parseNdjsonLine, buildPermissionsArgs } from "./create-execution-adapter.js";
 import { isExecutableAvailable } from "../../cli-probe.js";
+import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
 
 const EXECUTABLE = "cursor-agent";
 
@@ -31,7 +32,7 @@ function checkCursorAvailability() {
   };
 }
 
-function buildCursorLaunch({ task, cwd, model, permissions = [] }) {
+function buildCursorLaunch({ task, cwd, model, permissions = [], env = process.env }) {
   const args = [
     "-p",
     "--output-format",
@@ -48,7 +49,8 @@ function buildCursorLaunch({ task, cwd, model, permissions = [] }) {
     command: EXECUTABLE,
     args,
     cwd,
-    env: process.env
+    // cursor-agent keeps its own documented CURSOR_API_KEY as an explicit opt-in (provider-env.js); nothing else billing survives.
+    env: assertProviderEnv({ provider: "cursor", kind: "exec", env: buildProviderEnv({ provider: "cursor", kind: "exec", sourceEnv: env }) })
   };
 }
 

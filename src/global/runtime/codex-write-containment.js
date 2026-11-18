@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createProviderSpawnSync } from "./provider-env.js";
 import { randomBytes } from "node:crypto";
 import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -74,8 +75,11 @@ export async function verifyCodexWriteSandbox({ cwd, ...deps } = {}) {
   const rp = deps.realpathSync ?? canonicalDirectory;
   const remove = deps.rm ?? rm;
   const hasFile = deps.exists ?? exists;
-  const run = deps.run ?? ((command, args, options) => spawnSync(command, args, {
-    ...options, encoding: "utf8", maxBuffer: 64 * 1024
+  // The canary starts `codex sandbox` through the canonical provider environment policy (allowlist, then assertion): no billing
+  // variable reaches it, and no variable the canary does not need is inherited. deps.env and deps.spawnImpl are test seams.
+  const launch = createProviderSpawnSync({ provider: "codex", kind: "sandbox", spawnImpl: deps.spawnImpl ?? spawnSync });
+  const run = deps.run ?? ((command, args, options) => launch(command, args, {
+    ...options, env: deps.env ?? process.env, encoding: "utf8", maxBuffer: 64 * 1024
   }));
   const deadline = Date.now() + TIMEOUT_MS;
   // User config can only add grants to the canary, never to exec (which ignores it).

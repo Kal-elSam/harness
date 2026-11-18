@@ -1,4 +1,5 @@
 import { spawn as defaultSpawn } from "node:child_process";
+import { createProviderSpawn } from "../runtime/provider-env.js";
 
 // Real per-account model list via `cursor-agent models`. The populated
 // shape below was captured from the real CLI against a real authenticated
@@ -72,12 +73,13 @@ export function parseCursorModelsOutput(raw) {
 export async function readCursorModels({
   spawn = defaultSpawn,
   cwd = process.cwd(),
-  env = process.env,
+  env,
   timeoutMs = DEFAULT_TIMEOUT_MS
 } = {}) {
   let child;
   try {
-    child = spawn("cursor-agent", ["models"], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    // Launch boundary: cursor/models allowlist; CURSOR_API_KEY stays cursor-agent's own documented opt-in (see provider-env.js).
+    child = createProviderSpawn({ provider: "cursor", kind: "models", spawnImpl: spawn })("cursor-agent", ["models"], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     return unknown(error?.message ?? error);
   }

@@ -341,10 +341,16 @@ export async function runTeamExecCli(options, deps = {}) {
       }
       launchAttempted = true;
       startedAt = Date.now();
-      childResult = await superviseChild({ spawn: deps.spawn ?? spawn, command: launch.command, args: launch.args,
-        spawnOptions: { cwd: launch.cwd, env: launch.env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] }, timeoutMs, graceMs: killGraceMs, signals: deps.signals ?? process,
-        // Codex emits raw JSONL; buffer it and return the final assistant message instead.
-        onStdout: chunk => { if (options.provider !== 'codex') (deps.stdout ?? process.stdout).write(chunk); }, onStderr: chunk => stderr.write(chunk) });
+      try {
+        childResult = await superviseChild({ spawn: deps.spawn ?? spawn, provider: adapter.id, command: launch.command, args: launch.args,
+          spawnOptions: { cwd: launch.cwd, env: launch.env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] }, timeoutMs, graceMs: killGraceMs, signals: deps.signals ?? process,
+          // Codex emits raw JSONL; buffer it and return the final assistant message instead.
+          onStdout: chunk => { if (options.provider !== 'codex') (deps.stdout ?? process.stdout).write(chunk); }, onStderr: chunk => stderr.write(chunk) });
+      } catch (error) {
+        // The launch boundary refused the provider environment: nothing was spawned, so this is a launch error, not a provider error.
+        if (error?.name === 'ProviderEnvPolicyError') launchAttempted = false;
+        throw error;
+      }
       launchAttempted = false;
       if (verifying) {
         try {

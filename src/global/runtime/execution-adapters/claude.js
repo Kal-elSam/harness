@@ -1,6 +1,6 @@
 import { createExecutionAdapter, parseNdjsonLine, buildPermissionsArgs } from "./create-execution-adapter.js";
 import { assertReadOnlyExclusive } from "../run-permissions.js";
-import { isClaudeBillingEnvKey } from "./subscription-env.js";
+import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
 import {
   isReadOnlyPermissions, verifyClaudeReadOnlySandbox, wrapWithWriteSandbox
 } from "../readonly-containment.js";
@@ -11,11 +11,6 @@ import {
 const EXECUTABLE = "claude";
 const AUTH_TIMEOUT_MS = 10_000;
 const AUTH_OUTPUT_LIMIT = 16_384;
-const SAFE_ENV_KEYS = Object.freeze([
-  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE",
-  "TMPDIR", "TERM", "CLAUDE_CONFIG_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-  "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS"
-]);
 const SUBSCRIPTION_TYPE = /^(?:pro|max|team|enterprise)(?:[-_ ].*)?$/i;
 
 export const CLAUDE_AUTH_ERRORS = Object.freeze({
@@ -23,14 +18,17 @@ export const CLAUDE_AUTH_ERRORS = Object.freeze({
   INVALID_STATUS: "claude_auth_status_invalid"
 });
 
-export function buildClaudeExecutionEnv(sourceEnv = process.env) {
-  const env = Object.create(null);
-  for (const key of SAFE_ENV_KEYS) {
-    // Defense in depth: an allowlist entry can never carry a billing-route switch (rules live in subscription-env.js).
-    if (isClaudeBillingEnvKey(key)) continue;
-    if (sourceEnv[key] != null && sourceEnv[key] !== "") env[key] = sourceEnv[key];
-  }
+// The environment of every Claude process comes from the canonical provider environment policy (provider-env.js): subscription
+// login only, so no API key, token, base URL or cloud-routing variable survives, while HOME, PATH, proxies, certificates, XDG_*
+// and CLAUDE_CONFIG_DIR do. The final assertion also runs at the process boundary (createProviderSpawn).
+function buildClaudeEnv(sourceEnv, kind) {
+  const env = buildProviderEnv({ provider: "claude", kind, sourceEnv });
+  assertProviderEnv({ provider: "claude", kind, env });
   return env;
+}
+
+export function buildClaudeExecutionEnv(sourceEnv = process.env) {
+  return buildClaudeEnv(sourceEnv, "exec");
 }
 
 export async function verifyClaudeSubscriptionAuth({
@@ -39,7 +37,10 @@ export async function verifyClaudeSubscriptionAuth({
   const result = await runProcess({
     command: EXECUTABLE,
     args: ["auth", "status"],
-    env: buildClaudeExecutionEnv(env),
+    // provider and kind select the environment policy applied at the spawn itself (review-exec launch boundary).
+    provider: "claude",
+    kind: "auth-status",
+    env: buildClaudeEnv(env, "auth-status"),
     stdin: null,
     timeoutMs: AUTH_TIMEOUT_MS,
     stdoutLimit: AUTH_OUTPUT_LIMIT,

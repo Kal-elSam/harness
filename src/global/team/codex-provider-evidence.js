@@ -4,6 +4,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { access, constants as fsConstants, open as fsOpen, readdir, realpath } from 'node:fs/promises';
 import { resolveCodexHome } from './codex-sandbox.js';
 import { buildCodexTrustOverrideArgs, isCodexTrustOverrideValue } from '../runtime/execution-adapters/codex-trust.js';
+import { assertProviderEnv, buildProviderEnv } from '../runtime/provider-env.js';
 
 /**
  * Observability only: this module records evidence about one Codex execution and
@@ -30,6 +31,8 @@ export const CODEX_NONE_DETECTED_REASONS = Object.freeze([
 ]);
 export const CODEX_EVIDENCE_REASONS = Object.freeze([...CODEX_UNTRUSTED_REASONS, ...CODEX_NONE_DETECTED_REASONS]);
 
+// Narrowing of the canonical codex/probe policy (provider-env.js), not a second billing list: the evidence launch is stricter than
+// the module baseline and drops proxies, certificates and unknown variables on purpose. Billing variables are refused by the module.
 const ENV_ALLOWLIST = Object.freeze(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TERM']);
 const ALLOWED_LAYERS = Object.freeze(['sessionFlags', 'user', 'system']);
 const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -42,14 +45,16 @@ const PIN_NUMBER = CODEX_PIN.version.split(' ').pop();
 
 export const isCodexThreadId = value => typeof value === 'string' && THREAD_ID.test(value);
 
-/** Exact allowlist plus the resolved CODEX_HOME. Unlike SAFE_ENV_KEYS it carries no proxy, CA or override variable. */
+/** Exact allowlist plus the resolved CODEX_HOME. Unlike the module baseline it carries no proxy, CA or override variable. */
 export function buildVerifiedCodexEnv(sourceEnv = process.env, resolvedCodexHome = resolveCodexHome({ sourceEnv })) {
-  const env = Object.create(null);
+  const narrowed = {};
   for (const key of ENV_ALLOWLIST) {
-    if (sourceEnv[key] != null && sourceEnv[key] !== '') env[key] = sourceEnv[key];
+    if (sourceEnv[key] != null && sourceEnv[key] !== '') narrowed[key] = sourceEnv[key];
   }
+  narrowed.CODEX_HOME = resolvedCodexHome;
+  const env = Object.assign(Object.create(null), buildProviderEnv({ provider: 'codex', kind: 'probe', sourceEnv: narrowed }));
   env.CODEX_HOME = resolvedCodexHome;
-  return env;
+  return assertProviderEnv({ provider: 'codex', kind: 'probe', env });
 }
 
 /** Absolute real path of the first executable `codex` on the allowlisted PATH, or null. */
@@ -71,7 +76,11 @@ export function runBoundedCommand(command, args, { env, cwd, timeoutMs = CHECK_T
     let child, done = false;
     const finish = (fn, value) => { if (done) return; done = true; clearTimeout(timer); fn(value); };
     const timer = setTimeout(() => { try { child?.kill('SIGKILL'); } catch { /* Already gone. */ } finish(reject, Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })); }, timeoutMs);
-    try { child = spawn(command, args, { env, cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (error) { finish(reject, error); return; }
+    try {
+      // Final validation at the launch itself (names-only refusal, nothing spawned); the helpers get the verified env.
+      const launchEnv = assertProviderEnv({ provider: 'codex', kind: 'probe', env: env ?? buildVerifiedCodexEnv(process.env) });
+      child = spawn(command, args, { env: launchEnv, cwd, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) { finish(reject, error); return; }
     const out = [], err = [];
     child.stdout.on('data', chunk => out.push(Buffer.from(chunk)));
     child.stderr.on('data', chunk => err.push(Buffer.from(chunk)));
@@ -95,7 +104,8 @@ export function readCodexEffectiveConfig({ executable, args = [], env, cwd, time
     };
     const timer = setTimeout(() => finish(reject, Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })), timeoutMs);
     try {
-      child = spawn(executable, ['app-server', ...args], { env, cwd, shell: false, stdio: ['pipe', 'pipe', 'ignore'] });
+      const launchEnv = assertProviderEnv({ provider: 'codex', kind: 'probe', env: env ?? buildVerifiedCodexEnv(process.env) });
+      child = spawn(executable, ['app-server', ...args], { env: launchEnv, cwd, shell: false, stdio: ['pipe', 'pipe', 'ignore'] });
     } catch (error) { finish(reject, error); return; }
     const send = message => { try { child.stdin.write(JSON.stringify(message) + '\n'); } catch (error) { finish(reject, error); } };
     child.stdin.on('error', () => {});

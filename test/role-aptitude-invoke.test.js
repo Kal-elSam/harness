@@ -325,7 +325,10 @@ for (const provider of ["claude", "codex"]) test(`${provider}: spawned child env
     await new Promise(resolve => child.on("close", resolve));
     const seen = JSON.parse(out);
     for (const key of PROVIDER_KEYS) assert.equal(seen[key], undefined, `${key} leaked into child`);
-    assert.equal(seen.keep_me, "1");
+    // Canonical provider-env.js allowlist (T39 P1-C): a variable outside the baseline and the provider's own config home no longer
+    // rides along (the old four-key denylist let it through); the login essentials still do.
+    assert.equal(seen.keep_me, undefined, "unexpected inherited variable must be dropped");
+    assert.equal(seen.PATH, process.env.PATH);
     seedRun(homeDir, "env-run");
     return { runId: "env-run", completion: Promise.resolve(doneRecord) };
   } });

@@ -10,6 +10,7 @@ import { homedir, devNull } from "node:os";
 import { asRealBridgeInvokeAdapter, parseOperationalAptitudeAnswer, waitForAptitudeCleanup, APTITUDE_CLEANUP_GRACE_MS, CLAUDE_PREFLIGHT_CANCELLATION_LIMITATION } from "./role-aptitude-runner.js";
 import { materializeProbeWorkspace, listRelativeFiles } from "./role-aptitude-probes.js";
 import { legacyKeyForRole } from "./role-registry.js";
+import { PROVIDER_ENV_PROVIDERS, createProviderSpawn } from "../runtime/provider-env.js";
 
 const OUTPUT_FIELDS = {
   "Test Designer": "testCases: [{name: string, input: [number, number, number], expected: number}]",
@@ -29,16 +30,14 @@ const ANSWER_KEYS = {
   "Debugger (fix)": ["rootCausePath", "rootCauseLine", "rootCauseSummary", "citations"],
   Reviewer: ["plantedDefectPath", "plantedDefectLine", "blocksOnNonIssue", "decision", "citations"]
 };
-// Provider keys that would switch a subscription CLI to pay-per-use billing.
-const BILLING_ENV_KEYS = new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"]);
-/** Copy of the child env with every billing key removed (case-insensitive). */
-function scrubBillingEnv(env) {
-  const clean = {};
-  for (const [key, value] of Object.entries(env ?? process.env)) {
-    if (!BILLING_ENV_KEYS.has(key.toUpperCase())) clean[key] = value;
-  }
-  return clean;
-}
+// Environment policy: the canonical provider-env.js allowlist is applied at the spawn itself (the divergent four-key
+// BILLING_ENV_KEYS denylist that lived here is gone). Team provider ids that are not provider-env ids map to their CLI family.
+const envProviderFor = adapterId => {
+  const id = String(adapterId ?? "");
+  const provider = /^opencode(?:-|$)/.test(id) ? "opencode" : id;
+  if (!PROVIDER_ENV_PROVIDERS.includes(provider) || provider === "generic") throw new Error("aptitude invoke provider has no environment policy");
+  return provider;
+};
 // S4: v2 seats use the answer fields and transcript policy of their legacy probe role (LEGACY_ROLE_IDS).
 const answerRole = role => legacyKeyForRole(role, id => Object.hasOwn(OUTPUT_FIELDS, id) || id === "Builder" || id === "Test Runner");
 const needsStructured = role => !["Builder", "Test Runner"].includes(answerRole(role));
@@ -186,6 +185,7 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
     const { probe, identity, limits } = ctx;
     const allowedProviders = teamProviders ?? (homeDir ? await resolveTeamProviders({ homeDir }) : DEFAULT_TEAM_PROVIDERS);
     if (!allowedProviders.includes(identity?.adapterId)) throw new Error("aptitude invoke provider is not allowed");
+    const envProvider = envProviderFor(identity.adapterId);
     if (!Number.isFinite(limits?.absoluteTimeoutMs) || limits.absoluteTimeoutMs <= 0) throw new Error("aptitude invoke requires an absolute timeout");
     const workspace = ctx.workspaceRoot ? { workspaceRoot: ctx.workspaceRoot, dispose() {} } : await materializeWorkspace(probe.probeId);
     const { workspaceRoot } = workspace;
@@ -259,7 +259,12 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
             // startRun's timeout is idle-only. This outer deadline never resets.
             if (stopRequested || Number(now()) >= deadline) throw new Error("authorized absolute timeout exceeded");
             const [command, argv, options] = args;
-            child = childProcess.spawn(command, argv, { ...options, env: scrubBillingEnv(options?.env), detached: process.platform !== "win32" });
+            // Launch boundary: the env of this call is rebuilt through the provider allowlist and asserted before the spawn.
+            const launch = createProviderSpawn({
+              provider: envProvider, kind: "exec",
+              spawnImpl: (cmd, cmdArgs, spawnOptions) => childProcess.spawn(cmd, cmdArgs, { ...spawnOptions, detached: process.platform !== "win32" })
+            });
+            child = launch(command, argv, options ?? {});
             return child;
           }
         });

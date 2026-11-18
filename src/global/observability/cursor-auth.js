@@ -1,4 +1,5 @@
 import { spawn as defaultSpawn } from "node:child_process";
+import { createProviderSpawn } from "../runtime/provider-env.js";
 import { confirmedExhaustionReason } from "../intelligence/quick-ask.js";
 import { tmpdir } from "node:os";
 
@@ -43,7 +44,7 @@ export async function probeCursorAuth({
   spawn = defaultSpawn,
   cwd = tmpdir(),
   projectRoot = undefined,
-  env = process.env,
+  env,
   timeoutMs = DEFAULT_TIMEOUT_MS
 } = {}) {
   const args = [
@@ -55,7 +56,8 @@ export async function probeCursorAuth({
 
   let child;
   try {
-    child = spawn("cursor-agent", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    // Launch boundary: cursor/auth-status allowlist; CURSOR_API_KEY stays cursor-agent's own documented opt-in (see provider-env.js).
+    child = createProviderSpawn({ provider: "cursor", kind: "auth-status", spawnImpl: spawn })("cursor-agent", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     return unknown(error?.message ?? error);
   }

@@ -1062,28 +1062,81 @@ missing. Set the plugin option `showCodeGraph` to `false` to turn it off.
 
 `src/global/runtime/provider-env.js` is the single place that decides which
 environment variables a provider CLI starts with. It never changes `process.env`
-or your credentials; it builds a new object per launch.
+or your credentials; it builds a new object per launch. Four concerns stay
+separate: building the allowed environment (`buildProviderEnv`), validating the
+authentication policy (`assertProviderEnv`), running the process
+(`createProviderSpawn` / `spawnProvider`, the launch boundary) and recording the
+result safely (`describeProviderEnv`: variable names only, never values).
 
+### What is enforced
+
+- The policy is applied at the exact point where each process is created, not only
+  by its callers: `team exec` (`superviseChild`), the run supervisor, review agents
+  (`runBoundedProcess`), quick-ask, aptitude probes, usage, quota and model
+  discovery probes, sandboxes, provider connections, `kairo continue`, the setup
+  router install and every execution adapter. A caller or adapter that hands over a
+  raw environment still goes through the allowlist and the assertion.
 - Strict allowlist per provider (`claude`, `codex`, `opencode`, `pi`, `cursor`,
   `gemini`, `generic`) and kind (`exec`, `review`, `usage`, `models`,
   `auth-status`, `login-status`, `sandbox`, `probe`, `version`): `PATH`, `HOME`,
-  `USER`, locale, `TMPDIR`, proxy, certificate and `XDG_*` variables plus the
-  provider's own config home (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
-  `PI_CODING_AGENT_DIR`). macOS Keychain and official login sessions keep
-  working.
-- Claude and Codex run on the subscription login only: no API key, token, base
-  URL or cloud-routing variable survives. A violating environment fails with a
-  message that names the variables and never prints a value; there is no silent
-  fallback to a pay-per-token API.
-- Cursor and OpenCode keep their own documented auth variable (`CURSOR_API_KEY`,
-  `OPENCODE_API_KEY`) only for launch, model, usage and probe kinds. Pi and Gemini
-  authenticate by provider API keys by design, so those keys are an explicit
-  opt-in for that provider's own launch only.
-- Denylist mode exists only for `generic` and needs a written reason.
-- The policy does not verify a login: an `unverified` session is never treated as
-  `verified`.
-- `provider-env-manifest.js` lists every file that starts a child process; the
-  inventory test fails when a new spawn site is not classified.
+  `USER`, `LOGNAME`, `SHELL`, locale (`LANG`, `LC_*`), `TERM`, `TMPDIR`, proxy,
+  certificate (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`) and `XDG_*`
+  variables plus the provider's own config home (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
+  `PI_CODING_AGENT_DIR`). macOS Keychain and official login sessions keep working.
+- Strip, not refuse: a billing or API-credential variable that is merely present in
+  your shell is removed from the child and the launch continues on the
+  subscription login. There is no silent fallback to a pay-per-token API. A launch
+  is refused (names only, nothing spawned, no value ever printed) when the policy
+  cannot be met: a billing variable named in `extraEnv` or `keep`, an unknown
+  provider or kind, an adapter without a known provider id, or a Codex auth store in
+  API-key mode.
+- Everything outside the allowlist is dropped for `exec` launches, including
+  `SSH_AUTH_SOCK`, `GH_TOKEN`, `NPM_TOKEN` and similar. A launch that needs one
+  passes it explicitly with `keep` (`createProviderSpawn({ keep: [...] })`), and
+  `extraEnv` adds values after the allowlist; neither can carry a billing variable.
+  Interactive provider logins keep only the display and session variables they need
+  (`BROWSER`, `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_RUNTIME_DIR`,
+  `DBUS_SESSION_BUS_ADDRESS`) through that same `keep` list.
+- Denylist mode ("everything except billing variables") exists only for `generic`
+  and needs a written reason. It is used for the user's own interactive host session
+  (`kairo continue`), `claude plugin` management during setup (needs git, ssh and
+  proxy variables) and user-chosen benchmark commands.
+
+### Authentication contract per provider
+
+| Provider | Authentication | Variables that survive besides the baseline |
+| --- | --- | --- |
+| `claude` | subscription login only | `CLAUDE_CONFIG_DIR`; `CLAUDE_CODE_OAUTH_TOKEN` (the subscription token of `claude setup-token`) for `exec`, `auth-status`, `usage`, `probe` and `models`. No `ANTHROPIC_*`, `CLAUDE_CODE_USE_*` or cloud-routing variable. |
+| `codex` | ChatGPT subscription login only | `CODEX_HOME`. No `OPENAI_*`, `AZURE_OPENAI_*`, `CODEX_API_*` or access-token variable. |
+| `cursor` | its own login, `CURSOR_API_KEY` / `CURSOR_API_ENDPOINT` as an explicit opt-in | the two variables, for `exec`, `models`, `usage`, `auth-status` and `probe` only. |
+| `opencode` | its own login, `OPENCODE_API_KEY` as an explicit opt-in | the key, for `exec`, `models`, `usage`, `auth-status` and `probe` only. |
+| `pi` | provider API keys by design (pay-per-token by nature, flagged `payPerTokenByNature`) | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `GOOGLE_API_KEY`, `GEMINI_API_KEY` for `exec` and `review` only; `PI_CODING_AGENT_DIR`. |
+| `gemini` | provider API keys by design (pay-per-token by nature, flagged `payPerTokenByNature`) | `GEMINI_API_KEY`, `GOOGLE_API_KEY` for `exec` only. |
+| `generic` | none | denylist mode only, with a written reason; every billing variable is removed. |
+
+`CLAUDE_CODE_OAUTH_TOKEN` is subscription authentication, not billing, so no
+billing pattern matches it; it is dropped for every other provider and kind of an
+allowlist launch. Moving Pi or Gemini to a subscription login would change their
+authentication method and is not decided by this policy.
+
+### Limits and guarantees
+
+- The policy does not verify a login: an `unverified` session (for example a Codex
+  login that lives only in the OS keychain) is never treated as `verified`, the
+  trace keeps that state, and it never approves a gate that needs confirmed access.
+- Windows: the baseline does not include `SystemRoot`, `USERPROFILE` or `APPDATA`.
+  The policy was written and tested for macOS and Linux; a Windows launch that
+  needs them must pass them with `keep` until the baseline is extended.
+- `spawnDetachedSupervisor` hands the full process environment to Kairo's own
+  worker process, which is not a provider; the worker's provider launch is rebuilt
+  through the policy at the spawn.
+- Evidence is fixture-based: fake binaries dump the environment they receive. No
+  real provider was run, and the macOS Keychain path was validated only with a fake
+  status command.
+- `provider-env-manifest.js` lists every file that starts a child process. The
+  inventory test fails when a new spawn site is not classified, when any entry is
+  still pending adoption, and when an adopted entry does not import
+  `provider-env.js` itself (or name the adopted boundary file that does).
 
 ## Claude Code launch router plugin
 

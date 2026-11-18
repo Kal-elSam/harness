@@ -342,10 +342,13 @@ test("the lookup uses the environment the child receives: the launch env is the 
     const env = { CODEX_HOME: empty, PATH: process.env.PATH };
     const result = codexAdapter.buildLaunch({ task: "do it", cwd: project, env });
     assert.deepEqual(result.args, ["-c", overrideFor(project), ...BASE_DEFAULT], "the decoy home of process.env is not consulted");
-    assert.equal(result.env, env);
+    // The launch env is the policy-built object the lookup read (never the caller's object), carrying the home that was read.
+    assert.notEqual(result.env, env);
+    assert.deepEqual(result.env, env);
     assert.equal(result.env.CODEX_HOME, empty);
     const defaulted = codexAdapter.buildLaunch({ task: "do it", cwd: project });
-    assert.equal(defaulted.env, process.env);
+    assert.notEqual(defaulted.env, process.env);
+    assert.equal(defaulted.env.CODEX_HOME, process.env.CODEX_HOME);
     assert.deepEqual(defaulted.args, BASE_DEFAULT, "without an env the process environment is both the lookup and the child");
   } finally {
     if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous;
@@ -645,7 +648,9 @@ test("a CODEX_HOME that is set is made absolute against the child's cwd and pinn
   assert.equal(result.env.CODEX_HOME, join(project, "rel-home"));
   assert.equal(env.CODEX_HOME, "rel-home", "the caller's object is not modified");
   const absolute = { CODEX_HOME: codexHome(), PATH: process.env.PATH };
-  assert.equal(codexAdapter.buildLaunch({ task: "do it", cwd: project, env: absolute }).env, absolute, "an already absolute home leaves the object as it is");
+  const kept = codexAdapter.buildLaunch({ task: "do it", cwd: project, env: absolute }).env;
+  assert.deepEqual(kept, absolute, "an already absolute home is kept as it is");
+  assert.notEqual(kept, absolute, "the launch env is a new object built by the provider environment policy");
 });
 
 test("supervisor: the child receives the HOME and Codex home that were read", async (t) => {

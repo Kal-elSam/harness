@@ -1,4 +1,5 @@
 import { spawn as defaultSpawn } from "node:child_process";
+import { createProviderSpawn } from "../runtime/provider-env.js";
 
 // Real per-account model catalog via Codex's app-server JSON-RPC protocol
 // (`model/list`, confirmed present in `codex app-server generate-json-schema`
@@ -33,13 +34,14 @@ function normalizeModel(entry) {
 export async function readCodexModels({
   spawn = defaultSpawn,
   cwd = process.cwd(),
-  env = process.env,
+  env,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   includeHidden = false
 } = {}) {
   let child;
   try {
-    child = spawn("codex", ["app-server", "--listen", "stdio://"], {
+    // Launch boundary: the environment is rebuilt from env (default: a copy of process.env) through the codex/models allowlist.
+    child = createProviderSpawn({ provider: "codex", kind: "models", spawnImpl: spawn })("codex", ["app-server", "--listen", "stdio://"], {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"]

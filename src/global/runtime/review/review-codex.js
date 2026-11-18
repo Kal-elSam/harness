@@ -1,6 +1,7 @@
 import { REVIEW_AGENTS, REVIEW_SCOPE_MODES } from "./review-types.js";
 import { ReviewExecError, assertBoundedProcessOk, runBoundedProcess } from "./review-exec.js";
 import { validateReviewOutput } from "./review-validate.js";
+import { buildProviderEnv } from "../provider-env.js";
 
 export const REVIEW_CODEX_ERROR_CODES = Object.freeze({
   INVALID_JSONL: "invalid_jsonl", MISSING_AGENT_MESSAGE: "missing_agent_message",
@@ -9,11 +10,6 @@ export const REVIEW_CODEX_ERROR_CODES = Object.freeze({
 
 const EXECUTABLE = "codex";
 const ENV_INHERIT_NONE = "shell_environment_policy.inherit=none";
-const CLI_ENV_KEYS = Object.freeze([
-  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TERM",
-  "CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE",
-  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"
-]);
 
 function requireSnapshotCwd(snapshot) {
   const cwd = snapshot?.cwd;
@@ -38,13 +34,9 @@ export function buildCodexReviewArgs(snapshot, { model = null } = {}) {
   return args;
 }
 
-/** Preserve only env needed to start/authenticate the CLI. */
+/** Subscription-only review environment: the canonical codex/review policy (provider-env.js), no billing variable survives. */
 export function buildCodexCliEnv(sourceEnv = process.env) {
-  const env = Object.create(null);
-  for (const key of CLI_ENV_KEYS) {
-    if (sourceEnv[key] != null && sourceEnv[key] !== "") env[key] = sourceEnv[key];
-  }
-  return env;
+  return buildProviderEnv({ provider: "codex", kind: "review", sourceEnv });
 }
 
 function scopeRefLine(snapshot) {
@@ -120,6 +112,7 @@ export async function runCodexReview({
   const result = await runProcess({
     command: EXECUTABLE, args: buildCodexReviewArgs(snapshot, { model: requestedModel }), cwd,
     env: buildCodexCliEnv(env), stdin: buildCodexReviewPrompt(snapshot), spawnImpl,
+    provider: "codex", kind: "review",
     timeoutMs, terminationGraceMs, killGraceMs
   });
   assertBoundedProcessOk(result);

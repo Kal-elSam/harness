@@ -18,7 +18,9 @@ import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from "node:child_proce
 //    Session verification stays in subscription-env.js (assertCodexSubscriptionSession) and in the claude auth status.
 //
 // Per-provider authentication contract (evidence in the module that spawns each CLI)
-//  - claude, codex: subscription login only. No API credential is ever allowed (claude.js SAFE_ENV_KEYS, codex.js).
+//  - claude, codex: subscription login only. No API credential is ever allowed (claude.js, codex.js). The one
+//    non-billing subscription variable is CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`), kept for claude exec, auth-status,
+//    usage, probe and models only (SUBSCRIPTION_AUTH below).
 //  - cursor: cursor-agent documents CURSOR_API_KEY / CURSOR_API_ENDPOINT as its own auth variables ("Authentication
 //    required. Please run 'agent login' first, or set CURSOR_API_KEY"). They stay an explicit opt-in for exec, models,
 //    usage, auth-status and probe, as quick-ask.js already did, and are stripped for login-status, version and sandbox.
@@ -102,6 +104,18 @@ const PROVIDER_HOME_KEYS = Object.freeze({
   opencode: [], cursor: [], gemini: [], generic: []
 });
 
+// Subscription credentials that are not billing: variables of an official subscription login that is not stored in the provider's
+// config home. CLAUDE_CODE_OAUTH_TOKEN is produced by `claude setup-token` for the headless subscription login. It is kept only
+// for Claude and only for the kinds that talk to the subscription, and no billing pattern matches it.
+const SUBSCRIPTION_AUTH = Object.freeze({
+  claude: { keys: ["CLAUDE_CODE_OAUTH_TOKEN"], kinds: ["exec", "auth-status", "usage", "probe", "models"] }
+});
+
+function subscriptionAuthKeys(provider, kind) {
+  const entry = SUBSCRIPTION_AUTH[provider];
+  return entry && entry.kinds.includes(kind) ? entry.keys : [];
+}
+
 const ALL = PROVIDER_ENV_KINDS;
 // Explicit, documented API-credential opt-ins per provider (see the contract in the header).
 const OPT_INS = Object.freeze({
@@ -156,7 +170,7 @@ export function buildProviderEnv({ provider, kind, sourceEnv = process.env, keep
     for (const [key, value] of Object.entries(source)) if (present(value) && !isBillingEnvKey(key)) env[key] = value;
     return env;
   }
-  const allowed = new Set([...BASELINE_KEYS, ...PROVIDER_HOME_KEYS[provider], ...optInKeys]);
+  const allowed = new Set([...BASELINE_KEYS, ...PROVIDER_HOME_KEYS[provider], ...subscriptionAuthKeys(provider, kind), ...optInKeys]);
   const refusedKeep = [...keep].filter((key) => isBillingEnvKey(key) && !optInKeys.has(key));
   if (refusedKeep.length) throw policyError(`The keep list of ${provider}/${kind} names billing variables: ${refusedKeep.join(", ")}.`, { provider, kind, variables: refusedKeep });
   for (const key of keep) allowed.add(key);
