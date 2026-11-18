@@ -35,8 +35,10 @@ export const providerOf = (built, role) => built.find(entry => entry.role === ro
 export const candidate = (adapterId, modelId, extra = {}) => ({ adapterId, modelId, utility: 1, ...extra });
 export const ledgerRun = (adapterId, modelId, status = "completed") => ({ adapterId, modelId, at: NOW - 1000, status });
 export const repeat = (count, make) => Array.from({ length: count }, make);
-export const pickFor = ({ candidates, providerCapacity, ledger = [] }) =>
-  selectDistributedModel({ role: "Builder", candidates, capacity: providerCapacity, ledger, now: NOW });
+export const pickFor = ({ candidates, providerCapacity, ledger = [], policy }) =>
+  selectDistributedModel({ role: "Builder", candidates, capacity: providerCapacity, ledger, now: NOW, ...(policy ? { policy } : {}) });
+// The S23 capacity-aware policy (opt-in: the default stays the S1 equal split until the router passes it).
+export const pickCapacity = args => pickFor({ ...args, policy: "capacity" });
 
 // Real ledger in a scratch directory outside the worktree; removed when the test ends.
 export async function ledgerWorld(t) {

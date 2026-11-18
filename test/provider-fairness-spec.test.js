@@ -5,11 +5,12 @@ import { TECHNICAL_ROLES } from "../src/global/intelligence/model-intelligence.j
 import { buildProjectStrategy } from "../src/global/team/project-strategy.js";
 import { ROLE_REGISTRY } from "../src/global/intelligence/role-registry.js";
 import { appendLaunchRecord, appendOutcomeRecord, readModelDistribution, readOutcomeRecords, readRunningLaunches } from "../src/global/team/launch-ledger.js";
-import { fairRows, fairRow, quota, team, seatCounts, providerOf, candidate, ledgerRun, repeat, pickFor, ledgerWorld, builderRun, open } from "./helpers/provider-fairness-spec-world.js";
+import { fairRows, fairRow, quota, team, seatCounts, providerOf, candidate, ledgerRun, repeat, pickFor, pickCapacity, ledgerWorld, builderRun, open } from "./helpers/provider-fairness-spec-world.js";
 
 // S23 (evidence-standard-team, T29): specification of capacity-aware provider fairness.
 // Part A pins what the code does today (characterization, must pass).
-// Part B states the desired behavior as todo cases; no file under src/ is changed in phase 1.
+// Part B states the desired behavior: cases that this surface can satisfy are real tests (T35, capacity policy of
+// model-distribution.js, opt-in with policy "capacity"); the others stay todo with the reason they cannot pass yet.
 // Sources (path:line): team balance src/global/intelligence/provider-balance.js:6-30; per-task
 // distribution src/global/intelligence/model-distribution.js:35-46; provider technical cap
 // model-intelligence.js:676,925; model role cap model-intelligence.js:1397,924.
@@ -80,7 +81,11 @@ test("S23 today: balancing never sacrifices a demanding floor (a weak high-quota
   for (const role of ["Architect", "Debugger (fix)"]) assert.equal(providerOf(built, role), "codex");
 });
 
-test("S23 today: the provider technical cap constant (3) does not bound seats here, codex holds 4 of 6 (observed, cause not investigated)", () => {
+// Root cause (T35): the cap is a soft limit. Test Runner's pool is cost-restricted to the cheap codex models, all blocked
+// by provider_cap (codex already holds Explorer, Reviewer and Architect); the wider search is disabled while quota balancing
+// is on (fullRanked is null), so assignOneRole repeats the leader with reasonKind "only-adequate-concentration"
+// (model-intelligence.js, assignOneRole). A single-provider team relies on this, so the cap can never be made hard.
+test("S23 today: the provider technical cap (3) is soft, codex holds 4 of 6 because the cost-restricted light seat repeats its blocked leader", () => {
   const many = [..."123456"].map(n => fairRow("codex", `c${n}`, 50, .01)).concat(fairRow("claude", "cl1", 49, 10), fairRow("claude", "cl2", 49, 10));
   const built = team(many, quota(80, 80));
   const technical = provider => built.filter(entry => entry.seat?.adapterId === provider && TECHNICAL_ROLES.includes(entry.role)).length;
@@ -118,65 +123,100 @@ test("S23 today: the ledger keeps attempts, failure reasons and running executio
 
 // ---- Part B: desired behavior (todo). Each body runs once; the outcome today is recorded in the task log.
 
-test("S23 desired (1): fairness is not equal seat counts or an equal split of work", { todo: true }, () => {
+test("S23 desired (1): fairness is not equal seat counts or an equal split of work", () => {
   // Team formation already gives unequal seats; the per-task split must follow capacity too.
   assert.notDeepEqual(seatCounts(team(fairRows(), quota(20, 90))), { codex: 3, claude: 3 });
-  const targets = pickFor({ candidates: [candidate("claude", "s"), candidate("codex", "g")], providerCapacity: quota(20, 90) }).targets;
+  const targets = pickCapacity({ candidates: [candidate("claude", "s"), candidate("codex", "g")], providerCapacity: quota(20, 90) }).targets;
   assert.ok(targets["claude/s"] > targets["codex/g"], JSON.stringify(targets));
 });
 
-test("S23 desired (2): no fixed percentages; realized work share tracks usable capacity", { todo: true }, () => {
+test("S23 desired (2): no fixed percentages; realized work share tracks usable capacity", () => {
   const candidates = [candidate("claude", "s"), candidate("codex", "g")];
   const ledger = [];
   for (let i = 0; i < 100; i++) {
-    const { pick } = pickFor({ candidates, providerCapacity: quota(20, 90), ledger });
+    const { pick } = pickCapacity({ candidates, providerCapacity: quota(20, 90), ledger });
     ledger.push(ledgerRun(pick.adapterId, pick.modelId));
   }
   const claude = ledger.filter(run => run.adapterId === "claude").length / ledger.length;
   assert.ok(claude > .7 && claude < .9, `claude share ${claude} (capacity share 0.82, fixed split 0.50)`);
 });
 
-test("S23 desired (3a): security and permission policy first (ineligible provider never seated, whatever its quota)", { todo: true }, () => {
+test("S23 desired (3a): security and permission policy first (ineligible provider never seated, whatever its quota)", () => {
   const built = team(fairRows(), quota(10, 90), { codex: { ok: true }, claude: { ok: false } });
   assert.equal(seatCounts(built).claude, undefined);
   const flipped = team(fairRows(), quota(90, 20), { codex: { ok: false }, claude: { ok: true } });
   assert.equal(seatCounts(flipped).codex, undefined);
 });
 
-test("S23 desired (3b): independence outranks quota, and quota outranks historical balance", { todo: true }, () => {
+test("S23 desired (3b): independence outranks quota, and quota outranks historical balance", () => {
   const built = team(fairRows(), quota(20, 90));
   assert.notEqual(providerOf(built, "Reviewer"), providerOf(built, "Builder"));
   const candidates = [candidate("codex", "g"), candidate("claude", "s")];
   const skewed = repeat(5, () => ledgerRun("claude", "s"));
-  assert.equal(pickFor({ candidates, providerCapacity: quota(10, 90), ledger: skewed }).pick.adapterId, "claude");
+  assert.equal(pickCapacity({ candidates, providerCapacity: quota(10, 90), ledger: skewed }).pick.adapterId, "claude");
 });
 
-test("S23 desired (3c): success probability and rework outrank historical balance", { todo: true }, () => {
+test("S23 desired (3c): success probability and rework outrank historical balance", () => {
   const candidates = [candidate("codex", "g", { measuredQuality: { successRate: .3 } }), candidate("claude", "s", { measuredQuality: { successRate: .95 } })];
   const skewed = repeat(5, () => ledgerRun("claude", "s"));
-  assert.equal(pickFor({ candidates, providerCapacity: quota(50, 50), ledger: skewed }).pick.adapterId, "claude");
+  assert.equal(pickCapacity({ candidates, providerCapacity: quota(50, 50), ledger: skewed }).pick.adapterId, "claude");
 });
 
-test("S23 desired (3d): availability until renewal (reset pace) outranks historical balance", { todo: true }, () => {
+test("S23 desired (3d): availability until renewal (reset pace) outranks historical balance", () => {
   const candidates = [candidate("codex", "g"), candidate("claude", "s")];
   const skewed = repeat(3, () => ledgerRun("claude", "s"));
-  assert.equal(pickFor({ candidates, providerCapacity: quota(50, 50, 1, 4), ledger: skewed }).pick.adapterId, "claude");
+  assert.equal(pickCapacity({ candidates, providerCapacity: quota(50, 50, 1, 4), ledger: skewed }).pick.adapterId, "claude");
 });
 
-test("S23 desired (3e): historical balance is only a tie-break (equal capacity and evidence, skewed history)", { todo: true }, () => {
+test("S23 desired (3e): historical balance is only a tie-break (equal capacity and evidence, skewed history)", () => {
   const candidates = [candidate("codex", "g"), candidate("claude", "s")];
   const skewed = repeat(5, () => ledgerRun("claude", "s"));
-  assert.equal(pickFor({ candidates, providerCapacity: quota(50, 50), ledger: skewed }).pick.adapterId, "codex");
+  assert.equal(pickCapacity({ candidates, providerCapacity: quota(50, 50), ledger: skewed }).pick.adapterId, "codex");
 });
 
-test("S23 desired (4a): the accounting unit is the accepted task, not pending or failed attempts", { todo: true }, () => {
+test("S23 desired (4a): the accounting unit is the accepted task, not pending or failed attempts", () => {
   const candidates = [candidate("codex", "g"), candidate("claude", "s")];
   const ledger = [ledgerRun("codex", "g"), ledgerRun("codex", "g", "pending"), ledgerRun("claude", "s")];
-  const { actuals } = pickFor({ candidates, providerCapacity: quota(50, 50), ledger });
+  const { actuals } = pickCapacity({ candidates, providerCapacity: quota(50, 50), ledger });
   assert.equal(actuals["codex/g"], .5, JSON.stringify(actuals));
 });
 
-test("S23 desired (4b): the ledger keeps consumption next to attempts, failures and running executions", { todo: true }, async t => {
+test("S23 capacity policy: an exhausted provider gets no share and no seat, and the default policy is unchanged by the option", () => {
+  const candidates = [candidate("claude", "s"), candidate("codex", "g")];
+  const exhausted = pickCapacity({ candidates, providerCapacity: quota(0, 90) });
+  assert.deepEqual(exhausted.targets, { "claude/s": 1, "codex/g": 0 });
+  assert.equal(exhausted.pick.adapterId, "claude");
+  const explicit = pickFor({ candidates, providerCapacity: quota(20, 90), policy: "equal" });
+  assert.deepEqual(explicit.targets, pickFor({ candidates, providerCapacity: quota(20, 90) }).targets);
+});
+
+test("S23 capacity policy: fairness never seats an unverified provider (unknown quota and no own evidence) while a verified one exists", () => {
+  const candidates = [candidate("claude", "s"), candidate("codex", "g")];
+  const result = pickCapacity({ candidates, providerCapacity: { claude: quota(20, 90).claude } });
+  assert.equal(result.pick.adapterId, "claude");
+  assert.equal(result.targets["codex/g"], 0);
+  assert.match(result.explanation, /codex excluded: unknown quota and no own evidence/);
+});
+
+test("S23 capacity policy: a clearly less successful candidate is never picked to balance history, and a near-equal one still rotates", () => {
+  const strong = candidate("claude", "s", { measuredQuality: { successRate: .95 } });
+  const near = candidate("codex", "g", { measuredQuality: { successRate: .9 } });
+  const skewed = repeat(5, () => ledgerRun("claude", "s"));
+  assert.equal(pickCapacity({ candidates: [near, strong], providerCapacity: quota(50, 50), ledger: skewed }).pick.adapterId, "codex");
+  const weak = candidate("codex", "g", { measuredQuality: { successRate: .5 } });
+  const dropped = pickCapacity({ candidates: [weak, strong], providerCapacity: quota(50, 50), ledger: skewed });
+  assert.equal(dropped.pick.adapterId, "claude");
+  assert.equal(dropped.targets["codex/g"], 0);
+});
+
+test("S23 desired (6): the soft provider technical cap is repaired toward another qualified provider when one exists", { todo: "needs an owner decision: the repair (tried in T35) moves two light seats of the S41 golden from claude-haiku-4-5 to gpt-6.1-sol and gpt-5.6-terra (costlier light seats), and in efficient mode breaks three pins in test/provider-balance.test.js and test/role-weighted-selection.test.js, outside this surface" }, () => {
+  const many = [..."123456"].map(n => fairRow("codex", `c${n}`, 50, .01)).concat(fairRow("claude", "cl1", 49, 10), fairRow("claude", "cl2", 49, 10));
+  const built = team(many, quota(80, 80));
+  const codex = built.filter(entry => entry.seat?.adapterId === "codex" && TECHNICAL_ROLES.includes(entry.role)).length;
+  assert.ok(codex <= 3, `codex holds ${codex} technical roles`);
+});
+
+test("S23 desired (4b): the ledger keeps consumption next to attempts, failures and running executions", { todo: "needs src/global/team/launch-ledger.js, outside the T35 surface: appendOutcomeRecord (lines 173-176) stores only status, reason, result, retry and expiresAt, so a consumption field is dropped" }, async t => {
   const { home, project, deps } = await ledgerWorld(t);
   await appendLaunchRecord(home, project, builderRun, deps);
   await appendOutcomeRecord(home, project, { ...builderRun, status: "failed", reason: "timeout", consumption: { tokens: 123 } }, deps);
