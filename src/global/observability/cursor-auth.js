@@ -56,7 +56,7 @@ export async function probeCursorAuth({
 
   let child;
   try {
-    // Launch boundary: cursor/auth-status allowlist; CURSOR_API_KEY stays cursor-agent's own documented opt-in (see provider-env.js).
+    // Launch boundary: cursor/auth-status allowlist; CURSOR_API_KEY is disabled by default and needs an explicit authorization (provider-env.js).
     child = createProviderSpawn({ provider: "cursor", kind: "auth-status", spawnImpl: spawn })("cursor-agent", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     return unknown(error?.message ?? error);

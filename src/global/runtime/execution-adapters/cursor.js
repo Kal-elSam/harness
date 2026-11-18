@@ -49,7 +49,9 @@ function buildCursorLaunch({ task, cwd, model, permissions = [], env = process.e
     command: EXECUTABLE,
     args,
     cwd,
-    // cursor-agent keeps its own documented CURSOR_API_KEY as an explicit opt-in (provider-env.js); nothing else billing survives.
+    // CURSOR_API_KEY / CURSOR_API_ENDPOINT are disabled by default (billing mode unverified): they pass only with an explicit
+    // authorization for cursor/exec (provider-env.js), which this call site does not give. The cursor-agent login session (HOME/XDG)
+    // is untouched.
     env: assertProviderEnv({ provider: "cursor", kind: "exec", env: buildProviderEnv({ provider: "cursor", kind: "exec", sourceEnv: env }) })
   };
 }

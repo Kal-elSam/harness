@@ -10,7 +10,8 @@ const PROVIDER_BINARIES = Object.freeze({
 });
 const VERSION_ARG = /^(?:--version|-V|-v|version)$/;
 const GENERIC_DENYLIST_REASON = "probeCommand also runs commands that are not provider CLIs (sysctl, git, graphify, hermes, gentle-ai); "
-  + "their environment needs cannot be enumerated, so only the billing and API-credential variables are removed.";
+  + "their environment needs cannot be enumerated, so the billing and API-credential variables and the known secrets are removed "
+  + "(GH_TOKEN, NPM_TOKEN, AWS_*, CLAUDE_CODE_OAUTH_TOKEN, ssh agent channels). Probes only read versions and status: nothing is kept.";
 
 // The launch boundary of every probe. The provider and kind come from the caller or from the command: a provider CLI
 // gets its allowlist (a version query is kind "version", any other probe is kind "probe"), a command that is not a

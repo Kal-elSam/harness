@@ -36,8 +36,8 @@ export function buildPiReviewArgs(snapshot, { model = null } = {}) {
 }
 
 /**
- * Canonical pi/review policy (provider-env.js). Pi authenticates by provider API keys by design (pay-per-token by nature), so
- * the module opts those keys in for pi review only; they are refused for every other provider.
+ * Canonical pi/review policy (provider-env.js). Pi's provider API keys are pay-per-token by nature, so they pass only with an
+ * explicit authorization for pi/review, which this builder does not give: a key in the source env is never consent.
  */
 export function buildPiCliEnv(sourceEnv = process.env) {
   return buildProviderEnv({ provider: "pi", kind: "review", sourceEnv });

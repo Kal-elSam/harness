@@ -6,7 +6,9 @@ export default createExecutionAdapter({
   id: 'gemini', label: 'Gemini', executable: 'gemini',
   capabilities: { structuredEvents: true },
   buildLaunch: ({ task, cwd, model, env = process.env }) => ({
-    // Gemini authenticates by its own API key by design: GEMINI_API_KEY / GOOGLE_API_KEY are an explicit opt-in for this launch only.
+    // Gemini's API keys are pay-per-token by nature: GEMINI_API_KEY / GOOGLE_API_KEY pass only with an explicit authorization for
+    // gemini/exec (provider-env.js), and this call site gives none, so a key in the source env is never consent. No verified OAuth
+    // modality exists in this repo for Gemini.
     command: 'gemini', args: ['--model', model, '--output-format', 'stream-json', '--prompt', task], cwd,
     env: assertProviderEnv({ provider: 'gemini', kind: 'exec', env: buildProviderEnv({ provider: 'gemini', kind: 'exec', sourceEnv: env }) }),
   }),

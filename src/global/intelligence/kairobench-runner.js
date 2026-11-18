@@ -14,7 +14,9 @@ import { readRunState } from "../runtime/run-store.js";
 import { createProviderSpawn } from "../runtime/provider-env.js";
 
 // A benchmark verification command is chosen by the task, so its environment needs cannot be enumerated: the canonical
-// denylist mode of provider-env.js applies (everything except billing variables), at the spawn itself.
+// denylist mode of provider-env.js applies (everything except billing variables and known secrets: GH_TOKEN, NPM_TOKEN, AWS_*,
+// CLAUDE_CODE_OAUTH_TOKEN, ssh agent channels, ...), at the spawn itself. A task-chosen command is untrusted input, so this
+// caller keeps no secret at all (no `keep`). See the generic trust-boundary table in provider-env.js.
 const benchSpawn = createProviderSpawn({
   provider: "generic", kind: "exec", spawnImpl: spawn,
   denylistReason: "KairoBench verification commands are chosen by the task, so an allowlist cannot enumerate their environment needs"

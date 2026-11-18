@@ -1097,27 +1097,73 @@ result safely (`describeProviderEnv`: variable names only, never values).
   Interactive provider logins keep only the display and session variables they need
   (`BROWSER`, `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_RUNTIME_DIR`,
   `DBUS_SESSION_BUS_ADDRESS`) through that same `keep` list.
-- Denylist mode ("everything except billing variables") exists only for `generic`
-  and needs a written reason. It is used for the user's own interactive host session
-  (`kairo continue`), `claude plugin` management during setup (needs git, ssh and
-  proxy variables) and user-chosen benchmark commands.
+- Denylist mode ("everything except billing variables and known secrets") exists
+  only for `generic` and needs a written reason. It is used for the user's own
+  interactive host session (`kairo continue`), `claude plugin` management during
+  setup and user-chosen benchmark commands. It strips every billing variable and
+  every secret-bearing name (see "Trust boundaries of generic commands"); a caller
+  that needs one names it in `keep`, with a reason in the code.
+- Billing credentials need consent. The provider-owned API-key variables of `pi`,
+  `gemini` and `cursor` are never passed because they exist in the environment: a
+  key found in `process.env` is not consent. They pass only with an explicit
+  authorization object `{ provider, kind, authorizedBy, reason }` given by the
+  caller, scoped to exactly that provider and kind (an authorization for `pi` /
+  `exec` admits neither `gemini` nor `pi` / `review`). `keep` and `extraEnv` cannot
+  carry them around the check. No call site passes an authorization today, so these
+  providers run without their API keys.
 
 ### Authentication contract per provider
 
 | Provider | Authentication | Variables that survive besides the baseline |
 | --- | --- | --- |
-| `claude` | subscription login only | `CLAUDE_CONFIG_DIR`; `CLAUDE_CODE_OAUTH_TOKEN` (the subscription token of `claude setup-token`) for `exec`, `auth-status`, `usage`, `probe` and `models`. No `ANTHROPIC_*`, `CLAUDE_CODE_USE_*` or cloud-routing variable. |
+| `claude` | subscription login only | `CLAUDE_CONFIG_DIR`; `CLAUDE_CODE_OAUTH_TOKEN` (the subscription token of `claude setup-token`, a secret) for `exec`, `auth-status`, `usage` and `probe` only. No `ANTHROPIC_*`, `CLAUDE_CODE_USE_*` or cloud-routing variable. |
 | `codex` | ChatGPT subscription login only | `CODEX_HOME`. No `OPENAI_*`, `AZURE_OPENAI_*`, `CODEX_API_*` or access-token variable. |
-| `cursor` | its own login, `CURSOR_API_KEY` / `CURSOR_API_ENDPOINT` as an explicit opt-in | the two variables, for `exec`, `models`, `usage`, `auth-status` and `probe` only. |
-| `opencode` | its own login, `OPENCODE_API_KEY` as an explicit opt-in | the key, for `exec`, `models`, `usage`, `auth-status` and `probe` only. |
-| `pi` | provider API keys by design (pay-per-token by nature, flagged `payPerTokenByNature`) | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `GOOGLE_API_KEY`, `GEMINI_API_KEY` for `exec` and `review` only; `PI_CODING_AGENT_DIR`. |
-| `gemini` | provider API keys by design (pay-per-token by nature, flagged `payPerTokenByNature`) | `GEMINI_API_KEY`, `GOOGLE_API_KEY` for `exec` only. |
+| `cursor` | its own login session (config home through `HOME` / `XDG_*`, macOS Keychain). `CURSOR_API_KEY` / `CURSOR_API_ENDPOINT` are disabled by default for automatic launches while their billing mode is unverified | the two variables only with an authorization for exactly `cursor` and the kind (`exec`, `models`, `usage`, `auth-status`, `probe`). `login-status`, `version` and `sandbox` never carry them. |
+| `opencode` | its own login, `OPENCODE_API_KEY` | the key, for `exec`, `models`, `usage`, `auth-status` and `probe`, as before: the same variable keys the OpenCode Go plan and OpenCode Zen (pay as you go), so its entitlement is unverified (modality `none-verified`). Pending an owner decision. |
+| `pi` | provider API keys, pay-per-token by nature (flagged `payPerTokenByNature`). No subscription or OAuth login path is verified in this repository | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `GOOGLE_API_KEY`, `GEMINI_API_KEY` only with an authorization for exactly `pi` and `exec` or `review`; `PI_CODING_AGENT_DIR` always. |
+| `gemini` | provider API keys, pay-per-token by nature. No subscription or OAuth login path is verified in this repository | `GEMINI_API_KEY`, `GOOGLE_API_KEY` only with an authorization for exactly `gemini` and `exec`; only `HOME` / `XDG_*` otherwise. |
 | `generic` | none | denylist mode only, with a written reason; every billing variable is removed. |
 
-`CLAUDE_CODE_OAUTH_TOKEN` is subscription authentication, not billing, so no
-billing pattern matches it; it is dropped for every other provider and kind of an
-allowlist launch. Moving Pi or Gemini to a subscription login would change their
-authentication method and is not decided by this policy.
+`CLAUDE_CODE_OAUTH_TOKEN` is subscription authentication, not billing, but it is
+a secret: it is kept only for the Claude kinds that talk to the subscription
+(`exec`, `auth-status`, `usage`, `probe`; not `version`, `models`, `login-status` or
+`sandbox`), and dropped for every other provider, every generic command and every
+log. A `keep` entry naming it is refused for any provider except `claude` and the
+generic host session of `kairo continue` (host `claude` only). The per-kind choice is
+inferred from the call sites; no real Claude run proved it.
+
+Each launch record (`describeProviderEnv`) carries an authentication `modality`
+next to the variable names: `subscription` (the only credential route left is the
+provider's login; it does not say the session is valid), `api-key-authorized` (an
+authorized billing key is present; the record adds `authorization` with provider,
+kind, `authorizedBy` and the variable names, never the reason or a value) or
+`none-verified` (no verified subscription route: `pi`, `gemini`, `opencode`,
+`generic`). Unverified never counts as verified. A future explicit setting plugs in
+at a call site by passing the authorization object to `createProviderSpawn`,
+`spawnProvider`, `buildProviderEnv` or `assertProviderEnv`; no user-facing setting
+exists yet.
+
+### Trust boundaries of generic commands
+
+Provider `generic` (denylist mode) runs commands whose environment cannot be
+enumerated. Each caller, what it can run and what it receives (default: every
+billing variable and every secret-bearing name is stripped: the known names such as
+`CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `NPM_TOKEN`, `AWS_*`,
+`AZURE_*`, `GOOGLE_APPLICATION_CREDENTIALS`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, and any
+name ending in `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `PRIVATE_KEY`, `ACCESS_KEY`
+or `CREDENTIALS`):
+
+| Caller | Commands it can run | Secrets kept (explicit `keep`) and why |
+| --- | --- | --- |
+| `kairo continue` (`session/continue.js`) | the user's own host session: `claude`, `codex` | `SSH_AUTH_SOCK`, `SSH_AGENT_PID` (the session runs git over ssh for the user); `CLAUDE_CODE_OAUTH_TOKEN` only when the host is `claude`. `GH_TOKEN` and `GITHUB_TOKEN` are not kept. |
+| setup router install (`team/setup-bootstrap.js`) | `claude plugin marketplace add`, `claude plugin install` | `SSH_AUTH_SOCK`, `SSH_AGENT_PID` (the plugin repository is cloned over git/ssh). Never the token: plugin management is not a model run. |
+| KairoBench (`intelligence/kairobench-runner.js`) | verification commands chosen by a benchmark task | none: a task-chosen command is untrusted input. |
+| `cli-probe.js` (not a provider binary) | `sysctl`, `git`, `graphify`, `hermes`, `gentle-ai`, `which` | none: probes only read versions and status. |
+
+Behavior change to know: a generic command no longer inherits `GH_TOKEN`,
+`GITHUB_TOKEN`, `NPM_TOKEN`, `AWS_*`, the ssh agent or the Claude subscription token
+unless the table above keeps it. A private plugin marketplace that authenticates
+through a token variable would need that variable added to the setup `keep` list.
 
 ### Limits and guarantees
 
@@ -1133,10 +1179,18 @@ authentication method and is not decided by this policy.
 - Evidence is fixture-based: fake binaries dump the environment they receive. No
   real provider was run, and the macOS Keychain path was validated only with a fake
   status command.
-- `provider-env-manifest.js` lists every file that starts a child process. The
-  inventory test fails when a new spawn site is not classified, when any entry is
-  still pending adoption, and when an adopted entry does not import
-  `provider-env.js` itself (or name the adopted boundary file that does).
+- `provider-env-manifest.js` lists every file that starts a child process, in
+  `src/`, `integrations/`, `scripts/`, `bin/`, `packages/`, `global-template/` and
+  `repo-template/` (shell scripts included). Each entry has a category:
+  provider-real, internal, external-tool or indirect-unknown (the last records how
+  far the environment reaches). The inventory test fails when a spawn site is
+  missing or has no category, when a provider-real entry is neither adopted, an
+  exception with its contract, nor pending with an owner (only the listed pending
+  entries are allowed, and they are printed), when an indirect-unknown entry has no
+  `envReach`, and when an adopted entry does not import `provider-env.js` itself
+  (or name the adopted boundary file that does). Its scanner also detects execa,
+  shelljs, `promisify(exec)`, `process.binding`, `Bun.$`, shell template tags and
+  shell wrappers that invoke provider binaries.
 
 ## Claude Code launch router plugin
 

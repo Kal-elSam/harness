@@ -20,7 +20,8 @@ export const CLAUDE_AUTH_ERRORS = Object.freeze({
 
 // The environment of every Claude process comes from the canonical provider environment policy (provider-env.js): subscription
 // login only, so no API key, token, base URL or cloud-routing variable survives, while HOME, PATH, proxies, certificates, XDG_*
-// and CLAUDE_CONFIG_DIR do. The final assertion also runs at the process boundary (createProviderSpawn).
+// and CLAUDE_CONFIG_DIR do. CLAUDE_CODE_OAUTH_TOKEN (a secret) is kept only for exec, auth-status, usage and probe, never for
+// version, models, login-status or sandbox. The final assertion also runs at the process boundary (createProviderSpawn).
 function buildClaudeEnv(sourceEnv, kind) {
   const env = buildProviderEnv({ provider: "claude", kind, sourceEnv });
   assertProviderEnv({ provider: "claude", kind, env });

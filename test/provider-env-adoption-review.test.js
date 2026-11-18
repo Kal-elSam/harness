@@ -147,14 +147,13 @@ test("review-codex: a valid environment without API keys launches and finishes",
   assertPolicy(readDump(world, "codex"), world, { homeKey: "CODEX_HOME", label: "review-codex clean" });
 });
 
-test("review-pi: pi keeps only its own provider keys (pay-per-token by nature), every other billing family is stripped", async (t) => {
+test("review-pi: no pi provider key (pay-per-token by nature) is passed without an explicit authorization, every billing family is stripped", async (t) => {
   const world = makeWorld(t);
   fakeBin(world, "pi", { reply: piAgentJsonl(EMPTY_FINDINGS), readStdin: true });
   const result = await runPiReview({ snapshot: reviewSnapshot(world), env: sourceEnv(world), buildPatch: async () => "" });
   assert.deepEqual(result.findings, []);
-  assertPolicy(readDump(world, "pi"), world, {
-    own: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GOOGLE_API_KEY", "GEMINI_API_KEY"], label: "review-pi"
-  });
+  // A key in the caller's environment is never consent: review-pi passes no authorization, so pi review runs without its keys.
+  assertPolicy(readDump(world, "pi"), world, { own: [], label: "review-pi" });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -253,12 +252,12 @@ test("quick-ask codex: subscription login only", async (t) => {
   assertPolicy(readDump(world, "codex"), world, { homeKey: "CODEX_HOME", label: "quick-ask codex" });
 });
 
-test("quick-ask cursor: only cursor's own documented auth variables survive", async (t) => {
+test("quick-ask cursor: CURSOR_API_KEY and CURSOR_API_ENDPOINT are disabled by default, the login session variables survive", async (t) => {
   const world = makeWorld(t);
   fakeBin(world, "cursor-agent", { reply: JSON.stringify({ result: "answer" }) });
   const result = await askProvider({ provider: "cursor", question: "q", cwd: world.cwd, sourceEnv: sourceEnv(world), timeoutMs: 10_000 });
   assert.equal(result.status, "answered", result.error ?? "");
-  assertPolicy(readDump(world, "cursor-agent"), world, { own: ["CURSOR_API_KEY", "CURSOR_API_ENDPOINT"], label: "quick-ask cursor" });
+  assertPolicy(readDump(world, "cursor-agent"), world, { own: [], label: "quick-ask cursor" });
 });
 
 for (const provider of ["opencode-go", "opencode-zen"]) {
@@ -320,7 +319,7 @@ function filesContaining(root, needle) {
 for (const [adapterId, options] of [
   ["claude", { homeKey: "CLAUDE_CONFIG_DIR" }],
   ["codex", { homeKey: "CODEX_HOME" }],
-  ["cursor", { own: ["CURSOR_API_KEY", "CURSOR_API_ENDPOINT"] }],
+  ["cursor", { own: [] }],
   ["opencode-go", { own: ["OPENCODE_API_KEY"] }]
 ]) {
   test(`role-aptitude-invoke ${adapterId}: the spawned child gets the canonical policy environment and no evidence file holds a canary`, async (t) => {
@@ -566,7 +565,9 @@ test("kairobench-runner: a verification command runs in denylist mode, so billin
     const res = await runKairoBenchTask(task, { adapterId: "x", model: "m", runTask: async () => ({}) });
     process.stdout.write(JSON.stringify({ success: res.success }));
   `;
-  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env: sourceEnv(world), encoding: "utf8" });
+  const secrets = Object.fromEntries(["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "SSH_AGENT_PID"]
+    .map((key) => [key, canaryValue(key)]));
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env: sourceEnv(world, secrets), encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(JSON.parse(run.stdout).success, true);
   const seen = {};
@@ -577,6 +578,10 @@ test("kairobench-runner: a verification command runs in denylist mode, so billin
   for (const key of BILLING_CANARIES) assert.equal(seen[key], undefined, `${key} leaked into the benchmark command`);
   assert.equal(seen.HOME, world.home);
   assert.equal(seen[UNEXPECTED], "inherited", "denylist mode keeps non-billing variables on purpose");
+  // A command chosen by the task is untrusted input: no secret that is not billing reaches it either, and nothing is kept.
+  for (const key of ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "SSH_AGENT_PID"]) {
+    assert.equal(seen[key], undefined, `${key} leaked into the benchmark command`);
+  }
   assertNoCanary({ stdout: run.stdout, stderr: run.stderr }, "kairobench output");
 });
 

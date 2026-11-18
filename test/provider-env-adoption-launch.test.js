@@ -33,13 +33,11 @@ const BILLING_FAMILIES = Object.freeze([
   "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
   "GOOGLE_GENERATIVE_AI_API_KEY", "OPENROUTER_API_KEY", "CURSOR_API_KEY", "CURSOR_API_ENDPOINT", "OPENCODE_API_KEY"
 ]);
-// The provider's own documented key, kept only for that provider's own launch (see provider-env.js).
+// The provider's own key that survives with no authorization (see provider-env.js). cursor, pi and gemini keys are billing
+// credentials that need an explicit authorization no call site gives, so they never reach a child; opencode is kept as before
+// (the key of the Go plan and of Zen share one name, the owner decision did not cover it).
 const OWN_KEYS = Object.freeze({
-  claude: [], codex: [],
-  cursor: ["CURSOR_API_KEY", "CURSOR_API_ENDPOINT"],
-  opencode: ["OPENCODE_API_KEY"],
-  pi: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GOOGLE_API_KEY", "GEMINI_API_KEY"],
-  gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+  claude: [], codex: [], cursor: [], opencode: ["OPENCODE_API_KEY"], pi: [], gemini: []
 });
 const BINARY = { claude: "claude", codex: "codex", cursor: "cursor-agent", opencode: "opencode", pi: "pi", gemini: "gemini" };
 const chatgptStore = { auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: { access_token: "a-token", refresh_token: "r-token" } };
@@ -111,7 +109,7 @@ function assertProviderEnvShape(env, provider, f) {
 
 // 1. kairo team exec end to end, every provider.
 for (const provider of Object.keys(BINARY)) {
-  test(`team exec ${provider}: billing keys never reach the child, own key and login variables do, nothing leaks`, async (t) => {
+  test(`team exec ${provider}: billing keys never reach the child (opencode keeps its key as before), login variables do, nothing leaks`, async (t) => {
     const f = await fixture(t);
     assert.equal(await runTeamExecCli({ provider, model: "model-x", cwd: f.root }, f.deps), 0, f.errors.join(""));
     assertProviderEnvShape(await readDump(f, provider), provider, f);
@@ -166,7 +164,7 @@ test("superviseChild strips a billing canary from a raw env at the spawn boundar
   assert.equal(raw.ANTHROPIC_API_KEY, canaryValue("ANTHROPIC_API_KEY"), "the caller's env object must not be mutated");
 });
 
-test("superviseChild keeps a provider's own key for its own launch only", async (t) => {
+test("superviseChild strips cursor's own key too: it needs an explicit authorization no call site gives", async (t) => {
   const f = await fixture(t);
   const { spawn } = await import("node:child_process");
   await superviseChild({ spawn, provider: "cursor", command: join(f.bin, "cursor-agent"), args: [],
@@ -263,22 +261,47 @@ for (const provider of ["claude", "codex", "cursor", "opencode", "pi"]) {
   });
 }
 
-// 5. kairo continue: the interactive host session is created without any billing variable.
-test("kairo continue launches the host session without billing variables (user shell variables kept)", async (t) => {
+// 5. kairo continue: the interactive host session is created without any billing variable and without secrets that are not its own.
+async function continueFixture(t, host) {
   const f = await fixture(t);
   let seen = null;
   await mkdir(join(f.root, "odd", "tasks"), { recursive: true });
   await writeFile(join(f.root, "odd", "tasks", "demo.md"), "# Demo\nBranch: `feat/demo`\n\n## Tasks\n- [ ] T1 first\n");
-  const deps = { homeDir: f.root, env: { ...f.env, EDITOR: "vim" }, now: () => new Date(), isTTY: true, stdout: () => {}, stderr: (x) => f.errors.push(x),
+  const env = { ...f.env, EDITOR: "vim", GH_TOKEN: canaryValue("GH_TOKEN"), NPM_TOKEN: canaryValue("NPM_TOKEN"), AWS_SECRET_ACCESS_KEY: canaryValue("AWS"),
+    GITHUB_TOKEN: canaryValue("GITHUB_TOKEN"), SSH_AUTH_SOCK: join(f.root, "agent.sock"), SSH_AGENT_PID: "4242" };
+  const deps = { homeDir: f.root, env, now: () => new Date(), isTTY: true, stdout: () => {}, stderr: (x) => f.errors.push(x),
     git: (args) => (args[0] === "rev-parse" && args[1] === "--show-toplevel" ? f.root : args[0] === "rev-parse" && args[1] === "--abbrev-ref" ? "feat/demo" : (() => { throw new Error("git"); })()),
     engram: () => ({ status: 0 }),
     spawn: (command, args, options) => { seen = { command, options }; return { status: 0 }; } };
-  assert.equal(runContinue({ host: "claude", cwd: f.root }, deps), 0, f.errors.join(""));
+  assert.equal(runContinue({ host, cwd: f.root }, deps), 0, f.errors.join(""));
   assert.ok(seen, "the host was not launched");
+  return { f, seen, env };
+}
+
+test("kairo continue launches the host session without billing variables (user shell variables kept)", async (t) => {
+  const { f, seen } = await continueFixture(t, "claude");
   for (const key of BILLING_FAMILIES) assert.equal(seen.options.env[key], undefined, key);
   assert.equal(seen.options.env.EDITOR, "vim");
   assert.equal(seen.options.env.HOME, f.home);
   assert.equal(seen.options.stdio, "inherit");
+  assert.ok(!f.errors.join("").includes(CANARY));
+});
+
+test("kairo continue host claude: the subscription token and the ssh agent are kept, other secrets are stripped", async (t) => {
+  const { f, seen, env } = await continueFixture(t, "claude");
+  assert.equal(seen.options.env.CLAUDE_CODE_OAUTH_TOKEN, canaryValue("CLAUDE_CODE_OAUTH_TOKEN"), "a Claude host session may be authenticated by it");
+  assert.equal(seen.options.env.SSH_AUTH_SOCK, env.SSH_AUTH_SOCK);
+  assert.equal(seen.options.env.SSH_AGENT_PID, "4242");
+  for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN", "AWS_SECRET_ACCESS_KEY"]) assert.equal(seen.options.env[key], undefined, key);
+  assert.ok(!f.errors.join("").includes(CANARY));
+});
+
+test("kairo continue host codex: the Claude subscription token never reaches it, the ssh agent is kept", async (t) => {
+  const { f, seen, env } = await continueFixture(t, "codex");
+  assert.equal(seen.command, "codex");
+  assert.equal(seen.options.env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+  assert.equal(seen.options.env.SSH_AUTH_SOCK, env.SSH_AUTH_SOCK);
+  for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN", "AWS_SECRET_ACCESS_KEY"]) assert.equal(seen.options.env[key], undefined, key);
   assert.ok(!f.errors.join("").includes(CANARY));
 });
 
@@ -313,10 +336,12 @@ test("claude auth check hands runBoundedProcess a claude auth-status env: subscr
 // 7. kairo setup installs the router plugin through the claude CLI: a plugin-management command, billing variables removed.
 test("kairo setup router install runs claude without billing variables (user git and proxy variables kept)", async (t) => {
   const f = await fixture(t);
-  const env = { ...f.env, GIT_SSH_COMMAND: "ssh -F /dev/null", SSH_AUTH_SOCK: join(f.root, "agent.sock") };
+  const env = { ...f.env, GIT_SSH_COMMAND: "ssh -F /dev/null", SSH_AUTH_SOCK: join(f.root, "agent.sock"), GH_TOKEN: canaryValue("GH_TOKEN"), NPM_TOKEN: canaryValue("NPM_TOKEN") };
   assert.equal(await installRouter({ homeDir: f.home, cwd: f.root, env }), "installed");
   const seen = await readDump(f, "claude");
   for (const key of BILLING_FAMILIES) assert.equal(seen[key], undefined, key);
+  // plugin management is not a model run: the Claude subscription token and unrelated secrets stay out, the ssh agent is explicit
+  for (const key of ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "NPM_TOKEN"]) assert.equal(seen[key], undefined, key);
   assert.equal(seen.GIT_SSH_COMMAND, "ssh -F /dev/null");
   assert.equal(seen.SSH_AUTH_SOCK, join(f.root, "agent.sock"));
   assert.equal(seen.HTTPS_PROXY, "http://proxy.invalid:3128");

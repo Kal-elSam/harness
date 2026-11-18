@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   PROVIDER_ENV_PROVIDERS, PROVIDER_ENV_KINDS, BILLING_ENV_KEYS, ProviderEnvPolicyError,
-  isBillingEnvKey, buildProviderEnv, assertProviderEnv, describeProviderEnv, providerEnvPolicy,
+  isBillingEnvKey, isSecretEnvKey, buildProviderEnv, assertProviderEnv, describeProviderEnv, providerEnvPolicy,
   createProviderSpawn, createProviderSpawnSync, spawnProvider, spawnProviderSync
 } from "../src/global/runtime/provider-env.js";
 import {
@@ -27,14 +27,21 @@ const NEEDED = {
   XDG_CONFIG_HOME: "/home/someone/.config", XDG_DATA_HOME: "/home/someone/.local/share", XDG_CACHE_HOME: "/home/someone/.cache"
 };
 const PROVIDER_HOME = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", pi: "PI_CODING_AGENT_DIR" };
-// Provider -> kinds in which its own API-credential variables are a documented, explicit opt-in.
-const OPT_IN = {
-  cursor: { keys: ["CURSOR_API_KEY"], kinds: ["exec", "models", "usage", "auth-status", "probe"] },
-  opencode: { keys: ["OPENCODE_API_KEY"], kinds: ["exec", "models", "usage", "auth-status", "probe"] },
-  pi: { keys: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GOOGLE_API_KEY", "GEMINI_API_KEY"], kinds: ["exec", "review"] },
-  gemini: { keys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"], kinds: ["exec"] }
+// Provider -> kinds in which its own API-credential variables could ever be carried, and whether that needs consent.
+// "required": stripped unless an authorization scoped to exactly that provider and kind is given (cursor, pi, gemini).
+// "not-required": kept as before because the owner decision did not cover it (opencode: Go plan key and Zen PAYG key share the name).
+const BILLING = {
+  cursor: { keys: ["CURSOR_API_KEY", "CURSOR_API_ENDPOINT"], kinds: ["exec", "models", "usage", "auth-status", "probe"], consent: "required" },
+  opencode: { keys: ["OPENCODE_API_KEY"], kinds: ["exec", "models", "usage", "auth-status", "probe"], consent: "not-required" },
+  pi: { keys: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GOOGLE_API_KEY", "GEMINI_API_KEY"], kinds: ["exec", "review"], consent: "required" },
+  gemini: { keys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"], kinds: ["exec"], consent: "required" }
 };
-const optedIn = (provider, kind) => (OPT_IN[provider]?.kinds.includes(kind) ? OPT_IN[provider].keys : []);
+const billingKeys = (provider, kind) => (BILLING[provider]?.kinds.includes(kind) ? BILLING[provider].keys : []);
+// Without any authorization only the consent-free provider keys survive.
+const optedIn = (provider, kind) => (BILLING[provider]?.consent === "not-required" ? billingKeys(provider, kind) : []);
+const authFor = (provider, kind) => ({ provider, kind, authorizedBy: "owner-test", reason: "controlled test" });
+const ALL_PROVIDERS = ["claude", "codex", "opencode", "pi", "cursor", "gemini", "generic"];
+const ALL_KINDS = ["exec", "review", "usage", "models", "auth-status", "login-status", "sandbox", "probe", "version"];
 const mixedEnv = () => ({
   ...NEEDED,
   ...Object.fromEntries(BILLING_SAMPLE.map((key) => [key, CANARY])),
@@ -91,7 +98,8 @@ for (const provider of ["claude", "codex", "opencode", "pi", "cursor", "gemini",
 
 // CLAUDE_CODE_OAUTH_TOKEN comes from `claude setup-token`: a subscription credential of the official headless login, not billing.
 const OAUTH = "CLAUDE_CODE_OAUTH_TOKEN";
-const OAUTH_KINDS = ["exec", "auth-status", "usage", "probe", "models"];
+// Kept only for the Claude kinds that talk to the subscription. models, version, login-status and sandbox never carry it.
+const OAUTH_KINDS = ["exec", "auth-status", "usage", "probe"];
 for (const provider of ["claude", "codex", "opencode", "pi", "cursor", "gemini"]) {
   for (const kind of ["exec", "review", "usage", "models", "auth-status", "login-status", "sandbox", "probe", "version"]) {
     test(`${OAUTH} ${provider}/${kind}: kept only for Claude subscription kinds, never printed`, () => {
@@ -174,9 +182,11 @@ test("assertProviderEnv throws with variable names only, never values", () => {
       return true;
     });
   }
-  // A provider's own opt-in is accepted only for that provider and kind.
-  assert.doesNotThrow(() => assertProviderEnv({ provider: "cursor", kind: "exec", env: { CURSOR_API_KEY: CANARY } }));
-  assert.throws(() => assertProviderEnv({ provider: "codex", kind: "exec", env: { CURSOR_API_KEY: CANARY } }), ProviderEnvPolicyError);
+  // A provider's own key is accepted only with an authorization for exactly that provider and kind (or, for opencode, as before).
+  assert.throws(() => assertProviderEnv({ provider: "cursor", kind: "exec", env: { CURSOR_API_KEY: CANARY } }), ProviderEnvPolicyError);
+  assert.doesNotThrow(() => assertProviderEnv({ provider: "cursor", kind: "exec", env: { CURSOR_API_KEY: CANARY }, authorization: authFor("cursor", "exec") }));
+  assert.doesNotThrow(() => assertProviderEnv({ provider: "opencode", kind: "exec", env: { OPENCODE_API_KEY: CANARY } }));
+  assert.throws(() => assertProviderEnv({ provider: "codex", kind: "exec", env: { CURSOR_API_KEY: CANARY }, authorization: authFor("cursor", "exec") }), ProviderEnvPolicyError);
 });
 
 test("unknown provider or kind fails explicitly", () => {
@@ -195,14 +205,16 @@ test("denylist mode exists only for generic and only with a stated reason", () =
   assert.equal(providerEnvPolicy("generic", "probe", { denylistReason: "r" }).mode, "denylist");
 });
 
-test("policy description is names-only and flags pay-per-token-by-nature opt-ins", () => {
+test("policy description is names-only and flags pay-per-token-by-nature keys that need authorization", () => {
   const pi = providerEnvPolicy("pi", "review");
   assert.equal(pi.payPerTokenByNature, true);
+  assert.equal(pi.authorizationRequired, true);
+  assert.equal(pi.authorized, false);
   assert.ok(pi.optIn.includes("OPENAI_API_KEY"));
   assert.deepEqual(providerEnvPolicy("codex", "exec").optIn, []);
   assert.equal(providerEnvPolicy("codex", "exec").payPerTokenByNature, false);
   const record = describeProviderEnv({ provider: "codex", kind: "exec", env: { PATH: "/bin", CODEX_HOME: CANARY } });
-  assert.deepEqual(record, { provider: "codex", kind: "exec", mode: "allowlist", variables: ["CODEX_HOME", "PATH"] });
+  assert.deepEqual(record, { provider: "codex", kind: "exec", mode: "allowlist", modality: "subscription", variables: ["CODEX_HOME", "PATH"] });
   assert.doesNotMatch(JSON.stringify(record), new RegExp(CANARY));
 });
 
@@ -274,6 +286,227 @@ test("fake binary end to end: minimal env, canary absent from stdout, stderr, er
   } catch (error) { thrown = error; }
   assert.ok(thrown instanceof ProviderEnvPolicyError);
   assert.doesNotMatch(`${thrown.message}${thrown.stack}`, new RegExp(CANARY));
+});
+
+// ---- P1-C closure part C: consent model, modality, secrets and generic trust boundary ----
+
+const GATED = ["pi", "gemini", "cursor"];
+const KEYS_ENV = () => ({ ...NEEDED, ...Object.fromEntries(BILLING_SAMPLE.map((key) => [key, CANARY])) });
+
+for (const provider of ALL_PROVIDERS) {
+  for (const kind of ALL_KINDS) {
+    test(`consent ${provider}/${kind}: a key in the source env is never consent, an exact authorization is`, () => {
+      const source = KEYS_ENV();
+      // 1. no authorization: only the consent-free keys (opencode) can survive.
+      const without = buildProviderEnv({ provider, kind, sourceEnv: source });
+      for (const key of BILLING_SAMPLE) assert.equal(Object.hasOwn(without, key), optedIn(provider, kind).includes(key), `${provider}/${kind} ${key} without authorization`);
+      // 2. an authorization for exactly this provider and kind admits only that provider's own keys for that kind.
+      const authorized = buildProviderEnv({ provider, kind, sourceEnv: source, authorization: authFor(provider, kind) });
+      const expected = billingKeys(provider, kind);
+      for (const key of BILLING_SAMPLE) assert.equal(Object.hasOwn(authorized, key), expected.includes(key), `${provider}/${kind} ${key} with authorization`);
+      assert.doesNotThrow(() => assertProviderEnv({ provider, kind, env: authorized, authorization: authFor(provider, kind) }));
+      // 3. the authorized env is refused when asserted without the authorization (the boundary re-checks consent).
+      if (GATED.includes(provider) && expected.length) {
+        assert.throws(() => assertProviderEnv({ provider, kind, env: authorized }), ProviderEnvPolicyError, `${provider}/${kind} assert without authorization`);
+      }
+    });
+  }
+}
+
+test("authorization scope isolation: provider and kind must both match exactly", () => {
+  const source = KEYS_ENV();
+  const keysOf = (env) => Object.keys(env).filter(isBillingEnvKey).sort();
+  // pi/exec never admits pi/review, gemini or cursor
+  for (const [provider, kind] of [["pi", "review"], ["gemini", "exec"], ["cursor", "exec"], ["pi", "usage"], ["codex", "exec"], ["claude", "exec"], ["generic", "exec"]]) {
+    assert.deepEqual(keysOf(buildProviderEnv({ provider, kind, sourceEnv: source, authorization: authFor("pi", "exec") })), optedIn(provider, kind).slice().sort(), `${provider}/${kind}`);
+  }
+  assert.deepEqual(keysOf(buildProviderEnv({ provider: "pi", kind: "exec", sourceEnv: source, authorization: authFor("pi", "exec") })), [...BILLING.pi.keys].sort());
+  // gemini/exec never admits pi keys that gemini does not own, and cursor never admits gemini keys
+  assert.deepEqual(keysOf(buildProviderEnv({ provider: "gemini", kind: "exec", sourceEnv: source, authorization: authFor("gemini", "exec") })), [...BILLING.gemini.keys].sort());
+  // an authorization names no wildcard: "*" and an empty scope admit nothing
+  for (const bad of [{ provider: "*", kind: "exec" }, { provider: "pi", kind: "*" }]) {
+    assert.deepEqual(keysOf(buildProviderEnv({ provider: "pi", kind: "exec", sourceEnv: source, authorization: { ...bad, authorizedBy: "o", reason: "r" } })), []);
+  }
+  // an authorization never admits a codex or claude billing route
+  for (const provider of ["codex", "claude"]) {
+    assert.deepEqual(keysOf(buildProviderEnv({ provider, kind: "exec", sourceEnv: source, authorization: authFor(provider, "exec") })), []);
+  }
+});
+
+test("a malformed authorization is refused with names only, never read as consent", () => {
+  for (const bad of [{}, { provider: "pi", kind: "exec" }, { provider: "pi", kind: "exec", authorizedBy: "", reason: "r" },
+    { provider: "pi", kind: "exec", authorizedBy: "o", reason: " " }, { provider: "pi", kind: "exec", authorizedBy: 7, reason: "r" }, "pi/exec", ["pi"]]) {
+    assert.throws(() => buildProviderEnv({ provider: "pi", kind: "exec", sourceEnv: KEYS_ENV(), authorization: bad }), (error) => {
+      assert.ok(error instanceof ProviderEnvPolicyError);
+      assert.equal(error.code, "provider_env_authorization_invalid");
+      assert.doesNotMatch(`${error.message}${JSON.stringify(error)}`, new RegExp(CANARY));
+      return true;
+    });
+    assert.throws(() => createProviderSpawn({ provider: "pi", kind: "exec", authorization: bad }), ProviderEnvPolicyError);
+  }
+});
+
+test("keep and extraEnv cannot bypass consent for a gated provider", () => {
+  for (const provider of GATED) {
+    const kind = BILLING[provider].kinds[0];
+    const key = BILLING[provider].keys[0];
+    assert.throws(() => buildProviderEnv({ provider, kind, sourceEnv: { [key]: CANARY }, keep: [key] }), ProviderEnvPolicyError, `${provider} keep`);
+    const spawn = createProviderSpawn({ provider, kind, spawnImpl: () => { throw new Error("must not start"); }, extraEnv: { [key]: CANARY } });
+    assert.throws(() => spawn("x", [], { env: { PATH: "/bin" } }), ProviderEnvPolicyError, `${provider} extraEnv`);
+    // with the exact authorization both are legitimate
+    assert.equal(buildProviderEnv({ provider, kind, sourceEnv: { [key]: CANARY }, keep: [key], authorization: authFor(provider, kind) })[key], CANARY);
+  }
+});
+
+test("the authorization use is recorded with names only: provider, kind, authorizedBy and variable names", () => {
+  const records = [];
+  const calls = [];
+  const spawn = createProviderSpawn({
+    provider: "gemini", kind: "exec", spawnImpl: (c, a, o) => { calls.push(o.env); return {}; },
+    authorization: { provider: "gemini", kind: "exec", authorizedBy: "owner-test", reason: `reason text ${CANARY}-reason` },
+    onRecord: (record) => records.push(record)
+  });
+  spawn("gemini", [], { env: { ...NEEDED, GEMINI_API_KEY: CANARY, GOOGLE_API_KEY: CANARY, OPENAI_API_KEY: CANARY } });
+  assert.equal(calls[0].GEMINI_API_KEY, CANARY);
+  assert.equal(Object.hasOwn(calls[0], "OPENAI_API_KEY"), false);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].modality, "api-key-authorized");
+  assert.deepEqual(records[0].authorization, { provider: "gemini", kind: "exec", authorizedBy: "owner-test", variables: ["GEMINI_API_KEY", "GOOGLE_API_KEY"] });
+  assert.doesNotMatch(JSON.stringify(records), new RegExp(CANARY), "neither a value nor the reason text is recorded");
+  // authorization given but no key present: not "used", modality stays unverified
+  const quiet = [];
+  createProviderSpawn({ provider: "gemini", kind: "exec", spawnImpl: () => ({}), authorization: authFor("gemini", "exec"), onRecord: (r) => quiet.push(r) })("gemini", [], { env: NEEDED });
+  assert.equal(quiet[0].modality, "none-verified");
+  assert.equal(Object.hasOwn(quiet[0], "authorization"), false);
+  // a record without authorization never mentions one, even when the env held keys
+  const none = [];
+  createProviderSpawn({ provider: "pi", kind: "exec", spawnImpl: () => ({}), onRecord: (r) => none.push(r) })("pi", [], { env: { ...NEEDED, OPENAI_API_KEY: CANARY } });
+  assert.equal(none[0].modality, "none-verified");
+  assert.equal(Object.hasOwn(none[0], "authorization"), false);
+  assert.deepEqual(none[0].variables.filter(isBillingEnvKey), []);
+});
+
+test("modality is metadata of the route: subscription, api-key-authorized or none-verified, unverified never subscription", () => {
+  const modality = (provider, kind = "exec", authorization) => describeProviderEnv({ provider, kind, env: buildProviderEnv({ provider, kind, sourceEnv: KEYS_ENV(), authorization }), authorization }).modality;
+  assert.equal(modality("claude"), "subscription");
+  assert.equal(modality("codex"), "subscription");
+  assert.equal(modality("cursor"), "subscription");
+  assert.equal(modality("pi"), "none-verified");
+  assert.equal(modality("gemini"), "none-verified");
+  assert.equal(modality("opencode"), "none-verified");
+  assert.equal(modality("generic"), "none-verified");
+  assert.equal(modality("pi", "exec", authFor("pi", "exec")), "api-key-authorized");
+  assert.equal(modality("cursor", "exec", authFor("cursor", "exec")), "api-key-authorized");
+  // an authorization for another scope does not change the modality
+  assert.equal(modality("gemini", "exec", authFor("pi", "exec")), "none-verified");
+  assert.equal(providerEnvPolicy("pi", "exec").modality, "none-verified");
+  assert.equal(providerEnvPolicy("pi", "exec", { authorization: authFor("pi", "exec") }).modality, "api-key-authorized");
+});
+
+test("cursor: keys disabled by default for every automatic kind while the login session variables survive", () => {
+  const source = { ...NEEDED, CURSOR_API_KEY: CANARY, CURSOR_API_ENDPOINT: "https://example.invalid", PI_CODING_AGENT_DIR: "/p" };
+  for (const kind of ["exec", "models", "usage", "auth-status", "probe", "login-status", "version", "sandbox"]) {
+    const env = buildProviderEnv({ provider: "cursor", kind, sourceEnv: source });
+    assert.equal(Object.hasOwn(env, "CURSOR_API_KEY"), false, `cursor/${kind} key`);
+    assert.equal(Object.hasOwn(env, "CURSOR_API_ENDPOINT"), false, `cursor/${kind} endpoint`);
+    assert.equal(env.HOME, NEEDED.HOME, `cursor/${kind} HOME (the login session lives in the cursor-agent config home and Keychain)`);
+    assert.equal(env.XDG_CONFIG_HOME, NEEDED.XDG_CONFIG_HOME);
+    assert.equal(env.XDG_DATA_HOME, NEEDED.XDG_DATA_HOME);
+    assert.equal(env.XDG_CACHE_HOME, NEEDED.XDG_CACHE_HOME);
+    assert.equal(Object.hasOwn(env, "PI_CODING_AGENT_DIR"), false);
+    assert.doesNotThrow(() => assertProviderEnv({ provider: "cursor", kind, env }));
+  }
+  assert.equal(buildProviderEnv({ provider: "cursor", kind: "probe", sourceEnv: source, authorization: authFor("cursor", "probe") }).CURSOR_API_KEY, CANARY);
+});
+
+test("pi and gemini keep only HOME/XDG and the Pi config home as login-related variables (no OAuth modality is verified)", () => {
+  const source = { ...NEEDED, PI_CODING_AGENT_DIR: "/pi", GEMINI_CLI_HOME: "/g", GOOGLE_APPLICATION_CREDENTIALS: "/cred.json", GOOGLE_CLOUD_PROJECT: "p" };
+  const pi = buildProviderEnv({ provider: "pi", kind: "exec", sourceEnv: source });
+  assert.equal(pi.PI_CODING_AGENT_DIR, "/pi");
+  assert.equal(pi.HOME, NEEDED.HOME);
+  const gemini = buildProviderEnv({ provider: "gemini", kind: "exec", sourceEnv: source });
+  assert.equal(gemini.HOME, NEEDED.HOME);
+  for (const env of [pi, gemini]) {
+    for (const key of ["GEMINI_CLI_HOME", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT"]) assert.equal(Object.hasOwn(env, key), false, `${key} is not invented as a login variable`);
+  }
+  assert.equal(Object.hasOwn(gemini, "PI_CODING_AGENT_DIR"), false);
+});
+
+// CLAUDE_CODE_OAUTH_TOKEN is a secret even though it is a subscription credential, not billing.
+test("token matrix: kept only for claude exec, auth-status, usage and probe", () => {
+  for (const provider of ALL_PROVIDERS) {
+    for (const kind of ALL_KINDS) {
+      const env = buildProviderEnv({ provider, kind, sourceEnv: { ...NEEDED, [OAUTH]: CANARY } });
+      assert.equal(Object.hasOwn(env, OAUTH), provider === "claude" && OAUTH_KINDS.includes(kind), `${provider}/${kind}`);
+    }
+  }
+  for (const kind of ["version", "models", "login-status", "sandbox", "review"]) {
+    assert.equal(Object.hasOwn(buildProviderEnv({ provider: "claude", kind, sourceEnv: { [OAUTH]: CANARY } }), OAUTH), false, `claude/${kind}`);
+  }
+});
+
+test("token never reaches generic denylist commands, pi, gemini or codex, even through keep (except the claude host session)", () => {
+  const source = { PATH: "/bin", [OAUTH]: CANARY };
+  assert.equal(Object.hasOwn(buildProviderEnv({ provider: "generic", kind: "exec", sourceEnv: source, denylistReason: "r" }), OAUTH), false);
+  assert.equal(Object.hasOwn(buildProviderEnv({ provider: "generic", kind: "probe", sourceEnv: source, denylistReason: "r" }), OAUTH), false);
+  for (const provider of ["pi", "gemini", "codex", "cursor", "opencode"]) {
+    assert.throws(() => buildProviderEnv({ provider, kind: "exec", sourceEnv: source, keep: [OAUTH] }), (error) => {
+      assert.ok(error instanceof ProviderEnvPolicyError);
+      assert.doesNotMatch(`${error.message}${JSON.stringify(error)}`, new RegExp(CANARY));
+      assert.deepEqual([...error.variables], [OAUTH]);
+      return true;
+    }, provider);
+  }
+  // a generic host session of the claude CLI names it explicitly (continue.js, host claude only)
+  assert.equal(buildProviderEnv({ provider: "generic", kind: "exec", sourceEnv: source, denylistReason: "r", keep: [OAUTH] })[OAUTH], CANARY);
+});
+
+test("generic denylist strips billing and every known secret-bearing name; keep is explicit and never covers billing", () => {
+  const secrets = {
+    GH_TOKEN: CANARY, GITHUB_TOKEN: CANARY, NPM_TOKEN: CANARY, NODE_AUTH_TOKEN: CANARY, AWS_ACCESS_KEY_ID: CANARY, AWS_SECRET_ACCESS_KEY: CANARY,
+    AWS_SESSION_TOKEN: CANARY, AZURE_CLIENT_SECRET: CANARY, GOOGLE_APPLICATION_CREDENTIALS: "/cred.json", HF_TOKEN: CANARY,
+    SSH_AUTH_SOCK: "/agent.sock", SSH_AGENT_PID: "42", [OAUTH]: CANARY, DEPLOY_PASSWORD: CANARY, STRIPE_SECRET_KEY: CANARY, MY_SERVICE_API_KEY: CANARY,
+    SOME_PRIVATE_KEY: CANARY
+  };
+  const harmless = { PATH: "/bin", HOME: "/h", EDITOR: "nvim", GIT_SSH_COMMAND: "ssh -F /dev/null", GIT_AUTHOR_NAME: "n", TOKENIZERS_PARALLELISM: "false", ODD_VAR: "kept" };
+  const source = { ...harmless, ...secrets, ...Object.fromEntries(BILLING_SAMPLE.map((key) => [key, CANARY])) };
+  const env = buildProviderEnv({ provider: "generic", kind: "exec", sourceEnv: source, denylistReason: "reason" });
+  assert.deepEqual(env, harmless);
+  assert.equal(isSecretEnvKey("gh_token"), true);
+  assert.equal(isSecretEnvKey("PATH"), false);
+  // explicit keep of a secret name, never of billing
+  const kept = buildProviderEnv({ provider: "generic", kind: "exec", sourceEnv: source, denylistReason: "reason", keep: ["SSH_AUTH_SOCK", "SSH_AGENT_PID"] });
+  assert.deepEqual(kept, { ...harmless, SSH_AUTH_SOCK: "/agent.sock", SSH_AGENT_PID: "42" });
+  assert.throws(() => buildProviderEnv({ provider: "generic", kind: "exec", sourceEnv: source, denylistReason: "reason", keep: ["OPENAI_API_KEY"] }), ProviderEnvPolicyError);
+  assert.throws(() => buildProviderEnv({ provider: "generic", kind: "exec", sourceEnv: source, denylistReason: "reason", keep: ["CURSOR_API_KEY"], authorization: authFor("cursor", "exec") }), ProviderEnvPolicyError);
+});
+
+test("token canary never appears in records, errors or the spawned child output of any provider launch", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "provider-env-token-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const script = join(root, "dump-env.mjs");
+  await writeFile(script, "process.stdout.write(JSON.stringify(Object.keys(process.env)));\n");
+  const source = { ...NEEDED, [OAUTH]: CANARY, GH_TOKEN: CANARY, SSH_AUTH_SOCK: "/s" };
+  const records = [];
+  const seen = {};
+  for (const provider of ["claude", "codex", "pi", "gemini", "cursor", "opencode"]) {
+    for (const kind of ["exec", "version"]) {
+      const result = spawnProviderSync({ provider, kind, command: process.execPath, args: [script], sourceEnv: source, options: { encoding: "utf8" }, onRecord: (record) => records.push(record) });
+      seen[`${provider}/${kind}`] = JSON.parse(result.stdout);
+      assert.doesNotMatch(result.stdout + result.stderr, new RegExp(CANARY));
+    }
+  }
+  assert.ok(seen["claude/exec"].includes(OAUTH));
+  assert.equal(seen["claude/version"].includes(OAUTH), false);
+  for (const [name, keys] of Object.entries(seen)) {
+    assert.equal(keys.includes("GH_TOKEN"), false, name);
+    assert.equal(keys.includes("SSH_AUTH_SOCK"), false, name);
+    if (name !== "claude/exec") assert.equal(keys.includes(OAUTH), false, name);
+  }
+  assert.doesNotMatch(JSON.stringify(records), new RegExp(CANARY));
+  let thrown;
+  try { buildProviderEnv({ provider: "pi", kind: "exec", sourceEnv: source, keep: [OAUTH] }); } catch (error) { thrown = error; }
+  assert.doesNotMatch(`${thrown.message}${thrown.stack}${JSON.stringify(thrown)}`, new RegExp(CANARY));
 });
 
 // Keys the allowlist can ever produce for a provider and kind, derived from the public API only.

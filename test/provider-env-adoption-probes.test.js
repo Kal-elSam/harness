@@ -109,7 +109,9 @@ function makeScratch() {
   const mixed = {
     ...legit,
     ...Object.fromEntries(BILLING.map((key) => [key, CANARY])),
-    ...Object.fromEntries(UNEXPECTED.map((key) => [key, CANARY]))
+    ...Object.fromEntries(UNEXPECTED.map((key) => [key, CANARY])),
+    // Secrets that are not billing: the Claude subscription token, a GitHub and an npm token and the ssh agent socket.
+    ...Object.fromEntries(["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "NPM_TOKEN", "SSH_AUTH_SOCK"].map((key) => [key, CANARY]))
   };
   return { root, bin, home, work, dump, runner, legit, mixed };
 }
@@ -136,14 +138,15 @@ function filesUnder(dir, skip, out = []) {
   return out;
 }
 
-// Provider opt-ins that the policy documents (provider-env.js header): cursor and opencode keep their own key for these kinds.
-const CURSOR_OPT_IN = ["CURSOR_API_KEY", "CURSOR_API_ENDPOINT"];
+// Provider keys that survive with no authorization (provider-env.js header): only opencode, kept as before. cursor's key and
+// endpoint are billing credentials that need an explicit authorization no probe passes, so no cursor probe carries them.
+const CURSOR_OPT_IN = [];
 const OPENCODE_OPT_IN = ["OPENCODE_API_KEY"];
 
 const PROBES = [
-  { id: "claude-usage", file: "src/global/observability/claude-usage.js", fn: "readClaudeUsage", binary: "claude", provider: "claude", optIn: [],
+  { id: "claude-usage", file: "src/global/observability/claude-usage.js", fn: "readClaudeUsage", binary: "claude", provider: "claude", optIn: [], tokenKept: true,
     positional: (s) => [{ cwd: s.work }], ok: (r) => r.status === "measured" },
-  { id: "claude-model-entitlement", file: "src/global/observability/claude-model-entitlement.js", fn: "probeClaudeModelEntitlement", binary: "claude", provider: "claude", optIn: [],
+  { id: "claude-model-entitlement", file: "src/global/observability/claude-model-entitlement.js", fn: "probeClaudeModelEntitlement", binary: "claude", provider: "claude", optIn: [], tokenKept: true,
     positional: (s) => [{ modelId: "claude-fake-1", cwd: s.work }], ok: (r) => r.status === "allowed" },
   { id: "codex-usage", file: "src/global/observability/codex-usage.js", fn: "readCodexUsage", binary: "codex", provider: "codex", optIn: [],
     positional: (s) => [{ cwd: s.work }], ok: (r) => r.status === "measured" },
@@ -166,7 +169,7 @@ const PROBES = [
     positional: (s) => ["codex", ["--version"], { cwd: s.work }], ok: (r) => r.ok === true },
   { id: "cli-probe cursor-agent --version (version kind: no key)", file: "src/global/cli-probe.js", fn: "probeCommand", binary: "cursor-agent", provider: "cursor", optIn: [],
     positional: (s) => ["cursor-agent", ["--version"], { cwd: s.work }], ok: (r) => r.ok === true },
-  { id: "cli-probe cursor-agent models (probe kind: own key)", file: "src/global/cli-probe.js", fn: "probeCommand", binary: "cursor-agent", provider: "cursor", optIn: CURSOR_OPT_IN,
+  { id: "cli-probe cursor-agent models (probe kind: key needs authorization)", file: "src/global/cli-probe.js", fn: "probeCommand", binary: "cursor-agent", provider: "cursor", optIn: CURSOR_OPT_IN,
     positional: (s) => ["cursor-agent", ["models"], { cwd: s.work }], ok: (r) => r.ok === true },
   { id: "cli-probe opencode --version", file: "src/global/cli-probe.js", fn: "probeCommand", binary: "opencode", provider: "opencode", optIn: [],
     positional: (s) => ["opencode", ["--version"], { cwd: s.work }], ok: (r) => r.ok === true },
@@ -180,8 +183,15 @@ function assertLaunchEnv(entry, probe, scratch, label, source = scratch.mixed) {
     if (probe.optIn.includes(key)) assert.equal(env[key], source[key], `${label}: ${key} is the provider's own opt-in and is carried as given`);
     else assert.equal(key in env, false, `${label}: billing variable ${key} reached the ${probe.binary} process`);
   }
-  if (probe.provider !== "generic") {
-    for (const key of UNEXPECTED) assert.equal(key in env, false, `${label}: unexpected inherited variable ${key} reached the ${probe.binary} process`);
+  // A generic denylist command keeps harmless unknown names (KAIRO_INTERNAL_STATE) by design; every secret-looking one is gone.
+  for (const key of UNEXPECTED) {
+    if (probe.provider === "generic" && key === "KAIRO_INTERNAL_STATE") continue;
+    assert.equal(key in env, false, `${label}: unexpected inherited variable ${key} reached the ${probe.binary} process`);
+  }
+  // Secrets that are not billing never reach any process of this table, generic commands included.
+  for (const key of ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "NPM_TOKEN", "SSH_AUTH_SOCK"]) {
+    const kept = key === "CLAUDE_CODE_OAUTH_TOKEN" && probe.provider === "claude" && probe.tokenKept;
+    if (!kept) assert.equal(key in env, false, `${label}: secret ${key} reached the ${probe.binary} process`);
   }
   // Keychain and official login stores: these must survive for every probe.
   for (const key of ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
@@ -292,7 +302,7 @@ test("cli-probe: the version/probe kind is inferred from the arguments and an un
   assert.equal(probeCommand("cursor-agent", ["--version"], { env, spawnImpl }).ok, true);
   assert.equal("CURSOR_API_KEY" in seen[0].options.env, false, "version kind never carries the cursor key");
   assert.equal(probeCommand("cursor-agent", ["models"], { env, spawnImpl }).ok, true);
-  assert.equal(seen[1].options.env.CURSOR_API_KEY, CANARY, "probe kind carries cursor's own key as its documented opt-in");
+  assert.equal("CURSOR_API_KEY" in seen[1].options.env, false, "probe kind no longer carries cursor's key: it needs an explicit authorization");
   assert.equal("OPENAI_API_KEY" in seen[1].options.env, false);
   const refused = probeCommand("claude", ["--version"], { env, spawnImpl, provider: "not-a-provider" });
   assert.equal(refused.ok, false);

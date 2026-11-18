@@ -68,11 +68,13 @@ export async function installRouter({ homeDir, cwd, env }) {
   const cli = findOnPath('claude', env);
   if (!cli) return 'skipped (claude CLI not on PATH)';
   if (await routerInstalled({ homeDir, cwd, env })) return 'already installed';
-  // `claude plugin ...` is a plugin-management command, not a model run, and it clones a repository, so it needs the user's git,
-  // ssh and proxy variables: denylist mode of the canonical provider environment policy. No billing or API-credential variable
-  // reaches it, whatever the caller's environment holds; the check runs at the point the process is created.
-  const run = createProviderSpawnSync({ provider: 'generic', kind: 'probe', spawnImpl: execFileSync,
-    denylistReason: 'claude plugin management needs the full git, ssh and proxy environment of the user; billing variables are removed' });
+  // `claude plugin ...` is a plugin-management command, not a model run, and it clones a repository, so it needs the user's git
+  // and proxy variables: denylist mode of the canonical provider environment policy. No billing or API-credential variable and no
+  // other known secret (GH_TOKEN, NPM_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, ...) reaches it, whatever the caller's environment holds;
+  // the check runs at the point the process is created. SSH_AUTH_SOCK and SSH_AGENT_PID are kept explicitly: the plugin
+  // repository is cloned over git/ssh. A private marketplace that needs a token variable would have to be kept explicitly too.
+  const run = createProviderSpawnSync({ provider: 'generic', kind: 'probe', spawnImpl: execFileSync, keep: ['SSH_AUTH_SOCK', 'SSH_AGENT_PID'],
+    denylistReason: 'claude plugin management needs the git, ssh and proxy environment of the user; billing variables and secrets are removed' });
   for (const args of [['plugin', 'marketplace', 'add', 'Kal-elSam/harness'], ['plugin', 'install', 'kairo-router@kairo']]) {
     run(cli, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
   }

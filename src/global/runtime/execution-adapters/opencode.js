@@ -60,7 +60,8 @@ function buildOpencodeLaunch({ task, cwd, model, permissions = [], env = process
   }
   if (model) args.push("--model", model);
   args.push(task);
-  // OpenCode keeps its own documented OPENCODE_API_KEY as an explicit opt-in (provider-env.js); nothing else billing survives.
+  // OPENCODE_API_KEY (Go plan key and Zen PAYG key share one name, so it is unverified as a subscription credential) is kept as before
+  // by provider-env.js, which reports modality "none-verified"; nothing else billing survives.
   return { command: EXECUTABLE, args, cwd, env: assertProviderEnv({ provider: "opencode", kind: "exec", env: buildProviderEnv({ provider: "opencode", kind: "exec", sourceEnv: env }) }) };
 }
 

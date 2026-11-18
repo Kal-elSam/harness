@@ -190,11 +190,17 @@ export function runContinue(options = {}, overrides = {}) {
     deps.stdout(`Start a fresh ${hostId} session and paste the prompt above (the positional prompt is unverified for ${hostId}).\n`);
     return 0;
   }
-  // The host session is the user's own interactive session, so its environment cannot be enumerated (editor, ssh agent, git and
-  // terminal variables): denylist mode of the canonical policy. Every billing or API-credential variable is removed at the point
-  // the process is created, and the host keeps running on its subscription login. The caller's environment is never mutated.
-  const launch = createProviderSpawnSync({ provider: "generic", kind: "exec", spawnImpl: deps.spawn,
-    denylistReason: "interactive host session inherits the user's shell environment, which cannot be enumerated; billing variables are removed" });
+  // The host session is the user's own interactive session, so its environment cannot be enumerated (editor, git and terminal
+  // variables): denylist mode of the canonical policy. Every billing or API-credential variable and every other known secret
+  // (GH_TOKEN, NPM_TOKEN, AWS_*, ...) is removed at the point the process is created, and the host keeps running on its
+  // subscription login. The caller's environment is never mutated. Two explicit `keep` entries, each with its reason:
+  //  - SSH_AUTH_SOCK, SSH_AGENT_PID: the session runs git over ssh for the user.
+  //  - CLAUDE_CODE_OAUTH_TOKEN, only when the host is claude: it is a Claude process that may be authenticated by that token
+  //    (`claude setup-token`). Chosen over routing it as provider claude/exec because that allowlist would drop the editor, git
+  //    and terminal variables of an interactive session; the token stays out of a codex or gentle-shell host.
+  const keep = ["SSH_AUTH_SOCK", "SSH_AGENT_PID", ...(hostId === "claude" ? ["CLAUDE_CODE_OAUTH_TOKEN"] : [])];
+  const launch = createProviderSpawnSync({ provider: "generic", kind: "exec", spawnImpl: deps.spawn, keep,
+    denylistReason: "interactive host session inherits the user's shell environment, which cannot be enumerated; billing variables and secrets are removed" });
   let result;
   try {
     result = launch(command, [prompt], { stdio: "inherit", cwd: root, env: deps.env });

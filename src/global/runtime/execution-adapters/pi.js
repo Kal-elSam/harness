@@ -64,7 +64,8 @@ export function buildPiLaunch({
     command: EXECUTABLE,
     args,
     cwd,
-    // Pi authenticates by provider API keys by design: its own keys are an explicit opt-in for this launch only (provider-env.js).
+    // Pi's provider API keys are pay-per-token by nature: they pass only with an explicit authorization for pi/exec (provider-env.js),
+    // and this call site gives none, so a key in the source env is never consent. No verified OAuth modality exists in this repo for Pi.
     env: assertProviderEnv({ provider: "pi", kind: "exec", env: buildProviderEnv({ provider: "pi", kind: "exec", sourceEnv: env }) })
   };
 }

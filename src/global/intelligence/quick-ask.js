@@ -51,7 +51,8 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 // The child process never inherits Kairo's own real environment unscrubbed: its env can carry real secrets (provider API keys,
 // tokens) that have nothing to do with the question being asked. Every provider's environment is now decided once by the
 // canonical policy (runtime/provider-env.js) at the exact point of the spawn: claude and codex run on the subscription login
-// only, cursor and opencode keep their own documented auth variable (CURSOR_API_KEY/CURSOR_API_ENDPOINT, OPENCODE_API_KEY).
+// only, cursor's CURSOR_API_KEY/CURSOR_API_ENDPOINT are disabled by default (explicit authorization required, none given here) and
+// opencode keeps OPENCODE_API_KEY as before (its entitlement is unverified).
 // `askProvider` wraps the injected spawn once per provider, so even a raw sourceEnv with billing variables cannot reach a child.
 const askSpawn = (provider, spawn, extraEnv) => createProviderSpawn({ provider, kind: "exec", spawnImpl: spawn, extraEnv });
 

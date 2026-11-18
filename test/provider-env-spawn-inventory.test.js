@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROVIDER_ENV_MANIFEST } from "../src/global/runtime/provider-env-manifest.js";
@@ -8,31 +9,66 @@ import { PROVIDER_ENV_PROVIDERS, PROVIDER_ENV_KINDS } from "../src/global/runtim
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PROVIDER_ENV_FILE = "src/global/runtime/provider-env.js";
-const SCAN_DIRS = ["src", "integrations"];
 
-// A file spawns when it imports child_process, calls a repo spawn wrapper, or uses a plugin process API.
+// Directories scanned for spawn sites. Adding a root is a one-line change here. Test files and any "fixtures" directory are
+// skipped; test helpers that start real providers are only noted (see NOTED_ROOTS).
+const SCAN_ROOTS = ["src", "integrations", "scripts", "bin", "packages", "global-template", "repo-template"];
+const NOTED_ROOTS = ["test"];
+const SCAN_EXTENSIONS = /\.(?:js|mjs|cjs|ts|sh)$/;
+
+// Pending adoption is allowed only for an entry named here (each with an owner step in the manifest); any other pending entry fails.
+const ALLOWED_PENDING = new Set(["global-template/components/orchestrator/extensions/pi/kairo-minion.js"]);
+
+const CATEGORIES = ["provider-real", "internal", "external-tool", "indirect-unknown"];
+const ENV_REACH = ["adopted-boundary", "generic-policy", "no-provider"];
+const PROVIDER_BINARIES = "claude|codex|cursor-agent|opencode|gemini|pi";
+
+// A file spawns when it imports child_process or another process library, calls a repo spawn wrapper, uses a plugin or runtime
+// process API, is a shell script, or uses a shell template tag.
 const SPAWN_SIGNALS = [
-  /(?:from\s+|require\(\s*)["']node:child_process["']|["']child_process["']/,
-  /\b(?:runBoundedProcess|superviseChild)\s*\(|function\s+(?:runBoundedProcess|superviseChild)\b/,
-  /\$\.process\.(?:run|spawn)\s*\(|\bBun\.spawn(?:Sync)?\s*\(/
+  { name: "child_process", test: (source) => /(?:from\s+|require\(\s*)["']node:child_process["']|["']child_process["']/.test(source) },
+  { name: "repo-wrapper", test: (source) => /\b(?:runBoundedProcess|superviseChild)\s*\(|function\s+(?:runBoundedProcess|superviseChild)\b/.test(source) },
+  { name: "plugin-process-api", test: (source) => /\$\.process\.(?:run|spawn)\s*\(|\bBun\.spawn(?:Sync)?\s*\(/.test(source) },
+  { name: "execa", test: (source) => /(?:from\s+|require\(\s*)["'](?:execa|node:execa)["']|\bexeca(?:Sync|Command|CommandSync|Node)?\s*\(/.test(source) },
+  { name: "shelljs", test: (source) => /(?:from\s+|require\(\s*)["']shelljs["']/.test(source) },
+  { name: "promisify-exec", test: (source) => /\bpromisify\(\s*(?:\w+\.)?(?:exec|execFile|spawn)\s*\)/.test(source) },
+  { name: "process.binding", test: (source) => /\bprocess\.binding\s*\(\s*["'](?:spawn_sync|process_wrap)["']/.test(source) },
+  { name: "bun-shell", test: (source) => /\bBun\.\$\s*[`(]|import\s*\{[^}]*\$[^}]*\}\s*from\s*["']bun["']/.test(source) },
+  { name: "shell-template", test: (source) => /(?:^|[\s(=;,?])\$`[^`\n]|(?:from\s+|require\(\s*)["']zx["']/m.test(source) },
+  { name: "shell-script", test: (source, file) => /\.sh$/.test(file) || /^#!\s*\S*\/(?:env\s+)?(?:ba|z|da|k)?sh\b/.test(source) }
 ];
-const PROVIDER_BINARY_CALL = /\b(?:spawn|spawnSync|execFile|execFileSync|execFileCb|execute|exec)\w*\(\s*["'](?:claude|codex|cursor-agent|opencode|gemini|pi)["']/;
+
+// A direct provider invocation: a JS spawn call or shell-template whose command is a provider binary, or a shell command word.
+const JS_PROVIDER_CALL = new RegExp(
+  `\\b(?:spawn|spawnSync|execFile|execFileSync|execFileCb|execute|exec|execa|execaSync|execaCommand)\\w*\\(\\s*["'\`](?:${PROVIDER_BINARIES})(?=["'\`\\s])`
+  + `|(?:^|[\\s(=;,?])\\$\`\\s*(?:${PROVIDER_BINARIES})\\s`, "m");
+const SHELL_PROVIDER_CALL = new RegExp(
+  `(?:^|[;&|(\`{]|\\$\\(|\\b(?:then|do|else)\\s)\\s*(?:(?:env|exec|command|sudo|time|nohup)\\s+)*(?:\\w+=\\S*\\s+)*(?:${PROVIDER_BINARIES})\\s+[-\\w$"'./]`, "m");
+const isShellSource = (source, file) => /\.sh$/.test(file) || /^#!\s*\S*\/(?:env\s+)?(?:ba|z|da|k)?sh\b/.test(source);
+
+export function spawnSignalNames(source, file) {
+  return SPAWN_SIGNALS.filter((signal) => signal.test(source, file)).map((signal) => signal.name);
+}
+export function invokesProviderBinary(source, file) {
+  return JS_PROVIDER_CALL.test(source) || (isShellSource(source, file) && SHELL_PROVIDER_CALL.test(source));
+}
 
 function walk(dir, out = []) {
+  if (!existsSync(dir)) return out;
   for (const name of readdirSync(dir)) {
-    if (name === "node_modules" || name.startsWith(".")) continue;
+    if (name === "node_modules" || name === "fixtures" || name.startsWith(".")) continue;
     const path = join(dir, name);
     if (statSync(path).isDirectory()) walk(path, out);
-    else if (/\.(?:js|mjs|cjs|ts)$/.test(name) && !/\.test\.|\.d\.ts$/.test(name)) out.push(path);
+    else if (SCAN_EXTENSIONS.test(name) && !/\.test\.|\.d\.ts$/.test(name)) out.push(path);
   }
   return out;
 }
-const rel = (path) => relative(ROOT, path).split("\\").join("/");
-const read = (file) => readFileSync(join(ROOT, file), "utf8");
+const rel = (path, base = ROOT) => relative(base, path).split("\\").join("/");
+const read = (file, base = ROOT) => readFileSync(join(base, file), "utf8");
 
-function detectedSpawnFiles() {
-  return SCAN_DIRS.flatMap((dir) => walk(join(ROOT, dir))).map(rel)
-    .filter((file) => SPAWN_SIGNALS.some((signal) => signal.test(read(file)))).sort();
+export function detectedSpawnFiles(roots = SCAN_ROOTS, base = ROOT) {
+  return roots.flatMap((dir) => walk(join(base, dir))).map((path) => rel(path, base))
+    .filter((file) => spawnSignalNames(read(file, base), file).length > 0).sort();
 }
 
 function importsOf(file) {
@@ -44,47 +80,114 @@ function importsOf(file) {
   return found;
 }
 
-function reachesProviderEnv(file) {
+function reaches(file, targetFile) {
   const seen = new Set([file]);
   const queue = [file];
   while (queue.length) {
     const current = queue.shift();
-    if (current === PROVIDER_ENV_FILE) return true;
+    if (current === targetFile) return true;
     for (const next of importsOf(current)) if (!seen.has(next)) { seen.add(next); queue.push(next); }
   }
   return false;
+}
+const reachesProviderEnv = (file) => reaches(file, PROVIDER_ENV_FILE);
+
+// Shape rules of one manifest entry. Pure, so the rules themselves are tested with synthetic entries below.
+export function entryProblems(entry, { providers, kinds }) {
+  const problems = [];
+  const text = (value) => typeof value === "string" && value.trim() !== "";
+  if (!text(entry.file)) return ["file is required"];
+  if (!CATEGORIES.includes(entry.category)) return [`category must be one of ${CATEGORIES.join(", ")}`];
+  if (!text(entry.reason)) problems.push("reason is required");
+  if (entry.category === "internal" || entry.category === "external-tool") {
+    if (entry.policy !== "not-a-provider") problems.push(`${entry.category} needs policy not-a-provider`);
+    if (entry.provider !== "none") problems.push(`${entry.category} needs provider none`);
+    return problems;
+  }
+  if (entry.policy === "provider-env") {
+    if (!providers.has(entry.provider)) problems.push(`unknown provider ${entry.provider}`);
+    for (const kind of [].concat(entry.kind)) if (!kinds.has(kind)) problems.push(`unknown kind ${kind}`);
+  }
+  if (entry.category === "provider-real") {
+    if (entry.policy !== "provider-env") problems.push("provider-real needs policy provider-env");
+    if (!["adopted", "pending-adoption", "exception"].includes(entry.status)) problems.push(`provider-real status must be adopted, pending-adoption or exception, got ${entry.status}`);
+    if (entry.status === "pending-adoption" && !text(entry.owner)) problems.push("pending-adoption needs an owner step");
+    if (entry.status === "exception" && !(text(entry.exception?.reason) && text(entry.exception?.contract))) problems.push("an exception needs a reason and the contract that justifies it");
+    return problems;
+  }
+  // indirect-unknown: the command or script is chosen at run time, so how far the environment policy reaches must be recorded.
+  const reach = entry.envReach;
+  if (!reach || typeof reach !== "object") return [...problems, "indirect-unknown needs envReach"];
+  if (!ENV_REACH.includes(reach.reaches)) problems.push(`envReach.reaches must be one of ${ENV_REACH.join(", ")}`);
+  if (!text(reach.note)) problems.push("envReach.note must say where the environment stops");
+  if (reach.reaches === "adopted-boundary") {
+    if (!Array.isArray(reach.via) || reach.via.length === 0) problems.push("adopted-boundary needs envReach.via (the adopted files that launch the provider)");
+    if (entry.policy !== "provider-env" || entry.status !== "delegated") problems.push("adopted-boundary needs policy provider-env and status delegated");
+  } else if (reach.reaches === "generic-policy") {
+    if (entry.policy !== "provider-env" || entry.status !== "adopted") problems.push("generic-policy needs policy provider-env and status adopted (the file applies the policy itself)");
+  } else if (reach.reaches === "no-provider") {
+    if (entry.policy !== "not-a-provider" || entry.provider !== "none") problems.push("no-provider needs policy not-a-provider and provider none");
+  }
+  return problems;
 }
 
 const entries = PROVIDER_ENV_MANIFEST;
 const byFile = new Map(entries.map((entry) => [entry.file, entry]));
 const pendingEntries = entries.filter((entry) => entry.status === "pending-adoption");
+const shapeContext = { providers: new Set([...PROVIDER_ENV_PROVIDERS, "routed"]), kinds: new Set(PROVIDER_ENV_KINDS) };
 
 test("manifest has one entry per file and every entry is well formed", () => {
   assert.equal(byFile.size, entries.length, "duplicate manifest file");
-  const kinds = new Set(PROVIDER_ENV_KINDS);
-  const providers = new Set([...PROVIDER_ENV_PROVIDERS, "routed"]);
   for (const entry of entries) {
     assert.ok(existsSync(join(ROOT, entry.file)), `${entry.file} listed in the manifest does not exist`);
-    assert.ok(typeof entry.reason === "string" && entry.reason.trim(), `${entry.file} needs a reason`);
+    assert.deepEqual(entryProblems(entry, shapeContext), [], entry.file);
     if (entry.policy === "not-a-provider") {
-      assert.equal(entry.provider, "none", entry.file);
-      assert.ok(!PROVIDER_BINARY_CALL.test(read(entry.file)), `${entry.file} is marked not-a-provider but spawns a provider binary`);
-    } else {
-      assert.equal(entry.policy, "provider-env", entry.file);
-      assert.ok(providers.has(entry.provider), `${entry.file} provider ${entry.provider}`);
-      for (const kind of [].concat(entry.kind)) assert.ok(kinds.has(kind), `${entry.file} kind ${kind}`);
-      assert.ok(["adopted", "pending-adoption"].includes(entry.status), `${entry.file} status`);
+      assert.ok(!invokesProviderBinary(read(entry.file), entry.file), `${entry.file} is marked ${entry.category} but invokes a provider binary`);
     }
   }
 });
 
-test("every file with a spawn site is in the manifest (the inventory is exhaustive)", () => {
+test("every file with a spawn site is in the manifest with a category (the inventory is exhaustive)", () => {
   const detected = detectedSpawnFiles();
   assert.ok(detected.length >= 40, `scan looks broken: ${detected.length} files`);
   const missing = detected.filter((file) => !byFile.has(file));
-  assert.deepEqual(missing, [], `spawn sites missing from src/global/runtime/provider-env-manifest.js: ${missing.join(", ")}`);
+  assert.deepEqual(missing, [], `spawn sites missing from src/global/runtime/provider-env-manifest.js (add each with a category): ${missing.join(", ")}`);
+  const uncategorised = detected.filter((file) => !CATEGORIES.includes(byFile.get(file)?.category));
+  assert.deepEqual(uncategorised, [], `spawn sites without a category: ${uncategorised.join(", ")}`);
   const stale = entries.filter((entry) => !detected.includes(entry.file) && !entry.launchEnv).map((entry) => entry.file);
   assert.deepEqual(stale, [], `manifest entries without a spawn site (mark launchEnv or remove): ${stale.join(", ")}`);
+});
+
+test("a file that invokes a provider binary directly is provider-real or an explained indirect route", () => {
+  const offenders = detectedSpawnFiles().filter((file) => invokesProviderBinary(read(file), file))
+    .filter((file) => !["provider-real", "indirect-unknown"].includes(byFile.get(file)?.category));
+  assert.deepEqual(offenders, []);
+});
+
+test("every provider-real entry is adopted, an exception with its contract, or explicitly pending with an owner", () => {
+  for (const entry of entries.filter((item) => item.category === "provider-real")) {
+    if (entry.status === "adopted") continue;
+    if (entry.status === "exception") assert.ok(entry.exception.reason && entry.exception.contract, entry.file);
+    else assert.equal(entry.status, "pending-adoption", `${entry.file} is provider-real without protection or exception`);
+  }
+});
+
+test("every indirect-unknown entry records how far the environment reaches, and the claimed boundary is real", () => {
+  for (const entry of entries.filter((item) => item.category === "indirect-unknown")) {
+    assert.ok(entry.envReach, `${entry.file} lacks envReach`);
+    if (entry.envReach.reaches !== "adopted-boundary") continue;
+    for (const via of entry.envReach.via) {
+      const boundary = byFile.get(via);
+      assert.ok(boundary, `${entry.file} envReach.via ${via} is not in the manifest`);
+      assert.equal(boundary.status, "adopted", `${via} (provider boundary of ${entry.file}) must be adopted`);
+      if (/\.(?:js|mjs|cjs|ts)$/.test(entry.file)) assert.ok(reaches(entry.file, via), `${entry.file} does not import ${via}, so the claimed boundary is not on its path`);
+      else {
+        const cli = entry.envReach.entry ?? "bin/kairo.js";
+        assert.ok(read(entry.file).includes(cli), `${entry.file} does not call the CLI entry ${cli} named in envReach`);
+        assert.ok(reaches(cli, via), `${cli} does not import ${via}, so the claimed boundary is not on its path`);
+      }
+    }
+  }
 });
 
 test("an adopted entry reaches provider-env.js through its imports", () => {
@@ -94,17 +197,16 @@ test("an adopted entry reaches provider-env.js through its imports", () => {
 });
 
 test("pending adoption entries are printed so the remaining work is visible", () => {
-  const grouped = new Map();
-  for (const entry of pendingEntries) {
-    const key = `${entry.provider}/${[].concat(entry.kind).join("+")}`;
-    grouped.set(key, [...(grouped.get(key) ?? []), entry.file]);
-  }
-  const lines = [...grouped.entries()].sort().map(([key, files]) => `  ${key}: ${files.length}`);
-  console.log(`provider-env inventory: ${detectedSpawnFiles().length} spawn files, ${entries.length} manifest entries, ${pendingEntries.length} pending adoption\n${lines.join("\n")}`);
+  const lines = pendingEntries.map((entry) => `  ${entry.provider}/${[].concat(entry.kind).join("+")}: ${entry.file} (owner: ${entry.owner})`);
+  const counts = new Map();
+  for (const entry of entries) counts.set(`${entry.category}/${entry.status}`, (counts.get(`${entry.category}/${entry.status}`) ?? 0) + 1);
+  console.log(`provider-env inventory: ${detectedSpawnFiles().length} spawn files, ${entries.length} manifest entries, ${pendingEntries.length} pending adoption`
+    + `\n  by category/status: ${[...counts.entries()].sort().map(([key, count]) => `${key}=${count}`).join(" ")}${lines.length ? `\n${lines.join("\n")}` : ""}`);
 });
 
-test("no call site is pending adoption", () => {
-  assert.deepEqual(pendingEntries.map((entry) => entry.file), []);
+test("no call site is pending adoption except the allow-listed ones", () => {
+  assert.deepEqual(pendingEntries.map((entry) => entry.file).filter((file) => !ALLOWED_PENDING.has(file)), []);
+  for (const file of ALLOWED_PENDING) assert.ok(byFile.get(file)?.status === "pending-adoption" || byFile.get(file)?.status === "adopted", `${file} allow-listed but absent from the manifest`);
 });
 
 // Reaching provider-env.js transitively is not enough (almost everything reaches it through some import). An adopted entry must
@@ -134,4 +236,88 @@ test("adopted spawn sites keep no private environment or billing list", () => {
   const offenders = entries.filter((entry) => entry.status === "adopted" && entry.policy === "provider-env" && entry.file !== PROVIDER_ENV_FILE
     && privateList.test(read(entry.file))).map((entry) => entry.file);
   assert.deepEqual(offenders, []);
+});
+
+// Notes, not gates: places outside the scanned roots that can start a provider. They print so the owner sees them; package.json
+// scripts are a gate because a new one that runs a provider CLI needs a classification decision.
+const PACKAGE_SCRIPT_PROVIDER_NOTES = {
+  "test:router-plugin": "claude plugin test validates the router plugin locally: no model run, no billing route; a developer-run script, never started by kairo"
+};
+test("package.json scripts run a provider CLI only when noted with a reason", () => {
+  const scripts = JSON.parse(read("package.json")).scripts ?? {};
+  const providerScripts = Object.entries(scripts).filter(([, command]) => invokesProviderBinary(`#!/bin/sh\n${command}`, "script.sh")).map(([name]) => name);
+  assert.deepEqual(providerScripts.filter((name) => !PACKAGE_SCRIPT_PROVIDER_NOTES[name]), [], "a package.json script runs a provider CLI: classify it, note it here with a reason, or route it through kairo");
+  assert.deepEqual(Object.keys(PACKAGE_SCRIPT_PROVIDER_NOTES).filter((name) => !providerScripts.includes(name)), [], "stale package.json provider note");
+  if (providerScripts.length) console.log(`provider-env inventory notes: package.json scripts running a provider CLI: ${providerScripts.join(", ")}`);
+});
+
+test("test helpers that start real providers are noted", () => {
+  const noted = NOTED_ROOTS.flatMap((dir) => readdirSync(join(ROOT, dir)).filter((name) => /\.(?:js|mjs|cjs)$/.test(name)).map((name) => `${dir}/${name}`))
+    .filter((file) => file !== "test/provider-env-spawn-inventory.test.js").filter((file) => /\b(?:spawn|spawnSync|execFile|execFileSync)\(\s*["'](?:claude|codex|cursor-agent|opencode|gemini|pi)["']/.test(read(file)));
+  console.log(`provider-env inventory notes: ${noted.length} test files spawn a real provider binary (probe or --help, not gated): ${noted.join(", ")}`);
+});
+
+// --- The scanner and the entry rules are themselves tested with synthetic input. ---
+const SAMPLES = {
+  "execa.mjs": 'import { execa } from "execa";\nawait execa("git", ["status"]);\n',
+  "shelljs.cjs": 'const shell = require("shelljs");\nshell.exec("ls");\n',
+  "promisify.js": 'import util from "node:util";\nconst run = util.promisify(exec);\nawait run("ls");\n',
+  "binding.js": 'const wrap = process.binding("spawn_sync");\n',
+  "bun-shell.ts": "await Bun.$`ls -la`;\n",
+  "zx.mjs": "await $`ls -la`;\n",
+  "wrapper.sh": '#!/bin/sh\nexec claude -p "$@"\n',
+  "plain.sh": "#!/usr/bin/env bash\nls -la\n"
+};
+
+test("the scanner detects every spawn pattern and ignores sources that do not spawn", () => {
+  const base = mkdtempSync(join(tmpdir(), "kairo-spawn-scan-"));
+  try {
+    mkdirSync(join(base, "samples", "fixtures"), { recursive: true });
+    for (const [name, source] of Object.entries(SAMPLES)) writeFileSync(join(base, "samples", name), source);
+    writeFileSync(join(base, "samples", "benign.mjs"), "export const total = (a, b) => `${a + b}`;\nconst cost = `5$`;\nexport default total;\n");
+    writeFileSync(join(base, "samples", "fixtures", "skipped.sh"), "#!/bin/sh\nclaude -p hi\n");
+    assert.deepEqual(detectedSpawnFiles(["samples"], base), Object.keys(SAMPLES).map((name) => `samples/${name}`).sort());
+    assert.deepEqual(detectedSpawnFiles(["missing-root"], base), []);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("each spawn pattern is detected by its own signal", () => {
+  const expected = { "execa.mjs": "execa", "shelljs.cjs": "shelljs", "promisify.js": "promisify-exec", "binding.js": "process.binding", "bun-shell.ts": "bun-shell", "zx.mjs": "shell-template", "wrapper.sh": "shell-script" };
+  for (const [file, signal] of Object.entries(expected)) assert.ok(spawnSignalNames(SAMPLES[file], file).includes(signal), `${file} should trigger ${signal}`);
+  assert.deepEqual(spawnSignalNames("export const a = 1;\n", "a.js"), []);
+});
+
+test("direct provider invocations are recognised in JS, shell templates and shell wrappers, and not in arguments", () => {
+  const positives = [
+    ["a.js", 'spawn("claude", ["-p"]);'], ["a.js", 'execFileSync("codex", ["exec"]);'], ["a.js", "execSync(`cursor-agent -p hi`);"],
+    ["a.mjs", 'await execa("opencode", ["run"]);'], ["a.mjs", "await $`gemini -p hi`;"],
+    ["a.sh", '#!/bin/sh\nexec pi -p "$@"\n'], ["a.sh", "#!/bin/bash\nOUT=$(codex exec hi)\n"], ["a.sh", "#!/bin/bash\nif true; then claude --version; fi\n"],
+    ["a.sh", "#!/bin/bash\nenv FOO=1 opencode run x\n"], ["a.sh", "#!/bin/bash\nprintf x | claude -p\n"]
+  ];
+  for (const [file, source] of positives) assert.ok(invokesProviderBinary(source, file), `${file}: ${source}`);
+  const negatives = [
+    ["a.js", 'spawn("git", ["status"]);'], ["a.sh", '#!/bin/bash\nnode bin/kairo.js run --agent codex --task "x"\n'],
+    ["a.sh", "#!/bin/bash\necho codex is installed\n"], ["a.sh", '#!/bin/bash\nnode -e "const x = [\'claude\', \'codex\']"\n']
+  ];
+  for (const [file, source] of negatives) assert.ok(!invokesProviderBinary(source, file), `${file}: ${source}`);
+});
+
+test("the entry rules reject an unclassified, unprotected or unexplained entry", () => {
+  const base = { file: "x.js", reason: "r" };
+  const real = { ...base, category: "provider-real", provider: "codex", kind: "exec", policy: "provider-env" };
+  const problems = (entry) => entryProblems(entry, shapeContext);
+  assert.match(problems({ ...base, provider: "none", policy: "not-a-provider" })[0], /category must be one of/);
+  assert.match(problems({ ...real, status: "n/a" }).join(), /provider-real status must be/);
+  assert.match(problems({ ...real, status: "pending-adoption" }).join(), /needs an owner step/);
+  assert.match(problems({ ...real, status: "exception", exception: { reason: "r" } }).join(), /reason and the contract/);
+  assert.deepEqual(problems({ ...real, status: "exception", exception: { reason: "r", contract: "c" } }), []);
+  assert.deepEqual(problems({ ...real, status: "pending-adoption", owner: "step" }), []);
+  const indirect = { ...base, category: "indirect-unknown", provider: "generic", kind: "exec", policy: "provider-env", status: "delegated" };
+  assert.match(problems(indirect).join(), /needs envReach/);
+  assert.match(problems({ ...indirect, envReach: { reaches: "unprotected", note: "n" } }).join(), /envReach.reaches must be one of/);
+  assert.match(problems({ ...indirect, envReach: { reaches: "adopted-boundary", note: "n" } }).join(), /needs envReach.via/);
+  assert.deepEqual(problems({ ...indirect, envReach: { reaches: "adopted-boundary", via: ["a.js"], note: "n" } }), []);
+  assert.match(problems({ ...base, category: "external-tool", provider: "codex", policy: "provider-env" }).join(), /needs policy not-a-provider/);
 });

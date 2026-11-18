@@ -78,7 +78,7 @@ export async function readCursorModels({
 } = {}) {
   let child;
   try {
-    // Launch boundary: cursor/models allowlist; CURSOR_API_KEY stays cursor-agent's own documented opt-in (see provider-env.js).
+    // Launch boundary: cursor/models allowlist; CURSOR_API_KEY is disabled by default and needs an explicit authorization (provider-env.js).
     child = createProviderSpawn({ provider: "cursor", kind: "models", spawnImpl: spawn })("cursor-agent", ["models"], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     return unknown(error?.message ?? error);

@@ -49,8 +49,8 @@ import { assertProviderEnv, buildProviderEnv } from "../runtime/provider-env.js"
 const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 const DEFAULT_TIMEOUT_MS = 600_000;
 
-// Canonical cursor/sandbox policy (runtime/provider-env.js): the login stays in the macOS Keychain and CURSOR_API_KEY is not
-// carried into the sandboxed bootstrap run (it is an opt-in for exec, models, usage, auth-status and probe only).
+// Canonical cursor/sandbox policy (runtime/provider-env.js): the login stays in the macOS Keychain (HOME/XDG survive) and
+// CURSOR_API_KEY is not carried into the sandboxed bootstrap run (it is disabled by default and never a sandbox variable).
 function buildSandboxedCursorEnv(sourceEnv = process.env) {
   return buildProviderEnv({ provider: "cursor", kind: "sandbox", sourceEnv });
 }
