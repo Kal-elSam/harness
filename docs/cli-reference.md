@@ -344,10 +344,15 @@ excluded. A qualified model passes eligibility and the quality floor for at
 least one assignable role. For example, 12 roles and 7 qualified models means
 at most 2 roles per model. If the best model is full, Kairo selects the next
 qualified model with room and explains the cap-driven move in the role reason.
-A model may exceed the cap only when it is the role's single qualified model,
-or when every qualified model for that role is already full; then the best
-qualified model with the fewest roles takes it. The role reason explains both
-cases, so no role stays empty and no cap is exceeded silently.
+The cap is never exceeded. When no qualified model has room, Kairo first looks
+for a valid composition: it moves an earlier seat to another floor-qualified
+model with room so the freed model can take the role, and explains the move in
+the role reason. If none exists, the role stays unassigned: the team is
+incomplete, the entry has `failureCode: "model_cap"`, the violated `restriction`
+and `discardedCandidates` (each candidate with its reason), and an incomplete
+independent-review seat makes analysis fail with the same restriction and
+candidates in the message. Floors and Builder/Reviewer provider independence are
+never relaxed to fill a seat.
 
 All team setup commands accept `--json`. Preview responses have `ok`, `action`,
 `applied: false`, `strategyStatus`, and either `analyst`/`spend` or `team`/`warnings`.

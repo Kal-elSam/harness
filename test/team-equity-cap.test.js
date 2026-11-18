@@ -46,19 +46,23 @@ test("more available models lower the cap", () => {
   assert.equal(Math.max(...Object.values(usage(strategyFor(Array(13).fill(STRONG)).projectTeam))), 1);
 });
 
-test("the role floor wins: when every floor-clearing model is at the cap the role exceeds it with the only-adequate reason", () => {
+test("the hard cap wins over filling every seat: roles beyond it are incomplete with the cap restriction", () => {
   const strategy = strategyFor([STRONG, STRONG, STRONG, WEAK, WEAK, WEAK, WEAK, WEAK]);
-  const counts = usage(strategy.projectTeam);
+  const counts = usage(strategy.projectTeam.filter(entry => entry.model));
   // A weak model clears only the light-tier floor, so it may hold light roles on merit and nothing else.
   const LIGHT = new Set(["Explorer", "Test Runner", "Verifier", "Documenter", "Deliverer"]);
-  const weakRoles = strategy.projectTeam.filter(entry => !["m1", "m2", "m3"].includes(entry.model.modelId));
+  const seated = strategy.projectTeam.filter(entry => entry.model);
+  const weakRoles = seated.filter(entry => !["m1", "m2", "m3"].includes(entry.model.modelId));
   assert.ok(weakRoles.every(entry => LIGHT.has(entry.role)), "a weak model never takes a role above its floor to respect the cap");
-  assert.ok(Math.max(...Object.values(counts)) > 2);
-  const overflow = strategy.qualityTeam.filter(entry => /overflow|exceed/i.test(entry.selection?.capReason ?? ""));
-  // Every role the three strong models hold beyond 3 x cap 2 records why; light roles go to weak models on merit.
-  const strongHeld = strategy.projectTeam.length - weakRoles.length;
-  assert.ok(strongHeld > 6 && overflow.length >= strongHeld - 6, "roles beyond the cap record why");
-  assert.ok(overflow.every(entry => /only adequate/i.test(entry.selection.capReason)));
+  assert.ok(Math.max(...Object.values(counts)) <= 2, JSON.stringify(counts));
+  // Three strong models at cap 2 seat at most 6 roles; every other role they alone qualify for is reported incomplete.
+  assert.equal(seated.length - weakRoles.length, 6);
+  const incomplete = strategy.qualityTeam.filter(entry => !entry.model);
+  assert.ok(incomplete.length > 0 && incomplete.every(entry => /Strict model cap \(2\)/.test(entry.reason)));
+  assert.ok(incomplete.every(entry => entry.selection.evaluated.some(row => row.blockedBy === "model_cap")), "each incomplete seat lists the full models it discarded");
+  for (const team of [strategy.qualityTeam, strategy.efficientTeam, strategy.projectTeam]) {
+    assert.ok(team.every(entry => !/exceeded|exception|only adequate/i.test(entry.selection?.capReason ?? "")));
+  }
 });
 
 test("analyze, rebuild and automatic re-form use the same cap (one formation path)", () => {
@@ -117,11 +121,18 @@ test("the same model id on two providers counts as two available models for the 
   assert.equal(capOf(strategy.qualityTeam), 2, "8 provider-specific models, 13 roles: ceil(13 / 8)");
 });
 
-test("overflow goes to the floor-clearing model with the fewest roles, never to the top-ranked one", () => {
+test("two floor-clearing models hold the cap and the demanding roles beyond it are incomplete, never overflowed", () => {
   // Two floor-clearing models for every demanding role plus six weak ones, cap 2.
   const strategy = strategyFor([STRONG, STRONG, WEAK, WEAK, WEAK, WEAK, WEAK, WEAK]);
-  const counts = usage(strategy.projectTeam);
-  assert.ok(Math.abs(counts.m1 - counts.m2) <= 1, `strong models stay balanced: ${JSON.stringify(counts)}`);
-  const overflow = strategy.qualityTeam.filter(entry => /exceeded/i.test(entry.selection?.capReason ?? ""));
-  assert.ok(overflow.every(entry => /only adequate/i.test(entry.selection.capReason)));
+  const counts = usage(strategy.projectTeam.filter(entry => entry.model));
+  assert.ok(Math.max(...Object.values(counts)) <= 2, JSON.stringify(counts));
+  assert.equal(counts.m1, 2);
+  assert.equal(counts.m2, 2);
+  const incomplete = strategy.qualityTeam.filter(entry => !entry.model);
+  assert.ok(incomplete.length > 0);
+  for (const entry of incomplete) {
+    assert.match(entry.reason, /Strict model cap \(2\)/);
+    assert.deepEqual(entry.selection.evaluated.filter(row => row.blockedBy === "model_cap").map(row => row.modelId).sort(), ["m1", "m2"]);
+  }
+  assert.equal(strategy.qualityTeam.filter(entry => /exceeded/i.test(entry.selection?.capReason ?? "")).length, 0);
 });

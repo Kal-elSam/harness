@@ -34,7 +34,7 @@ test('project teams strictly cap six assignable roles across three qualified mod
     assert.ok(team.some(entry => /cap.*mov|mov.*cap/i.test(entry.reason)));
   }
 });
-test('only-qualified overflow is allowed and explained for each overflowing role', () => {
+test('only-qualified model never exceeds the cap: the roles beyond it are incomplete with the restriction and candidates', () => {
   const strategy = build([row('only', 90, 'codex', 54.4), row('weak', 30)]);
   // weak is eligible, but never qualified: denominator is one, not two.
   assert.equal(counts(strategy.projectTeam)[0], 6);
@@ -44,8 +44,18 @@ test('only-qualified overflow is allowed and explained for each overflowing role
   ] }, { roleCatalog, teamProviders: ['codex'], scoredAll: [row('only', 90), { ...row('reasoner', 90), codingIndex: 20 }],
     eligibility: { codex: { ok: true } } }, { model: row('only', 90) });
   const sole = mixed.projectTeam.filter(entry => entry.model?.modelId === 'only');
-  assert.ok(sole.length > 4);
-  for (const entry of sole.slice(4)) assert.match(entry.reason, /only qualified.*cap|cap.*only qualified/i);
+  // Hard cap: the sole qualified coding model holds at most the cap (4); the two roles beyond it stay incomplete.
+  assert.equal(sole.length, 4);
+  const incomplete = mixed.projectTeam.filter(entry => !entry.model);
+  assert.deepEqual(incomplete.map(entry => entry.role), ['Docs Writer', 'Refactorer']);
+  for (const entry of incomplete) {
+    assert.match(entry.reason, /Strict model cap \(4\)/);
+    assert.doesNotMatch(entry.reason, /only qualified|exceeded|exception/i);
+  }
+  for (const entry of mixed.qualityTeam.filter(peer => !peer.model)) {
+    assert.equal(entry.selection.evaluated.find(row => row.modelId === 'only').blockedBy, 'model_cap');
+  }
+  assert.ok(mixed.projectTeam.every(entry => !entry.model || entry.model.modelId !== 'reasoner' || entry.role === 'Analyst'));
 });
 test('host orchestrator is neither assigned nor counted in the project cap', () => {
   const strategy = build([row('best', 90), row('second', 80), row('third', 75)], [...roles, 'Orchestrator']);
@@ -72,7 +82,7 @@ test('unassignable roles without metric evidence do not inflate the cap', () => 
   assert.ok(counts(strategy.projectTeam).every(count => count <= 2));
 });
 
-test('when every qualified model is full, the least-loaded qualified model takes one extra role, explained', () => {
+test('when every qualified model is full, no extra role is given: the seats beyond the cap are incomplete and explained', () => {
   const reasoner = id => ({ ...row(id, 90), codingIndex: 20 });
   const strategy = buildProjectStrategy({ fingerprint: 'full', roleRequirements: [
     ...roles.map(role => ({ role, capabilities: ['coding'] })),
@@ -81,8 +91,16 @@ test('when every qualified model is full, the least-loaded qualified model takes
   { model: row('a', 90) });
   const team = strategy.projectTeam;
   assert.equal(team.length, 7);
-  assert.ok(team.every(entry => entry.model && entry.assignmentState !== 'blocked'), JSON.stringify(team));
-  const coding = team.filter(entry => entry.role !== 'Analyst').map(entry => entry.model.modelId);
-  assert.deepEqual([coding.filter(id => id === 'a').length, coding.filter(id => id === 'b').length].sort(), [3, 3]);
-  assert.equal(team.filter(entry => /every qualified model is full/i.test(entry.reason)).length, 2);
+  // Hard cap 2: a and b hold two coding roles each; the two coding roles left are incomplete, never a third role on a or b.
+  assert.ok(counts(team).every(count => count <= 2), JSON.stringify(team));
+  const coding = team.filter(entry => entry.role !== 'Analyst' && entry.model).map(entry => entry.model.modelId);
+  assert.deepEqual([coding.filter(id => id === 'a').length, coding.filter(id => id === 'b').length].sort(), [2, 2]);
+  assert.equal(team.find(entry => entry.role === 'Analyst').model.modelId, 'r');
+  const incomplete = team.filter(entry => !entry.model);
+  assert.equal(incomplete.length, 2);
+  for (const entry of incomplete) assert.match(entry.reason, /Strict model cap \(2\)/);
+  assert.equal(team.filter(entry => /every qualified model is full|exceeded|exception/i.test(entry.reason ?? '')).length, 0);
+  for (const entry of strategy.qualityTeam.filter(peer => !peer.model)) {
+    assert.deepEqual(entry.selection.evaluated.filter(row => row.blockedBy === 'model_cap').map(row => row.modelId).sort(), ['a', 'b']);
+  }
 });

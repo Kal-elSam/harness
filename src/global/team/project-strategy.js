@@ -639,9 +639,13 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
     const standardList = resolveStandardTeamOption(standardTeam);
     const diagnosis = efficientTeam.standardDiagnosis?.[role] ?? aiTeam.standardDiagnosis?.[role];
     const standardNote = diagnosis ? ` ${diagnosis}` : standardListCoversRole(standardList, role) ? ` ${noStandardCandidateReason(role)}` : "";
-    const error = new Error(`${failure?.reason ?? `${role} needs a different provider than every Builder; no compatible cross-provider model is available.`}${standardNote}`);
+    // Hard model cap: a seat left incomplete by the cap names the violated restriction and every discarded candidate.
+    const capSeat = [efficientTeam, aiTeam].map(team => team.find(entry => entry.role === role && entry.failureCode === 'model_cap' && entry.restriction)).find(Boolean);
+    const capNote = capSeat ? ` ${capSeat.restriction} Discarded candidates: ${capSeat.discardedCandidates.map(candidate => `${candidate.candidateKey} (${candidate.reason})`).join('; ')}.` : '';
+    const error = new Error(`${failure?.reason ?? `${role} needs a different provider than every Builder; no compatible cross-provider model is available.`}${standardNote}${capNote}`);
     error.code = 'reviewer_independence';
     error.role = role;
+    if (capSeat) Object.assign(error, { restriction: capSeat.restriction, discardedCandidates: capSeat.discardedCandidates });
     throw error;
   }
 

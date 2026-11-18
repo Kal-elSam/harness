@@ -238,16 +238,39 @@ const exchangeAcrossProviders = () => [row("claude", "low", 50, 2), row("claude"
   row("claude", "top", 90, 30), row("codex", "xlow", 60, 1, { codingIndex: 85, agenticIndex: 85 }),
   row("codex", "xmid", 80, 15), row("codex", "xtop", 95, 50)];
 
-test("efficient: F6 phase workload delta rejects an otherwise feasible cross-provider exchange", () => {
-  const models = exchangeAcrossProviders();
+// F6 (restored coverage, owner decision of 2026-11-17): the phase workload delta guard of the Builder/light exchange.
+// The Builder's greedy seat is "mid" on claude; the light role sits on the stronger codex "xlow" (fit 85 against 80, past the margin).
+// The ordinary run exchanges them. A phased run may not move workload onto codex (delta above zero), so the exchange is rejected.
+const phaseGuardPool = () => [row("claude", "low", 50, 2), row("claude", "mid", 80, 12), row("claude", "top", 90, 30),
+  row("codex", "xlow", 60, 1, { codingIndex: 85, agenticIndex: 85 }), row("codex", "xmid", 80, 15), row("codex", "xtop", 95, 50)];
+const exchanged = team => seat(team, "Test Repro Runner").selection.reasonKind === "builder-light-exchange";
+
+test("efficient: F6 phase workload delta rejects an otherwise feasible cross-provider exchange (rejected case)", () => {
+  const models = phaseGuardPool();
   const ordinary = builders.efficient(models, capabilities, { providerCapacity: {} });
   const phased = builders.efficient(models, capabilities, { phaseProviders: ["claude", "codex"], providerCapacity: {} });
+  // Ordinary run: the exchange happens, the Builder takes the stronger codex model and the runner shares it.
+  assert.equal(exchanged(ordinary), true);
   assert.equal(seat(ordinary, "Builder").primary.modelId, "xlow");
-  // S25: quality-first Builder weights seat xlow directly in the phased run too, so no cross-provider exchange is proposed
-  // and the phase workload delta has nothing to reject here (old expectation: Builder mid).
-  assert.equal(seat(phased, "Builder").primary.modelId, "xlow");
+  assert.equal(seat(ordinary, "Test Repro Runner").primary.modelId, "xlow");
+  // Phased run: the same feasible exchange would raise codex workload, so it is rejected and the greedy seats stay.
+  assert.equal(exchanged(phased), false);
+  assert.equal(seat(phased, "Builder").primary.modelId, "mid");
   assert.equal(seat(phased, "Test Repro Runner").primary.modelId, "xlow");
   assert.doesNotMatch(seat(phased, "Builder").reason, /Builder\/light-role exchange/);
+});
+
+test("efficient: F6 phase workload delta allows an exchange that moves no provider workload (allowed case)", () => {
+  // One provider only: every exchanged seat stays on claude, so the net provider workload delta is zero and the guard allows it.
+  const models = [row("claude", "haiku", 60, 1, { codingIndex: 85, agenticIndex: 85 }), row("claude", "sonnet", 70, 12), row("claude", "opus", 90, 30)];
+  const ordinary = builders.efficient(models, capabilities, { providerCapacity: {} });
+  const phased = builders.efficient(models, capabilities, { phaseProviders: ["claude"], providerCapacity: {} });
+  assert.equal(exchanged(ordinary), true);
+  assert.equal(exchanged(phased), true, "the exchange is not rejected when the provider delta is zero");
+  for (const team of [ordinary, phased]) {
+    assert.equal(seat(team, "Builder").primary.modelId, "haiku");
+    assert.equal(seat(team, "Test Repro Runner").primary.modelId, "haiku");
+  }
 });
 
 for (const [mode, build] of Object.entries(builders)) {

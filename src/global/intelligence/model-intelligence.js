@@ -1021,7 +1021,7 @@ function withStableSelectionReasons(team, reference, models) {
     const previous = reference.find(peer => peer.role === entry.role);
     if (!previous || !entry.primary?.available) return entry;
     const key = model => model && `${model.adapterId}/${model.modelId}`;
-    if (entry.selection?.reasonKind === "evidence-gap-repair") return entry;
+    if (entry.selection?.reasonKind === "evidence-gap-repair" || entry.selection?.reasonKind === "cap-repair") return entry;
     if (key(previous.primary) === key(entry.primary)) {
       const selection = entry.selection ? { ...entry.selection } : null;
       if (selection) for (const field of ["classReason", "capReason", "reserveReason", "reasonKind"]) {
@@ -1030,7 +1030,7 @@ function withStableSelectionReasons(team, reference, models) {
       }
       return { ...entry, reason: previous.reason, ...(selection ? { selection } : {}) };
     }
-    if (entry.selection?.reasonKind === "builder-light-exchange" || entry.selection?.reasonKind === "evidence-gap-repair") return entry;
+    if (entry.selection?.reasonKind === "builder-light-exchange" || entry.selection?.reasonKind === "evidence-gap-repair" || entry.selection?.reasonKind === "cap-repair") return entry;
     if (tiers.get(key(entry.primary)) !== roleTier(entry.role)
       || tiers.get(key(previous.primary)) === roleTier(entry.role)) return entry;
     const bandReason = `Role price band preference: ${roleTier(entry.role)}.`;
@@ -1493,8 +1493,11 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       });
       if (feasible.length) pool = feasible;
     }
-    // No room anywhere: the least used model takes the seat, as the evidence path does when every qualified model is full.
-    if (!pool.length) pool = valid.filter(model => usageOf(model) === Math.min(...valid.map(usageOf)));
+    // Hard cap: with no room anywhere the standard seat stays unassigned and names the restriction and the candidates it
+    // discarded, as the evidence path does when every qualified model is full.
+    if (!pool.length) {
+      return { seat: null, reason: `${noStandardCandidateReason(role)} Strict model cap (${baseModelRoleCap}): every accessible candidate of the standard team list ${version} already holds ${baseModelRoleCap} roles (${valid.map(model => `${model.modelId} holds ${usageOf(model)}`).join("; ")}).` };
+    }
     const chosen = pool[0];
     const fallback = isIndependentReview(role) ? null : valid.find(model => model.adapterId !== chosen.adapterId) ?? null;
     return { seat: { entry: { model: chosen, value: 0, gapValue: rolePools.find(entry => entry.role === role).floor, standard: true },
@@ -1712,24 +1715,27 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
         && familyKey(qualified[0].model) !== familyKey(result.entry.model)) {
         result.strictCapReason = `Strict model cap (${modelRoleCap}) moved this role to the next qualified model with room above the role quality floor.`;
       } else if (!allowed.length && !room(result.entry)) {
-        if (new Set(qualified.map(entry => familyKey(entry.model))).size === 1
-          && qualified.some(entry => modelKey(entry.model) === modelKey(result.entry.model))) {
-          result.strictCapReason = `Strict model cap (${modelRoleCap}) exception: this model is the only qualified option for this role.`;
-        } else if (candidates.length) {
-          // Every qualified model is full: among those with the fewest roles, the
-          // role's normal selector (capability, cost and quota) picks one extra.
-          const load = entry => modelUsage.get(familyKey(entry.model)) ?? 0;
-          const least = Math.min(...candidates.map(load));
-          result.entry = makeSorter(role, modelUsage, providerTechnicalUsage)(candidates.filter(entry => load(entry) === least))[0];
-          // Only reviewer independence may exclude a floor-clearing model that still
-          // has room; every other overflow needs every floor-clearing model full.
-          const independenceForced = qualified.some(entry => !candidates.includes(entry) && room(entry));
-          result.strictCapReason = independenceForced
-            ? `Strict model cap (${modelRoleCap}) exceeded, only adequate option: reviewer independence from the Builder's provider leaves only full models, so the role's normal trade-off picked among the independent qualified models with the fewest roles.`
-            : `Strict model cap (${modelRoleCap}) exceeded, only adequate option: every qualified model is full (each clears this role's quality floor), so the role's normal capability, cost and quota trade-off picked among the qualified models with the fewest roles.`;
-        } else {
-          result = { entry: null, reasonKind: "model_cap", strictCapReason: `Strict model cap (${modelRoleCap}) blocks this role: no qualified model has room.` };
+        // Hard cap: no qualified model has room, so the seat stays unassigned. The repair pass after the loop may still
+        // complete it by moving an earlier seat to another qualified model; otherwise the team reports it as incomplete
+        // with the violated restriction and every candidate discarded, never an overflow.
+        const load = entry => modelUsage.get(familyKey(entry.model)) ?? 0;
+        const seen = new Set();
+        const discarded = [];
+        for (const entry of evidenceRanked) {
+          const key = modelKey(entry.model);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const held = qualified.some(peer => modelKey(peer.model) === key);
+          const reason = rolePool.evidenceExcluded?.has(key) ? "evidence gap in a primary capability"
+            : !held ? "does not clear this role's quality floor or class restriction"
+            : isBuilder(role) && (builderProvider || builderAdapters.size) && entry.model.adapterId !== (builderProvider ?? [...builderAdapters][0]) ? "Builder provider unity"
+            : isIndependentReview(role) && builderAdapters.has(entry.model.adapterId) ? "reviewer independence from the Builder's provider"
+            : `model cap (${load(entry)} of ${modelRoleCap} roles used)`;
+          discarded.push({ candidateKey: entry.model.candidateKey ?? `${entry.model.adapterId}::${entry.model.modelId}`, reason });
         }
+        const restriction = `Strict model cap (${modelRoleCap}): every qualified model for this role already holds ${modelRoleCap} roles.`;
+        result = { entry: null, reasonKind: "model_cap", capLimit: modelRoleCap, capRestriction: restriction, capDiscarded: discarded,
+          strictCapReason: `${restriction} The team is incomplete for this seat; no qualified candidate remains without exceeding the cap.` };
       }
     }
     // S6: no usable evidence assignment for this role (none at all, independence unmet without a ladder seat, no room under the
@@ -1945,7 +1951,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
         const delta = new Map();
         for (const role of changed) {
           const volume = roleWorkVolume(role, volumes);
-          delta.set(results[role].entry.model.adapterId, (delta.get(results[role].entry.model.adapterId) ?? 0) - volume);
+          if (results[role].entry) delta.set(results[role].entry.model.adapterId, (delta.get(results[role].entry.model.adapterId) ?? 0) - volume);
           delta.set(proposed[role].model.adapterId, (delta.get(proposed[role].model.adapterId) ?? 0) + volume);
         }
         if ([...delta.values()].some(value => value > 1e-9)) return false;
@@ -1990,18 +1996,19 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       // Room first: a resource with a free seat needs no move at all.
       return { gap, plan: options.find(option => !option.moves.length) ?? options[0] ?? null };
     };
-    const reseat = (role, entry, reason) => {
+    const reseat = (role, entry, reason, kind = "evidence-gap-repair") => {
       const result = results[role];
       const rolePool = roleOf(role);
       const previous = result.entry;
-      for (const [model, delta] of [[previous.model, -1], [entry.model, 1]]) {
+      for (const [model, delta] of [[previous?.model, -1], [entry.model, 1]]) {
+        if (!model) continue;
         modelUsage.set(familyKey(model), (modelUsage.get(familyKey(model)) ?? 0) + delta);
         providerTechnicalUsage.set(model.adapterId, (providerTechnicalUsage.get(model.adapterId) ?? 0) + delta);
       }
       classKeys = new Map();
       result.entry = entry;
       result.evidenceGap = seatEvidenceGapOf(rolePool, entry);
-      result.reasonKind = "evidence-gap-repair";
+      result.reasonKind = kind;
       result.repairReason = reason;
       result.costRestricted = false;
       result.poolSize = qualifiedByRole.get(role).length;
@@ -2026,6 +2033,56 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
         providerTechnicalUsage: result.providerUsageSnapshot, reviewerBuilderAdapter: isIndependentReview(role) ? builderProviders : null,
         volumes, excluded: rolePool.evidenceExcluded ?? null, selected: entry.model });
     };
+    // Hard cap repair: a seat left unassigned because every qualified model already holds the cap is completed only by a
+    // valid composition: a qualified model with room, or an earlier seat moved to another qualified model with room so the
+    // freed model can take it. Same hard gates as the gap repair (floors, class, independence, one Builder provider, quota,
+    // phase workload) plus the seat's own cap. When none exists the seat stays incomplete and keeps its restriction.
+    const nameOf = entry => entry.model.displayName ?? entry.model.modelId;
+    for (const role of order.filter(peer => !results[peer]?.entry && results[peer]?.reasonKind === "model_cap" && results[peer].capRestriction)) {
+      const limit = results[role].capLimit;
+      const seats = currentSeats();
+      const options = [];
+      for (const candidate of qualifiedByRole.get(role)) {
+        const resource = eligible(role, candidate);
+        if (!resource) continue;
+        const key = familyKey(resource.model);
+        const proposedBase = { ...seats, [role]: resource };
+        if (usageOf(seats, key) < limit) {
+          if (proposalHolds(proposedBase, [role])) {
+            options.push({ moves: [], resource, drop: -(roleFitScore(resource) ?? 0), band: 0, price: price(resource), key: modelKey(resource.model) });
+          }
+          continue;
+        }
+        for (const heldRole of order.filter(peer => seated(peer) && familyKey(results[peer].entry.model) === key)) {
+          const candidates = qualifiedByRole.get(heldRole).map(entry => eligible(heldRole, entry)).filter(Boolean)
+            .filter(entry => familyKey(entry.model) !== key && usageOf(seats, familyKey(entry.model)) < limit);
+          const bandPool = rolePriceCandidates(candidates, heldRole, priceTiers);
+          const currentFit = roleFitScore(results[heldRole].entry);
+          for (const replacement of candidates) {
+            const proposed = { ...proposedBase, [heldRole]: replacement };
+            if (!proposalHolds(proposed, [role, heldRole])) continue;
+            const fit = roleFitScore(replacement);
+            options.push({ moves: [{ role: heldRole, entry: replacement }], resource,
+              drop: Number.isFinite(currentFit) && Number.isFinite(fit) ? currentFit - fit : 0,
+              band: bandPool.includes(replacement) ? 0 : 1, price: price(replacement), key: modelKey(replacement.model) });
+          }
+        }
+      }
+      options.sort(compare);
+      const plan = options.find(option => !option.moves.length) ?? options[0];
+      if (!plan) continue;
+      const moved = plan.moves[0];
+      if (moved) {
+        const from = nameOf(results[moved.role].entry);
+        reseat(moved.role, moved.entry, `Strict model cap repair: moved from ${from} to ${nameOf(moved.entry)} so ${from} can take ${role}; the replacement is floor-qualified and keeps every hard constraint.`, "cap-repair");
+      }
+      const restriction = results[role].capRestriction;
+      reseat(role, plan.resource, `Strict model cap repair: seated ${nameOf(plan.resource)} for ${role} after the greedy order left it incomplete (${restriction})${moved ? `; ${moved.role} moved to ${nameOf(moved.entry)} to free it` : ""}.`, "cap-repair");
+      delete results[role].capRestriction;
+      delete results[role].capDiscarded;
+      delete results[role].capLimit;
+      delete standardDiagnosis[role];
+    }
     for (let pass = 0; pass < 2; pass++) {
       let repaired = false;
       for (const gapRole of order) {
@@ -2422,8 +2479,9 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
       continue;
     }
     if (result?.reasonKind === "model_cap") {
-      entries.push({ role, primary: null, fallback: null, reason: result.strictCapReason,
-        selection: result.selection, assignmentState: "blocked" });
+      entries.push({ role, primary: null, fallback: null, reason: [result.strictCapReason, standardDiagnosis[role]].filter(Boolean).join(" "),
+        selection: result.selection, assignmentState: "blocked", failureCode: "model_cap",
+        ...(result.capRestriction ? { restriction: result.capRestriction, discardedCandidates: result.capDiscarded } : {}) });
       continue;
     }
     if (result?.reasonKind === "reviewer_independence") {
@@ -2492,7 +2550,7 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
       } else {
         reason = formatOwnedEvidenceReason(ownedEvidence, "quality");
       }
-    } else if (result.reasonKind === "evidence-gap-repair") {
+    } else if (result.reasonKind === "evidence-gap-repair" || result.reasonKind === "cap-repair") {
       reason = result.repairReason;
       decisionType = "diversity";
     } else if (result.reasonKind === "builder-light-exchange") {
@@ -3201,8 +3259,9 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
       continue;
     }
     if (result?.reasonKind === "model_cap") {
-      entries.push({ role, primary: null, fallback: null, reason: result.strictCapReason,
-        selection: result.selection, assignmentState: "blocked" });
+      entries.push({ role, primary: null, fallback: null, reason: [result.strictCapReason, standardDiagnosis[role]].filter(Boolean).join(" "),
+        selection: result.selection, assignmentState: "blocked", failureCode: "model_cap",
+        ...(result.capRestriction ? { restriction: result.capRestriction, discardedCandidates: result.capDiscarded } : {}) });
       continue;
     }
     if (result?.reasonKind === "reviewer_independence") {
@@ -3259,7 +3318,7 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     if (ranking.ownedPath && ownedEvidence) {
       reason = formatOwnedEvidenceReason(ownedEvidence, "efficient");
       decisionType = "owned-evidence";
-    } else if (result.reasonKind === "evidence-gap-repair") {
+    } else if (result.reasonKind === "evidence-gap-repair" || result.reasonKind === "cap-repair") {
       reason = result.repairReason;
       decisionType = "diversity";
     } else if (result.reasonKind === "builder-light-exchange") {
