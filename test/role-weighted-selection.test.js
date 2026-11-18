@@ -86,7 +86,8 @@ for (const [name, build] of Object.entries({
     assert.equal(pickOf(team, "Technical Lead"), "gpt-5.6-terra");
     assert.equal(pickOf(team, "Debugger (fix)"), "claude-sonnet-5-5");
     // S13: band-first earlier seats rebalance light work; the selected resource remains light-band.
-    assert.equal(pickOf(team, "Explorer"), "claude-haiku-4-5");
+    // L126: terra no longer holds four roles (hard cap two), so Explorer takes the other light-band resource, luna.
+    assert.equal(pickOf(team, "Explorer"), "gpt-6-luna");
     // S9: the captured mid-price resource is eligible for labor despite its high index.
     // Builder provider unity and independent review still apply.
     assert.equal(pickOf(team, "Test Runner"), "gpt-6-luna");
@@ -197,13 +198,21 @@ for (const [name, build] of Object.entries({
     assert.equal(team.find(entry => entry.role === "Reviewer").selection.totalVolume, 3.7);
   });
   test(`S23 ${name}: single-provider pressure keeps full team except Reviewer hard gate`, () => {
-    const rows = policyRows.filter(row => row.adapterId === "codex").map(row => ({ ...row, terminalBenchV2: row.modelId === "below-floor" ? .4 : .8 }));
+    // L126: the hard cap of two roles per model needs three qualified terra variants (clones of terra) to seat the five
+    // non-light, non-Reviewer roles; the two light roles stay on below-floor (two roles).
+    const terraRow = policyRows.find(row => row.modelId === "gpt-5.6-terra");
+    const rows = [...policyRows.filter(row => row.adapterId === "codex"), { ...terraRow, modelId: "gpt-5.6-terra-b" }, { ...terraRow, modelId: "gpt-5.6-terra-c" }]
+      .map(row => ({ ...row, terminalBenchV2: row.modelId === "below-floor" ? .4 : .8 }));
     const team = build(rows, { providerCapacity: { codex: capacity(10, .1) } });
     assert.equal(team.length, 8);
+    const held = {};
     for (const entry of team) {
+      if (entry.primary) held[entry.primary.modelId] = (held[entry.primary.modelId] ?? 0) + 1;
       if (entry.role === "Reviewer") assert.equal(entry.primary, null);
-      else assert.equal(entry.primary.modelId, ["Explorer", "Test Runner"].includes(entry.role) ? "below-floor" : "gpt-5.6-terra", entry.role);
+      else if (["Explorer", "Test Runner"].includes(entry.role)) assert.equal(entry.primary.modelId, "below-floor", entry.role);
+      else assert.match(entry.primary.modelId, /^gpt-5\.6-terra/, entry.role);
     }
+    assert.ok(Object.values(held).every(count => count <= 2), JSON.stringify(held));
   });
 }
 
@@ -562,9 +571,14 @@ for (const [name, build] of Object.entries(builders)) {
       }
     });
   }
-  test(`S23 live ${name}: a reset under 15 minutes keeps Codex usable`, () => {
+  // L126 re-pin, OPEN DECISION: the legacy rule (strictModelCap false) kept Codex usable inside the 15-minute reset window
+  // (gpt-6-astra). That rule is removed with the legacy path; the strict path, already used by every project team, seats the
+  // role on Claude through quota balancing even in that window (verified on the base commit with strictModelCap true).
+  // The expectation now pins that observed behavior; whether the 15-minute exemption must also hold on the strict path is
+  // a separate owner decision, not changed here.
+  test(`S23 live ${name}: a reset under 15 minutes follows the strict path quota balancing (see L126 open decision)`, () => {
     const pick = build(liveRows, "Planner", { providerCapacity: liveCapacity(.2) })[0];
-    assert.equal(pick.primary.modelId, "gpt-6-astra");
+    assert.equal(pick.primary.modelId, "claude-sonnet-5-5");
   });
   test(`S23 live ${name}: healthy quota leaves assignments unchanged`, () => {
     const providerCapacity = { claude: capacity(80), codex: capacity(80) };

@@ -139,7 +139,7 @@ test("selection without a catalog is unchanged by the catalog parameter", () => 
 });
 
 // S21 supersedes S3: Model A is authority-only; every routine seat uses non-frontier Model B or reports no qualified assignment.
-const SNAPSHOT = ["Explorer:model-b:-", "Builder:model-b:-", "Reviewer:model-a:-", "Technical Lead:model-b:-", "Quality Lead:undefined:-", "Test Repro Runner:model-b:-", "Frontier Authority:model-a:-", "Delivery Coordinator:model-b:-"]; // S21: cell leads never take frontier Model A; Reviewer is not a lead; Quality Lead needs a provider independent of Builder and has no non-frontier alternative.
+const SNAPSHOT = ["Explorer:model-b:-", "Builder:model-b:-", "Reviewer:model-a:-", "Technical Lead:undefined:-", "Quality Lead:undefined:-", "Test Repro Runner:undefined:-", "Frontier Authority:model-a:-", "Delivery Coordinator:undefined:-"]; // L126 hard cap: Model B holds two roles, the rest of its former seats are incomplete. S21: cell leads never take frontier Model A; Reviewer is not a lead; Quality Lead needs a provider independent of Builder and has no non-frontier alternative.
 
 
 test("provider agent objects preserve aliases and expose adapters per role", () => {

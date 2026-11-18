@@ -307,8 +307,9 @@ role changes share one row, with local date/time ranges. Each row lists only
 roles differing from the ideal team, plus waiting roles and their reset time.
 
 Each phase caps roles per model at `ceil(assignable roles / qualified models
-with budget)`. Only a sole qualified option or all qualified models being full
-permits explained overflow; provider-share preferences cannot hide models with room.
+with budget)`, never above 2. The cap has no overflow exception: when every
+qualified model is full the role is incomplete with its restriction; provider-share
+preferences cannot hide models with room.
 Transfers must not increase the receiving provider's expected dead time: the
 maximum, across its quota windows, of time until reset minus projected time
 until exhaustion (never below zero), including the transferred workload's burn.
@@ -339,7 +340,8 @@ unknown).
 
 
 Analysis and rebuild apply a strict per-model cap of
-`ceil(assignable roles / qualified models)`; the host-session orchestrator is
+`min(2, ceil(assignable roles / qualified models))`: no path, option or
+configuration lets a model hold more than 2 roles. The host-session orchestrator is
 excluded. A qualified model passes eligibility and the quality floor for at
 least one assignable role. For example, 12 roles and 7 qualified models means
 at most 2 roles per model. If the best model is full, Kairo selects the next
@@ -353,6 +355,13 @@ and `discardedCandidates` (each candidate with its reason), and an incomplete
 independent-review seat makes analysis fail with the same restriction and
 candidates in the message. Floors and Builder/Reviewer provider independence are
 never relaxed to fill a seat.
+
+The provider cap of 3 technical roles is a soft target. A provider may end with
+more when the qualified alternatives would cost more, lower quality or hurt
+availability; no seat is moved to a costlier model only to respect it. Each seat
+past the target carries `selection.providerCapExcess` with `target`,
+`providerRolesAfter`, the `reason`, and every evaluated alternative with
+`candidateKey` and `discardedBecause`. The model cap of 2 is never relaxed for it.
 
 All team setup commands accept `--json`. Preview responses have `ok`, `action`,
 `applied: false`, `strategyStatus`, and either `analyst`/`spend` or `team`/`warnings`.

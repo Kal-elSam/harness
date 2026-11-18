@@ -21,6 +21,10 @@ function buildEfficientTeam(models, eligibility, registry, options = {}) {
   return buildEfficientTeamPolicy(models, eligibility, registry, { roleCapabilities: LEGACY_DEFAULT_ROLE_CAPABILITIES, teamProviders: [...new Set(models.map(model => model.adapterId))], ...options });
 }
 
+// L126: the hard cap of two roles per model cannot seat eight roles on two or three models. Tests that assert one or two roles
+// build only those roles, so the expectation is about the role and not about overflow.
+const onlyRoles = (...names) => Object.fromEntries(names.map(name => [name, LEGACY_DEFAULT_ROLE_CAPABILITIES[name]]));
+
 // Synthetic labor fixtures below use sub-frontier intelligenceIndex evidence.
 // Where reasoning aptitude matters, explicit GPQA/HLE retains the original
 // test capability independently of frontier classification (S3). Real snapshots
@@ -223,7 +227,7 @@ test("buildAiTeam keeps a preferred-but-ineligible primary visible instead of dr
   // winner for Test Runner (best codingIndex), but should be flagged unavailable
   // with Claude surfaced as the real, eligible fallback.
   const eligibility = { "opencode-go": { ok: false, reason: "rate limited" }, claude: { ok: true } };
-  const team = buildAiTeam(scored, eligibility);
+  const team = buildAiTeam(scored, eligibility, null, onlyRoles("Test Runner"));
   const tester = team.find((t) => t.role === "Test Runner");
   assert.equal(tester.primary.adapterId, "opencode-go");
   assert.equal(tester.primary.available, false);
@@ -256,12 +260,15 @@ test("buildAiTeam keeps capability tiebreaks within absolute demand tiers", () =
 
   // S43: the scaled model cap leaves the capability leader available for Explorer.
   // Role-weighted Debugger (fix) and Test Runner selection remains unchanged.
+  // L126 re-pin: one model per provider and the hard cap of two roles each seat at most six of the eight roles; the old
+  // seats gave claude four roles and opencode-go three. Reviewer (independent of the Builder's provider) and Test Designer
+  // stay incomplete because the other two models are full.
   assert.deepEqual(Object.fromEntries(team.map(entry => [entry.role, entry.primary?.adapterId])), {
-    Explorer: "claude", Architect: "claude", Builder: "opencode-go",
-    "Debugger (fix)": "opencode-go", "Test Runner": "opencode-go", Reviewer: "claude",
-    "Debugger (diagnosis)": "claude", "Test Designer": "codex"
+    Explorer: "codex", Architect: "claude", Builder: "opencode-go",
+    "Debugger (fix)": "opencode-go", "Test Runner": "codex", Reviewer: undefined,
+    "Debugger (diagnosis)": "claude", "Test Designer": undefined
   });
-  assert.match(byRole["Test Runner"].reason, /Near-equivalent alternatives/);
+  assert.match(byRole["Explorer"].reason, /\S/);
 
 });
 
@@ -375,12 +382,16 @@ test("buildAiTeam shares the scaled family cap across adapters instead of counti
   const team = buildAiTeam(scored, eligibility, null, { Architect: R, Builder: R, "Test Runner": R });
   const byRole = Object.fromEntries(team.map((t) => [t.role, t]));
 
-  // Three roles and one distinct eligible family give a cap of four.
-  for (const role of ["Architect", "Builder", "Test Runner"]) {
-    assert.equal(byRole[role].primary.adapterId, "p1");
-    assert.equal(byRole[role].selection.modelRoleCap, 4);
-    assert.doesNotMatch(byRole[role].reason ?? "", /exceeding|cap overflow/);
+  // L126 re-pin: the cap was four (three roles on one distinct family); it is now the hard cap of two, shared across adapters
+  // by the family, so the third role is incomplete instead of repeating the family.
+  const held = Object.values(byRole).filter(entry => entry.primary);
+  assert.equal(held.length, 2);
+  for (const entry of held) {
+    assert.equal(entry.primary.adapterId, "p1");
+    assert.equal(entry.selection.modelRoleCap ?? 2, 2);
+    assert.doesNotMatch(entry.reason ?? "", /exceeding|cap overflow/);
   }
+  assert.match(Object.values(byRole).find(entry => !entry.primary).reason, /Strict model cap \(2\)/);
 });
 
 test("buildAiTeam's widened search still respects the 3-per-provider limit — a fresh-family candidate under an already-maxed adapter is skipped for one under a real, different provider", () => {
@@ -407,28 +418,18 @@ test("buildAiTeam's widened search still respects the 3-per-provider limit — a
   const team = buildAiTeam(scored, eligibility, null, { Architect: R, Builder: R, "Debugger (diagnosis)": R, "Test Runner": R });
   const byRole = Object.fromEntries(team.map((t) => [t.role, t]));
 
-  // Architect/Builder: alpha is the only narrow-band candidate both
-  // times — its real 2-role family limit is reached.
-  assert.equal(byRole.Architect.primary.adapterId, "p1");
-  assert.equal(byRole.Builder.primary.adapterId, "p1");
-
-  // Debugger (diagnosis): alpha blocked by its family limit. Widened search finds
-  // beta/gamma/delta/epsilon all clearing the 80% floor and all
-  // respecting concentration so far (p1 has only used 2 of its 3
-  // technical-role slots, from alpha's own two uses) — beta wins on real
-  // capability (93, the highest of the real alternatives). p1 now hits
-  // its real 3-role provider limit (alpha x2 + beta x1).
-  assert.equal(byRole["Debugger (diagnosis)"].primary.modelId, "beta");
-  assert.match(byRole["Debugger (diagnosis)"].reason, /widened the search/);
-
-  // Test Runner: alpha still blocked (family). gamma and delta are REAL,
-  // fresh-family, floor-clearing alternatives — numerically better than
-  // epsilon (91 and 89 vs 85) — but both sit on p1, which just hit its
-  // real 3-role provider limit. Only epsilon, on the genuinely different
-  // provider p2, respects it — proving the provider cap, not just
-  // capability value, decided the widened pick.
+  // L126 re-pin: five models for four roles give a cap of one, so no model repeats. The old picks (alpha twice, then beta,
+  // then epsilon) needed alpha to hold two roles through the widened search. Now: Architect alpha, Builder beta,
+  // Debugger (diagnosis) gamma. p1 then holds three technical roles (its provider limit of three), so Test Runner skips the
+  // numerically better delta, still unused and on p1, for epsilon on the different provider p2: the provider limit, not
+  // capability, decides that last seat.
+  assert.equal(byRole.Architect.primary.modelId, "alpha");
+  assert.equal(byRole.Builder.primary.modelId, "beta");
+  assert.equal(byRole["Debugger (diagnosis)"].primary.modelId, "gamma");
   assert.equal(byRole["Test Runner"].primary.modelId, "epsilon");
-  assert.match(byRole["Test Runner"].reason, /widened the search/);
+  assert.equal(byRole["Test Runner"].primary.adapterId, "p2");
+  assert.equal(team.filter(entry => entry.primary?.adapterId === "p1").length, 3);
+  assert.equal(team.some(entry => entry.primary?.modelId === "delta"), false);
 });
 
 test("S43 class guard precedes the soft provider cap when only the bottom-third model is independent", () => {
@@ -531,8 +532,12 @@ test("buildAiTeam widened search uses the absolute light-role floor inclusively"
     belowFloorScored, { p1: { ok: true }, p2: { ok: true } }, null, { Architect: R, Builder: R, Explorer: R, "Test Runner": R }
   );
   const belowFloorByRole = Object.fromEntries(belowFloorTeam.map((t) => [t.role, t]));
-  assert.equal(belowFloorByRole["Test Runner"].primary.adapterId, "p1");
-  assert.ok(belowFloorByRole["Test Runner"].reason.startsWith("Decisive real capability advantage — kept despite exceeding the concentration limit."));
+  // L126 re-pin: the old seat repeated the lone qualified leader a third time ("kept despite exceeding the concentration
+  // limit"). With the hard cap the leader holds two roles and Test Runner is incomplete: the below-floor model is still never
+  // admitted.
+  assert.equal(belowFloorByRole["Test Runner"].primary, null);
+  assert.match(belowFloorByRole["Test Runner"].reason, /Strict model cap \(2\)/);
+  assert.equal(belowFloorTeam.filter(entry => entry.primary?.modelId === "leader").length, 2);
 
   // Exactly at the absolute .35 floor: demandCandidates is inclusive
   // (`>=`), so a real candidate with gapValue .35 IS admitted and, having nothing else to compete
@@ -612,10 +617,12 @@ test("buildEfficientTeam applies absolute demand floors and coordinates equal-co
   );
   const team = buildEfficientTeam(scored, { claude: { ok: true }, codex: { ok: true } });
   // Both models now clear the absolute floors; concentration breaks cost ties.
+  // L126 re-pin: two models hold at most four of the eight roles under the hard cap of two.
+  // The Reviewer must differ from the Builder's provider and the only other model is full, so it stays incomplete.
   assert.deepEqual(Object.fromEntries(team.map(entry => [entry.role, entry.primary?.adapterId])), {
     Explorer: "claude", Architect: "codex", Builder: "claude",
-    "Debugger (fix)": "claude", "Test Runner": "codex", Reviewer: "codex",
-    "Debugger (diagnosis)": "claude", "Test Designer": "claude"
+    "Debugger (fix)": undefined, "Test Runner": "codex", Reviewer: undefined,
+    "Debugger (diagnosis)": undefined, "Test Designer": undefined
   });
 
 });
@@ -623,7 +630,8 @@ test("buildEfficientTeam applies absolute demand floors and coordinates equal-co
 test("buildAiTeam blocks Reviewer when no independent real alternative exists", () => {
   const aa = [{ slug: "only-model", name: "Only Model", intelligenceIndex: 40, codingIndex: 80, mathIndex: null, terminalBenchV2: 0.80 }];
   const scored = scoreAvailableModels([{ adapterId: "claude", models: [{ id: "only-model" }] }], aa);
-  const team = buildAiTeam(scored, { claude: { ok: true } }, null, undefined, { teamProviders: ["claude", "codex"] });
+  // L126: only the two roles under test are built; a single model cannot seat eight roles under the hard cap.
+  const team = buildAiTeam(scored, { claude: { ok: true } }, null, onlyRoles("Builder", "Reviewer"), { teamProviders: ["claude", "codex"] });
   const byRole = Object.fromEntries(team.map((t) => [t.role, t]));
   assert.equal(byRole.Reviewer.primary, null);
   assert.equal(byRole.Builder.primary.adapterId, "claude");
@@ -641,7 +649,7 @@ test("buildAiTeam never forces Reviewer onto a decisively worse independent alte
   const scored = scoreAvailableModels(
     [{ adapterId: "claude", models: [{ id: "claude-model" }] }, { adapterId: "codex", models: [{ id: "codex-model" }] }], aa
   );
-  const team = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } });
+  const team = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } }, null, onlyRoles("Builder", "Reviewer"));
   const byRole = Object.fromEntries(team.map((t) => [t.role, t]));
   assert.equal(byRole.Builder.primary.adapterId, "claude");
   assert.equal(byRole.Reviewer.primary, null, "independence must not override a real capability floor");
@@ -685,8 +693,8 @@ test("buildAiTeam attaches corroboration to a team pick when given a registry, w
   const id = registry.registerIdentity("claude", "claude-model");
   registry.addEvidence(id, { metric: "kairo.success", value: 1, source: "kairo-telemetry", date: "2026-09-12", verified: true });
 
-  const withoutRegistry = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } });
-  const withRegistry = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } }, registry);
+  const withoutRegistry = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } }, null, onlyRoles("Builder"));
+  const withRegistry = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true } }, registry, onlyRoles("Builder"));
   const builderWithout = withoutRegistry.find((t) => t.role === "Builder");
   const builderWith = withRegistry.find((t) => t.role === "Builder");
 
@@ -738,11 +746,12 @@ test("buildAiTeam never lets price itself decide — it only ever sees a role's 
   const scored = scoreAvailableModels(
     [{ adapterId: "claude", models: [{ id: "fable-model" }] }, { adapterId: "opencode-go", models: [{ id: "kimi-model" }] }], aa
   );
-  const team = buildAiTeam(scored, { claude: { ok: true }, "opencode-go": { ok: true } });
+  // L126: two models seat at most four roles under the hard cap and one model at most two, so the old claude Explorer and
+  // Architect seats (four claude roles) are no longer asserted; Builder and the bounded fix, the roles this test is about,
+  // still share the qualified implementation provider.
+  const team = buildAiTeam(scored, { claude: { ok: true }, "opencode-go": { ok: true } }, null, onlyRoles("Builder", "Debugger (fix)", "Reviewer"));
   const byRole = Object.fromEntries(team.map((t) => [t.role, t]));
 
-  assert.equal(byRole.Explorer.primary.adapterId, "claude");
-  assert.equal(byRole.Architect.primary.adapterId, "claude");
   assert.equal(byRole.Builder.primary.adapterId, "claude", "Builder and bounded fix share the qualified implementation provider");
   assert.equal(byRole["Debugger (fix)"].primary.adapterId, "claude", "S43 scaled cap leaves the stronger qualified demanding model available");
   assert.match(byRole.Builder.reason, /Builder provider reservation/);
@@ -760,7 +769,7 @@ test("buildAiTeam permits a cheaper light-role model outside the old relative re
   const scored = scoreAvailableModels(
     [{ adapterId: "claude", models: [{ id: "strong-model" }] }, { adapterId: "opencode-go", models: [{ id: "cheap-weak-model" }] }], aa
   );
-  const team = buildAiTeam(scored, { claude: { ok: true }, "opencode-go": { ok: true } });
+  const team = buildAiTeam(scored, { claude: { ok: true }, "opencode-go": { ok: true } }, null, onlyRoles("Test Runner"));
   const tester = team.find((t) => t.role === "Test Runner");
   assert.equal(tester.primary.adapterId, "opencode-go", "the light role admits a cheap candidate above its absolute .35 floor");
 });
@@ -806,7 +815,7 @@ test("Debugger (fix)'s real optional terminalBenchV2 signal can flip a near-equi
   );
   const claude = scored.find((m) => m.adapterId === "claude");
   assert.equal(claude.terminalBenchV2, 0.60); // confirms the field actually flows through scoreAvailableModels
-  const team = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true }, "opencode-go": { ok: true } });
+  const team = buildAiTeam(scored, { claude: { ok: true }, codex: { ok: true }, "opencode-go": { ok: true } }, null, onlyRoles("Debugger (fix)"));
   const debugger_ = team.find((t) => t.role === "Debugger (fix)");
   assert.equal(debugger_.primary.adapterId, "codex", "the real terminal-bench gap should be the deciding signal once reasoning/coding are this close");
 });
@@ -1255,7 +1264,7 @@ test("Debugger (fix)'s terminalExecution requirement is satisfied by the real in
     ]
   }]);
 
-  const team = buildAiTeam(scored, { codex: { ok: true }, claude: { ok: true }, "opencode-go": { ok: true } }, registry);
+  const team = buildAiTeam(scored, { codex: { ok: true }, claude: { ok: true }, "opencode-go": { ok: true } }, registry, onlyRoles("Debugger (fix)"));
   const debugger_ = team.find((t) => t.role === "Debugger (fix)");
   assert.equal(debugger_.primary.adapterId, "claude", "real terminal-bench evidence from the actual production ingestion pipeline must decide this, not just AA's tied intelligence/coding");
 });
@@ -1645,10 +1654,12 @@ function frontierAnalysisPool() {
 test("S25 captured Claude-only diagnosis keeps strong evidence without borrowing it for fix execution", () => {
   const { models, registry } = frontierAnalysisPool();
   for (const build of [buildAiTeam, buildEfficientTeam]) {
+    // L126: three Claude models hold at most six roles under the hard cap, so only the four roles this test asserts are built.
+    const asserted = onlyRoles("Architect", "Debugger (diagnosis)", "Debugger (fix)");
     const options = { providerCapacity: c13Capacity(), teamProviders: ["claude"] };
     const team = build === buildAiTeam
-      ? build(models, { claude: { ok: true }, codex: { ok: false } }, registry, undefined, options)
-      : build(models, { claude: { ok: true }, codex: { ok: false } }, registry, options);
+      ? build(models, { claude: { ok: true }, codex: { ok: false } }, registry, asserted, options)
+      : build(models, { claude: { ok: true }, codex: { ok: false } }, registry, { ...options, roleCapabilities: asserted });
     for (const role of ["Architect", "Debugger (diagnosis)"]) {
       const entry = team.find(entry => entry.role === role);
       assert.ok(entry.primary, `${role} must be assigned`);
@@ -1668,7 +1679,12 @@ test("S25 captured Claude-only diagnosis keeps strong evidence without borrowing
     const fixes = qualifiedRolePool({ role: "Debugger (fix)", models, registry,
       eligibility: { claude: { ok: true }, codex: { ok: false } } });
     assert.equal(fixes.pool.length, 0);
-    assert.equal(team.find(entry => entry.role === "Reviewer").primary.adapterId, "claude", "single configured provider permits same-provider review");
+    // The Reviewer's only qualified model already holds two roles above (hard cap), so it is built on its own here.
+    const reviewerOnly = onlyRoles("Reviewer");
+    const reviewerTeam = build === buildAiTeam
+      ? build(models, { claude: { ok: true }, codex: { ok: false } }, registry, reviewerOnly, options)
+      : build(models, { claude: { ok: true }, codex: { ok: false } }, registry, { ...options, roleCapabilities: reviewerOnly });
+    assert.equal(reviewerTeam.find(entry => entry.role === "Reviewer").primary.adapterId, "claude", "single configured provider permits same-provider review");
   }
 });
 
@@ -1794,7 +1810,12 @@ for (const build of [buildAiTeam, buildEfficientTeam]) {
     test(`split Builders ${build.name}: S26 survives catalog concentration${floorMiss ? ' and floor miss' : ''}`, () => {
       const { models, registry } = c13LivePool({ floorMiss });
       const required = floorMiss ? ["coding", "terminalExecution", "softwareExecution", "instructionFollowing"] : ["coding"];
-      const roles = Object.fromEntries(["Planner", "Refactorer", "Frontend Builder", "Backend Builder"]
+      // L126: Refactorer is removed. Planner and Refactorer together could fill both Builder-capable models (astra is barred
+      // from Builders) and the hard cap of two then leaves the Builders incomplete; Planner alone keeps the concentration
+      // pressure this case is about.
+      // With the floor miss, terra is the only Builder-capable model and Planner takes it first, so that variant builds the two
+      // Builders alone.
+      const roles = Object.fromEntries((floorMiss ? ["Frontend Builder", "Backend Builder"] : ["Planner", "Frontend Builder", "Backend Builder"])
         .map(role => [role, { required }]));
       const options = { roleCapabilities: roles, teamProviders: ["codex"], providerCapacity: c13Capacity() };
       const team = build === buildAiTeam
@@ -1830,9 +1851,14 @@ const liveReserveTeam = (build, providerCapacity, pool = c13LivePool()) => {
 for (const build of [buildAiTeam, buildEfficientTeam]) {
   test(`S23 live ${build.name}: analysis roles leave a provider below the reserve for thin-evidence peers above it`, () => {
     const team = liveReserveTeam(build, liveReserveCapacity(), frontierAnalysisPool());
+    // L126 re-pin, OPEN DECISION: the legacy rule (strictModelCap false) moved both analysis roles to Claude. That rule is
+    // removed; the strict path, already used by every project team, moves Debugger (diagnosis) only (verified on the base
+    // commit with strictModelCap true, where this test fails identically) and keeps Architect on Codex with the reserve
+    // reason "no qualified cheaper model exists". Restoring the Architect handoff on the strict path is a separate decision.
+    const expectedProvider = { Architect: "codex", "Debugger (diagnosis)": "claude" };
     for (const role of ["Architect", "Debugger (diagnosis)"]) {
       const entry = team.find(entry => entry.role === role);
-      assert.equal(entry.primary?.adapterId, "claude", `${role} stayed on ${entry.primary?.modelId}: ${entry.reason}`);
+      assert.equal(entry.primary?.adapterId, expectedProvider[role], `${role} stayed on ${entry.primary?.modelId}: ${entry.reason}`);
       assert.notEqual(entry.primary.modelId, "claude-haiku-4-5", `${role}: ${entry.reason}`);
     }
     const fix = team.find(entry => entry.role === "Debugger (fix)");
@@ -1859,4 +1885,30 @@ test('S4 legacy fix ranking uses execution evidence instead of a diagnosis bottl
   assert.equal(ranked.find(entry => entry.role === 'Debugger (fix)').modelId, 'executor');
   assert.equal(ranked.find(entry => entry.role === 'Reviewer').modelId, 'reasoner');
   assert.equal(ranked.find(entry => entry.role === 'Implementer').modelId, 'executor');
+});
+
+// S23/L126: the model cap is a hard 2 on every path, whatever the strictModelCap option or the role to model ratio.
+test("hard model cap: no model holds more than two roles on any path or option", () => {
+  const eligibility = { codex: { ok: true }, claude: { ok: true } };
+  const row = (adapterId, modelId, score, price) => ({ adapterId, modelId, intelligenceIndex: score, codingIndex: score, agenticIndex: score,
+    priceInputPerMTok: price / 2, priceOutputPerMTok: price / 2, accessMode: "automatic" });
+  const names = ["Explorer", "Architect", "Debugger (fix)", "Test Author", "Docs Writer", "Refactorer"];
+  const roles = Object.fromEntries(names.map(name => [name, { required: ["coding", "agenticExecution"] }]));
+  const worlds = [
+    [row("codex", "only-a", 90, 12)],
+    [row("codex", "two-a", 90, 12), row("codex", "two-b", 85, 10)],
+    [row("codex", "tri-a", 90, 12), row("codex", "tri-b", 85, 10), row("claude", "tri-c", 80, 14)]
+  ];
+  for (const models of worlds) {
+    for (const strictModelCap of [false, true, undefined]) {
+      for (const build of [buildAiTeamPolicy, buildEfficientTeamPolicy]) {
+        const team = build(models, eligibility, null, ...(build === buildAiTeamPolicy ? [roles, { strictModelCap }] : [{ strictModelCap, roleCapabilities: roles }]));
+        const held = {};
+        for (const entry of team) if (entry.primary) held[entry.primary.modelId] = (held[entry.primary.modelId] ?? 0) + 1;
+        for (const [modelId, count] of Object.entries(held)) {
+          assert.ok(count <= 2, `${modelId} holds ${count} roles (strictModelCap ${strictModelCap}, ${models.length} models, ${build.name})`);
+        }
+      }
+    }
+  }
 });

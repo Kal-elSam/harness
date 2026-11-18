@@ -111,14 +111,15 @@ test("D1: efficient mode gives the light role a second role on the cheaper quali
   assert.deepEqual(holdersOf(team), { "a-mid": 2 });
 });
 
-test("D1: non-strict mode seats the same models and needs no second-role explanation", () => {
+// L126 re-pin: strictModelCap false no longer selects a looser rule, so it seats the same models and carries the same second-role explanation as strict.
+test("D1: strictModelCap false takes the strict path: same models, same second-role explanation", () => {
   for (const team of [
     buildAiTeam(models(), eligibility, null, rolesOf(["Builder", "Deliverer"]), { strictModelCap: false, providerCapacity }),
     efficient(models(), ["Builder", "Deliverer"], { strictModelCap: false })
   ]) {
     assert.equal(seat(team, "Builder").primary.modelId, "a-mid");
     assert.equal(seat(team, "Deliverer").primary.modelId, "a-mid");
-    assert.equal(seat(team, "Deliverer").selection.capReason, undefined);
+    assert.match(seat(team, "Deliverer").selection.capReason, SECOND_ROLE);
     assert.deepEqual(holdersOf(team), { "a-mid": 2 });
   }
 });

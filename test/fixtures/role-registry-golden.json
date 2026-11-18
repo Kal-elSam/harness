@@ -328,8 +328,9 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93).",
+          "reason": "Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.5,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -444,6 +445,7 @@
                 "blockedBy": null
               }
             ],
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": null,
             "reasonKind": null
           },
@@ -565,6 +567,7 @@
           },
           "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.57, coding 0.43. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10).",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {},
@@ -753,6 +756,7 @@
           },
           "reason": "Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.00. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, lower quality/cost trade-off); gpt-5.6-terra (quality 0.668, per-task cost unreported, lower quality/cost trade-off); gpt-6-luna (quality 0.513, per-task cost unreported, lower quality/cost trade-off); claude-haiku-4-5 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); gpt-6.1-sol (quality 0.509, per-task cost unreported, lower quality/cost trade-off).",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 1,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -985,14 +989,17 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.45, cost weight 0.55) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.00 (effective capability weight 0.45, cost weight 0.55).",
+          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.45, cost weight 0.55) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.00 (effective capability weight 0.45, cost weight 0.55). Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: standard.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.3,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1
             },
+            "reserveReason": null,
+            "reasonKind": null,
             "poolSize": null,
             "evaluated": [
               {
@@ -1101,8 +1108,7 @@
                 "blockedBy": null
               }
             ],
-            "reserveReason": null,
-            "reasonKind": null
+            "bandReason": "Role price band preference: standard."
           },
           "coverage": 0.3333333333333333,
           "confidence": "low",
@@ -1190,14 +1196,17 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94).",
+          "reason": "Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Light role took a second role on a cheaper qualified model instead of seating a pricier free one.",
           "selection": {
+            "capReason": "Light role took a second role on a cheaper qualified model instead of seating a pricier free one.",
             "volumeWeight": 0.6,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.9,
               "claude": 1.3
             },
+            "reserveReason": null,
+            "reasonKind": "decisive-override",
             "poolSize": null,
             "evaluated": [
               {
@@ -1227,7 +1236,7 @@
                   "cost": 0.94
                 },
                 "reserve": false,
-                "inBand": true,
+                "inBand": false,
                 "blockedBy": "model_cap"
               },
               {
@@ -1306,8 +1315,37 @@
                 "blockedBy": "provider_cap"
               }
             ],
-            "reserveReason": null,
-            "reasonKind": "decisive-override"
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex takes technical role Tester as its role number 4 because the alternatives below were discarded; a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "its provider already holds the technical target"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "its provider already holds the technical target"
+                }
+              ]
+            }
           },
           "coverage": 0.5,
           "confidence": "medium",
@@ -1380,14 +1418,17 @@
             ]
           },
           "fallback": null,
-          "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10).",
+          "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: demanding.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1.3
             },
+            "reserveReason": null,
+            "reasonKind": null,
             "poolSize": 1,
             "evaluated": [
               {
@@ -1511,8 +1552,7 @@
                 "blockedBy": "reviewer_independence"
               }
             ],
-            "reserveReason": null,
-            "reasonKind": null
+            "bandReason": "Role price band preference: demanding."
           },
           "coverage": 1,
           "confidence": "medium",
@@ -1598,8 +1638,9 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93).",
+          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.5,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -1714,6 +1755,7 @@
                 "blockedBy": null
               }
             ],
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": null,
             "reasonKind": "only-adequate-floor"
           },
@@ -1833,6 +1875,7 @@
           },
           "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.57, coding 0.43. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10).",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {},
@@ -2019,6 +2062,7 @@
           },
           "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.00. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, lower quality/cost trade-off); gpt-5.6-terra (quality 0.668, per-task cost unreported, lower quality/cost trade-off); gpt-6-luna (quality 0.513, per-task cost unreported, lower quality/cost trade-off); claude-haiku-4-5 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); gpt-6.1-sol (quality 0.509, per-task cost unreported, lower quality/cost trade-off).",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 1,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -2249,14 +2293,17 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.45, cost weight 0.55) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.00 (effective capability weight 0.45, cost weight 0.55).",
+          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.45, cost weight 0.55) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.00 (effective capability weight 0.45, cost weight 0.55). Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: standard.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.3,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1
             },
+            "reserveReason": null,
+            "reasonKind": "only-adequate-floor",
             "poolSize": null,
             "evaluated": [
               {
@@ -2365,8 +2412,7 @@
                 "blockedBy": null
               }
             ],
-            "reserveReason": null,
-            "reasonKind": "only-adequate-floor"
+            "bandReason": "Role price band preference: standard."
           },
           "decisionEvidence": {
             "coverage": {
@@ -2452,14 +2498,17 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94).",
+          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Light role took a second role on a cheaper qualified model instead of seating a pricier free one.",
           "selection": {
+            "capReason": "Light role took a second role on a cheaper qualified model instead of seating a pricier free one.",
             "volumeWeight": 0.6,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.9,
               "claude": 1.3
             },
+            "reserveReason": null,
+            "reasonKind": "only-adequate-concentration",
             "poolSize": null,
             "evaluated": [
               {
@@ -2489,7 +2538,7 @@
                   "cost": 0.94
                 },
                 "reserve": false,
-                "inBand": true,
+                "inBand": false,
                 "blockedBy": "model_cap"
               },
               {
@@ -2568,8 +2617,37 @@
                 "blockedBy": "provider_cap"
               }
             ],
-            "reserveReason": null,
-            "reasonKind": "only-adequate-concentration"
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex takes technical role Tester as its role number 4 because the alternatives below were discarded; a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "its provider already holds the technical target"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "its provider already holds the technical target"
+                }
+              ]
+            }
           },
           "decisionEvidence": {
             "coverage": {
@@ -2640,14 +2718,17 @@
             ]
           },
           "fallback": null,
-          "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10).",
+          "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: demanding.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1.3
             },
+            "reserveReason": null,
+            "reasonKind": null,
             "poolSize": 1,
             "evaluated": [
               {
@@ -2771,8 +2852,7 @@
                 "blockedBy": "reviewer_independence"
               }
             ],
-            "reserveReason": null,
-            "reasonKind": null
+            "bandReason": "Role price band preference: demanding."
           },
           "decisionEvidence": {
             "coverage": {
@@ -5176,8 +5256,9 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.17 (effective capability weight 0.06, cost weight 0.94). Quota reserve: downshifted to the cheapest qualified model within the provider.",
+          "reason": "Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.17 (effective capability weight 0.06, cost weight 0.94). Quota reserve: downshifted to the cheapest qualified model within the provider. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.5,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -5292,6 +5373,7 @@
                 "blockedBy": null
               }
             ],
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
             "reasonKind": null
           },
@@ -5428,6 +5510,7 @@
           },
           "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.75, cost weight 0.25) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.57, coding 0.43. Relative volume weight 0.2; pressure shift 0.17 (effective capability weight 0.75, cost weight 0.25). Quota reserve: downshifted to the cheapest qualified model within the provider.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {},
@@ -5614,8 +5697,9 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.03 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.03. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, provider quota is in reserve); gpt-5.6-terra (quality 0.668, per-task cost unreported, provider quota is in reserve); gpt-6-luna (quality 0.513, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5 (quality 0.426, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, provider quota is in reserve); gpt-6.1-sol (quality 0.509, per-task cost unreported, provider quota is in reserve). Quota reserve: no qualified cheaper model exists; kept the assignment.",
+          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.03 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.03. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, provider quota is in reserve); gpt-5.6-terra (quality 0.668, per-task cost unreported, blocked by model_cap); gpt-6-luna (quality 0.513, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5 (quality 0.426, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, provider quota is in reserve); gpt-6.1-sol (quality 0.509, per-task cost unreported, provider quota is in reserve). Quota reserve: no qualified cheaper model exists; kept the assignment.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 1,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -5666,7 +5750,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": null
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "codex::gpt-6-luna",
@@ -5848,14 +5932,17 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.44, cost weight 0.56) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.03 (effective capability weight 0.44, cost weight 0.56). Quota reserve: no qualified cheaper model exists; kept the assignment.",
+          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.44, cost weight 0.56) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.03 (effective capability weight 0.44, cost weight 0.56). Quota reserve: downshifted to the cheapest qualified model within the provider. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: standard.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.3,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1
             },
+            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
+            "reasonKind": null,
             "poolSize": null,
             "evaluated": [
               {
@@ -5964,8 +6051,7 @@
                 "blockedBy": null
               }
             ],
-            "reserveReason": "Quota reserve: no qualified cheaper model exists; kept the assignment.",
-            "reasonKind": null
+            "bandReason": "Role price band preference: standard."
           },
           "coverage": 0.3333333333333333,
           "confidence": "low",
@@ -6053,14 +6139,17 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a light role (capability weight 0.05, cost weight 0.95) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.17 (effective capability weight 0.05, cost weight 0.95). Quota reserve: downshifted to the cheapest qualified model within the provider.",
+          "reason": "Best capability/cost trade-off for a light role (capability weight 0.05, cost weight 0.95) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.17 (effective capability weight 0.05, cost weight 0.95). Quota reserve: downshifted to the cheapest qualified model within the provider. Light role took a second role on a cheaper qualified model instead of seating a pricier free one.",
           "selection": {
+            "capReason": "Light role took a second role on a cheaper qualified model instead of seating a pricier free one.",
             "volumeWeight": 0.6,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.9,
               "claude": 1.3
             },
+            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
+            "reasonKind": "decisive-override",
             "poolSize": null,
             "evaluated": [
               {
@@ -6090,7 +6179,7 @@
                   "cost": 0.941709967322
                 },
                 "reserve": true,
-                "inBand": true,
+                "inBand": false,
                 "blockedBy": "model_cap"
               },
               {
@@ -6105,7 +6194,7 @@
                   "cost": 0.95009259521
                 },
                 "reserve": true,
-                "inBand": true,
+                "inBand": false,
                 "blockedBy": "model_cap"
               },
               {
@@ -6169,8 +6258,37 @@
                 "blockedBy": "provider_cap"
               }
             ],
-            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
-            "reasonKind": "decisive-override"
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex takes technical role Tester as its role number 4 because the alternatives below were discarded; a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "its provider already holds the technical target"
+                }
+              ]
+            }
           },
           "coverage": 0.5,
           "confidence": "medium",
@@ -6258,14 +6376,17 @@
             ]
           },
           "fallback": null,
-          "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.75, cost weight 0.25) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.17 (effective capability weight 0.75, cost weight 0.25). Quota reserve: downshifted to the cheapest qualified model within the provider.",
+          "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.75, cost weight 0.25) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.17 (effective capability weight 0.75, cost weight 0.25). Quota reserve: no qualified cheaper model exists; kept the assignment. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1.3
             },
+            "reserveReason": "Quota reserve: no qualified cheaper model exists; kept the assignment.",
+            "reasonKind": null,
             "poolSize": 1,
             "evaluated": [
               {
@@ -6388,9 +6509,7 @@
                 "inBand": false,
                 "blockedBy": "reviewer_independence"
               }
-            ],
-            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
-            "reasonKind": null
+            ]
           },
           "coverage": 1,
           "confidence": "medium",
@@ -6476,8 +6595,9 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.17 (effective capability weight 0.06, cost weight 0.94). Quota reserve: downshifted to the cheapest qualified model within the provider.",
+          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.17 (effective capability weight 0.06, cost weight 0.94). Quota reserve: downshifted to the cheapest qualified model within the provider. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.5,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -6592,6 +6712,7 @@
                 "blockedBy": null
               }
             ],
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
             "reasonKind": "only-adequate-floor"
           },
@@ -6726,6 +6847,7 @@
           },
           "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.75, cost weight 0.25) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.57, coding 0.43. Relative volume weight 0.2; pressure shift 0.17 (effective capability weight 0.75, cost weight 0.25). Quota reserve: downshifted to the cheapest qualified model within the provider.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {},
@@ -6910,8 +7032,9 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.03 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.03. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, provider quota is in reserve); gpt-5.6-terra (quality 0.668, per-task cost unreported, provider quota is in reserve); gpt-6-luna (quality 0.513, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5 (quality 0.426, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, provider quota is in reserve); gpt-6.1-sol (quality 0.509, per-task cost unreported, provider quota is in reserve). Quota reserve: no qualified cheaper model exists; kept the assignment.",
+          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.03 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.03. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, provider quota is in reserve); gpt-5.6-terra (quality 0.668, per-task cost unreported, blocked by model_cap); gpt-6-luna (quality 0.513, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5 (quality 0.426, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, provider quota is in reserve); gpt-6.1-sol (quality 0.509, per-task cost unreported, provider quota is in reserve). Quota reserve: no qualified cheaper model exists; kept the assignment.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 1,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -6962,7 +7085,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": null
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "codex::gpt-6-luna",
@@ -7142,14 +7265,17 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.44, cost weight 0.56) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.03 (effective capability weight 0.44, cost weight 0.56). Quota reserve: no qualified cheaper model exists; kept the assignment.",
+          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.44, cost weight 0.56) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.03 (effective capability weight 0.44, cost weight 0.56). Quota reserve: downshifted to the cheapest qualified model within the provider. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: standard.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.3,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1
             },
+            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
+            "reasonKind": "only-adequate-floor",
             "poolSize": null,
             "evaluated": [
               {
@@ -7258,8 +7384,7 @@
                 "blockedBy": null
               }
             ],
-            "reserveReason": "Quota reserve: no qualified cheaper model exists; kept the assignment.",
-            "reasonKind": "only-adequate-floor"
+            "bandReason": "Role price band preference: standard."
           },
           "decisionEvidence": {
             "coverage": {
@@ -7345,14 +7470,17 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.05, cost weight 0.95) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.17 (effective capability weight 0.05, cost weight 0.95). Quota reserve: downshifted to the cheapest qualified model within the provider.",
+          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.05, cost weight 0.95) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.17 (effective capability weight 0.05, cost weight 0.95). Quota reserve: downshifted to the cheapest qualified model within the provider. Light role took a second role on a cheaper qualified model instead of seating a pricier free one.",
           "selection": {
+            "capReason": "Light role took a second role on a cheaper qualified model instead of seating a pricier free one.",
             "volumeWeight": 0.6,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.9,
               "claude": 1.3
             },
+            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
+            "reasonKind": "only-adequate-concentration",
             "poolSize": null,
             "evaluated": [
               {
@@ -7382,7 +7510,7 @@
                   "cost": 0.941709967322
                 },
                 "reserve": true,
-                "inBand": true,
+                "inBand": false,
                 "blockedBy": "model_cap"
               },
               {
@@ -7397,7 +7525,7 @@
                   "cost": 0.95009259521
                 },
                 "reserve": true,
-                "inBand": true,
+                "inBand": false,
                 "blockedBy": "model_cap"
               },
               {
@@ -7461,8 +7589,37 @@
                 "blockedBy": "provider_cap"
               }
             ],
-            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
-            "reasonKind": "only-adequate-concentration"
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex takes technical role Tester as its role number 4 because the alternatives below were discarded; a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "its provider already holds the technical target"
+                }
+              ]
+            }
           },
           "decisionEvidence": {
             "coverage": {
@@ -7548,14 +7705,17 @@
             ]
           },
           "fallback": null,
-          "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.75, cost weight 0.25) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.17 (effective capability weight 0.75, cost weight 0.25). Quota reserve: downshifted to the cheapest qualified model within the provider.",
+          "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.75, cost weight 0.25) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.17 (effective capability weight 0.75, cost weight 0.25). Quota reserve: no qualified cheaper model exists; kept the assignment. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1.3
             },
+            "reserveReason": "Quota reserve: no qualified cheaper model exists; kept the assignment.",
+            "reasonKind": null,
             "poolSize": 1,
             "evaluated": [
               {
@@ -7678,9 +7838,7 @@
                 "inBand": false,
                 "blockedBy": "reviewer_independence"
               }
-            ],
-            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
-            "reasonKind": null
+            ]
           },
           "decisionEvidence": {
             "coverage": {
@@ -10229,8 +10387,9 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Quota reserve: moved to a qualified provider with headroom.",
+          "reason": "Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.5,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -10252,7 +10411,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
-                "blockedBy": "provider_cap"
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "claude::claude-sonnet-5-5",
@@ -10297,7 +10456,7 @@
                 },
                 "reserve": true,
                 "inBand": true,
-                "blockedBy": null
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "codex::gpt-6-luna",
@@ -10345,6 +10504,38 @@
                 "blockedBy": "provider_cap"
               }
             ],
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: claude takes technical role Explorer as its role number 4 because the alternatives below were discarded; a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-6-luna",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "its provider already holds the technical target"
+                }
+              ]
+            },
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
             "reasonKind": "only-adequate-concentration"
           },
@@ -10441,6 +10632,7 @@
           },
           "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.57, coding 0.43. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Quota reserve: moved to a qualified provider with headroom.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {},
@@ -10657,8 +10849,9 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.00. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, lower quality/cost trade-off); gpt-5.6-terra (quality 0.668, per-task cost unreported, provider quota is in reserve); gpt-6-luna (quality 0.513, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); gpt-6.1-sol (quality 0.509, per-task cost unreported, provider quota is in reserve).",
+          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.00. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, blocked by model_cap); gpt-5.6-terra (quality 0.668, per-task cost unreported, provider quota is in reserve); gpt-6-luna (quality 0.513, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); gpt-6.1-sol (quality 0.509, per-task cost unreported, provider quota is in reserve). Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 1,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -10679,7 +10872,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
-                "blockedBy": null
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "claude::claude-sonnet-5-5",
@@ -10772,6 +10965,7 @@
                 "blockedBy": null
               }
             ],
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": null,
             "reasonKind": null
           },
@@ -10891,13 +11085,16 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.45, cost weight 0.55) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.00 (effective capability weight 0.45, cost weight 0.55).",
+          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.45, cost weight 0.55) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.00 (effective capability weight 0.45, cost weight 0.55). Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: standard.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.3,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "claude": 1.2
             },
+            "reserveReason": null,
+            "reasonKind": null,
             "poolSize": null,
             "evaluated": [
               {
@@ -11006,8 +11203,7 @@
                 "blockedBy": null
               }
             ],
-            "reserveReason": null,
-            "reasonKind": null
+            "bandReason": "Role price band preference: standard."
           },
           "coverage": 0.3333333333333333,
           "confidence": "low",
@@ -11045,11 +11241,11 @@
           "role": "Tester",
           "primary": {
             "adapterId": "claude",
-            "modelId": "claude-haiku-4-5",
+            "modelId": "claude-haiku-4-5-20251001",
             "displayName": "Claude Haiku 4.5",
             "available": true,
             "modelName": null,
-            "candidateKey": "claude::claude-haiku-4-5",
+            "candidateKey": "claude::claude-haiku-4-5-20251001",
             "accessMode": "automatic",
             "evidenceStatus": "scored",
             "lineageKey": null,
@@ -11150,14 +11346,18 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom.",
+          "reason": "Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "volumeWeight": 0.6,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "claude": 2,
               "codex": 0.2
             },
+            "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
+            "reasonKind": "decisive-override",
             "poolSize": null,
             "evaluated": [
               {
@@ -11173,7 +11373,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
-                "blockedBy": "provider_cap"
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "claude::claude-sonnet-5-5",
@@ -11203,7 +11403,7 @@
                 },
                 "reserve": true,
                 "inBand": true,
-                "blockedBy": null
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "codex::gpt-6-luna",
@@ -11233,7 +11433,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
-                "blockedBy": "provider_cap"
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "claude::claude-haiku-4-5-20251001",
@@ -11266,8 +11466,37 @@
                 "blockedBy": null
               }
             ],
-            "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
-            "reasonKind": "only-adequate-concentration"
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 5,
+              "reason": "Soft provider target of 3 technical roles exceeded: claude takes technical role Tester as its role number 5 because the alternatives below were discarded; a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-6-luna",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                }
+              ]
+            }
           },
           "coverage": 1,
           "confidence": "medium",
@@ -11356,8 +11585,9 @@
             ]
           },
           "fallback": null,
-          "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.09, cost weight 0.91) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.90 (effective capability weight 0.09, cost weight 0.91). Quota reserve: downshifted to the cheapest qualified model within the provider.",
+          "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.09, cost weight 0.91) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.90 (effective capability weight 0.09, cost weight 0.91). Quota reserve: downshifted to the cheapest qualified model within the provider. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -11378,7 +11608,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "claude::claude-sonnet-5-5",
@@ -11486,6 +11716,7 @@
                 "blockedBy": "provider_cap"
               }
             ],
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
             "reasonKind": null
           },
@@ -11598,8 +11829,9 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Quota reserve: moved to a qualified provider with headroom.",
+          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.5,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -11621,7 +11853,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
-                "blockedBy": "provider_cap"
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "claude::claude-sonnet-5-5",
@@ -11666,7 +11898,7 @@
                 },
                 "reserve": true,
                 "inBand": true,
-                "blockedBy": null
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "codex::gpt-6-luna",
@@ -11714,6 +11946,38 @@
                 "blockedBy": "provider_cap"
               }
             ],
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: claude takes technical role Explorer as its role number 4 because the alternatives below were discarded; a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-6-luna",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "its provider already holds the technical target"
+                }
+              ]
+            },
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
             "reasonKind": "only-adequate-concentration"
           },
@@ -11808,6 +12072,7 @@
           },
           "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.57, coding 0.43. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Quota reserve: moved to a qualified provider with headroom.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {},
@@ -12022,8 +12287,9 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.00. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, lower quality/cost trade-off); gpt-5.6-terra (quality 0.668, per-task cost unreported, provider quota is in reserve); gpt-6-luna (quality 0.513, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); gpt-6.1-sol (quality 0.509, per-task cost unreported, provider quota is in reserve).",
+          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.00. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, blocked by model_cap); gpt-5.6-terra (quality 0.668, per-task cost unreported, provider quota is in reserve); gpt-6-luna (quality 0.513, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, lower quality/cost trade-off); gpt-6.1-sol (quality 0.509, per-task cost unreported, provider quota is in reserve). Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 1,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -12044,7 +12310,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
-                "blockedBy": null
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "claude::claude-sonnet-5-5",
@@ -12137,6 +12403,7 @@
                 "blockedBy": null
               }
             ],
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": null,
             "reasonKind": "only-adequate-floor"
           },
@@ -12254,7 +12521,7 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.45, cost weight 0.55) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.00 (effective capability weight 0.45, cost weight 0.55).",
+          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.45, cost weight 0.55) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.00 (effective capability weight 0.45, cost weight 0.55). Strict model cap (2): the scaled cap of 1 left no model with room, so this model holds a second role instead of leaving the seat incomplete.",
           "selection": {
             "volumeWeight": 0.3,
             "totalVolume": 2.8,
@@ -12369,8 +12636,9 @@
                 "blockedBy": null
               }
             ],
+            "capReason": "Strict model cap (2): the scaled cap of 1 left no model with room, so this model holds a second role instead of leaving the seat incomplete.",
             "reserveReason": null,
-            "reasonKind": "only-adequate-floor"
+            "reasonKind": "diversity"
           },
           "decisionEvidence": {
             "coverage": {
@@ -12406,11 +12674,11 @@
           "role": "Tester",
           "primary": {
             "adapterId": "claude",
-            "modelId": "claude-haiku-4-5",
+            "modelId": "claude-haiku-4-5-20251001",
             "displayName": "Claude Haiku 4.5",
             "available": true,
             "modelName": null,
-            "candidateKey": "claude::claude-haiku-4-5",
+            "candidateKey": "claude::claude-haiku-4-5-20251001",
             "accessMode": "automatic",
             "evidenceStatus": "scored",
             "lineageKey": null,
@@ -12511,14 +12779,18 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom.",
+          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "volumeWeight": 0.6,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "claude": 2,
               "codex": 0.2
             },
+            "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
+            "reasonKind": "only-adequate-concentration",
             "poolSize": null,
             "evaluated": [
               {
@@ -12534,7 +12806,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
-                "blockedBy": "provider_cap"
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "claude::claude-sonnet-5-5",
@@ -12564,7 +12836,7 @@
                 },
                 "reserve": true,
                 "inBand": true,
-                "blockedBy": null
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "codex::gpt-6-luna",
@@ -12594,7 +12866,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
-                "blockedBy": "provider_cap"
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "claude::claude-haiku-4-5-20251001",
@@ -12627,8 +12899,37 @@
                 "blockedBy": null
               }
             ],
-            "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
-            "reasonKind": "only-adequate-concentration"
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 5,
+              "reason": "Soft provider target of 3 technical roles exceeded: claude takes technical role Tester as its role number 5 because the alternatives below were discarded; a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-6-luna",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                }
+              ]
+            }
           },
           "decisionEvidence": {
             "coverage": {
@@ -12715,8 +13016,9 @@
             ]
           },
           "fallback": null,
-          "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.09, cost weight 0.91) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.90 (effective capability weight 0.09, cost weight 0.91). Quota reserve: downshifted to the cheapest qualified model within the provider.",
+          "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.09, cost weight 0.91) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.90 (effective capability weight 0.09, cost weight 0.91). Quota reserve: downshifted to the cheapest qualified model within the provider. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -12737,7 +13039,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "claude::claude-sonnet-5-5",
@@ -12845,6 +13147,7 @@
                 "blockedBy": "provider_cap"
               }
             ],
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
             "reasonKind": null
           },
@@ -15355,8 +15658,9 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Quota reserve: moved to a qualified provider with headroom.",
+          "reason": "Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.5,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -15471,6 +15775,7 @@
                 "blockedBy": null
               }
             ],
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
             "reasonKind": null
           },
@@ -15592,6 +15897,7 @@
           },
           "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.57, coding 0.43. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10).",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {},
@@ -15810,6 +16116,7 @@
           },
           "reason": "Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.90 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.90. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, provider quota is in reserve); gpt-5.6-terra (quality 0.668, per-task cost unreported, lower quality/cost trade-off); gpt-6-luna (quality 0.513, per-task cost unreported, lower quality/cost trade-off); claude-haiku-4-5 (quality 0.426, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, provider quota is in reserve); gpt-6.1-sol (quality 0.509, per-task cost unreported, lower quality/cost trade-off). Quota reserve: no qualified cheaper model exists; kept the assignment.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 1,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -16042,14 +16349,17 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.04, cost weight 0.95) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.90 (effective capability weight 0.04, cost weight 0.95). Quota reserve: no qualified cheaper model exists; kept the assignment.",
+          "reason": "Best capability/cost trade-off for a standard role (capability weight 0.04, cost weight 0.95) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.90 (effective capability weight 0.04, cost weight 0.95). Quota reserve: downshifted to the cheapest qualified model within the provider. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: standard.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.3,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1
             },
+            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
+            "reasonKind": null,
             "poolSize": null,
             "evaluated": [
               {
@@ -16158,8 +16468,7 @@
                 "blockedBy": null
               }
             ],
-            "reserveReason": "Quota reserve: no qualified cheaper model exists; kept the assignment.",
-            "reasonKind": null
+            "bandReason": "Role price band preference: standard."
           },
           "coverage": 0.3333333333333333,
           "confidence": "low",
@@ -16247,14 +16556,17 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom.",
+          "reason": "Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.6,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.9,
               "claude": 1.3
             },
+            "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
+            "reasonKind": "decisive-override",
             "poolSize": null,
             "evaluated": [
               {
@@ -16363,8 +16675,37 @@
                 "blockedBy": "provider_cap"
               }
             ],
-            "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
-            "reasonKind": "decisive-override"
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex takes technical role Tester as its role number 4 because the alternatives below were discarded; a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "its provider already holds the technical target"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "its provider already holds the technical target"
+                }
+              ]
+            }
           },
           "coverage": 0.5,
           "confidence": "medium",
@@ -16437,14 +16778,17 @@
             ]
           },
           "fallback": null,
-          "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10).",
+          "reason": "Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: demanding.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1.3
             },
+            "reserveReason": null,
+            "reasonKind": null,
             "poolSize": 1,
             "evaluated": [
               {
@@ -16568,8 +16912,7 @@
                 "blockedBy": "reviewer_independence"
               }
             ],
-            "reserveReason": null,
-            "reasonKind": null
+            "bandReason": "Role price band preference: demanding."
           },
           "coverage": 1,
           "confidence": "medium",
@@ -16655,8 +16998,9 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Quota reserve: moved to a qualified provider with headroom.",
+          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.07, cost weight 0.93) among models meeting this role's quality floor; unknown cost ranks last. Relative volume weight 0.5; pressure shift 0.00 (effective capability weight 0.07, cost weight 0.93). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.5,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -16771,6 +17115,7 @@
                 "blockedBy": null
               }
             ],
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
             "reasonKind": "only-adequate-floor"
           },
@@ -16890,6 +17235,7 @@
           },
           "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Role weights: reasoning 0.57, coding 0.43. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10).",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {},
@@ -17106,6 +17452,7 @@
           },
           "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 1; pressure shift 0.90 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.577 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.90. Discarded alternatives: claude-opus-5-5 (quality 0.636, per-task cost unreported, provider quota is in reserve); gpt-5.6-terra (quality 0.668, per-task cost unreported, lower quality/cost trade-off); gpt-6-luna (quality 0.513, per-task cost unreported, lower quality/cost trade-off); claude-haiku-4-5 (quality 0.426, per-task cost unreported, provider quota is in reserve); claude-haiku-4-5-20251001 (quality 0.426, per-task cost unreported, provider quota is in reserve); gpt-6.1-sol (quality 0.509, per-task cost unreported, lower quality/cost trade-off). Quota reserve: no qualified cheaper model exists; kept the assignment.",
           "selection": {
+            "modelRoleCap": 1,
             "volumeWeight": 1,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -17336,14 +17683,17 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.04, cost weight 0.95) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.90 (effective capability weight 0.04, cost weight 0.95). Quota reserve: no qualified cheaper model exists; kept the assignment.",
+          "reason": "Meets absolute demand floor 0.55 \u2014 Best capability/cost trade-off for a standard role (capability weight 0.04, cost weight 0.95) among models meeting this role's quality floor; unknown cost ranks last. Builder provider reservation: shared claude to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom. Missing terminalExecution evidence, scored on coding, agenticExecution only with -0.03 penalty. Relative volume weight 0.3; pressure shift 0.90 (effective capability weight 0.04, cost weight 0.95). Quota reserve: downshifted to the cheapest qualified model within the provider. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: standard.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.3,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1
             },
+            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
+            "reasonKind": "only-adequate-floor",
             "poolSize": null,
             "evaluated": [
               {
@@ -17452,8 +17802,7 @@
                 "blockedBy": null
               }
             ],
-            "reserveReason": "Quota reserve: no qualified cheaper model exists; kept the assignment.",
-            "reasonKind": "only-adequate-floor"
+            "bandReason": "Role price band preference: standard."
           },
           "decisionEvidence": {
             "coverage": {
@@ -17539,14 +17888,17 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom.",
+          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding only with -0.05 penalty. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.6,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.9,
               "claude": 1.3
             },
+            "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
+            "reasonKind": "only-adequate-concentration",
             "poolSize": null,
             "evaluated": [
               {
@@ -17655,8 +18007,37 @@
                 "blockedBy": "provider_cap"
               }
             ],
-            "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
-            "reasonKind": "only-adequate-concentration"
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex takes technical role Tester as its role number 4 because the alternatives below were discarded; a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "its provider already holds the technical target"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "its provider already holds the technical target"
+                }
+              ]
+            }
           },
           "decisionEvidence": {
             "coverage": {
@@ -17727,14 +18108,17 @@
             ]
           },
           "fallback": null,
-          "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10).",
+          "reason": "Meets absolute demand floor 0.6 \u2014 Best capability/cost trade-off for a demanding role (capability weight 0.90, cost weight 0.10) among models meeting this role's quality floor; unknown cost ranks last. Kept independent from Builder's provider. Role weights: reasoning 0.50, coding 0.50. Relative volume weight 0.2; pressure shift 0.00 (effective capability weight 0.90, cost weight 0.10). Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: demanding.",
           "selection": {
+            "capReason": "Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 0.2,
               "claude": 1.3
             },
+            "reserveReason": null,
+            "reasonKind": null,
             "poolSize": 1,
             "evaluated": [
               {
@@ -17858,8 +18242,7 @@
                 "blockedBy": "reviewer_independence"
               }
             ],
-            "reserveReason": null,
-            "reasonKind": null
+            "bandReason": "Role price band preference: demanding."
           },
           "decisionEvidence": {
             "coverage": {

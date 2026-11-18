@@ -36,20 +36,21 @@ test('project teams strictly cap six assignable roles across three qualified mod
 });
 test('only-qualified model never exceeds the cap: the roles beyond it are incomplete with the restriction and candidates', () => {
   const strategy = build([row('only', 90, 'codex', 54.4), row('weak', 30)]);
-  // weak is eligible, but never qualified: denominator is one, not two.
-  assert.equal(counts(strategy.projectTeam)[0], 6);
+  // weak is eligible, but never qualified: the sole qualified model holds at most the hard cap of two (L126), the rest is incomplete.
+  assert.equal(counts(strategy.projectTeam)[0], 2);
+  assert.equal(strategy.projectTeam.filter(entry => !entry.model).length, 4);
   const mixed = buildProjectStrategy({ fingerprint: 'sole', roleRequirements: [
     ...roles.map(role => ({ role, capabilities: ['coding'] })),
     { role: 'Analyst', capabilities: ['reasoning'] }
   ] }, { roleCatalog, teamProviders: ['codex'], scoredAll: [row('only', 90), { ...row('reasoner', 90), codingIndex: 20 }],
     eligibility: { codex: { ok: true } } }, { model: row('only', 90) });
   const sole = mixed.projectTeam.filter(entry => entry.model?.modelId === 'only');
-  // Hard cap: the sole qualified coding model holds at most the cap (4); the two roles beyond it stay incomplete.
-  assert.equal(sole.length, 4);
+  // Hard cap (L126): the sole qualified coding model holds at most two roles; the other coding roles stay incomplete.
+  assert.equal(sole.length, 2);
   const incomplete = mixed.projectTeam.filter(entry => !entry.model);
-  assert.deepEqual(incomplete.map(entry => entry.role), ['Docs Writer', 'Refactorer']);
+  assert.deepEqual(incomplete.map(entry => entry.role), ['Debugger (fix)', 'Test Author', 'Docs Writer', 'Refactorer']);
   for (const entry of incomplete) {
-    assert.match(entry.reason, /Strict model cap \(4\)/);
+    assert.match(entry.reason, /Strict model cap \(2\)/);
     assert.doesNotMatch(entry.reason, /only qualified|exceeded|exception/i);
   }
   for (const entry of mixed.qualityTeam.filter(peer => !peer.model)) {

@@ -15,10 +15,11 @@ import { fairRows, fairRow, quota, team, seatCounts, providerOf, candidate, ledg
 // distribution src/global/intelligence/model-distribution.js:35-46; provider technical cap
 // model-intelligence.js:676,925; model role cap model-intelligence.js:1397,924.
 
-test("S23 today: team formation splits seats by quota share, not equally (observed 4/2, 2/4, 1/5, 0/5)", () => {
+test("S23 today: team formation splits seats by quota share, not equally (observed 4/2, 2/4, 4/2, 0/5)", () => {
   assert.deepEqual(seatCounts(team(fairRows(), quota(80, 80))), { codex: 4, claude: 2 });
   assert.deepEqual(seatCounts(team(fairRows(), quota(20, 90))), { claude: 4, codex: 2 });
-  assert.deepEqual(seatCounts(team(fairRows(), quota(90, 20))), { codex: 5, claude: 1 });
+  // L126: 5/1 became 4/2: codex holds two models and the hard cap of two roles per model limits it to four seats.
+  assert.deepEqual(seatCounts(team(fairRows(), quota(90, 20))), { codex: 4, claude: 2 });
   const exhausted = team(fairRows(), quota(0, 90));
   assert.deepEqual(seatCounts(exhausted), { claude: 5 });
   assert.equal(providerOf(exhausted, "Reviewer"), null);
@@ -75,7 +76,8 @@ test("S23 today: quota changes and an unavailable provider are honored only by r
 });
 
 test("S23 today: balancing never sacrifices a demanding floor (a weak high-quota provider gets no Reviewer)", () => {
-  const weak = [fairRows()[0], { ...fairRow("claude", "weak", 54, 10), gpqa: null, hle: null }];
+  // L126: three qualified codex rows, so the hard cap of two roles per model leaves room for all five seats the weak provider cannot take.
+  const weak = [...fairRows().slice(0, 2), fairRow("codex", "cheap-c", 50, .01), { ...fairRow("claude", "weak", 54, 10), gpqa: null, hle: null }];
   const built = team(weak, quota(20, 90));
   assert.equal(providerOf(built, "Reviewer"), null);
   for (const role of ["Architect", "Debugger (fix)"]) assert.equal(providerOf(built, role), "codex");
@@ -209,11 +211,33 @@ test("S23 capacity policy: a clearly less successful candidate is never picked t
   assert.equal(dropped.targets["codex/g"], 0);
 });
 
-test("S23 desired (6): the soft provider technical cap is repaired toward another qualified provider when one exists", { todo: "needs an owner decision: the repair (tried in T35) moves two light seats of the S41 golden from claude-haiku-4-5 to gpt-6.1-sol and gpt-5.6-terra (costlier light seats), and in efficient mode breaks three pins in test/provider-balance.test.js and test/role-weighted-selection.test.js, outside this surface" }, () => {
+// Owner decision L126 (S23 case 6): the provider technical cap of three is a soft target. A justified concentration is valid
+// and must be traceable (reason, alternatives, discard reasons); the model cap of two is strict and never exceeded.
+test("S23 desired (6): a justified provider concentration beyond the soft target of 3 is valid and traceable, and no model exceeds 2 roles", () => {
   const many = [..."123456"].map(n => fairRow("codex", `c${n}`, 50, .01)).concat(fairRow("claude", "cl1", 49, 10), fairRow("claude", "cl2", 49, 10));
   const built = team(many, quota(80, 80));
-  const codex = built.filter(entry => entry.seat?.adapterId === "codex" && TECHNICAL_ROLES.includes(entry.role)).length;
-  assert.ok(codex <= 3, `codex holds ${codex} technical roles`);
+  const technical = provider => built.filter(entry => entry.seat?.adapterId === provider && TECHNICAL_ROLES.includes(entry.role));
+  // Valid: the cheap qualified provider holds more than the target, no light seat moved to the costlier provider for it.
+  assert.ok(technical("codex").length > 3, `codex holds ${technical("codex").length} technical roles`);
+  assert.ok(technical("codex").every(entry => entry.seat.modelId.startsWith("c") && !entry.seat.modelId.startsWith("cl")));
+  // Hard: no model ever holds more than two roles, whatever the provider.
+  const perModel = built.reduce((out, entry) => entry.seat ? { ...out, [entry.seat.modelId]: (out[entry.seat.modelId] ?? 0) + 1 } : out, {});
+  assert.ok(Object.values(perModel).every(count => count <= 2), JSON.stringify(perModel));
+  // Traceable: exactly the seats past the target carry reason, alternatives and a discard reason for each.
+  const traced = built.filter(entry => entry.selection?.providerCapExcess);
+  assert.equal(traced.length, technical("codex").length - 3);
+  for (const entry of traced) {
+    const trace = entry.selection.providerCapExcess;
+    assert.equal(trace.target, 3);
+    assert.equal(trace.providerRolesAfter, 4);
+    assert.match(trace.reason, /Soft provider target of 3 technical roles exceeded: codex takes technical role/);
+    assert.ok(trace.alternatives.length >= 2, "alternatives from the other models and the other provider are listed");
+    assert.ok(trace.alternatives.every(alternative => alternative.candidateKey && alternative.discardedBecause));
+    assert.ok(trace.alternatives.some(alternative => alternative.candidateKey.startsWith("claude::")), "the other provider's candidates are evaluated");
+    assert.ok(trace.alternatives.every(alternative => alternative.candidateKey !== `${entry.seat.adapterId}::${entry.seat.modelId}`), "the selected model is not its own alternative");
+  }
+  // Seats inside the target carry no excess trace.
+  assert.ok(built.filter(entry => !traced.includes(entry)).every(entry => !entry.selection?.providerCapExcess));
 });
 
 test("S23 desired (4b): the ledger keeps consumption next to attempts, failures and running executions", async t => {

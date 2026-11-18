@@ -40,8 +40,9 @@ test("S26 today: team analyze and team rebuild both reject a directory without G
 test("S26 today: direct buildAiTeam has six baseline roles, but no Builder and no seated authority in this pool", () => {
   const built = buildAiTeam(fairRows(), open);
   assert.deepEqual(built.map(entry => [entry.role, entry.primary?.modelId ?? null]), [
-    ["Explorer", "cheap"], ["Reviewer", "cheap"], ["Technical Lead", "cheap"],
-    ["Quality Lead", "cheap"], ["Frontier Authority", null], ["Delivery Coordinator", "cheap"]
+    // L126: the hard cap of two roles per model gives each cheap model two seats; the sixth seat goes to the next model with room.
+    ["Explorer", "cheap"], ["Reviewer", "cheap-b"], ["Technical Lead", "cheap"],
+    ["Quality Lead", "cheap-b"], ["Frontier Authority", null], ["Delivery Coordinator", "costly"]
   ]);
   assert.equal(built.some(entry => /orchestrator/i.test(entry.role)), false);
 });

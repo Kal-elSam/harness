@@ -18,7 +18,9 @@ export const fairRow = (adapterId, modelId, score, price) => ({
   adapterId, modelId, intelligenceIndex: score, gpqa: score / 62.5, hle: score / 62.5,
   priceInputPerMTok: price, priceOutputPerMTok: price
 });
-export const fairRows = () => [fairRow("codex", "cheap", 50, .01), fairRow("claude", "costly", 49, 10)];
+// L126: the hard model cap of two roles leaves one model per provider unable to seat six roles, so each provider holds two
+// near-equal models (same aptitude band, same price band); the rows named "cheap" and "costly" keep their old values.
+export const fairRows = () => [fairRow("codex", "cheap", 50, .01), fairRow("codex", "cheap-b", 50, .01), fairRow("claude", "costly", 49, 10), fairRow("claude", "costly-b", 49, 10), fairRow("claude", "costly-c", 49, 10)];
 export const quota = (codex, claude, codexPace = 1, claudePace = 1) => ({ codex: capacity(codex, codexPace), claude: capacity(claude, claudePace) });
 
 // buildAiTeam reports the capability leader as `primary` even when its provider is not eligible

@@ -1359,7 +1359,39 @@ function withStandardDiagnosis(team, diagnosis) {
   return team;
 }
 
-function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCap = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null, costOnlyExplanation = false) {
+// Soft provider target (L126): names the seat that exceeds it, the reason and every evaluated alternative with its discard reason.
+const DISCARD_REASON_TEXT = {
+  provider_cap: "its provider already holds the technical target",
+  model_cap: "it already holds all the roles its model cap allows (never more than two)",
+  reviewer_independence: "it would break Reviewer independence from the Builder's provider",
+  outside_band: "it sits outside the role's price band",
+  evidence_gap: "it lacks evidence in a primary capability of the role"
+};
+function providerCapExcessTrace(result, role, held) {
+  const selectedKey = modelKey(result.entry.model);
+  const provider = result.entry.model.adapterId;
+  const alternatives = (result.selection.evaluated ?? [])
+    .filter(candidate => `${candidate.adapterId}::${candidate.modelId}` !== selectedKey)
+    .map(candidate => ({
+      candidateKey: candidate.candidateKey,
+      discardedBecause: candidate.blockedBy ? DISCARD_REASON_TEXT[candidate.blockedBy] ?? candidate.blockedBy
+        : "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+    }));
+  return {
+    target: MAX_TECHNICAL_ROLES_PER_PROVIDER,
+    providerRolesAfter: held + 1,
+    reason: `Soft provider target of ${MAX_TECHNICAL_ROLES_PER_PROVIDER} technical roles exceeded: ${provider} takes technical role ${role} as its role number ${held + 1} because the alternatives below were discarded; a seat is never moved to a costlier or weaker model only to respect the target.`,
+    alternatives
+  };
+}
+
+// Hard limit of roles per model (L126). The scaled cap may be lower, never higher.
+const HARD_MODEL_ROLE_CAP = 2;
+
+function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCapRequested = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null, costOnlyExplanation = false) {
+  // L126: the model cap is a hard 2 on every path. strictModelCap false used to select a looser, overflowing rule; that rule
+  // is removed, so the option no longer changes the cap and both values take the strict path.
+  const strictModelCap = true;
   for (const entry of rolePools) {
     for (const key of ['pool', 'ranked', 'fullRanked', 'reviewerRanked']) {
       if (Array.isArray(entry[key])) entry[key] = entry[key].filter(candidate => isModelCompatibleWithRole(candidate.model, entry.role, catalog));
@@ -1417,9 +1449,7 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       if (!eligibleFamilies.has(familyKey(candidate.model))) standardOnly.add(familyKey(candidate.model));
     }
   }
-  const baseModelRoleCap = strictModelCap
-    ? Math.max(1, Math.ceil(assignableRoles / Math.max(1, availableModels.size)))
-    : Math.ceil(rolePools.length / Math.max(1, eligibleModels.length + standardOnly.size)) + 1;
+  const baseModelRoleCap = Math.min(HARD_MODEL_ROLE_CAP, Math.max(1, Math.ceil(assignableRoles / Math.max(1, availableModels.size))));
   const priceTiers = providerPriceTiers(catalog);
   const shares = providerTargetShares(rolePools.flatMap(entry => (entry.fullRanked ?? entry.ranked ?? entry.pool).map(candidate => candidate.model.adapterId)), providerCapacity);
   const balancing = [...shares.values()].filter(share => share > 0).length > 1
@@ -1701,7 +1731,10 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
         usage.set(key, (usage.get(key) ?? 0) + 1);
         return canFitCappedRoles(remaining, usage, modelRoleCap);
       });
-      const budgeted = withinPhaseBudget(feasible.length ? feasible : safe, false);
+      // A cap move never promotes a candidate whose provider quota is unknown over one whose quota is known.
+      const phaseSafe = withinPhaseBudget(feasible.length ? feasible : safe, false);
+      const knownQuota = phaseSafe.filter(entry => Number.isFinite(providerCapacity?.[entry.model.adapterId]?.quotaRemainingPercent));
+      const budgeted = knownQuota.length ? knownQuota : phaseSafe;
       const allowed = costOnlyExplanation ? budgeted : rolePriceCandidates(reserveCandidates(budgeted, role, priceTiers).pool, role, priceTiers);
       const currentAllowed = allowed.some(entry => modelKey(entry.model) === modelKey(result.entry.model));
       if (phaseBudgeted && safe.length && !allowed.length) {
@@ -1714,6 +1747,14 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       } else if (currentAllowed && qualified[0] && !room(qualified[0])
         && familyKey(qualified[0].model) !== familyKey(result.entry.model)) {
         result.strictCapReason = `Strict model cap (${modelRoleCap}) moved this role to the next qualified model with room above the role quality floor.`;
+      } else if (!allowed.length && !room(result.entry) && [result.entry, ...candidates].some(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < HARD_MODEL_ROLE_CAP)) {
+        // The scaled cap (below two) is a preference; the hard cap is the limit. Before the seat is reported incomplete, a
+        // model that holds fewer than two roles takes it as its second role: a qualified candidate when one exists, else the
+        // candidate the selection already retained for this role (for example a floor-miss retention).
+        const hardRoom = candidates.filter(entry => (modelUsage.get(familyKey(entry.model)) ?? 0) < HARD_MODEL_ROLE_CAP);
+        if (hardRoom.length) result.entry = makeSorter(role, modelUsage, providerTechnicalUsage)(hardRoom)[0];
+        result.strictCapReason = `Strict model cap (${HARD_MODEL_ROLE_CAP}): the scaled cap of ${modelRoleCap} left no model with room, so this model holds a second role instead of leaving the seat incomplete.`;
+        result.reasonKind = "diversity";
       } else if (!allowed.length && !room(result.entry)) {
         // Hard cap: no qualified model has room, so the seat stays unassigned. The repair pass after the loop may still
         // complete it by moving an earlier seat to another qualified model; otherwise the team reports it as incomplete
@@ -1781,6 +1822,12 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
       if (!result.entry) {
         results[role] = result;
         continue;
+      }
+      // L126: the provider technical cap is a soft target. A seat that takes the provider past it stays valid, but the team
+      // result records why, which alternatives were evaluated and why each was discarded. The strict model cap is never relaxed.
+      if (result.selection && TECHNICAL_ROLES.includes(role)
+        && (providerTechnicalUsage.get(result.entry.model.adapterId) ?? 0) >= MAX_TECHNICAL_ROLES_PER_PROVIDER) {
+        result.selection.providerCapExcess = providerCapExcessTrace(result, role, providerTechnicalUsage.get(result.entry.model.adapterId) ?? 0);
       }
       if (balancing && !result.standard) {
         const unbalancedResult = assignOneRole({ modelRoleCap, floor: rolePool.floor, role, pool: unbalanced, fullRanked: null, better,

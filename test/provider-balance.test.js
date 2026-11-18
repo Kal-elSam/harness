@@ -11,9 +11,14 @@ import { buildProjectStrategy } from "../src/global/team/project-strategy.js";
 // Synthetic scores/prices, deliberately far apart in cost but close in aptitude.
 const roles = Object.fromEntries(["Explorer", "Test Runner", "Builder", "Reviewer", "Debugger (fix)", "Architect"]
   .map(role => [role, { required: ["reasoning"] }]));
+// L126: with the hard cap of two roles per model, one model per provider cannot seat six roles. Each provider gets near-equal
+// siblings (same scores and prices as its first row) so the six roles fit; rows[0] and rows[1] keep their old values.
 const rows = [
   { adapterId: "codex", modelId: "cheap", intelligenceIndex: 50, gpqa: .80, hle: .80, priceInputPerMTok: .01, priceOutputPerMTok: .01 },
-  { adapterId: "claude", modelId: "costly", intelligenceIndex: 49, gpqa: .79, hle: .79, priceInputPerMTok: 10, priceOutputPerMTok: 10 }
+  { adapterId: "claude", modelId: "costly", intelligenceIndex: 49, gpqa: .79, hle: .79, priceInputPerMTok: 10, priceOutputPerMTok: 10 },
+  { adapterId: "codex", modelId: "cheap-b", intelligenceIndex: 50, gpqa: .80, hle: .80, priceInputPerMTok: .01, priceOutputPerMTok: .01 },
+  { adapterId: "claude", modelId: "costly-b", intelligenceIndex: 49, gpqa: .79, hle: .79, priceInputPerMTok: 10, priceOutputPerMTok: 10 },
+  { adapterId: "claude", modelId: "costly-c", intelligenceIndex: 49, gpqa: .79, hle: .79, priceInputPerMTok: 10, priceOutputPerMTok: 10 }
 ];
 const eligibility = { codex: { ok: true }, claude: { ok: true } };
 const capacity = (codex = 80, claude = 80) => ({
@@ -46,7 +51,7 @@ for (const [name, build] of Object.entries(builders)) {
     assert.ok(team.every(entry => entry.primary && entry.selection.evaluated
       .find(candidate => candidate.modelId === entry.primary.modelId).gapValue >= .60));
     assert.deepEqual(volumes(team), { codex: 1.5, claude: 1.3 });
-    assert.deepEqual(rows.map(row => row.intelligenceIndex), [50, 49], "input models stay unchanged");
+    assert.deepEqual(rows.map(row => row.intelligenceIndex), [50, 49, 50, 49, 49], "input models stay unchanged");
   });
   test(`${name}: larger remaining headroom receives more work volume`, () => {
     const team = build(rows, capacity(20, 90));
@@ -69,7 +74,8 @@ for (const [name, build] of Object.entries(builders)) {
   test(`${name}: balancing never sacrifices a demanding floor`, () => {
     // 54 sits below every non-light floor (S34 Builder .55, demanding .60), so
     // quota headroom cannot promote it into Builder or a demanding role.
-    const team = build([rows[0], { ...rows[1], intelligenceIndex: 54, gpqa: null, hle: null }], capacity(20, 90));
+    // L126: three qualified codex rows, so the hard cap leaves room for the five seats the weak claude row cannot take.
+    const team = build([rows[0], rows[2], { ...rows[0], modelId: "cheap-c" }, { ...rows[1], intelligenceIndex: 54, gpqa: null, hle: null }], capacity(20, 90));
     for (const role of ["Architect", "Debugger (fix)"]) {
       assert.equal(team.find(entry => entry.role === role).primary.adapterId, "codex");
     }
@@ -92,7 +98,9 @@ test("project teams inherit quota-proportional assignments without replacing the
   const profile = { fingerprint: "balanced", roleRequirements: Object.keys(roles).map(role => ({ role, capabilities: ["reasoning"] })) };
   const strategy = buildProjectStrategy(profile, { scoredAll: rows, eligibility, providerCapacity: capacity() }, { model: analyst });
   for (const team of [strategy.qualityTeam, strategy.efficientTeam]) {
-    assert.deepEqual(counts(team.map(entry => ({ primary: entry.model }))), { codex: 3, claude: 3 });
+    // L126 re-pin: 3/3 became 4/2, the same split the direct builders give at equal quota (test 1); the hard cap no longer lets the
+    // project path hand each provider exactly half through a cap of three.
+    assert.deepEqual(counts(team.map(entry => ({ primary: entry.model }))), { codex: 4, claude: 2 });
   }
   assert.deepEqual(strategy.bootstrapAnalyst, analyst);
 });
@@ -204,15 +212,20 @@ const liveBuild = (name, names, models = liveRows, providerCapacity = capacity()
 for (const name of ["quality", "efficient"]) {
   test(`S43 ${name}: 13-role live catalog keeps light roles off Opus after cheap caps fill`, () => {
     const team = liveBuild(name, liveRoles, liveRows.filter(row => row.adapterId === "claude"));
+    // L126 re-pin: three models hold at most six of the thirteen roles under the hard cap of two, so Explorer and Documenter may
+    // stay incomplete; whatever light seat exists is never Opus, and no model holds more than two roles.
+    const held = rows => rows.reduce((out, row) => row.primary ? { ...out, [row.primary.modelId]: (out[row.primary.modelId] ?? 0) + 1 } : out, {});
     for (const role of ["Explorer", "Documenter"]) {
       const entry = team.find(row => row.role === role);
-      assert.ok(entry.primary);
-      assert.notEqual(entry.primary.modelId, "claude-opus-5-5");
+      if (entry.primary) assert.notEqual(entry.primary.modelId, "claude-opus-5-5");
     }
+    assert.ok(Object.values(held(team)).every(count => count <= 2), JSON.stringify(held(team)));
     const overflowTeam = liveBuild(name, liveRoles, liveRows.filter(row => row.adapterId === "claude" && row.modelId !== "claude-sonnet-5-5"));
-    const overflow = overflowTeam.filter(row => /cap overflow/i.test(row.reason));
-    assert.ok(overflow.length > 0, "cheap qualified models may overflow rather than promote light roles");
-    assert.ok(overflow.every(row => row.primary));
+    assert.ok(Object.values(held(overflowTeam)).every(count => count <= 2), JSON.stringify(held(overflowTeam)));
+    assert.equal(overflowTeam.filter(row => /cap overflow/i.test(row.reason)).length, 0, "no overflow: seats beyond the cap are incomplete");
+    const incomplete = overflowTeam.filter(row => !row.primary);
+    assert.ok(incomplete.length > 0 && incomplete.every(row => typeof row.reason === "string" && row.reason.length > 0));
+    assert.ok(incomplete.some(row => /Strict model cap \(2\)/.test(row.reason)));
   });
   test(`S43 ${name}: demanding class guard rejects Haiku despite qualifying reasoning`, () => {
     const team = liveBuild(name, liveRoles.map(role => role === "Debugger (fix)" ? "Debugger (diagnosis)" : role));
@@ -228,11 +241,14 @@ for (const name of ["quality", "efficient"]) {
       assert.ok(builders.every(builder => builder.primary.adapterId !== review.primary.adapterId));
     }
   });
-  test(`S43 ${name}: cap scales from 12 to 13 roles and counts eligible model families`, () => {
+  test(`S43 ${name}: the cap stays at two from 12 to 13 roles across eligible model families`, () => {
     const models = liveRows.filter(row => row.adapterId === "claude");
     for (const count of [12, 13]) {
       const team = liveBuild(name, liveRoles.slice(0, count), models);
-      assert.ok(team.every(row => row.selection.modelRoleCap === Math.ceil(count / 3) + 1));
+      // L126 re-pin: the cap no longer scales above two (it was ceil(count / 3) + 1).
+      assert.ok(team.every(row => (row.selection.modelRoleCap ?? 2) === 2));
+      const held = team.reduce((out, row) => row.primary ? { ...out, [row.primary.modelId]: (out[row.primary.modelId] ?? 0) + 1 } : out, {});
+      assert.ok(Object.values(held).every(count => count <= 2), JSON.stringify(held));
     }
   });
   test(`S43 ${name}: direct split requirements never assign the generic Builder`, () => {
@@ -258,7 +274,9 @@ for (const name of ["quality", "efficient"]) {
     const team = liveBuild(name, ["Architect", "Debugger (fix)", "Explorer"], models);
     const explorer = team.find(row => row.role === "Explorer");
     assert.equal(explorer.primary?.modelId, "claude-haiku-4-5");
-    assert.match(explorer.reason, /cap overflow/i);
+    // L126 re-pin: the retained seat is explained as a second role, not as a cap overflow (overflow no longer exists).
+    assert.match(explorer.reason, /second role/i);
+    assert.doesNotMatch(explorer.reason, /overflow/i);
     assert.equal(team.find(row => row.role === "Architect").primary?.modelId, "claude-opus-5-5");
   });
   test(`S43 ${name}: exhausted stronger models cannot displace a usable qualified demanding model`, () => {
@@ -279,6 +297,8 @@ for (const name of ["quality", "efficient"]) {
     const roleCapabilities = { Architect: { required: ["coding"] }, "Debugger (fix)": { required: ["coding"] }, Explorer: { required: ["reasoning"] } };
     const team = splitBuild(name, roleCapabilities, capacity(), eligibility, models);
     assert.equal(team.find(row => row.role === "Explorer").primary?.modelId, "claude-haiku-4-5");
-    assert.match(team.find(row => row.role === "Explorer").reason, /cap overflow/i);
+    // L126 re-pin: the strict cap moved the seat to the light-band model with room; no overflow text.
+    assert.match(team.find(row => row.role === "Explorer").reason, /Strict model cap/);
+    assert.doesNotMatch(team.find(row => row.role === "Explorer").reason, /overflow/i);
   });
 }
