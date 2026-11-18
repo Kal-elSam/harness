@@ -8,6 +8,7 @@ import { PROVIDER_ENV_MANIFEST } from "../src/global/runtime/provider-env-manife
 import { PROVIDER_ENV_PROVIDERS, PROVIDER_ENV_KINDS } from "../src/global/runtime/provider-env.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const generator = await import("../scripts/gen-pi-portable-env.mjs").catch(() => null);
 const PROVIDER_ENV_FILE = "src/global/runtime/provider-env.js";
 
 // Directories scanned for spawn sites. Adding a root is a one-line change here. Test files and any "fixtures" directory are
@@ -16,8 +17,12 @@ const SCAN_ROOTS = ["src", "integrations", "scripts", "bin", "packages", "global
 const NOTED_ROOTS = ["test"];
 const SCAN_EXTENSIONS = /\.(?:js|mjs|cjs|ts|sh)$/;
 
-// Pending adoption is allowed only for an entry named here (each with an owner step in the manifest); any other pending entry fails.
-const ALLOWED_PENDING = new Set(["global-template/components/orchestrator/extensions/pi/kairo-minion.js"]);
+// No provider launch may be pending adoption any more: every provider-real entry is adopted or a justified exception.
+const ALLOWED_PENDING = new Set();
+// A shipped template that cannot import src/ adopts the policy through a block generated from provider-env.js (see
+// scripts/gen-pi-portable-env.mjs and test/provider-env-adoption-template.test.js).
+const PORTABLE_BEGIN = "// BEGIN GENERATED provider-env portable policy";
+const PORTABLE_END = "// END GENERATED provider-env portable policy";
 
 const CATEGORIES = ["provider-real", "internal", "external-tool", "indirect-unknown"];
 const ENV_REACH = ["adopted-boundary", "generic-policy", "no-provider"];
@@ -108,6 +113,10 @@ export function entryProblems(entry, { providers, kinds }) {
     if (!providers.has(entry.provider)) problems.push(`unknown provider ${entry.provider}`);
     for (const kind of [].concat(entry.kind)) if (!kinds.has(kind)) problems.push(`unknown kind ${kind}`);
   }
+  if (entry.adoption !== undefined) {
+    if (entry.adoption !== "portable-generated") problems.push(`adoption must be portable-generated, got ${entry.adoption}`);
+    else if (entry.category !== "provider-real" || entry.status !== "adopted") problems.push("portable-generated adoption needs category provider-real and status adopted");
+  }
   if (entry.category === "provider-real") {
     if (entry.policy !== "provider-env") problems.push("provider-real needs policy provider-env");
     if (!["adopted", "pending-adoption", "exception"].includes(entry.status)) problems.push(`provider-real status must be adopted, pending-adoption or exception, got ${entry.status}`);
@@ -190,8 +199,10 @@ test("every indirect-unknown entry records how far the environment reaches, and 
   }
 });
 
-test("an adopted entry reaches provider-env.js through its imports", () => {
-  for (const entry of entries.filter((item) => item.status === "adopted")) {
+const isPortable = (entry) => entry.adoption === "portable-generated";
+
+test("an adopted entry reaches provider-env.js through its imports (a portable-generated template is checked by its own rules)", () => {
+  for (const entry of entries.filter((item) => item.status === "adopted" && !isPortable(item))) {
     assert.ok(reachesProviderEnv(entry.file), `${entry.file} is marked adopted but does not import provider-env.js`);
   }
 });
@@ -204,9 +215,32 @@ test("pending adoption entries are printed so the remaining work is visible", ()
     + `\n  by category/status: ${[...counts.entries()].sort().map(([key, count]) => `${key}=${count}`).join(" ")}${lines.length ? `\n${lines.join("\n")}` : ""}`);
 });
 
-test("no call site is pending adoption except the allow-listed ones", () => {
+test("no call site is pending adoption: zero provider-real entries are unprotected or without a justified exception", () => {
   assert.deepEqual(pendingEntries.map((entry) => entry.file).filter((file) => !ALLOWED_PENDING.has(file)), []);
-  for (const file of ALLOWED_PENDING) assert.ok(byFile.get(file)?.status === "pending-adoption" || byFile.get(file)?.status === "adopted", `${file} allow-listed but absent from the manifest`);
+  assert.equal(ALLOWED_PENDING.size, 0, "the pending allow-list is closed");
+  assert.equal(pendingEntries.length, 0);
+  const providerReal = entries.filter((entry) => entry.category === "provider-real");
+  assert.ok(providerReal.length >= 20, `only ${providerReal.length} provider-real entries`);
+  const unprotected = providerReal.filter((entry) => entry.status !== "adopted" && !(entry.status === "exception" && entry.exception?.reason && entry.exception?.contract));
+  assert.deepEqual(unprotected.map((entry) => entry.file), []);
+});
+
+test("a portable-generated entry carries the generated block, imports only node: builtins and matches a fresh regeneration", () => {
+  const portable = entries.filter(isPortable);
+  assert.ok(portable.some((entry) => entry.file === "global-template/components/orchestrator/extensions/pi/kairo-minion.js"), "the Pi template is adopted through the portable policy");
+  for (const entry of portable) {
+    const source = read(entry.file);
+    assert.equal(source.split(PORTABLE_BEGIN).length - 1, 1, `${entry.file}: exactly one BEGIN marker`);
+    assert.equal(source.split(PORTABLE_END).length - 1, 1, `${entry.file}: exactly one END marker`);
+    assert.ok(source.indexOf(PORTABLE_BEGIN) < source.indexOf(PORTABLE_END), `${entry.file}: markers out of order`);
+    const specifiers = [...source.matchAll(/(?:\bfrom\s*|\bimport\(\s*|^\s*import\s*)["']([^"']+)["']/gm)].map((match) => match[1]);
+    for (const specifier of specifiers) assert.match(specifier, /^node:/, `${entry.file} imports ${specifier}`);
+    assert.ok(generator, "scripts/gen-pi-portable-env.mjs is missing");
+    assert.equal(generator.replacePortableBlock(source), source, `${entry.file}: the generated block drifted; run node scripts/gen-pi-portable-env.mjs`);
+    assert.match(source, /\bbuildPortableMinionEnv\s*\(/);
+    assert.match(source, /\bassertPortableMinionEnv\s*\(/);
+    assert.equal(entry.via, undefined, "a portable template names no boundary file");
+  }
 });
 
 // Reaching provider-env.js transitively is not enough (almost everything reaches it through some import). An adopted entry must
@@ -216,7 +250,7 @@ const importsDirectly = (file) => /from\s+["'][^"']*provider-env\.js["']/.test(r
 const usesPolicy = (file) => importsDirectly(file) && POLICY_CALL.test(read(file));
 
 test("every adopted entry imports provider-env.js itself and calls the policy, or names the adopted boundary file that does", () => {
-  const adopted = entries.filter((entry) => entry.status === "adopted" && entry.file !== PROVIDER_ENV_FILE);
+  const adopted = entries.filter((entry) => entry.status === "adopted" && entry.file !== PROVIDER_ENV_FILE && !isPortable(entry));
   assert.ok(adopted.length >= 35, `only ${adopted.length} adopted entries`);
   for (const entry of adopted) {
     if (entry.via === undefined) {
@@ -320,4 +354,7 @@ test("the entry rules reject an unclassified, unprotected or unexplained entry",
   assert.match(problems({ ...indirect, envReach: { reaches: "adopted-boundary", note: "n" } }).join(), /needs envReach.via/);
   assert.deepEqual(problems({ ...indirect, envReach: { reaches: "adopted-boundary", via: ["a.js"], note: "n" } }), []);
   assert.match(problems({ ...base, category: "external-tool", provider: "codex", policy: "provider-env" }).join(), /needs policy not-a-provider/);
+  assert.deepEqual(problems({ ...real, status: "adopted", adoption: "portable-generated" }), []);
+  assert.match(problems({ ...real, status: "adopted", adoption: "copy-paste" }).join(), /adoption must be portable-generated/);
+  assert.match(problems({ ...real, status: "pending-adoption", owner: "step", adoption: "portable-generated" }).join(), /portable-generated adoption needs/);
 });

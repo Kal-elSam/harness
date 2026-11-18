@@ -323,6 +323,29 @@ export function buildProviderEnv({ provider, kind, sourceEnv = process.env, keep
   return env;
 }
 
+const patternData = (pattern) => Object.freeze({ source: pattern.source, flags: pattern.flags });
+
+/**
+ * Plain, frozen, JSON-safe data that describes the allowlist policy of one provider and kind WITHOUT any authorization: the allowed
+ * names, the billing names and families, and the secret names and families. It is the single source the shipped Pi template is
+ * generated from (scripts/gen-pi-portable-env.mjs), because that template is copied to a host as one file and cannot import this
+ * module. Regular expressions travel as { source, flags } and the baseline is read from the same constants buildProviderEnv uses,
+ * so no second list can exist. Denylist mode (provider generic) has no portable form.
+ */
+export function portableProviderEnvPolicy(provider = "pi", kind = "exec") {
+  requireKnown(provider, kind);
+  if (provider === "generic") throw policyError("The generic denylist policy has no portable allowlist form.", { provider, kind, code: "provider_env_denylist_refused" });
+  return Object.freeze({
+    provider, kind,
+    allowKeys: Object.freeze([...new Set([...BASELINE_KEYS, ...PROVIDER_HOME_KEYS[provider], ...subscriptionAuthKeys(provider, kind)])]),
+    localePattern: patternData(LOCALE_KEY),
+    billingKeys: Object.freeze([...BILLING_ENV_KEYS]),
+    billingPatterns: Object.freeze([patternData(CODEX_BILLING_ENV_PATTERN), patternData(CLAUDE_BILLING_ENV_PATTERN)]),
+    secretKeys: Object.freeze([...SECRET_ENV_KEYS]),
+    secretPatterns: Object.freeze([patternData(SECRET_FAMILY_PATTERN), patternData(SECRET_SUFFIX_PATTERN)])
+  });
+}
+
 /** Throws ProviderEnvPolicyError (variable names only) when a billing variable survives that the policy does not admit. */
 export function assertProviderEnv({ provider, kind, env, authorization } = {}) {
   requireKnown(provider, kind);

@@ -1165,6 +1165,47 @@ Behavior change to know: a generic command no longer inherits `GH_TOKEN`,
 unless the table above keeps it. A private plugin marketplace that authenticates
 through a token variable would need that variable added to the setup `keep` list.
 
+### Pi minion template (portable policy)
+
+`global-template/components/orchestrator/extensions/pi/kairo-minion.js` launches the
+`pi` minion child. Kairo copies only that file to `~/.harness` (the component lists
+it alone in `assetFiles`), so it cannot import `src/`. Its policy is a block
+generated from `provider-env.js` (`portableProviderEnvPolicy("pi", "exec")`) between
+the `BEGIN GENERATED provider-env portable policy` and `END GENERATED ...` markers:
+the allowed names (baseline plus `PI_CODING_AGENT_DIR`), the billing names and
+families, and the secret names and families. `spawnMinionProcess` builds the child
+environment through it and asserts it right before the process is created. A
+billing or secret name that survives (for example through a tampered builder) throws
+a names-only error and nothing is spawned; that error is not retried. The child
+receives the allowlisted variables plus `KAIRO_MINION_BRIEF` (set explicitly); it
+does not receive `KAIRO_ORCH_*`, because the child only runs the path and budget
+guards. The template passes no authorization object, so Pi's pay-per-token keys are
+never admitted. `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`, `AWS_*`, other
+providers' keys and any unknown inherited variable never reach the child.
+
+Refresh the generated block after changing `provider-env.js`:
+
+```bash
+node scripts/gen-pi-portable-env.mjs          # rewrite the block
+node scripts/gen-pi-portable-env.mjs --check  # exit 1 when it drifted
+```
+
+`test/provider-env-adoption-template.test.js` regenerates the block and fails when
+the committed one differs, and checks that the template imports only `node:`
+builtins. The inventory marks the entry `adoption: "portable-generated"` and
+requires the markers, no `src/` import and no drift.
+
+Limits of control when Pi is launched manually, outside Kairo:
+
+- Protection starts at the minion spawn boundary only. Kairo does not own the
+  manually launched parent Pi process, so it cannot filter that process's
+  environment, and it cannot control what the parent forwards to its own tools.
+- Pi's own config files and any key the user stores in Pi's settings are outside
+  Kairo's control: the child reads them from `PI_CODING_AGENT_DIR` or `HOME`.
+- When Kairo starts the parent Pi, the parent environment is already filtered by the
+  Pi adapter; the template filters again at the minion spawn. When Pi starts the
+  template by hand, the raw environment is filtered at that spawn.
+
 ### Limits and guarantees
 
 - The policy does not verify a login: an `unverified` session (for example a Codex
@@ -1185,10 +1226,11 @@ through a token variable would need that variable added to the setup `keep` list
   provider-real, internal, external-tool or indirect-unknown (the last records how
   far the environment reaches). The inventory test fails when a spawn site is
   missing or has no category, when a provider-real entry is neither adopted, an
-  exception with its contract, nor pending with an owner (only the listed pending
-  entries are allowed, and they are printed), when an indirect-unknown entry has no
+  exception with its contract, nor pending with an owner (no pending entry is allowed
+  now), when an indirect-unknown entry has no
   `envReach`, and when an adopted entry does not import `provider-env.js` itself
-  (or name the adopted boundary file that does). Its scanner also detects execa,
+  (or name the adopted boundary file that does, or carry the generated portable
+  block of a shipped template). Its scanner also detects execa,
   shelljs, `promisify(exec)`, `process.binding`, `Bun.$`, shell template tags and
   shell wrappers that invoke provider binaries.
 

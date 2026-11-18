@@ -16,7 +16,10 @@
 //    createProviderSpawn / spawnProvider, or builds and asserts its launch environment with buildProviderEnv and
 //    assertProviderEnv; it must import provider-env.js directly, or name in `via` the adopted file that is its launch boundary),
 //    "exception" (an `exception: { reason, contract }` justifies no adoption) or "pending-adoption" (an `owner` names the step
-//    that adopts it; the test allows only the entries it lists and prints them).
+//    that adopts it; the test allows only the entries it lists and prints them; none is allowed today).
+//  - adoption: "portable-generated" (optional, with status "adopted"): a shipped template that is copied alone and cannot import
+//    src/ carries a policy block generated from provider-env.js between BEGIN/END GENERATED markers (scripts/gen-pi-portable-env.mjs).
+//    The test then requires the markers, node: imports only, and a block equal to a fresh regeneration (no drift).
 //  - indirect-unknown: `envReach: { reaches, via?, entry?, note }`. reaches is "adopted-boundary" (a fixed route ends in adopted
 //    files named in via; status "delegated"; the test checks they are adopted and on the file's import path), "generic-policy"
 //    (the file applies the generic denylist policy itself; status "adopted") or "no-provider" (the callee cannot start a provider;
@@ -107,10 +110,10 @@ export const PROVIDER_ENV_MANIFEST = Object.freeze([
   internal("integrations/claude-code/kairo-router/hooks/register.ts", "hook runs kairo's own CLI through the host process API"),
 
   // Outside src/ and integrations/: scripts, release checks, the global template and the repo template.
-  // Provider launch in a shipped template: the pi minion extension spawns pi with the caller's whole environment.
-  { file: "global-template/components/orchestrator/extensions/pi/kairo-minion.js", provider: "pi", kind: "exec", category: "provider-real", policy: "provider-env", status: "pending-adoption",
-    owner: "P1-C step 3: portable provider-env policy for global-template (the file is copied to a host and cannot import src/)",
-    reason: "spawnMinionProcess runs pi with { ...process.env, KAIRO_MINION_BRIEF }: no allowlist and no assertion yet" },
+  // Provider launch in a shipped template: the pi minion extension, adopted through the portable policy generated from provider-env.js.
+  { file: "global-template/components/orchestrator/extensions/pi/kairo-minion.js", provider: "pi", kind: "exec", category: "provider-real", policy: "provider-env", status: "adopted",
+    adoption: "portable-generated",
+    reason: "spawnMinionProcess builds the pi child environment through a policy block generated from provider-env.js (scripts/gen-pi-portable-env.mjs, markers BEGIN/END GENERATED) and asserts it right before spawn; the template is copied alone and cannot import src/, and it protects both when kairo starts the parent Pi and when the template runs standalone" },
   // Scripts that run no provider.
   external("scripts/check-published-release.mjs", "git (rev-parse, merge-base, ls-remote) through execSync; the registry is read with fetch"),
   external("scripts/check-release-commit.mjs", "git log through execSync for the attribution guard"),

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   PROVIDER_ENV_PROVIDERS, PROVIDER_ENV_KINDS, BILLING_ENV_KEYS, ProviderEnvPolicyError,
   isBillingEnvKey, isSecretEnvKey, buildProviderEnv, assertProviderEnv, describeProviderEnv, providerEnvPolicy,
-  createProviderSpawn, createProviderSpawnSync, spawnProvider, spawnProviderSync
+  createProviderSpawn, createProviderSpawnSync, spawnProvider, spawnProviderSync, portableProviderEnvPolicy
 } from "../src/global/runtime/provider-env.js";
 import {
   CODEX_BILLING_ENV_KEYS, CLAUDE_BILLING_ENV_KEYS, isCodexBillingEnvKey, isClaudeBillingEnvKey, scrubCodexBillingEnv
@@ -517,3 +517,29 @@ function buildProviderEnvKeys(provider, kind) {
 }
 // Node itself may add a few variables to a child; they are not part of the policy.
 function isRuntimeAdded(key) { return ["__CF_USER_TEXT_ENCODING", "PWD", "SHLVL", "_", "OLDPWD", "NODE_CHANNEL_FD"].includes(key); }
+
+// portableProviderEnvPolicy is the plain-data export the shipped Pi template is generated from (scripts/gen-pi-portable-env.mjs).
+test("portableProviderEnvPolicy(pi, exec) is plain frozen data that mirrors the canonical allowlist and rules", () => {
+  assert.equal(typeof portableProviderEnvPolicy, "function");
+  const policy = portableProviderEnvPolicy("pi", "exec");
+  assert.equal(policy.provider, "pi");
+  assert.equal(policy.kind, "exec");
+  assert.ok(Object.isFrozen(policy));
+  assert.deepEqual(JSON.parse(JSON.stringify(policy)), JSON.parse(JSON.stringify(policy)), "round-trips as JSON: no functions or regexps");
+  const allowed = buildProviderEnvKeys("pi", "exec");
+  for (const key of allowed) assert.ok(policy.allowKeys.includes(key) || /^LC_/.test(key), `${key} allowed by the builder but absent from the policy`);
+  assert.ok(policy.allowKeys.includes("PI_CODING_AGENT_DIR"));
+  for (const key of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]) {
+    assert.ok(!policy.allowKeys.includes(key), `${key} must not be allowed for pi/exec`);
+  }
+  assert.deepEqual([...policy.billingKeys].sort(), [...BILLING_ENV_KEYS].sort());
+  assert.ok(policy.secretKeys.includes("CLAUDE_CODE_OAUTH_TOKEN") && policy.secretKeys.includes("GH_TOKEN"));
+  assert.ok(policy.billingPatterns.length >= 2 && policy.secretPatterns.length >= 2);
+  assert.ok(!JSON.stringify(policy).includes(CANARY));
+});
+
+test("portableProviderEnvPolicy refuses the generic denylist provider and unknown names", () => {
+  assert.throws(() => portableProviderEnvPolicy("generic", "exec"), ProviderEnvPolicyError);
+  assert.throws(() => portableProviderEnvPolicy("nope", "exec"), ProviderEnvPolicyError);
+  assert.throws(() => portableProviderEnvPolicy("pi", "nope"), ProviderEnvPolicyError);
+});
