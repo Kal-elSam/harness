@@ -163,7 +163,7 @@ function distributeAcrossPool({ role, pool, ledger, capacity, providerCapacity, 
     reason: `Distribution skipped: no pressure-safe candidate; quota re-route applies.${bandNotice}${pressureNotice}`
   };
   if (candidates.length < 2) return null;
-  const result = selectDistributedModel({ role, candidates: safeCandidates, capacity, ledger: ledger ?? [], now, preferred });
+  const result = selectDistributedModel({ role, candidates: safeCandidates, capacity, ledger: ledger ?? [], now, preferred, policy: "capacity" });
   if (!result.pick) return { applied: false, reason: result.explanation };
   return {
     applied: true, poolSize: safeCandidates.length, chosen: modelKey(result.pick), pick: result.pick,

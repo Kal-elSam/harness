@@ -26,7 +26,7 @@ function setup({ models = catalog, runs = [], extra = {} } = {}) {
 }
 const record = (agentId, model) => ({ agentId, model, role: "Explorer", cwd: "/repo", state: "completed", startedAt: new Date(NOW - 1000).toISOString() });
 
-test("service spreads tasks over every qualified model, never the one below the floor", async () => {
+test("service spreads tasks over every qualified model by capacity, never the one below the floor", async () => {
   const runs = [];
   const service = setup({ runs });
   const counts = {};
@@ -37,7 +37,10 @@ test("service spreads tasks over every qualified model, never the one below the 
     runs.push(record(route.provider, route.model.modelId));
   }
   assert.deepEqual(Object.keys(counts).sort(), ["claude/son-a", "claude/son-b", "codex/gpt-a", "opencode-go/go-a"]);
-  assert.ok(Math.abs(counts["codex/gpt-a"] / 100 - 1 / 3) < 0.05);
+  // Capacity 50/30/20 (S23): codex 0.5, each claude model 0.15, opencode-go 0.2; the old equal split gave codex 1/3.
+  assert.ok(Math.abs(counts["codex/gpt-a"] / 100 - 0.5) < 0.05, JSON.stringify(counts));
+  assert.ok(Math.abs(counts["claude/son-a"] / 100 - 0.15) < 0.05, JSON.stringify(counts));
+  assert.ok(Math.abs(counts["opencode-go/go-a"] / 100 - 0.2) < 0.05, JSON.stringify(counts));
 });
 
 test("a model added to the catalog joins the pool on the next routing call", async () => {

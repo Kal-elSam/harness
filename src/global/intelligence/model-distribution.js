@@ -1,23 +1,25 @@
 import { providerTargetShares } from "./provider-balance.js";
 
 // Per-task model distribution. Two policies:
-//  - "equal" (default, decision A / S1): spread work equally across every
+//  - "equal" (explicit, decision A / S1): spread work equally across every
 //    provider with a qualified, executable model. Quota is a brake, not a
 //    weight: an exhausted provider gets no share and a pressured one is
 //    excluded upstream.
-//  - "capacity" (S23, opt-in): fairness follows usable capacity (remaining
+//  - "capacity" (S23, default): fairness follows usable capacity (remaining
 //    quota times reset pace), never a fixed percentage and never seat counts.
 //    It acts only among candidates that already qualify and are comparable on
 //    measured success; history is a soft secondary adjustment (a candidate is
 //    skipped only when one more run would push it more than a run above its
-//    capacity share) and the accounting unit is the accepted (completed) task.
+//    capacity share) and the accounting unit is the accepted task (completed, plus executions in flight as reservations; never pending or failed).
 // Pure: no IO, no clock reads; `now` is an input. Entitlement, executability
 // and the role quality floor are resolved upstream and never relaxed here.
 
 export const DEFAULT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const COUNTED_STATUSES = new Set(["completed", "pending", "starting", "running", "in-flight", "in_flight"]);
-// S23: pending, starting and running attempts are not accepted tasks.
-const ACCEPTED_STATUSES = new Set(["completed"]);
+// S23: the accounting unit is the accepted task. A pending (queued, unconfirmed) attempt never counts; an execution that
+// is really in flight counts as a reservation so concurrent launches see each other and spread (it becomes an accepted
+// task only when it completes, and a failed one stops counting).
+const ACCEPTED_STATUSES = new Set(["completed", "starting", "running", "in-flight", "in_flight"]);
 // S23: a candidate whose measured success trails the best measured one by more than this is not comparable.
 export const SUCCESS_MARGIN = 0.1;
 export const FAIRNESS_POLICIES = ["equal", "capacity"];
@@ -65,7 +67,7 @@ function successOf(candidate) {
   return Number.isFinite(rate) ? rate : null;
 }
 
-export function selectDistributedModel({ role, candidates = [], capacity = {}, ledger = [], now, windowMs = DEFAULT_WINDOW_MS, preferred = null, policy = "equal" } = {}) {
+export function selectDistributedModel({ role, candidates = [], capacity = {}, ledger = [], now, windowMs = DEFAULT_WINDOW_MS, preferred = null, policy = "capacity" } = {}) {
   const byCapacity = policy === "capacity";
   if (!candidates.length) {
     return { pick: null, targets: {}, actuals: {}, deficits: {}, explanation: `No qualified candidates for role ${role ?? "unknown"}.` };

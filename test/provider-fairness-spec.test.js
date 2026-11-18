@@ -216,7 +216,7 @@ test("S23 desired (6): the soft provider technical cap is repaired toward anothe
   assert.ok(codex <= 3, `codex holds ${codex} technical roles`);
 });
 
-test("S23 desired (4b): the ledger keeps consumption next to attempts, failures and running executions", { todo: "needs src/global/team/launch-ledger.js, outside the T35 surface: appendOutcomeRecord (lines 173-176) stores only status, reason, result, retry and expiresAt, so a consumption field is dropped" }, async t => {
+test("S23 desired (4b): the ledger keeps consumption next to attempts, failures and running executions", async t => {
   const { home, project, deps } = await ledgerWorld(t);
   await appendLaunchRecord(home, project, builderRun, deps);
   await appendOutcomeRecord(home, project, { ...builderRun, status: "failed", reason: "timeout", consumption: { tokens: 123 } }, deps);

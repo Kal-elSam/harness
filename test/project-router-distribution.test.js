@@ -25,12 +25,15 @@ function simulate(runs, extra = {}) {
   return counts;
 }
 
-test("every qualified model of every provider receives work, providers share equally", () => {
+test("every qualified model of every provider receives work, providers share by remaining quota", () => {
   const counts = simulate(200);
   assert.deepEqual(Object.keys(counts).sort(), ["claude/son-a", "claude/son-b", "codex/gpt-a", "opencode-go/go-a"]);
-  assert.ok(Math.abs(counts["codex/gpt-a"] / 200 - 1 / 3) < 0.03);
-  assert.ok(Math.abs(counts["claude/son-a"] / 200 - 1 / 6) < 0.03);
-  assert.ok(Math.abs(counts["opencode-go/go-a"] / 200 - 1 / 3) < 0.03);
+  // Capacity 50/30/20 (S23): codex 0.5, claude 0.3 over two models (0.15 each), opencode-go 0.2.
+  // The old equal split gave 1/3, 1/6 (each claude model) and 1/3.
+  assert.ok(Math.abs(counts["codex/gpt-a"] / 200 - 0.5) < 0.03, JSON.stringify(counts));
+  assert.ok(Math.abs(counts["claude/son-a"] / 200 - 0.15) < 0.03, JSON.stringify(counts));
+  assert.ok(Math.abs(counts["claude/son-b"] / 200 - 0.15) < 0.03, JSON.stringify(counts));
+  assert.ok(Math.abs(counts["opencode-go/go-a"] / 200 - 0.2) < 0.03, JSON.stringify(counts));
 });
 
 test("distribution explanation is added without removing existing fields", () => {
@@ -39,7 +42,8 @@ test("distribution explanation is added without removing existing fields", () =>
   for (const key of Object.keys(today)) assert.ok(key in route, key);
   assert.equal(route.distribution.applied, true);
   assert.equal(route.distribution.poolSize, 4);
-  assert.ok(Math.abs(route.distribution.targets["codex/gpt-a"] - 1 / 3) < 1e-9);
+  // Capacity share of codex (50 of 50+30+20); the old equal split gave 1/3.
+  assert.ok(Math.abs(route.distribution.targets["codex/gpt-a"] - 0.5) < 1e-9);
   assert.ok("actuals" in route.distribution && "deficits" in route.distribution);
   assert.match(route.distribution.reason, /picked/);
   assert.equal(route.decision, "ROUTED");
@@ -87,12 +91,14 @@ test("distribution excludes a pressured alternative despite its larger deficit",
   assert.match(route.why, /excluded.*claude\/son-a.*pressure/i);
 });
 
-test("a pressured approved provider distributes equally across all safe providers", () => {
+test("a pressured approved provider is excluded and the safe providers share by remaining quota and pace", () => {
   const candidates = [approved, pool[1], pool[3]].map(m => ({
     // S3: Explorer is labor; II 100 would be frontier. II stays under the cutoff (54.5) with the level in gpqa/hle.
     ...m, intelligenceIndex: 50, gpqa: 1, hle: 1, priceInputPerMTok: 1, priceOutputPerMTok: 1
   }));
-  for (const openCodeRemaining of [80, 40]) {
+  // Safe providers: claude 80 x pace 1, opencode-go 80 or 40 x pace 1. Codex (20 x 0.4) is pressured and excluded, so it is never over-served.
+  // Expected claude share 80/160 = 0.5 and 80/120 = 2/3; the old equal split gave 0.5 in both.
+  for (const [openCodeRemaining, claudeShare] of [[80, 0.5], [40, 2 / 3]]) {
     const providerCapacity = {
       codex: { quotaRemainingPercent: 20, quotaPaceFactor: 0.4 },
       claude: { quotaRemainingPercent: 80, quotaPaceFactor: 1 },
@@ -114,8 +120,8 @@ test("a pressured approved provider distributes equally across all safe provider
       ledger.push({ adapterId: route.provider, modelId: route.model.modelId, status: "completed", at: NOW - 1000 });
       lastRoute = route;
     }
-    assert.ok(Math.abs(counts.claude / 60 - 0.5) < 0.03, JSON.stringify(counts));
-    assert.ok(Math.abs(counts["opencode-go"] / 60 - 0.5) < 0.03, JSON.stringify(counts));
+    assert.ok(Math.abs(counts.claude / 60 - claudeShare) < 0.03, JSON.stringify(counts));
+    assert.ok(Math.abs(counts["opencode-go"] / 60 - (1 - claudeShare)) < 0.03, JSON.stringify(counts));
     assert.equal(lastRoute.distribution.applied, true);
     assert.deepEqual(lastRoute.distribution.excludedForPressure, ["codex/gpt-a"]);
     assert.match(lastRoute.why, /excluded.*codex\/gpt-a.*pressure/i);

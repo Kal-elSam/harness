@@ -174,6 +174,8 @@ async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = 
       ...(source === 'outcome' ? { status: record.status, ...(record.reason ? { reason: record.reason } : {}),
         ...(record.result != null ? { result: record.result } : {}),
         ...(record.retry === true ? { retry: true } : {}),
+        // S23: consumption (for example tokens) is kept next to the attempt; absent or malformed values add nothing.
+        ...(record.consumption && typeof record.consumption === 'object' && !Array.isArray(record.consumption) ? { consumption: record.consumption } : {}),
         ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}) } : {}) };
     const handle = await open(path, 'a');
     try { await handle.write(JSON.stringify(row) + '\n'); }

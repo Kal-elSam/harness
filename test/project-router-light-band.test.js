@@ -86,7 +86,7 @@ test("a standard role with the same pool routes as before: no band narrowing, no
   assert.equal(last.provider, "beta");
   assert.equal(last.model.modelId, "b-premium");
   assert.equal(last.assignmentSource, "distribution");
-  assert.equal(last.why, "Builder delegates to b-premium: Role Builder: picked beta/b-premium with deficit 0.014 (target 0.167, actual 0.153, 59 runs in window). Rejected alternatives: alpha/a-top: outside band; beta/b-top: outside band.");
+  assert.equal(last.why, "Builder delegates to b-premium: Role Builder: picked beta/b-premium with deficit 0.014 (target 0.167, actual 0.153, 59 runs in window). capacity policy: share follows remaining quota and reset pace; history is a soft adjustment over accepted tasks. Rejected alternatives: alpha/a-top: outside band; beta/b-top: outside band.");
   assert.doesNotMatch(last.distribution.reason, /price band/);
 });
 
@@ -96,7 +96,7 @@ test("a demanding role with the same pool routes as before: no band narrowing, n
   assert.equal(last.provider, "beta");
   assert.equal(last.model.modelId, "b-light");
   assert.equal(last.assignmentSource, "distribution");
-  assert.equal(last.why, "Technical Lead delegates to b-light: Role Technical Lead: picked beta/b-light with deficit 0.013 (target 0.167, actual 0.154, 39 runs in window). Rejected alternatives: alpha/a-top: outside band; beta/b-top: outside band.");
+  assert.equal(last.why, "Technical Lead delegates to b-light: Role Technical Lead: picked beta/b-light with deficit 0.013 (target 0.167, actual 0.154, 39 runs in window). capacity policy: share follows remaining quota and reset pace; history is a soft adjustment over accepted tasks. Rejected alternatives: alpha/a-top: outside band; beta/b-top: outside band.");
   assert.doesNotMatch(last.distribution.reason, /price band/);
 });
 

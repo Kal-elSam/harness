@@ -19,23 +19,36 @@ function simulate(candidates, capacity, runs, seed = []) {
   return counts;
 }
 
-test("provider targets are equal whatever the remaining quota (S1)", () => {
+test("provider targets follow the remaining quota (S23 capacity policy, the default)", () => {
   const r = selectDistributedModel({
     role: "builder", now: NOW, ledger: [],
     candidates: [m("claude", "sonnet"), m("codex", "gpt")],
     capacity: { claude: { quotaRemainingPercent: 75 }, codex: { quotaRemainingPercent: 25, quotaPaceFactor: 1 } }
   });
-  assert.ok(Math.abs(r.targets["claude/sonnet"] - 0.5) < 1e-9);
-  assert.ok(Math.abs(r.targets["codex/gpt"] - 0.5) < 1e-9);
+  assert.ok(Math.abs(r.targets["claude/sonnet"] - 0.75) < 1e-9);
+  assert.ok(Math.abs(r.targets["codex/gpt"] - 0.25) < 1e-9);
 });
 
-test("pace factor never weights the share", () => {
+test("the explicit equal policy keeps the S1 split: equal targets whatever the quota, pace never weights, pending and running runs count", () => {
+  const base = { role: "builder", now: NOW, policy: "equal", candidates: [m("claude", "sonnet"), m("codex", "gpt")] };
+  const quota = selectDistributedModel({ ...base, ledger: [], capacity: { claude: { quotaRemainingPercent: 75 }, codex: { quotaRemainingPercent: 25, quotaPaceFactor: 1 } } });
+  assert.ok(Math.abs(quota.targets["claude/sonnet"] - 0.5) < 1e-9 && Math.abs(quota.targets["codex/gpt"] - 0.5) < 1e-9);
+  const pace = selectDistributedModel({ ...base, ledger: [], capacity: { claude: { quotaRemainingPercent: 50, quotaPaceFactor: 2 }, codex: { quotaRemainingPercent: 50, quotaPaceFactor: 1 } } });
+  assert.ok(Math.abs(pace.targets["claude/sonnet"] - 0.5) < 1e-9);
+  const running = selectDistributedModel({ ...base, capacity: { claude: { quotaRemainingPercent: 50 }, codex: { quotaRemainingPercent: 50 } },
+    ledger: [{ adapterId: "claude", modelId: "sonnet", at: NOW - 1000, status: "running" }, { adapterId: "claude", modelId: "sonnet", at: NOW - 1000, status: "pending" }] });
+  assert.equal(running.actuals["claude/sonnet"], 1);
+  assert.equal(running.pick.modelId, "gpt");
+});
+
+test("pace factor weights the share under the capacity policy (availability until renewal)", () => {
   const r = selectDistributedModel({
     role: "builder", now: NOW, ledger: [],
     candidates: [m("a", "x"), m("b", "y")],
     capacity: { a: { quotaRemainingPercent: 50, quotaPaceFactor: 2 }, b: { quotaRemainingPercent: 50, quotaPaceFactor: 1 } }
   });
-  assert.ok(Math.abs(r.targets["a/x"] - 0.5) < 1e-9);
+  assert.ok(Math.abs(r.targets["a/x"] - 2 / 3) < 1e-9);
+  assert.ok(Math.abs(r.targets["b/y"] - 1 / 3) < 1e-9);
 });
 
 test("provider share splits equally among its models, so aliases gain nothing", () => {
@@ -54,12 +67,13 @@ test("deficit-based pick rotates and converges near target share", () => {
   const capacity = { claude: { quotaRemainingPercent: 60 }, codex: { quotaRemainingPercent: 40 } };
   const runs = 200;
   const counts = simulate(candidates, capacity, runs);
-  assert.ok(Math.abs(counts.get("claude/opus") / runs - 0.25) < 0.05);
-  assert.ok(Math.abs(counts.get("claude/sonnet") / runs - 0.25) < 0.05);
-  assert.ok(Math.abs(counts.get("codex/gpt") / runs - 0.5) < 0.05);
+  // Capacity shares: claude 0.6 split over two models, codex 0.4 (the old equal split gave 0.25, 0.25, 0.5).
+  assert.ok(Math.abs(counts.get("claude/opus") / runs - 0.3) < 0.05);
+  assert.ok(Math.abs(counts.get("claude/sonnet") / runs - 0.3) < 0.05);
+  assert.ok(Math.abs(counts.get("codex/gpt") / runs - 0.4) < 0.05);
 });
 
-test("failed and cancelled runs are ignored, in-flight runs count", () => {
+test("failed, cancelled and pending runs are ignored; completed and in-flight runs count (S23 accounting)", () => {
   const candidates = [m("a", "x"), m("b", "y")];
   const capacity = { a: { quotaRemainingPercent: 50 }, b: { quotaRemainingPercent: 50 } };
   const noisy = selectDistributedModel({
@@ -77,6 +91,18 @@ test("failed and cancelled runs are ignored, in-flight runs count", () => {
   });
   assert.equal(inflight.actuals["a/x"], 1);
   assert.equal(inflight.pick.modelId, "y");
+  const pending = selectDistributedModel({
+    role: "builder", now: NOW, candidates, capacity,
+    ledger: [{ adapterId: "a", modelId: "x", at: NOW - 1000, status: "pending" }]
+  });
+  assert.equal(pending.actuals["a/x"], 0);
+  assert.equal(pending.pick.modelId, "x");
+  const accepted = selectDistributedModel({
+    role: "builder", now: NOW, candidates, capacity,
+    ledger: [{ adapterId: "a", modelId: "x", at: NOW - 1000, status: "completed" }]
+  });
+  assert.equal(accepted.actuals["a/x"], 1);
+  assert.equal(accepted.pick.modelId, "y");
 });
 
 test("runs outside the rolling window are ignored", () => {
@@ -183,14 +209,15 @@ test("T35: unknown capacity with a passed own probe or measured success stays el
   assert.doesNotMatch(known.explanation, /last resort/);
 });
 
-test("providers share a role equally whatever their headroom; an exhausted provider gets none", () => {
+test("providers share a role by capacity (remaining quota times pace); an exhausted provider gets none", () => {
   const c = (adapterId, modelId) => ({ adapterId, modelId });
   const two = selectDistributedModel({ role: "Test Runner", candidates: [c("claude", "haiku"), c("codex", "luna")], now: 0,
     capacity: { claude: { quotaRemainingPercent: 90, quotaPaceFactor: 1.5 }, codex: { quotaRemainingPercent: 20, quotaPaceFactor: .6 } } });
-  assert.deepEqual(two.targets, { "claude/haiku": .5, "codex/luna": .5 });
+  // 90 x 1.5 = 1.35 against 20 x 0.6 = 0.12 (the old equal split gave 0.5 each).
+  assert.ok(Math.abs(two.targets["claude/haiku"] - 1.35 / 1.47) < 1e-9 && Math.abs(two.targets["codex/luna"] - .12 / 1.47) < 1e-9, JSON.stringify(two.targets));
   const three = selectDistributedModel({ role: "Test Runner", candidates: [c("claude", "haiku"), c("codex", "luna"), c("opencode-go", "go")], now: 0,
     capacity: { claude: { quotaRemainingPercent: 90 }, codex: { quotaRemainingPercent: 20 }, "opencode-go": { quotaRemainingPercent: 5 } } });
-  for (const share of Object.values(three.targets)) assert.ok(Math.abs(share - 1 / 3) < 1e-9);
+  for (const [key, expected] of [["claude/haiku", .9], ["codex/luna", .2], ["opencode-go/go", .05]]) assert.ok(Math.abs(three.targets[key] - expected / 1.15) < 1e-9, JSON.stringify(three.targets));
   const exhausted = selectDistributedModel({ role: "Test Runner", candidates: [c("claude", "haiku"), c("codex", "luna")], now: 0,
     capacity: { claude: { quotaRemainingPercent: 0 }, codex: { quotaRemainingPercent: 20 } } });
   assert.deepEqual(exhausted.targets, { "claude/haiku": 0, "codex/luna": 1 });

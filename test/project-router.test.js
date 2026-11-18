@@ -406,3 +406,24 @@ test("S4 legacy-keyed roleCapabilities passed to the router are normalized witho
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED);
   assert.equal(JSON.stringify(roleCapabilities), snapshot);
 });
+
+test("S23: the per-task distribution follows provider capacity (80/20 quota routes about 80/20) and an exhausted provider gets none", () => {
+  const NOW = Date.parse("2026-11-16T12:00:00Z");
+  const model = (adapterId, modelId) => ({ candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: "automatic", utility: 1,
+    intelligenceIndex: 50, gpqa: 1, hle: 1, priceInputPerMTok: 3, priceOutputPerMTok: 3 });
+  const pool = [model("alpha", "a1"), model("beta", "b1")];
+  const run = providerCapacity => {
+    const ledger = [];
+    const counts = {};
+    for (let i = 0; i < 50; i++) {
+      const route = routeWithEvidence({ role: "Reviewer", strategy: { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Reviewer", model: pool[0], assignmentSource: "recommended", fallback: null }] },
+        eligibility: { alpha: { ok: true }, beta: { ok: true } }, providerCapacity, pool, models: pool, priceCatalog: pool,
+        roleCapabilities: { Reviewer: { required: ["reasoning"] } }, ledger, now: NOW });
+      counts[route.provider] = (counts[route.provider] ?? 0) + 1;
+      ledger.push({ adapterId: route.provider, modelId: route.model.modelId, status: "completed", at: NOW - 1000 });
+    }
+    return counts;
+  };
+  assert.deepEqual(run({ alpha: { quotaRemainingPercent: 80 }, beta: { quotaRemainingPercent: 20 } }), { alpha: 40, beta: 10 });
+  assert.deepEqual(run({ alpha: { quotaRemainingPercent: 0 }, beta: { quotaRemainingPercent: 50 } }), { beta: 50 });
+});

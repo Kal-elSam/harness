@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendLaunchRecord, appendOutcomeRecord, launchLedgerPath, isOperationalLedgerRow } from '../src/global/team/launch-ledger.js';
+import { appendLaunchRecord, appendOutcomeRecord, readOutcomeRecords, launchLedgerPath, isOperationalLedgerRow } from '../src/global/team/launch-ledger.js';
 
 const EXEC = '11111111-1111-4111-8111-111111111111';
 const NOW = Date.parse('2026-11-11T12:00:00.000Z');
@@ -59,4 +59,25 @@ test('an outcome never takes markers from a launch of another execution, and an 
   assert.equal(all.length, 3);
   assert.deepEqual(all[0], old);
   assert.equal('override' in all[2], false, 'the outcome of the old, unmarked launch stays unmarked');
+});
+
+test('S23: an outcome keeps its consumption next to status and reason, and nothing else about the row changes', async t => {
+  const w = await world(t);
+  await appendLaunchRecord(w.home, w.project, base, { now: () => NOW });
+  await appendOutcomeRecord(w.home, w.project, { ...base, status: 'failed', reason: 'timeout', consumption: { tokens: 123 } }, { now: () => NOW });
+  const [, outcome] = await rows(w);
+  assert.deepEqual(Object.keys(outcome), ['at', 'role', 'agent', 'adapterId', 'modelId', 'source', 'taskId', 'taskIdStatus', 'executionId', 'status', 'reason', 'consumption']);
+  assert.deepEqual(outcome.consumption, { tokens: 123 });
+  assert.deepEqual((await readOutcomeRecords(w.home, w.project))[0].consumption, { tokens: 123 });
+});
+
+test('S23: a missing or malformed consumption adds nothing, and an old record without it reads the same', async t => {
+  const w = await world(t);
+  await appendLaunchRecord(w.home, w.project, base, { now: () => NOW });
+  for (const consumption of [undefined, null, 7, 'x', [1]]) {
+    await appendOutcomeRecord(w.home, w.project, { ...base, status: 'completed', consumption }, { now: () => NOW });
+  }
+  assert.equal((await rows(w)).slice(1).some(row => 'consumption' in row), false);
+  const before = await readOutcomeRecords(w.home, w.project);
+  assert.ok(before.length >= 1 && before.every(row => !('consumption' in row)));
 });
