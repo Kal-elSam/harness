@@ -1,0 +1,98 @@
+# Common model catalog (`kairo.catalog-snapshot/v1`)
+
+Provider-agnostic discovery layer. It records which model ids exist and how we
+know, detects new models and access changes, and leaves a notice. It never
+promotes a discovered model, never qualifies one, never probes, and never edits
+an approved team.
+
+Code: `src/global/catalog/`. Tests: `test/catalog-*.test.js`.
+
+## Contract
+
+Snapshot: `{schema, provider, adapter, sourceId, fetchedAt, adapterVersion, cliVersion?, digest, models[]}`.
+`digest` is the sha256 of the canonical JSON of the models sorted by id, with
+timestamps excluded, so two snapshots with the same content have the same digest.
+
+Model entry: `{id, displayName?, family, generation, aliases[], capabilities?, existence, access, evidenceRefs[], idDerived?, launchable, probePolicy?}`.
+
+| Field | Values |
+| --- | --- |
+| `existence` | `hint` (derived from a public listing), `documented` (static list), `observed` (a real run reported it) |
+| `access` | `unverified`, `allowed`, `denied`, `probe_timeout`, `stale` |
+| `probePolicy` | `owner_consent` for frontier or credit-billing families (Claude: `fable`). The catalog never probes them. |
+
+`access` is defined in this contract. The entitlement store's states are mapped
+onto it at integration time; nothing here imports them.
+
+`launchable` is derived, never trusted from input: false for a `hint`, true only
+when `access` is `allowed` on a documented or observed id. Qualification is not
+stored here and is still required before routing.
+
+`evidenceRefs` are pointers `{source, slug, fetchedAt}` only. Benchmark numbers,
+account emails and secrets are never copied; every free-text field is checked
+and an email or secret-looking value is dropped.
+
+### Discovery state (derived, never stored)
+
+| State | When |
+| --- | --- |
+| `discovered` | `hint` with `unverified` access |
+| `listed` | `documented` or `observed` with `unverified` access |
+| `access_verified` | access `allowed` |
+| `access_denied` | access `denied` |
+| `probe_timeout` | access `probe_timeout` |
+| `stale` | access `stale` |
+
+## Freshness (`ttl.js`)
+
+Applied when a snapshot is built and again when it is read; never written back alone.
+
+- Hint sources go stale at 3x their fetch window (Artificial Analysis 6h, OpenRouter 24h). Any fresh hint source keeps the candidate alive.
+- `access: allowed` follows the 7-day entitlement TTL (constant; the entitlement code owns the real value and both must stay equal). Undated proof fails closed to `stale`.
+- `probe_timeout` lasts 30 minutes, then reads as `unverified` (C0 owns the real value; both must stay equal).
+- Observed existence never expires (it is carried forward from the previous snapshot with its run evidence); observed access can go `stale`. Documented existence never expires.
+
+## Storage (`store.js`)
+
+Under `catalogDir` (`~/.harness/catalog`), per provider:
+
+```
+<provider>/current.json
+<provider>/history/<fetchedAt>-<digest8>.json   last 20, "<fetchedAt>" has ":" and "." replaced by "-"
+<provider>/changes.jsonl                         change log, last 500 entries
+<provider>/pending-reevaluation.json             pending notice
+```
+
+Writes are atomic and serialized by a lock directory with stale-lock recovery.
+A snapshot above 256 KB is refused. Reads return `null` for a missing, oversized,
+corrupt, foreign-schema or digest-mismatched file.
+
+## Diff (`diff.js`)
+
+`diffSnapshots(current, history)` returns `{initial, fromDigest, toDigest, added, removed, accessChanged, aliasChanged, newerGenerationDetected, coverageChanged}`.
+
+- The first snapshot is an `initial` baseline: it raises no notice.
+- `removed` only after 2 consecutive successful snapshots of the same `sourceId` lack the id. It is never derived from a failed fetch (a failure stores no snapshot) or from a hint disappearing.
+- `newerGenerationDetected` reuses `resolveLineage` from `model-candidate-catalog.js`.
+
+## Change notice (`notice.js`)
+
+A change appends one line to `changes.jsonl` and creates or updates
+`pending-reevaluation.json`. Approved teams are never modified. Only an explicit
+`clearPendingReevaluation()` removes the notice. `readCatalogChanges(home, provider, sinceDigest)` returns the entries after that digest (all entries when it is unknown).
+
+## Claude adapter (`adapters/claude-discovery.js`)
+
+Three offline sources, read from local caches or injected readers (cache-only defaults, a fetch that throws):
+
+1. hint: Artificial Analysis slugs (`claude-fable-5-2`, `-high`, `-low`, ...) and OpenRouter permaslugs (`anthropic/claude-fable-5.2-20261109`) become the undated id `claude-fable-5-2`. Dated ids are never emitted. New generations appear without editing `DOCUMENTED_MODELS`.
+2. documented: `readClaudeModels()` wrapped as-is.
+3. observed: `parseObservedModels(events, ctx)` parses stream-json (`system/init`, assistant `message.model`, result `modelUsage` keys) into `{requestedId, servedId, source, observedAt, runRef}`.
+
+`refreshClaudeCatalog` (`refresh.js`) runs one offline refresh and writes only under the catalog directory. `readClaudeCatalog` (`adapters/claude-compat.js`) returns `{models, candidates, snapshot}`: `models` holds documented and observed ids, `candidates` holds hint-only ids, so a consumer of the model list never launches or shows a hint-only id. `readClaudeModels()` is unchanged.
+
+## Deferred
+
+- Wiring `refreshClaudeCatalog` / `readClaudeCatalog` into `team/service.js`, `routing-input-cache.js` and `team-cli.js` (after the C0 entitlement writer lands), including the entitlement-to-catalog access mapping.
+- Feeding real runs into the observed parser (C2 owns the invoke path).
+- Adapters for Codex, OpenCode and Cursor.

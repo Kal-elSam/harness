@@ -32,7 +32,8 @@ export function harnessHomePaths(homeDir) {
     claudeEntitlementPath: join(root, "claude-entitlement.json"),
     cursorAccessPath: join(root, "cursor-access.json"),
     huggingfaceLeaderboardPath: join(root, "huggingface-leaderboard.json"),
-    codexModelsLastGoodPath: join(root, "codex-models-last-good.json")
+    codexModelsLastGoodPath: join(root, "codex-models-last-good.json"),
+    catalogDir: join(root, "catalog")
   };
 }
 

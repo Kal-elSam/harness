@@ -1,0 +1,222 @@
+// kairo.catalog-snapshot/v1: provider-agnostic model catalog snapshot.
+//
+// A snapshot says WHICH model ids exist and HOW we know. It deliberately holds
+// no qualification (that is the evidence store's job) and never promotes a
+// discovered id into a team: existence and access are separate fields and the
+// read-only `discoveryState` view is derived from them, never stored.
+//
+//   existence  hint | documented | observed
+//     hint        id derived from a public benchmark/listing source; unconfirmed
+//     documented  id from a static documented list
+//     observed    id seen in a real run (stream init, modelUsage, ledger row)
+//   access     unverified | allowed | denied | probe_timeout | stale
+//     Defined here on purpose: the entitlement store's own states are mapped
+//     onto this enum at integration time, not imported.
+//
+// `launchable` is derived, never trusted from input: false for a hint, true
+// only when access is `allowed` on a documented or observed id.
+//
+// `evidenceRefs` are pointers {source, slug, fetchedAt} only: never benchmark
+// numbers, account emails or secrets. Every free-text field passes `safeText`.
+import { createHash } from "node:crypto";
+
+export const CATALOG_SNAPSHOT_SCHEMA = "kairo.catalog-snapshot/v1";
+export const MAX_SNAPSHOT_BYTES = 256 * 1024;
+
+export const EXISTENCE = Object.freeze({ HINT: "hint", DOCUMENTED: "documented", OBSERVED: "observed" });
+export const ACCESS = Object.freeze({
+  UNVERIFIED: "unverified", ALLOWED: "allowed", DENIED: "denied", PROBE_TIMEOUT: "probe_timeout", STALE: "stale"
+});
+export const DISCOVERY_STATE = Object.freeze({
+  DISCOVERED: "discovered", LISTED: "listed", ACCESS_VERIFIED: "access_verified",
+  ACCESS_DENIED: "access_denied", PROBE_TIMEOUT: "probe_timeout", STALE: "stale"
+});
+// A model whose probe may bill credits or is frontier-priced: the catalog never
+// probes it; only an explicit owner consent may.
+export const PROBE_POLICY = Object.freeze({ OWNER_CONSENT: "owner_consent" });
+
+// Evidence source identifiers shared by adapters, merge and TTL.
+export const EVIDENCE_SOURCE = Object.freeze({
+  ARTIFICIAL_ANALYSIS: "artificial-analysis",
+  OPENROUTER: "openrouter",
+  DOCUMENTED: "documented",
+  STREAM_INIT: "stream_init",
+  MODEL_USAGE: "modelUsage",
+  ENTITLEMENT: "entitlement"
+});
+
+const EXISTENCE_VALUES = new Set(Object.values(EXISTENCE));
+const ACCESS_VALUES = new Set(Object.values(ACCESS));
+const MAX_TEXT = 200;
+const MAX_MODELS = 2000;
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/;
+const SECRET = /\b(?:sk|pk|key|tok|token|secret|api)[-_][A-Za-z0-9_-]{12,}|\bBearer\s+\S+/i;
+const SAFE_ID = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
+const SAFE_NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+
+/** A bounded printable string with no email or secret-looking content, else null. */
+export function safeText(value, max = MAX_TEXT) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text || text.length > max || /[\u0000-\u001f\u007f]/.test(text)) return null;
+  if (EMAIL.test(text) || SECRET.test(text)) return null;
+  return text;
+}
+
+export function safeId(value) {
+  const text = safeText(value, 128);
+  return text && SAFE_ID.test(text.toLowerCase()) && text === text.toLowerCase() ? text : null;
+}
+
+/** Provider/adapter style names: short, lowercase, path-safe. */
+export function safeName(value) {
+  return typeof value === "string" && SAFE_NAME.test(value) ? value : null;
+}
+
+export function safeIso(value) {
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return null;
+  return value;
+}
+
+export function normalizeEvidenceRef(ref) {
+  if (!ref || typeof ref !== "object") return null;
+  const source = safeText(ref.source, 64);
+  const slug = safeText(ref.slug, 160);
+  if (!source || !slug) return null;
+  return { source, slug, fetchedAt: safeIso(ref.fetchedAt) };
+}
+
+function normalizeRefs(refs) {
+  const byKey = new Map();
+  for (const raw of Array.isArray(refs) ? refs : []) {
+    const ref = normalizeEvidenceRef(raw);
+    if (!ref) continue;
+    const key = `${ref.source}\u0000${ref.slug}`;
+    const known = byKey.get(key);
+    if (!known || Date.parse(ref.fetchedAt ?? "") > Date.parse(known.fetchedAt ?? "")) byKey.set(key, ref);
+  }
+  return [...byKey.values()].sort((a, b) => a.source.localeCompare(b.source) || a.slug.localeCompare(b.slug));
+}
+
+function normalizeCapabilities(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out = {};
+  for (const key of Object.keys(raw).sort()) {
+    const name = safeText(key, 64);
+    if (!name) continue;
+    const value = raw[key];
+    if (typeof value === "boolean") out[name] = value;
+    else if (typeof value === "string") {
+      const text = safeText(value, 64);
+      if (text) out[name] = text;
+    } else if (Array.isArray(value)) {
+      const list = value.map((item) => safeText(item, 64)).filter(Boolean);
+      if (list.length === value.length) out[name] = list;
+    }
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** True only for a documented or observed id whose access is proven. Hints never launch. */
+export function isLaunchable({ existence, access }) {
+  return existence !== EXISTENCE.HINT && access === ACCESS.ALLOWED;
+}
+
+/** Read-only view of the two stored fields; never persisted. */
+export function discoveryState({ existence, access }) {
+  if (access === ACCESS.ALLOWED) return DISCOVERY_STATE.ACCESS_VERIFIED;
+  if (access === ACCESS.DENIED) return DISCOVERY_STATE.ACCESS_DENIED;
+  if (access === ACCESS.PROBE_TIMEOUT) return DISCOVERY_STATE.PROBE_TIMEOUT;
+  if (access === ACCESS.STALE) return DISCOVERY_STATE.STALE;
+  return existence === EXISTENCE.HINT ? DISCOVERY_STATE.DISCOVERED : DISCOVERY_STATE.LISTED;
+}
+
+export function normalizeModelEntry(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = safeId(raw.id);
+  if (!id) return null;
+  const existence = EXISTENCE_VALUES.has(raw.existence) ? raw.existence : EXISTENCE.HINT;
+  const access = ACCESS_VALUES.has(raw.access) ? raw.access : ACCESS.UNVERIFIED;
+  const aliases = [...new Set((Array.isArray(raw.aliases) ? raw.aliases : []).map((a) => safeText(a, 128)).filter(Boolean))].sort();
+  const entry = {
+    id,
+    family: safeText(raw.family, 32)?.toLowerCase() ?? null,
+    generation: typeof raw.generation === "number" && Number.isFinite(raw.generation) ? raw.generation : null,
+    aliases,
+    existence,
+    access,
+    evidenceRefs: normalizeRefs(raw.evidenceRefs),
+    launchable: isLaunchable({ existence, access })
+  };
+  const displayName = safeText(raw.displayName, 120);
+  if (displayName) entry.displayName = displayName;
+  const capabilities = normalizeCapabilities(raw.capabilities);
+  if (capabilities) entry.capabilities = capabilities;
+  if (raw.idDerived === true) entry.idDerived = true;
+  if (raw.probePolicy === PROBE_POLICY.OWNER_CONSENT) entry.probePolicy = PROBE_POLICY.OWNER_CONSENT;
+  return entry;
+}
+
+/** Stable JSON: object keys sorted, arrays kept in order. */
+export function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().filter((k) => value[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function withoutTimestamps(entry) {
+  return { ...entry, evidenceRefs: entry.evidenceRefs.map(({ source, slug }) => ({ source, slug })) };
+}
+
+/** sha256 of the canonical JSON of the models sorted by id, timestamps excluded. */
+export function computeDigest(models) {
+  const sorted = [...models].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map(withoutTimestamps);
+  return createHash("sha256").update(canonicalJson(sorted)).digest("hex");
+}
+
+function normalizeModels(models) {
+  if (!Array.isArray(models) || models.length > MAX_MODELS) return null;
+  const byId = new Map();
+  for (const raw of models) {
+    const entry = normalizeModelEntry(raw);
+    if (entry && !byId.has(entry.id)) byId.set(entry.id, entry);
+  }
+  return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+function normalizeVersion(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return safeText(value, 64);
+}
+
+/**
+ * Validates and canonicalizes a snapshot. Returns null for anything that is not
+ * a well-formed v1 snapshot, including one whose stored digest does not match
+ * its models (a hand-edited or corrupt file).
+ */
+export function normalizeSnapshot(raw, { verifyDigest = true } = {}) {
+  if (!raw || typeof raw !== "object" || raw.schema !== CATALOG_SNAPSHOT_SCHEMA) return null;
+  const provider = safeName(raw.provider);
+  const adapter = safeName(raw.adapter);
+  const sourceId = safeName(raw.sourceId);
+  const fetchedAt = safeIso(raw.fetchedAt);
+  const adapterVersion = normalizeVersion(raw.adapterVersion);
+  const models = normalizeModels(raw.models);
+  if (!provider || !adapter || !sourceId || !fetchedAt || !adapterVersion || !models) return null;
+  const digest = computeDigest(models);
+  if (verifyDigest && raw.digest !== digest) return null;
+  const snapshot = { schema: CATALOG_SNAPSHOT_SCHEMA, provider, adapter, sourceId, fetchedAt, adapterVersion };
+  const cliVersion = normalizeVersion(raw.cliVersion);
+  if (cliVersion) snapshot.cliVersion = cliVersion;
+  return { ...snapshot, digest, models };
+}
+
+/** Builds a snapshot from adapter output; throws on an invalid envelope. */
+export function buildSnapshot(input) {
+  const snapshot = normalizeSnapshot({ ...input, schema: CATALOG_SNAPSHOT_SCHEMA }, { verifyDigest: false });
+  if (!snapshot) throw new TypeError("invalid catalog snapshot input");
+  return snapshot;
+}
