@@ -157,6 +157,11 @@ test("S41 all team and strategy outputs equal the pre-refactor golden", () => {
   // the dated copy no longer escapes the scaled cap of 1 that the Explorer already used on haiku, so the seat moves to the next qualified model with
   // room (gpt-6-luna). Scenario 2 (Tester): the same physical model keeps the second seat, now as the undated id (the diversity tiebreak that
   // preferred the unused phantom copy is gone). Evaluated rows of a merged id also carry the additive capIdentity.
+  // F6 repin (explained seat by seat, no seat changes): every seat list of the golden keeps the same models; the only change is the additive
+  // selection.providerCapExcess trace in scenario 1 (quality and efficient), where Codex ends with four technical roles. Architect and Debugger
+  // were placed on Codex by the strict model cap repair and Tester is Codex's fourth technical seat in assignment order; none carried the trace
+  // because the greedy pass writes it only for the seat it seats beyond the target. The composition search and the band preference did not
+  // run in any golden scenario (no seat is left incomplete), so no seat moved.
   const golden = JSON.parse(readFileSync(new URL("./fixtures/role-registry-golden.json", import.meta.url)));
   assert.deepEqual(snapshot(renamedGolden(golden.inputs)), renamedGolden(golden.expected));
 });

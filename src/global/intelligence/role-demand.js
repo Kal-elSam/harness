@@ -344,7 +344,17 @@ export function estimateMissingSignal(observed) {
   const spread = Math.max(measuredSpread, DISPERSION_FLOOR);
   return { value: round(Math.max(0, poolMedian - IMPUTATION_SPREAD_WEIGHT * spread)), poolMedian: round(poolMedian), spread: round(spread), observations: values.length, floorApplied: true, measuredSpread: round(measuredSpread) };
 }
-export function incompleteEvidenceReason({ missing, present, penalty, signals = null }) {
+export function incompleteEvidenceReason({ missing, present, penalty, signals = null, measured = [] }) {
+  // F6: a missing signal the model does measure (a real magnitude with no comparable cohort to rank it against, for example a single
+  // observation in the pool) is part of the score: it is reported as measured, never as missing evidence.
+  const unranked = missing.filter(capability => measured.includes(capability));
+  if (unranked.length) {
+    const remaining = missing.filter(capability => !unranked.includes(capability));
+    if (!remaining.length) {
+      return `Measured ${unranked.join(", ")} without a comparable cohort in the pool (too few observations to rank it against peers): scored on ${[...present, `${unranked.join(", ")} by magnitude`].join(", ")}, with -${penalty.toFixed(2)} coverage penalty for the missing cohort.`;
+    }
+    return `${incompleteEvidenceReason({ missing: remaining, present: [...present, ...unranked], penalty, signals })} ${unranked.join(", ")} ${unranked.length === 1 ? "is" : "are"} measured without a comparable cohort in the pool, so ${unranked.length === 1 ? "its" : "their"} magnitude is scored but not ranked against peers.`;
+  }
   // F5: when a pool estimate stands in for a missing signal, the score includes it: say so (it is provisional and already
   // marked down for uncertainty) instead of claiming the score rests on the present signals only.
   const estimated = missing.filter(capability => signals?.[capability]);

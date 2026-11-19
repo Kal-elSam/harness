@@ -6107,7 +6107,26 @@
                 "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
-            ]
+            ],
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex holds 4 technical roles in the final team; Architect is one of them, placed there by the cap-repair step; the alternatives below were discarded and a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                }
+              ]
+            }
           },
           "coverage": 0.6666666666666666,
           "confidence": "medium",
@@ -6737,7 +6756,38 @@
                 "inBand": false,
                 "blockedBy": "provider_cap"
               }
-            ]
+            ],
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex holds 4 technical roles in the final team; Debugger is one of them, placed there by the cap-repair step; the alternatives below were discarded and a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-6-luna",
+                  "discardedBecause": "its provider already holds the technical target"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "its provider already holds the technical target"
+                }
+              ]
+            }
           },
           "coverage": 0.6666666666666666,
           "confidence": "medium",
@@ -7021,6 +7071,37 @@
                 "blockedBy": null
               }
             ],
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex holds 4 technical roles in the final team; Tester is its role number 4; the alternatives below were discarded and a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                }
+              ]
+            },
             "bandReason": "Role price band preference: light."
           },
           "coverage": 0.5,
@@ -7632,7 +7713,26 @@
                 "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
-            ]
+            ],
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex holds 4 technical roles in the final team; Architect is one of them, placed there by the cap-repair step; the alternatives below were discarded and a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                }
+              ]
+            }
           },
           "decisionEvidence": {
             "coverage": {
@@ -8258,7 +8358,38 @@
                 "inBand": false,
                 "blockedBy": "provider_cap"
               }
-            ]
+            ],
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex holds 4 technical roles in the final team; Debugger is one of them, placed there by the cap-repair step; the alternatives below were discarded and a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-6-luna",
+                  "discardedBecause": "its provider already holds the technical target"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "its provider already holds the technical target"
+                }
+              ]
+            }
           },
           "decisionEvidence": {
             "coverage": {
@@ -8537,6 +8668,37 @@
                 "blockedBy": null
               }
             ],
+            "providerCapExcess": {
+              "target": 3,
+              "providerRolesAfter": 4,
+              "reason": "Soft provider target of 3 technical roles exceeded: codex holds 4 technical roles in the final team; Tester is its role number 4; the alternatives below were discarded and a seat is never moved to a costlier or weaker model only to respect the target.",
+              "alternatives": [
+                {
+                  "candidateKey": "claude::claude-opus-5-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-sonnet-5-5",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                },
+                {
+                  "candidateKey": "codex::gpt-5.6-terra",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                },
+                {
+                  "candidateKey": "codex::gpt-6.1-sol",
+                  "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
+                }
+              ]
+            },
             "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
             "reasonKind": "diversity"

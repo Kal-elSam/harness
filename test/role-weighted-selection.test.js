@@ -85,13 +85,15 @@ for (const [name, build] of Object.entries({
     const team = build();
     // F5 (changed pins): Sonnet 5.5, Opus 5.5 and Luna have no terminalExecution evidence in this snapshot. Their missing
     // signal is now imputed from the pool (median, penalised) instead of ignored, so on Builder/Debugger (fix) the fully
-    // evidenced Terra (.668) outranks the partial Sonnet (.456, was .577) and the cap/composition repair re-seats the
-    // dependent roles. Terra takes Builder, so Technical Lead moves to Astra; Explorer and Test Runner are re-seated by the
-    // composition repair under the codex provider cap.
-    // The Explorer / Test Runner picks below are NOT endorsed: Test Runner seated on claude-opus-5-5 is the outcome of the
-    // pre-existing repair ordering (regret is allowed above the price band; known finding F6). F5 did not touch the
-    // composition (repairComposition, searchComposition, familyKey): it only changed the scores that ordering starts from.
-    // The pins record what the current code does so a later composition ruling shows up as a deliberate repin.
+    // evidenced Terra (.668) outranks the partial Sonnet (.456, was .577) and the strict model cap repair re-seats the
+    // dependent roles: Terra takes Builder and Debugger (fix), Technical Lead and Debugger (diagnosis) move to Astra.
+    // Current behavior (F7 merged the dated Haiku copy, F6 fixed the composition regret): the pool holds seven distinct models, so the
+    // scaled cap is two and the greedy pass seats Explorer and Test Runner on the cheapest qualified light-band model (GPT-6-Luna) and
+    // Test Designer on Haiku. Nothing re-seats Explorer or Test Runner: no composition search runs here (no seat is left incomplete),
+    // and Test Runner is not on claude-opus-5-5. F6 would keep a light role inside its price band in the composition repair too (see
+    // test/f6-composition-regret.test.js for the eight-model shape that used to move Test Runner onto Opus).
+    // Codex ends with six technical roles, above the soft target of three; every Codex seat now carries the providerCapExcess trace (F6),
+    // including the seats the cap repair placed there.
     assert.equal(pickOf(team, "Technical Lead"), "gpt-6-astra");
     assert.equal(pickOf(team, "Debugger (fix)"), "gpt-5.6-terra");
     // F7 repin (old -> new): claude-haiku-4-5 and claude-haiku-4-5-20251001 are one physical model, so the pool holds 7 models, not 8:
@@ -101,6 +103,11 @@ for (const [name, build] of Object.entries({
     assert.equal(pickOf(team, "Explorer"), "gpt-6-luna");
     assert.equal(pickOf(team, "Test Runner"), "gpt-6-luna");
     assert.equal(pickOf(team, "Test Designer"), "claude-haiku-4-5");
+    // F6 task 3 (new pin): the soft provider target is exceeded by Codex (six technical roles); the trace names each contributing seat.
+    const codexSeats = team.filter(entry => entry.primary.adapterId === "codex");
+    assert.equal(codexSeats.length, 6);
+    assert.ok(codexSeats.every(entry => entry.selection.providerCapExcess?.target === 3), "every Codex seat carries providerCapExcess");
+    assert.ok(team.filter(entry => entry.primary.adapterId === "claude").every(entry => entry.selection.providerCapExcess === undefined));
     const builderEvaluated = team.find(entry => entry.role === "Builder").selection.evaluated;
     const sonnetBuilder = builderEvaluated.find(row => row.modelId === "claude-sonnet-5-5");
     const sonnetCoverage = team.find(entry => entry.role === "Builder").selection.evidenceCoverage["claude::claude-sonnet-5-5"];
