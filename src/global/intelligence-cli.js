@@ -21,7 +21,7 @@ import { createRunInvokeAdapter, ROLE_APTITUDE_INVOKE_ADAPTER_VERSION } from "./
 import { servedIdentityCapabilities } from "./intelligence/role-aptitude-providers.js";
 import { startRun } from "./runtime/run-manager.js";
 import { createPersistentRoleAptitudeEvidenceStore } from "./intelligence/role-aptitude-evidence.js";
-import { buildAptitudePlan, readOnlyAptitudeRoles } from "./intelligence/role-aptitude-plan.js";
+import { buildAptitudePlan, isAvailableAptitudeRole, readOnlyAptitudeRoles } from "./intelligence/role-aptitude-plan.js";
 import { listRoleAptitudeProbes } from "./intelligence/role-aptitude-probes.js";
 import { createSubscriptionBridge } from "./intelligence/role-aptitude-subscription-bridge.js";
 import { assertOperationalAuthorization } from "./intelligence/role-aptitude-authorization.js";
@@ -496,7 +496,8 @@ async function printAptitudePlan(options, deps, silent = false) {
   let roles = options.aptitudeRoles ?? undefined;
   if (options.aptitudeReadOnlyRoles) {
     const readOnly = readOnlyAptitudeRoles(probes);
-    roles = roles ? roles.filter(role => readOnly.includes(role)) : readOnly;
+    // Read-only is not a request: an available role joins only when named with --roles.
+    roles = roles ? roles.filter(role => readOnly.includes(role)) : readOnly.filter(role => !isAvailableAptitudeRole(role));
   }
   // Own evidence is consulted read-only before planning; a failed read is an unreadable reader (never QUALIFIED).
   let evidence;

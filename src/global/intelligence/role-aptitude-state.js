@@ -41,7 +41,7 @@ import { identityPermitsApproval, normalizeAccountKey, readEvidenceFile, stableD
 export { stableDigest };
 import { ROLE_APTITUDE_FIXTURES_ROOT, listRelativeFiles } from "./role-aptitude-probes.js";
 import {
-  validateArchitect, validateBuilder, validateDebugger, validateExplorer, validateReviewer, validateTester
+  validateArchitect, validateBuilder, validateDebugger, validateExplorer, validateResearcher, validateReviewer, validateTester
 } from "./role-aptitude-validators.js";
 
 export const APTITUDE_STATES = Object.freeze({
@@ -137,7 +137,8 @@ export function directoryDigest(dir) {
 
 const VALIDATOR_FUNCTIONS = Object.freeze({
   "explorer.find-symbol-v1": validateExplorer, "architect.plan-fix-v1": validateArchitect, "builder.apply-fix-v1": validateBuilder,
-  "debugger.root-cause-v1": validateDebugger, "tester.edge-coverage-v1": validateTester, "reviewer.findings-v1": validateReviewer
+  "debugger.root-cause-v1": validateDebugger, "tester.edge-coverage-v1": validateTester, "reviewer.findings-v1": validateReviewer,
+  "researcher.sourced-evidence-v1": validateResearcher
 });
 
 /** Digest of the validator function source for a validator id; null when no function is registered for it. */

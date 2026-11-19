@@ -406,6 +406,38 @@
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
       "input": "full agent definition file rendered by renderKitAgent"
     },
+    "kit-agent-description:kairo-researcher": {
+      "baselineBytes": 144,
+      "baselineChars": 144,
+      "budgetBytes": 144,
+      "measuredAt": "2026-11-19",
+      "measuredAtCommit": "7bbd79e4e1139c4db79ed952bd69de5db2bf46dd",
+      "input": "description line (what a session lists) rendered by renderKitAgent"
+    },
+    "kit-agent-file:kairo-researcher": {
+      "baselineBytes": 1446,
+      "baselineChars": 1446,
+      "budgetBytes": 1446,
+      "measuredAt": "2026-11-19",
+      "measuredAtCommit": "7bbd79e4e1139c4db79ed952bd69de5db2bf46dd",
+      "input": "full agent definition file rendered by renderKitAgent"
+    },
+    "kit-agent-description:kairo-change-verifier": {
+      "baselineBytes": 165,
+      "baselineChars": 165,
+      "budgetBytes": 165,
+      "measuredAt": "2026-11-19",
+      "measuredAtCommit": "7bbd79e4e1139c4db79ed952bd69de5db2bf46dd",
+      "input": "description line (what a session lists) rendered by renderKitAgent"
+    },
+    "kit-agent-file:kairo-change-verifier": {
+      "baselineBytes": 1540,
+      "baselineChars": 1540,
+      "budgetBytes": 1540,
+      "measuredAt": "2026-11-19",
+      "measuredAtCommit": "7bbd79e4e1139c4db79ed952bd69de5db2bf46dd",
+      "input": "full agent definition file rendered by renderKitAgent"
+    },
     "kit-agent-description:kairo-refactorer": {
       "baselineBytes": 115,
       "baselineChars": 115,

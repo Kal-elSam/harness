@@ -510,7 +510,8 @@ test("--read-only-roles plans only probes without editable paths", async t => {
     identityCapabilities: DECLARED, preflightProject: async () => ({ candidates: { scoredAll: [{ adapterId: "codex", modelId: "offline", costPerTask: 1 }] } })
   };
   const { listRoleAptitudeProbes } = await import("../src/global/intelligence/role-aptitude-probes.js");
-  const expected = listRoleAptitudeProbes().filter(p => p.editablePaths.length === 0).map(p => p.probeId).sort();
+  const { isAvailableAptitudeRole } = await import("../src/global/intelligence/role-aptitude-plan.js");
+  const expected = listRoleAptitudeProbes().filter(p => p.editablePaths.length === 0 && !isAvailableAptitudeRole(p.role)).map(p => p.probeId).sort();
   const plan = await runIntelligenceCli({ intelligenceAction: "aptitude-plan", aptitudeReadOnlyRoles: true, json: true }, {}, deps);
   assert.deepEqual(plan.roles.flatMap(r => r.probes).sort(), expected);
   assert.deepEqual(plan.roles.map(r => r.role).sort(), ["Architect", "Debugger (diagnosis)", "Explorer", "Reviewer", "Test Designer"]);

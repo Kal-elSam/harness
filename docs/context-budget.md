@@ -38,6 +38,8 @@ Separate live observation, a different quantity: in the MVP log, disabling the r
 
 Measured 2026-11-10 at commit `202f5a1ca5101efd707dff809e30fc09978e2830` (plus the export-only changes of MA20, which do not change any rendered text). Budget equals baseline.
 
+The four `kairo-researcher` and `kairo-change-verifier` kit entries were measured 2026-11-19 at commit `7bbd79e4e1139c4db79ed952bd69de5db2bf46dd`, when the Researcher and Change Verifier joined the catalog as available responsibilities (a native agent is generated for every catalog role). Budget equals baseline.
+
 | Component | Bytes | Characters |
 | --- | ---: | ---: |
 | `managed-block` | 3145 | 3143 |
@@ -100,6 +102,10 @@ Measured 2026-11-10 at commit `202f5a1ca5101efd707dff809e30fc09978e2830` (plus t
 | `kit-agent-file:kairo-frontier-authority` | 1204 | 1204 |
 | `kit-agent-description:kairo-delivery-coordinator` | 121 | 121 |
 | `kit-agent-file:kairo-delivery-coordinator` | 1285 | 1285 |
+| `kit-agent-description:kairo-researcher` | 144 | 144 |
+| `kit-agent-file:kairo-researcher` | 1446 | 1446 |
+| `kit-agent-description:kairo-change-verifier` | 165 | 165 |
+| `kit-agent-file:kairo-change-verifier` | 1540 | 1540 |
 | `router-onboarding-ask:not_git` | 241 | 241 |
 | `router-onboarding-ask:no_team` | 452 | 452 |
 | `router-onboarding-ask:suggested` | 308 | 308 |

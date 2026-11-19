@@ -418,8 +418,45 @@ catalogRole("Delivery Coordinator", "Execution Coordinator", {
   dependencies: { dependsOn: ["Quality Lead"], independentOf: [] }
 });
 
+// Step 4: available responsibilities. They are registered, qualifiable roles that a future per-task composer may add
+// to a cell when a task needs them. They are never default seats (catalog "available"), never activate from a signal
+// (NEVER), and carry no probe alias: each must pass its own contract before it can be qualified. They stay at the end
+// of the registry so the order of every earlier role is unchanged.
+catalogRole("Researcher", "Explorer", {
+  tier: "light", workVolume: .1, activation: NEVER,
+  capabilities: { required: ["reasoning", "instructionFollowing"], optional: [] },
+  metricWeights: { reasoning: .6, instructionFollowing: .4 }
+}, {
+  objective: "Establish facts that live outside the repository from external sources, each claim tied to a cited source.",
+  responsibility: "Read-only research: find primary external sources, cite the URL of every claim and mark each claim VERIFIED (a cited source states it) or UNVERIFIED (no source, a stale source or a contradicted source); never present a guess as a fact.",
+  allowedActions: ["read supplied documents and the repository", "read cited external sources", "write a sourced findings report"],
+  allowedActionIds: ["repo.read", "repo.search"],
+  deliverable: "A findings report where every claim carries its source URL and a VERIFIED or UNVERIFIED mark, with contradictions and gaps listed.",
+  riskLevel: "low",
+  completionCriteria: "Every question has a sourced answer or is listed as unresolved with why; no claim is marked VERIFIED without a source that states it.",
+  escalationConditions: ["the sources contradict each other and the contradiction changes the decision", "the question needs a source that cannot be read from here"],
+  escalationSignalIds: ["high_uncertainty"],
+  dependencies: { dependsOn: [], independentOf: ["Builder"] }
+});
+catalogRole("Change Verifier", "Reviewer", {
+  independentReview: true, tier: "standard", workVolume: .1, nearEquivalenceBand: .06, activation: NEVER,
+  capabilities: { required: ["reasoning", "coding"], optional: ["instructionFollowing"] },
+  metricWeights: { reasoning: .5, coding: .35, instructionFollowing: .15 }
+}, {
+  objective: "Independently re-check named spec items, reported blockers or a diff against its specs and report an observed verdict per item.",
+  responsibility: "Re-verify only what the prompt names against the supplied specs, re-running read-only commands where that proves the item; give one verdict per item with evidence. This is a requirement check, not Reviewer's adversarial defect hunt; never edit files and never verify work it helped write.",
+  allowedActions: ["read files", "search/grep the repository", "run read-only inspection commands (git diff, git log, git show)", "write a per-item verdict"],
+  allowedActionIds: ["repo.read", "repo.search", "repo.inspect_history", "review.write"],
+  deliverable: "A verdict per named item (met, not met or unverifiable) with path:line or command evidence, and the blockers that remain.",
+  riskLevel: "medium",
+  completionCriteria: "Every named item has an observed verdict, or an explicit reason it could not be checked.",
+  escalationConditions: ["a named item cannot be verified from the available evidence", "the check exposes a security- or data-integrity-sensitive defect"],
+  escalationSignalIds: ["high_uncertainty", "security_sensitive"],
+  dependencies: { dependsOn: ["Builder"], independentOf: ["Builder"] }
+});
+
 // Explicit class, cell and permission per role (S3/S4); a role without traits is a registration bug.
-const D = "default", L = "legacy";
+const D = "default", L = "legacy", A = "available";
 const TRAITS = {
   "Frontier Authority": [D, "authority", "global", "read-only"],
   "Delivery Coordinator": [D, "coordination", "delivery", "read-only"],
@@ -434,7 +471,9 @@ const TRAITS = {
   "Debugger (fix)": [L, "labor", "implementation", "scoped-write"], "Backend Builder": [L, "labor", "implementation", "scoped-write"],
   "Frontend Builder": [L, "labor", "implementation", "scoped-write"], Refactorer: [L, "labor", "implementation", "scoped-write"],
   DevOps: [L, "labor", "implementation", "scoped-write"], Verifier: [L, "verification", "quality", "read-only"],
-  "Test Runner": [L, "labor", "quality", "scratch-only"]
+  "Test Runner": [L, "labor", "quality", "scratch-only"],
+  // Available responsibilities (step 4): never default seats, never auto-activated.
+  Researcher: [A, "labor", "design", "read-only"], "Change Verifier": [A, "verification", "quality", "read-only"]
 };
 // S21: each cell's orchestrator seat is T2/T3; only the Frontier Authority pool holds T4 models.
 const CELL_LEADS = new Set(["Technical Lead", "Execution Coordinator", "Quality Lead", "Delivery Coordinator"]);

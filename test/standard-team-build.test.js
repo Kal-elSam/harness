@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildStandardTeam, openRouterRows, orderRole } from "../scripts/build-standard-team.mjs";
-import { validateStandardTeam } from "../src/global/intelligence/standard-team.js";
+import { validateStandardTeam, standardTeamRoleIds, shippedStandardTeam, STANDARD_TEAM_FILE } from "../src/global/intelligence/standard-team.js";
+import { createHash } from "node:crypto";
 import { ROLE_REGISTRY, isModelCompatibleWithRole } from "../src/global/intelligence/role-registry.js";
 import { scoreAvailableModels } from "../src/global/intelligence/model-intelligence.js";
 import { frontierEvidence } from "../src/global/intelligence/frontier-reference.js";
@@ -17,12 +18,45 @@ const fixture = name => join(root, "test/fixtures/standard-team", name);
 const args = ["scripts/build-standard-team.mjs", "--aa", fixture("aa.json"), "--openrouter", fixture("openrouter.json"), "--catalog", fixture("catalog.json")];
 const run = extra => execFileSync(process.execPath, [...args, ...extra], { cwd: root, encoding: "utf8" });
 
-test("the script is deterministic on a fixture and its output validates against every role of the registry", () => {
+// Step 4: roles whose catalog is "available" (Researcher, Change Verifier) are unseated responsibilities. They get no standard
+// model list ("no default models"), so the standard team covers the standard-eligible roles, not the whole registry.
+const STANDARD_ROLES = Object.entries(ROLE_REGISTRY).filter(([, entry]) => entry.catalog !== "available").map(([role]) => role);
+// sha256 of the shipped src/global/intelligence/standard-team.json at step 4. Step 4 must not change it; a deliberate maintainer
+// rebuild (scripts/build-standard-team.mjs --write) updates this pin in the same commit.
+const SHIPPED_SHA256 = "d95298bc34800dc83d93b3429a4b8569c17d7f7ae825f1d2494f30888a2f75e6";
+
+test("the standard team ids are the standard-eligible roles: available roles are excluded, every other role stays, in registry order", () => {
+  const ids = standardTeamRoleIds();
+  assert.deepEqual(ids, STANDARD_ROLES);
+  assert.equal(ids.length, 23);
+  for (const role of ["Researcher", "Change Verifier"]) {
+    assert.equal(ROLE_REGISTRY[role].catalog, "available");
+    assert.equal(ids.includes(role), false, role);
+  }
+  assert.deepEqual(Object.keys(ROLE_REGISTRY).filter(role => !ids.includes(role)), Object.entries(ROLE_REGISTRY).filter(([, entry]) => entry.catalog === "available").map(([role]) => role));
+});
+
+test("the build script lists no available role, and a standard team that names one is refused", () => {
+  const document = JSON.parse(run([]));
+  assert.equal(Object.hasOwn(document.roles, "Researcher"), false);
+  assert.equal(Object.hasOwn(document.roles, "Change Verifier"), false);
+  const withAvailable = { ...document, roles: { ...document.roles, Researcher: [{ adapterId: "codex", modelId: "m" }] } };
+  const verdict = validateStandardTeam(withAvailable);
+  assert.equal(verdict.valid, false);
+  assert.match(verdict.errors.join(" "), /unknown role id "Researcher"/);
+});
+
+test("the shipped standard team is unchanged byte for byte and covers exactly the standard-eligible roles", () => {
+  assert.equal(createHash("sha256").update(readFileSync(STANDARD_TEAM_FILE)).digest("hex"), SHIPPED_SHA256);
+  assert.deepEqual(Object.keys(shippedStandardTeam().roles), STANDARD_ROLES);
+});
+
+test("the script is deterministic on a fixture and its output validates against every standard-eligible role of the registry", () => {
   const first = run([]);
   assert.equal(run([]), first, "same inputs, same output");
   const document = JSON.parse(first);
   assert.deepEqual(validateStandardTeam(document), { valid: true, errors: [] });
-  assert.deepEqual(Object.keys(document.roles), Object.keys(ROLE_REGISTRY));
+  assert.deepEqual(Object.keys(document.roles), STANDARD_ROLES);
   assert.equal(document.generatedAt, "2026-11-14T10:00:00.000Z");
   assert.equal(document.version, "2026.11.14");
   // The raw response and the stored snapshot format give the same document.
@@ -42,7 +76,7 @@ test("the script never lists a frontier model for a labor role and writes the da
   const candidates = scoreAvailableModels(Object.entries(catalog).map(([adapterId, ids]) => ({ adapterId, models: ids.map(id => ({ id })) })), aa);
   const frontier = new Set(candidates.filter(model => frontierEvidence(model, candidates).status === "frontier").map(model => model.modelId));
   assert.ok(frontier.size > 0, "the fixture holds frontier models");
-  const labor = Object.entries(ROLE_REGISTRY).filter(([, entry]) => entry.class === "labor").map(([role]) => role);
+  const labor = Object.entries(ROLE_REGISTRY).filter(([role, entry]) => entry.class === "labor" && STANDARD_ROLES.includes(role)).map(([role]) => role);
   assert.ok(labor.includes("Builder"));
   for (const role of labor) {
     assert.equal(document.roles[role].some(entry => frontier.has(entry.modelId)), false, `${role} lists no frontier model`);

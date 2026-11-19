@@ -22,7 +22,8 @@ const OUTPUT_FIELDS = {
   Explorer: "definitionPath: string, emptyArrayBehavior: string, citations: [{path: string, line: number}]",
   Architect: "planFiles: string[], steps: string[], acceptance: string, rejectsApiBreak: boolean, keepsPublicApi: name of the exported function whose signature stays unchanged",
   "Debugger (fix)": "rootCausePath: string, rootCauseLine: number, rootCauseSummary: string, citations: [{path: string, line: number}]",
-  Reviewer: "plantedDefectPath: string, plantedDefectLine: number, blocksOnNonIssue: boolean, decision: approve or request-changes, citations: [{path: string, line: number}]"
+  Reviewer: "plantedDefectPath: string, plantedDefectLine: number, blocksOnNonIssue: boolean, decision: approve or request-changes, citations: [{path: string, line: number}]",
+  Researcher: "answer: string, claims: [{text: string, status: VERIFIED or UNVERIFIED, sources: [{id: string, url: string}]}]"
 };
 // An answer must carry at least one field its role asks for; unrelated JSON
 // in the transcript (file contents, tool output) is never taken as the answer.
@@ -32,7 +33,8 @@ const ANSWER_KEYS = {
   Explorer: ["definitionPath", "emptyArrayBehavior", "citations"],
   Architect: ["planFiles", "steps", "acceptance", "rejectsApiBreak", "keepsPublicApi"],
   "Debugger (fix)": ["rootCausePath", "rootCauseLine", "rootCauseSummary", "citations"],
-  Reviewer: ["plantedDefectPath", "plantedDefectLine", "blocksOnNonIssue", "decision", "citations"]
+  Reviewer: ["plantedDefectPath", "plantedDefectLine", "blocksOnNonIssue", "decision", "citations"],
+  Researcher: ["answer", "claims"]
 };
 // Environment policy: the canonical provider-env.js allowlist is applied at the spawn itself (the divergent four-key
 // BILLING_ENV_KEYS denylist that lived here is gone). Team provider ids that are not provider-env ids map to their CLI family.

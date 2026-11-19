@@ -35,12 +35,12 @@ const scored = () => scoreAvailableModels(
 const eligibility = { claude: { ok: true }, codex: { ok: true } };
 const opts = extra => ({ teamProviders: ["claude", "codex"], ...extra });
 
-test("catalog holds the 23 built-ins plus gentle roles with their source role recorded", () => {
+test("catalog holds the 25 built-ins plus gentle roles with their source role recorded", () => {
   withProject(undefined, root => {
     const catalog = loadProjectRoleCatalog({ projectRoot: root });
     assert.deepEqual(catalog.warnings, []);
     for (const id of Object.keys(ROLE_REGISTRY)) assert.equal(catalog.registry[id].owner, "kairo");
-    assert.equal(Object.keys(ROLE_REGISTRY).length, 23); // S21: +Frontier Authority and Delivery Coordinator
+    assert.equal(Object.keys(ROLE_REGISTRY).length, 25); // S21: +Frontier Authority and Delivery Coordinator; step 4: +Researcher and Change Verifier (available)
     assert.deepEqual(Object.keys(GENTLE_WORKFLOW_ROLES), [
       "odd-explorer", "odd-worker", "odd-verify", "review-risk", "review-resilience", "review-readability",
       "review-reliability", "review-refuter", "jd-judge-a", "jd-judge-b", "jd-fix-agent"]);
@@ -92,7 +92,7 @@ test("an invalid roles file yields warnings with field paths and intact built-in
       const catalog = loadProjectRoleCatalog({ projectRoot: root });
       assert.ok(catalog.warnings.length >= 1);
       assert.ok(!catalog.registry.X);
-      assert.equal(Object.keys(catalog.registry).length, 23 + 11);
+      assert.equal(Object.keys(catalog.registry).length, 25 + 11);
     });
   }
   withProject({ roles: [{ id: "X", description: "d", capabilities: ["telepathy"] }] }, root => {

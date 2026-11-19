@@ -10,8 +10,12 @@ import { ROLE_REGISTRY } from "./role-registry.js";
 export const STANDARD_TEAM_SCHEMA_VERSION = 1;
 export const STANDARD_TEAM_FILE = new URL("./standard-team.json", import.meta.url);
 
-/** Every role of the registry can be listed; the orchestrator is the host session and is not a team role. */
-export const standardTeamRoleIds = () => Object.keys(ROLE_REGISTRY);
+/**
+ * Every standard-eligible role of the registry can be listed; the orchestrator is the host session and is not a team role.
+ * Roles whose catalog is "available" (unseated responsibilities a composer may add on demand) are excluded: the standard team
+ * gives no default model to a role that is not a default seat.
+ */
+export const standardTeamRoleIds = () => Object.keys(ROLE_REGISTRY).filter(role => ROLE_REGISTRY[role].catalog !== "available");
 
 /**
  * Validates a parsed standard team document. Unknown role ids, malformed entries, duplicate candidates and an

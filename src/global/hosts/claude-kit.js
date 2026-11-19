@@ -124,10 +124,14 @@ function toolsForActions(actionIds = []) {
   return actionIds.includes("repo.search") || actionIds.includes("repo.inspect_history") ? READ_TOOLS : "Bash, Read";
 }
 
+// The Researcher reads external sources, which no repository action id covers; the web tools are read-only.
+const EXTRA_TOOLS = Object.freeze({ Researcher: "WebSearch, WebFetch" });
+
 /** One kit agent for a catalog role, derived from its registry entry. */
 function agentForCatalogRole(role, entry) {
-  const tools = toolsForActions(entry.profile?.allowedActionIds);
-  const writes = tools === WRITE_TOOLS;
+  const baseTools = toolsForActions(entry.profile?.allowedActionIds);
+  const writes = baseTools === WRITE_TOOLS;
+  const tools = EXTRA_TOOLS[role] ? `${baseTools}, ${EXTRA_TOOLS[role]}` : baseTools;
   const objective = entry.profile?.objective ?? `Work as the ${role}.`;
   const readOnly = writes ? [] : ["Read-only. Do NOT edit files."];
   return {
@@ -185,7 +189,9 @@ export function kitAgentForRole(role) {
 
 /**
  * Hand-built agent -> Kairo equivalent. `kairo: null` means no safe replacement:
- * gentle-ai owns the judge launch contract (S20) and Kairo has no Researcher role yet.
+ * gentle-ai owns the judge launch contract (S20). The Researcher and the Change Verifier are
+ * available responsibilities (never default seats, no probe alias), so their agents are equivalents of
+ * the hand-built agents but carry no aptitude until each passes its own probe.
  */
 export const KIT_PARITY = Object.freeze([
   { handBuilt: "team-builder", kairo: "kairo-builder" },
@@ -195,8 +201,9 @@ export const KIT_PARITY = Object.freeze([
   { handBuilt: "team-reviewer-codex", kairo: "kairo-reviewer" },
   { handBuilt: "team-plan-critic-codex", kairo: "kairo-architect" },
   { handBuilt: "team-jd-judge-codex", kairo: null, reason: "gentle-ai judge launch contract" },
-  { handBuilt: "team-researcher", kairo: null, reason: "no Researcher role in the Kairo catalog" },
-  { handBuilt: "team-researcher-codex", kairo: null, reason: "no Researcher role in the Kairo catalog" }
+  { handBuilt: "team-researcher", kairo: "kairo-researcher" },
+  { handBuilt: "team-researcher-codex", kairo: "kairo-researcher" },
+  { handBuilt: "team-verifier", kairo: "kairo-change-verifier" }
 ]);
 
 export function renderKitAgent(name) {

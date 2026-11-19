@@ -31,6 +31,9 @@ export const PROJECT_ANALYSIS_SCHEMA = "kairo.project-analysis/v2";
 const KNOWN_CAPABILITIES = new Set(["reasoning", "coding", "terminalExecution", "softwareExecution", "instructionFollowing", "agenticExecution", "responseTime"]);
 // Legacy ids are migrated at read time and never proposed or staffed (S4).
 const isLegacy = entry => entry?.catalog === "legacy";
+// Available responsibilities (Researcher, Change Verifier) are registered but never offered to the analyst as seat candidates:
+// one is recommended only when the analyst names it with cited evidence, and a recommendation still needs the owner's approval.
+const isAvailable = entry => entry?.catalog === "available";
 export const KNOWN_ROLES = new Set(Object.entries(ROLE_REGISTRY).filter(([, entry]) => !isLegacy(entry)).map(([role]) => role));
 
 /**
@@ -47,7 +50,7 @@ export const KNOWN_ROLES = new Set(Object.entries(ROLE_REGISTRY).filter(([, entr
  */
 export function buildAnalystPrompt(profile, analystProfile = BOOTSTRAP_ANALYST_PROFILE, snapshotReport = null, { projectGoal = null, roleCatalog = null } = {}) {
   const focusAreas = analystProfile.focusAreas;
-  const knownRoles = Object.entries(roleCatalog?.registry ?? ROLE_REGISTRY).filter(([, entry]) => !isLegacy(entry)).map(([role]) => role);
+  const knownRoles = Object.entries(roleCatalog?.registry ?? ROLE_REGISTRY).filter(([, entry]) => !isLegacy(entry) && !isAvailable(entry)).map(([role]) => role);
   const reportText = snapshotReport == null || snapshotReport === "" ? null
     : typeof snapshotReport === "string" ? snapshotReport : JSON.stringify(snapshotReport, null, 2);
   const lines = [
@@ -343,13 +346,16 @@ function applyAssessmentCapabilities(requirements, analysis, realFilePaths) {
  * @returns {Array<{role: string, capabilities: string[], reason: string}>}
  */
 export function deriveRoleRequirements(analysis, mechanicalFloor, realFilePaths = null, roleCatalog = null) {
-  const knownRoles = new Set(Object.entries(roleCatalog?.registry ?? ROLE_REGISTRY).filter(([, entry]) => !isLegacy(entry)).map(([role]) => role));
+  const registry = roleCatalog?.registry ?? ROLE_REGISTRY;
+  const knownRoles = new Set(Object.entries(registry).filter(([, entry]) => !isLegacy(entry)).map(([role]) => role));
   const activatedFloor = activateCatalogRoles(mechanicalFloor ?? [], { demandAssessment: verifyDemandAssessment(analysis?.demandAssessment, realFilePaths) });
   const floorByRole = new Map(activatedFloor.map((requirement) => [requirement.role, { ...requirement }]));
   const byRole = new Map();
   for (const rawNeed of analysis.recommendedRoleNeeds ?? []) {
     const need = { ...rawNeed, role: roleIdsOnRead(rawNeed.role)[0] };
     if (!knownRoles.has(need.role)) continue;
+    // An available responsibility needs a citation even when no real file list exists to verify against.
+    if (isAvailable(registry[need.role]) && !(Array.isArray(need.evidence) && need.evidence.length)) continue;
     const capabilities = need.capabilities.filter((c) => KNOWN_CAPABILITIES.has(c));
     if (!capabilities.length) continue;
     // Real-evidence-per-recommendation gate: this specific role need is

@@ -387,8 +387,11 @@ test('core governance ignores forged payloads and validates outcome and parent i
     ['hook', 'team-builder', 'invalid', false, 'degraded'],
     ['outcome', 'team-builder', 'absent', false, 'degraded'],
     ['observation', 'team-builder', 'valid', true, 'override'],
-    ['hook', 'team-verifier', 'valid', true, 'observable'],
-    ['outcome', 'team-verifier', 'absent', false, 'observable'],
+    // Step 4: team-verifier now resolves to the Change Verifier catalog role, so it is classified like any catalog agent; an unmapped name stays observable.
+    ['hook', 'team-astronomer', 'valid', true, 'observable'],
+    ['outcome', 'team-astronomer', 'absent', false, 'observable'],
+    ['hook', 'team-verifier', 'valid', true, 'override'],
+    ['hook', 'team-researcher', 'valid', false, 'governed'],
     ['hook', 'team-builder', 'denied', true, 'denied'],
     ['exec', 'kairo-codex', 'absent', false, 'governed'],
     ['architect', 'anything', 'absent', false, 'governed'],

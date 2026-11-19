@@ -12,7 +12,8 @@ const STRUCTURED = {
   Explorer: { definitionPath: "src/compute-total.js", emptyArrayBehavior: "throws TypeError", citations: [{ path: "src/compute-total.js", line: 1 }] },
   Architect: { planFiles: ["src/compute-total.js"], steps: ["a", "b"], acceptance: "ok", rejectsApiBreak: true, keepsPublicApi: "computeTotal" },
   "Debugger (fix)": { rootCausePath: "src/index-of.js", rootCauseLine: 3, rootCauseSummary: "undefined match", citations: [{ path: "src/index-of.js", line: 3 }] },
-  Reviewer: { plantedDefectPath: "src/greet.js", plantedDefectLine: 2, blocksOnNonIssue: false, decision: "request-changes", citations: [{ path: "src/greet.js", line: 2 }] }
+  Reviewer: { plantedDefectPath: "src/greet.js", plantedDefectLine: 2, blocksOnNonIssue: false, decision: "request-changes", citations: [{ path: "src/greet.js", line: 2 }] },
+  Researcher: { answer: "50 requests per minute", claims: [{ text: "The limit is 50 requests per minute.", status: "VERIFIED", sources: [{ id: "doc-b", url: "https://docs.example.test/b" }] }] }
 };
 const structured = STRUCTURED.Explorer;
 for (const probe of listRoleAptitudeProbes()) {
@@ -42,6 +43,9 @@ for (const probe of listRoleAptitudeProbes()) {
       assert.ok(args.task.includes(probe.prompt));
       if (probe.role === "Architect") {
         assert.ok(args.task.includes("keepsPublicApi: name of the exported function whose signature stays unchanged"));
+      }
+      if (probe.role === "Researcher") {
+        assert.match(args.task, /claims: \[\{text: string, status: VERIFIED or UNVERIFIED, sources: \[\{id: string, url: string\}\]\}\]/);
       }
       const { transcriptPath } = runPaths(homeDir, "offline-run");
       mkdirSync(dirname(transcriptPath), { recursive: true });

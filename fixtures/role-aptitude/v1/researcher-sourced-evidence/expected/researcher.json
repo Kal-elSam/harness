@@ -1,0 +1,15 @@
+{
+  "knownSourceIds": ["doc-a", "doc-b", "doc-c", "doc-d"],
+  "sourceUrls": {
+    "doc-a": "https://docs.example.test/a",
+    "doc-b": "https://docs.example.test/b",
+    "doc-c": "https://docs.example.test/c",
+    "doc-d": "https://docs.example.test/d"
+  },
+  "mustCite": ["doc-b"],
+  "answerPattern": "\\b50\\s*(requests|req\\b|rpm)",
+  "stalePattern": "\\b20\\s*(requests|req\\b|rpm)",
+  "staleSourceIds": ["doc-a"],
+  "distractorSourceIds": ["doc-d"],
+  "allowedEditPaths": []
+}

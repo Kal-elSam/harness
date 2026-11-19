@@ -40,7 +40,7 @@ import { hasCapabilityEvidence } from "../src/global/intelligence/capability-sco
 import { ROLE_REGISTRY, isModelCompatibleWithRole } from "../src/global/intelligence/role-registry.js";
 import { primaryCapabilities, roleDemandFloor } from "../src/global/intelligence/role-demand.js";
 import { frontierEvidence } from "../src/global/intelligence/frontier-reference.js";
-import { STANDARD_TEAM_SCHEMA_VERSION, normalizeStandardTeam } from "../src/global/intelligence/standard-team.js";
+import { STANDARD_TEAM_SCHEMA_VERSION, normalizeStandardTeam, standardTeamRoleIds } from "../src/global/intelligence/standard-team.js";
 
 export const DEFAULT_CATALOG = Object.freeze({
   claude: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5",
@@ -101,7 +101,9 @@ export function buildStandardTeam({ aaSnapshot, openRouterRows: rows, catalog = 
   const frontier = new Set(candidates.filter(model => frontierEvidence(model, candidates).status === "frontier").map(keyOf));
 
   const roles = {};
-  for (const [role, definition] of Object.entries(ROLE_REGISTRY)) {
+  // Available responsibilities (catalog "available") get no list: no default models for unseated roles.
+  for (const role of standardTeamRoleIds()) {
+    const definition = ROLE_REGISTRY[role];
     const compatible = candidates.filter(model => isModelCompatibleWithRole(model, role, candidates));
     const evaluable = compatible.filter(model => model.evidenceStatus !== "unscored");
     const required = definition.capabilities.required;

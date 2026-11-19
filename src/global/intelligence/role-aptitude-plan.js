@@ -99,6 +99,7 @@
 import { withQuotaCosts } from "./model-cost.js";
 import { nearEquivalenceBandFor, TEAM_PROVIDERS } from "./role-demand.js";
 import { measuredRoleCosts } from "./role-telemetry.js";
+import { ROLE_REGISTRY } from "./role-registry.js";
 import { APTITUDE_STATES, ROLE_ALIAS_TABLE, aptitudeStateOf, currentContractDigest, identityConditionChange, stableDigest } from "./role-aptitude-state.js";
 
 // Conservative fixture-run allowance including context/tool turns, not a spending grant.
@@ -143,6 +144,12 @@ function estimateModel(model, calls, measured) {
       : "unknown input/output ratio: all tokens at AA output price (upper bound assuming output price >= input price)"
   };
 }
+
+/**
+ * An "available" responsibility (registry catalog "available") is not a seat of any team: its probe is planned only when the
+ * role is requested by name, never by default.
+ */
+export const isAvailableAptitudeRole = role => ROLE_REGISTRY[role]?.catalog === "available";
 
 /** Roles whose probes have no editable paths (derived from probe definitions). */
 export function readOnlyAptitudeRoles(probes = []) {
@@ -451,8 +458,14 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
   if (onlyRoles != null) {
     const valid = [...new Set(probes.map(probe => probe.role))];
     const unknown = onlyRoles.filter(role => !valid.includes(role));
+    // A registered available role without a probe of its own has nothing to plan; Reviewer's probe is never reused for it.
+    const unprobed = unknown.filter(isAvailableAptitudeRole);
+    if (unprobed.length) throw new Error(`No role-specific probe for ${unprobed.join(", ")}: nothing to plan. Another role's probe is never used for it. Roles with a probe: ${valid.join(", ")}`);
     if (unknown.length) throw new Error(`Unknown aptitude role(s): ${unknown.join(", ")}. Valid roles: ${valid.join(", ")}`);
     probes = probes.filter(probe => onlyRoles.includes(probe.role));
+  } else {
+    // Default role set: available responsibilities are unseated and planned only on request (--roles).
+    probes = probes.filter(probe => !isAvailableAptitudeRole(probe.role));
   }
   const scope = normalizeScope(experimentScope, teamProviders, candidates);
   const budget = normalizeBudget(explorationBudget);
