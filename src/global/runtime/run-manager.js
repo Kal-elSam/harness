@@ -15,7 +15,7 @@ import { assertProviderNotExhausted } from "./usage-manager.js";
 import { resolveProfileAgents } from "../profile.js";
 import { resolveRuntimeOptions } from "./run-profile.js";
 import { authorizeRunPermissions } from "./run-permissions.js";
-import { assertDelegatedWriteAdmission } from "./delegated-write-admission.js";
+import { assertDelegatedWriteAdmission, strictFloorRejectsPermissions } from "./delegated-write-admission.js";
 import { cleanupStaleHandoffs, deleteRunHandoff, writeRunHandoff } from "./run-handoff.js";
 import { isRunAlive } from "./run-liveness.js";
 import { readSupervisorLock, writeSupervisorLock } from "./run-supervisor-lock.js";
@@ -129,7 +129,7 @@ async function prepareRun({
   // can be proven at preflight (a receipt consumed by the second assert below); every other adapter, and any force/yolo request,
   // is refused here before a preflight can run.
   if (requireVerifiedWriteContainment && (!["codex", "claude"].includes(adapter.id)
-    || permissions.some((p) => ["force", "yolo"].includes(String(p).trim().toLowerCase())))) {
+    || strictFloorRejectsPermissions(permissions))) {
     assertDelegatedWriteAdmission(agentId, { cwd, permissions });
   }
 

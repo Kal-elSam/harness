@@ -95,7 +95,10 @@ export function buildClaudeLaunch({
       throw new Error("Strict Claude writes forbid bypass and read-only permissions.");
     }
     const strict = prepareClaudeStrictLaunch({ cwd, role, model, admitted: admittedWrite, ...containmentDeps });
-    return { command: strict.command, args: [...strict.args, task], cwd: strict.cwd, env: buildClaudeExecutionEnv(env), cleanup: strict.cleanup };
+    // `--` ends option parsing so a task text that starts with `--` can never be read as a Claude flag. This is the commander-style
+    // terminator; its live behavior with claude is verified only by the future authorized canary, and if claude did not honor it the
+    // failure would be visible (a run that errors out), never unsafe: the strict flags precede it and the srt profile confines the process.
+    return { command: strict.command, args: [...strict.args, "--", task], cwd: strict.cwd, env: buildClaudeExecutionEnv(env), cleanup: strict.cleanup };
   }
   if (isReadOnlyPermissions(permissions)) {
     assertReadOnlyExclusive(permissions);

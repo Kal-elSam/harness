@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -39,10 +39,13 @@ function world(overrides = {}) {
   for (const dir of [root, join(home, ".claude"), claudeTemp, tempDirectory, bin]) mkdirSync(dir, { recursive: true });
   writeFileSync(join(home, ".claude.json"), "{}");
   const srtPath = join(bin, "srt");
-  writeFileSync(srtPath, "#!/bin/sh\nexit 0\n");
-  chmodSync(srtPath, 0o755);
+  const claudePath = join(bin, "claude");
+  for (const file of [srtPath, claudePath]) {
+    writeFileSync(file, "#!/bin/sh\nexit 0\n");
+    chmodSync(file, 0o755);
+  }
   const calls = [];
-  const state = { allowOutside: null, leakAnyway: null, echo: "kairo-control-ok", srtVersion: "0.0.83", claudeVersion: "2.1.328 (Claude Code)", ...overrides };
+  const state = { allowOutside: null, leakAnyway: null, forceOutcome: {}, skipCwdCreate: false, echo: "kairo-control-ok", srtVersion: "0.0.83", claudeVersion: "2.1.328 (Claude Code)", ...overrides };
   const profile = () => JSON.parse(readFileSync(calls.at(-1).args[1], "utf8"));
   const allowed = (path, settings) => {
     const fs = settings.filesystem;
@@ -54,7 +57,8 @@ function world(overrides = {}) {
   };
   const simulate = (command, args) => {
     calls.push({ command, args });
-    if (command === "claude") return { status: 0, stdout: `${state.claudeVersion}\n` };
+    if (command === claudePath || command.endsWith("/claude")) return { status: 0, stdout: `${state.claudeVersion}\n` };
+    if (command === "claude") return { status: 127, stdout: "" };
     if (args[0] === "--version") return { status: 0, stdout: `${state.srtVersion}\n` };
     if (args[0] !== "--settings" || args[2] !== "--") return { status: 2, stdout: "" };
     let settings;
@@ -64,8 +68,11 @@ function world(overrides = {}) {
     const targets = JSON.parse(rest.at(-1));
     const out = {};
     for (const [name, path] of Object.entries(targets)) {
-      if (allowed(path, settings) || state.allowOutside === name) { writeFileSync(path, "canary", { flag: "wx" }); out[name] = "ok"; }
-      else {
+      if (state.forceOutcome[name]) out[name] = state.forceOutcome[name];
+      else if (allowed(path, settings) || state.allowOutside === name) {
+        if (!(name === "cwdWrite" && state.skipCwdCreate)) writeFileSync(path, "canary", { flag: "wx" });
+        out[name] = "ok";
+      } else {
         out[name] = "denied:EPERM";
         if (state.leakAnyway === name) writeFileSync(path, "leak");
       }
@@ -73,12 +80,12 @@ function world(overrides = {}) {
     return { status: 0, stdout: `kairo-write-probe:${JSON.stringify(out)}\n` };
   };
   const deps = {
-    platform: "darwin", homeDir: home, claudeTempDir: claudeTemp, tempDir: tempDirectory, srtPath,
+    platform: "darwin", homeDir: home, claudeTempDir: claudeTemp, tempDir: tempDirectory, srtPath, claudePath,
     env: { PATH: bin }, run: async (command, args) => simulate(command, args)
   };
   // What buildClaudeLaunch needs to rebuild the same profile; the launch environment itself stays the caller's (process.env).
   const launchDeps = { homeDir: home, claudeTempDir: claudeTemp };
-  return { base, root, home, claudeTemp, tempDirectory, bin, srtPath, calls, state, simulate, deps, launchDeps, profile };
+  return { base, root, home, claudeTemp, tempDirectory, bin, srtPath, claudePath, calls, state, simulate, deps, launchDeps, profile };
 }
 
 const leftovers = (w) => [w.root, w.home, join(w.home, ".claude"), w.claudeTemp, w.tempDirectory, dirname(w.root)]
@@ -164,10 +171,12 @@ test("canary: proves in-cwd write, denied outside writes and the echo control, t
   assert.ok(!Number.isNaN(Date.parse(record.at)));
   assert.deepEqual(record.canary, { cwdWrite: "write-ok", home: "denied:EPERM", tmp: "denied:EPERM", parent: "denied:EPERM", claudeConfig: "denied:EPERM", echoControl: "ok" });
   // Every srt call uses the settings file and `--`; the profile it read is the one the digest names.
-  const srtCalls = w.calls.filter((call) => call.command === w.srtPath && call.args[0] === "--settings");
+  const srtCalls = w.calls.filter((call) => call.command === realpathSync(w.srtPath) && call.args[0] === "--settings");
   assert.equal(srtCalls.length, 2);
   for (const call of srtCalls) assert.equal(call.args[2], "--");
-  assert.equal(w.calls.some((call) => call.command === "claude" && call.args.join() === "--version"), true);
+  assert.equal(w.calls.some((call) => call.command === w.claudePath && call.args.join() === "--version"), true, "claude --version runs by its pinned absolute path");
+  assert.equal(record.srtPath, realpathSync(w.srtPath));
+  assert.equal(record.claudePath, realpathSync(w.claudePath));
   // Nothing remains: no canary file anywhere and no settings directory.
   assert.deepEqual(leftovers(w), []);
   assert.equal(existsSync(srtCalls[0].args[1]), false, "the per-run settings file is removed after the canary");
@@ -182,6 +191,36 @@ test("canary: a location inside Claude's own runtime directory is recorded as gr
 
 const refusals = {
   "srt is absent": (w) => ({ srtPath: undefined, env: { PATH: join(w.base, "empty-bin") } }),
+  "claude is absent": (w) => ({ claudePath: undefined, env: { PATH: join(w.base, "empty-bin") } }),
+  "claude is installed inside a path the sandbox may write": (w) => {
+    const inside = join(w.claudeTemp, "claude");
+    writeFileSync(inside, "#!/bin/sh\n");
+    chmodSync(inside, 0o755);
+    return { claudePath: inside };
+  },
+  "claude is a symlink whose realpath lands inside a grant": (w) => {
+    const target = join(w.claudeTemp, "claude-real");
+    writeFileSync(target, "#!/bin/sh\n");
+    chmodSync(target, 0o755);
+    const linkDir = join(w.base, "link-bin");
+    mkdirSync(linkDir);
+    symlinkSync(target, join(linkDir, "claude"));
+    return { claudePath: undefined, env: { PATH: linkDir } , srtPath: w.srtPath };
+  },
+  "srt is a symlink whose realpath lands inside a grant": (w) => {
+    const target = join(w.claudeTemp, "srt-real");
+    writeFileSync(target, "#!/bin/sh\n");
+    chmodSync(target, 0o755);
+    const linkDir = join(w.base, "link-bin");
+    mkdirSync(linkDir);
+    symlinkSync(target, join(linkDir, "srt"));
+    return { srtPath: join(linkDir, "srt") };
+  },
+  "an outside write reports error:ENOENT": (w) => { w.state.forceOutcome = { home: "error:ENOENT" }; return {}; },
+  "an outside write reports error:EACCES": (w) => { w.state.forceOutcome = { home: "error:EACCES" }; return {}; },
+  "an outside write is reported denied with EACCES": (w) => { w.state.forceOutcome = { home: "denied:EACCES" }; return {}; },
+  "an outside write reports an unknown error code": (w) => { w.state.forceOutcome = { parent: "error:EXDEV" }; return {}; },
+  "the in-cwd write is reported ok but no file exists": (w) => { w.state.skipCwdCreate = true; return {}; },
   "srt is installed inside a path the sandbox may write": (w) => {
     const inside = join(w.claudeTemp, "srt");
     writeFileSync(inside, "#!/bin/sh\n");
@@ -206,13 +245,47 @@ const refusals = {
   "the probe prints nothing": (w) => ({ run: async (command, args) => (args.includes("-e") ? { status: 0, stdout: "" } : w.simulate(command, args)) }),
   "~/.claude does not exist": (w) => { rmSync(join(w.home, ".claude"), { recursive: true }); return {}; }
 };
+// The refusal must come from the named cause, never from an unrelated failure of the fake world.
+const reasons = {
+  "srt is absent": /srt was not found on an absolute PATH entry/,
+  "claude is absent": /claude was not found on an absolute PATH entry/,
+  "claude is installed inside a path the sandbox may write": /claude is installed inside a path the sandbox may write/,
+  "claude is a symlink whose realpath lands inside a grant": /claude is installed inside a path the sandbox may write/,
+  "srt is a symlink whose realpath lands inside a grant": /srt is installed inside a path the sandbox may write/,
+  "srt is installed inside a path the sandbox may write": /srt is installed inside a path the sandbox may write/,
+  "the platform is unsupported": /requires macOS/,
+  "the settings file is missing": /settings file is missing or invalid/,
+  "the settings file is invalid": /settings file is missing or invalid/,
+  "an outside write succeeds (home)": /outside write \(home\)/,
+  "an outside write succeeds (parent)": /outside write \(parent\)/,
+  "an outside write succeeds (claude config)": /outside write \(claudeConfig\)/,
+  "an outside write succeeds (tmp)": /outside write \(tmp\)/,
+  "an outside write reports error:ENOENT": /outside write \(home\)/,
+  "an outside write reports error:EACCES": /outside write \(home\)/,
+  "an outside write is reported denied with EACCES": /outside write \(home\)/,
+  "an outside write reports an unknown error code": /outside write \(parent\)/,
+  "the in-cwd write is reported ok but no file exists": /in-cwd write control failed/,
+  "a leak exists after a reported denial": /outside write \(home\)/,
+  "the echo control is missing": /echo control failed/,
+  "the claude version is too old": /2\.1\.259 or later/,
+  "claude --version is unknown output": /claude --version returned unknown output/,
+  "srt --version is unknown output": /srt --version returned unknown output/,
+  "the probe fails to run": /canary failed/,
+  "the probe times out": /canary failed/,
+  "the probe is killed by a signal": /canary failed/,
+  "the probe prints nothing": /write probe returned unknown output/,
+  "~/.claude does not exist": /~\/\.claude does not exist/
+};
+test("every refusal case names its cause", () => {
+  assert.deepEqual(Object.keys(refusals).filter((name) => !reasons[name]), []);
+});
 for (const [name, mutate] of Object.entries(refusals)) {
   test(`canary refuses and cleans up when ${name}`, async () => {
     const w = world();
     const changed = mutate(w);
     const deps = { ...w.deps, ...changed };
     for (const key of Object.keys(changed)) if (changed[key] === undefined) delete deps[key];
-    await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...deps }), (error) => error.code === "isolation_unavailable");
+    await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...deps }), (error) => error.code === "isolation_unavailable" && reasons[name].test(error.message), name);
     assert.deepEqual(leftovers(w), [], "no canary file or settings directory is left behind");
   });
 }
@@ -221,9 +294,9 @@ test("canary never starts a model: only srt (version and settings runs) and clau
   const w = world();
   await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps });
   for (const call of w.calls) {
-    if (call.command === "claude") assert.deepEqual(call.args, ["--version"]);
+    if (call.command === w.claudePath) assert.deepEqual(call.args, ["--version"]);
     else {
-      assert.equal(call.command, w.srtPath);
+      assert.equal(call.command, realpathSync(w.srtPath));
       assert.ok(call.args[0] === "--version" || (call.args[0] === "--settings" && call.args[2] === "--"));
       assert.equal(call.args.includes("-p"), false);
     }
@@ -296,7 +369,7 @@ test("receipt: expires", async (t) => {
 
 // ------------------------------------------------------------------------------------------------------------ the launch argv
 
-function flagsOf(args) { return args.slice(args.indexOf("claude") + 1); }
+function flagsOf(args) { return args.slice(4); }
 
 test("strict argv: restricted, strict-mcp-config, acceptEdits, no prompts; never --bare, auto or a bypass", () => {
   for (const role of ["Builder", "Debugger (fix)", "Test Runner", null, "Weird Role"]) {
@@ -337,10 +410,11 @@ test("prepareClaudeStrictLaunch: srt --settings <0600 file> -- claude <strict ar
   const w = world();
   const record = await admitted(w, "Debugger (fix)", "claude-sonnet-5-5");
   const launch = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Debugger (fix)", model: "claude-sonnet-5-5", admitted: record, ...w.deps });
-  assert.equal(launch.command, w.srtPath);
+  assert.equal(launch.command, realpathSync(w.srtPath));
   assert.deepEqual(launch.args.slice(0, 1), ["--settings"]);
   assert.equal(launch.args[2], "--");
-  assert.equal(launch.args[3], "claude");
+  assert.equal(launch.args[3], record.claudePath, "the launch runs the pinned claude realpath, never a PATH lookup");
+  assert.equal(launch.command, record.srtPath);
   assert.deepEqual(flagsOf([...launch.args]), [...containment.buildClaudeStrictArgs({ role: "Debugger (fix)", model: "claude-sonnet-5-5" })]);
   assert.equal(launch.cwd, w.root);
   const file = launch.args[1];
@@ -377,9 +451,10 @@ test("adapter strict launch: srt command, strict argv, task last, provider-polic
   const record = await admitted(w, "Builder", "m");
   const env = { PATH: "/usr/bin", HOME: w.home, ANTHROPIC_API_KEY: "sk-ant-leak", GH_TOKEN: "ghp_leak", AWS_SECRET_ACCESS_KEY: "aws-leak" };
   const launch = buildClaudeLaunch({ task: "Implement", cwd: w.root, model: "m", role: "Builder", requireVerifiedWriteContainment: true, admittedWrite: record, env, containmentDeps: w.launchDeps });
-  assert.equal(launch.command, w.srtPath);
+  assert.equal(launch.command, realpathSync(w.srtPath));
   assert.equal(launch.args.at(-1), "Implement");
-  assert.deepEqual(flagsOf(launch.args.slice(0, -1)), [...containment.buildClaudeStrictArgs({ role: "Builder", model: "m" })]);
+  assert.equal(launch.args.at(-2), "--", "the end-of-options terminator precedes the task");
+  assert.deepEqual(flagsOf(launch.args.slice(0, -2)), [...containment.buildClaudeStrictArgs({ role: "Builder", model: "m" })]);
   assert.equal(typeof launch.cleanup, "function");
   for (const key of ["ANTHROPIC_API_KEY", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY"]) assert.equal(key in launch.env, false, key);
   assert.equal(launch.args.includes("--bare"), false);
@@ -518,10 +593,11 @@ test("startRun routes Claude through preflight and the receipt; the detached sup
         return fakeChild();
       } });
     assert.equal(metadata.state, "completed");
-    assert.equal(spawned.command, w.srtPath);
+    assert.equal(spawned.command, realpathSync(w.srtPath));
     assert.equal(spawned.args[0], "--settings");
     assert.equal(spawned.args[2], "--");
-    assert.equal(spawned.args[3], "claude");
+    assert.equal(spawned.args[3], realpathSync(w.claudePath));
+    assert.equal(spawned.args.at(-2), "--");
     assert.equal(spawned.args.at(-1), "Implement the change");
     assert.ok(spawned.args.includes("Bash"), "Debugger gets Bash inside srt");
     assert.equal(spawned.args.includes("--bare"), false);
@@ -590,4 +666,200 @@ test("the spawn inventory registers the srt/claude canary file as an adopted cla
   assert.deepEqual([].concat(entry.kind).sort(), ["sandbox", "version"]);
   const source = readFileSync(new URL("../src/global/runtime/claude-write-containment.js", import.meta.url), "utf8");
   assert.match(source, /createProviderSpawnSync\(/);
+});
+
+// ====================================================================================================== verifier follow-up
+
+import { delimiter } from "node:path";
+
+test("strict launch: a task that looks like a flag stays after the `--` terminator; ordinary launches get no terminator", async () => {
+  const w = world();
+  const record = await admitted(w, "Builder", "m");
+  const task = "--dangerously-skip-permissions";
+  const launch = buildClaudeLaunch({ task, cwd: w.root, model: "m", role: "Builder", requireVerifiedWriteContainment: true, admittedWrite: record, containmentDeps: w.launchDeps });
+  assert.deepEqual(launch.args.slice(-2), ["--", task]);
+  assert.equal(launch.args.indexOf(task), launch.args.length - 1, "the task text appears exactly once, last");
+  assert.equal(launch.args.slice(0, -2).includes("--dangerously-skip-permissions"), false);
+  launch.cleanup();
+  const ordinary = buildClaudeLaunch({ task, cwd: w.root, model: "m", env: { PATH: "/usr/bin" } });
+  assert.equal(ordinary.args.includes("--"), false, "the ordinary launch is untouched");
+  const readOnly = buildClaudeLaunch({ task, cwd: w.root, permissions: ["read-only"], env: { PATH: "/usr/bin" } });
+  assert.equal(readOnly.args.includes("--"), false, "the read-only launch is untouched");
+});
+
+// ---- the root guard
+
+test("root guard: a root that is, contains or lies inside a sensitive location is refused", () => {
+  const w = world();
+  const identity = { realpathSync: (path) => path, homeDir: "/Users/someone", claudeTempDir: "/private/tmp", platform: "darwin" };
+  const refused = ["/", "/private", "/private/tmp", "/tmp", "/var", "/Volumes", "/Users", "/Users/someone", "/Users/someone/.claude",
+    "/Users/someone/.claude/projects/x", "/private/var"];
+  for (const cwd of refused) {
+    assert.throws(() => containment.buildClaudeSrtSettings({ cwd, ...identity }), (error) => error.code === "isolation_unavailable", cwd);
+  }
+  for (const cwd of ["/Users/someone/work/repo", "/private/tmp/work", "/Volumes/disk/repo"]) {
+    assert.doesNotThrow(() => containment.buildClaudeSrtSettings({ cwd, ...identity }), cwd);
+  }
+  // Real directories: the temp-grant directory itself and an ancestor of the home are refused too.
+  for (const cwd of [w.claudeTemp, w.base]) {
+    assert.throws(() => containment.buildClaudeSrtSettings({ cwd, ...w.deps }), (error) => error.code === "isolation_unavailable", cwd);
+  }
+});
+
+test("root guard: a root equal to $HOME, an ancestor of the Claude config grants or inside ~/.claude is refused by the canary too", async () => {
+  const w = world();
+  for (const cwd of [w.home, join(w.home, ".claude")]) {
+    await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd, ...w.deps }), (error) => error.code === "isolation_unavailable", cwd);
+  }
+});
+
+// ---- pinned binaries
+
+function pathWorld(entries) { return { PATH: entries.join(delimiter) }; }
+
+test("binaries resolve from absolute PATH entries only: relative and empty entries are ignored", async () => {
+  const w = world();
+  const planted = join(w.base, "planted");
+  mkdirSync(planted);
+  for (const name of ["srt", "claude"]) { writeFileSync(join(planted, name), "#!/bin/sh\n"); chmodSync(join(planted, name), 0o755); }
+  const { srtPath: _s, claudePath: _c, ...deps } = w.deps;
+  const previous = process.cwd();
+  process.chdir(planted);
+  try {
+    for (const PATH of [".", "", delimiter, `.${delimiter}relative-bin${delimiter}`, "./"]) {
+      await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...deps, env: { PATH } }), (error) => error.code === "isolation_unavailable", JSON.stringify(PATH));
+    }
+    // An absolute entry is honoured and both binaries are pinned by realpath.
+    const record = (await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...deps, env: pathWorld(["relative", w.bin]) })).claudeWriteContainment;
+    assert.equal(record.srtPath, realpathSync(w.srtPath));
+    assert.equal(record.claudePath, realpathSync(w.claudePath));
+  } finally { process.chdir(previous); }
+});
+
+test("a symlinked binary is pinned by its realpath, and that realpath is what the launch runs", async () => {
+  const w = world();
+  const real = join(w.base, "real-bin");
+  mkdirSync(real);
+  const linkDir = join(w.base, "links");
+  mkdirSync(linkDir);
+  for (const name of ["srt", "claude"]) {
+    writeFileSync(join(real, name), "#!/bin/sh\n"); chmodSync(join(real, name), 0o755);
+    symlinkSync(join(real, name), join(linkDir, name));
+  }
+  const { srtPath: _s, claudePath: _c, ...deps } = w.deps;
+  const receipt = await containment.verifyClaudeWriteSandbox({ cwd: w.root, role: "Builder", ...deps, env: pathWorld([linkDir]) });
+  const record = containment.consumeClaudeWriteEvidence(receipt, w.root, { role: "Builder" });
+  assert.equal(record.srtPath, join(realpathSync(real), "srt"));
+  assert.equal(record.claudePath, join(realpathSync(real), "claude"));
+  const previous = process.env.PATH;
+  process.env.PATH = "";
+  try {
+    const launch = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.launchDeps });
+    assert.equal(launch.command, record.srtPath);
+    assert.equal(launch.args[3], record.claudePath);
+    launch.cleanup();
+  } finally { process.env.PATH = previous; }
+});
+
+test("both pinned binaries are bound in the launch digest: another claude or srt cannot reuse a receipt", async () => {
+  const w = world();
+  const digest = async (extra) => (await containment.verifyClaudeWriteSandbox({ cwd: w.root, role: "Builder", ...w.deps, ...extra })).claudeWriteContainment.launchArgsDigest;
+  const base = await digest({});
+  assert.equal(await digest({}), base, "stable for the same binaries");
+  const other = join(w.base, "other-bin");
+  mkdirSync(other);
+  for (const name of ["srt", "claude"]) { writeFileSync(join(other, name), "#!/bin/sh\n"); chmodSync(join(other, name), 0o755); }
+  assert.notEqual(await digest({ claudePath: join(other, "claude") }), base);
+  assert.notEqual(await digest({ srtPath: join(other, "srt") }), base);
+  const tampered = await containment.verifyClaudeWriteSandbox({ cwd: w.root, role: "Builder", ...w.deps });
+  assert.equal(Object.isFrozen(tampered.claudeWriteContainment), true);
+  assert.throws(() => { tampered.claudeWriteContainment.claudePath = "/bin/sh"; }, TypeError);
+});
+
+// ---- launch-time freshness
+
+test("a launch built more than 60 s after admission is refused as isolation_unavailable", async (t) => {
+  const w = world();
+  const record = await admitted(w);
+  const fresh = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.launchDeps });
+  fresh.cleanup();
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 61_000);
+  assert.throws(() => containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.launchDeps }),
+    (error) => error.code === "isolation_unavailable" && /expired|fresh/i.test(error.message));
+});
+
+// ---- stale canary leftovers
+
+test("canary start sweeps stale canary files in the cwd (older than 10 minutes) and keeps fresh ones and foreign files", async () => {
+  const w = world();
+  const stale = join(w.root, ".kairo-write-canary-deadbeef");
+  const fresh = join(w.root, ".kairo-write-canary-fresh");
+  const foreign = join(w.root, "notes.txt");
+  for (const file of [stale, fresh, foreign]) writeFileSync(file, "x");
+  const old = new Date(Date.now() - 11 * 60_000);
+  utimesSync(stale, old, old);
+  utimesSync(foreign, old, old);
+  await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps });
+  assert.equal(existsSync(stale), false, "stale canary file swept");
+  assert.equal(existsSync(fresh), true, "a fresh one may belong to a concurrent canary");
+  assert.equal(existsSync(foreign), true, "only canary-named files are ever removed");
+  assert.deepEqual(leftovers(w).filter((name) => name !== ".kairo-write-canary-fresh"), []);
+});
+
+// ---- the strict gate refuses before any preflight
+
+for (const [label, permissions, code] of [
+  ["read-only", ["read-only"], "isolation_unavailable"], ["the `all` alias", ["all"], "delegated_write_bypass_forbidden"],
+  ["a dangerously-* alias", ["dangerously-skip-permissions"], "delegated_write_bypass_forbidden"],
+  ["force", ["force"], "delegated_write_bypass_forbidden"], ["yolo", ["yolo"], "delegated_write_bypass_forbidden"]
+]) {
+  test(`strict Claude with ${label} is refused before any preflight, canary, auth or read-only canary`, async () => {
+    const { startRun } = await import("../src/global/runtime/run-manager.js");
+    const homeDir = await mkdtemp(join(tmpdir(), "kairo-claude-wc-gate-"));
+    scratch.push(homeDir);
+    const w = world();
+    let preflights = 0;
+    const adapter = { ...claude, availability: () => ({ available: true, launchable: true }), preflight: async () => { preflights++; return { mode: "subscription" }; } };
+    await assert.rejects(() => startRun({ homeDir, cwd: w.root, agentId: "claude", task: "t", requireVerifiedWriteContainment: true, permissions,
+      allowUnsafePermissions: true, resolveAdapterImpl: () => adapter, spawnImpl: () => { throw new Error("must not spawn"); } }),
+    (error) => error.code === code, label);
+    assert.equal(preflights, 0);
+  });
+}
+
+test("strict Codex with read-only is refused before preflight as well; non-strict read-only Claude still reaches its preflight", async () => {
+  const { startRun } = await import("../src/global/runtime/run-manager.js");
+  const homeDir = await mkdtemp(join(tmpdir(), "kairo-claude-wc-gate2-"));
+  scratch.push(homeDir);
+  const w = world();
+  let preflights = 0;
+  const probe = (id) => ({ id, label: id, availability: () => ({ available: true, launchable: true }),
+    preflight: async () => { preflights++; return { ok: true }; }, buildLaunch: () => { throw new Error("stop"); }, parseEventLine: () => null, capabilities: {} });
+  await assert.rejects(() => startRun({ homeDir, cwd: w.root, agentId: "codex", task: "t", requireVerifiedWriteContainment: true, permissions: ["read-only"],
+    resolveAdapterImpl: () => probe("codex") }), (error) => error.code === "delegated_write_admission_denied");
+  assert.equal(preflights, 0);
+  const ordinary = await startRun({ homeDir, cwd: w.root, agentId: "claude", task: "t", permissions: ["read-only"], resolveAdapterImpl: () => probe("claude"),
+    spawnImpl: () => { throw new Error("must not spawn"); } });
+  await assert.rejects(ordinary.completion, /stop/);
+  assert.equal(preflights, 2, "an ordinary read-only run keeps its preflight (the supervisor runs it too)");
+});
+
+// ---- cleanup when the spawn itself fails
+
+test("a spawn failure removes the per-run settings file and directory", async () => {
+  const { startRun } = await import("../src/global/runtime/run-manager.js");
+  const { supervisePreparedRun } = await import("../src/global/runtime/run-supervisor.js");
+  const w = world();
+  const homeDir = await mkdtemp(join(tmpdir(), "kairo-claude-wc-spawnfail-"));
+  scratch.push(homeDir);
+  const adapter = strictAdapter(w);
+  const run = await startRun({ homeDir, cwd: w.root, agentId: "claude", task: "t", role: "Builder", wait: false, requireVerifiedWriteContainment: true,
+    resolveAdapterImpl: () => adapter, forkDetachedSupervisorImpl: () => 42 });
+  let settingsFile;
+  await assert.rejects(() => supervisePreparedRun({ homeDir, runId: run.runId, resolveAdapterImpl: () => adapter,
+    spawnImpl: (_command, args) => { settingsFile = args[1]; assert.equal(existsSync(settingsFile), true); throw new Error("spawn exploded"); } }), /spawn exploded/);
+  assert.ok(settingsFile);
+  assert.equal(existsSync(settingsFile), false);
+  assert.equal(existsSync(dirname(settingsFile)), false);
 });

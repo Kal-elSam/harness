@@ -77,6 +77,8 @@ test("startRun receives exactly the strict-floor argument object", async () => {
     task: "Do the work",
     cwd: "/repo",
     model: "opus-x",
+    // The WorkRequest role reaches startRun: a strict Claude launch derives its tool set (Bash only for Debugger and Test Runner) from it.
+    role: "Builder",
     permissions: [],
     allowUnsafePermissions: false,
     requireVerifiedWriteContainment: true,
@@ -85,6 +87,14 @@ test("startRun receives exactly the strict-floor argument object", async () => {
     wait: true,
     strategy: "direct"
   });
+});
+
+test("the WorkRequest role is passed to startRun for every role, never guessed or dropped", async () => {
+  for (const role of ["Builder", "Debugger (fix)", "Test Runner"]) {
+    const f = fakes();
+    await make(f)(decision({ role }), createWorkRequest({ role, task: "t", projectRoot: "/repo", sessionId: "11111111-1111-4111-8111-111111111111" }));
+    assert.equal(f.calls.start[0].role, role);
+  }
 });
 
 test("success with a real summary returns a completed WorkResult keyed by runId", async () => {

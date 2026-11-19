@@ -107,6 +107,16 @@ export const DELEGATED_WRITE_ADMISSION = Object.freeze({
   })
 });
 
+/**
+ * The one predicate for "this permission set can never satisfy the strict floor": any bypass (force/yolo and every alias, such as
+ * `all` or `dangerously-*`) or `read-only` (a strict floor is a write floor). Callers use it to refuse BEFORE any preflight, so no
+ * canary, auth status or read-only canary runs for a request the admission assert would reject anyway. Unknown tokens throw as
+ * everywhere else.
+ */
+export function strictFloorRejectsPermissions(permissions = []) {
+  return normalizePermissions(permissions).some((token) => UNSAFE_BYPASS.has(token) || token === "read-only");
+}
+
 export class DelegatedWriteAdmissionError extends Error {
   constructor(message, { code = "delegated_write_admission_denied", details = null } = {}) {
     super(message);

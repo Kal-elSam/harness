@@ -143,7 +143,13 @@ are denied) and reads are unrestricted. No receipt, no `srt`, an unsupported pla
 canary failure is refused as `isolation_unavailable` and nothing runs unsandboxed;
 force/yolo, `--bare` and `--permission-mode auto` are never used. A canary against a live
 model (full session, keychain under Seatbelt, `--restricted` in practice) is pending the
-owner's authorization. Details: `docs/cli-reference.md`, "Claude write containment (srt)".
+owner's authorization. Further fail-closed rules: `srt` and `claude` are pinned by realpath from
+absolute `PATH` entries only and bound in the launch digest; too-broad workspace roots (`/`,
+`/private`, `/tmp`, `/var`, `/Volumes`, `/Users`, the home, ancestors of any grant, `~/.claude`)
+are refused; a receipt is good for 60 s at launch; a write counts as denied only with `EPERM` or
+`EROFS`; a strict request with `read-only` or any bypass alias is refused before any preflight.
+A TMPDIR under `/private/tmp` is recorded as `granted`, not probed. Debugger and Test Runner get
+Bash inside `srt` only when the run carries that role (kernel spawns pass the WorkRequest role). Details: `docs/cli-reference.md`, "Claude write containment (srt)".
 
 Promote to `verified_effective` only with an applicable effective canary (in-cwd
 write OK, outside denied), including auto-approval/native config behavior.

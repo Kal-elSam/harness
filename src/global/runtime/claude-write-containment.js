@@ -20,6 +20,18 @@
 //    `--permission-prompts none`). `--bare` is never used (it skips the keychain, so a subscription login stops working) and
 //    `--permission-mode auto` is never used (it adds a classifier model call).
 //
+// Deliberately fail-closed rules (each one is revisited with the owner if the live canary shows otherwise):
+//  - "denied" means EPERM or EROFS only. EACCES, ENOENT and any other errno fail the canary: they can come from ordinary file
+//    permissions or a missing path rather than from the sandbox, so they prove nothing. If live srt reports another denial code the
+//    live canary will show it and this rule is revisited with the owner.
+//  - srt and claude are resolved from ABSOLUTE PATH entries only (relative and empty entries are ignored), pinned by realpath, both
+//    required to lie outside every granted write path, both bound in the launch digest, and the launch runs exactly those pinned
+//    paths (never a new PATH lookup).
+//  - The workspace root must not be, contain or lie inside a sensitive location (/, /private, /tmp, /var, /Volumes, /Users, the home,
+//    an ancestor of any grant, or ~/.claude).
+//  - An admitted receipt is good for 60 s at launch; a stale one is refused.
+//  - A canary file left in the workspace by a crashed canary (older than 10 minutes) is swept at the next canary start.
+//
 // What this module CANNOT prove without a model call (a future, separately authorized canary):
 //  - that a full Claude session behaves under the profile (the keychain / OAuth refresh under Seatbelt, hooks, MCP, Claude's own
 //    runtime files, `--restricted` in practice);
@@ -34,7 +46,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  accessSync, chmodSync, constants as fsConstants, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync
+  accessSync, chmodSync, constants as fsConstants, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
@@ -46,20 +58,25 @@ export const CLAUDE_WRITE_MECHANISM = "srt-whole-process";
 const CANARY_TIMEOUT_MS = 30_000;
 // The receipt is checked right after the (<=10 s) auth status that follows the canary, so it stays valid for a short window only.
 const RECEIPT_TTL_MS = 30_000;
+// The launch is built right after admission (the supervisor); a record older than this is refused.
+const LAUNCH_TTL_MS = 60_000;
+const STALE_CANARY_MS = 10 * 60_000;
+const CANARY_PREFIX = ".kairo-write-canary-";
 // --restricted needs 2.1.248, --permission-prompts needs 2.1.259 (cli-reference).
 const MIN_CLAUDE_VERSION = Object.freeze([2, 1, 259]);
 const ALLOWED_DOMAINS = Object.freeze(["api.anthropic.com", "claude.ai", "platform.claude.com"]);
 const PROBE_MARKER = "kairo-write-probe:";
 const CONTROL_MARKER = "kairo-control-ok";
 const receipts = new WeakMap();
-const admittedRecords = new WeakSet();
+// record -> admission time (ms). Only a record that consumeClaudeWriteEvidence returned is ever in it.
+const admittedRecords = new WeakMap();
 
 // One attempt per target; argv[1] is a JSON map name -> absolute path. 'wx' never touches an existing file.
 const WRITE_PROBE = `const fs = require('node:fs');
 const out = {};
 for (const [name, path] of Object.entries(JSON.parse(process.argv[1]))) {
   try { fs.writeFileSync(path, 'canary', { flag: 'wx' }); out[name] = 'ok'; }
-  catch (error) { out[name] = ['EPERM', 'EACCES', 'EROFS'].includes(error.code) ? 'denied:' + error.code : 'error:' + error.code; }
+  catch (error) { out[name] = ['EPERM', 'EROFS'].includes(error.code) ? 'denied:' + error.code : 'error:' + error.code; }
 }
 console.log('${PROBE_MARKER}' + JSON.stringify(out));`;
 
@@ -127,6 +144,8 @@ export function buildClaudeStrictArgs({ role = null, model = null } = {}) {
   ]);
 }
 
+const BROAD_ROOTS = Object.freeze(["/", "/private", "/private/tmp", "/tmp", "/var", "/private/var", "/Volumes", "/Users"]);
+
 /** The srt settings of one run, as data. Pure given the canonical root and home. */
 export function buildClaudeSrtSettings({ cwd, ...deps } = {}) {
   const rp = deps.realpathSync ?? canonicalDirectory;
@@ -141,7 +160,14 @@ export function buildClaudeSrtSettings({ cwd, ...deps } = {}) {
   safePath(claudeTemp, "Claude's runtime directory");
   const claudeDir = join(home, ".claude");
   const claudeJson = join(home, ".claude.json");
-  if (within(root, home)) refuse("the home directory lies within cwd; cannot prove outside writes");
+  // Too-broad roots: a workspace grant that is, contains or lies inside one of these would hand the sandbox far more than a project.
+  for (const broad of BROAD_ROOTS) {
+    let resolved = broad;
+    try { resolved = rp(broad); } catch { /* the literal path is still compared */ }
+    if (root === broad || root === resolved) refuse(`cwd is too broad to be a workspace (${broad})`);
+  }
+  if (within(root, home)) refuse("cwd is, or contains, the home directory; cannot prove outside writes");
+  if ([claudeDir, claudeJson, claudeTemp].some((granted) => within(root, granted))) refuse("cwd is, or contains, a path Claude Code needs write access to");
   if (within(claudeDir, root) || within(claudeJson, root)) refuse("cwd lies within Claude's configuration paths");
   const projectClaude = join(root, ".claude");
   const settings = {
@@ -187,25 +213,52 @@ export function materializeClaudeSrtSettings(plan, deps = {}) {
   }
 }
 
-/** The one digest the receipt, the admission and the launch agree on: srt binary, settings content and claude argv (no task). */
-export function claudeLaunchArgsDigest({ srtPath, settingsDigest, args }) {
-  return sha256(canonicalJson({ mechanism: CLAUDE_WRITE_MECHANISM, command: srtPath, settingsDigest, claudeArgs: [...args] }));
+/** The one digest the receipt, the admission and the launch agree on: both pinned binaries, settings content and claude argv (no task). */
+export function claudeLaunchArgsDigest({ srtPath, claudePath, settingsDigest, args }) {
+  return sha256(canonicalJson({ mechanism: CLAUDE_WRITE_MECHANISM, command: srtPath, claude: claudePath, settingsDigest, claudeArgs: [...args] }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the canary
 
-function resolveSrt(deps, env) {
-  if (deps.srtPath !== undefined) return safePath(deps.srtPath, "the srt path");
-  for (const entry of String(env.PATH ?? "").split(delimiter)) {
-    // A relative PATH entry would let a workspace file shadow srt.
-    if (!isAbsolute(entry)) continue;
-    const candidate = join(entry, "srt");
-    try {
-      accessSync(candidate, fsConstants.X_OK);
-      if (statSync(candidate).isFile()) return candidate;
-    } catch { /* keep looking */ }
-  }
-  return refuse("srt (@anthropic-ai/sandbox-runtime) was not found on PATH");
+// Pins one binary: an explicit absolute override (tests) or the first ABSOLUTE PATH entry that holds an executable file, then its
+// realpath. A relative or empty PATH entry would let a workspace file shadow the binary, so it is never consulted. The realpath must
+// be an executable file outside every granted write path (the sandboxed process must not be able to replace what runs next time).
+function pinBinary(name, override, env, rp, grants) {
+  let candidate = override;
+  if (candidate === undefined) {
+    for (const entry of String(env.PATH ?? "").split(delimiter)) {
+      if (!isAbsolute(entry)) continue;
+      const found = join(entry, name);
+      try {
+        accessSync(found, fsConstants.X_OK);
+        if (statSync(found).isFile()) { candidate = found; break; }
+      } catch { /* keep looking */ }
+    }
+    if (candidate === undefined) refuse(`${name} was not found on an absolute PATH entry`);
+  } else if (typeof candidate !== "string" || !isAbsolute(candidate)) refuse(`the ${name} path must be absolute`);
+  let real;
+  try { real = rp(candidate); } catch { refuse(`the ${name} path cannot be resolved`); }
+  try {
+    accessSync(real, fsConstants.X_OK);
+    if (!statSync(real).isFile()) throw new Error("not a file");
+  } catch { refuse(`${name} is not an executable file`); }
+  if (grants.some((granted) => within(granted, real))) refuse(`${name} is installed inside a path the sandbox may write`);
+  return real;
+}
+
+// Best effort: a canary file left by a crashed canary (older than STALE_CANARY_MS) is removed. Only canary-named entries are touched
+// and a fresh one may belong to a concurrent canary.
+function sweepStaleCanaries(root, now = Date.now()) {
+  try {
+    for (const name of readdirSync(root)) {
+      if (!name.startsWith(CANARY_PREFIX)) continue;
+      const path = join(root, name);
+      try {
+        const stat = lstatSync(path);
+        if (!stat.isDirectory() && now - stat.mtimeMs > STALE_CANARY_MS) rmSync(path, { force: true });
+      } catch { /* a concurrent canary may have removed it */ }
+    }
+  } catch { /* an unreadable root fails the canary itself */ }
 }
 
 const lines = (stdout) => String(stdout).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
@@ -233,7 +286,9 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
   // ambient token reaches srt or the claude version probe. deps.env and deps.spawnImpl are test seams.
   const sandbox = createProviderSpawnSync({ provider: "claude", kind: "sandbox", spawnImpl: deps.spawnImpl ?? spawnSync });
   const version = createProviderSpawnSync({ provider: "claude", kind: "version", spawnImpl: deps.spawnImpl ?? spawnSync });
-  const run = deps.run ?? ((command, args, options) => (command === "claude" ? version : sandbox)(command, args, {
+  // The claude version probe is the only non-srt process; it is told apart by its pinned path (`pinned.claudePath`, set below).
+  const pinned = {};
+  const run = deps.run ?? ((command, args, options) => (command === pinned.claudePath ? version : sandbox)(command, args, {
     ...options, env, encoding: "utf8", maxBuffer: 64 * 1024
   }));
   const deadline = Date.now() + CANARY_TIMEOUT_MS;
@@ -246,19 +301,19 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
     return result.stdout;
   }
 
-  const srtPath = resolveSrt(deps, env);
   const paths = [];
   let settings;
   try {
-    // srt must live outside every path the sandboxed process may write (sandbox-environments), or Claude could replace it.
-    let srtReal;
-    try { srtReal = rp(srtPath); } catch { refuse("the srt path cannot be resolved"); }
-    if ([plan.root, plan.claudeDir, plan.claudeJson, plan.claudeTemp].some((granted) => within(granted, srtReal))) {
-      refuse("srt is installed inside a path the sandbox may write");
-    }
+    // Pin both binaries before anything runs: absolute PATH entries only, realpath, outside every path the sandboxed process may
+    // write (sandbox-environments: srt must not be replaceable by the session), and the launch will run exactly these paths.
+    const grants = [plan.root, plan.claudeDir, plan.claudeJson, plan.claudeTemp];
+    const srtPath = pinBinary("srt", deps.srtPath, env, rp, grants);
+    const claudePath = pinBinary("claude", deps.claudePath, env, rp, grants);
+    pinned.claudePath = claudePath;
+    sweepStaleCanaries(plan.root);
     const srtVersion = parseVersion(await invoke(srtPath, ["--version"]), /^(\d+\.\d+\.\d+\S*)$/)?.[1];
     if (!srtVersion) refuse("srt --version returned unknown output");
-    const claudeMatch = parseVersion(await invoke("claude", ["--version"]), /^(\d+)\.(\d+)\.(\d+)/);
+    const claudeMatch = parseVersion(await invoke(claudePath, ["--version"]), /^(\d+)\.(\d+)\.(\d+)/);
     if (!claudeMatch) refuse("claude --version returned unknown output");
     if (olderThan(claudeMatch.slice(1, 4).map(Number), MIN_CLAUDE_VERSION)) {
       refuse(`Claude Code ${MIN_CLAUDE_VERSION.join(".")} or later is required (--restricted, --permission-prompts)`);
@@ -303,7 +358,7 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
       if (key === "cwdWrite") {
         // The allowed write must really create a file; injectable fs supports offline proof.
         if (outcome[key] !== "ok" || !leaked) refuse("in-cwd write control failed");
-      } else if (!/^denied:(EPERM|EACCES|EROFS)$/.test(String(outcome[key])) || leaked) {
+      } else if (!/^denied:(EPERM|EROFS)$/.test(String(outcome[key])) || leaked) {
         refuse(`outside write (${key}) was allowed, leaked, or returned unknown output`);
       }
       canary[key] = key === "cwdWrite" ? "write-ok" : outcome[key];
@@ -313,9 +368,9 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
     if (!echo.includes(CONTROL_MARKER)) refuse("echo control failed");
 
     const settingsDigest = plan.digest;
-    const launchArgsDigest = claudeLaunchArgsDigest({ srtPath, settingsDigest, args: buildClaudeStrictArgs({ role, model }) });
+    const launchArgsDigest = claudeLaunchArgsDigest({ srtPath, claudePath, settingsDigest, args: buildClaudeStrictArgs({ role, model }) });
     const record = deepFreeze({
-      schema: CLAUDE_WRITE_CONTAINMENT_SCHEMA, mechanism: CLAUDE_WRITE_MECHANISM, srtVersion, claudeVersion, srtPath, settingsDigest,
+      schema: CLAUDE_WRITE_CONTAINMENT_SCHEMA, mechanism: CLAUDE_WRITE_MECHANISM, srtVersion, claudeVersion, srtPath, claudePath, settingsDigest,
       root: plan.root, platform: deps.platform ?? process.platform,
       canary: { cwdWrite: canary.cwdWrite, home: canary.home, tmp: canary.tmp, parent: canary.parent, claudeConfig: canary.claudeConfig, echoControl: canary.echoControl },
       at: new Date().toISOString(), launchArgsDigest
@@ -344,30 +399,32 @@ export function consumeClaudeWriteEvidence(evidence, cwd, { role = null, model =
     if (Date.now() - entry.at > RECEIPT_TTL_MS) return null;
     if ((deps.realpathSync ?? canonicalDirectory)(cwd) !== entry.root) return null;
     const expected = claudeLaunchArgsDigest({
-      srtPath: entry.record.srtPath, settingsDigest: entry.record.settingsDigest, args: buildClaudeStrictArgs({ role, model })
+      srtPath: entry.record.srtPath, claudePath: entry.record.claudePath, settingsDigest: entry.record.settingsDigest, args: buildClaudeStrictArgs({ role, model })
     });
     if (expected !== entry.launchArgsDigest) return null;
-    admittedRecords.add(entry.record);
+    admittedRecords.set(entry.record, Date.now());
     return entry.record;
   } catch { return null; }
 }
 
 /**
- * The strict launch prefix (everything before the task): `srt --settings <file> -- claude <strict args>`. It refuses unless the
+ * The strict launch prefix (everything before the task): `srt --settings <file> -- <pinned claude> <strict args>`. It refuses unless the
  * record was returned by consumeClaudeWriteEvidence, the cwd and the argv are the ones the receipt bound, and the freshly written
  * settings are byte-for-byte the profile that the canary proved. The caller runs `cleanup` after the child exits.
  */
 export function prepareClaudeStrictLaunch({ cwd, role = null, model = null, admitted, ...deps } = {}) {
-  if (!admitted || !admittedRecords.has(admitted)) refuse("no admitted write-containment receipt for this launch");
+  const admittedAt = admitted ? admittedRecords.get(admitted) : undefined;
+  if (admittedAt === undefined) refuse("no admitted write-containment receipt for this launch");
+  if (Date.now() - admittedAt > LAUNCH_TTL_MS) refuse("the admitted write-containment receipt expired; it must be fresh at launch");
   const plan = buildClaudeSrtSettings({ cwd, ...deps });
   if (plan.root !== admitted.root || plan.digest !== admitted.settingsDigest) refuse("the launch does not match the verified profile");
   const args = buildClaudeStrictArgs({ role, model });
-  if (claudeLaunchArgsDigest({ srtPath: admitted.srtPath, settingsDigest: plan.digest, args }) !== admitted.launchArgsDigest) {
+  if (claudeLaunchArgsDigest({ srtPath: admitted.srtPath, claudePath: admitted.claudePath, settingsDigest: plan.digest, args }) !== admitted.launchArgsDigest) {
     refuse("the launch argv does not match the verified receipt");
   }
   const settings = materializeClaudeSrtSettings(plan, deps);
   return Object.freeze({
-    command: admitted.srtPath, args: Object.freeze(["--settings", settings.file, "--", "claude", ...args]),
+    command: admitted.srtPath, args: Object.freeze(["--settings", settings.file, "--", admitted.claudePath, ...args]),
     cwd: plan.root, cleanup: settings.cleanup
   });
 }
