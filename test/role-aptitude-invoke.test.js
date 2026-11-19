@@ -564,3 +564,35 @@ test("a timeout keeps the link persisted in state.json even when the run never r
   assert.equal(result.errorKind, "timeout");
   assert.deepEqual(result.sessionRef, { runId: "timeout-run", threadId: THREAD, threadIdState: "captured", providerCliVersion: "0.170.0", providerCliVersionSource: "probe" });
 });
+
+// Claude write-capable probes (Builder, Debugger (fix), Test Runner) go through the real run-manager gate: with srt absent the
+// canary refuses, the attempt is recorded as an error carrying the isolation_unavailable reason, and nothing runs unsandboxed.
+test("a Claude Builder probe with srt absent records an isolation error attempt and never spawns", async t => {
+  const { startRun } = await import("../src/global/runtime/run-manager.js");
+  const claudeAdapter = (await import("../src/global/runtime/execution-adapters/claude.js")).default;
+  const { preflightClaude } = await import("../src/global/runtime/execution-adapters/claude.js");
+  const { verifyClaudeWriteSandbox } = await import("../src/global/runtime/claude-write-containment.js");
+  const homeDir = mkdtempSync(join(tmpdir(), "invoke-claude-srt-"));
+  const emptyBin = mkdtempSync(join(tmpdir(), "invoke-claude-nobin-"));
+  t.after(() => { rmSync(homeDir, { recursive: true, force: true }); rmSync(emptyBin, { recursive: true, force: true }); });
+  const probe = listRoleAptitudeProbes().find(item => item.role === "Builder");
+  assert.ok(probe.editablePaths.length > 0);
+  const workspace = materializeProbeWorkspace(probe.probeId);
+  t.after(workspace.dispose);
+  let spawned = 0;
+  let writeChecks = 0;
+  const adapter = {
+    ...claudeAdapter, availability: () => ({ available: true, launchable: true }),
+    preflight: options => preflightClaude({ ...options, verifyAuth: async () => assert.fail("auth must not run when isolation is unavailable"),
+      verifyWriteSandbox: input => { writeChecks++; return verifyClaudeWriteSandbox({ ...input, platform: "darwin", env: { PATH: emptyBin } }); } })
+  };
+  const invoke = createRunInvokeAdapter({ homeDir, teamProviders: ["claude"],
+    startRun: args => startRun({ ...args, resolveAdapterImpl: () => adapter, spawnImpl: () => { spawned++; throw new Error("must not spawn"); } }) });
+  const result = await invoke({ probe, workspaceRoot: workspace.workspaceRoot, identity: { adapterId: "claude", modelId: "offline" },
+    limits: { absoluteTimeoutMs: 1000, maxOutputBytes: 2000 } });
+  assert.equal(writeChecks, 1);
+  assert.equal(spawned, 0);
+  assert.equal(result.errorKind, "run_failed");
+  assert.match(result.error, /Claude verified-write containment unavailable: srt/);
+  assert.deepEqual(result.snapshotPaths ?? { changed: [] }, { changed: [] });
+});

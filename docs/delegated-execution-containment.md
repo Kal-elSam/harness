@@ -127,10 +127,23 @@ Source: `src/global/runtime/delegated-write-admission.js`.
 | Adapter | Status | `verifiedEffective` | Strict floor launch? |
 |---|---|---|---|
 | **codex** | `source_declared` | **false** | **yes, only after a fresh launch-time canary** |
-| **claude** | `unverified` | false | **no** |
+| **claude** | `unverified` (static) | false | **yes, only through a consumed `srt-whole-process` receipt** (see below) |
 | **cursor** | `unverified` | false | **no** |
 | **opencode** | `unverified` | false | **no** |
 | **pi** | `read_only_only` | false | **no** (write floor); ordinary read-only runs unaffected |
+
+Claude: the static row stays `unverified`. A strict Claude write run is admitted as
+`verified_effective` only when a fresh no-model `srt` canary (macOS only, `srt` installed
+outside every writable path) produced a single-use, workspace-bound receipt bound to the
+launch argv, and the admission gate consumed it (`src/global/runtime/claude-write-containment.js`;
+record `claudeWriteContainment`, schema 1, mechanism `srt-whole-process`). The whole Claude
+process runs under `srt` with deny-default writes. The floor is weaker than Codex's cwd-only
+profile: `~/.claude`, `~/.claude.json` and `/private/tmp` stay writable (config and hook files
+are denied) and reads are unrestricted. No receipt, no `srt`, an unsupported platform or any
+canary failure is refused as `isolation_unavailable` and nothing runs unsandboxed;
+force/yolo, `--bare` and `--permission-mode auto` are never used. A canary against a live
+model (full session, keychain under Seatbelt, `--restricted` in practice) is pending the
+owner's authorization. Details: `docs/cli-reference.md`, "Claude write containment (srt)".
 
 Promote to `verified_effective` only with an applicable effective canary (in-cwd
 write OK, outside denied), including auto-approval/native config behavior.

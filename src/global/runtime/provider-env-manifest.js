@@ -53,6 +53,7 @@ export const PROVIDER_ENV_MANIFEST = Object.freeze([
   adopted("src/global/team/codex-sandbox.js", "codex", "sandbox", "codex inside sandbox-exec: env from buildProviderEnv, asserted before the spawn"),
   adopted("src/global/team/cursor-sandbox.js", "cursor", "sandbox", "cursor-agent inside sandbox-exec: env from buildProviderEnv, asserted before the spawn"),
   adopted("src/global/runtime/codex-write-containment.js", "codex", "sandbox", "codex sandbox canaries through createProviderSpawnSync"),
+  adopted("src/global/runtime/claude-write-containment.js", "claude", ["sandbox", "version"], "srt (the external sandbox runtime, never a provider itself) and claude --version for the no-model write canary through createProviderSpawnSync claude/sandbox and claude/version; the real strict launch is srt wrapping claude, spawned by the supervisor through createProviderSpawn keyed on the claude adapter id, so the claude child env is still the buildProviderEnv allowlist"),
   // Review.
   adopted("src/global/runtime/review/review-exec.js", "routed", "review", "runBoundedProcess is the spawn boundary of every review agent: a named provider is rebuilt through its allowlist, an unnamed one through the generic policy"),
   adopted("src/global/runtime/review/review-codex.js", "codex", "review", "the codex review env comes from buildProviderEnv; the boundary rebuilds it", { launchEnv: true }),

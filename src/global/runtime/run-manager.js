@@ -125,15 +125,17 @@ async function prepareRun({
     );
   }
 
-  // Strict write floor is opt-in only — ordinary runs must not hit this gate.
-  if (requireVerifiedWriteContainment && (adapter.id !== "codex"
+  // Strict write floor is opt-in only — ordinary runs must not hit this gate. Codex and Claude are the adapters whose containment
+  // can be proven at preflight (a receipt consumed by the second assert below); every other adapter, and any force/yolo request,
+  // is refused here before a preflight can run.
+  if (requireVerifiedWriteContainment && (!["codex", "claude"].includes(adapter.id)
     || permissions.some((p) => ["force", "yolo"].includes(String(p).trim().toLowerCase())))) {
     assertDelegatedWriteAdmission(agentId, { cwd, permissions });
   }
 
-  const preflight = await adapter.preflight({ cwd, permissions, requireVerifiedWriteContainment });
+  const preflight = await adapter.preflight({ cwd, permissions, requireVerifiedWriteContainment, role, model });
   if (requireVerifiedWriteContainment) {
-    assertDelegatedWriteAdmission(agentId, { cwd, permissions, writeContainment: preflight?.writeContainment });
+    assertDelegatedWriteAdmission(agentId, { cwd, permissions, writeContainment: preflight?.writeContainment, launch: { role, model } });
   }
   // The one real, enforced budget gate this increment adds — refuses only
   // a provider whose real, cumulative consumption already reached its own

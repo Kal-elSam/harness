@@ -1139,6 +1139,41 @@ at most five blast-radius symbols whose file still exists and is not under
 1500 characters. It prints nothing when no symbol is relevant or `codegraph` is
 missing. Set the plugin option `showCodeGraph` to `false` to turn it off.
 
+### Claude write containment (srt)
+
+A strict delegated write run of Claude (`requireVerifiedWriteContainment`: Builder,
+Debugger (fix), Test Runner probes and every kernel spawn) is admitted only when
+the whole Claude Code process can run under Anthropic's sandbox runtime. The
+launch is `srt --settings <file> -- claude --restricted --strict-mcp-config
+--tools <role tools> [--allowedTools Bash] --permission-mode acceptEdits
+--permission-prompts none <task>`; it is never `--bare` (that skips the keychain,
+so a subscription login stops working), never `--permission-mode auto` and never a
+force/yolo bypass. The child environment is still the `buildProviderEnv` allowlist
+(no API key, no ambient token); `srt` is started by the same launch boundary.
+
+- Requirements: macOS, `srt` (`@anthropic-ai/sandbox-runtime`) on `PATH` and
+  installed outside every path the sandbox may write, Claude Code 2.1.259 or later,
+  an existing `~/.claude`. Anything missing is refused as `isolation_unavailable`
+  and nothing is spawned unsandboxed. Kairo never installs `srt`.
+- Fresh per launch: a no-model canary runs `srt --settings <file> -- node -e <probe>`
+  and requires the in-workspace write to succeed and the home, TMPDIR, parent
+  directory and `~/.claude/settings*.json` writes to be denied, with no leaked
+  file and an echo control. The evidence is a single-use, workspace-bound,
+  in-memory receipt bound to the launch argv (everything except the task text);
+  it is never persisted and a JSON copy cannot admit.
+- The per-run settings file is written with mode 0600 outside the workspace and
+  removed after the run. Writes are allowed only for the canonical workspace,
+  `~/.claude`, `~/.claude.json` and `/private/tmp`; config and hook files (for
+  example `~/.claude/settings*.json`, `hooks`, `agents`, `commands`, `skills`) are
+  denied; the network allows only `api.anthropic.com`, `claude.ai` and
+  `platform.claude.com`. Builder gets Read, Grep, Glob, Edit and Write; Debugger
+  and Test Runner also get Bash, which is safe only because `srt` confines it.
+- Weaker than Codex: `~/.claude`, `~/.claude.json` and `/private/tmp` stay
+  writable because Claude Code needs them, and reads are unrestricted.
+- Not proven by this canary (it needs a model call, a separate authorized step):
+  a full session under the profile, the keychain/OAuth refresh under Seatbelt and
+  `--restricted` in practice.
+
 ## Provider environment policy
 
 `src/global/runtime/provider-env.js` is the single place that decides which

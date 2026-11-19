@@ -1,5 +1,5 @@
 import { createExecutionAdapter, parseNdjsonLine, buildPermissionsArgs } from "./create-execution-adapter.js";
-import { assertReadOnlyExclusive } from "../run-permissions.js";
+import { assertReadOnlyExclusive, normalizePermissions } from "../run-permissions.js";
 import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
 import {
   isReadOnlyPermissions, verifyClaudeReadOnlySandbox, wrapWithWriteSandbox
@@ -7,6 +7,7 @@ import {
 import {
   ReviewExecError, assertBoundedProcessOk, runBoundedProcess
 } from "../review/review-exec.js";
+import { prepareClaudeStrictLaunch, verifyClaudeWriteSandbox } from "../claude-write-containment.js";
 
 const EXECUTABLE = "claude";
 const AUTH_TIMEOUT_MS = 10_000;
@@ -81,7 +82,21 @@ const READ_ONLY_DENIED_TOOLS = "Edit,Write,NotebookEdit,Bash";
 // Claude Code rejects `-p --output-format stream-json` without `--verbose`.
 const STREAM_ARGS = Object.freeze(["-p", "--output-format", "stream-json", "--verbose"]);
 
-export function buildClaudeLaunch({ task, cwd, model, permissions = [], env = process.env }) {
+// `containmentDeps` is a test seam for the srt profile (home, Claude's runtime directory); production never passes it.
+export function buildClaudeLaunch({
+  task, cwd, model, permissions = [], env = process.env,
+  requireVerifiedWriteContainment = false, role = null, admittedWrite = null, containmentDeps = {}
+}) {
+  if (requireVerifiedWriteContainment) {
+    // Strict write launch: the whole Claude process runs under srt (claude-write-containment.js). Only the record that the admission
+    // gate returned for this exact cwd and argv (role tool set, model) can build it; the task text is the one thing the receipt
+    // does not bind. The launch carries `cleanup` for the per-run settings file; the supervisor calls it when the child is done.
+    if (normalizePermissions(permissions).some((p) => ["force", "yolo", "read-only"].includes(p))) {
+      throw new Error("Strict Claude writes forbid bypass and read-only permissions.");
+    }
+    const strict = prepareClaudeStrictLaunch({ cwd, role, model, admitted: admittedWrite, ...containmentDeps });
+    return { command: strict.command, args: [...strict.args, task], cwd: strict.cwd, env: buildClaudeExecutionEnv(env), cleanup: strict.cleanup };
+  }
   if (isReadOnlyPermissions(permissions)) {
     assertReadOnlyExclusive(permissions);
     const readOnlyArgs = [
@@ -148,9 +163,18 @@ function checkClaudeLaunchEvent(event, launch) {
 }
 
 export async function preflightClaude(context = {}) {
-  const { verifyAuth = verifyClaudeSubscriptionAuth, verifyReadOnlySandbox = verifyClaudeReadOnlySandbox } = context;
+  const {
+    verifyAuth = verifyClaudeSubscriptionAuth, verifyReadOnlySandbox = verifyClaudeReadOnlySandbox,
+    verifyWriteSandbox = verifyClaudeWriteSandbox
+  } = context;
   // Containment first: a read-only run without verified write containment never reaches auth or launch.
   if (isReadOnlyPermissions(context.permissions)) await verifyReadOnlySandbox({ cwd: context.cwd });
+  // A write-capable run under the strict floor needs the srt canary. It runs before auth (a refused canary never contacts
+  // Anthropic) and its receipt stays valid long enough to cover the auth status that follows.
+  if (context.requireVerifiedWriteContainment && !isReadOnlyPermissions(context.permissions)) {
+    const writeContainment = await verifyWriteSandbox({ cwd: context.cwd, role: context.role ?? null, model: context.model ?? null });
+    return { ...(await verifyAuth()), writeContainment };
+  }
   return verifyAuth();
 }
 

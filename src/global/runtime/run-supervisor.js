@@ -113,13 +113,17 @@ export async function supervisePreparedRun({
   });
 
   let launchCwd = handoff.cwd;
+  // The admission result of a strict write run: Claude's launch is built only from the record it carries (srt whole-process).
+  let writeAdmission = null;
+  const launchRole = metadata.role ?? null;
   try {
     const preflight = await adapter.preflight({ cwd: handoff.cwd, permissions: handoff.permissions ?? [],
-      requireVerifiedWriteContainment: handoff.requireVerifiedWriteContainment === true });
+      requireVerifiedWriteContainment: handoff.requireVerifiedWriteContainment === true, role: launchRole, model: handoff.model ?? null });
     if (handoff.requireVerifiedWriteContainment === true) {
       const admission = assertDelegatedWriteAdmission(handoff.agentId, { cwd: handoff.cwd, permissions: handoff.permissions ?? [],
-        writeContainment: preflight?.writeContainment });
+        writeContainment: preflight?.writeContainment, launch: { role: launchRole, model: handoff.model ?? null } });
       launchCwd = admission.root ?? launchCwd;
+      writeAdmission = admission;
     }
   } catch (error) {
     metadata = transitionRunState(metadata, RUN_STATES.FAILED, { error: error.message });
@@ -172,6 +176,8 @@ export async function supervisePreparedRun({
       model: handoff.model,
       permissions: handoff.permissions ?? [],
       requireVerifiedWriteContainment: handoff.requireVerifiedWriteContainment === true,
+      role: launchRole,
+      admittedWrite: writeAdmission?.claudeWriteContainment ?? null,
       profile: handoff.profile ?? null,
       strategy,
       extensionPath
@@ -203,6 +209,8 @@ export async function supervisePreparedRun({
       stdio: ["ignore", "pipe", "pipe"]
     });
   } catch (error) {
+    // A launch that carries a cleanup (Claude's per-run srt settings file) releases it when nothing was spawned.
+    try { launch.cleanup?.(); } catch { /* the file lives in a Kairo-owned temp directory */ }
     if (error?.name !== "ProviderEnvPolicyError") throw error;
     // A refused environment spawns nothing: the run fails with the names-only reason, like any launch the adapter refuses.
     metadata = transitionRunState(metadata, RUN_STATES.FAILED, { error: error.message });
@@ -457,6 +465,12 @@ export async function supervisePreparedRun({
   });
 
   armIdleTimeout();
+
+  // The per-run settings file of a strict Claude launch is removed once the run has settled, whatever its outcome.
+  if (typeof launch.cleanup === "function") {
+    const release = () => { try { launch.cleanup(); } catch { /* the file lives in a Kairo-owned temp directory */ } };
+    completion.then(release, release);
+  }
 
   void serializeStateWrite(async () => {
     metadata = {

@@ -12,6 +12,7 @@
  * Separate from Bootstrap Analysis isolation (sandbox-exec).
  */
 import { consumeCodexWriteEvidence } from "./codex-write-containment.js";
+import { consumeClaudeWriteEvidence } from "./claude-write-containment.js";
 import { normalizePermissions } from "./run-permissions.js";
 
 export const WRITE_CONTAINMENT_STATUS = Object.freeze({
@@ -61,10 +62,19 @@ export const DELEGATED_WRITE_ADMISSION = Object.freeze({
     adapterId: "claude",
     status: WRITE_CONTAINMENT_STATUS.UNVERIFIED,
     verifiedEffective: false,
-    conditions: Object.freeze([]),
-    evidence: "no declared workspace-write floor on buildClaudeLaunch",
+    conditions: Object.freeze([
+      "fresh launch-time srt canary (macOS only, srt installed outside every granted path): in-cwd write succeeds; home, TMPDIR, parent-directory and ~/.claude settings writes denied; echo control",
+      "the receipt is single-use, cwd-bound and bound to the launch argv (everything except the task text)",
+      "under the strict floor: no force/yolo bypass, never --bare, never --permission-mode auto",
+      "floor weaker than Codex: ~/.claude, ~/.claude.json and /private/tmp stay writable (Claude needs them); only listed config and hook files are denied"
+    ]),
+    evidence:
+      "Static row stays unverified. Strict Claude runs the whole process under `srt --settings <0600 file>` with deny-default "
+      + "writes (workspace root, ~/.claude, ~/.claude.json, Claude's runtime directory) and a three-domain network allowlist. "
+      + "A no-model srt canary must pass at launch; the claudeWriteContainment record (schema 1, srt-whole-process) rides a "
+      + "single-use in-memory receipt that is never persisted. A live-model canary is a separate authorized step.",
     blockedReason:
-      "Claude has no verified_effective workspace write containment for the strict floor"
+      "Claude strict writes require a fresh srt whole-process canary receipt (srt installed, macOS); without one the run is refused (isolation_unavailable)"
   }),
   cursor: Object.freeze({
     adapterId: "cursor",
@@ -135,7 +145,9 @@ export function listDelegatedWriteAdmissionMatrix() {
 export function assertDelegatedWriteAdmission(agentId, {
   cwd = null,
   permissions = [],
-  writeContainment = null
+  writeContainment = null,
+  // The launch the receipt must be bound to: only Claude's receipt carries an argv binding (role tool set, model).
+  launch = null
 } = {}) {
   const entry = getDelegatedWriteAdmission(agentId);
   const normalized = normalizePermissions(permissions);
@@ -168,7 +180,10 @@ export function assertDelegatedWriteAdmission(agentId, {
 
   const codexVerified = entry.adapterId === "codex"
     && !normalized.includes("read-only") && consumeCodexWriteEvidence(writeContainment, cwd);
-  const isVerified = codexVerified || entry.status === WRITE_CONTAINMENT_STATUS.VERIFIED_EFFECTIVE
+  const claudeRecord = entry.adapterId === "claude" && !normalized.includes("read-only")
+    ? consumeClaudeWriteEvidence(writeContainment, cwd, { role: launch?.role ?? null, model: launch?.model ?? null })
+    : null;
+  const isVerified = codexVerified || claudeRecord !== null || entry.status === WRITE_CONTAINMENT_STATUS.VERIFIED_EFFECTIVE
     && entry.verifiedEffective === true;
 
   if (!isVerified) {
@@ -177,7 +192,8 @@ export function assertDelegatedWriteAdmission(agentId, {
         ?? `Strict verified-write floor denied "${entry.adapterId}" `
         + `(status=${entry.status}; source_declared is not verified_effective).`,
       {
-        code: "delegated_write_admission_denied",
+        // Claude: no receipt means isolation could not be verified, the same code every canary refusal carries.
+        code: entry.adapterId === "claude" ? "isolation_unavailable" : "delegated_write_admission_denied",
         details: {
           adapterId: entry.adapterId,
           status: entry.status,
@@ -191,6 +207,7 @@ export function assertDelegatedWriteAdmission(agentId, {
   return {
     ...entry,
     ...(codexVerified ? { root: writeContainment.root } : {}),
+    ...(claudeRecord ? { root: claudeRecord.root, claudeWriteContainment: claudeRecord } : {}),
     status: WRITE_CONTAINMENT_STATUS.VERIFIED_EFFECTIVE,
     launchKind: "authorized_write_verified",
     verifiedEffective: true
