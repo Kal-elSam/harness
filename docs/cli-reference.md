@@ -548,13 +548,22 @@ line (`Model catalog changed (claude): ...`) and the JSON gains `catalogReevalua
 (`pending`, `provider`, `changeCount`, `firstDetectedAt`, `updatedAt`, `added`, `removed`,
 `accessChanged`, `newerGenerationDetected`); without a notice the output is unchanged.
 
-`team catalog` without `--ack` is read-only. It prints launchable models, models listed but not
-launchable (access not verified), and candidates (hints: discovered, not routable), each
-with `existence`, `access`, `discoveryState` and `probePolicy` when set, then the last
-recorded diff and whether a re-evaluation notice is pending. `--json` emits `provider`,
-`snapshot`, `models`, `candidates`, `lastChange` and `pendingReevaluation`. Only the
-`claude` provider exists. A hint-only id appears under `candidates`, never in
-`team providers` or in routing.
+`team catalog` without `--ack` is read-only. It prints, as separate groups: launchable
+models, models listed but not launchable (access not verified), candidates (current
+hints: discovered, not routable), legacy hints (older generations than the newest
+documented one: valid history, not routable) and uncertain hints (ambiguous or malformed
+listing slugs: records with a `reason`, never candidates). Each model line carries
+`existence`, `access`, `discoveryState` and `probePolicy` when set; a `probePolicy=owner_consent`
+line (Fable) adds "owner consent required before any probe" even when access is `allowed`.
+Then it prints the last recorded diff and whether a re-evaluation notice is pending.
+`--json` emits `provider`, `snapshot`, `models`, `candidates`, `hints`, `lastChange` and
+`pendingReevaluation`; `hints` is `{current, legacy, uncertain}` (hint entries with
+`hintClass`; `uncertain` holds `{source, slug, fetchedAt, reason}` records) and `candidates`
+stays the union of `current` and `legacy`. `hints` is additive: snapshots written before it
+still load and display (a malformed hint-only id such as `claude-sonnet-35` reads as an
+uncertain record with reason `malformed_id`). Only the `claude` provider exists. A hint
+never grants access, aptitude or launchability, and a hint-only id appears under
+`candidates`/`hints`, never in `team providers` or in routing.
 
 `team catalog --ack` acknowledges the pending re-evaluation notice by its digest: it
 appends one ack line to the change log (`changes.jsonl`, append-only) and removes the
@@ -754,17 +763,184 @@ approved seat inadmissible, and they are handled as follows:
   `<model> replaces the approved <model> for this task` and never describes a replacement as "per
   the approved project team".
 
-Substitution paths that remain, none of which is described as the approved team: admission off (no
-samples or ledger), where the role-pool yield (`tier-band`) and `availability-fallback` still replace
-an unavailable or unentitled model, naming the replaced approved model and, for the fallback, saying
-whether the model used is the persisted fallback or that no persisted fallback exists; per-task
-`distribution` among admitted peers (rotation); the tier-band filter, the independent-review rule and
-the builder-provider rule, which replace the model before admission; and the temporary quota
-reroute above. This change does not block the tier-band, independent-review and distribution
-substitutions: they keep their behavior and their honest replacement text and await an owner ruling.
-Manual picks keep their own `assignmentSource` and text. Roles without an approved seat keep the
-previous route. `kairo` copies installed before this change do not carry it; it only affects the
-checkout that contains it until it is merged and installed.
+**Three decision classes.** A route that has an approved seat and resolves to a model, or that is a lasting-loss
+block, says which kind of decision it is in the additive `decisionClass` field, and the three are never merged. Other
+blocked routes (`no_independent_reviewer`, `independent_reviewer_unavailable_now` and any block with
+`reapprovalRequired: false`) carry no `decisionClass`, and neither does a route whose replacement cause cannot be
+named (`src/global/team/route-substitution.js`, `withRouteSubstitution`):
+
+1. `approved_composition`: the route uses the model the approved team names. A phase or manual route that lands on that same model is this class too.
+2. `task_dynamic_selection`: Kairo replaced the model for this task alone, inside a policy that was approved
+   beforehand. No human authorization is requested for an ordinary task, and the approved team is not changed.
+3. `structural_change_requires_reapproval`: the approved model was lost for good (the lasting-loss block above).
+   Nothing is substituted until the team is reapproved.
+
+A per-task replacement never changes the approved team silently: the stored team, the strategy and the model
+list stay as they are, and the next task starts again from the approved model. A need that falls outside the
+enabling policies below is an exception and asks for approval; it is never invented.
+
+**Which mechanism may replace the approved model, and under which policy.** Each replacement carries one
+additive `substitution` object (`schema: "kairo.route-substitution/v1"`; absent when the approved model is used):
+`{approvedModel{provider, modelId}, selectedModel{provider, modelId}, cause, class: "task_dynamic",
+enablingPolicy{id, summary}, scope{kind: "this_task", persisted: false, retryAfterMs?}, quality{basis, met}, reasonCode, evidence[]}`.
+The approved model, the selected model, the cause, the enabling policy and the temporal scope are therefore always
+recorded together. `substitution.approvedModel` is the authoritative record of the approved model. The route's `why` sentence
+(`<model> replaces the approved <model> for this task (<assignmentSource>)`) names it only for the rotation, tier-band,
+independent-review and admission replacements; a `phase` route (`delegates to <model> per the current quota phase`), a
+`manual` route (`keeps your manual pick`) and the live quota re-route and availability sentences (`re-routed from <model> to
+<model>`, `<model> is not currently entitled ... uses ...`) name the model that was current at that step, which after an
+earlier replacement is not necessarily the approved one; only the re-route notice of a rotation that left a pressured
+approved provider names the approved model itself.
+
+One route carries one record: the approved seat, the final model and the LAST cause. When two mechanisms moved the model
+(for example the approved model, then an independence move, then a quota reroute) the record names the approved seat and the
+final model with the last cause, and `also_applied` lists the causes the router tracks for an independence move; the
+intermediate models are not recorded (limitation: there is no `intermediate_hops` evidence row, because the router does not
+keep the chain of models it passed through).
+
+`quality` says what the router itself established about the replacement, never more. `basis` is
+`router_scored_qualified` (the router's own scorer qualified the replacement: `met: true`),
+`caller_pool_qualified` (the model came from a caller-supplied pool, fallback list or manual pick and the router
+trusts it without scoring it: `met: null`, unknown to the router and asserted by the caller) or `not_checked`
+(`met: null`). `met` is `true` only under the first basis. Role compatibility (`outside band`) is a tier-class gate,
+not a quality floor, so it never turns `met` true by itself. There is no `quality_floor` evidence row.
+`reasonCode` is a fixed vocabulary (the rejection codes above plus `capacity_rotation`, `outside_pool_band`,
+`approved_unavailable`, `quota_pressure`, `task_admission`, `quota_phase` and `manual_pick`); trace rows persist an
+unknown value as `unrecognized`.
+
+| `cause` | `enablingPolicy.id` | What may happen |
+| --- | --- | --- |
+| `independent_review` | `independent-review-contract` | A Reviewer that would share a provider with a Builder (the team-wide veto, contract inactive) or sits on a provider that wrote for the task (the per-task exclusion) moves to an eligible candidate. The candidate must pass every gate `rejections` reports (qualification, entitlement, automatic access, provider eligibility, band); only a wait for quota or a temporary entitlement limit may remain. The route is labelled `assignmentSource: "independent-review"`, also for a task-exclusion replacement. `evidence` lists the Builder providers, the excluded (task-author) providers and the mode, and a `review_contract` row (see *Task-level independence* below). When an independence rule removed the approved model, `independent_review` stays the cause even if a band yield, a capacity rotation or admission then picked among the independent candidates (the route keeps that mechanism's `assignmentSource`); the mechanism is recorded in an `also_applied` evidence row. |
+| `tier_band` | `tier-band-efficiency` | An approved model that is outside the role's compatibility band (for example a frontier model on a labor role, or one whose capability is unverified) or outside the supplied pool yields to the best eligible peer inside it, with or without admission; when admission itself moves the model the cause is `admission`, `quota_reroute` or `availability_fallback` instead (by the approved model's rejection code), and a yield that an independence rule caused is `independent_review`. A member that is not entitled or not executable never replaces it; the approved model then stays. `evidence` carries the price band of both models (`price_band`); `quality` states whether the router scored the replacement. |
+| `distribution_rotation` | `capacity-rotation` | Per-task rotation among admitted, eligible, qualified peers, by remaining quota and reset pace. An ineligible, unentitled, exhausted or pressured candidate is never a rotation target. `evidence` lists the rotation candidates and the observed quota windows of both providers. A rotation that lands on the approved model records nothing. |
+| `availability_fallback` | `availability-fallback` | The approved model is temporarily unavailable or not entitled now; a qualified, entitled, executable alternative serves this task. `scope.retryAfterMs` is set when a temporary limit reported one. |
+| `quota_reroute` | `quota-reroute` | Quota pressure or exhaustion on the approved provider: the live reroute, the designed admission reroute for a temporary cause, and a rotation that left a pressured approved provider. `evidence` carries the observed quota windows. |
+| `admission` | `task-admission` | Task admission chose another admitted candidate for a cause that is neither quota nor availability. |
+| `quota_phase` | `quota-phase-plan` | The approved strategy's current quota phase plans a model other than the approved one and it is admitted, entitled and executable (`assignmentSource: "phase"`). `evidence` carries the phase window (`phase_plan`) and the observed quota windows. A phase that plans the approved model itself is `approved_composition` with no record. |
+| `manual_pick` | `manual-pick` | A manual host pick pins the role to a model other than the approved one for this task (`assignmentSource: "manual"`); admission can still move it for quota. `evidence` names the pick (`manual_pick`). A pick equal to the approved model is `approved_composition` with no record. |
+
+**Task-level independence.** The independent-review guarantee is per task, not per team: the Reviewer must be independent
+of the providers that actually wrote the artifact under review, not necessarily of the Builder assigned to the team. A
+replacement for `independent_review` carries the fields below in the `review_contract` evidence row and, identically,
+in an additive `independence` block on the substitution record (persisted on trace rows after strict validation). Three
+layers are kept apart and never merged into one boolean: **authorship independence** (`taskIndependent`, `independenceBasis`,
+`independenceStatus`), **team independence** (`teamIndependent`) and **certification** (`certification`). Only the third says the
+review may be declared independent and approved.
+
+| Field | Meaning |
+| --- | --- |
+| `taskIndependent` | `true`: the effective task authors are recorded and none shares the Reviewer's provider. `false`: the Reviewer's provider is among them. `null`: the authors are unknown or only partly identified (never `true` without evidence). |
+| `teamIndependent` | `true`: the Reviewer's provider differs from every Builder provider of the team. `false`: it shares a provider with a team Builder. `null`: no Builder provider is known. |
+| `independenceBasis` | The evidence used: `task_authors_recorded`, `task_authors_incomplete` (a writer's provider was not identified), `task_authors_unknown` (no recorded author), `reviewer_not_qualified` (see below) or `no_independence_input`. |
+| `independenceStatus` | `verified` (authors recorded, no overlap, the Reviewer is not known to be unqualified), `unverified` (authors unknown or incomplete, or the Reviewer is not established as qualified) or `violated` (the Reviewer's provider is among the authors; the router never selects such a Reviewer, so this appears only on a record built directly). `verified` is authorship only. |
+| `certification` | `{certified, certificationBasis}`. `certified` is `true` only when `independenceStatus` is `verified` AND the Reviewer's aptitude (`qualification.aptitude`) is `QUALIFIED` AND its identity (`qualification.identity`) is `confirmed`. Otherwise `certified` is `false` and `certificationBasis` names the first missing layer, in this order: `authorship_not_verified`, `aptitude_pending`, `aptitude_not_qualified`, `aptitude_unevaluated` (no aptitude record), `identity_failed`, `identity_unevaluated`, `qualification_not_established`; `authorship_aptitude_identity_verified` is the basis of a certified review. |
+
+The two axes are never one boolean. A Reviewer that shares a provider with the team Builder but with no effective author of
+the task is allowed when it passes every gate, and is recorded as `teamIndependent: false`, `taskIndependent: true`,
+`independenceStatus: verified`. A Reviewer that shares a provider with any effective author of the task is never selected for
+the mandatory independent review: the router uses another eligible, qualified candidate or blocks with
+`no_independent_reviewer` and its remedy. Several authors exclude all of their providers (the exclusion list is the set of
+providers that wrote for the task). Unknown authors never certify an independent review: the route may still resolve, but the
+record says `independenceStatus: "unverified"`, `taskIndependent: null`, and the route carries no `independence` label.
+`independenceStatus: "verified"` is a statement about authorship only, so a verified review is not yet a certified one. The route never certifies the Reviewer's identity (the served
+model is confirmed at launch: `qualification.identity` is `unevaluated`, or `failed` when a supplied identity gate failed) and never
+treats an absent aptitude record as a pass: an explicit `PENDING` or `NOT_QUALIFIED` aptitude state, a failed identity gate or a model
+the router neither scored nor received from the caller make the status `unverified` with basis `reviewer_not_qualified`. A
+candidate without capability evidence (`capability_unverified`, `not_in_qualified_set`) is rejected and never selected; a
+caller-supplied pool member is trusted for routing and reported as such in `qualification.basis` and `quality`.
+
+**Production routes show `certified: false` today.** The route reads an aptitude record only for the approved seat (a
+replacement never carries one) because aptitude persistence is not wired to the production pools, and the identity gate is
+unevaluated at route time (the served model is confirmed per launch). So every route built by the router reports
+`qualification.aptitude: "none"` and `qualification.identity: "unevaluated"`, `certification: {certified: false,
+certificationBasis: "aptitude_unevaluated"}` (or `authorship_not_verified` when the authors are not verified) and the legacy `independent: false`,
+even when authorship is `verified`. `certified: true` appears only on a record whose eligibility view carries a `QUALIFIED`
+aptitude and a confirmed identity gate. No consumer may treat `independenceStatus: "verified"` alone as an approved review.
+Authors are real provider ids only: null, empty and non-string entries of the exclusion list are not authors (a list of
+only such entries is "no recorded author", never `verified`), and the unidentified-writer count is a finite number or a
+numeric string (anything else counts as none, exactly as the callers pass it).
+
+A route that keeps the approved Reviewer (no replacement) is `approved_composition` and carries no `independence` block:
+that is neither a claim nor a denial of independence, and a consumer must not read the absence of the block as independence.
+
+What is not guaranteed: the authors are the providers recorded as having written for the task (the linked task's launch and
+trace rows, read by the authorship reader). A write the ledger did not record is not an author, so `verified` is only as
+complete as that record; writers whose provider is unknown downgrade the status to `unverified` rather than pass it. A
+project that wants a stricter rule applies it through the same exclusion input: listing the Builder providers next to the
+task authors excludes them as well (and then `teamIndependent` is `true` too), and a stricter policy can never lower the task
+minimum, because the exclusions are only ever added to it. There is no separate policy field: the contract-inactive team-wide
+Builder-provider veto is the existing strict mode, and with an exclusion list it applies together with the per-task
+exclusion (neither weakens the other). With several eligible, qualified, task-independent candidates the router keeps its
+existing soft preference for a provider outside the Builder providers (`teamIndependent: true`) when the contract is
+active; it is a composition preference, never a global veto, and it does not override the cost or aptitude ordering.
+Both the core service route and `team route` pass the authorship reader's count of writers whose provider could not be
+identified to the router, so the two paths give the same answer: with unidentified writers the record is `unverified`
+(`independenceBasis: "task_authors_incomplete"`, `taskIndependent: null`) while the recorded authors are still excluded.
+
+The legacy `review_contract` fields stay for current consumers with a documented, narrower meaning: `independent` is
+`true` exactly when `certification.certified` is `true` (verified authorship, `QUALIFIED` aptitude and confirmed identity), so
+it is `false` on every route built today and never claims more than the record proves. It is not authorship-only (read
+`independenceStatus` for that) and it does **not** imply team independence (read `teamIndependent`). No consumer in this
+repository reads it outside tests (the host plugin's plan display reads only an `independence` field of a plan row and the `Not provider-independent:` text of `why`, never `review_contract`). `independentOfTaskAuthors` equals `taskIndependent` and
+`outsideBuilderProviders` equals `teamIndependent` (both `null` when unknown). `eligible: true` states only that the
+selected model passed the router's candidate gates; qualification detail is in the additive `qualification` object
+`{basis, aptitude, identity}`. The route-level `independence: "independent"` label is unchanged and legacy: it is set only
+by the contract-inactive Builder-provider veto and states team independence (the selected provider is outside every Builder
+provider); it is never set under the active contract and is not a task-level claim, so read the substitution's
+`independence` block for the task-level guarantee.
+
+Every substitution records the approved model, the selected model, the cause, the enabling policy and the temporal
+scope. A per-task substitution never modifies the approved team silently. When no candidate satisfies the contract
+the route is a blocking state with an explicit reason and remedy, never an invented exception.
+
+**Labelling difference from the previous behavior on the inactive-contract path.** With the contract inactive, a task or provider-exclusion
+replacement of a Reviewer now carries `assignmentSource: "independent-review"` (it was labelled `tier-band` before), and a Reviewer
+route that finds no eligible, qualified candidate outside the excluded providers gains `blockedReason: "no_independent_reviewer"`
+with its `remedy`. The decision, provider and model are unchanged; only the label and the explanatory fields differ. Also,
+`blockedAssignment.model` now carries the full catalog fields of the model (not only its identity).
+
+**No eligible reviewer blocks the flow.** When the independent-review rule finds no candidate outside the Builder
+provider that is eligible and qualified (not entitled, unverified access, provider unavailable, unqualified, or only
+Builder-provider models exist), the route is `WAIT_FOR_PROJECT_TEAM` with `blockedReason: "no_independent_reviewer"`,
+`reapprovalRequired: false` (it is not a team change), `approvedModel` and an explicit `remedy`: "no qualified
+reviewer outside the Builder provider is eligible: verify access or qualify a reviewer on another provider; the
+review-requiring flow is blocked." The same text ends `why`. No exception is invented and nothing is substituted.
+A manual-access Reviewer follows the same rule: when the only candidate outside the Builder provider has manual
+access (not executable by Kairo), the flow blocks with `no_independent_reviewer` instead of returning
+`MANUAL_HANDOFF` to a model that does not qualify.
+
+**An outside reviewer that exists but cannot run now** is a different state. When a qualified candidate outside the
+Builder provider (and outside every provider that wrote for the task) exists and is held back only by exhausted
+quota or a temporary entitlement limit, the route stays the legacy `WAIT_FOR_PROJECT_TEAM` (same decision, same
+`why`) and adds `blockedReason: "independent_reviewer_unavailable_now"`, `reapprovalRequired: false`, a `remedy`
+("wait until the quota window or limit resets, or qualify a reviewer on another provider; ..."), `retryAfterMs`
+when a temporary limit reported one and `retryAt` (absolute ISO time of the earliest known quota reset) when a reset
+is known. A reviewer that is absent keeps `no_independent_reviewer`.
+
+An independent-review replacement whose entitlement is `unverified` (no probe or a stale one) is not launchable: it follows
+the same 'must pass every gate' rule as every other replacement, so a route that returned such a replacement before this
+contract now ends in `WAIT_FOR_PROJECT_TEAM` with `blockedReason: "no_independent_reviewer"`. That is a launchability change,
+not a team change; re-probe with `kairo team verify-access --refresh` or qualify a reviewer on another provider.
+
+If building the substitution record throws, the route is unchanged, `substitution` and `decisionClass` are absent
+and `substitutionUnavailable: {code: "substitution_record_failed"}` is set (like `eligibilityUnavailable`).
+
+The effective launch view reads a route's `substitution` when the launcher records it (`routeSubstitution` on a trace
+payload, rebuilt from explicit fields and kept on the row): the launch record then reports
+`requested.reassignment` with `provenance: "route_declared"`, `from` the approved model and `reasonCode` the cause,
+only when the launch ran the model the route selected. The persisted record is validated: `reasonCode` and
+`enablingPolicy.id` are fixed vocabularies (`unrecognized` otherwise), `provider` must be a plain provider id,
+`modelId` a plain model id (letters, digits, `._:/-`, at most 128 characters) free of credential-like text, free text
+and evidence are never kept, and a record whose approved and selected models are the same is dropped whole.
+Today the one core caller that passes the record is the conversation service (`executePlan`, a launch routed by
+`team route` logic): it passes `route.substitution` as `routeSubstitution`. `team exec` takes its provider and model
+from the caller and builds no route record of its own, and the host plugin's hook does not pass `routeSubstitution`
+(that wiring belongs to the plugin, outside the core); until it does, hook-recorded launches carry no
+`route_declared` reassignment.
+
+This applies to a checkout that contains it; installed `kairo` copies do not carry it until it is merged and
+installed. The global Builder-on-Claude veto and the Default Team are unchanged. Roles without an approved seat
+keep the previous route.
 
 **Eligibility views.** A routed result, and a reapproval block, carry an additive `eligibility`
 object (`schema: "kairo.eligibility/v1"`) for the model the route names (the approved model on a
@@ -1249,12 +1425,20 @@ started by the same launch boundary.
 - Pinned binaries: `srt` (its script) and `claude` are resolved once, by realpath, bound
   in the launch digest, and the launch runs exactly those paths (no new `PATH` lookup,
   and the canary's `claude --version` uses the pinned path too).
+- Trusted executable paths: `node`, `srt` and `claude` each must pass one rule set at the
+  canary and again at launch: every component from `/` to the file (and every symlink on the
+  way) is owned by the current user or root, not world-writable (a sticky `1777` ancestor
+  such as `/tmp` is refused too), not group-writable except root's own group on a root-owned
+  component (macOS `staff` and `admin` include other local users), and the file is a regular,
+  executable, non-setuid, non-setgid file. A failure is `isolation_unavailable` naming the
+  component, mode, owner and group. The result is the in-memory additive record field
+  `pathTrust` (schema stays 2). Credentials, the global install and the sandbox policy are
+  untouched (`docs/delegated-execution-containment.md`, "Trusted executable paths").
 - Absolute `node`: `srt` is a node script and is never run through its
   `#!/usr/bin/env node` shebang. The launch runs the running executable
   (`process.execPath`, realpath; no `PATH` lookup, nothing downloaded) on the pinned `srt`
   script, for the canary and the real launch. It must be an executable outside every
-  writable grant; neither the file nor its parent directory may be world-writable
-  (group-writable is allowed); its `--version` stdout must be exactly one line `vX.Y.Z`
+  writable grant with a trusted path (the rule set above); its `--version` stdout must be exactly one line `vX.Y.Z`
   (one trailing newline allowed) at `v22.12.0` or later (the `engines.node` of the pinned
   `srt`); and when it is the default `process.execPath`, `process.release.name` must be
   `node` and `--version` must equal `process.version` (a Bun or Electron host is refused).
@@ -2263,11 +2447,17 @@ record. It has four identities that are never merged:
   requested and `resolvedAliasVersion` records the version the process reported for it, or
   `null`. `reassignment` is `null` or `{from, to, reasonCode, tier, provenance}` with
   `reasonCode` one of `pacing_downgrade`, `provider_handover_exhausted`,
-  `provider_handover_error`, `explicit_model_overrode` and `provenance` one of
+  `provider_handover_error`, `explicit_model_overrode` (declared or inferred) or, for a
+  `route_declared` reassignment, the route substitution's `cause` (`independent_review`,
+  `tier_band`, `distribution_rotation`, `availability_fallback`, `quota_reroute`,
+  `admission`, `quota_phase`, `manual_pick`), and `provenance` one of
   `hook_declared` (the launcher declared it), `inferred_from_trace` (the core inferred it from
   the trace row: for example a recommended opus family model, the `sonnet` alias requested and
-  the Claude tier CONSERVE or CRITICAL at launch) or `core_recorded` (the core wrote a
-  `team exec` capacity switch itself). A difference the core cannot explain stays `null`.
+  the Claude tier CONSERVE or CRITICAL at launch), `core_recorded` (the core wrote a
+  `team exec` capacity switch itself) or `route_declared` (the route itself declared a per-task
+  `kairo.route-substitution/v1` replacement and the launch ran the model it selected; the
+  conversation service passes it today, the host plugin does not). A difference the core cannot
+  explain stays `null`.
 - `reported`: `{ids, sources}`, the models the launched process reported about itself.
   For host subagents the only source is `message` (the `message.model` of the subagent
   transcript); an id read from the ledger without a recorded source has source `unspecified`.
@@ -2513,7 +2703,7 @@ qualifies under the shared scorer; no score is relaxed, and when none qualifies
 the decision is `WAIT_FOR_INDEPENDENT_REVIEW`. An unlinked Reviewer prefers a
 provider outside the Builder providers while a candidate remains, otherwise its pool
 stays open; it is neither denied nor credited, and its route carries no
-`independence` field. The router's `admissionActive` input is supplied only by those
+`independence` field. A replacement made for a Reviewer under the active contract records its independence per task (*Task-level independence* in the route section): verified only with recorded task authors, never from the Builder providers alone. The router's `admissionActive` input is supplied only by those
 core callers from the one admission reader, never by a prompt, option or Agent input.
 
 A split team approved under an active contract stays registered after `team

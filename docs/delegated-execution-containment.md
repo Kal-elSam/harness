@@ -261,6 +261,24 @@ descriptor is not available on macOS. It is exactly why untrusted writability of
 matters: the window is only open to a principal that can already write the binary or a
 directory above it, which the trusted-path rule set excludes for all three executables.
 
+Residuals of the trusted-path rule set (reported by the independent verifier; none is closed by
+this change and none exists on the real paths of the verified host):
+
+- macOS ACLs and extended attributes are NOT checked. The rule set reads only the mode bits, so a
+  write ACL entry on a component would be invisible to it.
+- A same-uid attacker is out of scope. A component owned by the current user with a mode such as
+  `0755` passes by design: the principal that owns the directory can already write it.
+- Only the pinned `srt` `cli.js` is walked. The sibling `dist/*.js` files and the `node_modules`
+  that node loads when it executes the script are not walked or hashed.
+- The group-write exception (gid 0 on a uid 0 component) assumes that the `wheel` group contains
+  only root. That holds on the verified host and is not checked at runtime.
+- Network filesystems with uid mapping are unverified: the uid and mode bits seen by `lstat` may
+  not describe who can write on the server.
+- The check-or-hash-then-exec-by-path TOCTOU window described above is unchanged.
+
+Credentials, the global install and the sandbox policy (the `srt` settings) are untouched by
+these residuals and by the rule set itself.
+
 Pinned: `@anthropic-ai/sandbox-runtime@0.0.82` (npm, Apache-2.0, published 2026-11-10; source
 tag `v0.0.82` at commit `f7a0f19fd3b4437bcf808f9c18c1f73e9f1a9889` of
 `github.com/anthropics/sandbox-runtime`, the commit the npm SLSA provenance names). Verified at
