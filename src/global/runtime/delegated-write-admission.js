@@ -71,7 +71,7 @@ export const DELEGATED_WRITE_ADMISSION = Object.freeze({
     evidence:
       "Static row stays unverified. Strict Claude runs the whole process under `srt --settings <0600 file>` with deny-default "
       + "writes (workspace root, ~/.claude, ~/.claude.json, Claude's runtime directory) and a three-domain network allowlist. "
-      + "A no-model srt canary must pass at launch; the claudeWriteContainment record (schema 1, srt-whole-process) rides a "
+      + "A no-model srt canary must pass at launch; the claudeWriteContainment record (schema 2, srt-whole-process, with the node identity nodePath, nodeVersion and nodeSha256) rides a "
       + "single-use in-memory receipt that is never persisted. A live-model canary is a separate authorized step.",
     blockedReason:
       "Claude strict writes require a fresh srt whole-process canary receipt (srt installed, macOS); without one the run is refused (isolation_unavailable)"

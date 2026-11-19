@@ -10,6 +10,7 @@ import {
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
 import * as containment from "../src/global/runtime/claude-write-containment.js";
 import * as harnessPaths from "../src/global/paths.js";
 import claude, { buildClaudeLaunch, preflightClaude } from "../src/global/runtime/execution-adapters/claude.js";
@@ -41,12 +42,16 @@ function world(overrides = {}) {
   writeFileSync(join(home, ".claude.json"), "{}");
   const srtPath = join(bin, "srt");
   const claudePath = join(bin, "claude");
+  // The absolute node the launch must run srt with. Distinct bytes per world so the integrity identity is observable.
+  const nodePath = join(bin, "node");
   for (const file of [srtPath, claudePath]) {
     writeFileSync(file, "#!/bin/sh\nexit 0\n");
     chmodSync(file, 0o755);
   }
+  writeFileSync(nodePath, `#!/bin/sh\n# fake node ${base}\nexit 0\n`);
+  chmodSync(nodePath, 0o755);
   const calls = [];
-  const state = { allowOutside: null, leakAnyway: null, forceOutcome: {}, skipCwdCreate: false, echo: "kairo-control-ok", srtVersion: "0.0.83", claudeVersion: "2.1.328 (Claude Code)", ...overrides };
+  const state = { allowOutside: null, leakAnyway: null, forceOutcome: {}, skipCwdCreate: false, echo: "kairo-control-ok", srtVersion: "0.0.83", claudeVersion: "2.1.328 (Claude Code)", nodeVersion: "v22.23.0", nodeStdout: null, nodeReal: null, ...overrides };
   const profile = () => JSON.parse(readFileSync(calls.at(-1).args[1], "utf8"));
   const allowed = (path, settings) => {
     const fs = settings.filesystem;
@@ -56,8 +61,20 @@ function world(overrides = {}) {
       : inside(pattern));
     return fs.allowWrite.some(inside) && !fs.denyWrite.some(globMatch);
   };
-  const simulate = (command, args) => {
-    calls.push({ command, args });
+  // srt is a node script: the launch runs `<absolute node> <srt script> <srt args>`. The fake records an srt invocation as
+  // {command: <srt script>, args: <srt args>, node: <the node that ran it>} so the srt assertions stay about srt; the `node --version`
+  // probe is recorded as {command: <node>, args: ["--version"]}.
+  const simulate = (rawCommand, rawArgs) => {
+    const nodeReal = state.nodeReal ?? realpathSync(nodePath);
+    if (rawCommand === nodeReal && rawArgs.length === 1 && rawArgs[0] === "--version") {
+      calls.push({ command: rawCommand, args: rawArgs });
+      return { status: 0, stdout: state.nodeStdout ?? `${state.nodeVersion}\n` };
+    }
+    if (rawCommand === "node") { calls.push({ command: rawCommand, args: rawArgs }); return { status: 127, stdout: "" }; }
+    const viaNode = rawCommand === nodeReal ? rawCommand : null;
+    const command = viaNode ? rawArgs[0] : rawCommand;
+    const args = viaNode ? rawArgs.slice(1) : rawArgs;
+    calls.push(viaNode ? { command, args, node: viaNode } : { command, args });
     if (command === claudePath || command.endsWith("/claude")) return { status: 0, stdout: `${state.claudeVersion}\n` };
     if (command === "claude") return { status: 127, stdout: "" };
     if (args[0] === "--version") return { status: 0, stdout: `${state.srtVersion}\n` };
@@ -81,12 +98,12 @@ function world(overrides = {}) {
     return { status: 0, stdout: `kairo-write-probe:${JSON.stringify(out)}\n` };
   };
   const deps = {
-    platform: "darwin", homeDir: home, claudeTempDir: claudeTemp, tempDir: tempDirectory, srtPath, claudePath,
+    platform: "darwin", homeDir: home, claudeTempDir: claudeTemp, tempDir: tempDirectory, srtPath, claudePath, nodePath,
     env: { PATH: bin }, run: async (command, args) => simulate(command, args)
   };
   // What buildClaudeLaunch needs to rebuild the same profile; the launch environment itself stays the caller's (process.env).
   const launchDeps = { homeDir: home, claudeTempDir: claudeTemp };
-  return { base, root, home, claudeTemp, tempDirectory, bin, srtPath, claudePath, calls, state, simulate, deps, launchDeps, profile };
+  return { base, root, home, claudeTemp, tempDirectory, bin, srtPath, claudePath, nodePath, calls, state, simulate, deps, launchDeps, profile };
 }
 
 const leftovers = (w) => [w.root, w.home, join(w.home, ".claude"), w.claudeTemp, w.tempDirectory, dirname(w.root)]
@@ -161,7 +178,7 @@ test("canary: proves in-cwd write, denied outside writes and the echo control, t
   assert.equal(Object.isFrozen(receipt), true);
   assert.equal(Object.isFrozen(record), true);
   assert.equal(Object.isFrozen(record.canary), true);
-  assert.equal(record.schema, 1);
+  assert.equal(record.schema, 2);
   assert.equal(record.mechanism, "srt-whole-process");
   assert.equal(record.srtVersion, "0.0.83");
   assert.equal(record.claudeVersion, "2.1.328");
@@ -190,6 +207,7 @@ test("canary: a location inside Claude's own runtime directory is recorded as gr
   assert.equal(receipt.claudeWriteContainment.canary.parent, "denied:EPERM");
 });
 
+const isNodeProbe = (command, args) => command.endsWith("/node") && args.length === 1 && args[0] === "--version";
 const refusals = {
   "srt is absent": (w) => ({ srtPath: undefined, env: { PATH: join(w.base, "empty-bin") } }),
   "claude is absent": (w) => ({ claudePath: undefined, env: { PATH: join(w.base, "empty-bin") } }),
@@ -240,9 +258,10 @@ const refusals = {
   "the claude version is too old": (w) => { w.state.claudeVersion = "2.1.258 (Claude Code)"; return {}; },
   "claude --version is unknown output": (w) => { w.state.claudeVersion = "hello"; return {}; },
   "srt --version is unknown output": (w) => { w.state.srtVersion = "banner"; return {}; },
-  "the probe fails to run": () => ({ run: async () => ({ status: 1, stdout: "" }) }),
-  "the probe times out": () => ({ run: async () => ({ error: { code: "ETIMEDOUT" }, status: null, stdout: "" }) }),
-  "the probe is killed by a signal": () => ({ run: async () => ({ status: null, signal: "SIGTERM", stdout: "" }) }),
+  // Every srt run fails; the `node --version` probe that precedes srt answers normally so the refusal is the srt one.
+  "the probe fails to run": (w) => ({ run: async (command, args) => (isNodeProbe(command, args) ? w.simulate(command, args) : { status: 1, stdout: "" }) }),
+  "the probe times out": (w) => ({ run: async (command, args) => (isNodeProbe(command, args) ? w.simulate(command, args) : { error: { code: "ETIMEDOUT" }, status: null, stdout: "" }) }),
+  "the probe is killed by a signal": (w) => ({ run: async (command, args) => (isNodeProbe(command, args) ? w.simulate(command, args) : { status: null, signal: "SIGTERM", stdout: "" }) }),
   "the probe prints nothing": (w) => ({ run: async (command, args) => (args.includes("-e") ? { status: 0, stdout: "" } : w.simulate(command, args)) }),
   "~/.claude does not exist": (w) => { rmSync(join(w.home, ".claude"), { recursive: true }); return {}; }
 };
@@ -291,11 +310,11 @@ for (const [name, mutate] of Object.entries(refusals)) {
   });
 }
 
-test("canary never starts a model: only srt (version and settings runs) and claude --version are launched", async () => {
+test("canary never starts a model: only srt (version and settings runs, through node) and the claude and node --version probes are launched", async () => {
   const w = world();
   await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps });
   for (const call of w.calls) {
-    if (call.command === w.claudePath) assert.deepEqual(call.args, ["--version"]);
+    if (call.command === w.claudePath || call.command === realpathSync(w.nodePath)) assert.deepEqual(call.args, ["--version"]);
     else {
       assert.equal(call.command, realpathSync(w.srtPath));
       assert.ok(call.args[0] === "--version" || (call.args[0] === "--settings" && call.args[2] === "--"));
@@ -357,7 +376,7 @@ test("receipt: bound to the launch argv (role tool set and model); a different a
     assert.equal(containment.consumeClaudeWriteEvidence(receipt, w.root, mismatch), null, JSON.stringify(mismatch));
   }
   const withModel = await receiptFor(w, { model: "claude-opus-5" });
-  assert.equal(containment.consumeClaudeWriteEvidence(withModel, w.root, { role: "Builder", model: "claude-opus-5" })?.schema, 1);
+  assert.equal(containment.consumeClaudeWriteEvidence(withModel, w.root, { role: "Builder", model: "claude-opus-5" })?.schema, 2);
 });
 
 test("receipt: expires", async (t) => {
@@ -370,7 +389,7 @@ test("receipt: expires", async (t) => {
 
 // ------------------------------------------------------------------------------------------------------------ the launch argv
 
-function flagsOf(args) { return args.slice(4); }
+function flagsOf(args) { return args.slice(5); }
 
 test("strict argv: restricted, strict-mcp-config, acceptEdits, no prompts; never --bare, auto or a bypass", () => {
   for (const role of ["Builder", "Debugger (fix)", "Test Runner", null, "Weird Role"]) {
@@ -407,18 +426,19 @@ async function admitted(w, role = "Builder", model = null) {
   return containment.consumeClaudeWriteEvidence(receipt, w.root, { role, model });
 }
 
-test("prepareClaudeStrictLaunch: srt --settings <0600 file> -- claude <strict argv>, cwd canonical, cleanup removes the file", async () => {
+test("prepareClaudeStrictLaunch: <node> <srt script> --settings <0600 file> -- claude <strict argv>, cwd canonical, cleanup removes the file", async () => {
   const w = world();
   const record = await admitted(w, "Debugger (fix)", "claude-sonnet-5-5");
   const launch = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Debugger (fix)", model: "claude-sonnet-5-5", admitted: record, ...w.deps });
-  assert.equal(launch.command, realpathSync(w.srtPath));
-  assert.deepEqual(launch.args.slice(0, 1), ["--settings"]);
-  assert.equal(launch.args[2], "--");
-  assert.equal(launch.args[3], record.claudePath, "the launch runs the pinned claude realpath, never a PATH lookup");
-  assert.equal(launch.command, record.srtPath);
+  assert.equal(launch.command, record.nodePath, "the launch runs the pinned absolute node");
+  assert.equal(launch.args[0], realpathSync(w.srtPath), "...on the pinned srt script");
+  assert.deepEqual(launch.args.slice(1, 2), ["--settings"]);
+  assert.equal(launch.args[3], "--");
+  assert.equal(launch.args[4], record.claudePath, "the launch runs the pinned claude realpath, never a PATH lookup");
+  assert.equal(launch.args[0], record.srtPath);
   assert.deepEqual(flagsOf([...launch.args]), [...containment.buildClaudeStrictArgs({ role: "Debugger (fix)", model: "claude-sonnet-5-5" })]);
   assert.equal(launch.cwd, w.root);
-  const file = launch.args[1];
+  const file = launch.args[2];
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.equal(file.startsWith(`${w.root}/`), false);
   assert.equal(containment.buildClaudeSrtSettings({ cwd: w.root, ...w.deps }).digest, record.settingsDigest);
@@ -452,7 +472,8 @@ test("adapter strict launch: srt command, strict argv, task last, provider-polic
   const record = await admitted(w, "Builder", "m");
   const env = { PATH: "/usr/bin", HOME: w.home, ANTHROPIC_API_KEY: "sk-ant-leak", GH_TOKEN: "ghp_leak", AWS_SECRET_ACCESS_KEY: "aws-leak" };
   const launch = buildClaudeLaunch({ task: "Implement", cwd: w.root, model: "m", role: "Builder", requireVerifiedWriteContainment: true, admittedWrite: record, env, containmentDeps: w.launchDeps });
-  assert.equal(launch.command, realpathSync(w.srtPath));
+  assert.equal(launch.command, record.nodePath);
+  assert.equal(launch.args[0], record.srtPath);
   assert.equal(launch.args.at(-1), "Implement");
   assert.equal(launch.args.at(-2), "--", "the end-of-options terminator precedes the task");
   assert.deepEqual(flagsOf(launch.args.slice(0, -2)), [...containment.buildClaudeStrictArgs({ role: "Builder", model: "m" })]);
@@ -590,21 +611,22 @@ test("startRun routes Claude through preflight and the receipt; the detached sup
       spawnImpl: (command, args, options) => {
         assert.equal(adapter.counters.checks, 2, "the supervisor re-ran the canary right before the spawn");
         spawned = { command, args, env: options.env, cwd: options.cwd };
-        assert.equal(existsSync(args[1]), true, "the settings file exists while the child runs");
+        assert.equal(existsSync(args[2]), true, "the settings file exists while the child runs");
         return fakeChild();
       } });
     assert.equal(metadata.state, "completed");
-    assert.equal(spawned.command, realpathSync(w.srtPath));
-    assert.equal(spawned.args[0], "--settings");
-    assert.equal(spawned.args[2], "--");
-    assert.equal(spawned.args[3], realpathSync(w.claudePath));
+    assert.equal(spawned.command, realpathSync(w.nodePath), "the supervisor spawns the pinned absolute node");
+    assert.equal(spawned.args[0], realpathSync(w.srtPath), "running the pinned srt script");
+    assert.equal(spawned.args[1], "--settings");
+    assert.equal(spawned.args[3], "--");
+    assert.equal(spawned.args[4], realpathSync(w.claudePath));
     assert.equal(spawned.args.at(-2), "--");
     assert.equal(spawned.args.at(-1), "Implement the change");
     assert.ok(spawned.args.includes("Bash"), "Debugger gets Bash inside srt");
     assert.equal(spawned.args.includes("--bare"), false);
     assert.equal(spawned.cwd, w.root);
     for (const key of ["ANTHROPIC_API_KEY", "GH_TOKEN"]) assert.equal(key in spawned.env, false, key);
-    assert.equal(existsSync(spawned.args[1]), false, "the settings file is removed after the run");
+    assert.equal(existsSync(spawned.args[2]), false, "the settings file is removed after the run");
     assert.equal((await readRunState(homeDir, run.runId)).state, "completed");
     // A run whose supervisor-time check fails is failed and never spawned.
     const denied = await startRun({ homeDir, cwd: w.root, agentId: "claude", task: "t", wait: false, requireVerifiedWriteContainment: true,
@@ -756,8 +778,9 @@ test("a symlinked binary is pinned by its realpath, and that realpath is what th
   process.env.PATH = "";
   try {
     const launch = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.launchDeps });
-    assert.equal(launch.command, record.srtPath);
-    assert.equal(launch.args[3], record.claudePath);
+    assert.equal(launch.command, record.nodePath);
+    assert.equal(launch.args[0], record.srtPath);
+    assert.equal(launch.args[4], record.claudePath);
     launch.cleanup();
   } finally { process.env.PATH = previous; }
 });
@@ -859,7 +882,7 @@ test("a spawn failure removes the per-run settings file and directory", async ()
     resolveAdapterImpl: () => adapter, forkDetachedSupervisorImpl: () => 42 });
   let settingsFile;
   await assert.rejects(() => supervisePreparedRun({ homeDir, runId: run.runId, resolveAdapterImpl: () => adapter,
-    spawnImpl: (_command, args) => { settingsFile = args[1]; assert.equal(existsSync(settingsFile), true); throw new Error("spawn exploded"); } }), /spawn exploded/);
+    spawnImpl: (_command, args) => { settingsFile = args[2]; assert.equal(existsSync(settingsFile), true); throw new Error("spawn exploded"); } }), /spawn exploded/);
   assert.ok(settingsFile);
   assert.equal(existsSync(settingsFile), false);
   assert.equal(existsSync(dirname(settingsFile)), false);
@@ -869,7 +892,7 @@ test("a spawn failure removes the per-run settings file and directory", async ()
 
 // A fake Kairo-owned install: <toolsDir>/<version>/{install-manifest.json, package-lock.json, node_modules/.bin/srt -> package cli.js}.
 const FAKE_PIN = Object.freeze({ version: "9.9.9", integrity: "sha512-FAKEFAKEFAKE" });
-function pinnedInstall(w, { pin = FAKE_PIN, manifest = {}, lockIntegrity = pin.integrity, installedVersion = pin.version } = {}) {
+function pinnedInstall(w, { pin = FAKE_PIN, manifest = {}, lockIntegrity = pin.integrity, installedVersion = pin.version, engines } = {}) {
   const toolsDir = join(w.base, "tools", "sandbox-runtime");
   const dir = join(toolsDir, pin.version);
   const pkg = join(dir, "node_modules", "@anthropic-ai", "sandbox-runtime");
@@ -879,7 +902,7 @@ function pinnedInstall(w, { pin = FAKE_PIN, manifest = {}, lockIntegrity = pin.i
   writeFileSync(cli, "#!/usr/bin/env node\n");
   chmodSync(cli, 0o755);
   symlinkSync("../@anthropic-ai/sandbox-runtime/dist/cli.js", join(dir, "node_modules", ".bin", "srt"));
-  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@anthropic-ai/sandbox-runtime", version: installedVersion }));
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@anthropic-ai/sandbox-runtime", version: installedVersion, ...(engines ? { engines } : {}) }));
   writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ packages: { "node_modules/@anthropic-ai/sandbox-runtime": { version: installedVersion, integrity: lockIntegrity } } }));
   const bin = join(dir, "node_modules", ".bin", "srt");
   writeFileSync(join(dir, "install-manifest.json"), JSON.stringify({
@@ -913,7 +936,8 @@ test("pinned srt: resolved FIRST from the Kairo-owned install, ahead of an srt o
   assert.ok(w.calls.filter((call) => call.command === install.cli).length >= 3);
   const admittedRecord = containment.consumeClaudeWriteEvidence(receipt, w.root, { role: "Builder" });
   const launch = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: admittedRecord, ...deps });
-  assert.equal(launch.command, install.cli, "the same pinned path is used for the launch");
+  assert.equal(launch.command, record.nodePath, "the launch runs the same pinned node");
+  assert.equal(launch.args[0], install.cli, "the same pinned srt script is used for the launch");
   launch.cleanup();
   const pathReceipt = await containment.verifyClaudeWriteSandbox({ cwd: w.root, role: "Builder", ...w.deps });
   assert.notEqual(pathReceipt.claudeWriteContainment.launchArgsDigest, record.launchArgsDigest, "the srt realpath binds into the argv digest");
@@ -985,4 +1009,378 @@ test("pinned srt: an explicit srtPath override (test seam) still wins and enforc
   const install = pinnedInstall(w);
   const receipt = await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps, toolsDir: install.toolsDir, pinnedSrt: FAKE_PIN });
   assert.equal(receipt.claudeWriteContainment.srtPath, realpathSync(w.srtPath));
+});
+
+// ------------------------------------------------------------------------------------------------- the absolute node (T61 phase 2b)
+
+// srt is a `#!/usr/bin/env node` script. The launch never lets that shebang pick a node from whatever PATH the caller has: it runs
+// `<absolute node realpath> <srt script> <args>` with one node, validated and bound into the receipt digest.
+const fileSha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+
+test("node: the record carries the realpath, version and sha256 of the node the launch will run, and the schema is 2", async () => {
+  const w = world();
+  const record = (await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps })).claudeWriteContainment;
+  assert.equal(record.schema, 2);
+  assert.equal(record.nodePath, realpathSync(w.nodePath));
+  assert.equal(record.nodeVersion, "22.23.0");
+  assert.equal(record.nodeSha256, fileSha256(w.nodePath));
+  assert.match(record.nodeSha256, /^[0-9a-f]{64}$/);
+  // Additive: every field a schema 1 reader used is still there.
+  for (const key of ["mechanism", "srtVersion", "claudeVersion", "srtPath", "claudePath", "settingsDigest", "root", "platform", "canary", "at", "launchArgsDigest"]) {
+    assert.ok(key in record, key);
+  }
+});
+
+test("node: every srt invocation (version, canary probe, echo control) runs through the absolute node, and the inner probe uses it too", async () => {
+  const w = world();
+  const record = (await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps })).claudeWriteContainment;
+  const srtCalls = w.calls.filter((call) => call.command === record.srtPath);
+  assert.equal(srtCalls.length, 3, "srt --version, the write probe and the echo control");
+  for (const call of srtCalls) assert.equal(call.node, record.nodePath, "srt is never executed through its shebang");
+  assert.deepEqual(srtCalls[0].args, ["--version"]);
+  const probe = srtCalls.find((call) => call.args.includes("-e"));
+  assert.equal(probe.args[3], record.nodePath, "the sandboxed probe runs the same absolute node, not process.execPath or a PATH lookup");
+  assert.deepEqual(w.calls.filter((call) => call.args.join() === "--version" && call.command === record.nodePath).length, 1, "node --version ran once");
+  assert.equal(w.calls.some((call) => call.command === "node" || call.command === "srt"), false);
+});
+
+test("node: the launch is `<node> <srt script> --settings <file> -- <claude> <strict argv>` with the pinned node, never the srt shebang", async () => {
+  const w = world();
+  const record = await admitted(w, "Debugger (fix)", "m");
+  const launch = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Debugger (fix)", model: "m", admitted: record, ...w.deps });
+  assert.equal(launch.command, record.nodePath);
+  assert.equal(launch.args[0], record.srtPath);
+  assert.equal(launch.args[1], "--settings");
+  assert.equal(launch.args[3], "--");
+  assert.equal(launch.args[4], record.claudePath);
+  assert.deepEqual(launch.args.slice(5), [...containment.buildClaudeStrictArgs({ role: "Debugger (fix)", model: "m" })]);
+  launch.cleanup();
+});
+
+test("node: the launch digest binds the node path, version and sha256", () => {
+  const base = { srtPath: "/s/cli.js", claudePath: "/c/claude", nodePath: "/n/node", nodeVersion: "22.23.0", nodeSha256: "a".repeat(64), settingsDigest: "d", args: ["-p"] };
+  const digest = containment.claudeLaunchArgsDigest(base);
+  assert.match(digest, /^[0-9a-f]{64}$/);
+  assert.equal(containment.claudeLaunchArgsDigest({ ...base }), digest);
+  for (const change of [{ nodePath: "/n2/node" }, { nodeVersion: "22.24.0" }, { nodeSha256: "b".repeat(64) }]) {
+    assert.notEqual(containment.claudeLaunchArgsDigest({ ...base, ...change }), digest, JSON.stringify(change));
+  }
+});
+
+test("node: a canary with another node path, another node version or other node bytes yields another receipt digest", async () => {
+  const w = world();
+  const digest = async (extra, after) => {
+    after?.();
+    return (await containment.verifyClaudeWriteSandbox({ cwd: w.root, role: "Builder", ...w.deps, ...extra })).claudeWriteContainment.launchArgsDigest;
+  };
+  const base = await digest({});
+  assert.equal(await digest({}), base, "stable for the same node");
+  const other = join(w.base, "other-bin");
+  mkdirSync(other);
+  copyNode(w, join(other, "node"));
+  w.state.nodeReal = realpathSync(join(other, "node"));
+  assert.notEqual(await digest({ nodePath: join(other, "node") }), base, "another node path");
+  w.state.nodeReal = null;
+  w.state.nodeVersion = "v22.24.0";
+  assert.notEqual(await digest({}), base, "another node version");
+  w.state.nodeVersion = "v22.23.0";
+  assert.equal(await digest({}), base);
+  writeFileSync(w.nodePath, "#!/bin/sh\n# different bytes\nexit 0\n");
+  assert.notEqual(await digest({}), base, "other node bytes (sha256)");
+});
+function copyNode(w, target) {
+  writeFileSync(target, readFileSync(w.nodePath));
+  chmodSync(target, 0o755);
+}
+
+test("node: a version older than 22.12.0 (the srt engines minimum) is refused, 22.12.0 itself is accepted, unknown output is refused", async () => {
+  for (const [version, ok] of [["v22.11.9", false], ["v20.19.0", false], ["v22.8.0", false], ["v22.12.0", true], ["v22.12.1", true], ["v24.18.0", true]]) {
+    const w = world();
+    w.state.nodeVersion = version;
+    if (ok) assert.equal((await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps })).claudeWriteContainment.nodeVersion, version.slice(1), version);
+    else {
+      await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps }),
+        (error) => error.code === "isolation_unavailable" && /node/.test(error.message) && /22\.12\.0/.test(error.message), version);
+      assert.equal(w.calls.some((call) => call.args[0] === "--settings"), false, "nothing ran under a node that srt does not support");
+      assert.deepEqual(leftovers(w), []);
+    }
+  }
+  const w = world();
+  for (const banner of ["", "hello", "22.23.0", "v22.23", "v22.23.0-nightly2026"]) {
+    w.state.nodeVersion = banner;
+    await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps }),
+      (error) => error.code === "isolation_unavailable" && /node --version returned unknown output/.test(error.message), JSON.stringify(banner));
+  }
+});
+
+test("node: the minimum version constant is the one the pinned srt package declares in engines.node", () => {
+  assert.deepEqual([...containment.MIN_NODE_VERSION], [22, 12, 0]);
+  assert.equal(containment.PINNED_SRT.nodeEngine, ">=22.12.0");
+  assert.equal(containment.PINNED_SRT.nodeEngine, `>=${containment.MIN_NODE_VERSION.join(".")}`);
+});
+
+test("node: a node inside a path the sandbox may write is refused, including a symlink whose realpath lands in a grant", async () => {
+  const w = world();
+  const inside = join(w.claudeTemp, "node");
+  copyNode(w, inside);
+  const linkDir = join(w.base, "node-links");
+  mkdirSync(linkDir);
+  symlinkSync(inside, join(linkDir, "node"));
+  for (const nodePath of [inside, join(linkDir, "node")]) {
+    w.state.nodeReal = realpathSync(nodePath);
+    await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps, nodePath }),
+      (error) => error.code === "isolation_unavailable" && /node is installed inside a path the sandbox may write/.test(error.message), nodePath);
+  }
+  // The workspace itself is a grant too.
+  const inRoot = join(w.root, "node");
+  copyNode(w, inRoot);
+  w.state.nodeReal = realpathSync(inRoot);
+  await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps, nodePath: inRoot }), /node is installed inside a path the sandbox may write/);
+  assert.equal(w.calls.length, 0);
+  assert.deepEqual(leftovers(w), []);
+});
+
+test("node: a missing, relative, non-file, non-executable or non-runnable node is refused with a precise reason and never replaced by a PATH node", async () => {
+  const w = world();
+  const plain = join(w.base, "plain-node");
+  writeFileSync(plain, "#!/bin/sh\n");
+  chmodSync(plain, 0o644);
+  const directory = join(w.base, "node-dir");
+  mkdirSync(directory);
+  const cases = [
+    [join(w.base, "missing", "node"), /node path cannot be resolved/],
+    ["node", /node path must be absolute/],
+    ["./bin/node", /node path must be absolute/],
+    [directory, /node is not an executable file/],
+    [plain, /node is not an executable file/]
+  ];
+  for (const [nodePath, reason] of cases) {
+    await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps, nodePath }),
+      (error) => error.code === "isolation_unavailable" && reason.test(error.message), nodePath);
+  }
+  assert.equal(w.calls.length, 0, "no process ran and no PATH node was tried");
+  // Present and executable, but `--version` fails (the dyld-style failure of a broken install), is killed, or times out.
+  for (const run of [
+    async () => ({ status: 127, stdout: "" }),
+    async () => ({ status: null, signal: "SIGKILL", stdout: "" }),
+    async () => ({ error: { code: "ETIMEDOUT" }, status: null, stdout: "" })
+  ]) {
+    await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps, run }),
+      (error) => error.code === "isolation_unavailable" && /node cannot run/.test(error.message));
+  }
+  assert.deepEqual(leftovers(w), []);
+});
+
+test("node: a PATH whose first `node` is broken (exit 127) still launches, and neither the canary nor the launch consults PATH for node or srt", async () => {
+  const w = world();
+  const broken = join(w.base, "broken-bin");
+  mkdirSync(broken);
+  writeFileSync(join(broken, "node"), "#!/bin/sh\nexit 127\n");
+  chmodSync(join(broken, "node"), 0o755);
+  writeFileSync(join(broken, "srt"), "#!/bin/sh\nexit 127\n");
+  chmodSync(join(broken, "srt"), 0o755);
+  for (const PATH of [`${broken}${delimiter}${w.bin}`, broken, ""]) {
+    const before = w.calls.length;
+    const receipt = await containment.verifyClaudeWriteSandbox({ cwd: w.root, role: "Builder", ...w.deps, env: { PATH, HOME: w.home } });
+    const record = containment.consumeClaudeWriteEvidence(receipt, w.root, { role: "Builder" });
+    assert.equal(record.nodePath, realpathSync(w.nodePath), JSON.stringify(PATH));
+    assert.equal(record.srtPath, realpathSync(w.srtPath));
+    const launch = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.deps, env: { PATH } });
+    assert.equal(launch.command, record.nodePath);
+    assert.equal(launch.args[0], record.srtPath);
+    launch.cleanup();
+    const run = w.calls.slice(before);
+    assert.equal(run.some((call) => call.command === "node" || call.command.startsWith(broken) || call.node?.startsWith(broken)), false);
+  }
+  assert.deepEqual(leftovers(w), []);
+});
+
+test("node: process.execPath is the default node when no node is injected (the running executable, not a PATH lookup)", async () => {
+  const w = world();
+  const { nodePath: _injected, ...deps } = w.deps;
+  w.state.nodeReal = realpathSync(process.execPath);
+  w.state.nodeVersion = process.version;
+  const record = (await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...deps, env: { PATH: join(w.base, "empty-bin"), HOME: w.home }, srtPath: w.srtPath })).claudeWriteContainment;
+  assert.equal(record.nodePath, realpathSync(process.execPath));
+  assert.equal(record.nodeVersion, process.version.slice(1));
+  assert.match(record.nodeSha256, /^[0-9a-f]{64}$/);
+  assert.equal(w.calls.filter((call) => call.command === record.srtPath).every((call) => call.node === record.nodePath), true);
+});
+
+test("node: the sha256 identity is computed from the bytes on every canary and every launch (no cache); a changed node is hashed again", async () => {
+  const w = world();
+  let hashes = 0;
+  const hashFileSync = (path) => { hashes++; return fileSha256(path); };
+  const run = () => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps, hashFileSync });
+  const first = (await run()).claudeWriteContainment;
+  assert.equal(hashes, 1);
+  assert.equal((await run()).claudeWriteContainment.nodeSha256, first.nodeSha256);
+  assert.equal(hashes, 2, "the second canary hashes the bytes again");
+  const admittedRecord = containment.consumeClaudeWriteEvidence(await run(), w.root, {});
+  assert.equal(hashes, 3);
+  containment.prepareClaudeStrictLaunch({ cwd: w.root, admitted: admittedRecord, ...w.deps, hashFileSync }).cleanup();
+  assert.equal(hashes, 4, "the launch re-hashes the node bytes");
+  writeFileSync(w.nodePath, "#!/bin/sh\n# another build of node with a longer body\nexit 0\n");
+  const changed = (await run()).claudeWriteContainment;
+  assert.equal(hashes, 5);
+  assert.notEqual(changed.nodeSha256, first.nodeSha256);
+});
+
+test("node: launch integrity is real: same dev, inode, mtime and size but other bytes (a forged stat key) is refused at launch", async () => {
+  // Seam proof: the hash function answers differently at launch while the file (and so its stat key) is untouched.
+  {
+    const w = world();
+    const real = (path) => fileSha256(path);
+    let tampered = false;
+    const hashFileSync = (path) => (tampered ? "f".repeat(64) : real(path));
+    const record = containment.consumeClaudeWriteEvidence(await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps, hashFileSync }), w.root, { role: "Builder" });
+    tampered = true;
+    assert.throws(() => containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.deps, hashFileSync }),
+      (error) => error.code === "isolation_unavailable" && /sha256 mismatch/.test(error.message));
+  }
+  // Real proof: rewrite the same size in place and restore the mtime; only the bytes differ (the exact-stat-key case is the seam above).
+  const w = world();
+  const record = containment.consumeClaudeWriteEvidence(await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps }), w.root, { role: "Builder" });
+  const before = statSync(w.nodePath);
+  const bytes = Buffer.from(readFileSync(w.nodePath));
+  bytes[bytes.length - 2] = bytes[bytes.length - 2] === 0x30 ? 0x31 : 0x30;
+  writeFileSync(w.nodePath, bytes);
+  utimesSync(w.nodePath, before.atimeMs / 1000, before.mtimeMs / 1000);
+  const after = statSync(w.nodePath);
+  assert.deepEqual([after.dev, after.ino, after.size], [before.dev, before.ino, before.size], "same device, inode and size");
+  assert.ok(Math.abs(after.mtimeMs - before.mtimeMs) < 1, "the mtime is restored (to the precision utimes allows)");
+  assert.throws(() => containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.deps }),
+    (error) => error.code === "isolation_unavailable" && /sha256 mismatch/.test(error.message));
+});
+
+test("node: --version must be exactly one line vX.Y.Z (one trailing newline allowed, nothing else)", async () => {
+  for (const [stdout, ok] of [["v22.12.0", true], ["v22.12.0\n", true], ["v22.12.0\nextra banner", false], ["v22.12.0\nextra\n", false],
+    ["\n", false], ["", false], ["v22.12.0 ", false], ["v22.12.0 \n", false], [" v22.12.0\n", false], ["v22.12.0\n\n", false],
+    ["\nv22.12.0\n", false], ["v22.12.0\r\n", false], ["v22.12.0\nv22.12.0\n", false]]) {
+    const w = world();
+    w.state.nodeStdout = stdout;
+    if (ok) assert.equal((await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps })).claudeWriteContainment.nodeVersion, "22.12.0", JSON.stringify(stdout));
+    else {
+      await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps }),
+        (error) => error.code === "isolation_unavailable" && /node --version returned unknown output/.test(error.message), JSON.stringify(stdout));
+      assert.equal(w.calls.some((call) => call.args[0] === "--settings"), false);
+    }
+  }
+});
+
+test("node: the default host (process.execPath) must be node: another runtime name or another reported version is refused; an override only gets the generic checks", async () => {
+  const w = world();
+  const { nodePath: _injected, ...hostDeps } = w.deps;
+  const host = (extra = {}) => ({ cwd: w.root, ...hostDeps, env: { PATH: join(w.base, "empty-bin"), HOME: w.home }, srtPath: w.srtPath, ...extra });
+  w.state.nodeReal = realpathSync(process.execPath);
+  w.state.nodeVersion = process.version;
+  // A genuine node host passes.
+  assert.equal((await containment.verifyClaudeWriteSandbox(host())).claudeWriteContainment.nodeVersion, process.version.slice(1));
+  const callsAfterGenuine = w.calls.length;
+  // A non-node host (Bun/Electron-like): process.release.name is not node.
+  for (const release of [{ name: "bun" }, { name: "electron" }, {}, undefined, null]) {
+    await assert.rejects(() => containment.verifyClaudeWriteSandbox(host({ processRelease: release, processVersion: process.version })),
+      (error) => error.code === "isolation_unavailable" && /not node/.test(error.message), JSON.stringify(release));
+  }
+  // The executable reports a version that differs from the running process.
+  await assert.rejects(() => containment.verifyClaudeWriteSandbox(host({ processRelease: { name: "node" }, processVersion: "v22.99.0" })),
+    (error) => error.code === "isolation_unavailable" && /process\.version/.test(error.message));
+  assert.equal(w.calls.slice(callsAfterGenuine).some((call) => call.args[0] === "--settings"), false, "nothing ran under a refused host");
+  // A deps.nodePath override only gets the generic checks: the host seams are not consulted.
+  const overridden = world();
+  const record = (await containment.verifyClaudeWriteSandbox({ cwd: overridden.root, ...overridden.deps, processRelease: { name: "bun" }, processVersion: "v1.0.0" })).claudeWriteContainment;
+  assert.equal(record.nodePath, realpathSync(overridden.nodePath));
+});
+
+test("node: a node file or parent directory that is WORLD-writable is refused (canary and launch); group-writable and 0755 are accepted", async () => {
+  const cases = [
+    ["world-writable file 0777", (w) => chmodSync(w.nodePath, 0o777), false, /world-writable/],
+    ["world-writable file 0757", (w) => chmodSync(w.nodePath, 0o757), false, /world-writable/],
+    ["world-writable directory 0777", (w) => chmodSync(w.bin, 0o777), false, /world-writable/],
+    ["world-writable directory 0757", (w) => chmodSync(w.bin, 0o757), false, /world-writable/],
+    ["group-writable file 0775", (w) => chmodSync(w.nodePath, 0o775), true],
+    ["group-writable directory 0775", (w) => chmodSync(w.bin, 0o775), true],
+    ["plain 0755", () => {}, true]
+  ];
+  for (const [name, set, ok, reason] of cases) {
+    const w = world();
+    set(w);
+    if (ok) {
+      const record = (await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps })).claudeWriteContainment;
+      assert.equal(record.nodePath, realpathSync(w.nodePath), name);
+    } else {
+      await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps }),
+        (error) => error.code === "isolation_unavailable" && reason.test(error.message) && /node/.test(error.message), name);
+      assert.equal(w.calls.length, 0, `${name}: nothing ran`);
+      assert.deepEqual(leftovers(w), []);
+    }
+  }
+  // The same rule at launch: a node that became world-writable after the canary is refused.
+  for (const [name, set] of [["file", (w) => chmodSync(w.nodePath, 0o777)], ["directory", (w) => chmodSync(w.bin, 0o777)]]) {
+    const w = world();
+    const record = await admitted(w);
+    set(w);
+    assert.throws(() => containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.deps }),
+      (error) => error.code === "isolation_unavailable" && /world-writable/.test(error.message), name);
+  }
+});
+
+test("node: the default hash is the streamed sha256 of the bytes, including a file larger than one read chunk", async () => {
+  const w = world();
+  writeFileSync(w.nodePath, Buffer.concat([Buffer.from("#!/bin/sh\n"), Buffer.alloc(3 * 1024 * 1024 + 17, 7)]));
+  const record = (await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps })).claudeWriteContainment;
+  assert.equal(record.nodeSha256, fileSha256(w.nodePath));
+});
+
+test("node: the node a receipt was proven with is re-checked at launch; a swap after the canary invalidates the launch", async () => {
+  const swaps = {
+    "other bytes at the same path": (w) => writeFileSync(w.nodePath, "#!/bin/sh\n# swapped\nexit 0\nexit 1\n"),
+    "removed": (w) => rmSync(w.nodePath),
+    "no longer executable": (w) => chmodSync(w.nodePath, 0o644)
+  };
+  for (const [name, swap] of Object.entries(swaps)) {
+    const w = world();
+    const record = await admitted(w);
+    swap(w);
+    assert.throws(() => containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.deps }),
+      (error) => error.code === "isolation_unavailable" && /node/.test(error.message), name);
+    assert.deepEqual(readdirSync(tmpdir()).filter((entry) => entry.startsWith("kairo-claude-srt-") && existsSync(join(tmpdir(), entry, "srt-settings.json"))
+      && readFileSync(join(tmpdir(), entry, "srt-settings.json"), "utf8").includes(w.root)), [], "a refused launch leaves no settings directory");
+  }
+  // A path that became a symlink to a different node (different realpath) is refused too.
+  const w = world();
+  const record = await admitted(w);
+  const other = join(w.base, "other-node");
+  writeFileSync(other, "#!/bin/sh\n# other\n");
+  chmodSync(other, 0o755);
+  rmSync(w.nodePath);
+  symlinkSync(other, w.nodePath);
+  assert.throws(() => containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.deps }), /node/);
+});
+
+test("node: the launch uses the exact node pinned for the canary; a record forged with another node cannot be admitted or launched", async () => {
+  const w = world();
+  const receipt = await receiptFor(w);
+  const forged = { ...receipt.claudeWriteContainment, nodePath: "/bin/sh" };
+  assert.equal(containment.consumeClaudeWriteEvidence({ ...receipt, claudeWriteContainment: forged }, w.root, { role: "Builder" }), null);
+  const record = containment.consumeClaudeWriteEvidence(receipt, w.root, { role: "Builder" });
+  assert.throws(() => containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: { ...record }, ...w.deps }), (error) => error.code === "isolation_unavailable");
+  const launch = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.deps });
+  assert.equal(launch.command, record.nodePath);
+  launch.cleanup();
+});
+
+test("node: a pinned srt whose package declares another engines.node than the pin is refused; a matching one is accepted", async () => {
+  const pin = Object.freeze({ ...FAKE_PIN, nodeEngine: ">=22.12.0" });
+  for (const [engines, ok] of [[{ node: ">=22.12.0" }, true], [{ node: ">=18" }, false], [{}, false], [undefined, false]]) {
+    const w = world();
+    const install = pinnedInstall(w, { pin, engines });
+    const deps = { ...pinnedDeps(w, install), pinnedSrt: pin };
+    if (ok) assert.equal((await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...deps })).claudeWriteContainment.srtPath, install.cli);
+    else {
+      await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...deps }),
+        (error) => error.code === "isolation_unavailable" && /engines/.test(error.message), JSON.stringify(engines));
+      assert.equal(w.calls.length, 0);
+    }
+  }
 });

@@ -1222,7 +1222,7 @@ missing. Set the plugin option `showCodeGraph` to `false` to turn it off.
 A strict delegated write run of Claude (`requireVerifiedWriteContainment`: Builder,
 Debugger (fix), Test Runner probes and every kernel spawn) is admitted only when
 the whole Claude Code process can run under Anthropic's sandbox runtime. The
-launch is `srt --settings <file> -- <claude> --restricted --strict-mcp-config
+launch is `<node> <srt script> --settings <file> -- <claude> --restricted --strict-mcp-config
 --tools <role tools> [--allowedTools Bash] --permission-mode acceptEdits
 --permission-prompts none -- <task>`, where `<claude>` is the pinned absolute path;
 it is never `--bare` (that skips the keychain, so a subscription login stops
@@ -1246,16 +1246,32 @@ started by the same launch boundary.
   is spawned unsandboxed. Kairo's runtime code never installs `srt`; the pinned
   install is a separate, owner-authorized step (see
   `docs/delegated-execution-containment.md`, "Pinned `srt` install").
-- Pinned binaries: both are resolved once, by realpath, bound in the launch digest,
-  and the launch runs exactly those paths (no new `PATH` lookup, and the canary's
-  `claude --version` uses the pinned path too).
+- Pinned binaries: `srt` (its script) and `claude` are resolved once, by realpath, bound
+  in the launch digest, and the launch runs exactly those paths (no new `PATH` lookup,
+  and the canary's `claude --version` uses the pinned path too).
+- Absolute `node`: `srt` is a node script and is never run through its
+  `#!/usr/bin/env node` shebang. The launch runs the running executable
+  (`process.execPath`, realpath; no `PATH` lookup, nothing downloaded) on the pinned `srt`
+  script, for the canary and the real launch. It must be an executable outside every
+  writable grant; neither the file nor its parent directory may be world-writable
+  (group-writable is allowed); its `--version` stdout must be exactly one line `vX.Y.Z`
+  (one trailing newline allowed) at `v22.12.0` or later (the `engines.node` of the pinned
+  `srt`); and when it is the default `process.execPath`, `process.release.name` must be
+  `node` and `--version` must equal `process.version` (a Bun or Electron host is refused).
+  Its sha256 is computed from the bytes at the canary and again at every launch (no stat-keyed
+  cache); the launch is refused on a mismatch. The hash-then-exec-by-path window is a residual
+  shared with the `srt` and `claude` pins (no fd-based exec on macOS). Realpath, version and
+  sha256 are in the receipt record (`nodePath`, `nodeVersion`, `nodeSha256`) and in the launch
+  digest; a node replaced after the canary is refused at launch. Any failure is
+  `isolation_unavailable` (see `docs/delegated-execution-containment.md`, "Pinned absolute
+  `node`").
 - Workspace root guard: a root that is, contains or lies inside `/`, `/private`,
   `/private/tmp`, `/tmp`, `/var`, `/Volumes`, `/Users`, the home directory, an
   ancestor of any grant or `~/.claude` is refused.
 - Strict gate order: a strict request combined with `read-only` or any bypass
   (`force`, `yolo`, `all`, `dangerously-*`) is refused before any preflight, so no
   canary, auth status or read-only canary runs for it.
-- Fresh per launch: a no-model canary runs `srt --settings <file> -- node -e <probe>`
+- Fresh per launch: a no-model canary runs `<node> <srt script> --settings <file> -- <node> -e <probe>`
   and requires the in-workspace write to succeed and the home, TMPDIR, parent
   directory and `~/.claude/settings*.json` writes to be denied, with no leaked
   file and an echo control. A write counts as denied only with `EPERM` or `EROFS`

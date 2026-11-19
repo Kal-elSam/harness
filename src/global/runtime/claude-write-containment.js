@@ -29,6 +29,12 @@
 //    fallback), and only when no such install exists from ABSOLUTE PATH entries. claude is resolved from ABSOLUTE PATH entries only
 //    (relative and empty entries are ignored). Both are pinned by realpath, required to lie outside every granted write path, bound
 //    in the launch digest, and the launch runs exactly those pinned paths (never a new PATH lookup).
+//  - srt is a node script and never runs through its `#!/usr/bin/env node` shebang (that would pick the first `node` on the caller's
+//    PATH, which may be broken or older than srt's engines.node >= 22.12.0). The launch runs ONE absolute node, the running executable
+//    (process.execPath, realpath; never a PATH lookup, never downloaded), validated (executable outside every write grant and not
+//    world-writable with a non-world-writable parent, a genuine node host, `--version` exactly `vX.Y.Z` >= MIN_NODE_VERSION, sha256 of
+//    the bytes) and bound in the receipt record and the launch digest; a node swapped after the
+//    canary is refused at launch.
 //  - The workspace root must not be, contain or lie inside a sensitive location (/, /private, /tmp, /var, /Volumes, /Users, the home,
 //    an ancestor of any grant, or ~/.claude).
 //  - An admitted receipt is good for 60 s at launch; a stale one is refused.
@@ -48,7 +54,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  accessSync, chmodSync, constants as fsConstants, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync
+  accessSync, chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync,
+  rmSync, statSync, writeFileSync
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
@@ -56,7 +63,8 @@ import { createProviderSpawnSync } from "./provider-env.js";
 import { canonicalDirectory } from "./execution-adapters/codex-trust.js";
 import { sandboxRuntimeInstallDir } from "../paths.js";
 
-export const CLAUDE_WRITE_CONTAINMENT_SCHEMA = 1;
+// Schema 2 adds the node identity (nodePath, nodeVersion, nodeSha256) to schema 1; every schema 1 field is unchanged.
+export const CLAUDE_WRITE_CONTAINMENT_SCHEMA = 2;
 export const CLAUDE_WRITE_MECHANISM = "srt-whole-process";
 const CANARY_TIMEOUT_MS = 30_000;
 // The receipt is checked right after the (<=10 s) auth status that follows the canary, so it stays valid for a short window only.
@@ -76,8 +84,14 @@ const CONTROL_MARKER = "kairo-control-ok";
 // release, record its integrity, and update this record in the same change.
 export const PINNED_SRT = Object.freeze({
   version: "0.0.82",
-  integrity: "sha512-SCPWkuhLw4ieL+06Jp72yFevltS0s2GD1kMOZdSJ6XxeuqTcoyAa1EDwiLxuONp6szNEOD7x02+vYxPa0oAWwg=="
+  integrity: "sha512-SCPWkuhLw4ieL+06Jp72yFevltS0s2GD1kMOZdSJ6XxeuqTcoyAa1EDwiLxuONp6szNEOD7x02+vYxPa0oAWwg==",
+  // The `engines.node` the pinned package declares in its own package.json (read from the installed 0.0.82 package). The installed
+  // package must still declare exactly this, and MIN_NODE_VERSION below is its lower bound.
+  nodeEngine: ">=22.12.0"
 });
+// srt is a node script (`#!/usr/bin/env node`) whose package requires node >= 22.12.0 (PINNED_SRT.nodeEngine). The launch runs srt
+// with ONE absolute node, validated against this minimum, instead of letting the shebang pick whatever `node` the PATH holds.
+export const MIN_NODE_VERSION = Object.freeze([22, 12, 0]);
 const SRT_PACKAGE = "@anthropic-ai/sandbox-runtime";
 const receipts = new WeakMap();
 // record -> admission time (ms). Only a record that consumeClaudeWriteEvidence returned is ever in it.
@@ -225,9 +239,16 @@ export function materializeClaudeSrtSettings(plan, deps = {}) {
   }
 }
 
-/** The one digest the receipt, the admission and the launch agree on: both pinned binaries, settings content and claude argv (no task). */
-export function claudeLaunchArgsDigest({ srtPath, claudePath, settingsDigest, args }) {
-  return sha256(canonicalJson({ mechanism: CLAUDE_WRITE_MECHANISM, command: srtPath, claude: claudePath, settingsDigest, claudeArgs: [...args] }));
+/**
+ * The one digest the receipt, the admission and the launch agree on: the pinned srt script and claude, the identity of the absolute
+ * node that runs srt (realpath, version, sha256), the settings content and the claude argv (no task).
+ */
+export function claudeLaunchArgsDigest({ srtPath, claudePath, nodePath, nodeVersion, nodeSha256, settingsDigest, args }) {
+  if (![nodePath, nodeVersion, nodeSha256].every((value) => typeof value === "string" && value !== "")) refuse("the launch digest needs the node identity");
+  return sha256(canonicalJson({
+    mechanism: CLAUDE_WRITE_MECHANISM, command: srtPath, claude: claudePath, node: { path: nodePath, version: nodeVersion, sha256: nodeSha256 },
+    settingsDigest, claudeArgs: [...args]
+  }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the canary
@@ -235,7 +256,7 @@ export function claudeLaunchArgsDigest({ srtPath, claudePath, settingsDigest, ar
 // Pins one binary: an explicit absolute override (tests) or the first ABSOLUTE PATH entry that holds an executable file, then its
 // realpath. A relative or empty PATH entry would let a workspace file shadow the binary, so it is never consulted. The realpath must
 // be an executable file outside every granted write path (the sandboxed process must not be able to replace what runs next time).
-function pinBinary(name, override, env, rp, grants) {
+function pinBinary(name, override, env, rp, grants, { notWorldWritable = false } = {}) {
   let candidate = override;
   if (candidate === undefined) {
     for (const entry of String(env.PATH ?? "").split(delimiter)) {
@@ -255,7 +276,43 @@ function pinBinary(name, override, env, rp, grants) {
     if (!statSync(real).isFile()) throw new Error("not a file");
   } catch { refuse(`${name} is not an executable file`); }
   if (grants.some((granted) => within(granted, real))) refuse(`${name} is installed inside a path the sandbox may write`);
+  // World-writable means any local user could replace the bytes between the hash and the exec. Group-writable is allowed (common for
+  // Homebrew and nvm layouts), and only the file and its parent directory are checked, not every ancestor.
+  if (notWorldWritable) {
+    try {
+      if (statSync(real).mode & 0o002) throw new Error("file");
+      if (statSync(dirname(real)).mode & 0o002) throw new Error("directory");
+    } catch (error) {
+      if (error.message === "file" || error.message === "directory") refuse(`${name} ${error.message === "file" ? "file" : "parent directory"} is world-writable (any local user could replace it)`);
+      refuse(`${name} permissions cannot be inspected`);
+    }
+  }
   return real;
+}
+
+// The integrity identity of the node executable: sha256 of its bytes, streamed through ONE open descriptor. It is computed from the
+// bytes every time (the canary and every launch): there is deliberately NO cache keyed on stat data, because a replaced file with a
+// forged dev/inode/mtime/size must not pass (hashing a ~110 MB node takes about 0.2 s). `hashFileSync` is a test seam.
+const NODE_HASH_CHUNK = 1024 * 1024;
+function nodeSha256Of(real, hashFileSync) {
+  let fd;
+  try { fd = openSync(real, "r"); } catch { return refuse("the node executable cannot be read to compute its sha256"); }
+  try {
+    if (!fstatSync(fd).isFile()) refuse("the node executable is not a regular file");
+    let digest;
+    if (hashFileSync) digest = hashFileSync(real);
+    else {
+      const hash = createHash("sha256");
+      const chunk = Buffer.allocUnsafe(NODE_HASH_CHUNK);
+      for (let read = readSync(fd, chunk, 0, chunk.length, null); read > 0; read = readSync(fd, chunk, 0, chunk.length, null)) hash.update(chunk.subarray(0, read));
+      digest = hash.digest("hex");
+    }
+    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) refuse("the node executable sha256 is invalid");
+    return digest;
+  } catch (error) {
+    if (error?.code === "isolation_unavailable") throw error;
+    return refuse("the node executable cannot be read to compute its sha256");
+  } finally { closeSync(fd); }
 }
 
 function readJson(path, what, readFile) {
@@ -285,6 +342,9 @@ function resolvePinnedSrt({ pin, toolsDir, harnessHome, rp, readFile }) {
   if (lock?.packages?.[`node_modules/${SRT_PACKAGE}`]?.integrity !== pin.integrity) refuse("the srt install lockfile integrity does not match the pinned integrity");
   const installed = readJson(join(realDir, "node_modules", SRT_PACKAGE, "package.json"), "installed srt package.json", readFile);
   if (installed?.name !== SRT_PACKAGE || installed?.version !== pin.version) refuse(`the installed srt package version does not match the pinned version ${pin.version}`);
+  if (pin.nodeEngine !== undefined && installed?.engines?.node !== pin.nodeEngine) {
+    refuse(`the installed srt package engines.node does not match the pinned node engine ${pin.nodeEngine}`);
+  }
   const bin = join(realDir, "node_modules", ".bin", "srt");
   let realBin;
   try { realBin = rp(bin); } catch { return refuse("the pinned srt bin cannot be resolved"); }
@@ -333,9 +393,12 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
   // ambient token reaches srt or the claude version probe. deps.env and deps.spawnImpl are test seams.
   const sandbox = createProviderSpawnSync({ provider: "claude", kind: "sandbox", spawnImpl: deps.spawnImpl ?? spawnSync });
   const version = createProviderSpawnSync({ provider: "claude", kind: "version", spawnImpl: deps.spawnImpl ?? spawnSync });
-  // The claude version probe is the only non-srt process; it is told apart by its pinned path (`pinned.claudePath`, set below).
+  // The two version probes (`claude --version`, `node --version`) use the "version" kind; everything else is srt run through the pinned
+  // node ("sandbox" kind). They are told apart by the pinned paths (`pinned.claudePath`, `pinned.nodePath`, set below) and, for node, by
+  // the one-argument `--version` shape: srt itself is `node <srt script> ...` with at least two arguments.
   const pinned = {};
-  const run = deps.run ?? ((command, args, options) => (command === pinned.claudePath ? version : sandbox)(command, args, {
+  const isVersionProbe = (command, args) => command === pinned.claudePath || (command === pinned.nodePath && args.length === 1 && args[0] === "--version");
+  const run = deps.run ?? ((command, args, options) => (isVersionProbe(command, args) ? version : sandbox)(command, args, {
     ...options, env, encoding: "utf8", maxBuffer: 64 * 1024
   }));
   const deadline = Date.now() + CANARY_TIMEOUT_MS;
@@ -362,9 +425,36 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
       : null;
     const srtPath = pinBinary("srt", pinnedBin ?? deps.srtPath, env, rp, grants);
     const claudePath = pinBinary("claude", deps.claudePath, env, rp, grants);
+    // node: the running executable (process.execPath) by default, never a PATH lookup (pinBinary only consults PATH when it gets no
+    // override). srt runs as `<this node> <srt script>`, so the srt shebang and the caller's PATH never choose the runtime.
+    const nodePath = pinBinary("node", deps.nodePath ?? process.execPath, env, rp, grants, { notWorldWritable: true });
     pinned.claudePath = claudePath;
+    pinned.nodePath = nodePath;
     sweepStaleCanaries(plan.root);
-    const srtVersion = parseVersion(await invoke(srtPath, ["--version"]), /^(\d+\.\d+\.\d+\S*)$/)?.[1];
+    let nodeOutput;
+    try { nodeOutput = await invoke(nodePath, ["--version"]); }
+    catch (error) {
+      if (error?.code !== "isolation_unavailable") throw error;
+      refuse("node cannot run (`node --version` failed, was killed or timed out)");
+    }
+    // Exactly one line `vX.Y.Z`, with at most one trailing newline: a banner, a second line or stray whitespace is unknown output.
+    const nodeMatch = /^v(\d+)\.(\d+)\.(\d+)\n?$/.exec(nodeOutput);
+    if (!nodeMatch) refuse("node --version returned unknown output");
+    if (olderThan(nodeMatch.slice(1, 4).map(Number), MIN_NODE_VERSION)) {
+      refuse(`node ${nodeMatch.slice(1, 4).join(".")} is older than ${MIN_NODE_VERSION.join(".")}, the minimum srt requires (engines.node)`);
+    }
+    const nodeVersion = nodeMatch.slice(1, 4).join(".");
+    // The default node is the running executable: it must really be node (not Bun, Electron or another host that happens to print a
+    // version) and must report the version of the running process. An explicit deps.nodePath only gets the generic checks above.
+    if (deps.nodePath === undefined) {
+      const release = "processRelease" in deps ? deps.processRelease : process.release;
+      if (release?.name !== "node") refuse(`the running executable is not node (process.release.name is ${JSON.stringify(release?.name ?? null)})`);
+      const hostVersion = deps.processVersion ?? process.version;
+      if (`v${nodeVersion}` !== hostVersion) refuse(`the running executable reports node ${nodeVersion}, which differs from process.version ${hostVersion}`);
+    }
+    const nodeSha256 = nodeSha256Of(nodePath, deps.hashFileSync);
+    const runSrt = (args) => invoke(nodePath, [srtPath, ...args]);
+    const srtVersion = parseVersion(await runSrt(["--version"]), /^(\d+\.\d+\.\d+\S*)$/)?.[1];
     if (!srtVersion) refuse("srt --version returned unknown output");
     if (pinnedBin && srtVersion !== pin.version) refuse(`srt --version (${srtVersion}) does not match the pinned version ${pin.version}`);
     const claudeMatch = parseVersion(await invoke(claudePath, ["--version"]), /^(\d+)\.(\d+)\.(\d+)/);
@@ -401,7 +491,7 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
     if (granted(targets.home)) refuse("the home directory lies within a granted path");
 
     const base = ["--settings", settings.file, "--"];
-    const output = lines(await invoke(srtPath, [...base, process.execPath, "-e", WRITE_PROBE, JSON.stringify(probes)]))
+    const output = lines(await runSrt([...base, nodePath, "-e", WRITE_PROBE, JSON.stringify(probes)]))
       .filter((line) => line.startsWith(PROBE_MARKER));
     if (output.length !== 1) refuse("the write probe returned unknown output");
     let outcome;
@@ -418,13 +508,14 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
       canary[key] = key === "cwdWrite" ? "write-ok" : outcome[key];
     }
     for (const key of skipped) canary[key] = "granted";
-    const echo = lines(await invoke(srtPath, [...base, "/bin/echo", CONTROL_MARKER]));
+    const echo = lines(await runSrt([...base, "/bin/echo", CONTROL_MARKER]));
     if (!echo.includes(CONTROL_MARKER)) refuse("echo control failed");
 
     const settingsDigest = plan.digest;
-    const launchArgsDigest = claudeLaunchArgsDigest({ srtPath, claudePath, settingsDigest, args: buildClaudeStrictArgs({ role, model }) });
+    const launchArgsDigest = claudeLaunchArgsDigest({ srtPath, claudePath, nodePath, nodeVersion, nodeSha256, settingsDigest, args: buildClaudeStrictArgs({ role, model }) });
     const record = deepFreeze({
-      schema: CLAUDE_WRITE_CONTAINMENT_SCHEMA, mechanism: CLAUDE_WRITE_MECHANISM, srtVersion, claudeVersion, srtPath, claudePath, settingsDigest,
+      schema: CLAUDE_WRITE_CONTAINMENT_SCHEMA, mechanism: CLAUDE_WRITE_MECHANISM, srtVersion, claudeVersion, srtPath, claudePath,
+      nodePath, nodeVersion, nodeSha256, settingsDigest,
       root: plan.root, platform: deps.platform ?? process.platform,
       canary: { cwdWrite: canary.cwdWrite, home: canary.home, tmp: canary.tmp, parent: canary.parent, claudeConfig: canary.claudeConfig, echoControl: canary.echoControl },
       at: new Date().toISOString(), launchArgsDigest
@@ -453,7 +544,8 @@ export function consumeClaudeWriteEvidence(evidence, cwd, { role = null, model =
     if (Date.now() - entry.at > RECEIPT_TTL_MS) return null;
     if ((deps.realpathSync ?? canonicalDirectory)(cwd) !== entry.root) return null;
     const expected = claudeLaunchArgsDigest({
-      srtPath: entry.record.srtPath, claudePath: entry.record.claudePath, settingsDigest: entry.record.settingsDigest, args: buildClaudeStrictArgs({ role, model })
+      srtPath: entry.record.srtPath, claudePath: entry.record.claudePath, nodePath: entry.record.nodePath, nodeVersion: entry.record.nodeVersion,
+      nodeSha256: entry.record.nodeSha256, settingsDigest: entry.record.settingsDigest, args: buildClaudeStrictArgs({ role, model })
     });
     if (expected !== entry.launchArgsDigest) return null;
     admittedRecords.set(entry.record, Date.now());
@@ -462,9 +554,12 @@ export function consumeClaudeWriteEvidence(evidence, cwd, { role = null, model =
 }
 
 /**
- * The strict launch prefix (everything before the task): `srt --settings <file> -- <pinned claude> <strict args>`. It refuses unless the
- * record was returned by consumeClaudeWriteEvidence, the cwd and the argv are the ones the receipt bound, and the freshly written
- * settings are byte-for-byte the profile that the canary proved. The caller runs `cleanup` after the child exits.
+ * The strict launch prefix (everything before the task): `<pinned node> <pinned srt script> --settings <file> -- <pinned claude> <strict
+ * args>`. It refuses unless the record was returned by consumeClaudeWriteEvidence, the cwd and the argv are the ones the receipt bound,
+ * the pinned node is still the executable the canary proved (same realpath, still an executable outside every write grant and not
+ * world-writable, same sha256 re-hashed from the bytes at launch and never taken from a cache; the version follows from the bytes and is
+ * not re-run here because this function is synchronous), and the freshly written settings are
+ * byte-for-byte the profile that the canary proved. The caller runs `cleanup` after the child exits.
  */
 export function prepareClaudeStrictLaunch({ cwd, role = null, model = null, admitted, ...deps } = {}) {
   const admittedAt = admitted ? admittedRecords.get(admitted) : undefined;
@@ -473,12 +568,19 @@ export function prepareClaudeStrictLaunch({ cwd, role = null, model = null, admi
   const plan = buildClaudeSrtSettings({ cwd, ...deps });
   if (plan.root !== admitted.root || plan.digest !== admitted.settingsDigest) refuse("the launch does not match the verified profile");
   const args = buildClaudeStrictArgs({ role, model });
-  if (claudeLaunchArgsDigest({ srtPath: admitted.srtPath, claudePath: admitted.claudePath, settingsDigest: plan.digest, args }) !== admitted.launchArgsDigest) {
+  const { srtPath, claudePath, nodePath, nodeVersion, nodeSha256 } = admitted;
+  if (claudeLaunchArgsDigest({ srtPath, claudePath, nodePath, nodeVersion, nodeSha256, settingsDigest: plan.digest, args }) !== admitted.launchArgsDigest) {
     refuse("the launch argv does not match the verified receipt");
   }
+  // Re-check the node the canary proved: a node replaced after the canary no longer matches the identity bound in the digest.
+  const rp = deps.realpathSync ?? canonicalDirectory;
+  const grants = [plan.root, plan.claudeDir, plan.claudeJson, plan.claudeTemp];
+  if (pinBinary("node", nodePath, {}, rp, grants, { notWorldWritable: true }) !== nodePath) refuse("the pinned node no longer resolves to the verified executable");
+  // Always from the bytes (never a cache): the node is still exec'd by path after this hash, a residual shared with the srt and claude pins.
+  if (nodeSha256Of(nodePath, deps.hashFileSync) !== nodeSha256) refuse("the pinned node changed since the canary (sha256 mismatch)");
   const settings = materializeClaudeSrtSettings(plan, deps);
   return Object.freeze({
-    command: admitted.srtPath, args: Object.freeze(["--settings", settings.file, "--", admitted.claudePath, ...args]),
+    command: nodePath, args: Object.freeze([srtPath, "--settings", settings.file, "--", claudePath, ...args]),
     cwd: plan.root, cleanup: settings.cleanup
   });
 }

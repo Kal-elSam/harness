@@ -136,7 +136,7 @@ Claude: the static row stays `unverified`. A strict Claude write run is admitted
 `verified_effective` only when a fresh no-model `srt` canary (macOS only, `srt` installed
 outside every writable path) produced a single-use, workspace-bound receipt bound to the
 launch argv, and the admission gate consumed it (`src/global/runtime/claude-write-containment.js`;
-record `claudeWriteContainment`, schema 1, mechanism `srt-whole-process`). The whole Claude
+record `claudeWriteContainment`, schema 2, mechanism `srt-whole-process`). The whole Claude
 process runs under `srt` with deny-default writes. The floor is weaker than Codex's cwd-only
 profile: `~/.claude`, `~/.claude.json` and `/private/tmp` stay writable (config and hook files
 are denied) and reads are unrestricted. No receipt, no `srt`, an unsupported platform or any
@@ -145,7 +145,8 @@ force/yolo, `--bare` and `--permission-mode auto` are never used. A canary again
 model (full session, keychain under Seatbelt, `--restricted` in practice) is pending the
 owner's authorization. Further fail-closed rules: `srt` is resolved first from the Kairo-owned
 pinned install (below), then from absolute `PATH` entries; `claude` from absolute `PATH` entries
-only; both are pinned by realpath and bound in the launch digest; too-broad workspace roots (`/`,
+only; both are pinned by realpath and bound in the launch digest, together with the identity of the
+absolute `node` that runs `srt` (below); too-broad workspace roots (`/`,
 `/private`, `/tmp`, `/var`, `/Volumes`, `/Users`, the home, ancestors of any grant, `~/.claude`)
 are refused; a receipt is good for 60 s at launch; a write counts as denied only with `EPERM` or
 `EROFS`; a strict request with `read-only` or any bypass alias is refused before any preflight.
@@ -173,9 +174,59 @@ the pin, the `.bin/srt` realpath must lie inside the installed package and equal
 print the pinned version. The pinned realpath is bound into the launch argv digest, and the same
 path runs the canary and the launch. The install is found through `HARNESS_HOME` (else `HOME`) of
 the environment the launch uses; an environment with neither gets no pinned lookup (PATH fallback).
-`srt` is a `#!/usr/bin/env node` script, so `node` must resolve on the PATH the `sandbox` kind
-passes (the allowlist keeps `PATH`; the env policy was not widened); if it does not, the canary
-fails closed.
+`srt` is a `#!/usr/bin/env node` script, but the launch never executes it through that shebang:
+it runs the pinned absolute `node` on the pinned `srt` script (next section), so the `PATH` of
+the caller (which the `sandbox` kind forwards unchanged; the env policy was not widened) never
+chooses the runtime.
+
+### Pinned absolute `node` (Claude)
+
+`srt` needs `node >= 22.12.0` (the `engines.node` of the pinned package; the code records it as
+`PINNED_SRT.nodeEngine` and refuses an installed package whose `package.json` declares anything
+else, and `MIN_NODE_VERSION` is its lower bound). A shebang lookup would pick the first `node` on
+whatever `PATH` the caller has: on a machine whose first `node` is broken or older than 22.12.0
+(for example a Homebrew `node` that fails with `dyld: Library not loaded`) every `srt` launch would
+fail, or run under an unintended runtime. Kairo therefore resolves ONE node from the running
+executable (`process.execPath`, never a `PATH` lookup; Kairo itself needs `node >= 22.19.0`) and
+runs `<node realpath> <srt script realpath> --settings <file> -- <claude> ...` for the canary
+(`srt --version`, the write probe, the echo control) and for the real launch. The inner probe runs
+under the same absolute node.
+
+The node is validated before anything runs, and any failure is `isolation_unavailable` with the
+reason (no fallback to a `PATH` node, and no Node is ever downloaded or installed by Kairo):
+
+- its realpath is an executable regular file outside every writable grant (same guard as `srt`
+  and `claude`);
+- neither the node file (realpath) nor its parent directory is world-writable (`mode & 0o002`),
+  because that would let any local user replace the bytes between the hash and the exec.
+  Group-writable is allowed: Homebrew and nvm layouts commonly install group-writable
+  directories, and a group member is already inside the user's own trust boundary. Only the
+  file and its immediate parent are checked, not every ancestor;
+- `<node> --version` runs through the provider launch boundary (the `version` kind) and its
+  stdout is exactly one line `vMAJOR.MINOR.PATCH` (one trailing newline is allowed; a banner,
+  a second line, leading or trailing spaces or `\r` are unknown output) that is `>= 22.12.0`;
+- when the node is the default (`process.execPath`, no explicit node path), the host must be
+  node itself: `process.release.name` must be `node` and the version printed by `--version`
+  must equal `process.version`. A Bun, Electron or other host that merely runs scripts is
+  refused here, not only at the later `srt --version` canary;
+- its integrity identity is the sha256 of its bytes, streamed through one open descriptor and
+  computed from the bytes every time. There is no cache keyed on device, inode, mtime or size,
+  because a replaced file with a forged stat key must not pass (about 0.2 s for a 110 MB node).
+
+The realpath, version and sha256 are part of the `claudeWriteContainment` record (`nodePath`,
+`nodeVersion`, `nodeSha256`; schema 2, additive over schema 1) and of the launch argv digest. At
+launch the node is re-checked: same realpath, still an executable outside every grant, still not
+world-writable, and the node bytes are re-hashed and compared with the sha256 in the record. A
+node swapped after the canary invalidates the launch. The version follows from the bytes (the
+launch builder is synchronous and does not run `--version` again). The `srt` script is launched
+through node in the `PATH` fallback too: a `srt` that is not a node script fails the canary
+closed.
+
+Residual TOCTOU: the launch hashes the node and then execs it by path, so a writer with
+permission on the file or its directory could still swap it in that window. This is the same
+residual the `srt` and `claude` pins have, and it is accepted because exec by file descriptor
+is not available on macOS and the window is only open to a principal that can already write
+the binary's directory, which the world-writable guard excludes for the node.
 
 Pinned: `@anthropic-ai/sandbox-runtime@0.0.82` (npm, Apache-2.0, published 2026-11-10; source
 tag `v0.0.82` at commit `f7a0f19fd3b4437bcf808f9c18c1f73e9f1a9889` of
