@@ -53,6 +53,42 @@ function timeoutFacts(source) {
   return { ...(attempts ? { attempts } : {}), ...(timeoutMs ? { timeoutMs } : {}) };
 }
 
+const isoString = (value) => typeof value === "string" && Number.isFinite(Date.parse(value));
+const strictPositiveInt = (value) => (Number.isInteger(value) && value > 0 ? value : null);
+
+/**
+ * The closed `lastProbe` shape: { outcome: "timeout", probedAt, attempts?, timeoutMs? }.
+ * Anything else in a stored or merged value (extra keys, wrong types, another
+ * outcome) is dropped, so a hand-edited store file never leaks into verify-access.
+ * @returns {object|null} a fresh clean object, or null when nothing valid remains
+ */
+export function sanitizeLastProbe(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (value.outcome !== "timeout" || !isoString(value.probedAt)) return null;
+  const attempts = strictPositiveInt(value.attempts);
+  const timeoutMs = strictPositiveInt(value.timeoutMs);
+  return { outcome: "timeout", probedAt: value.probedAt, ...(attempts ? { attempts } : {}), ...(timeoutMs ? { timeoutMs } : {}) };
+}
+
+const lastProbeField = (value) => {
+  const clean = sanitizeLastProbe(value);
+  return clean ? { lastProbe: clean } : {};
+};
+
+/** Copy of `models` where every entry's lastProbe is sanitized (removed when invalid); entries without one stay as they are. */
+function withCleanLastProbes(models) {
+  if (!models || typeof models !== "object" || Array.isArray(models)) return models;
+  const out = Object.getPrototypeOf(models) === null ? Object.create(null) : {};
+  for (const [modelId, entry] of Object.entries(models)) {
+    if (entry && typeof entry === "object" && Object.hasOwn(entry, "lastProbe")) {
+      const { lastProbe, ...rest } = entry;
+      const clean = sanitizeLastProbe(lastProbe);
+      out[modelId] = clean ? { ...rest, lastProbe: clean } : rest;
+    } else out[modelId] = entry;
+  }
+  return out;
+}
+
 function emptyDoc(subscriptionType, fetchedAt = new Date().toISOString(), accountFingerprint = null) {
   return {
     subscriptionType: subscriptionType ?? null,
@@ -75,7 +111,7 @@ export async function readClaudeEntitlementCache(homeDir, deps = {}) {
     if (!doc || typeof doc !== "object") return null;
     if (typeof doc.fetchedAt !== "string") return null;
     if (!doc.models || typeof doc.models !== "object" || Array.isArray(doc.models)) return null;
-    return doc;
+    return { ...doc, models: withCleanLastProbes(doc.models) };
   } catch {
     return null;
   }
@@ -91,7 +127,7 @@ export async function writeClaudeEntitlementCache(homeDir, doc, deps = {}) {
   const writeJson = deps.writeAtomicJson ?? writeAtomicJson;
   const path = harnessHomePaths(homeDir).claudeEntitlementPath;
   await mkdirImpl(dirname(path), { recursive: true });
-  await writeJson(path, doc);
+  await writeJson(path, doc && typeof doc === "object" ? { ...doc, models: withCleanLastProbes(doc.models) } : doc);
 }
 
 /**
@@ -173,7 +209,7 @@ export function resolveClaudeEntitlements({
           status: ENTITLEMENT.UNVERIFIED,
           reason: null,
           evidenceState: "never_tested",
-          lastProbe: { outcome: "timeout", probedAt: entry.probedAt ?? null, ...(timeoutFacts(entry).attempts ? { attempts: entry.attempts } : {}) },
+          ...lastProbeField({ outcome: "timeout", probedAt: entry.probedAt, ...timeoutFacts(entry) }),
           age: null,
           probedAt: null
         };
@@ -207,7 +243,7 @@ export function resolveClaudeEntitlements({
       age: ageLabel(entry.probedAt, now),
       probedAt: entry.probedAt,
       // Additive: a later timeout recorded beside this evidence (it never changed the status).
-      ...(entry.lastProbe && typeof entry.lastProbe === "object" ? { lastProbe: entry.lastProbe } : {})
+      ...lastProbeField(entry.lastProbe)
     };
   }
   return resolved;
@@ -224,7 +260,7 @@ function mergeTimeout(existing, result, probedAt) {
     && new Date(probedAt).getTime() - existingMs <= DEFAULT_ENTITLEMENT_TTL_MS;
   if (keeps) {
     const { lastProbe: _previous, ...rest } = existing;
-    return { ...rest, lastProbe: { outcome: "timeout", probedAt, ...(facts.attempts ? { attempts: facts.attempts } : {}) } };
+    return { ...rest, ...lastProbeField({ outcome: "timeout", probedAt, ...(facts.attempts ? { attempts: facts.attempts } : {}) }) };
   }
   return { status: PROBE_TIMEOUT, cause: "timeout", ...facts, probedAt };
 }
@@ -253,7 +289,7 @@ export function mergeEntitlementResults(cache, { subscriptionType, results = [],
       subscriptionType: cache.subscriptionType,
       accountFingerprint: cache.accountFingerprint ?? null,
       fetchedAt: cache.fetchedAt,
-      models: { ...cache.models }
+      models: { ...withCleanLastProbes(cache.models) }
     }
     : emptyDoc(subscriptionType, undefined, fingerprint);
   if (enforcing) base.accountFingerprint = fingerprint;

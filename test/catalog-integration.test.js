@@ -19,7 +19,7 @@ import { claudeEntitlementsToAccessMap } from '../src/global/catalog/entitlement
 import { mergeCatalogSources } from '../src/global/catalog/merge.js';
 import { refreshClaudeCatalog } from '../src/global/catalog/refresh.js';
 import { readClaudeCatalog } from '../src/global/catalog/adapters/claude-compat.js';
-import { readPendingReevaluation, clearPendingReevaluation } from '../src/global/catalog/notice.js';
+import { readPendingReevaluation, clearPendingReevaluation, readCatalogAcks, readCatalogChanges } from '../src/global/catalog/notice.js';
 import { runTeamCatalogCli } from '../src/global/catalog/catalog-cli.js';
 import { runTeamProvidersCli } from '../src/global/team/providers-cli.js';
 import { parseArgs } from '../src/cli.js';
@@ -361,13 +361,138 @@ test('team catalog accepts only the claude provider', async t => {
   process.exitCode = previous;
 });
 
-test('the CLI parses team catalog with --json and --provider, and has no --ack', () => {
+test('team catalog --ack clears the pending notice, records the ack and keeps history and snapshots', async t => {
+  const home = await catalogHome(t);
+  const before = await treeHashes(harnessHomePaths(home).catalogDir);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('network is forbidden'); };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const changesBefore = await readCatalogChanges(home, 'claude');
+  const pending = await readPendingReevaluation(home, 'claude');
+  const lines = [];
+  const probes = [];
+  const report = await runTeamCatalogCli({ ack: true }, { homeDir: home, log: line => lines.push(line),
+    readModels: () => { probes.push('models'); return { status: 'documented', models: [] }; } });
+  assert.equal(report.acknowledged, true);
+  assert.equal(await readPendingReevaluation(home, 'claude'), null);
+  assert.match(lines.join('\n'), /Acknowledged/);
+  assert.match(lines.join('\n'), new RegExp(pending.toDigest.slice(0, 8)));
+  assert.match(lines.join('\n'), /approved teams (are )?(not modified|unchanged)/i);
+  assert.deepEqual(probes, [], 'no model reader, probe or fetch');
+  const acks = await readCatalogAcks(home, 'claude');
+  assert.equal(acks.length, 1);
+  assert.equal(acks[0].digest, pending.toDigest);
+  assert.deepEqual(await readCatalogChanges(home, 'claude'), changesBefore, 'change history preserved');
+  const after = await treeHashes(harnessHomePaths(home).catalogDir);
+  for (const [path, hash] of Object.entries(before)) {
+    if (path.endsWith('pending-reevaluation.json')) assert.equal(after[path], undefined);
+    else if (path.endsWith('changes.jsonl')) assert.ok(after[path]);
+    else assert.equal(after[path], hash, `${path} untouched`);
+  }
+  const text = [];
+  await runTeamCatalogCli({}, { homeDir: home, nowMs: NOW + 120_000, log: line => text.push(line) });
+  assert.match(text.join('\n'), /Pending re-evaluation: none/);
+});
+
+test('team catalog --ack is idempotent and says plainly that nothing is pending, exit 0', async t => {
+  const home = await catalogHome(t);
+  await runTeamCatalogCli({ ack: true }, { homeDir: home, log: () => {} });
+  const snapshot = await treeHashes(harnessHomePaths(home).catalogDir);
+  const previous = process.exitCode;
+  process.exitCode = 0;
+  const lines = [];
+  const result = await runTeamCatalogCli({ ack: true }, { homeDir: home, log: line => lines.push(line) });
+  assert.equal(result.acknowledged, false);
+  assert.equal(result.pending, false);
+  assert.match(lines.join('\n'), /No pending re-evaluation notice to acknowledge \(claude\)/);
+  assert.equal(process.exitCode, 0);
+  process.exitCode = previous;
+  assert.deepEqual(await treeHashes(harnessHomePaths(home).catalogDir), snapshot, 'nothing written');
+  const json = [];
+  await runTeamCatalogCli({ ack: true, json: true }, { homeDir: home, log: line => json.push(line) });
+  assert.deepEqual(JSON.parse(json.join('\n')), { provider: 'claude', acknowledged: false, pending: false });
+  const bare = await mkdtemp(join(tmpdir(), 'kairo-catalog-ack-empty-'));
+  t.after(() => rm(bare, { recursive: true, force: true }));
+  await runTeamCatalogCli({ ack: true }, { homeDir: bare, log: () => {} });
+  assert.deepEqual(await treeHashes(harnessHomePaths(bare).catalogDir), {}, 'a home without a catalog stays empty');
+});
+
+test('team catalog --ack --json reports what was acknowledged', async t => {
+  const home = await catalogHome(t);
+  const pending = await readPendingReevaluation(home, 'claude');
+  const lines = [];
+  await runTeamCatalogCli({ ack: true, json: true }, { homeDir: home, log: line => lines.push(line) });
+  const out = JSON.parse(lines.join('\n'));
+  assert.equal(out.acknowledged, true);
+  assert.equal(out.provider, 'claude');
+  assert.equal(out.digest, pending.toDigest);
+  assert.equal(out.changeCount, pending.changeCount);
+  assert.equal(out.firstDetectedAt, pending.firstDetectedAt);
+});
+
+test('team catalog --ack refuses when the notice changed under it and leaves everything in place', async t => {
+  const home = await catalogHome(t);
+  const stale = await readPendingReevaluation(home, 'claude');
+  // A newer change lands between the read and the lock: injected as the digest the command read.
+  const lines = [];
+  const previous = process.exitCode;
+  process.exitCode = 0;
+  const result = await runTeamCatalogCli({ ack: true }, { homeDir: home, log: line => lines.push(line),
+    readPending: async () => ({ ...stale, toDigest: 'f'.repeat(64) }) });
+  assert.equal(result.acknowledged, false);
+  assert.equal(result.reason, 'digest_mismatch');
+  assert.match(lines.join('\n'), /changed/i);
+  assert.equal(process.exitCode, 1);
+  process.exitCode = previous;
+  assert.ok(await readPendingReevaluation(home, 'claude'));
+  assert.equal((await readCatalogAcks(home, 'claude')).length, 0);
+});
+
+test('team catalog --ack rejects an unknown provider like the read command', async t => {
+  const home = await catalogHome(t);
+  const previous = process.exitCode;
+  const lines = [];
+  const result = await runTeamCatalogCli({ ack: true, provider: 'codex' }, { homeDir: home, log: line => lines.push(line) });
+  assert.equal(result, null);
+  assert.match(lines.join('\n'), /Unknown catalog provider "codex"/);
+  assert.ok(await readPendingReevaluation(home, 'claude'));
+  process.exitCode = previous;
+});
+
+test('after team catalog --ack, team route --refresh stops printing the notice line until a later change re-raises it', async t => {
+  const { h, state, service, strategyPath } = await world(t);
+  const run = async () => {
+    const lines = [];
+    await runTeamRouteCli({ refresh: true, cwd: h.root }, { homeDir: h.home, service, resolveRoot: async () => h.root, log: line => lines.push(line) });
+    return lines;
+  };
+  await service.refreshRoutingInputs({ cwd: h.root });
+  withHint(state);
+  assert.match((await run())[0], /^Model catalog changed/);
+  const strategyBefore = sha(readFileSync(strategyPath));
+  await runTeamCatalogCli({ ack: true }, { homeDir: h.home, log: () => {} });
+  assert.deepEqual(await run(), ['Routing inputs refreshed.'], 'acknowledged: plain output again');
+  assert.deepEqual(await run(), ['Routing inputs refreshed.'], 'and it stays plain on later refreshes with no change');
+  assert.equal(sha(readFileSync(strategyPath)), strategyBefore, 'strategy bytes unchanged by the ack');
+  state.aa = { fetchedAt: new Date().toISOString(), models: [{ slug: HINT, creator: 'anthropic' }, { slug: 'claude-fable-5-3', creator: 'anthropic' }] };
+  const again = await run();
+  assert.match(again[0], /^Model catalog changed \(claude\)/, 'a later change creates a new pending notice');
+  assert.equal(sha(readFileSync(strategyPath)), strategyBefore);
+});
+
+test('the CLI parses team catalog with --json, --provider and --ack', () => {
   const { command, options } = parseArgs(['team', 'catalog', '--json', '--provider', 'claude']);
   assert.equal(command, 'team');
   assert.equal(options.teamAction, 'catalog');
   assert.equal(options.json, true);
   assert.equal(options.provider, 'claude');
-  assert.throws(() => parseArgs(['team', 'catalog', '--ack']), /Unknown option "--ack"/);
+  assert.equal(options.ack, undefined);
+  const acked = parseArgs(['team', 'catalog', '--ack', '--json']);
+  assert.equal(acked.options.teamAction, 'catalog');
+  assert.equal(acked.options.ack, true);
+  assert.equal(acked.options.json, true);
+  assert.throws(() => parseArgs(['team', 'route', '--ack']), /Unknown option "--ack"/);
+  assert.throws(() => parseArgs(['team', 'providers', '--ack']), /Unknown option "--ack"/);
 });
 
 test('help text and docs describe team catalog and the integration', () => {

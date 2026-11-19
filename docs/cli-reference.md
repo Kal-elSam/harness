@@ -530,6 +530,7 @@ catalogs, keep their previous behavior.
 
 ```bash
 kairo team catalog [--json] [--provider claude]
+kairo team catalog --ack [--json] [--provider claude]
 ```
 
 `team route --refresh` also records one offline snapshot of the common model catalog
@@ -544,14 +545,25 @@ line (`Model catalog changed (claude): ...`) and the JSON gains `catalogReevalua
 (`pending`, `provider`, `changeCount`, `firstDetectedAt`, `updatedAt`, `added`, `removed`,
 `accessChanged`, `newerGenerationDetected`); without a notice the output is unchanged.
 
-`team catalog` is read-only. It prints launchable models, models listed but not
+`team catalog` without `--ack` is read-only. It prints launchable models, models listed but not
 launchable (access not verified), and candidates (hints: discovered, not routable), each
 with `existence`, `access`, `discoveryState` and `probePolicy` when set, then the last
 recorded diff and whether a re-evaluation notice is pending. `--json` emits `provider`,
 `snapshot`, `models`, `candidates`, `lastChange` and `pendingReevaluation`. Only the
 `claude` provider exists. A hint-only id appears under `candidates`, never in
-`team providers` or in routing. There is no command to clear a notice. Design
-notes live in the repository's `docs/catalog.md`.
+`team providers` or in routing.
+
+`team catalog --ack` acknowledges the pending re-evaluation notice by its digest: it
+appends one ack line to the change log (`changes.jsonl`, append-only) and removes the
+notice, so `team route --refresh` stops printing the line. It prints what was
+acknowledged (number of changes, first detection, short digest; `--json` emits
+`provider`, `acknowledged`, `digest`, `changeCount`, `firstDetectedAt`, `at`). It keeps
+every change record and snapshot, never probes, fetches or refreshes, and never touches
+approved teams, the strategy or approvals. With nothing pending it prints
+`No pending re-evaluation notice to acknowledge (claude).` and exits 0 (running it twice
+is safe). If a newer change replaced the notice while it ran, it refuses with exit 1 and
+leaves the notice. A catalog change after the ack raises a new notice. Design notes live
+in the repository's `docs/catalog.md`.
 
 ### Per-task admission (inactive by default)
 

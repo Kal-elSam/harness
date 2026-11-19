@@ -166,6 +166,29 @@ test('a logged-out provider still re-forms the team exactly as before', async t 
   assert.equal((await readTeamReform(h.home, h.root)).entries.length, 1);
 });
 
+test('a real loss (codex logged out) together with an unavailable claude catalog is held, never applied', async t => {
+  const { h, state, service } = await world(t);
+  const before = await readProjectStrategy(h.home, h.root);
+  state.auth = 'unauthenticated';
+  state.claudeModels = [];
+  const result = await service.refreshRoutingInputs({ cwd: h.root });
+  assert.equal(result.reform ?? null, null, 'nothing was re-formed');
+  assert.equal(result.reformError, undefined);
+  await unchanged(h, before);
+  assert.equal(result.reformHeld.wouldReform, true);
+  assert.equal(result.reformHeld.reason, 'catalog_unavailable');
+  const reasons = result.reformHeld.reasons.map(({ kind, provider, reason }) => [kind, provider, reason]);
+  assert.ok(reasons.some(([kind, provider, reason]) => kind === 'provider_lost' && provider === 'codex' && reason === 'not_authenticated'), JSON.stringify(reasons));
+  assert.ok(reasons.some(([kind, provider, reason]) => kind === 'provider_lost' && provider === 'claude' && reason === 'catalog_unknown'), JSON.stringify(reasons));
+  assert.equal(result.catalogUnavailable.length, 1);
+  assert.equal(result.catalogUnavailable[0].provider, 'claude');
+  // Once the catalog is readable again the real loss re-forms as before.
+  state.claudeModels = [{ id: 'claude-model' }];
+  const restored = await service.refreshRoutingInputs({ cwd: h.root });
+  assert.equal(restored.reform?.reasons.find(r => r.provider === 'codex')?.reason, 'not_authenticated');
+  assert.equal(restored.reformHeld, undefined);
+});
+
 test('a role activation with healthy catalogs still re-forms the team exactly as before', async t => {
   const { h, state, service } = await world(t);
   state.signals.gitRemote = true;

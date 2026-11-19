@@ -1,7 +1,7 @@
 // Read-only views of the common catalog for operators: the merged model view,
 // the last recorded diff and the pending re-evaluation notice. Nothing here
-// writes, fetches, spawns or probes; clearing a notice stays an explicit API
-// (notice.js clearPendingReevaluation) and is deliberately not a command.
+// writes, fetches, spawns or probes; acknowledging a notice is the separate
+// `kairo team catalog --ack` path (catalog-cli.js, notice.js).
 import { readClaudeCatalog } from "./adapters/claude-compat.js";
 import { PROVIDER as CLAUDE } from "./adapters/claude-discovery.js";
 import { readCatalogChanges, readPendingReevaluation } from "./notice.js";

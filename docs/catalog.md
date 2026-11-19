@@ -78,8 +78,17 @@ corrupt, foreign-schema or digest-mismatched file.
 ## Change notice (`notice.js`)
 
 A change appends one line to `changes.jsonl` and creates or updates
-`pending-reevaluation.json`. Approved teams are never modified. Only an explicit
-`clearPendingReevaluation()` removes the notice. `readCatalogChanges(home, provider, sinceDigest)` returns the entries after that digest (all entries when it is unknown).
+`pending-reevaluation.json`. Approved teams are never modified. The notice is
+removed only by `clearPendingReevaluation()` (API) or by acknowledging it with
+`kairo team catalog --ack` (`acknowledgePendingReevaluation()`).
+`acknowledgePendingReevaluation(home, provider, { digest })` clears the notice
+only when `digest` equals the notice's current `toDigest` (re-checked under the
+catalog lock; otherwise `digest_mismatch`, nothing changes), appends one
+`kairo.catalog-ack/v1` line (`at`, `digest`, `fromDigest`, `changeCount`,
+`firstDetectedAt`) to `changes.jsonl` and removes `pending-reevaluation.json`.
+It never deletes change lines or snapshots, and acks are not changes
+(`readCatalogChanges` skips them; `readCatalogAcks` lists them). A later catalog
+change creates a fresh notice with its own `firstDetectedAt` and `changeCount`. `readCatalogChanges(home, provider, sinceDigest)` returns the entries after that digest (all entries when it is unknown).
 
 ## Claude adapter (`adapters/claude-discovery.js`)
 
@@ -95,8 +104,9 @@ Three offline sources, read from local caches or injected readers (cache-only de
 
 - **Refresh.** `service.refreshRoutingInputs` (behind `kairo team route --refresh`) calls `refreshCatalogForRouting` (`routing-refresh.js`) right after the routing snapshot is read. It writes only under the catalog directory. Any error is caught: the result then carries `catalogRefresh: {state: "failed", reason}` (a reason code, never a message) and the routing refresh continues unchanged. A recorded change adds `catalogRefresh: {state: "written", changed: true, digest}`. A clean or baseline refresh, and an unreadable documented list (`no_documented_models`), add nothing, so the result keeps its previous shape.
 - **Access mapping** (`entitlement-map.js`). The resolved entitlement view (C0) becomes the injected `accessMap`: `allowed` -> `allowed`, `denied` -> `denied`, `unverified` with `evidenceState: probe_timeout` -> `probe_timeout`. Never-tested, expired and temporary-limit states are left out (they read as `unverified`); evidence without a usable time is not mapped. `stale` is only ever derived by the TTL. The mapper imports the store's vocabulary constants and nothing else.
-- **Notice.** While `pending-reevaluation.json` exists, `team route --refresh` prints one `Model catalog changed (claude): ...; approved teams unchanged. Run kairo team catalog to review.` line and the JSON adds `catalogReevaluation`. `kairo team route` without `--refresh`, `team providers` and every other command are unchanged. There is no command that clears the notice: `clearPendingReevaluation()` stays an explicit API.
+- **Notice.** While `pending-reevaluation.json` exists, `team route --refresh` prints one `Model catalog changed (claude): ...; approved teams unchanged. Run kairo team catalog to review.` line and the JSON adds `catalogReevaluation`. `kairo team route` without `--refresh`, `team providers` and every other command are unchanged. `kairo team catalog --ack` acknowledges it (see below); until then the line repeats on every `--refresh`.
 - **Read command.** `kairo team catalog [--json] [--provider claude]` (`report.js`, `catalog-cli.js`) prints the merged view: launchable models, models listed but not launchable, hint candidates (discovered, not routable), per-model `existence`, `access`, `discoveryState` and `probePolicy`, the last diff and the pending notice. Read-only: no refresh, probe, fetch or write.
+- **Acknowledge.** `kairo team catalog --ack [--json] [--provider claude]` acknowledges the pending notice by its digest: it appends one ack line to `changes.jsonl` and removes `pending-reevaluation.json`, so `team route --refresh` stops printing the notice line. It prints what was acknowledged (changes, first detection, short digest), keeps all change history and snapshots, never probes, fetches or reads models, and never touches teams, strategy or approval files. With nothing pending it prints `No pending re-evaluation notice to acknowledge (claude).` and exits 0, so it is idempotent. If the notice changed between reading and clearing, it refuses (exit 1) and leaves the notice in place. A catalog change after the ack raises a new notice.
 - **Not wired into routing.** Hint candidates reach no routing candidate catalog, router pool or `team providers` row. `readClaudeModels()` consumers are untouched.
 
 ## Deferred

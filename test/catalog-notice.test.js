@@ -8,7 +8,7 @@ import { readClaudeCatalog } from "../src/global/catalog/adapters/claude-compat.
 import { refreshClaudeCatalog } from "../src/global/catalog/refresh.js";
 import { catalogProviderPaths } from "../src/global/catalog/store.js";
 import {
-  clearPendingReevaluation, readCatalogChanges, readPendingReevaluation, recordCatalogChange, summarizeDiff
+  acknowledgePendingReevaluation, clearPendingReevaluation, readCatalogAcks, readCatalogChanges, readPendingReevaluation, recordCatalogChange, summarizeDiff
 } from "../src/global/catalog/notice.js";
 
 async function withHome(fn) {
@@ -97,6 +97,80 @@ test("the pending notice is cleared only by an explicit call", async () => {
     assert.ok(await readPendingReevaluation(home, "claude"));
     await clearPendingReevaluation(home, "claude");
     assert.equal(await readPendingReevaluation(home, "claude"), null);
+  });
+});
+
+test("acknowledging clears the notice by digest, records an ack and keeps every change line", async () => {
+  await withHome(async (home) => {
+    await recordCatalogChange(home, "claude", { diff: diff(), at: "2026-11-18T10:00:00.000Z" });
+    const paths = catalogProviderPaths(home, "claude");
+    const before = await readFile(paths.changesPath, "utf8");
+    const result = await acknowledgePendingReevaluation(home, "claude", { digest: "b".repeat(64), at: "2026-11-18T11:00:00.000Z" });
+    assert.equal(result.status, "acknowledged");
+    assert.equal(result.digest, "b".repeat(64));
+    assert.equal(result.changeCount, 1);
+    assert.equal(await readPendingReevaluation(home, "claude"), null);
+    const after = await readFile(paths.changesPath, "utf8");
+    assert.ok(after.startsWith(before), "append-only: the earlier bytes are untouched");
+    assert.equal(after.trim().split("\n").length, 2);
+    assert.equal((await readCatalogChanges(home, "claude")).length, 1, "the ack is not a change");
+    const acks = await readCatalogAcks(home, "claude");
+    assert.equal(acks.length, 1);
+    assert.equal(acks[0].digest, "b".repeat(64));
+    assert.equal(acks[0].at, "2026-11-18T11:00:00.000Z");
+    assert.equal(acks[0].schema, "kairo.catalog-ack/v1");
+  });
+});
+
+test("acknowledging is idempotent: a second call finds nothing pending and writes nothing", async () => {
+  await withHome(async (home) => {
+    await recordCatalogChange(home, "claude", { diff: diff(), at: "2026-11-18T10:00:00.000Z" });
+    await acknowledgePendingReevaluation(home, "claude", { digest: "b".repeat(64) });
+    const paths = catalogProviderPaths(home, "claude");
+    const before = await readFile(paths.changesPath, "utf8");
+    const again = await acknowledgePendingReevaluation(home, "claude", { digest: "b".repeat(64) });
+    assert.equal(again.status, "nothing_pending");
+    assert.equal(await readFile(paths.changesPath, "utf8"), before);
+    assert.equal((await readCatalogAcks(home, "claude")).length, 1);
+  });
+});
+
+test("acknowledging refuses a digest that is not the current pending digest", async () => {
+  await withHome(async (home) => {
+    await recordCatalogChange(home, "claude", { diff: diff(), at: "2026-11-18T10:00:00.000Z" });
+    const paths = catalogProviderPaths(home, "claude");
+    const before = await readFile(paths.changesPath, "utf8");
+    for (const digest of ["c".repeat(64), undefined, ""]) {
+      const result = await acknowledgePendingReevaluation(home, "claude", { digest });
+      assert.equal(result.status, "digest_mismatch");
+      assert.equal(result.pendingDigest, "b".repeat(64));
+    }
+    assert.ok(await readPendingReevaluation(home, "claude"), "the notice stays");
+    assert.equal(await readFile(paths.changesPath, "utf8"), before);
+  });
+});
+
+test("a change after an ack raises a new pending notice and the ack survives later rewrites", async () => {
+  await withHome(async (home) => {
+    await recordCatalogChange(home, "claude", { diff: diff(), at: "2026-11-18T10:00:00.000Z" });
+    await acknowledgePendingReevaluation(home, "claude", { digest: "b".repeat(64), at: "2026-11-18T11:00:00.000Z" });
+    await recordCatalogChange(home, "claude", { diff: diff({ fromDigest: "b".repeat(64), toDigest: "c".repeat(64) }), at: "2026-11-18T12:00:00.000Z" });
+    const pending = await readPendingReevaluation(home, "claude");
+    assert.equal(pending.changeCount, 1, "a fresh notice, not the acknowledged one");
+    assert.equal(pending.firstDetectedAt, "2026-11-18T12:00:00.000Z");
+    assert.equal(pending.toDigest, "c".repeat(64));
+    assert.equal((await readCatalogChanges(home, "claude")).length, 2);
+    assert.equal((await readCatalogAcks(home, "claude")).length, 1, "the rewrite kept the ack line");
+    const stale = await acknowledgePendingReevaluation(home, "claude", { digest: "b".repeat(64) });
+    assert.equal(stale.status, "digest_mismatch", "the old digest cannot clear the new notice");
+  });
+});
+
+test("acknowledging with nothing pending creates no file", async () => {
+  await withHome(async (home) => {
+    const result = await acknowledgePendingReevaluation(home, "claude", { digest: "b".repeat(64) });
+    assert.equal(result.status, "nothing_pending");
+    await assert.rejects(stat(catalogProviderPaths(home, "claude").changesPath));
   });
 });
 
