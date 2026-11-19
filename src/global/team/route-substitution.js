@@ -1,0 +1,310 @@
+import { providerPriceTiers } from '../intelligence/price-tier.js';
+import { redactText, redactString } from '../runtime/run-redact.js';
+
+// kairo.route-substitution/v1: the one structured record for every per-task replacement of the approved model, and the
+// decision class every route carries. Pure and additive: it reads a finished route and the router's trace, and it never
+// changes which model runs.
+//
+// Three decision classes are kept apart:
+//   approved_composition                    the route uses the model the approved team names.
+//   task_dynamic_selection                  Kairo replaced the model for this task alone, inside an approved policy.
+//   structural_change_requires_reapproval   the approved model was lost for good; nothing is substituted until reapproval.
+// A per-task replacement never changes the approved team: `scope.persisted` is always false. Every replacement records the approved
+// model, the selected model, the cause, the enabling policy and the temporal scope; one that cannot satisfy the contract is a
+// blocking state with an explicit reason and remedy, never an invented exception.
+
+export const ROUTE_SUBSTITUTION_SCHEMA = 'kairo.route-substitution/v1';
+export const ROUTE_SUBSTITUTION_CAUSES = Object.freeze(['independent_review', 'tier_band', 'distribution_rotation', 'availability_fallback', 'quota_reroute', 'admission', 'quota_phase', 'manual_pick']);
+export const DECISION_CLASS = Object.freeze({
+  APPROVED: 'approved_composition',
+  TASK_DYNAMIC: 'task_dynamic_selection',
+  STRUCTURAL: 'structural_change_requires_reapproval'
+});
+
+const POLICIES = Object.freeze({
+  independent_review: { id: 'independent-review-contract', summary: 'A Reviewer is moved off a provider that wrote for the task (the per-task exclusion) or, with the contract inactive, off a Builder provider (the team-wide veto), onto a candidate that passed the router\'s eligibility gates. The task-level guarantee (taskIndependent) needs recorded task authors and no overlap with the selected provider; independence from the team Builder (teamIndependent) is a separate, weaker fact.' },
+  tier_band: { id: 'tier-band-efficiency', summary: "A model outside the role's supplied band yields, for this task only, to an eligible peer inside it; the quality structure states whether the router itself scored the peer." },
+  distribution_rotation: { id: 'capacity-rotation', summary: 'Per-task capacity rotation shares tasks among eligible peers in proportion to remaining quota; it never leaves the approved policy.' },
+  availability_fallback: { id: 'availability-fallback', summary: 'When the approved model cannot run now, an entitled, executable alternative serves this task; the approved team is unchanged.' },
+  quota_reroute: { id: 'quota-reroute', summary: 'When quota pressure or exhaustion blocks the approved provider, an entitled, executable alternative serves this task; the approved team is unchanged.' },
+  admission: { id: 'task-admission', summary: 'Task admission funds this delegation on an admitted candidate; the approved team is unchanged.' },
+  quota_phase: { id: 'quota-phase-plan', summary: "The approved strategy's current quota phase plans a different model for this role; the phase model serves this task while it is admitted, entitled and executable. The approved team is unchanged." },
+  manual_pick: { id: 'manual-pick', summary: 'A manual host pick pins this role to the picked model for this task while it is eligible and admissible; the approved team is unchanged.' }
+});
+export const ROUTE_SUBSTITUTION_POLICY_IDS = Object.freeze(Object.values(POLICIES).map(policy => policy.id));
+/** Every reasonCode a record may carry: the router's rejection codes and the mechanisms' own codes. Anything else is `unrecognized`. */
+export const ROUTE_SUBSTITUTION_REASON_CODES = Object.freeze([
+  'independence_veto', 'independence_excluded', 'outside_band', 'provider_unity_veto', 'capability_unverified', 'not_in_qualified_set', 'not_entitled',
+  'entitlement_temporary', 'entitlement_unverified', 'not_automatic', 'provider_ineligible', 'quota_exhausted', 'quota_not_admitted',
+  'outside_pool_band', 'capacity_rotation', 'approved_unavailable', 'quota_pressure', 'task_admission', 'quota_phase', 'manual_pick'
+]);
+const UNRECOGNIZED = 'unrecognized';
+const REASON_CODE_SET = new Set(ROUTE_SUBSTITUTION_REASON_CODES);
+const POLICY_ID_SET = new Set(ROUTE_SUBSTITUTION_POLICY_IDS);
+
+// An approved-model rejection code decides which cause an admission replacement really is.
+const QUOTA_CODES = new Set(['quota_exhausted', 'quota_not_admitted']);
+const AVAILABILITY_CODES = new Set(['provider_ineligible', 'entitlement_temporary']);
+
+// Task-level independence (the owner's per-task contract). Three layers are kept apart and never merged into one boolean:
+//   1. authorship independence (`taskIndependent`, `independenceBasis`, `independenceStatus`)
+//        taskIndependent  true  the effective task authors are recorded and none shares the Reviewer's provider;
+//                         false the Reviewer's provider is among them; null the authors are unknown or only partly identified.
+//        independenceStatus is `verified` only with recorded authors, no overlap and a Reviewer the router does not know to be unqualified.
+//   2. team independence (`teamIndependent`): the Reviewer's provider differs from every Builder provider of the team (null: none known).
+//   3. certification (`certification.certified`): verified authorship AND a QUALIFIED aptitude AND a confirmed identity. A route establishes
+//      neither of the last two for a replacement today, so a production route is never certified; the legacy `independent` field equals it.
+export const INDEPENDENCE_STATUSES = Object.freeze(['verified', 'unverified', 'violated']);
+export const INDEPENDENCE_BASES = Object.freeze(['task_authors_recorded', 'task_authors_incomplete', 'task_authors_unknown', 'reviewer_not_qualified', 'no_independence_input']);
+export const CERTIFICATION_BASES = Object.freeze(['authorship_aptitude_identity_verified', 'authorship_not_verified', 'aptitude_unevaluated', 'aptitude_pending', 'aptitude_not_qualified', 'identity_unevaluated', 'identity_failed', 'qualification_not_established']);
+const CERTIFIED_BASIS = 'authorship_aptitude_identity_verified';
+const UNQUALIFIED_APTITUDE = new Set(['PENDING', 'NOT_QUALIFIED']);
+
+/** The number of writers whose provider was not identified: a finite number, or a numeric string; anything else counts as none (the callers pass Number.isFinite numbers). */
+export function unknownWriterCount(value) {
+  const number = typeof value === 'string' && value.trim() ? Number(value) : value;
+  return typeof number === 'number' && Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
+}
+const providers = list => (Array.isArray(list) ? list : []).filter(value => typeof value === 'string' && value.trim());
+
+// What the route itself says about the selected Reviewer's qualification. The identity gate is never evaluated by a route (it is confirmed per
+// launch), so its absence is reported as `unevaluated` and is never an approval; an explicit failure is `failed`.
+function qualificationOf(route, quality) {
+  const aptitude = route.eligibility?.aptitudeQualified?.state;
+  const identityOk = route.eligibility?.executionEligible?.gates?.identity?.ok;
+  const aptitudeState = typeof aptitude === 'string' ? aptitude : 'none';
+  const identity = identityOk === false ? 'failed' : identityOk === true ? 'confirmed' : 'unevaluated';
+  // A caller-supplied pool member counts as qualified because the caller owns its pool (`qualification.basis` keeps saying so); a model the router neither scored nor received
+  // from the caller, an explicit PENDING or NOT_QUALIFIED aptitude and a failed identity gate never count.
+  const established = quality.basis !== 'not_checked' && !UNQUALIFIED_APTITUDE.has(aptitudeState) && identity !== 'failed';
+  return { basis: quality.basis, aptitude: aptitudeState, identity, established };
+}
+
+// Certified only when the authorship is verified, the aptitude is QUALIFIED and the identity is confirmed; otherwise the first missing layer is named.
+function certificationOf(block, qualification) {
+  const missing = basis => ({ certified: false, certificationBasis: basis });
+  if (block.independenceStatus !== 'verified' && block.independenceBasis !== 'reviewer_not_qualified') return missing('authorship_not_verified');
+  if (qualification.aptitude === 'PENDING') return missing('aptitude_pending');
+  if (qualification.aptitude === 'NOT_QUALIFIED') return missing('aptitude_not_qualified');
+  if (qualification.aptitude !== 'QUALIFIED') return missing('aptitude_unevaluated');
+  if (qualification.identity === 'failed') return missing('identity_failed');
+  if (qualification.identity !== 'confirmed') return missing('identity_unevaluated');
+  if (block.independenceStatus !== 'verified') return missing('qualification_not_established');
+  return { certified: true, certificationBasis: CERTIFIED_BASIS };
+}
+
+function independenceOf(selected, seen, route, quality) {
+  const qualification = qualificationOf(route, quality);
+  const { established, ...qualificationRow } = qualification;
+  const finish = block => ({ block: { ...block, certification: certificationOf(block, qualification) }, qualification: qualificationRow });
+  if (!seen) return finish({ taskIndependent: null, teamIndependent: null, independenceBasis: 'no_independence_input', independenceStatus: 'unverified' });
+  // Only real provider ids count as authors or Builders: null, empty and non-string entries are not evidence.
+  const authors = providers(seen.excludedProviders), builders = providers(seen.builderProviders);
+  const incomplete = unknownWriterCount(seen.unknownAuthorWriters) > 0;
+  const overlap = authors.includes(selected.adapterId);
+  const taskIndependent = overlap ? false : authors.length > 0 && !incomplete ? true : null;
+  const teamIndependent = builders.length ? !builders.includes(selected.adapterId) : null;
+  const recorded = authors.length > 0;
+  let independenceBasis = overlap || (recorded && !incomplete) ? 'task_authors_recorded' : recorded || incomplete ? 'task_authors_incomplete' : 'task_authors_unknown';
+  let independenceStatus = overlap ? 'violated' : taskIndependent === true ? 'verified' : 'unverified';
+  if (independenceStatus === 'verified' && !established) { independenceStatus = 'unverified'; independenceBasis = 'reviewer_not_qualified'; }
+  return finish({ taskIndependent, teamIndependent, independenceBasis, independenceStatus });
+}
+
+const ref = model => ({ provider: model.adapterId ?? model.provider, modelId: model.modelId });
+const keyOf = model => `${model.adapterId ?? model.provider}/${model.modelId}`;
+const quotaOf = capacity => capacity && typeof capacity === 'object' ? {
+  quotaRemainingPercent: Number.isFinite(capacity.quotaRemainingPercent) ? capacity.quotaRemainingPercent : null,
+  quotaWindows: Array.isArray(capacity.quotaWindows) ? capacity.quotaWindows.filter(Boolean).map(w => ({ kind: w.kind ?? null, remainingPercent: Number.isFinite(w.remainingPercent) ? w.remainingPercent : null, resetsAt: w.resetsAtIso ?? w.resetsAt ?? null })) : []
+} : null;
+
+// The mechanism that produced the final pick, ignoring independence.
+function mechanismOf(route, { approvedCode }) {
+  const source = route.assignmentSource;
+  if (source === 'tier-band') return 'tier_band';
+  if (source === 'independent-review') return 'independent_review';
+  if (source === 'distribution') return route.rerouted ? 'quota_reroute' : 'distribution_rotation';
+  if (source === 'availability-fallback') return 'availability_fallback';
+  if (source === 'quota-reroute') return 'quota_reroute';
+  if (source === 'phase') return 'quota_phase';
+  if (source === 'manual') return 'manual_pick';
+  if (source === 'admission') return QUOTA_CODES.has(approvedCode) ? 'quota_reroute' : AVAILABILITY_CODES.has(approvedCode) ? 'availability_fallback' : 'admission';
+  return null;
+}
+
+// The cause is the reason the approved model could not serve this task. When an independence rule removed the approved model, that is the
+// cause, whatever mechanism then picked among the independent candidates (a band yield, a rotation, admission): the mechanism is recorded
+// next to it as `also`.
+function causeOf(route, { trace, approvedCode }) {
+  const mechanism = mechanismOf(route, { approvedCode });
+  if (!mechanism) return { cause: null, also: [] };
+  const independenceMoved = trace.substitutionCause === 'independent_review' && ['independence_excluded', 'independence_veto'].includes(approvedCode);
+  if (['tier-band', 'independent-review'].includes(route.assignmentSource) && trace.substitutionCause) return { cause: trace.substitutionCause, also: trace.bandYield ? ['tier_band'] : [] };
+  if (independenceMoved && ['distribution_rotation', 'admission', 'tier_band'].includes(mechanism)) return { cause: 'independent_review', also: [mechanism] };
+  return { cause: mechanism, also: [] };
+}
+
+function reasonCodeOf(cause, { approvedCode, trace }) {
+  if (cause === 'independent_review') return ['independence_veto', 'independence_excluded'].includes(approvedCode) ? approvedCode : 'independence_veto';
+  if (cause === 'tier_band') return approvedCode ?? 'outside_pool_band';
+  if (cause === 'distribution_rotation') return 'capacity_rotation';
+  if (cause === 'availability_fallback') return trace.fallbackReason?.code ?? approvedCode ?? 'approved_unavailable';
+  if (cause === 'quota_reroute') return QUOTA_CODES.has(approvedCode) ? approvedCode : 'quota_pressure';
+  if (cause === 'quota_phase' || cause === 'manual_pick') return cause;
+  return approvedCode ?? 'task_admission';
+}
+
+// What the router itself established about the quality of the replacement. `met` is true only when the replacement passed the router's
+// scorer (the qualified set it computes); a member taken from a caller-supplied pool, fallback or manual pick without that check is
+// asserted by the caller and unknown to the router (met null).
+function qualityOf(selected, trace) {
+  const id = keyOf(selected);
+  if (trace.routerQualified?.has?.(id)) return { basis: 'router_scored_qualified', met: true };
+  if (trace.callerSupplied?.has?.(id)) return { basis: 'caller_pool_qualified', met: null };
+  return { basis: 'not_checked', met: null };
+}
+
+function evidenceOf(cause, route, { approved, approvedCode, trace, providerCapacity, priceCatalog, also = [] }) {
+  const selected = route.model;
+  const providers = [...new Set([approved.adapterId, selected.adapterId])];
+  const quota = { kind: 'quota_windows', providers: Object.fromEntries(providers.map(provider => [provider, quotaOf(providerCapacity?.[provider])])) };
+  const evidence = [];
+  if (cause === 'independent_review') {
+    // Independence is computed from the real Builder providers and the recorded task authors, never asserted.
+    const seen = trace.independenceEvidence;
+    const { block, qualification } = independenceOf(selected, seen, route, qualityOf(selected, trace));
+    evidence.push({ kind: 'builder_providers', providers: seen?.builderProviders ?? [], excludedProviders: seen?.excludedProviders ?? [], mode: seen?.mode ?? null });
+    // `independent`, `independentOfTaskAuthors` and `outsideBuilderProviders` are legacy fields kept for current consumers: they are derived
+    // from the task-level fields and claim nothing more than those prove. `independent` is the certification (verified authorship, QUALIFIED aptitude
+    // and confirmed identity), so it is false while aptitude or identity is unevaluated; it never implies team independence.
+    const independent = block.certification.certified;
+    const notes = [];
+    if (block.independenceStatus === 'violated') notes.push('The selected provider wrote for this task.');
+    else if (block.independenceBasis === 'reviewer_not_qualified') notes.push('The selected Reviewer is not established as qualified (aptitude pending or not qualified, or identity failed): no independent review is certified.');
+    else if (block.independenceStatus === 'unverified') notes.push('Task authors are not recorded or only partly identified: independence is unverified and no independent review is certified.');
+    else if (block.teamIndependent === false) notes.push('The selected provider shares a provider with a team Builder that did not write for this task: it is task-independent (verified) but not team-independent; the per-task contract allows it.');
+    if (block.independenceStatus === 'verified' && !block.certification.certified) notes.push(`Authorship is verified but the review is not certified (${block.certification.certificationBasis}): aptitude and identity are not both established by this route.`);
+    const note = notes.join(' ') || null;
+    evidence.push({ kind: 'review_contract', independent, ...block, outsideBuilderProviders: block.teamIndependent, independentOfTaskAuthors: block.taskIndependent, eligible: true, qualification, ...(note ? { note } : {}) });
+  } else if (cause === 'tier_band') {
+    const tiers = providerPriceTiers(priceCatalog ?? []);
+    evidence.push({ kind: 'price_band', approved: tiers.get(keyOf(approved)) ?? null, selected: tiers.get(keyOf(selected)) ?? null });
+  } else if (cause === 'quota_phase') {
+    evidence.push({ kind: 'phase_plan', planned: ref(selected), startsAt: trace.phaseWindow?.startsAt ?? null, endsAt: trace.phaseWindow?.endsAt ?? null });
+    evidence.push(quota);
+  } else if (cause === 'manual_pick') {
+    evidence.push({ kind: 'manual_pick', source: 'host_pick', pick: ref(selected) });
+  } else if (cause === 'distribution_rotation') {
+    const distribution = trace.distribution ?? {};
+    evidence.push({ kind: 'rotation_candidates', policy: 'capacity', candidates: Object.keys(distribution.targets ?? {}), chosen: distribution.chosen ?? keyOf(selected), excludedForPressure: distribution.excludedForPressure ?? [] });
+    evidence.push(quota);
+  } else if (cause === 'availability_fallback') {
+    const reason = trace.fallbackReason;
+    evidence.push({ kind: 'approved_unavailable', code: reason?.code ?? approvedCode ?? null, detail: reason?.detail ?? trace.rejections?.get?.(keyOf(approved))?.detail ?? null });
+  } else {
+    evidence.push(quota);
+  }
+  if (also.length) evidence.push({ kind: 'also_applied', causes: also });
+  if (trace.admission && route.assignmentSource === 'admission') evidence.push({ kind: 'admission', decision: trace.admission.decision, waitUntil: trace.admission.waitUntil ?? null });
+  return evidence;
+}
+
+/**
+ * @param {object} route A finished route result.
+ * @param {{approvedModel?: object|null, trace?: object, providerCapacity?: object, priceCatalog?: object[]}} context
+ * @returns {object} The route plus `decisionClass` and, for a per-task replacement, `substitution`. Routes without an approved seat are returned as they are.
+ */
+export function withRouteSubstitution(route, { approvedModel = null, trace = {}, providerCapacity = {}, priceCatalog = [] } = {}) {
+  if (!approvedModel || !route || typeof route !== 'object') return route;
+  if (route.decision === 'WAIT_FOR_PROJECT_TEAM') {
+    return route.reapprovalRequired === true && route.blockedReason ? { ...route, decisionClass: DECISION_CLASS.STRUCTURAL } : route;
+  }
+  if (!route.model) return route;
+  if (keyOf(route.model) === keyOf(approvedModel)) return { ...route, decisionClass: DECISION_CLASS.APPROVED };
+  const approvedCode = trace.rejections?.get?.(keyOf(approvedModel))?.reasonCode ?? null;
+  const { cause, also } = causeOf(route, { trace, approvedCode });
+  if (!cause) return route;
+  const retryAfterMs = cause === 'availability_fallback' && Number.isFinite(trace.fallbackReason?.retryAfterMs) ? trace.fallbackReason.retryAfterMs : null;
+  const reasonCode = reasonCodeOf(cause, { approvedCode, trace });
+  const substitution = {
+    schema: ROUTE_SUBSTITUTION_SCHEMA,
+    approvedModel: ref(approvedModel), selectedModel: ref(route.model),
+    cause, class: 'task_dynamic',
+    enablingPolicy: { ...POLICIES[cause] },
+    quality: qualityOf(route.model, trace),
+    scope: { kind: 'this_task', persisted: false, ...(retryAfterMs != null ? { retryAfterMs } : {}) },
+    reasonCode: REASON_CODE_SET.has(reasonCode) ? reasonCode : UNRECOGNIZED,
+    evidence: evidenceOf(cause, route, { approved: approvedModel, approvedCode, trace, providerCapacity, priceCatalog, also })
+  };
+  // The task-level independence block travels with the record itself (it is what a trace row and a launch record persist).
+  if (cause === 'independent_review') {
+    const contract = substitution.evidence.find(row => row.kind === 'review_contract');
+    if (contract) substitution.independence = { taskIndependent: contract.taskIndependent, teamIndependent: contract.teamIndependent, independenceBasis: contract.independenceBasis, independenceStatus: contract.independenceStatus, certification: { ...contract.certification } };
+  }
+  return { ...route, decisionClass: DECISION_CLASS.TASK_DYNAMIC, substitution };
+}
+
+/** The explicit remedy of a review-requiring flow that no eligible, qualified independent reviewer can serve. */
+export const NO_INDEPENDENT_REVIEWER_REMEDY = 'no qualified reviewer outside the Builder provider is eligible: verify access or qualify a reviewer on another provider; the review-requiring flow is blocked.';
+
+/** The explicit remedy when a qualified outside reviewer exists but is exhausted by quota or held by a temporary entitlement limit. */
+export const INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY = 'a qualified reviewer outside the Builder provider exists but cannot run now (quota exhausted or a temporary limit): wait until the quota window or limit resets, or qualify a reviewer on another provider; the review-requiring flow stays blocked and nothing was substituted.';
+
+const PROVIDER_ID = /^[a-z][a-z0-9._-]{0,31}$/;
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+// A plain identifier that carries no credential-like text: the shape alone is not enough (a bare key can match it).
+const plain = (value, shape) => typeof value === 'string' && shape.test(value) && redactText(value) === value && redactString(value) === value ? value : null;
+const known = (value, allowed) => value == null ? null : typeof value === 'string' && (allowed.has(value) || value === UNRECOGNIZED) ? value : UNRECOGNIZED;
+/**
+ * Rebuild a route substitution from explicit fields only (the form a trace row persists and a launch record reads). Anything that is
+ * not a valid kairo.route-substitution/v1 record with a known cause, valid provider and model identifiers and two different models is
+ * dropped whole; reasonCode and policy id are fixed vocabularies (an unknown value becomes `unrecognized`); evidence and free text are never kept.
+ * @returns {{schema: string, approvedModel: object, selectedModel: object, cause: string, class: string, enablingPolicy: {id: string|null}, scope: object, reasonCode: string|null}|null}
+ */
+export function sanitizeRouteSubstitution(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.schema !== ROUTE_SUBSTITUTION_SCHEMA) return null;
+  const model = row => {
+    if (!row || typeof row !== 'object') return null;
+    const provider = plain(row.provider, PROVIDER_ID), modelId = plain(row.modelId, MODEL_ID);
+    return provider && modelId ? { provider, modelId } : null;
+  };
+  const approvedModel = model(value.approvedModel), selectedModel = model(value.selectedModel);
+  if (!approvedModel || !selectedModel || !ROUTE_SUBSTITUTION_CAUSES.includes(value.cause)) return null;
+  if (approvedModel.provider === selectedModel.provider && approvedModel.modelId === selectedModel.modelId) return null;
+  const independence = value.cause === 'independent_review' ? sanitizeIndependence(value.independence) : null;
+  return {
+    schema: ROUTE_SUBSTITUTION_SCHEMA, approvedModel, selectedModel, cause: value.cause, class: 'task_dynamic',
+    enablingPolicy: { id: known(value.enablingPolicy?.id, POLICY_ID_SET) }, scope: { kind: 'this_task', persisted: false }, reasonCode: known(value.reasonCode, REASON_CODE_SET),
+    ...(independence ? { independence } : {})
+  };
+}
+
+// The task-level independence block, strictly: booleans or null, closed enums, and combinations that agree the way the router emits them. Any other shape
+// drops the block (never the record); unknown keys and free text are never kept.
+//   verified   needs taskIndependent true and the recorded-authors basis; violated needs false and the same basis;
+//   unverified never claims the recorded-authors basis (reviewer_not_qualified keeps taskIndependent true; the others keep it null);
+//   certified  needs a verified status; `authorship_not_verified` needs a status that is not verified.
+function sanitizeIndependence(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const flag = field => value[field] === true || value[field] === false || value[field] === null ? value[field] : undefined;
+  const taskIndependent = flag('taskIndependent'), teamIndependent = flag('teamIndependent');
+  const { independenceBasis, independenceStatus } = value;
+  if (taskIndependent === undefined || teamIndependent === undefined || !INDEPENDENCE_BASES.includes(independenceBasis) || !INDEPENDENCE_STATUSES.includes(independenceStatus)) return null;
+  if (independenceStatus === 'verified' && !(taskIndependent === true && independenceBasis === 'task_authors_recorded')) return null;
+  if (independenceStatus === 'violated' && !(taskIndependent === false && independenceBasis === 'task_authors_recorded')) return null;
+  if (independenceStatus === 'unverified') {
+    if (independenceBasis === 'task_authors_recorded') return null;
+    if (independenceBasis === 'reviewer_not_qualified' ? taskIndependent !== true : taskIndependent !== null) return null;
+    if (independenceBasis === 'no_independence_input' && teamIndependent !== null) return null;
+  }
+  const block = { taskIndependent, teamIndependent, independenceBasis, independenceStatus };
+  if (value.certification === undefined) return block;
+  const cert = value.certification;
+  if (!cert || typeof cert !== 'object' || Array.isArray(cert) || typeof cert.certified !== 'boolean' || !CERTIFICATION_BASES.includes(cert.certificationBasis)) return null;
+  const { certified, certificationBasis } = cert;
+  if (certified !== (certificationBasis === CERTIFIED_BASIS)) return null;
+  if (certified && independenceStatus !== 'verified') return null;
+  if (independenceStatus === 'verified' && ['authorship_not_verified', 'qualification_not_established'].includes(certificationBasis)) return null;
+  if (certificationBasis === 'authorship_not_verified' && (independenceStatus === 'verified' || independenceBasis === 'reviewer_not_qualified')) return null;
+  return { ...block, certification: { certified, certificationBasis } };
+}

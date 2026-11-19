@@ -208,6 +208,10 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     if (evaluated.applicable) gate = evaluated;
   }
   const excludedProviders = gate?.excludedProviders ?? [];
+  // Writers whose provider the authorship reader could not identify: the route record then reports the independence as unverified
+  // (the same count the conversation service passes), never as verified.
+  const unknownAuthorWriters = Number.isFinite(gate?.unknownProviderWriters) ? gate.unknownProviderWriters : 0;
+  const withAuthors = args => excludedProviders.length || unknownAuthorWriters ? { ...args, excludedProviders, unknownAuthorWriters } : args;
   const strategy = snapshot ? snapshot.strategy : await (deps.readProjectStrategy ?? readProjectStrategy)(homeDir, projectRoot);
   const waitForReview = fingerprint => ({ decision: 'WAIT_FOR_INDEPENDENT_REVIEW', role, provider: null, model: null, assignmentSource: null,
     strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
@@ -305,7 +309,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
       models: provider ? pool : configuredModels, priceCatalog: configuredModels, registry, ...(Array.isArray(cache.unscoredModels) ? { unscoredModels: cache.unscoredModels } : {}), ...(manualPick ? { manualPick } : {}),
       ...((provider || pool.length || inputs.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...inputs } : {}) });
     const routeArgs = argsFor(admission);
-    route = resolveProjectRoute(excludedProviders.length ? { ...routeArgs, excludedProviders } : routeArgs);
+    route = resolveProjectRoute(withAuthors(routeArgs));
     // No candidate remains because of the exclusion (and only because of it): WAIT_FOR_INDEPENDENT_REVIEW. A route
     // that was already unroutable without the exclusion keeps today's decision.
     if (excludedProviders.length && !['ROUTED', 'MANUAL_HANDOFF'].includes(route.decision)
@@ -317,7 +321,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
       else if (route.decision === PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM) {
         const unmarked = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...deps, projectRoot: undefined, providerCapacity: cache.providerCapacity });
         const without = argsFor(unmarked);
-        if (['ROUTED', 'MANUAL_HANDOFF'].includes(resolveProjectRoute(excludedProviders.length ? { ...without, excludedProviders } : without).decision)) route = waitForProvider(route.strategyFingerprint);
+        if (['ROUTED', 'MANUAL_HANDOFF'].includes(resolveProjectRoute(withAuthors(without)).decision)) route = waitForProvider(route.strategyFingerprint);
       }
     }
   }

@@ -79,14 +79,15 @@ test("a provider without a light member in the pool uses its nearest band, never
   assert.match(last.distribution.reason, /beta\/b-standard/);
 });
 
-// The expected values below are the behavior before the light-band rule, observed on the same input.
+// The expected values below are the behavior before the light-band rule, observed on the same input, plus the one sentence a rotation now adds:
+// it names the approved model it replaces (the owner permits rotation inside approved policy, so the text is no longer silent about it).
 test("a standard role with the same pool routes as before: no band narrowing, no band sentence", () => {
   const last = simulate("Builder", 60).at(-1);
   assert.equal(last.decision, "ROUTED");
   assert.equal(last.provider, "beta");
   assert.equal(last.model.modelId, "b-premium");
   assert.equal(last.assignmentSource, "distribution");
-  assert.equal(last.why, "Builder delegates to b-premium: Role Builder: picked beta/b-premium with deficit 0.014 (target 0.167, actual 0.153, 59 runs in window). capacity policy: share follows remaining quota and reset pace; history is a soft adjustment over accepted tasks. Rejected alternatives: alpha/a-top: outside band; beta/b-top: outside band.");
+  assert.equal(last.why, "Builder delegates to b-premium: Role Builder: picked beta/b-premium with deficit 0.014 (target 0.167, actual 0.153, 59 runs in window). capacity policy: share follows remaining quota and reset pace; history is a soft adjustment over accepted tasks. b-premium replaces the approved a-premium for this task (distribution); it is not part of the approved project team, which changes only through reapproval. Rejected alternatives: alpha/a-top: outside band; beta/b-top: outside band.");
   assert.doesNotMatch(last.distribution.reason, /price band/);
 });
 
@@ -96,7 +97,7 @@ test("a demanding role with the same pool routes as before: no band narrowing, n
   assert.equal(last.provider, "beta");
   assert.equal(last.model.modelId, "b-light");
   assert.equal(last.assignmentSource, "distribution");
-  assert.equal(last.why, "Technical Lead delegates to b-light: Role Technical Lead: picked beta/b-light with deficit 0.013 (target 0.167, actual 0.154, 39 runs in window). capacity policy: share follows remaining quota and reset pace; history is a soft adjustment over accepted tasks. Rejected alternatives: alpha/a-top: outside band; beta/b-top: outside band.");
+  assert.equal(last.why, "Technical Lead delegates to b-light: Role Technical Lead: picked beta/b-light with deficit 0.013 (target 0.167, actual 0.154, 39 runs in window). capacity policy: share follows remaining quota and reset pace; history is a soft adjustment over accepted tasks. b-light replaces the approved a-premium for this task (distribution); it is not part of the approved project team, which changes only through reapproval. Rejected alternatives: alpha/a-top: outside band; beta/b-top: outside band.");
   assert.doesNotMatch(last.distribution.reason, /price band/);
 });
 

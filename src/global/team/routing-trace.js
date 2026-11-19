@@ -11,6 +11,7 @@ import { FRONTIER_REFERENCE } from '../intelligence/frontier-reference.js';
 import { CODEX_EVIDENCE_REASONS, CODEX_EVIDENCE_STATES, isClassifiedCodexEvidence, isCodexThreadId } from './codex-provider-evidence.js';
 import { assessModelIdentity, compareLaunchModel, inferProvider, isClaudeAlias } from './model-identity.js';
 import { buildEffectiveLaunch, SELECTION_MODES, REASSIGNMENT_CODES } from './effective-launch.js';
+import { sanitizeRouteSubstitution } from './route-substitution.js';
 
 import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
 
@@ -186,6 +187,8 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
   // A caller may declare how the model was selected and why it was reassigned (fixed vocabularies only); the core never trusts any other value.
   const declaredMode = SELECTION_MODES.includes(input.selectionMode) ? input.selectionMode : null;
   const declaredReassignment = REASSIGNMENT_CODES.includes(input.reassignmentCode) ? input.reassignmentCode : null;
+  // The route's own per-task substitution record (kairo.route-substitution/v1), rebuilt from explicit fields; an invalid one is dropped whole.
+  const routeSubstitution = sanitizeRouteSubstitution(input.routeSubstitution);
   const row = {
     schema: 'kairo.routing-trace/v2', at: new Date(now).toISOString(), traceId,
     executionId: null, parentExecutionId: validExecutionId(input.parentExecutionId), governance,
@@ -221,6 +224,7 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
     ...(input.source === 'exec' && isClassifiedCodexEvidence(input.providerEvidence) ? { providerEvidence: providerEvidence(input.providerEvidence) } : {}),
     ...(declaredMode ? { selectionMode: declaredMode } : {}),
     ...(declaredReassignment ? { reassignmentCode: declaredReassignment } : {}),
+    ...(routeSubstitution ? { routeSubstitution } : {}),
   };
   // kairo.effective-launch/v1, built from this row alone: the recommendation (selected*), the request after policy (the launched model, before an
   // observation replaces it), what the process reported and a served model that stays null. Additive; no reader of the row above changes.

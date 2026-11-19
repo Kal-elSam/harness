@@ -390,6 +390,32 @@ test('route: with the veto retired, a task written by the non-Builder provider i
   await w.wrote('codex');
   const ran = w.gated();
   assert.deepEqual([ran.json.decision, ran.json.provider, ran.json.excludedProviders, ran.json.independence], ['ROUTED', 'claude', ['codex'], undefined]);
+  // The independence is task-level: the recorded author (codex) is excluded and the Reviewer shares a provider with the team Builder (claude) that wrote nothing.
+  assert.deepEqual(ran.json.substitution.independence, { taskIndependent: true, teamIndependent: false, independenceBasis: 'task_authors_recorded', independenceStatus: 'verified', certification: { certified: false, certificationBasis: 'aptitude_unevaluated' } });
+});
+
+test('route: a Reviewer on the same provider as the effective author is never routed; the other provider reviews and the record is task-independent', async t => {
+  const w = await routeWorld(t, { builder: CODEX, reviewer: CLAUDE });
+  await w.wrote('claude');
+  const ran = w.gated();
+  assert.deepEqual([ran.json.decision, ran.json.provider, ran.json.excludedProviders], ['ROUTED', 'codex', ['claude']]);
+  assert.equal(ran.json.independence, undefined, 'the route-level label is never set under the active contract');
+  assert.deepEqual(ran.json.substitution.independence, { taskIndependent: true, teamIndependent: false, independenceBasis: 'task_authors_recorded', independenceStatus: 'verified', certification: { certified: false, certificationBasis: 'aptitude_unevaluated' } });
+  assert.equal(ran.json.substitution.evidence.find(row => row.kind === 'review_contract').independent, false, 'verified authorship is not certification: aptitude and identity are unevaluated at route time');
+  assert.deepEqual(ran.json.substitution.independence.certification, { certified: false, certificationBasis: 'aptitude_unevaluated' });
+});
+
+test('route (CLI path): a writer whose provider is unidentified downgrades the independence to unverified, exactly like the service path', async t => {
+  const w = await routeWorld(t, { builder: CODEX, reviewer: CLAUDE });
+  await w.wrote('claude');
+  await w.wrote(null);
+  const gate = await evaluateReviewAdmission({ homeDir: w.home, projectRoot: await realpath(w.cwd), taskId: w.taskId, role: 'Reviewer', declared: true });
+  assert.equal(gate.unknownProviderWriters, 1, 'the fixture really holds one unidentified writer');
+  const ran = w.gated();
+  assert.deepEqual([ran.json.decision, ran.json.provider, ran.json.excludedProviders], ['ROUTED', 'codex', ['claude']]);
+  assert.deepEqual(ran.json.substitution.independence, { taskIndependent: null, teamIndependent: false, independenceBasis: 'task_authors_incomplete', independenceStatus: 'unverified', certification: { certified: false, certificationBasis: 'authorship_not_verified' } });
+  assert.equal(ran.json.substitution.evidence.find(row => row.kind === 'review_contract').independent, false);
+  assert.equal(ran.json.independence, undefined);
 });
 
 test('route: a Builder launch is never admission-gated', async t => {

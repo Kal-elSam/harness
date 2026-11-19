@@ -5,13 +5,14 @@
 //   served       the model the provider served; null unless a reliable source exists (none exists for host subagents or Codex today)
 // Pure and hook-agnostic: it reads rows that already exist and invents nothing. A missing piece is null or absent, never guessed.
 import { assessModelIdentity, compareLaunchModel, inferProvider, isClaudeAlias, modelFamily } from './model-identity.js';
+import { sanitizeRouteSubstitution } from './route-substitution.js';
 
 export const EFFECTIVE_LAUNCH_SCHEMA = 'kairo.effective-launch/v1';
 /** kairo_selector: Kairo chose the concrete model. host_bootstrap_alias: the host still resolves a Claude alias (bootstrap, not autonomous composition). explicit: a caller or agent fixed it. */
 export const SELECTION_MODES = Object.freeze(['kairo_selector', 'host_bootstrap_alias', 'explicit']);
 export const REASSIGNMENT_CODES = Object.freeze(['pacing_downgrade', 'provider_handover_exhausted', 'provider_handover_error', 'explicit_model_overrode']);
-/** hook_declared: the caller declared it. inferred_from_trace: the core inferred it from the trace row. core_recorded: the core wrote the switch itself (team exec). */
-export const REASSIGNMENT_PROVENANCES = Object.freeze(['hook_declared', 'inferred_from_trace', 'core_recorded']);
+/** hook_declared: the caller declared it. inferred_from_trace: the core inferred it from the trace row. core_recorded: the core wrote the switch itself (team exec). route_declared: the route itself declared a per-task substitution (kairo.route-substitution/v1) and the launch followed it. */
+export const REASSIGNMENT_PROVENANCES = Object.freeze(['hook_declared', 'inferred_from_trace', 'core_recorded', 'route_declared']);
 export const REPORTED_SOURCES = Object.freeze(['init', 'message', 'modelUsage', 'canonicalModel', 'unspecified']);
 export const EFFECTIVE_LAUNCH_WARNINGS = Object.freeze({
   recommended_ne_requested: 'The recommended model is not the requested one: recommended is not the executed model.',
@@ -86,10 +87,15 @@ function selectionModeOf({ declared, base, requested, ledgerLaunch }) {
   return selectedModel && selectedModel === requested.model ? 'kairo_selector' : null;
 }
 
-function reassignmentOf({ declaredCode, recommended, requested, base, ledgerLaunch, selectionMode, quotaSnapshot }) {
+function reassignmentOf({ declaredCode, routeSubstitution, recommended, requested, base, ledgerLaunch, selectionMode, quotaSnapshot }) {
   const tier = tierOf(quotaSnapshot, recommended?.provider) ?? tierOf(quotaSnapshot, requested?.provider);
   const edge = { from: recommended?.modelId ?? null, to: requested?.model ?? null };
   if (declaredCode) return { ...edge, reasonCode: declaredCode, tier, provenance: 'hook_declared' };
+  // The route declared this exact replacement (reasonCode is its cause) and the launch ran the model it selected: the route is the source, nothing is inferred.
+  if (routeSubstitution && requested && compareLaunchModel({ selectedProvider: routeSubstitution.selectedModel.provider, selectedModel: routeSubstitution.selectedModel.modelId, launchedProvider: requested.provider, launchedModel: requested.model }).fallbackDetected !== true
+    && routeSubstitution.selectedModel.modelId === requested.model) {
+    return { from: routeSubstitution.approvedModel.modelId, to: requested.model, reasonCode: routeSubstitution.cause, tier, provenance: 'route_declared' };
+  }
   if (!recommended || !requested) return null;
   const differs = compareLaunchModel({ selectedProvider: recommended.provider, selectedModel: recommended.modelId, launchedProvider: requested.provider, launchedModel: requested.model }).fallbackDetected === true;
   if (!differs) return null;
@@ -141,7 +147,8 @@ export function buildEffectiveLaunch(input = {}) {
   const declared = oneOf(ledgerLaunch?.selectionMode, SELECTION_MODES) ?? oneOf(launchTrace?.selectionMode ?? base?.selectionMode, SELECTION_MODES);
   const declaredCode = oneOf(ledgerLaunch?.reassignmentCode, REASSIGNMENT_CODES) ?? oneOf(launchTrace?.reassignmentCode ?? base?.reassignmentCode, REASSIGNMENT_CODES);
   const selectionMode = selectionModeOf({ declared, base, requested: requestedBase, ledgerLaunch });
-  const reassignment = reassignmentOf({ declaredCode, recommended, requested: requestedBase, base: launchTrace ?? base, ledgerLaunch, selectionMode, quotaSnapshot: (launchTrace ?? base)?.quotaSnapshot });
+  const routeSubstitution = sanitizeRouteSubstitution(input.routeSubstitution) ?? sanitizeRouteSubstitution((launchTrace ?? base)?.routeSubstitution);
+  const reassignment = reassignmentOf({ declaredCode, routeSubstitution, recommended, requested: requestedBase, base: launchTrace ?? base, ledgerLaunch, selectionMode, quotaSnapshot: (launchTrace ?? base)?.quotaSnapshot });
 
   const alias = requestedBase ? isClaudeAlias(requestedBase.model) : false;
   const requested = requestedBase ? {

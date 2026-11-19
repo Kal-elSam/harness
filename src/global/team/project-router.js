@@ -34,6 +34,7 @@ import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
 import { requiresEntitlementProof } from "../intelligence/model-candidate-catalog.js";
 import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON } from "../intelligence/eligibility-view.js";
+import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY } from "./route-substitution.js";
 
 /**
  * Whether Kairo can launch an automatic run against this real candidate
@@ -264,6 +265,14 @@ function underQuotaPressure(capacity) {
  * @param {number} [args.contextRemainingPercent] - Optional authoritative session context, informational only.
  * @returns {{decision: "ROUTED"|"MANUAL_HANDOFF"|"WAIT_FOR_PROJECT_TEAM", role: string, provider: string|null, model: object|null, assignmentSource: string|null, strategyFingerprint: string|null, blockedAssignment: {provider: string, model: object, assignmentSource: string}|null, suggestedAlternative: {provider: string, model: object}|null, why: string}}
  */
+/**
+ * Attach the decision class and, for a per-task replacement, the substitution record. The record is explanatory only: an exception while
+ * building it never changes or breaks the route (no record, and a code says why), exactly like the eligibility view.
+ */
+export function attachRouteSubstitution(route, context, build = withRouteSubstitution) {
+  try { return build(route, context); }
+  catch { return { ...route, substitutionUnavailable: { code: 'substitution_record_failed' } }; }
+}
 export function resolveProjectRoute({ contextRemainingPercent, activeHost, ...args }) {
   args = { ...args, role: roleIdsOnRead(args.role)[0], strategy: normalizeRoleDocument(args.strategy) };
   if (args.roleCapabilities) args.roleCapabilities = normalizeRoleCapabilities(args.roleCapabilities);
@@ -306,17 +315,29 @@ export function resolveProjectRoute({ contextRemainingPercent, activeHost, ...ar
   if (trace.bandNote) route = { ...route, why: `${route.why} ${trace.bandNote}` };
   if (trace.manualNote) route = { ...route, manualNote: trace.manualNote, why: `${route.why} ${trace.manualNote}.` };
   if (trace.admission) route = { ...route, admission: trace.admission, why: `${route.why} ${trace.admission.reason}` };
-  if (trace.independence && route.decision === PROJECT_ROUTE_DECISION.ROUTED) {
+  // Independence is claimed only when the selected provider is truly outside every Builder provider.
+  if (trace.independence && route.decision === PROJECT_ROUTE_DECISION.ROUTED && route.model && !trace.independence.builderProviders?.has?.(route.model.adapterId)) {
     route = { ...route, independence: 'independent' };
   }
   if (typeof contextRemainingPercent === "number" && Number.isFinite(contextRemainingPercent)
       && contextRemainingPercent >= 0 && contextRemainingPercent <= 100) {
     route = { ...route, contextRemainingPercent, why: `${route.why} Context ${contextRemainingPercent}% left (informational).` };
   }
+  // A qualified outside reviewer that exists but cannot run now (quota, temporary limit) is an explicit, still-waiting state with a remedy;
+  // the legacy WAIT decision and its text stay as they are.
+  if (route.decision === PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM && !route.blockedReason && route.reapprovalRequired !== true && typeof trace.independentUnavailable === 'function') {
+    try {
+      const unavailable = trace.independentUnavailable();
+      if (unavailable) route = { ...route, blockedReason: 'independent_reviewer_unavailable_now', reapprovalRequired: false, remedy: INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY,
+        ...(unavailable.retryAfterMs != null ? { retryAfterMs: unavailable.retryAfterMs } : {}), ...(unavailable.retryAt ? { retryAt: unavailable.retryAt } : {}) };
+    } catch { /* explanatory only: the legacy WAIT stands */ }
+  }
+  // Approved composition, per-task dynamic selection or a lasting loss that needs reapproval: one explicit class and, for a replacement, one record.
+  route = attachRouteSubstitution(route, { approvedModel: trace.approvedModel ?? null, trace, providerCapacity: args.providerCapacity, priceCatalog: args.priceCatalog ?? args.models });
   return hintLast(route);
 }
 
-function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], admissionActive = false }, trace) {
+function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false }, trace) {
   const strategyFingerprint = strategy?.profileFingerprint ?? null;
 
   if (!strategy) {
@@ -336,6 +357,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
 
   let { model, assignmentSource, fallback = null } = entry;
   const approvedModel = model;
+  trace.approvedModel = approvedModel;
   const qualificationModels = models;
   const projectDemand = storedProjectDemand(strategy);
   model = models.find(candidate => candidate.adapterId === model.adapterId && candidate.modelId === model.modelId) ?? model;
@@ -424,6 +446,15 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const independentAllowed = candidate => candidate && !builderProviders.has(candidate.adapterId);
   const outsideFirst = (rows, of = row => row) => { const outside = rows.filter(row => independentAllowed(of(row))); return outside.length ? outside : rows; };
   if (independent) trace.independence = { builderProviders, waitUntil: null };
+  // `excludedProviders` is the recorded task authors; `unknownAuthorWriters` counts writers whose provider was not identified. Neither present means the
+  // authors are unknown, which the substitution record reports as unverified (never as independence).
+  const unknownAuthors = unknownWriterCount(unknownAuthorWriters);
+  if (reviewsBuilders || excluded.size || unknownAuthors) trace.independenceEvidence = { mode: independent ? 'builder_provider_veto' : excluded.size || unknownAuthors ? 'task_exclusion' : 'builder_provider_preference', builderProviders: [...builderProviders], excludedProviders: [...excluded], ...(unknownAuthors ? { unknownAuthorWriters: unknownAuthors } : {}) };
+  // No eligible, qualified independent reviewer: the review-requiring flow blocks with an explicit remedy. It is not a team change and never an exception.
+  const noIndependentReviewer = () => blocked(role, strategyFingerprint,
+    `${role} needs a reviewer on a provider outside every Builder (${[...builderProviders, ...excluded].join(", ") || "none"}), but no eligible, qualified candidate exists; nothing was substituted. Blocked: ${NO_INDEPENDENT_REVIEWER_REMEDY}`,
+    { blockedAssignment: assignmentRef(approvedModel, entry.assignmentSource), suggestedAlternative: null, approvedModel,
+      reapprovalRequired: false, blockedReason: 'no_independent_reviewer', remedy: NO_INDEPENDENT_REVIEWER_REMEDY });
   if (lockedSeat && independent && !independentAllowed(model)) {
     return blocked(role, strategyFingerprint,
       `${role} keeps your manual assignment ${model.displayName ?? model.modelId}, but ${role} needs a different provider than every Builder (${[...builderProviders].join(", ")}); it is not replaced by another model.`,
@@ -481,10 +512,16 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // their qualification; new catalog alternatives must pass the shared scorer.
   const alternatives = [...new Map([...catalog, ...qualificationModels, manualModel].filter(Boolean)
     .map(candidate => [modelKey(candidate), candidate])).values()].filter(candidate => !lockedSeat || isSeatModel(candidate) || candidate === manualModel);
-  const qualified = new Set([model, fallback, ...(pool ?? []), manualModel].filter(Boolean).map(modelKey));
+  // `callerSupplied` is what the caller handed in (pool, fallback, manual pick, the seat): the router trusts it without scoring it.
+  // `routerQualified` is what the router's own scorer qualified: only these may be reported as meeting the quality floor.
+  trace.callerSupplied = new Set([model, fallback, ...(pool ?? []), manualModel].filter(Boolean).map(modelKey));
+  trace.routerQualified = new Set();
+  const qualified = new Set(trace.callerSupplied);
+  // The scorer calls `accept` only for candidates that passed its qualification, so every candidate it visits is scored-qualified.
+  const scored = accept => candidate => { trace.routerQualified.add(modelKey(candidate)); return accept(candidate); };
   cheapestQualifiedAlternative(qualificationModels, Object.fromEntries(teamProviders.map(provider => [provider, { ok: true }])), registry, {
     role, roleCapabilities, priceCatalog: catalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand,
-    accept: candidate => { qualified.add(modelKey(candidate)); return false; }
+    accept: scored(candidate => { qualified.add(modelKey(candidate)); return false; })
   });
   trace.rejections = new Map();
   const exhausted = candidate => {
@@ -553,15 +590,53 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       ?? (requiresEntitlementProof(candidate.adapterId) && !modelEntitlement[candidate.adapterId]?.[candidate.modelId] ? 'no access evidence' : eligibility[candidate.adapterId]?.reason), cause.code);
   }
   const allRoutable = () => alternatives.filter(candidate => !rejection(candidate));
+  // A requirement of independence applies (a Builder-provider veto or a task exclusion; a soft preference does not). When a qualified outside
+  // candidate exists and is held back only by quota or a temporary entitlement limit, the review is unavailable now, which differs from absent.
+  trace.independentUnavailable = () => {
+    if (!independent && !excluded.size) return null;
+    const waiting = alternatives.filter(candidate => !excluded.has(candidate.adapterId) && (!independent || independentAllowed(candidate)) && bandAllowed(candidate) && qualified.has(modelKey(candidate)))
+      .filter(candidate => ['quota_exhausted', 'entitlement_temporary', 'quota_not_admitted'].includes(rejectionCause(candidate)?.code ?? trace.rejections.get(modelKey(candidate))?.reasonCode));
+    if (!waiting.length) return null;
+    const clock = now ?? Date.now();
+    const at = value => typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
+    // A temporary-limit hint (`retryAfterMs`) is stable and reported as given. A quota reset is reported as an absolute time (`retryAt`): a
+    // relative countdown would make the same route differ on every read.
+    const resets = waiting.flatMap(candidate => {
+      const capacity = providerCapacity[candidate.adapterId];
+      return [at(eligibility[candidate.adapterId]?.limit?.resetsAt), at(capacity?.exhaustion?.expiresAt),
+        ...(capacity?.quotaWindows ?? []).filter(window => window?.remainingPercent === 0).map(window => at(window.resetsAtIso ?? window.resetsAt)),
+        ...(trace.admission?.candidates ?? []).filter(row => row.provider === candidate.adapterId && row.modelId === candidate.modelId).map(row => at(row.waitUntil))];
+    }).filter(time => Number.isFinite(time) && time > clock);
+    const hints = waiting.map(candidate => modelEntitlement?.[candidate.adapterId]?.[candidate.modelId]?.retryAfterMs).filter(value => Number.isFinite(value) && value >= 0);
+    return { retryAfterMs: hints.length ? Math.min(...hints) : null, retryAt: resets.length ? new Date(Math.min(...resets)).toISOString() : null };
+  };
+
+  // The replacement the independent-review rule chose must itself be eligible and qualified. Only a wait for quota or a temporary
+  // entitlement limit may remain; anything else (unqualified, not entitled, provider ineligible, not automatic) is never used.
+  if (independent && assignmentSource === 'independent-review' && !lockedSeat) {
+    const waitOnly = new Set(['quota_exhausted', 'entitlement_temporary']);
+    const usable = candidate => !!candidate && independentAllowed(candidate) && bandAllowed(candidate) && (cause => !cause || waitOnly.has(cause.code))(rejectionCause(candidate));
+    if (!usable(model)) {
+      const peers = [...new Map([model, ...(pool ?? []), fallback, ...alternatives].filter(Boolean).map(candidate => [modelKey(candidate), candidate])).values()]
+        .filter(candidate => independentAllowed(candidate) && bandAllowed(candidate));
+      const peer = peers.find(candidate => !rejectionCause(candidate)) ?? peers.find(usable);
+      if (!peer) return noIndependentReviewer();
+      model = peer;
+    }
+  }
 
   // A validated manual replacement is a candidate even without an optional
   // distribution pool or persisted fallback. Resolve it before rejecting the team.
   if (!bandAllowed(model)) {
+    // A provider that wrote for this task cannot review it: that replacement is the independent-review contract, not a band change.
+    const independenceDriven = excluded.has(model?.adapterId);
+    if (independenceDriven) trace.substitutionCause = 'independent_review';
     model = [manualModel, ...(pool ?? []), fallback, ...allRoutable()].find(candidate => candidate && bandAllowed(candidate) && routableAlternative(candidate, eligibility, modelEntitlement))
       ?? cheapestQualifiedAlternative(qualificationModels, eligibility, registry, { role, roleCapabilities, roleCatalog: { registry: currentRegistry() }, projectDemand,
-        priceCatalog: catalog, accept: candidate => bandAllowed(candidate) && (!independent || independentAllowed(candidate)) && routableAlternative(candidate, eligibility, modelEntitlement) });
-    assignmentSource = 'tier-band';
-    if (!model) return blocked(role, strategyFingerprint, `No role-compatible model is available for ${role}.`);
+        priceCatalog: catalog, accept: scored(candidate => bandAllowed(candidate) && (!independent || independentAllowed(candidate)) && routableAlternative(candidate, eligibility, modelEntitlement)) });
+    // A replacement made to satisfy independence is the independent-review contract, not a band yield.
+    assignmentSource = independenceDriven ? 'independent-review' : 'tier-band';
+    if (!model) return independenceDriven ? noIndependentReviewer() : blocked(role, strategyFingerprint, `No role-compatible model is available for ${role}.`);
   }
   let admissionApplied = false;
   // The approved model is still the one this role would use when admission starts (no earlier band or independence rule moved it).
@@ -693,14 +768,15 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       && routableAlternative(candidate, eligibility, modelEntitlement)
       && providerCapacity[candidate.adapterId]?.quotaRemainingPercent !== 0
       && !providerCapacity[candidate.adapterId]?.exhaustion) : null;
-  if (phaseModel) { model = phaseModel; assignmentSource = 'phase'; }
+  if (phaseModel) { model = phaseModel; assignmentSource = 'phase'; trace.phaseWindow = { startsAt: phase.startsAt ?? null, endsAt: phase.endsAt ?? null }; }
 
   // The pool is limited to the role's compatibility band (a light role's price band is applied at distribution, S19);
   // an approved model outside it (e.g. a demanding model on a light role) yields to the pool.
   if (!pinned && !phaseModel && Array.isArray(pool) && pool.length && !pool.some(candidate => modelKey(candidate) === modelKey(model))) {
     const inBand = pool.filter(candidate => routableAlternative(candidate, eligibility, modelEntitlement))
       .sort((a, b) => (Number.isFinite(b.utility) ? b.utility : 0) - (Number.isFinite(a.utility) ? a.utility : 0))[0];
-    if (inBand) { model = inBand; assignmentSource = 'tier-band'; }
+    // A band yield after an independence-driven replacement keeps the more specific label; the evidence records both.
+    if (inBand) { model = inBand; assignmentSource = trace.substitutionCause === 'independent_review' ? 'independent-review' : 'tier-band'; trace.bandYield = true; }
   }
 
   // Optional per-task distribution (decision A): when the caller supplies the
@@ -745,8 +821,12 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     // Rank substitutes with the same quota/task-cost policy as normal selection.
     const replacement = lockedSeat ? null : cheapestQualifiedAlternative(models, eligibility, registry, {
       role, roleCapabilities, providerCapacity, priceCatalog: catalog, projectDemand,
-      accept: candidate => !rejection(candidate)
+      accept: scored(candidate => !rejection(candidate))
     }) ?? allRoutable()[0];
+    if (replacement) {
+      const retryAfterMs = modelEntitlement?.[model.adapterId]?.[model.modelId]?.retryAfterMs;
+      trace.fallbackReason = { code: entitlementCode(model), detail: reason, ...(entitlementBlock.temporary && Number.isFinite(retryAfterMs) ? { retryAfterMs } : {}) };
+    }
     if (replacement) return {
       decision: PROJECT_ROUTE_DECISION.ROUTED, role, provider: replacement.adapterId, model: replacement,
       assignmentSource: 'availability-fallback', strategyFingerprint,
@@ -768,11 +848,11 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   if (!distributed && !trace.admission && underQuotaPressure(capacity)) {
     const alternative = lockedSeat ? null : cheapestQualifiedAlternative(models, eligibility, registry, {
       role, roleCapabilities, providerCapacity, priceCatalog: catalog, projectDemand,
-      accept: candidate => candidate.adapterId !== model.adapterId
+      accept: scored(candidate => candidate.adapterId !== model.adapterId
         && bandAllowed(candidate) && (!independent || independentAllowed(candidate))
         && !!routableAlternative(candidate, eligibility, modelEntitlement)
         && !underQuotaPressure(providerCapacity?.[candidate.adapterId])
-        && (!unknownQuota || hasKnownHealthyQuota(providerCapacity?.[candidate.adapterId]))
+        && (!unknownQuota || hasKnownHealthyQuota(providerCapacity?.[candidate.adapterId])))
     });
     const windows = capacity?.quotaWindows ?? [];
     const quota = windows.length ? windows.map(w => `${w.kind ?? "quota"} ${w.remainingPercent}% left, reset ${w.resetsAtIso ?? w.resetsAt ?? "unknown"}`).join("; ")
@@ -800,6 +880,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     // Preserve the persisted fallback preference, then exhaust every other
     // qualified, entitled, executable alternative before declaring WAIT.
     if (alternative) {
+      trace.fallbackReason = { code: 'provider_ineligible', detail: reason };
       return {
         decision: PROJECT_ROUTE_DECISION.ROUTED, role, provider: alternative.provider, model: alternative.model,
         assignmentSource: "availability-fallback", strategyFingerprint,
@@ -832,7 +913,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     ? `${role} re-routed from ${approvedModel.displayName ?? approvedModel.modelId} to ${model.displayName ?? model.modelId}: ${approvedModel.adapterId} ${providerCapacity?.[approvedModel.adapterId]?.quotaRemainingPercent ?? "unknown"}% quota left. `
     : "";
   // F5: a model other than the approved one is never described as the approved team. Re-routes carry their own notice above.
-  const replacementNotice = !pinned && !phaseModel && !distributionReroute && assignmentSource !== 'distribution' && modelKey(model) !== modelKey(approvedModel)
+  const replacementNotice = !pinned && !phaseModel && !distributionReroute && modelKey(model) !== modelKey(approvedModel)
     ? ` ${model.displayName ?? model.modelId} replaces the approved ${approvedModel.displayName ?? approvedModel.modelId} for this task (${assignmentSource}); it is not part of the approved project team, which changes only through reapproval.`
     : '';
   return {

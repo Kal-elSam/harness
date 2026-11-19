@@ -204,3 +204,16 @@ test('an exception in the eligibility view never breaks routing: the route is un
   const { eligibilityUnavailable: _reason, ...brokenRest } = broken;
   assert.deepEqual(brokenRest, healthyRest, 'every other field of the route is identical');
 });
+
+test('an independent-review replacement is never reported as aptitude-qualified or identity-confirmed by the route; the substitution record mirrors that', () => {
+  const reviewer = model('codex', 'rev-seat', 2), outside = model('claude', 'rev-outside', 3);
+  const route = resolveProjectRoute({ role: 'Reviewer', strategy: { status: 'active', profileFingerprint: 'fp', projectTeam: [{ role: 'Builder', model: reviewer, assignmentSource: 'recommended' }, { role: 'Reviewer', model: reviewer, decisionEvidence, assignmentSource: 'recommended' }] },
+    pool: [outside], models: [reviewer, outside], ledger: [], now: NOW, eligibility: { claude: { ok: true }, codex: { ok: true } }, providerCapacity: {} });
+  assert.equal(route.decision, 'ROUTED');
+  assert.equal(route.model.modelId, 'rev-outside');
+  assert.equal(route.eligibility.aptitudeQualified.state, 'none', 'a replacement carries no recorded probe: absence is not a pass');
+  assert.equal(route.eligibility.executionEligible.eligible, null, 'identity is confirmed per launch, so the route never reports a bare pass');
+  const contract = route.substitution.evidence.find(row => row.kind === 'review_contract');
+  assert.deepEqual(contract.qualification, { basis: 'router_scored_qualified', aptitude: 'none', identity: 'unevaluated' });
+  assert.equal(route.substitution.independence.independenceStatus, 'unverified', 'no recorded task authors: nothing is certified');
+});

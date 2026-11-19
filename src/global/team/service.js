@@ -2912,13 +2912,16 @@ export function createConversationService(deps = {}) {
       // A linked Architect task excludes the providers that wrote for it, exactly as team route and team exec do: the same
       // predicate and identity reader, read-only, and only for an independentReview role under the active contract.
       let excludedProviders = [];
+      // Writers whose provider the authorship reader could not identify: the recorded authors are then incomplete, so the route record
+      // reports the independence as unverified instead of certifying it.
+      let unknownAuthorWriters = 0;
       if (admissionActive && typeof context.taskId === "string" && context.taskId) {
         try {
           const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: context.taskId, role, declared: true, catalog: loadProjectRoleCatalogImpl({ projectRoot }) });
-          if (gate.applicable) excludedProviders = gate.excludedProviders;
+          if (gate.applicable) { excludedProviders = gate.excludedProviders; unknownAuthorWriters = Number.isFinite(gate.unknownProviderWriters) ? gate.unknownProviderWriters : 0; }
         } catch { /* an unreadable task identity leaves today's route; it can never grant anything */ }
       }
-      const resolveRoute = routeArgs => resolveProjectRoute(excludedProviders.length ? { ...routeArgs, excludedProviders } : routeArgs);
+      const resolveRoute = routeArgs => resolveProjectRoute(excludedProviders.length || unknownAuthorWriters ? { ...routeArgs, excludedProviders, unknownAuthorWriters } : routeArgs);
       const waitForReview = fingerprint => ({ decision: "WAIT_FOR_INDEPENDENT_REVIEW", role, provider: null, model: null, assignmentSource: null,
         strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
         why: `Independent review of task ${context.taskId} has no eligible provider: ${excludedProviders.join(", ")} wrote for it.` });
@@ -3107,7 +3110,10 @@ export function createConversationService(deps = {}) {
           source: "architect", taskIdentity: bindTaskExecution(await resolveTaskIdentity(projectRoot, taskId), runId),
           role: confirmationTarget.role, selectedProvider: resolvedAgentId, selectedModel: resolvedModel,
           routingDecision: { kind: "caller_selected" },
-          effectiveLaunch: { provider: resolvedAgentId, model: resolvedModel, evidence: "requested" }
+          effectiveLaunch: { provider: resolvedAgentId, model: resolvedModel, evidence: "requested" },
+          // The route's own per-task replacement record (kairo.route-substitution/v1) travels with the launch it routed; the trace rebuilds
+          // it from explicit fields and the launch record reports it as a route_declared reassignment.
+          ...(route.decision === "ROUTED" && route.substitution && resolvedCandidate === route.model ? { routeSubstitution: route.substitution } : {})
         });
       } catch { /* Trace failures never change a live run's result. */ }
       // From here the run is live. A bookkeeping failure must be reported, never recorded as a failed run.

@@ -288,3 +288,64 @@ test('declared selection mode and reassignment code of a trace payload are kept 
   const bad = buildRoutingTrace({ ...base, selectionMode: 'nope', reassignmentCode: 'nope' }, Date.parse(AT));
   assert.equal(bad.launchRecord.selectionMode, 'host_bootstrap_alias');
 });
+
+// kairo.route-substitution/v1: a route that declares its own per-task replacement fills the reassignment with route_declared provenance.
+const routeSubstitution = (over = {}) => ({
+  schema: 'kairo.route-substitution/v1', approvedModel: { provider: 'codex', modelId: 'terra' }, selectedModel: { provider: 'claude', modelId: 'claude-sonnet-5-5' },
+  cause: 'independent_review', class: 'task_dynamic', enablingPolicy: { id: 'independent-review-contract', summary: 'x' }, scope: { kind: 'this_task', persisted: false },
+  reasonCode: 'independence_veto', evidence: [{ kind: 'builder_providers', providers: ['codex'] }], ...over
+});
+const substitutedLaunch = (extra = {}) => hookLaunch({
+  selectedProvider: 'claude', selectedModel: 'claude-sonnet-5-5', quotaSnapshot: 'unknown',
+  effectiveLaunch: { agent: 'team-reviewer', provider: 'claude', model: 'claude-sonnet-5-5', evidence: 'requested' }, dispatchedModelAlias: null,
+  requestedModelId: 'claude-sonnet-5-5', ...extra
+});
+
+test('a route-declared substitution fills the reassignment with route_declared provenance, the approved model and the cause', () => {
+  assert.ok(REASSIGNMENT_PROVENANCES.includes('route_declared'));
+  const record = buildEffectiveLaunch({ traceRows: [substitutedLaunch({ routeSubstitution: routeSubstitution() })] });
+  assert.deepEqual(record.requested.reassignment, { from: 'terra', to: 'claude-sonnet-5-5', reasonCode: 'independent_review', tier: null, provenance: 'route_declared' });
+  assert.equal(record.warnings.some(w => w.code === 'reassignment_inferred'), false);
+  const fromInput = buildEffectiveLaunch({ traceRows: [substitutedLaunch()], routeSubstitution: routeSubstitution({ cause: 'distribution_rotation' }) });
+  assert.equal(fromInput.requested.reassignment.provenance, 'route_declared');
+  assert.equal(fromInput.requested.reassignment.reasonCode, 'distribution_rotation');
+});
+
+test('a route-declared substitution never overrides a hook declaration, an unfollowed route or an invalid record', () => {
+  const declared = buildEffectiveLaunch({ traceRows: [substitutedLaunch({ routeSubstitution: routeSubstitution(), reassignmentCode: 'pacing_downgrade' })] });
+  assert.equal(declared.requested.reassignment.provenance, 'hook_declared');
+  // The launch did not follow the route (a different model ran): the declaration says nothing about that launch.
+  const other = buildEffectiveLaunch({ traceRows: [substitutedLaunch({ routeSubstitution: routeSubstitution({ selectedModel: { provider: 'claude', modelId: 'claude-opus-4-7' } }) })] });
+  assert.notEqual(other.requested.reassignment?.provenance, 'route_declared');
+  for (const bad of [routeSubstitution({ schema: 'other' }), routeSubstitution({ cause: 'made_up' }), routeSubstitution({ approvedModel: null }), 'text']) {
+    const record = buildEffectiveLaunch({ traceRows: [substitutedLaunch({ routeSubstitution: bad })] });
+    assert.notEqual(record.requested.reassignment?.provenance, 'route_declared', JSON.stringify(bad));
+  }
+});
+
+test('the trace row persists a route substitution rebuilt from explicit fields only and the launch record reads it back', () => {
+  const row = buildRoutingTrace({ source: 'hook', traceId: EX, executionId: EX, role: 'Reviewer', agent: 'team-reviewer', routingDecision: { kind: 'valid', code: 'ROUTE' },
+    selectedProvider: 'claude', selectedModel: 'claude-sonnet-5-5', effectiveLaunch: { provider: 'claude', model: 'claude-sonnet-5-5', agent: 'team-reviewer', evidence: 'requested' },
+    routeSubstitution: { ...routeSubstitution(), prompt: 'PRIVATE', evidence: [{ kind: 'builder_providers', providers: ['codex'], secret: 'sk-x' }], enablingPolicy: { id: 'independent-review-contract', summary: 'x', extra: 1 } } }, Date.parse(AT));
+  assert.deepEqual(Object.keys(row.routeSubstitution).sort(), ['approvedModel', 'cause', 'class', 'enablingPolicy', 'reasonCode', 'schema', 'scope', 'selectedModel']);
+  assert.deepEqual(row.routeSubstitution.enablingPolicy, { id: 'independent-review-contract' });
+  assert.deepEqual(row.routeSubstitution.scope, { kind: 'this_task', persisted: false });
+  assert.doesNotMatch(JSON.stringify(row), /PRIVATE|sk-x/);
+  assert.equal(row.launchRecord.requested.reassignment.provenance, 'route_declared');
+  const absent = buildRoutingTrace({ source: 'hook', routingDecision: { kind: 'valid' }, selectedProvider: 'claude', selectedModel: 'claude-sonnet-5-5', routeSubstitution: { schema: 'nope' }, effectiveLaunch: { provider: 'claude', model: 'claude-sonnet-5-5', evidence: 'requested' } }, Date.parse(AT));
+  assert.equal('routeSubstitution' in absent, false);
+});
+
+test('the task-level independence block survives the trace row and the launch record, strictly validated (a forged block is dropped, the record stays)', () => {
+  const block = { taskIndependent: true, teamIndependent: false, independenceBasis: 'task_authors_recorded', independenceStatus: 'verified' };
+  const rowFor = independence => buildRoutingTrace({ source: 'hook', traceId: EX, executionId: EX, role: 'Reviewer', agent: 'team-reviewer', routingDecision: { kind: 'valid', code: 'ROUTE' },
+    selectedProvider: 'claude', selectedModel: 'claude-sonnet-5-5', effectiveLaunch: { provider: 'claude', model: 'claude-sonnet-5-5', agent: 'team-reviewer', evidence: 'requested' },
+    routeSubstitution: routeSubstitution({ independence }) }, Date.parse(AT));
+  const kept = rowFor({ ...block, note: 'free text' });
+  assert.deepEqual(kept.routeSubstitution.independence, block);
+  assert.equal(kept.launchRecord.requested.reassignment.provenance, 'route_declared');
+  const forged = rowFor({ ...block, independenceStatus: 'certified' });
+  assert.equal('independence' in forged.routeSubstitution, false);
+  assert.equal(forged.launchRecord.requested.reassignment.provenance, 'route_declared', 'the replacement itself is still reported');
+  assert.doesNotMatch(JSON.stringify(kept), /free text/);
+});
