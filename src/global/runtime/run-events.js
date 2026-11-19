@@ -1,5 +1,6 @@
 import { RUN_EVENT_TYPES } from "./run-types.js";
 import { redactObject } from "./run-redact.js";
+import { providerSessionFromEvent } from "./provider-session.js";
 
 export function createRunEvent({
   runId,
@@ -140,6 +141,13 @@ export function applyEventToMetadata(metadata, event) {
       if (event.data?.cost != null) {
         next.cost = event.data.cost;
       }
+      break;
+    }
+    case RUN_EVENT_TYPES.SYSTEM: {
+      // Traceability only: the Codex thread id is kept beside the run (never as a served-model claim) and persists with the state,
+      // so it survives a kill, a timeout and the later removal of the raw events. Absent stays absent.
+      const providerSession = providerSessionFromEvent(next.providerSession, event);
+      if (providerSession !== undefined) next.providerSession = providerSession;
       break;
     }
     case RUN_EVENT_TYPES.DIFF_SUMMARY: {

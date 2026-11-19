@@ -11,10 +11,10 @@ import { harnessHomePaths, runPaths } from "../src/global/paths.js";
 import { buildSingleCallAuthorization } from "../src/global/intelligence/role-aptitude-authorization.js";
 import { createScriptedOperationalBridge, scriptedReceiptsForClaim } from "../src/global/intelligence/role-aptitude-bridge.js";
 import {
-  buildAttemptIdentity, createPersistentRoleAptitudeEvidenceStore, createRoleAptitudeEvidenceStore, readEvidenceFile
+  buildAttemptIdentity, createPersistentRoleAptitudeEvidenceStore, createRoleAptitudeEvidenceStore, identityPermitsApproval, readEvidenceFile
 } from "../src/global/intelligence/role-aptitude-evidence.js";
 import { asRealBridgeInvokeAdapter, runOperationalProbe, runSyntheticProbe } from "../src/global/intelligence/role-aptitude-runner.js";
-import { resolveStageTwo, stageOneResultsFromEvidence } from "../src/global/intelligence/role-aptitude-run.js";
+import { resolveStageTwo, stageOneResultsFromEvidence, buildAptitudeAuthorizationRequest, executeAuthorizedAptitudeRun } from "../src/global/intelligence/role-aptitude-run.js";
 import { createRunInvokeAdapter } from "../src/global/intelligence/role-aptitude-invoke.js";
 import { aptitudeStateOf, evidenceReaderFromAttempts } from "../src/global/intelligence/role-aptitude-state.js";
 import { getRoleAptitudeProbe, materializeProbeWorkspace } from "../src/global/intelligence/role-aptitude-probes.js";
@@ -257,4 +257,111 @@ test("a stage-1 pass without a confirmed served model does not drop the fallback
   assert.equal(fromEvidence.length, 1);
   assert.equal(fromEvidence[0].verdict, "pass");
   assert.equal(fromEvidence[0].identityConfirmed, false);
+});
+
+// ---- sessionRef: private traceability of the provider session; never identity evidence ----
+const THREAD = "0196a4c2-7b1e-7c3a-9d2f-4e5a6b7c8d9e";
+const LINK = { runId: "run_abc_123", threadId: THREAD, threadIdState: "captured", providerCliVersion: "0.170.0", providerCliVersionSource: "probe" };
+const identityBase = { requestedModelId: "gpt-ops", provider: "codex", adapterVersion: "a/1", probeId: PROBE_ID, probeVersion: probe.probeVersion };
+
+test("buildAttemptIdentity adds a canonical sessionRef only for a valid link and never touches the identity fields", () => {
+  const plain = buildAttemptIdentity(identityBase);
+  assert.equal(Object.hasOwn(plain, "sessionRef"), false);
+  const withRef = buildAttemptIdentity({ ...identityBase, sessionRef: LINK });
+  assert.deepEqual(withRef.sessionRef, { adapterId: "codex", ...LINK });
+  const { sessionRef, ...rest } = withRef;
+  assert.deepEqual(rest, plain, "every other identity field is identical with and without sessionRef");
+  for (const bad of [{ ...LINK, threadId: "not-a-uuid" }, { ...LINK, extra: 1 }, { ...LINK, runId: "../escape" }, { ...LINK, runId: "" }, "x", [], 7])
+    assert.equal(Object.hasOwn(buildAttemptIdentity({ ...identityBase, sessionRef: bad }), "sessionRef"), false, JSON.stringify(bad));
+  const none = buildAttemptIdentity({ ...identityBase, sessionRef: { ...LINK, threadId: null, threadIdState: "conflict" } });
+  assert.equal(none.sessionRef.threadId, null);
+  assert.equal(none.sessionRef.threadIdState, "conflict");
+});
+
+test("the store refuses a malformed sessionRef on write and on read, and keeps a valid one", async t => {
+  const store = createRoleAptitudeEvidenceStore();
+  const row = { adapterId: "codex", modelId: "gpt-ops", role: probe.role, probeId: PROBE_ID, probeVersion: probe.probeVersion, verdict: "pass" };
+  const good = buildAttemptIdentity({ ...identityBase, sessionRef: LINK });
+  assert.doesNotThrow(() => store.recordAttempt({ ...row, identity: good }));
+  const ref = good.sessionRef;
+  for (const bad of [{ ...ref, extra: "x" }, { ...ref, threadId: "bad" }, { ...ref, threadIdState: "other" }, { ...ref, threadId: null }, { ...ref, adapterId: "" },
+    { ...ref, runId: "a b" }, { ...ref, providerCliVersion: "v".repeat(80) }, { ...ref, providerCliVersionSource: null }, null, "str", []])
+    assert.throws(() => store.recordAttempt({ ...row, identity: { ...good, sessionRef: bad } }), /identity \(sessionRef/, JSON.stringify(bad));
+  const homeDir = mkdtempSync(join(tmpdir(), "identity-session-"));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const path = join(homeDir, "evidence.json");
+  writeFileSync(path, JSON.stringify({ schemaVersion: 1, attempts: [{ ...row, accountKey: "default", identity: { ...good, sessionRef: { ...ref, threadId: "bad" } } }] }));
+  const read = await readEvidenceFile(path);
+  assert.equal(read.ok, false);
+  assert.equal(read.code, "schema_mismatch");
+  writeFileSync(path, JSON.stringify({ schemaVersion: 1, attempts: [{ ...row, accountKey: "default", identity: good }] }));
+  const ok = await readEvidenceFile(path);
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.attempts[0].identity.sessionRef, ref);
+});
+
+test("a historical row is read without a sessionRef; reading never synthesizes one", async t => {
+  const homeDir = mkdtempSync(join(tmpdir(), "identity-session-hist-"));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const path = join(homeDir, "evidence.json");
+  const historical = { adapterId: "codex", modelId: "gpt-old", accountKey: "default", role: probe.role, probeId: PROBE_ID, probeVersion: probe.probeVersion, verdict: "pass", origin: "operational",
+    executionKind: "real-bridge", startedAt: "x", finishedAt: "y", durationMs: 1, cost: null, failedChecks: [], validatorId: probe.validatorId, validatorVersion: probe.validatorVersion,
+    identity: buildAttemptIdentity({ ...identityBase, requestedModelId: "gpt-old" }) };
+  writeFileSync(path, JSON.stringify({ schemaVersion: 1, attempts: [{ ...historical, identity: undefined }, historical] }));
+  const read = await readEvidenceFile(path);
+  assert.equal(read.ok, true);
+  assert.equal(Object.hasOwn(read.attempts[0], "identity"), false);
+  assert.equal(Object.hasOwn(read.attempts[1].identity, "sessionRef"), false);
+});
+
+test("invariant: a sessionRef never changes confidence, approval, state or planner output (a thread id is not served-model evidence)", () => {
+  const confirmedOps = buildAttemptIdentity({ ...identityBase, served: { servedModelId: "gpt-ops", identitySource: "provider_output" } });
+  for (const served of [null, { servedModelId: "gpt-ops", identitySource: "provider_output" }, { servedModelId: "gpt-other", identitySource: "provider_output" }]) {
+    const plain = buildAttemptIdentity({ ...identityBase, served });
+    for (const link of [LINK, { ...LINK, threadId: null, threadIdState: "invalid" }]) {
+      const withRef = buildAttemptIdentity({ ...identityBase, served, sessionRef: link });
+      assert.equal(withRef.identityConfidence, plain.identityConfidence);
+      assert.equal(withRef.servedModelId, plain.servedModelId);
+      assert.equal(withRef.identitySource, plain.identitySource);
+      assert.equal(identityPermitsApproval(withRef), identityPermitsApproval(plain));
+      const rowOf = identity => ({ adapterId: "codex", modelId: "gpt-ops", accountKey: "acct-a", role: probe.role, probeId: PROBE_ID, probeVersion: probe.probeVersion, verdict: "pass", origin: "operational",
+        executionKind: "real-bridge", validatorId: probe.validatorId, validatorVersion: probe.validatorVersion, finishedAt: "2026-11-19T00:00:00.000Z", durationMs: 5, identity });
+      assert.deepEqual(stateOfRow(rowOf(withRef)), stateOfRow(rowOf(plain)), "aptitude state, reason and evidence digest are identical");
+    }
+  }
+  assert.equal(stateOfRow({ adapterId: "codex", modelId: "gpt-ops", accountKey: "acct-a", role: probe.role, probeId: PROBE_ID, probeVersion: probe.probeVersion, verdict: "pass", origin: "operational",
+    executionKind: "real-bridge", validatorId: probe.validatorId, validatorVersion: probe.validatorVersion, identity: { ...confirmedOps, sessionRef: { adapterId: "codex", ...LINK } } }).state, "QUALIFIED");
+});
+
+test("the runner records the adapter's sessionRef on success, on an adapter error and on timeout, and drops an invalid one without losing the attempt", async () => {
+  const ok = await runOps({ adapter: asRealBridgeInvokeAdapter(async () => ({ ...PASS, sessionRef: LINK })) });
+  assert.deepEqual(ok.outcome.attempt.identity.sessionRef, { adapterId: "codex", ...LINK });
+  assert.equal(ok.outcome.attempt.identity.servedModelId, null, "a session link is never a served model");
+  assert.equal(ok.outcome.attempt.identity.identityConfidence, "unconfirmed");
+  const failed = await runOps({ adapter: asRealBridgeInvokeAdapter(async () => ({ errorKind: "run_failed", error: "exit 1", sessionRef: LINK })) });
+  assert.equal(failed.outcome.verdict, "error");
+  assert.deepEqual(failed.outcome.attempt.identity.sessionRef, { adapterId: "codex", ...LINK });
+  const timedOut = await runOps({ authorization: grant({ absoluteTimeoutMs: 50 }),
+    adapter: asRealBridgeInvokeAdapter(ctx => new Promise(resolve => ctx.signal.addEventListener("abort", () => resolve({ errorKind: "timeout", error: "timed out", sessionRef: LINK })))) });
+  assert.equal(timedOut.outcome.errorKind, "timeout");
+  assert.deepEqual(timedOut.outcome.attempt.identity.sessionRef, { adapterId: "codex", ...LINK }, "the link survives a timeout");
+  const bad = await runOps({ adapter: asRealBridgeInvokeAdapter(async () => ({ ...PASS, sessionRef: { ...LINK, threadId: "junk" } })) });
+  assert.equal(bad.outcome.verdict, "pass");
+  assert.equal(Object.hasOwn(bad.outcome.attempt.identity, "sessionRef"), false);
+});
+
+test("the aptitude-run report never prints the thread id while the stored row keeps it", async () => {
+  const model = { adapterId: "codex", modelId: "offline" };
+  const plan = { roles: [{ role: "Explorer", probes: ["explorer.find-symbol-v1"], stage1: [model], stage2: [] }] };
+  const request = buildAptitudeAuthorizationRequest({ plan });
+  const authorization = buildSingleCallAuthorization({ provider: "codex", modelId: "offline", accountKey: "test", roles: ["Explorer"], maxCalls: 1, absoluteTimeoutMs: 1000, maxOutputBytes: 1000 });
+  const evidenceStore = createRoleAptitudeEvidenceStore();
+  const invokeAdapter = asRealBridgeInvokeAdapter(async () => ({ ...PASS, sessionRef: LINK }), { adapterVersion: "fake/1" });
+  const report = await executeAuthorizedAptitudeRun({ plan, stage: 1, authorization: { ...request, grants: [authorization] }, invokeAdapter, evidenceStore,
+    bridge: createScriptedOperationalBridge(scriptedReceiptsForClaim(authorization)) });
+  const stored = evidenceStore.getLastAttempt({ ...model, accountKey: "test", role: "Explorer", probeId: "explorer.find-symbol-v1", probeVersion: "1" });
+  assert.equal(stored.identity.sessionRef.threadId, THREAD);
+  const text = JSON.stringify(report);
+  assert.equal(text.includes(THREAD), false);
+  assert.equal(/sessionRef|threadId/.test(text), false);
 });

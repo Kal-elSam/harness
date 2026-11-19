@@ -19,6 +19,7 @@ import { invalidateCursorPoolAccess, readCursorAccessCache, writeCursorAccessCac
 
 import { resolveTaskIdentity, isResolvedTaskIdentity, validExecutionId } from './task-identity.js';
 import { EXEC_STATES, EXEC_REASON_CODES, STATE_TO_STATUS } from './exec-lifecycle.js';
+import { sessionLinkProblem } from '../runtime/provider-session.js';
 
 const RETENTION_MS = 8 * 86400000;
 const STALE_LOCK_MS = 30000;
@@ -264,7 +265,19 @@ function execColumn(exec, status) {
   const int = value => Number.isInteger(value) ? value : null;
   return { state: exec.state, ...(exec.reasonCode ? { reasonCode: exec.reasonCode } : {}), provider: text(exec.provider), requestedModel: text(exec.requestedModel),
     confirmedModel: text(exec.confirmedModel), exitCode: int(exec.exitCode), signal: text(exec.signal), forced: exec.forced === true, durationMs: int(exec.durationMs),
-    ...(EXEC_SESSION_STATES.includes(exec.session) ? { session: exec.session } : {}) };
+    ...(EXEC_SESSION_STATES.includes(exec.session) ? { session: exec.session } : {}),
+    // Optional private link to the provider session (thread id, CLI version). Only a canonical link is kept: a malformed one is
+    // dropped, never repaired, and never costs the outcome row.
+    ...(sessionLinkProblem(exec.sessionRef) === null ? { sessionRef: canonicalSessionLink(exec.sessionRef) } : {}) };
+}
+
+const SESSION_LINK_KEYS = ['threadId', 'threadIdState', 'providerCliVersion', 'providerCliVersionSource'];
+const canonicalSessionLink = link => Object.fromEntries(SESSION_LINK_KEYS.map(key => [key, link[key]]));
+/** A row without its private session link, for every default reader and output; the link is shown only by explicit inspection. */
+function withoutSessionRef(row) {
+  if (!row?.exec || !Object.hasOwn(row.exec, 'sessionRef')) return row;
+  const { sessionRef, ...exec } = row.exec;
+  return { ...row, exec };
 }
 
 /** Exhaustion markers are immutable observations, not launch counts. */
@@ -378,8 +391,9 @@ function attributedOutcomes(text, raw = null) {
 }
 
 /** Read attributed outcomes without converting verdicts into extra task counts. */
-export async function readOutcomeRecords(homeDir, projectRoot) {
-  return [...attributedOutcomes(await readText(launchLedgerPath(homeDir, projectRoot))).values()];
+export async function readOutcomeRecords(homeDir, projectRoot, { showSession = false } = {}) {
+  const rows = [...attributedOutcomes(await readText(launchLedgerPath(homeDir, projectRoot))).values()];
+  return showSession ? rows : rows.map(withoutSessionRef);
 }
 
 /**
@@ -392,11 +406,11 @@ function recordedState(row) {
 }
 
 /** Outcomes still awaiting a verdict, each with its state, reason and execution reference. Read-only; legacy rows are untouched. */
-export async function readPendingVerdicts(homeDir, projectRoot) {
+export async function readPendingVerdicts(homeDir, projectRoot, { showSession = false } = {}) {
   const raw = new Map();
   const outcomes = attributedOutcomes(await readText(launchLedgerPath(homeDir, projectRoot)), raw);
   return [...outcomes].filter(([, row]) => row.result == null && row.status !== 'exhausted')
-    .map(([key, row]) => ({ ...row, verdict: 'pending', state: recordedState(row), executionId: raw.get(key).executionId }));
+    .map(([key, row]) => ({ ...(showSession ? row : withoutSessionRef(row)), verdict: 'pending', state: recordedState(row), executionId: raw.get(key).executionId }));
 }
 
 export async function runVerdictCli(options, deps = {}) {
@@ -410,12 +424,14 @@ export async function runVerdictCli(options, deps = {}) {
     const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     const homeDir = deps.homeDir ?? resolveHomeDir();
     if (options.pending) {
-      const rows = await readPendingVerdicts(homeDir, projectRoot);
+      // The provider session link is private: it is read and shown only when --show-session asks for it.
+      const showSession = options.showSession === true;
+      const rows = await readPendingVerdicts(homeDir, projectRoot, { showSession });
       // The Identity column appears only when a row carries identity evidence; State, Reason and Execution are appended after the legacy columns.
       const withIdentity = rows.some(hasIdentity);
       const cell = value => String(value ?? '').replace(/[\t\r\n]+/g, ' ').trim() || '-';
       log(options.json ? JSON.stringify(rows) : rows.length
-        ? [`Agent\tModel\tFinished${withIdentity ? '\tIdentity' : ''}\tState\tReason\tExecution`, ...rows.map(row => `${row.agent}\t${row.modelId}\t${row.at}${withIdentity ? `\t${hasIdentity(row) ? identityLabel(row) : '-'}` : ''}\t${row.state}\t${cell(row.reason)}\t${cell(row.executionId)}`)].join('\n')
+        ? [`Agent\tModel\tFinished${withIdentity ? '\tIdentity' : ''}\tState\tReason\tExecution${showSession ? '\tSession' : ''}`, ...rows.map(row => `${row.agent}\t${row.modelId}\t${row.at}${withIdentity ? `\t${hasIdentity(row) ? identityLabel(row) : '-'}` : ''}\t${row.state}\t${cell(row.reason)}\t${cell(row.executionId)}${showSession ? `\t${cell(row.exec?.sessionRef ? (row.exec.sessionRef.threadId ?? row.exec.sessionRef.threadIdState) : null)}` : ''}`)].join('\n')
         : 'No pending verdicts.');
       return rows;
     }

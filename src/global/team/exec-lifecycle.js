@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
 import { validExecutionId } from './task-identity.js';
 import { createProviderSpawn } from '../runtime/provider-env.js';
+import { providerSessionFromJsonl } from '../runtime/provider-session.js';
 
 /**
  * Default wall-clock limit for one provider child: one hour. A routed coding task legitimately runs for tens of minutes, so a
@@ -58,7 +59,7 @@ export const cancelExitCode = signal => signal === 'SIGINT' ? EXEC_EXIT.cancelle
  * Spawn one child in its own process group (POSIX), stream its output, and enforce the timeout and parent cancellation.
  * Termination is graceful first (SIGTERM to the whole group), forced after `graceMs` (SIGKILL to the group), and the group
  * is swept once more after the leader closes, so no descendant outlives a timeout or cancellation.
- * Resolves { code, stdout, stderr, termination } where termination is null or { kind: 'timeout'|'cancelled', signal, forced };
+ * Resolves { code, stdout, stderr, termination, providerSession? } where providerSession is the captured Codex thread link (codex only, when the child printed one) and termination is null or { kind: 'timeout'|'cancelled', signal, forced };
  * rejects on a spawn error. A test double without a pid falls back to child.kill().
  *
  * This is the launch boundary of `kairo team exec`: `provider` is required and the environment of the child is rebuilt from
@@ -87,7 +88,11 @@ export function superviseChild({ spawn, provider, extraEnv, keep, command, args,
       if (settled) return;
       settled = true;
       cleanup();
-      resolve({ ...result, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), termination });
+      const stdout = Buffer.concat(out).toString('utf8');
+      // The session link of a Codex child is read from what it printed so far, so a timeout, a cancellation and a nonzero exit keep it
+      // too. Traceability only: never a served-model claim; absent when the child printed no thread.started.
+      const providerSession = provider === 'codex' ? providerSessionFromJsonl(stdout) : null;
+      resolve({ ...result, stdout, stderr: Buffer.concat(err).toString('utf8'), termination, ...(providerSession ? { providerSession } : {}) });
     };
     function terminate(kind, signal) {
       if (termination || settled) return;

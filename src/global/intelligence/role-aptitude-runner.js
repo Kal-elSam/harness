@@ -44,6 +44,7 @@ export function asTestDoubleInvokeAdapter(fn) {
  * produce production-enabling operational evidence when the run passes.
  * `adapterVersion` is the adapter's own declared version, recorded on every new row; when absent the row stores null.
  * An adapter result may carry `servedModel: { servedModelId, identitySource }` only when the provider itself confirmed it.
+ * It may also carry `sessionRef` (run id and provider session link, see role-aptitude-evidence.js): traceability only, never a confirmation.
  * @param {(ctx: object) => Promise<object>|object} fn
  * @param {{ adapterVersion?: string }} [options]
  */
@@ -475,6 +476,8 @@ export async function runOperationalProbe(args) {
 
   // What the provider itself reported as served, set as soon as the adapter result is known (also on error and timeout).
   let servedModel = null;
+  // Private traceability link to the provider session of this attempt (never identity evidence), set from the same adapter result.
+  let sessionRef = null;
   const recordOperational = (fields) => store.recordAttempt({
     adapterId: identity.adapterId,
     modelId: identity.modelId,
@@ -487,7 +490,7 @@ export async function runOperationalProbe(args) {
     modelContext: grant.authorizationId,
     identity: buildAttemptIdentity({
       requestedModelId: identity.modelId, provider: identity.adapterId, adapterVersion: invokeAdapter.adapterVersion,
-      probeId: liveProbe.probeId, probeVersion: liveProbe.probeVersion, served: servedModel
+      probeId: liveProbe.probeId, probeVersion: liveProbe.probeVersion, served: servedModel, sessionRef
     }),
     startedAt,
     finishedAt: new Date().toISOString(),
@@ -544,6 +547,7 @@ export async function runOperationalProbe(args) {
       }));
       adapterResult = await Promise.race([invocation, deadline]);
       servedModel = adapterResult?.servedModel ?? null;
+      sessionRef = adapterResult?.sessionRef ?? null;
       if (adapterResult?.errorKind) throw Object.assign(new Error(adapterResult.error ?? adapterResult.errorKind), adapterResult);
     } catch (err) {
       // Expiry requests cancellation first, then gives the adapter time to settle.
@@ -552,6 +556,7 @@ export async function runOperationalProbe(args) {
         if (settled) {
           adapterResult = await invocation.catch(() => null);
           servedModel = adapterResult?.servedModel ?? null;
+          sessionRef = adapterResult?.sessionRef ?? null;
         } else {
           workspaceRetained = true;
           retainedCleanup = invocation.then(result => result?.cleanupCompletion);

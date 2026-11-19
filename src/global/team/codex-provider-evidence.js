@@ -5,6 +5,7 @@ import { access, constants as fsConstants, open as fsOpen, readdir, realpath } f
 import { resolveCodexHome } from './codex-sandbox.js';
 import { buildCodexTrustOverrideArgs, isCodexTrustOverrideValue } from '../runtime/execution-adapters/codex-trust.js';
 import { assertProviderEnv, buildProviderEnv } from '../runtime/provider-env.js';
+import { isProviderThreadId } from '../runtime/provider-session.js';
 
 /**
  * Observability only: this module records evidence about one Codex execution and
@@ -35,7 +36,6 @@ export const CODEX_EVIDENCE_REASONS = Object.freeze([...CODEX_UNTRUSTED_REASONS,
 // the module baseline and drops proxies, certificates and unknown variables on purpose. Billing variables are refused by the module.
 const ENV_ALLOWLIST = Object.freeze(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TERM']);
 const ALLOWED_LAYERS = Object.freeze(['sessionFlags', 'user', 'system']);
-const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CHECK_TIMEOUT_MS = 5_000;
 const APP_SERVER_TIMEOUT_MS = 10_000;
 const EVIDENCE_TIMEOUT_MS = 5_000;
@@ -43,7 +43,8 @@ const MAX_ROLLOUT_BYTES = 64 * 1024 * 1024;
 const SIGNATURE_REQUIREMENT = `anchor apple generic and certificate leaf[subject.OU] = "${CODEX_PIN.teamIdentifier}"`;
 const PIN_NUMBER = CODEX_PIN.version.split(' ').pop();
 
-export const isCodexThreadId = value => typeof value === 'string' && THREAD_ID.test(value);
+// One validator for every thread id: the shared capture component owns it, this module only re-exports it.
+export const isCodexThreadId = isProviderThreadId;
 
 /** Exact allowlist plus the resolved CODEX_HOME. Unlike the module baseline it carries no proxy, CA or override variable. */
 export function buildVerifiedCodexEnv(sourceEnv = process.env, resolvedCodexHome = resolveCodexHome({ sourceEnv })) {

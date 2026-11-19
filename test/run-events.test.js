@@ -150,3 +150,13 @@ test("usage without cache fields keeps the previous shape", () => {
     usage: { input_tokens: 10, output_tokens: 5 } }, claudeAdapter.parseEventLine);
   assert.deepEqual(usage, { input: 10, output: 5, total: null });
 });
+
+test("applyEventToMetadata keeps a codex thread.started link in the run state and leaves cliVersion alone", () => {
+  const id = "0196a4c2-7b1e-7c3a-9d2f-4e5a6b7c8d9e";
+  const metadata = createRunMetadata({ runId: "run_a", agentId: "codex", provider: "codex", task: "t", cwd: "/tmp", cliVersion: "1.2.3" });
+  const event = normalizeAdapterEvent("codex", { type: "thread.started", thread_id: id });
+  const next = applyEventToMetadata(metadata, event);
+  assert.deepEqual(next.providerSession, { threadId: id, state: "captured" });
+  assert.equal(next.cliVersion, "1.2.3");
+  assert.equal(Object.hasOwn(applyEventToMetadata(metadata, normalizeAdapterEvent("codex", { type: "turn.started" })), "providerSession"), false);
+});

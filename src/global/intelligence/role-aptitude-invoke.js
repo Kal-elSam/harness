@@ -4,6 +4,8 @@ import { readFileSync, rmSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { runPaths } from "../paths.js";
 import { stopRun } from "../runtime/run-manager.js";
+import { readRunState } from "../runtime/run-store.js";
+import { providerHasSessionLink, buildSessionLink, resolveProviderCliVersion } from "../runtime/provider-session.js";
 import { formatTranscriptEventText } from "../runtime/run-events.js";
 import { redactText } from "../runtime/run-redact.js";
 import { homedir, devNull } from "node:os";
@@ -134,6 +136,25 @@ function confirmedServedModel(homeDir, runId, adapterId) {
   return null;
 }
 
+/**
+ * Private traceability link of a run to its provider session: the run id plus the thread id captured by the supervisor
+ * (state.json, so it outlives the scrub and a timeout) and the provider CLI version. Read from the completion record, or from
+ * the persisted state when the run never reported completion. Never a served-model claim, never built from a diagnostic line
+ * (a UUID is not redacted here on purpose). Null when nothing was captured; the version is probed only after a capture.
+ */
+async function sessionRefOf({ homeDir, runId, adapterId, record, resolveCliVersion }) {
+  if (!providerHasSessionLink(adapterId) || typeof runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)) return null;
+  let session = record?.providerSession;
+  if (!session && homeDir) {
+    try { session = (await readRunState(homeDir, runId))?.providerSession; } catch { /* No readable state: the link stays absent. */ }
+  }
+  if (!session || typeof session !== "object") return null;
+  if (buildSessionLink(session) === null) return null;
+  let link;
+  try { link = buildSessionLink(session, resolveCliVersion(adapterId)); } catch { link = buildSessionLink(session); }
+  return link ? { runId, ...link } : null;
+}
+
 const DIAGNOSTIC_MAX = 300;
 /** Redact credentials, emails and absolute home paths from one stderr line. */
 function sanitizeDiagnosticLine(line) {
@@ -233,7 +254,7 @@ function initializeProbeRepository(workspaceRoot) {
  * is deferred until cleanupCompletion settles, so live processes keep cwd.
  * cancelRun defaults to runtime stopRun; tests inject offline cancellation.
  */
-export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun, materializeWorkspace = materializeProbeWorkspace, now = Date.now, teamProviders = null }) {
+export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun, materializeWorkspace = materializeProbeWorkspace, now = Date.now, teamProviders = null, resolveCliVersion = resolveProviderCliVersion }) {
   if (typeof startRun !== "function") throw new Error("aptitude invoke requires startRun");
   return asRealBridgeInvokeAdapter(async ctx => {
     const { probe, identity, limits } = ctx;
@@ -332,7 +353,8 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
       const after = snapshot(workspaceRoot);
       const changed = [...new Set([...before.keys(), ...after.keys()])].filter(path => before.get(path) !== after.get(path)).sort();
       const servedModel = confirmedServedModel(homeDir, run.runId, identity.adapterId);
-      const result = { ...metrics, workspaceRoot, snapshotPaths: { changed }, dispose: workspace.dispose, ...(servedModel ? { servedModel } : {}) };
+      const sessionRef = await sessionRefOf({ homeDir, runId: run.runId, adapterId: identity.adapterId, record, resolveCliVersion });
+      const result = { ...metrics, workspaceRoot, snapshotPaths: { changed }, dispose: workspace.dispose, ...(servedModel ? { servedModel } : {}), ...(sessionRef ? { sessionRef } : {}) };
       if (record?.state !== "completed") return { ...result, launchDiagnostic: extractLaunchDiagnostic(homeDir, run.runId, record), transcriptRetained: scrubRunArtifacts(homeDir, run.runId), errorKind: /timed?\s*out|timeout/i.test(record?.error ?? "") ? "timeout" : "run_failed", error: record?.error ?? "run did not complete" };
       try {
         if (!captureTranscript) assertEventsWithinLimit(homeDir, run.runId, limits.maxOutputBytes);
@@ -356,6 +378,7 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
         : null;
       const launchDiagnostic = runHandle && record ? extractLaunchDiagnostic(homeDir, runHandle.runId, record) : null;
       const servedModel = runHandle && record ? confirmedServedModel(homeDir, runHandle.runId, identity.adapterId) : null;
+      const sessionRef = runHandle ? await sessionRefOf({ homeDir, runId: runHandle.runId, adapterId: identity.adapterId, record, resolveCliVersion }) : null;
       // A live run may still write; scrub only once its completion settled.
       const transcriptRetained = !runHandle ? false : cleanupFailed ? true : scrubRunArtifacts(homeDir, runHandle.runId);
       if (runHandle && cleanupFailed && cleanupCompletion) cleanupCompletion.then(() => scrubRunArtifacts(homeDir, runHandle.runId), () => {});
@@ -366,6 +389,7 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
         ...runMetrics(record),
         ...(launchDiagnostic ? { launchDiagnostic } : {}),
         ...(servedModel ? { servedModel } : {}),
+        ...(sessionRef ? { sessionRef } : {}),
         errorKind: timedOut || /timed?\s*out|timeout/i.test(error.message) ? "timeout" : "run_failed",
         error: `${error.message}${cleanupFailed ? "; cleanup failed within grace period" : ""}${cancellationError ? `; cancellation failed: ${cancellationError}` : ""}`,
         cleanupFailed, workspaceRetained,

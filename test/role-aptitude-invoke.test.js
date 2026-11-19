@@ -489,3 +489,78 @@ test("every git preparation failure returns a launch diagnostic before any model
     mock.mock.restore();
   }
 });
+
+// ---- provider session link (private traceability; survives the scrub and a timeout) ----
+const THREAD = "0196a4c2-7b1e-7c3a-9d2f-4e5a6b7c8d9e";
+// These runs materialize their own probe workspace (one git init each); dispose it so no scratch stays behind.
+const disposed = async pending => { const result = await pending; await result.dispose?.(); return result; };
+const versionProbe = value => () => ({ value, source: value ? "probe" : null });
+const sessionRecord = (state = "captured", threadId = THREAD) => ({ ...doneRecord, providerSession: { threadId: state === "captured" ? threadId : null, state } });
+
+test("a captured thread id survives the scrub: the run result carries sessionRef while events and transcript are removed", async t => {
+  const homeDir = mkdtempSync(join(tmpdir(), "invoke-session-"));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const workspace = materializeProbeWorkspace("explorer.find-symbol-v1");
+  t.after(workspace.dispose);
+  const adapter = createRunInvokeAdapter({ homeDir, resolveCliVersion: versionProbe("0.170.0"), startRun: async () => {
+    seedRun(homeDir, "session-run");
+    return { runId: "session-run", completion: Promise.resolve(sessionRecord()) };
+  } });
+  const result = await adapter({ probe: workspace.probe, workspaceRoot: workspace.workspaceRoot, identity: { adapterId: "codex", modelId: "offline" }, limits: { absoluteTimeoutMs: 1000, maxOutputBytes: 2000 } });
+  assert.deepEqual(result.sessionRef, { runId: "session-run", threadId: THREAD, threadIdState: "captured", providerCliVersion: "0.170.0", providerCliVersionSource: "probe" });
+  assert.equal(result.transcriptRetained, false);
+  assert.equal(existsSync(runPaths(homeDir, "session-run").eventsPath), false);
+  assert.equal(result.servedModel, undefined, "a session link is never a served model");
+});
+
+test("a failed run keeps its link, an invalid or conflicting capture keeps no id, and a failed version probe leaves the version null", async t => {
+  const homeDir = mkdtempSync(join(tmpdir(), "invoke-session-"));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const workspace = materializeProbeWorkspace("explorer.find-symbol-v1");
+  t.after(workspace.dispose);
+  const run = async (record, resolveCliVersion) => disposed(createRunInvokeAdapter({ homeDir, resolveCliVersion, startRun: async () => {
+    seedRun(homeDir, "session-run");
+    return { runId: "session-run", completion: Promise.resolve(record) };
+  } })({ probe: workspace.probe, identity: { adapterId: "codex", modelId: "offline" }, limits: { absoluteTimeoutMs: 1000, maxOutputBytes: 2000 } }));
+  const failed = await run({ ...sessionRecord(), state: "failed", error: "exit 1" }, versionProbe(null));
+  assert.equal(failed.errorKind, "run_failed");
+  assert.deepEqual(failed.sessionRef, { runId: "session-run", threadId: THREAD, threadIdState: "captured", providerCliVersion: null, providerCliVersionSource: null });
+  for (const state of ["invalid", "conflict"]) {
+    const result = await run(sessionRecord(state), versionProbe("0.170.0"));
+    assert.equal(result.sessionRef.threadId, null);
+    assert.equal(result.sessionRef.threadIdState, state);
+  }
+});
+
+test("no capture means no sessionRef and no version probe; an adapter without a session link never gets one", async t => {
+  const homeDir = mkdtempSync(join(tmpdir(), "invoke-session-"));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const workspace = materializeProbeWorkspace("explorer.find-symbol-v1");
+  t.after(workspace.dispose);
+  const run = async (adapterId, record) => disposed(createRunInvokeAdapter({ homeDir, resolveCliVersion: () => assert.fail("no probe without a capture"), startRun: async () => {
+    seedRun(homeDir, "session-run");
+    return { runId: "session-run", completion: Promise.resolve(record) };
+  } })({ probe: workspace.probe, identity: { adapterId, modelId: "offline" }, limits: { absoluteTimeoutMs: 1000, maxOutputBytes: 2000 } }));
+  assert.equal(Object.hasOwn(await run("codex", doneRecord), "sessionRef"), false);
+  assert.equal(Object.hasOwn(await run("claude", sessionRecord()), "sessionRef"), false);
+});
+
+test("a timeout keeps the link persisted in state.json even when the run never reports completion", async t => {
+  const homeDir = mkdtempSync(join(tmpdir(), "invoke-session-"));
+  t.after(() => rmSync(homeDir, { recursive: true, force: true }));
+  const workspace = materializeProbeWorkspace("explorer.find-symbol-v1");
+  t.after(workspace.dispose);
+  let finish;
+  const completion = new Promise(resolve => { finish = resolve; });
+  t.after(() => finish({ state: "cancelled" }));
+  const adapter = createRunInvokeAdapter({ homeDir, resolveCliVersion: versionProbe("0.170.0"),
+    startRun: async () => {
+      seedRun(homeDir, "timeout-run");
+      writeFileSync(runPaths(homeDir, "timeout-run").statePath, JSON.stringify({ runId: "timeout-run", state: "running", providerSession: { threadId: THREAD, state: "captured" } }));
+      return { runId: "timeout-run", completion };
+    },
+    cancelRun: async () => {} });
+  const result = await adapter({ probe: workspace.probe, workspaceRoot: workspace.workspaceRoot, identity: { adapterId: "codex", modelId: "offline" }, limits: { absoluteTimeoutMs: 20, maxOutputBytes: 1000, cleanupGraceMs: 30 } });
+  assert.equal(result.errorKind, "timeout");
+  assert.deepEqual(result.sessionRef, { runId: "timeout-run", threadId: THREAD, threadIdState: "captured", providerCliVersion: "0.170.0", providerCliVersionSource: "probe" });
+});

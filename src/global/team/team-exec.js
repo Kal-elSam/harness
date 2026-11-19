@@ -11,6 +11,7 @@ import { assertCodexSubscriptionSession, scrubCodexBillingEnv, SubscriptionSessi
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readRoutingInputCache, readRoutingLaunchLedger, readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA, ROUTING_INPUT_CACHE_TTL_MS } from './routing-input-cache.js';
 import { appendLaunchRecord, appendOutcomeRecord, acknowledgedSeatLaunch, launchLedgerPath } from './launch-ledger.js';
+import { buildSessionLink, resolveProviderCliVersion } from '../runtime/provider-session.js';
 import { superviseChild, persistOutcome, writeRecoveryEvidence, resolveExecTimeoutMs, resolveKillGraceMs, cancelExitCode, EXEC_EXIT } from './exec-lifecycle.js';
 import { appendRoutingTrace } from './routing-trace.js';
 import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
@@ -185,11 +186,14 @@ export async function runTeamExecCli(options, deps = {}) {
       try { stderr.write(`Routing trace recording failed: ${String(error?.message ?? error).replace(/[\r\n]+/g, ' ')}\n`); } catch { /* Diagnostics must not affect execution. */ }
     }
   };
+  let sessionLink = null;
   // Explicit lifecycle facts of one execution, written beside the legacy status. The confirmed model stays an explicit null: no adapter
   // output here proves which model actually answered, so it is never guessed from the requested one.
   const execFacts = (state, reasonCode, { exitCode = null, signal = null, forced = false } = {}) => ({ state, ...(reasonCode ? { reasonCode } : {}),
     provider: options.provider, requestedModel: options.model, confirmedModel: null, exitCode, signal, forced, durationMs: Math.max(0, Date.now() - startedAt),
-    ...(sessionState ? { session: sessionState } : {}) });
+    ...(sessionState ? { session: sessionState } : {}),
+    // Private traceability link of the codex child of this attempt (thread id, CLI version); absent when nothing was captured.
+    ...(sessionLink ? { sessionRef: sessionLink } : {}) });
   // True only when the row is durably in the ledger; otherwise evidence and a structured stderr line were already produced.
   const writeOutcome = async row => (await persistOutcome({ append: deps.appendOutcomeRecord ?? appendOutcomeRecord, args: [homeDir, projectRoot],
     ledgerPath: launchLedgerPath(homeDir, projectRoot), intended: row, stderr })).ok;
@@ -323,6 +327,7 @@ export async function runTeamExecCli(options, deps = {}) {
         catch (error) { error.kairoPersistence = true; throw error; }
       }
       childResult = undefined;
+      sessionLink = null;
       traceInput = {
         source: 'exec', ...taskIdentity, taskIdentity, executionId, parentExecutionId: attempt === 0 ? null : firstExecutionId, role: options.role, agent: `kairo-${options.provider}`,
         selectedProvider: switchedFrom?.adapterId ?? options.provider, selectedModel: switchedFrom?.modelId ?? options.model,
@@ -352,6 +357,12 @@ export async function runTeamExecCli(options, deps = {}) {
         throw error;
       }
       launchAttempted = false;
+      if (childResult.providerSession) {
+        // The version is read only after a capture; a failed probe is an unknown version, never an execution error.
+        let cliVersion = null;
+        try { cliVersion = (deps.resolveCliVersion ?? (id => resolveProviderCliVersion(id, { env: launch.env })))(options.provider); } catch { /* unknown version */ }
+        sessionLink = buildSessionLink(childResult.providerSession, cliVersion);
+      }
       if (verifying) {
         try {
           traceInput = { ...traceInput, providerEvidence: await classifyCodexExecution({ preflight: verifiedCodex.preflight, requestedModel: options.model,

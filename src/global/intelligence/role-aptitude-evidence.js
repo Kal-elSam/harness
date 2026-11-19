@@ -8,6 +8,7 @@ import { readFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { harnessHomePaths, resolveHomeDir } from "../paths.js";
 import { writeAtomicJson } from "../runtime/write-atomic-json.js";
+import { sessionLinkProblem } from "../runtime/provider-session.js";
 
 /**
  * @typedef {"pending"|"pass"|"fail"|"error"} RoleAptitudeVerdict
@@ -48,6 +49,9 @@ import { writeAtomicJson } from "../runtime/write-atomic-json.js";
  *   identityCondition (optional, additive): the identity capability declared for the adapter ({ source|null, version }) and
  *   the digest of the probe contract in force when the attempt ran. Planners compare it with the current condition to tell
  *   whether another probe could bring new identity information; a row without it is never reinterpreted.
+ *   sessionRef (optional, additive, private): traceability link to the provider session of the attempt, { adapterId, runId, threadId|null,
+ *   threadIdState: captured|conflict|invalid, providerCliVersion|null, providerCliVersionSource: "probe"|null }. It is never evidence of the
+ *   served model and never feeds identityConfidence, identityPermitsApproval, state or planner output; rows without it are never reinterpreted.
  * @typedef {{
  *   requestedModelId: string, servedModelId: string|null, identitySource: "provider_output"|"bridge_receipt"|"none",
  *   identityConfidence: "confirmed"|"unconfirmed", provider: string, adapterVersion: string|null, probeId: string, probeVersion: string
@@ -60,8 +64,10 @@ const nonEmpty = value => typeof value === "string" && value.trim() !== "";
  * Build the identity of one attempt. `served` is `{ servedModelId, identitySource }` as reported by the adapter; it counts
  * only with a recognised confirming source and a non-empty string id. Anything else leaves servedModelId null.
  */
-export function buildAttemptIdentity({ requestedModelId, provider, adapterVersion = null, probeId, probeVersion, served = null }) {
+export function buildAttemptIdentity({ requestedModelId, provider, adapterVersion = null, probeId, probeVersion, served = null, sessionRef = null }) {
   const confirmed = served && typeof served === "object" && nonEmpty(served.servedModelId) && CONFIRMING_SOURCES.has(served.identitySource);
+  // An adapter-reported link joins the row only when it is canonical; anything else is dropped so a bad value never loses the attempt.
+  const link = sessionRef && typeof sessionRef === "object" && !Array.isArray(sessionRef) ? { ...sessionRef, adapterId: provider } : null;
   return {
     requestedModelId,
     servedModelId: confirmed ? served.servedModelId : null,
@@ -70,8 +76,23 @@ export function buildAttemptIdentity({ requestedModelId, provider, adapterVersio
     provider,
     adapterVersion: nonEmpty(adapterVersion) ? adapterVersion : null,
     probeId,
-    probeVersion: String(probeVersion)
+    probeVersion: String(probeVersion),
+    ...(link && sessionRefProblem(link) === null ? { sessionRef: canonicalSessionRef(link) } : {})
   };
+}
+
+const RUN_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SESSION_REF_KEYS = ["adapterId", "runId", "threadId", "threadIdState", "providerCliVersion", "providerCliVersionSource"];
+const canonicalSessionRef = ref => Object.fromEntries(SESSION_REF_KEYS.map(key => [key, ref[key]]));
+
+/** Why `ref` is not a canonical sessionRef, or null. Strict: exactly the known keys, a bounded run id, the shared link rules. */
+function sessionRefProblem(ref) {
+  if (!ref || typeof ref !== "object" || Array.isArray(ref)) return "not an object";
+  if (Object.keys(ref).some(key => !SESSION_REF_KEYS.includes(key))) return "unknown key";
+  if (!nonEmpty(ref.adapterId) || ref.adapterId.length > 64) return "adapterId";
+  if (typeof ref.runId !== "string" || !RUN_ID_SHAPE.test(ref.runId)) return "runId";
+  const { adapterId, runId, ...link } = ref;
+  return sessionLinkProblem(link);
 }
 
 /**
@@ -96,6 +117,10 @@ function assertIdentity(identity) {
     if (condition.source !== null && !nonEmpty(condition.source)) fail("identityCondition.source");
     if (!nonEmpty(condition.version)) fail("identityCondition.version");
     if (condition.contractDigest !== undefined && !nonEmpty(condition.contractDigest)) fail("identityCondition.contractDigest");
+  }
+  if (identity.sessionRef !== undefined) {
+    const problem = sessionRefProblem(identity.sessionRef);
+    if (problem) fail(`sessionRef ${problem}`);
   }
   if (identity.identityConfidence === "confirmed") {
     if (!nonEmpty(identity.servedModelId) || !CONFIRMING_SOURCES.has(identity.identitySource)) fail("confirmed without a served model and source");
@@ -140,7 +165,7 @@ function cloneAttempt(attempt) {
     artifactRefs: Array.isArray(attempt.artifactRefs) ? [...attempt.artifactRefs] : [],
     validatorId: attempt.validatorId ?? null,
     validatorVersion: attempt.validatorVersion ?? null,
-    ...(attempt.identity == null ? {} : { identity: { ...attempt.identity } })
+    ...(attempt.identity == null ? {} : { identity: { ...attempt.identity, ...(attempt.identity.sessionRef ? { sessionRef: { ...attempt.identity.sessionRef } } : {}) } })
   };
 }
 

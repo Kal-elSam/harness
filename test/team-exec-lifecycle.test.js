@@ -216,3 +216,131 @@ test('--timeout SECONDS reaches the exec options as milliseconds and defaults to
   assert.equal(parseArgs(['team', 'exec', '--provider', 'pi', '--model', 'm', '--timeout', '7']).options.timeoutMs, 7000);
   assert.equal(parseArgs(['team', 'exec', '--provider', 'pi', '--model', 'm']).options.timeoutMs, null);
 });
+
+// ---- provider session link (private traceability of a codex execution; never served-model evidence) ----
+const THREAD = '0196a4c2-7b1e-7c3a-9d2f-4e5a6b7c8d9e';
+const jsonl = (...events) => events.map(event => JSON.stringify(event) + '\n').join('');
+const started = id => ({ type: 'thread.started', thread_id: id });
+/** A fake codex child (no process, no provider): writes stdout, then exits with `code`, or stays alive until it is killed. */
+function codexSpawn({ stdout = '', code = 0, hang = false } = {}) {
+  return () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    child.kill = () => queueMicrotask(() => child.emit('close', null, 'SIGTERM'));
+    queueMicrotask(() => { child.stdout.write(stdout); if (!hang) { child.stdout.end(); child.emit('close', code, null); } });
+    return child;
+  };
+}
+const versionDep = value => () => ({ value, source: value ? 'probe' : null });
+async function runCodex(f, { spawnOptions, options = {}, deps = {} } = {}) {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  f.deps.requireSubscriptionSession = false;
+  f.deps.resolveCliVersion = versionDep('0.170.0');
+  f.deps.spawn = codexSpawn(spawnOptions);
+  return runTeamExecCli({ provider: 'codex', model: 'gpt-test', cwd: f.home, role: 'odd-worker', ...options }, { ...f.deps, ...deps });
+}
+const sessionOf = async f => (await f.ledger()).filter(row => row.source === 'outcome').at(-1);
+
+test('a codex execution records its thread id and the CLI version on the outcome exec column', async t => {
+  const f = await setup(t);
+  assert.equal(await runCodex(f, { spawnOptions: { stdout: jsonl(started(THREAD), { type: 'item.completed', item: { type: 'agent_message', text: 'done' } }, { type: 'turn.completed' }) } }), 0);
+  const outcome = await sessionOf(f);
+  assert.equal(outcome.exec.state, 'completed');
+  assert.deepEqual(outcome.exec.sessionRef, { threadId: THREAD, threadIdState: 'captured', providerCliVersion: '0.170.0', providerCliVersionSource: 'probe' });
+  assert.equal(outcome.exec.confirmedModel, null, 'a thread id never confirms the model');
+  assert.equal(f.output.join(''), 'done\n');
+  assert.equal([...f.output, ...f.errors].join('').includes(THREAD), false, 'the exec summary does not print the thread id');
+});
+
+test('the link is persisted even when the execution ends in a timeout, a signal or a nonzero exit', async t => {
+  const timeout = await setup(t);
+  assert.equal(await runCodex(timeout, { spawnOptions: { stdout: jsonl(started(THREAD)), hang: true }, options: { timeoutMs: 50 } }), EXEC_EXIT.timeout);
+  const timedOut = await sessionOf(timeout);
+  assert.equal(timedOut.exec.state, 'timed_out');
+  assert.equal(timedOut.exec.sessionRef.threadId, THREAD);
+
+  const cancel = await setup(t);
+  const signals = new EventEmitter();
+  const pending = runCodex(cancel, { spawnOptions: { stdout: jsonl(started(THREAD)), hang: true }, options: { timeoutMs: 0 }, deps: { signals } });
+  await waitFor(() => signals.listenerCount('SIGTERM') > 0);
+  await sleep(30);
+  signals.emit('SIGTERM');
+  assert.equal(await pending, EXEC_EXIT.cancelledSigterm);
+  const cancelled = await sessionOf(cancel);
+  assert.equal(cancelled.exec.state, 'cancelled');
+  assert.equal(cancelled.exec.sessionRef.threadId, THREAD);
+
+  const failed = await setup(t);
+  assert.equal(await runCodex(failed, { spawnOptions: { stdout: jsonl(started(THREAD)), code: 17 } }), 17);
+  const outcome = await sessionOf(failed);
+  assert.equal(outcome.exec.state, 'failed');
+  assert.equal(outcome.exec.sessionRef.threadId, THREAD);
+});
+
+test('no thread.started adds no sessionRef and no version probe; an invalid id keeps no raw value; two ids conflict', async t => {
+  const none = await setup(t);
+  assert.equal(await runCodex(none, { spawnOptions: { stdout: 'answer\n' }, deps: { resolveCliVersion: () => assert.fail('no probe without a capture') } }), 0);
+  assert.equal(Object.hasOwn((await sessionOf(none)).exec, 'sessionRef'), false);
+
+  const raw = 'raw-id-that-must-never-be-stored-0123456789';
+  const invalid = await setup(t);
+  assert.equal(await runCodex(invalid, { spawnOptions: { stdout: jsonl(started(raw)) } }), 0);
+  const row = await sessionOf(invalid);
+  assert.deepEqual([row.exec.sessionRef.threadId, row.exec.sessionRef.threadIdState], [null, 'invalid']);
+  assert.equal(JSON.stringify(await invalid.ledger()).includes(raw), false);
+
+  const conflict = await setup(t);
+  assert.equal(await runCodex(conflict, { spawnOptions: { stdout: jsonl(started(THREAD), started('0196a4c2-7b1e-7c3a-9d2f-4e5a6b7c8d9f')) } }), 0);
+  assert.deepEqual([(await sessionOf(conflict)).exec.sessionRef.threadId, (await sessionOf(conflict)).exec.sessionRef.threadIdState], [null, 'conflict']);
+});
+
+test('a failed version probe leaves providerCliVersion null and never fails the execution; other providers carry no link', async t => {
+  const f = await setup(t);
+  assert.equal(await runCodex(f, { spawnOptions: { stdout: jsonl(started(THREAD)) }, deps: { resolveCliVersion: () => { throw new Error('probe exploded'); } } }), 0);
+  assert.deepEqual((await sessionOf(f)).exec.sessionRef, { threadId: THREAD, threadIdState: 'captured', providerCliVersion: null, providerCliVersionSource: null });
+  const pi = await setup(t);
+  assert.equal(await run(pi), 0);
+  assert.equal(Object.hasOwn((await sessionOf(pi)).exec, 'sessionRef'), false);
+});
+
+test('the ledger drops a malformed sessionRef but keeps the outcome row', async t => {
+  const f = await setup(t);
+  const { appendOutcomeRecord } = await import('../src/global/team/launch-ledger.js');
+  const base = { agent: 'kairo-codex', adapterId: 'codex', modelId: 'gpt-test', role: 'odd-worker', status: 'completed' };
+  const good = { threadId: THREAD, threadIdState: 'captured', providerCliVersion: null, providerCliVersionSource: null };
+  for (const bad of [{ ...good, extra: 1 }, { ...good, threadId: 'nope' }, { ...good, threadIdState: 'x' }, 'str', []]) {
+    const row = await appendOutcomeRecord(f.home, f.home, { ...base, exec: { state: 'completed', sessionRef: bad } });
+    assert.equal(row.status, 'completed');
+    assert.equal(Object.hasOwn(row.exec, 'sessionRef'), false, JSON.stringify(bad));
+  }
+  const kept = await appendOutcomeRecord(f.home, f.home, { ...base, exec: { state: 'completed', sessionRef: good } });
+  assert.deepEqual(kept.exec.sessionRef, good);
+});
+
+test('sessionRef is private: pending-verdict output and readers hide it, --show-session (explicit inspection) shows it', async t => {
+  const f = await setup(t);
+  assert.equal(await runCodex(f, { spawnOptions: { stdout: jsonl(started(THREAD)) } }), 0);
+  const { runVerdictCli, readPendingVerdicts, readOutcomeRecords } = await import('../src/global/team/launch-ledger.js');
+  const show = async options => { const lines = []; const rows = await runVerdictCli({ pending: true, cwd: f.home, ...options }, { homeDir: f.home, resolveRoot: async () => f.home, log: line => lines.push(line) }); return { text: lines.join('\n'), rows }; };
+  for (const options of [{}, { json: true }]) {
+    const hidden = await show(options);
+    assert.equal(hidden.text.includes(THREAD), false, JSON.stringify(options));
+    assert.equal(/sessionRef|threadId/.test(hidden.text), false);
+    assert.equal(JSON.stringify(hidden.rows).includes(THREAD), false);
+  }
+  assert.equal(JSON.stringify(await readPendingVerdicts(f.home, f.home)).includes(THREAD), false);
+  assert.equal(JSON.stringify(await readOutcomeRecords(f.home, f.home)).includes(THREAD), false);
+  const inspected = await show({ showSession: true });
+  assert.match(inspected.text, /Session/);
+  assert.ok(inspected.text.includes(THREAD));
+  const json = await show({ showSession: true, json: true });
+  assert.equal(JSON.parse(json.text)[0].exec.sessionRef.threadId, THREAD);
+  assert.equal((await readPendingVerdicts(f.home, f.home, { showSession: true }))[0].exec.sessionRef.threadId, THREAD);
+});
+
+test('--show-session is accepted only on `team verdict --pending` and reaches the verdict options', async () => {
+  const { parseArgs } = await import('../src/cli.js');
+  assert.equal(parseArgs(['team', 'verdict', '--pending', '--show-session']).options.showSession, true);
+  assert.notEqual(parseArgs(['team', 'verdict', '--pending']).options.showSession, true);
+  assert.throws(() => parseArgs(['team', 'exec', '--provider', 'pi', '--model', 'm', '--show-session']), /show-session/);
+});
