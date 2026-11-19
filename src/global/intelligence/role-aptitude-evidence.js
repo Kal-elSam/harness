@@ -76,14 +76,15 @@ export const OBSERVED_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,127}$/;
 const OBSERVED_SOURCES = new Set(["init", "message", "modelUsage", "canonicalModel"]);
 const OBSERVED_KEYS = new Set(["id", "source", "tokens"]);
 /** Reasons a multi-source read ended as it did; the unconfirmed ones name what is missing or why the request cannot be judged. */
-const UNCONFIRMED_REASONS = Object.freeze(["alias_requested", "no_result_event", "result_error", "no_model_usage", "no_message_model", "no_init_model", "invalid_observed_model", "claim_unsupported"]);
+const UNCONFIRMED_REASONS = Object.freeze(["alias_requested", "no_result_event", "multiple_result_events", "result_error", "no_model_usage", "no_message_model", "no_init_model", "invalid_observed_model", "claim_unsupported"]);
 export const IDENTITY_REASONS = Object.freeze(["client_reported_consistent", "model_mismatch", ...UNCONFIRMED_REASONS]);
 const REASON_TEXT = Object.freeze({
   client_reported_consistent: "init, assistant message and result modelUsage all report the requested model; these values are client-reported by the provider process, with no independent server attestation",
   model_mismatch: "the provider process reported a model other than the requested one, or several models (client-reported values)",
   alias_requested: "an alias, context-window marker or plan alias was requested, not a full model id, so the served model cannot be judged",
   no_result_event: "the run has no result event, so the reported models are incomplete",
-  result_error: "the result event is an error",
+  multiple_result_events: "the run has more than one result event, so the reported models cannot be attributed to a single result",
+  result_error: "a result event of the run is an error",
   no_model_usage: "the result event reports no modelUsage",
   no_message_model: "no assistant message reported a model",
   no_init_model: "the init event reported no model",
@@ -119,6 +120,11 @@ function observedModelsProblem(list) {
 }
 const canonicalObserved = list => list.map(item => ({ id: item.id, source: item.source, ...(item.tokens === undefined ? {} : { tokens: item.tokens }) }));
 const allMatchRequest = (list, requested) => list.every(item => observedModelMatchesRequest(item.id, requested));
+/** The client-reported sources a multi-source confirmation must each cover (the reader's exact labels). */
+const REQUIRED_SOURCES = Object.freeze(["init", "message", "modelUsage"]);
+const coversRequiredSources = list => REQUIRED_SOURCES.every(source => list.some(item => item.source === source));
+/** Whether a multi-source observed list proves a confirmation: init, message and modelUsage are all present and every entry equals the request. */
+const multiSourceProves = (list, requested) => coversRequiredSources(list) && allMatchRequest(list, requested);
 
 /**
  * Build the identity of one attempt. `served` is `{ servedModelId, identitySource }` as reported by the adapter; it counts
@@ -134,9 +140,13 @@ export function buildAttemptIdentity({ requestedModelId, provider, adapterVersio
   const claimsServed = Boolean(claim) && nonEmpty(claim.servedModelId) && CONFIRMING_SOURCES.has(claim.identitySource);
   let confidence = "unconfirmed";
   let extraReason = reason !== null && UNCONFIRMED_REASONS.includes(reason) && reason !== "claim_unsupported" ? reason : null;
-  if (claimsServed && !multi) confidence = "confirmed";
+  // A single-source (legacy) claim confirms only when it states no confidence or states "confirmed": a claim that says
+  // mismatch (or anything else) is never promoted, and no multi-source reason is recorded on a legacy confirmation.
+  const legacyConfirms = claimsServed && !multi && (claim.identityConfidence === undefined || claim.identityConfidence === "confirmed");
+  if (legacyConfirms) confidence = "confirmed";
+  else if (claimsServed && !multi) extraReason = "claim_unsupported";
   else if (claimsServed && multi) {
-    if (claim.identityConfidence === "confirmed" && observed && reason === "client_reported_consistent" && claim.servedModelId === requestedModelId && allMatchRequest(observed, requestedModelId)) confidence = "confirmed";
+    if (claim.identityConfidence === "confirmed" && observed && reason === "client_reported_consistent" && claim.servedModelId === requestedModelId && multiSourceProves(observed, requestedModelId)) confidence = "confirmed";
     else extraReason = "claim_unsupported";
   } else if (multi && claim.identityConfidence === "mismatch" && observed && reason === "model_mismatch" && !allMatchRequest(observed, requestedModelId)) confidence = "mismatch";
   else if (multi && claim.identityConfidence === "mismatch") extraReason = "claim_unsupported";
@@ -144,7 +154,7 @@ export function buildAttemptIdentity({ requestedModelId, provider, adapterVersio
   const mismatch = confidence === "mismatch";
   // An adapter-reported link joins the row only when it is canonical; anything else is dropped so a bad value never loses the attempt.
   const link = sessionRef && typeof sessionRef === "object" && !Array.isArray(sessionRef) ? { ...sessionRef, adapterId: provider } : null;
-  const recordedReason = confirmed || mismatch ? reason : extraReason;
+  const recordedReason = confirmed && !multi ? null : confirmed || mismatch ? reason : extraReason;
   return {
     requestedModelId,
     servedModelId: confirmed ? claim.servedModelId : null,
@@ -177,15 +187,16 @@ function sessionRefProblem(ref) {
 /**
  * Whether a row's identity allows its pass to count as approval: always for a historical row (no `identity`, never
  * reinterpreted), otherwise only a provider-confirmed served model equal to the requested one. A mismatch or unconfirmed
- * identity never permits. A multi-source confirmation must also still hold its own evidence: every observed model matches
- * the request, so a stored row whose observed models contradict its "confirmed" is denied.
+ * identity never permits. A multi-source confirmation must also still hold its own evidence: init, message and modelUsage
+ * are all observed and every observed model matches the request, so a stored row whose observed models contradict or do
+ * not cover its "confirmed" is denied.
  * @param {RoleAptitudeIdentity|undefined|null} identity
  */
 export function identityPermitsApproval(identity) {
   if (!identity) return true;
   if (identity.identityConfidence !== "confirmed" || identity.servedModelId !== identity.requestedModelId) return false;
   if (MULTI_SOURCES.has(identity.identitySource)) {
-    return observedModelsProblem(identity.observedModels) === null && allMatchRequest(identity.observedModels, identity.requestedModelId);
+    return observedModelsProblem(identity.observedModels) === null && multiSourceProves(identity.observedModels, identity.requestedModelId);
   }
   return !Array.isArray(identity.observedModels) || allMatchRequest(identity.observedModels, identity.requestedModelId);
 }
@@ -220,6 +231,7 @@ function assertIdentity(identity) {
       if (identity.identityReason !== "client_reported_consistent") fail("confirmed without its reason");
       if (identity.observedModels === undefined) fail("confirmed without observedModels");
       if (!allMatchRequest(identity.observedModels, identity.requestedModelId)) fail("confirmed with a differing observed model");
+      if (!coversRequiredSources(identity.observedModels)) fail("confirmed without init, message and modelUsage observed models");
     }
   } else if (identity.identityConfidence === "mismatch") {
     if (identity.servedModelId !== null || !multi) fail("mismatch with a served model or without a multi-source label");

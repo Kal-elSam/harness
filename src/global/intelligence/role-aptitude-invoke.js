@@ -113,8 +113,13 @@ const SERVED_IDENTITY_SOURCES = Object.freeze({
 export const normalizeClaudeModelId = normalizeObservedModelId;
 
 const CLAUDE_MULTI_SOURCE = "claude_stream_multi_source";
-// A full Claude model id: no alias (opus, sonnet, haiku, opusplan, default), no context-window marker such as [1m].
-const CLAUDE_FULL_MODEL_ID = /^claude-[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+// A full Claude model id needs a family AND a version: `claude-<family>-<major>[-<minor>][-YYYYMMDD]`, or the reordered
+// `claude-<version>-<family>` form some catalogs use. No alias (opus, sonnet, haiku, opusplan, default, a bare family such as
+// `claude-opus`), no effort/variant suffix, no context-window marker such as [1m]. Own strict pattern on purpose: the catalog's
+// resolveLineage is lenient (it strips variant suffixes) and is not a validator.
+const CLAUDE_FULL_MODEL_ID = /^claude-(?:[a-z]+-\d+(?:-\d{1,2})?(?:-\d{8})?|\d+(?:\.\d+)?-[a-z]+)$/;
+/** A result passes only with the boolean `false` or an absent `is_error` (any other value, string "false" included, is an error) and a non-`error*` subtype. */
+const resultIsError = data => (data.is_error !== undefined && data.is_error !== false) || /^error/i.test(String(data.subtype ?? ""));
 
 /**
  * Read the three model values the Claude Code process reports about a run, combine them strictly and classify the identity.
@@ -123,7 +128,8 @@ const CLAUDE_FULL_MODEL_ID = /^claude-[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
  * evidence (init echoes it). "confirmed" therefore means consistent client-reported evidence, never "proven served".
  *   alias_requested     the request is not a full model id (alias, [1m], opusplan): never confirmed;
  *   mismatch            any observed id other than the request (after the one date-suffix normalization, only for an undated request);
- *   unconfirmed         a result event, a non-error result, modelUsage, an assistant message model and an init model must ALL exist;
+ *   unconfirmed         exactly one result event, which is not an error (any error result in the run fails it), modelUsage,
+ *                       an assistant message model and an init model must ALL exist;
  *   confirmed           everything observed is the requested model and nothing is missing.
  * Returns null when no requested id is given (nothing can be judged). Pure; an unparsable line is skipped.
  */
@@ -141,22 +147,25 @@ function readClaudeMultiSource(text, adapterId, { requestedModelId } = {}) {
     seen.add(key);
     entries.push({ id, source, ...(tokens === undefined ? {} : { tokens }) });
   };
-  let result = null;
+  const results = [];
   for (const line of String(text ?? "").split("\n")) {
     let event;
     try { event = JSON.parse(line); } catch { continue; }
     if (!event || event.source !== adapterId) continue;
     if (event.type === "agent.system" && event.data?.subtype === "init") note(event.data.model, "init");
     else if (event.type === "agent.assistant") note(event.data?.message?.model, "message");
-    else if (event.type === "agent.result") result = event.data ?? {};
+    else if (event.type === "agent.result") results.push(event.data && typeof event.data === "object" && !Array.isArray(event.data) ? event.data : {});
   }
-  const usage = result?.modelUsage && typeof result.modelUsage === "object" && !Array.isArray(result.modelUsage) ? result.modelUsage : {};
-  for (const [key, value] of Object.entries(usage)) {
-    const input = value?.inputTokens;
-    const output = value?.outputTokens;
-    const tokens = Number.isInteger(input) && Number.isInteger(output) && input >= 0 && output >= 0 ? input + output : undefined;
-    note(key, "modelUsage", tokens);
-    note(value?.canonicalModel, "canonicalModel");
+  // Every result event's modelUsage is read (a differing model in any of them is a mismatch); the run still needs exactly one.
+  for (const result of results) {
+    const usage = result.modelUsage && typeof result.modelUsage === "object" && !Array.isArray(result.modelUsage) ? result.modelUsage : {};
+    for (const [key, value] of Object.entries(usage)) {
+      const input = value?.inputTokens;
+      const output = value?.outputTokens;
+      const tokens = Number.isInteger(input) && Number.isInteger(output) && input >= 0 && output >= 0 ? input + output : undefined;
+      note(key, "modelUsage", tokens);
+      note(value?.canonicalModel, "canonicalModel");
+    }
   }
   const differs = entry => !observedModelMatchesRequest(entry.id, requestedModelId);
   // Bounded record: when truncating, the models that differ from the request are the ones kept.
@@ -166,8 +175,9 @@ function readClaudeMultiSource(text, adapterId, { requestedModelId } = {}) {
   if (!CLAUDE_FULL_MODEL_ID.test(requestedModelId)) return outcome("unconfirmed", "alias_requested");
   if (entries.some(differs)) return outcome("mismatch", "model_mismatch");
   if (invalid) return outcome("unconfirmed", "invalid_observed_model");
-  if (!result) return outcome("unconfirmed", "no_result_event");
-  if (result.is_error === true || /^error/i.test(String(result.subtype ?? ""))) return outcome("unconfirmed", "result_error");
+  if (results.length === 0) return outcome("unconfirmed", "no_result_event");
+  if (results.some(resultIsError)) return outcome("unconfirmed", "result_error");
+  if (results.length > 1) return outcome("unconfirmed", "multiple_result_events");
   if (!entries.some(entry => entry.source === "modelUsage")) return outcome("unconfirmed", "no_model_usage");
   if (!entries.some(entry => entry.source === "message")) return outcome("unconfirmed", "no_message_model");
   if (!entries.some(entry => entry.source === "init")) return outcome("unconfirmed", "no_init_model");

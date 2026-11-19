@@ -60,7 +60,7 @@ test("every operational provider declares its served-identity capability; claude
 test("the invoke bridge reads the served model through the declaration: claude confirmed, codex never, a declared custom source works, an unknown source reads nothing", () => {
   const init = adapterId => `${JSON.stringify({ type: "agent.system", source: adapterId, data: { subtype: "init", model: " served-x " } })}\nnot json\n`;
   // Claude reads three client-reported sources (see test/role-aptitude-claude-identity.test.js): an init event alone is never a confirmation.
-  const claudeInit = servedModelFromEvents(init("claude"), "claude", getServedIdentityCapability("claude"), { requestedModelId: "claude-served-x" });
+  const claudeInit = servedModelFromEvents(init("claude"), "claude", getServedIdentityCapability("claude"), { requestedModelId: "claude-haiku-4-5" });
   assert.equal(claudeInit.servedModelId, null);
   assert.equal(claudeInit.identityConfidence, "mismatch", "the init model (served-x) differs from the requested id");
   assert.equal(servedModelFromEvents(init("claude"), "claude", getServedIdentityCapability("claude")), null, "without a requested id nothing can be judged");

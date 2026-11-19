@@ -7,7 +7,8 @@ import { buildAptitudePlan } from "../src/global/intelligence/role-aptitude-plan
 import { aptitudeStateOf, evidenceReaderFromAttempts } from "../src/global/intelligence/role-aptitude-state.js";
 import { getServedIdentityCapability, servedIdentityCapabilities } from "../src/global/intelligence/role-aptitude-providers.js";
 import { servedModelFromEvents, normalizeClaudeModelId } from "../src/global/intelligence/role-aptitude-invoke.js";
-import { buildAttemptIdentity, createRoleAptitudeEvidenceStore, identityPermitsApproval } from "../src/global/intelligence/role-aptitude-evidence.js";
+import { buildAttemptIdentity, createRoleAptitudeEvidenceStore, identityPermitsApproval, identityReasonText, IDENTITY_REASONS } from "../src/global/intelligence/role-aptitude-evidence.js";
+import { readClaudeModels } from "../src/global/observability/claude-models.js";
 
 const SOURCE = "claude_stream_multi_source";
 const REQUESTED = "claude-haiku-4-5";
@@ -309,4 +310,123 @@ test("the Codex path is untouched: no declared source, no read, legacy confirmed
   const legacy = buildAttemptIdentity({ requestedModelId: "gpt-x", provider: "codex", probeId: probe.probeId, probeVersion: "1", served: { servedModelId: "gpt-x", identitySource: "provider_output" } });
   assert.deepEqual(Object.keys(legacy).sort(), ["adapterVersion", "identityConfidence", "identitySource", "probeId", "probeVersion", "provider", "requestedModelId", "servedModelId"]);
   assert.equal(identityPermitsApproval(legacy), true);
+});
+
+// ---- fail-closed hardening (verifier advisories) ----
+const okResult = () => result(usageOf(REQUESTED));
+const errResult = () => result(usageOf(REQUESTED), { is_error: true });
+const runWith = (...results) => [init(REQUESTED), assistant(DATED), ...results];
+
+test("any error result in the run makes it unconfirmed, whatever its order against a success result", () => {
+  for (const results of [[errResult(), okResult()], [okResult(), errResult()], [errResult(), errResult()]]) {
+    const served = read(runWith(...results));
+    assert.equal(served.identityConfidence, "unconfirmed");
+    assert.equal(served.identityReason, "result_error");
+    assert.equal(served.servedModelId, null);
+  }
+});
+
+test("more than one non-error result event is unconfirmed with its own bounded reason", () => {
+  const served = read(runWith(okResult(), okResult()));
+  assert.equal(served.identityConfidence, "unconfirmed");
+  assert.equal(served.identityReason, "multiple_result_events");
+  assert.equal(served.servedModelId, null);
+  assert.ok(IDENTITY_REASONS.includes("multiple_result_events"));
+  assert.match(identityReasonText("multiple_result_events"), /client-reported|result/);
+  const identity = identityFor(served);
+  assert.equal(identity.identityConfidence, "unconfirmed");
+  assert.equal(identity.identityReason, "multiple_result_events");
+  assert.doesNotThrow(() => createRoleAptitudeEvidenceStore().recordAttempt({ adapterId: "claude", modelId: REQUESTED, role: probe.role, probeId: probe.probeId, probeVersion: "1", verdict: "pass", identity }));
+});
+
+test("is_error passes only as the boolean false or when absent; every other value is an error", () => {
+  for (const value of ["true", "false", "", 1, 0, null, {}, []]) {
+    const served = read(runWith(result(usageOf(REQUESTED), { is_error: value })));
+    assert.equal(served.identityConfidence, "unconfirmed", JSON.stringify(value));
+    assert.equal(served.identityReason, "result_error", JSON.stringify(value));
+  }
+  assert.equal(read(runWith(result(usageOf(REQUESTED), { is_error: false }))).identityConfidence, "confirmed");
+  assert.equal(read(runWith(result(usageOf(REQUESTED), { is_error: undefined }))).identityConfidence, "confirmed", "an absent is_error is not an error");
+});
+
+const confirmedIdentity = () => identityFor(read(clean));
+const store = () => createRoleAptitudeEvidenceStore();
+const attemptOf = identity => ({ adapterId: "claude", modelId: REQUESTED, role: probe.role, probeId: probe.probeId, probeVersion: "1", verdict: "pass", identity });
+
+test("a multi-source confirmed row must cover init, message and modelUsage, each equal to the request", () => {
+  const good = confirmedIdentity();
+  for (const missing of ["init", "message", "modelUsage"]) {
+    const fewer = { ...good, observedModels: good.observedModels.filter(item => item.source !== missing) };
+    assert.equal(identityPermitsApproval(fewer), false, `without ${missing}`);
+    assert.throws(() => store().recordAttempt(attemptOf(fewer)), /identity/, `without ${missing}`);
+  }
+  const onlyCanonical = { ...good, observedModels: [{ id: REQUESTED, source: "canonicalModel" }] };
+  assert.equal(identityPermitsApproval(onlyCanonical), false);
+  assert.throws(() => store().recordAttempt(attemptOf(onlyCanonical)), /identity/);
+  assert.equal(identityPermitsApproval(good), true);
+  assert.doesNotThrow(() => store().recordAttempt(attemptOf(good)));
+});
+
+test("an adapter claim of confirmed with fewer than the three sources is downgraded, never kept as confirmed", () => {
+  const full = read(clean);
+  for (const missing of ["init", "message", "modelUsage"]) {
+    const identity = identityFor({ ...full, observedModels: full.observedModels.filter(item => item.source !== missing) });
+    assert.notEqual(identity.identityConfidence, "confirmed", `without ${missing}`);
+    assert.equal(identity.servedModelId, null);
+    assert.equal(identityPermitsApproval(identity), false);
+  }
+});
+
+test("a stored confirmed row that contradicts or lacks its evidence maps to a pending identity_mismatch and never qualifies", () => {
+  const good = confirmedIdentity();
+  const contradicted = { ...good, observedModels: [...good.observedModels, { id: "claude-sonnet-5-5", source: "modelUsage" }] };
+  const fewer = { ...good, observedModels: good.observedModels.filter(item => item.source !== "init") };
+  for (const identity of [contradicted, fewer]) {
+    const state = stateOf({}, identity);
+    assert.equal(state.state, "PENDING_QUALIFICATION");
+    assert.equal(state.reason, "identity_mismatch");
+    assert.notEqual(state.state, "QUALIFIED");
+  }
+  // Only stored-valid rows reach the state: the store refuses to write them, and the file read refuses to load them.
+  assert.throws(() => store().recordAttempt(attemptOf(contradicted)), /identity/);
+  assert.throws(() => store().recordAttempt(attemptOf(fewer)), /identity/);
+});
+
+test("a non-multi-source mismatch claim is never promoted to confirmed, while a legitimate legacy claim still is", () => {
+  const legacyBase = { requestedModelId: "gpt-x", provider: "codex", probeId: probe.probeId, probeVersion: "1" };
+  const claim = { servedModelId: "gpt-x", identitySource: "provider_output", identityConfidence: "mismatch", identityReason: "model_mismatch" };
+  const promoted = buildAttemptIdentity({ ...legacyBase, served: claim });
+  assert.notEqual(promoted.identityConfidence, "confirmed");
+  assert.equal(promoted.servedModelId, null);
+  assert.equal(promoted.identitySource, "none");
+  assert.notEqual(promoted.identityReason, "model_mismatch");
+  assert.equal(identityPermitsApproval(promoted), false);
+  assert.doesNotThrow(() => store().recordAttempt({ ...attemptOf(promoted), adapterId: "codex", modelId: "gpt-x" }));
+  const unconfirmedClaim = buildAttemptIdentity({ ...legacyBase, served: { servedModelId: "gpt-x", identitySource: "provider_output", identityConfidence: "unconfirmed" } });
+  assert.equal(unconfirmedClaim.identityConfidence, "unconfirmed");
+  const legacy = buildAttemptIdentity({ ...legacyBase, served: { servedModelId: "gpt-x", identitySource: "provider_output" } });
+  assert.equal(legacy.identityConfidence, "confirmed");
+  const explicit = buildAttemptIdentity({ ...legacyBase, served: { servedModelId: "gpt-x", identitySource: "provider_output", identityConfidence: "confirmed" } });
+  assert.equal(explicit.identityConfidence, "confirmed");
+  assert.equal(explicit.identityReason, undefined, "a legacy confirmation records no multi-source reason");
+  assert.equal(identityPermitsApproval(legacy), true);
+});
+
+test("a full Claude model id needs a family and a version; a bare family or a variant suffix is an alias request", () => {
+  for (const requested of ["claude-opus", "claude-sonnet", "claude-haiku", "claude", "claude-5", "claude-opus-max", "claude-opus-5-max", "claude-opus-5-thinking-high", "claude-opus-5-5-", "claude-opus-5-5-2025", "claude-opus-5-5-1m"]) {
+    const served = read([init(requested), assistant(requested), result(usageOf(requested))], requested);
+    assert.equal(served.identityConfidence, "unconfirmed", requested);
+    assert.equal(served.identityReason, "alias_requested", requested);
+  }
+});
+
+test("every documented Claude model id is still a full id and is confirmed by a clean run", () => {
+  const ids = readClaudeModels().models.map(model => model.id);
+  assert.equal(ids.length, 13);
+  for (const id of ids) {
+    const served = read([init(id), assistant(id), result(usageOf(id))], id);
+    assert.equal(served.identityConfidence, "confirmed", id);
+    assert.equal(served.servedModelId, id, id);
+  }
+  assert.equal(read([init("claude-4-sonnet"), assistant("claude-4-sonnet"), result(usageOf("claude-4-sonnet"))], "claude-4-sonnet").identityConfidence, "confirmed", "the reordered version-first form is a full id");
 });
