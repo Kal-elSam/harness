@@ -94,8 +94,13 @@ for (const [name, build] of Object.entries({
     // The pins record what the current code does so a later composition ruling shows up as a deliberate repin.
     assert.equal(pickOf(team, "Technical Lead"), "gpt-6-astra");
     assert.equal(pickOf(team, "Debugger (fix)"), "gpt-5.6-terra");
-    assert.equal(pickOf(team, "Explorer"), "claude-haiku-4-5-20251001");
-    assert.equal(pickOf(team, "Test Runner"), "claude-opus-5-5");
+    // F7 repin (old -> new): claude-haiku-4-5 and claude-haiku-4-5-20251001 are one physical model, so the pool holds 7 models, not 8:
+    // the scaled cap is 2 instead of 1 and the greedy pass no longer needs the repair that used to move Explorer and Test Runner
+    // (the old trace even read "moved Test Designer from Haiku 4.5 to Haiku 4.5"). Explorer and Test Runner take the cheapest qualified
+    // light model, gpt-6-luna (2 roles, within the cap), instead of the dated haiku copy and Opus; Test Designer takes the undated haiku (one role).
+    assert.equal(pickOf(team, "Explorer"), "gpt-6-luna");
+    assert.equal(pickOf(team, "Test Runner"), "gpt-6-luna");
+    assert.equal(pickOf(team, "Test Designer"), "claude-haiku-4-5");
     const builderEvaluated = team.find(entry => entry.role === "Builder").selection.evaluated;
     const sonnetBuilder = builderEvaluated.find(row => row.modelId === "claude-sonnet-5-5");
     const sonnetCoverage = team.find(entry => entry.role === "Builder").selection.evidenceCoverage["claude::claude-sonnet-5-5"];

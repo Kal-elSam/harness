@@ -442,6 +442,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -664,6 +665,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -961,6 +963,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -1274,6 +1277,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -1558,6 +1562,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -1793,6 +1798,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -1997,6 +2003,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -2217,6 +2224,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -2512,6 +2520,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -2823,6 +2832,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -3105,6 +3115,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -3337,6 +3348,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -3461,6 +3473,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -3589,6 +3602,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -3914,6 +3928,7 @@
                           },
                           "reserve": false,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
@@ -4233,6 +4248,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -4361,6 +4377,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -4686,6 +4703,7 @@
                           },
                           "reserve": false,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
@@ -5005,6 +5023,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -5133,6 +5152,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -5458,6 +5478,7 @@
                           },
                           "reserve": false,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
@@ -5889,6 +5910,7 @@
                 },
                 "reserve": true,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -6017,8 +6039,8 @@
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
-              "codex": 1,
-              "claude": 1.2999999999999998
+              "codex": 1.6,
+              "claude": 0.7
             },
             "reserveReason": "Quota reserve: no qualified cheaper model exists; kept the assignment.",
             "reasonKind": "cap-repair",
@@ -6067,7 +6089,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "blockedBy": null
               },
               {
                 "candidateKey": "claude::claude-haiku-4-5-20251001",
@@ -6082,7 +6104,8 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "capIdentity": "claude-haiku-4-5",
+                "blockedBy": null
               }
             ]
           },
@@ -6378,6 +6401,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -6522,8 +6546,8 @@
             "volumeWeight": 0.3,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
-              "codex": 1.2,
-              "claude": 1.2999999999999998
+              "codex": 1.7999999999999998,
+              "claude": 0.7
             },
             "reserveReason": "Quota reserve: no qualified cheaper model exists; kept the assignment.",
             "reasonKind": "cap-repair",
@@ -6620,7 +6644,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "blockedBy": null
               },
               {
                 "candidateKey": "claude::claude-sonnet-5-5",
@@ -6635,7 +6659,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "blockedBy": null
               },
               {
                 "candidateKey": "codex::gpt-5.6-terra",
@@ -6665,7 +6689,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": null
+                "blockedBy": "provider_cap"
               },
               {
                 "candidateKey": "claude::claude-haiku-4-5",
@@ -6680,7 +6704,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "blockedBy": null
               },
               {
                 "candidateKey": "claude::claude-haiku-4-5-20251001",
@@ -6695,7 +6719,8 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "capIdentity": "claude-haiku-4-5",
+                "blockedBy": null
               },
               {
                 "candidateKey": "codex::gpt-6.1-sol",
@@ -6710,7 +6735,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": null
+                "blockedBy": "provider_cap"
               }
             ]
           },
@@ -6750,12 +6775,12 @@
         {
           "role": "Tester",
           "primary": {
-            "adapterId": "claude",
-            "modelId": "claude-haiku-4-5-20251001",
-            "displayName": "Claude Haiku 4.5",
+            "adapterId": "codex",
+            "modelId": "gpt-6-luna",
+            "displayName": "GPT-6-Luna",
             "available": true,
             "modelName": null,
-            "candidateKey": "claude::claude-haiku-4-5-20251001",
+            "candidateKey": "codex::gpt-6-luna",
             "accessMode": "automatic",
             "evidenceStatus": "scored",
             "lineageKey": null,
@@ -6765,48 +6790,23 @@
             "corroboration": [
               {
                 "metric": "hle",
-                "value": 0.042,
+                "value": 0.385,
                 "source": "artificial-analysis-free"
               },
               {
-                "metric": "gpqa",
-                "value": 0.646,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "mmluPro",
-                "value": 0.8,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "liveCodeBench",
-                "value": 0.511,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "ifBench",
-                "value": 0.420408163265306,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "terminalBenchHard",
-                "value": 0.272727272727273,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "tau2",
-                "value": 0.324561403508772,
+                "metric": "sciCode",
+                "value": 0.546,
                 "source": "artificial-analysis-free"
               }
             ]
           },
           "fallback": {
-            "adapterId": "codex",
-            "modelId": "gpt-5.6-terra",
-            "displayName": "GPT-5.6-Terra",
+            "adapterId": "claude",
+            "modelId": "claude-opus-5-5",
+            "displayName": "Claude Opus 5.5",
             "available": true,
             "modelName": null,
-            "candidateKey": "codex::gpt-5.6-terra",
+            "candidateKey": "claude::claude-opus-5-5",
             "accessMode": "automatic",
             "evidenceStatus": "scored",
             "lineageKey": null,
@@ -6816,55 +6816,28 @@
             "corroboration": [
               {
                 "metric": "hle",
-                "value": 0.429,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "gpqa",
-                "value": 0.925,
+                "value": 0.614,
                 "source": "artificial-analysis-free"
               },
               {
                 "metric": "sciCode",
-                "value": 0.55,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "ifBench",
-                "value": 0.712244897959184,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "terminalBenchHard",
-                "value": 0.575757575757576,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "terminalBenchV2",
-                "value": 0.880149812734082,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "tau2",
-                "value": 0.862573099415205,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "tauBanking",
-                "value": 0.402061855670103,
+                "value": 0.669,
                 "source": "artificial-analysis-free"
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Quota balancing: codex holds 1.20/2.80 relative work volume; selected claude for its quota share. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.03 (effective capability weight 0.06, cost weight 0.94). Quota reserve: downshifted to the cheapest qualified model within the provider. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
+          "reason": "Best capability/cost trade-off for a light role (capability weight 0.05, cost weight 0.95) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding plus a provisional pool-based estimate for terminalExecution (median minus uncertainty), with -0.05 coverage penalty. Relative volume weight 0.6; pressure shift 0.17 (effective capability weight 0.05, cost weight 0.95). Quota reserve: downshifted to the cheapest qualified model within the provider. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor. Role price band preference: light.",
           "selection": {
             "modelRoleCap": 1,
+            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
             "volumeWeight": 0.6,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "codex": 1.2,
               "claude": 0.7
             },
+            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
+            "reasonKind": null,
             "poolSize": null,
             "evidenceCoverage": {
               "claude::claude-opus-5-5": {
@@ -7029,7 +7002,8 @@
                 },
                 "reserve": true,
                 "inBand": true,
-                "blockedBy": null
+                "capIdentity": "claude-haiku-4-5",
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "codex::gpt-6.1-sol",
@@ -7047,11 +7021,9 @@
                 "blockedBy": null
               }
             ],
-            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
-            "reserveReason": "Quota reserve: downshifted to the cheapest qualified model within the provider.",
-            "reasonKind": "diversity"
+            "bandReason": "Role price band preference: light."
           },
-          "coverage": 1,
+          "coverage": 0.5,
           "confidence": "medium",
           "decisionEvidence": {
             "coverage": {
@@ -7061,9 +7033,9 @@
                 "comparable": true
               },
               "terminalExecution": {
-                "have": 1,
+                "have": 0,
                 "active": 1,
-                "comparable": true
+                "comparable": false
               }
             },
             "confidence": "medium",
@@ -7074,8 +7046,7 @@
             "riskLevel": null,
             "savings": null,
             "weights": {
-              "coding": 0.625,
-              "terminalExecution": 0.375
+              "coding": 1
             }
           }
         },
@@ -7236,6 +7207,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -7465,6 +7437,7 @@
                 },
                 "reserve": true,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -7591,8 +7564,8 @@
             "volumeWeight": 0.2,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
-              "codex": 1,
-              "claude": 1.2999999999999998
+              "codex": 1.6,
+              "claude": 0.7
             },
             "reserveReason": "Quota reserve: no qualified cheaper model exists; kept the assignment.",
             "reasonKind": "cap-repair",
@@ -7641,7 +7614,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "blockedBy": null
               },
               {
                 "candidateKey": "claude::claude-haiku-4-5-20251001",
@@ -7656,7 +7629,8 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "capIdentity": "claude-haiku-4-5",
+                "blockedBy": null
               }
             ]
           },
@@ -7950,6 +7924,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -8092,8 +8067,8 @@
             "volumeWeight": 0.3,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
-              "codex": 1.2,
-              "claude": 1.2999999999999998
+              "codex": 1.7999999999999998,
+              "claude": 0.7
             },
             "reserveReason": "Quota reserve: no qualified cheaper model exists; kept the assignment.",
             "reasonKind": "cap-repair",
@@ -8190,7 +8165,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "blockedBy": null
               },
               {
                 "candidateKey": "claude::claude-sonnet-5-5",
@@ -8205,7 +8180,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "blockedBy": null
               },
               {
                 "candidateKey": "codex::gpt-5.6-terra",
@@ -8235,7 +8210,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": null
+                "blockedBy": "provider_cap"
               },
               {
                 "candidateKey": "claude::claude-haiku-4-5",
@@ -8250,7 +8225,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "blockedBy": null
               },
               {
                 "candidateKey": "claude::claude-haiku-4-5-20251001",
@@ -8265,7 +8240,8 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": "provider_cap"
+                "capIdentity": "claude-haiku-4-5",
+                "blockedBy": null
               },
               {
                 "candidateKey": "codex::gpt-6.1-sol",
@@ -8280,7 +8256,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
-                "blockedBy": null
+                "blockedBy": "provider_cap"
               }
             ]
           },
@@ -8318,12 +8294,12 @@
         {
           "role": "Tester",
           "primary": {
-            "adapterId": "claude",
-            "modelId": "claude-haiku-4-5-20251001",
-            "displayName": "Claude Haiku 4.5",
+            "adapterId": "codex",
+            "modelId": "gpt-6-luna",
+            "displayName": "GPT-6-Luna",
             "available": true,
             "modelName": null,
-            "candidateKey": "claude::claude-haiku-4-5-20251001",
+            "candidateKey": "codex::gpt-6-luna",
             "accessMode": "automatic",
             "evidenceStatus": "scored",
             "lineageKey": null,
@@ -8333,48 +8309,23 @@
             "corroboration": [
               {
                 "metric": "hle",
-                "value": 0.042,
+                "value": 0.385,
                 "source": "artificial-analysis-free"
               },
               {
-                "metric": "gpqa",
-                "value": 0.646,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "mmluPro",
-                "value": 0.8,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "liveCodeBench",
-                "value": 0.511,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "ifBench",
-                "value": 0.420408163265306,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "terminalBenchHard",
-                "value": 0.272727272727273,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "tau2",
-                "value": 0.324561403508772,
+                "metric": "sciCode",
+                "value": 0.546,
                 "source": "artificial-analysis-free"
               }
             ]
           },
           "fallback": {
-            "adapterId": "codex",
-            "modelId": "gpt-5.6-terra",
-            "displayName": "GPT-5.6-Terra",
+            "adapterId": "claude",
+            "modelId": "claude-opus-5-5",
+            "displayName": "Claude Opus 5.5",
             "available": true,
             "modelName": null,
-            "candidateKey": "codex::gpt-5.6-terra",
+            "candidateKey": "claude::claude-opus-5-5",
             "accessMode": "automatic",
             "evidenceStatus": "scored",
             "lineageKey": null,
@@ -8384,47 +8335,17 @@
             "corroboration": [
               {
                 "metric": "hle",
-                "value": 0.429,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "gpqa",
-                "value": 0.925,
+                "value": 0.614,
                 "source": "artificial-analysis-free"
               },
               {
                 "metric": "sciCode",
-                "value": 0.55,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "ifBench",
-                "value": 0.712244897959184,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "terminalBenchHard",
-                "value": 0.575757575757576,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "terminalBenchV2",
-                "value": 0.880149812734082,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "tau2",
-                "value": 0.862573099415205,
-                "source": "artificial-analysis-free"
-              },
-              {
-                "metric": "tauBanking",
-                "value": 0.402061855670103,
+                "value": 0.669,
                 "source": "artificial-analysis-free"
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Quota balancing: codex holds 1.20/2.80 relative work volume; selected claude for its quota share. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.03 (effective capability weight 0.06, cost weight 0.94). Quota reserve: downshifted to the cheapest qualified model within the provider. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
+          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.05, cost weight 0.95) among models meeting this role's quality floor; unknown cost ranks last. Missing terminalExecution evidence, scored on coding plus a provisional pool-based estimate for terminalExecution (median minus uncertainty), with -0.05 coverage penalty. Relative volume weight 0.6; pressure shift 0.17 (effective capability weight 0.05, cost weight 0.95). Quota reserve: downshifted to the cheapest qualified model within the provider. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
           "selection": {
             "modelRoleCap": 1,
             "volumeWeight": 0.6,
@@ -8597,7 +8518,8 @@
                 },
                 "reserve": true,
                 "inBand": true,
-                "blockedBy": null
+                "capIdentity": "claude-haiku-4-5",
+                "blockedBy": "model_cap"
               },
               {
                 "candidateKey": "codex::gpt-6.1-sol",
@@ -8627,21 +8549,20 @@
                 "comparable": true
               },
               "terminalExecution": {
-                "have": 1,
+                "have": 0,
                 "active": 1,
-                "comparable": true
+                "comparable": false
               }
             },
             "confidence": "medium",
             "isProvisional": false,
             "decisionType": "efficient",
-            "retention": 0.8963644900901176,
+            "retention": 0.8365744299835699,
             "requiredFloor": 0.35,
             "riskLevel": "medium",
             "savings": null,
             "weights": {
-              "coding": 0.625,
-              "terminalExecution": 0.375
+              "coding": 1
             }
           }
         },
@@ -8802,6 +8723,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -8926,6 +8848,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -9054,6 +8977,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -9419,6 +9343,7 @@
                           },
                           "reserve": true,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
@@ -9738,6 +9663,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -9866,6 +9792,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -10231,6 +10158,7 @@
                           },
                           "reserve": true,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
@@ -10550,6 +10478,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -10678,6 +10607,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -11043,6 +10973,7 @@
                           },
                           "reserve": true,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
@@ -11474,6 +11405,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -11668,6 +11600,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -11967,6 +11900,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -12281,6 +12215,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -12340,11 +12275,11 @@
           "role": "Tester",
           "primary": {
             "adapterId": "claude",
-            "modelId": "claude-haiku-4-5-20251001",
+            "modelId": "claude-haiku-4-5",
             "displayName": "Claude Haiku 4.5",
             "available": true,
             "modelName": null,
-            "candidateKey": "claude::claude-haiku-4-5-20251001",
+            "candidateKey": "claude::claude-haiku-4-5",
             "accessMode": "automatic",
             "evidenceStatus": "scored",
             "lineageKey": null,
@@ -12445,10 +12380,9 @@
               }
             ]
           },
-          "reason": "Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor. Role price band preference: light.",
+          "reason": "Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom. Strict model cap (2) moved this role to the next qualified model with room above the role quality floor. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill. Role price band preference: light.",
           "selection": {
-            "modelRoleCap": 1,
-            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
+            "capReason": "Strict model cap (2) moved this role to the next qualified model with room above the role quality floor. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.6,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
@@ -12456,7 +12390,7 @@
               "codex": 1.3
             },
             "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
-            "reasonKind": "decisive-override",
+            "reasonKind": "only-adequate-concentration",
             "poolSize": null,
             "evidenceCoverage": {
               "claude::claude-opus-5-5": {
@@ -12606,7 +12540,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
-                "blockedBy": "model_cap"
+                "blockedBy": "provider_cap"
               },
               {
                 "candidateKey": "claude::claude-haiku-4-5-20251001",
@@ -12621,6 +12555,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": "provider_cap"
               },
               {
@@ -12661,8 +12596,8 @@
                   "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
                 },
                 {
-                  "candidateKey": "claude::claude-haiku-4-5",
-                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "its provider already holds the technical target"
                 },
                 {
                   "candidateKey": "codex::gpt-6.1-sol",
@@ -12857,6 +12792,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -13087,6 +13023,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -13279,6 +13216,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -13576,6 +13514,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -13888,6 +13827,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -13945,11 +13885,11 @@
           "role": "Tester",
           "primary": {
             "adapterId": "claude",
-            "modelId": "claude-haiku-4-5-20251001",
+            "modelId": "claude-haiku-4-5",
             "displayName": "Claude Haiku 4.5",
             "available": true,
             "modelName": null,
-            "candidateKey": "claude::claude-haiku-4-5-20251001",
+            "candidateKey": "claude::claude-haiku-4-5",
             "accessMode": "automatic",
             "evidenceStatus": "scored",
             "lineageKey": null,
@@ -14050,15 +13990,17 @@
               }
             ]
           },
-          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom. Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
+          "reason": "Meets absolute demand floor 0.35 \u2014 Best capability/cost trade-off for a light role (capability weight 0.06, cost weight 0.94) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.63, terminalExecution 0.38. Relative volume weight 0.6; pressure shift 0.00 (effective capability weight 0.06, cost weight 0.94). Quota reserve: moved to a qualified provider with headroom. Strict model cap (2) moved this role to the next qualified model with room above the role quality floor. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
           "selection": {
-            "modelRoleCap": 1,
+            "capReason": "Strict model cap (2) moved this role to the next qualified model with room above the role quality floor. Evidence/band reuse: this qualified resource holds a second role instead of a primary evidence gap or wrong-band spill.",
             "volumeWeight": 0.6,
             "totalVolume": 2.8,
             "providerVolumeBefore": {
               "claude": 0.9,
               "codex": 1.3
             },
+            "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
+            "reasonKind": "only-adequate-concentration",
             "poolSize": null,
             "evidenceCoverage": {
               "claude::claude-opus-5-5": {
@@ -14208,7 +14150,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
-                "blockedBy": "model_cap"
+                "blockedBy": "provider_cap"
               },
               {
                 "candidateKey": "claude::claude-haiku-4-5-20251001",
@@ -14223,6 +14165,7 @@
                 },
                 "reserve": false,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": "provider_cap"
               },
               {
@@ -14263,18 +14206,15 @@
                   "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
                 },
                 {
-                  "candidateKey": "claude::claude-haiku-4-5",
-                  "discardedBecause": "it already holds all the roles its model cap allows (never more than two)"
+                  "candidateKey": "claude::claude-haiku-4-5-20251001",
+                  "discardedBecause": "its provider already holds the technical target"
                 },
                 {
                   "candidateKey": "codex::gpt-6.1-sol",
                   "discardedBecause": "it ranked below the selected candidate on the role's quality and cost trade-off, or the qualified alternatives would cost more or lower quality"
                 }
               ]
-            },
-            "capReason": "Strict model cap (1) moved this role to the next qualified model with room above the role quality floor.",
-            "reserveReason": "Quota reserve: moved to a qualified provider with headroom.",
-            "reasonKind": "diversity"
+            }
           },
           "decisionEvidence": {
             "coverage": {
@@ -14459,6 +14399,7 @@
                 },
                 "reserve": false,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -14577,6 +14518,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -14704,6 +14646,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -15066,6 +15009,7 @@
                           },
                           "reserve": false,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
@@ -15384,6 +15328,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -15511,6 +15456,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -15873,6 +15819,7 @@
                           },
                           "reserve": false,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
@@ -16191,6 +16138,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -16318,6 +16266,7 @@
                     },
                     "reserve": false,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -16680,6 +16629,7 @@
                           },
                           "reserve": false,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
@@ -17087,6 +17037,7 @@
                 },
                 "reserve": true,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -17337,6 +17288,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -17636,6 +17588,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -17949,6 +17902,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -18233,6 +18187,7 @@
                 },
                 "reserve": true,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -18468,6 +18423,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -18672,6 +18628,7 @@
                 },
                 "reserve": true,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -18920,6 +18877,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -19217,6 +19175,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -19528,6 +19487,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -19810,6 +19770,7 @@
                 },
                 "reserve": true,
                 "inBand": true,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               },
               {
@@ -20042,6 +20003,7 @@
                 },
                 "reserve": true,
                 "inBand": false,
+                "capIdentity": "claude-haiku-4-5",
                 "blockedBy": null
               }
             ],
@@ -20164,6 +20126,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -20291,6 +20254,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -20653,6 +20617,7 @@
                           },
                           "reserve": true,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
@@ -20971,6 +20936,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -21098,6 +21064,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -21460,6 +21427,7 @@
                           },
                           "reserve": true,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
@@ -21778,6 +21746,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -21905,6 +21874,7 @@
                     },
                     "reserve": true,
                     "inBand": true,
+                    "capIdentity": "claude-haiku-4-5",
                     "blockedBy": null
                   },
                   {
@@ -22267,6 +22237,7 @@
                           },
                           "reserve": true,
                           "inBand": true,
+                          "capIdentity": "claude-haiku-4-5",
                           "blockedBy": null
                         },
                         {
