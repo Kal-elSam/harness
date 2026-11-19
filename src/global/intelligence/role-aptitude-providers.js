@@ -33,7 +33,9 @@ export const OPERATIONAL_PROVIDER_POLICY = Object.freeze({
     admitted: true,
     containment: "restricted",
     reason: "claude -p --restricted --strict-mcp-config confines tools to cwd",
-    servedIdentity: { source: "stream_init_event", version: "1" }
+    // v2: init, assistant message.model and result modelUsage are combined strictly (role-aptitude-invoke.js). All three are
+    // client-reported by the Claude Code process: "confirmed" is consistent client-reported evidence, not server attestation.
+    servedIdentity: { source: "claude_stream_multi_source", version: "2" }
   },
   cursor: {
     admitted: true,

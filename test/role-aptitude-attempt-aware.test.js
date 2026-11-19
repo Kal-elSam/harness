@@ -59,7 +59,11 @@ test("every operational provider declares its served-identity capability; claude
 
 test("the invoke bridge reads the served model through the declaration: claude confirmed, codex never, a declared custom source works, an unknown source reads nothing", () => {
   const init = adapterId => `${JSON.stringify({ type: "agent.system", source: adapterId, data: { subtype: "init", model: " served-x " } })}\nnot json\n`;
-  assert.deepEqual(servedModelFromEvents(init("claude"), "claude", getServedIdentityCapability("claude")), { servedModelId: "served-x", identitySource: "provider_output" });
+  // Claude reads three client-reported sources (see test/role-aptitude-claude-identity.test.js): an init event alone is never a confirmation.
+  const claudeInit = servedModelFromEvents(init("claude"), "claude", getServedIdentityCapability("claude"), { requestedModelId: "claude-served-x" });
+  assert.equal(claudeInit.servedModelId, null);
+  assert.equal(claudeInit.identityConfidence, "mismatch", "the init model (served-x) differs from the requested id");
+  assert.equal(servedModelFromEvents(init("claude"), "claude", getServedIdentityCapability("claude")), null, "without a requested id nothing can be judged");
   assert.equal(servedModelFromEvents(init("codex"), "codex", getServedIdentityCapability("codex")), null);
   assert.deepEqual(servedModelFromEvents(init("alpha"), "alpha", declared()), { servedModelId: "served-x", identitySource: "provider_output" });
   assert.equal(servedModelFromEvents(init("alpha"), "alpha", { source: "unrecognised_source", version: "1" }), null);
@@ -233,7 +237,7 @@ test("(f) the fingerprint covers the declarations and the blockers", () => {
   assert.deepEqual(Object.keys(blocked.fingerprintInputs.identityCapabilities), ["claude", "codex"]);
   const none = buildAptitudePlan({ ...mixed, identityCapabilities: undefined, evidence });
   assert.notEqual(blocked.fingerprint, none.fingerprint);
-  const newVersion = buildAptitudePlan({ ...mixed, identityCapabilities: { ...realCaps, claude: { ...realCaps.claude, version: "2" } }, evidence });
+  const newVersion = buildAptitudePlan({ ...mixed, identityCapabilities: { ...realCaps, claude: { ...realCaps.claude, version: "3" } }, evidence });
   assert.notEqual(newVersion.fingerprint, blocked.fingerprint, "a changed declaration changes the fingerprint");
   const resolved = buildAptitudePlan({ ...mixed, identityCapabilities: { ...realCaps, codex: { source: SOURCE, version: "2" } }, evidence });
   assert.equal(resolved.blockers, undefined);

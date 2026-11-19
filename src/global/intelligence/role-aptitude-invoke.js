@@ -14,6 +14,7 @@ import { materializeProbeWorkspace, listRelativeFiles } from "./role-aptitude-pr
 import { legacyKeyForRole } from "./role-registry.js";
 import { PROVIDER_ENV_PROVIDERS, createProviderSpawn } from "../runtime/provider-env.js";
 import { getServedIdentityCapability } from "./role-aptitude-providers.js";
+import { MAX_OBSERVED_MODELS, OBSERVED_ID_SHAPE, normalizeObservedModelId, observedModelMatchesRequest } from "./role-aptitude-evidence.js";
 
 const OUTPUT_FIELDS = {
   "Test Designer": "testCases: [{name: string, input: [number, number, number], expected: number}]",
@@ -108,15 +109,88 @@ const SERVED_IDENTITY_SOURCES = Object.freeze({
     && typeof event.data.model === "string" && event.data.model.trim() ? event.data.model.trim() : null)
 });
 
+/** Normalizer of an observed model id (one explicit rule: strip a trailing `-YYYYMMDD`); the raw value is always kept beside it. */
+export const normalizeClaudeModelId = normalizeObservedModelId;
+
+const CLAUDE_MULTI_SOURCE = "claude_stream_multi_source";
+// A full Claude model id: no alias (opus, sonnet, haiku, opusplan, default), no context-window marker such as [1m].
+const CLAUDE_FULL_MODEL_ID = /^claude-[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+
 /**
- * The confirmed served model found in the text of a run's events (one JSON event per line) under the adapter's declared
- * capability, or null. Pure; an unparsable line is skipped.
+ * Read the three model values the Claude Code process reports about a run, combine them strictly and classify the identity.
+ * CLIENT-REPORTED, NOT ATTESTED: init.model, assistant message.model and result modelUsage (with each key's canonicalModel)
+ * are all stated by the Claude process itself; none is an independent server attestation, and the request (`--model`) is never
+ * evidence (init echoes it). "confirmed" therefore means consistent client-reported evidence, never "proven served".
+ *   alias_requested     the request is not a full model id (alias, [1m], opusplan): never confirmed;
+ *   mismatch            any observed id other than the request (after the one date-suffix normalization, only for an undated request);
+ *   unconfirmed         a result event, a non-error result, modelUsage, an assistant message model and an init model must ALL exist;
+ *   confirmed           everything observed is the requested model and nothing is missing.
+ * Returns null when no requested id is given (nothing can be judged). Pure; an unparsable line is skipped.
+ */
+function readClaudeMultiSource(text, adapterId, { requestedModelId } = {}) {
+  if (typeof requestedModelId !== "string" || !requestedModelId) return null;
+  const entries = [];
+  const seen = new Set();
+  let invalid = false;
+  const note = (value, source, tokens) => {
+    if (typeof value !== "string" || !value.trim()) return;
+    const id = value.trim();
+    if (!OBSERVED_ID_SHAPE.test(id)) { invalid = true; return; }
+    const key = `${source}\u0000${id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ id, source, ...(tokens === undefined ? {} : { tokens }) });
+  };
+  let result = null;
+  for (const line of String(text ?? "").split("\n")) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (!event || event.source !== adapterId) continue;
+    if (event.type === "agent.system" && event.data?.subtype === "init") note(event.data.model, "init");
+    else if (event.type === "agent.assistant") note(event.data?.message?.model, "message");
+    else if (event.type === "agent.result") result = event.data ?? {};
+  }
+  const usage = result?.modelUsage && typeof result.modelUsage === "object" && !Array.isArray(result.modelUsage) ? result.modelUsage : {};
+  for (const [key, value] of Object.entries(usage)) {
+    const input = value?.inputTokens;
+    const output = value?.outputTokens;
+    const tokens = Number.isInteger(input) && Number.isInteger(output) && input >= 0 && output >= 0 ? input + output : undefined;
+    note(key, "modelUsage", tokens);
+    note(value?.canonicalModel, "canonicalModel");
+  }
+  const differs = entry => !observedModelMatchesRequest(entry.id, requestedModelId);
+  // Bounded record: when truncating, the models that differ from the request are the ones kept.
+  const observedModels = entries.length > MAX_OBSERVED_MODELS ? [...entries.filter(differs), ...entries.filter(entry => !differs(entry))].slice(0, MAX_OBSERVED_MODELS) : entries;
+  const normalizedModels = [...new Set(entries.map(entry => normalizeClaudeModelId(entry.id)))];
+  const outcome = (identityConfidence, identityReason, servedModelId = null) => ({ servedModelId, identitySource: CLAUDE_MULTI_SOURCE, identityConfidence, identityReason, observedModels, normalizedModels });
+  if (!CLAUDE_FULL_MODEL_ID.test(requestedModelId)) return outcome("unconfirmed", "alias_requested");
+  if (entries.some(differs)) return outcome("mismatch", "model_mismatch");
+  if (invalid) return outcome("unconfirmed", "invalid_observed_model");
+  if (!result) return outcome("unconfirmed", "no_result_event");
+  if (result.is_error === true || /^error/i.test(String(result.subtype ?? ""))) return outcome("unconfirmed", "result_error");
+  if (!entries.some(entry => entry.source === "modelUsage")) return outcome("unconfirmed", "no_model_usage");
+  if (!entries.some(entry => entry.source === "message")) return outcome("unconfirmed", "no_message_model");
+  if (!entries.some(entry => entry.source === "init")) return outcome("unconfirmed", "no_init_model");
+  return outcome("confirmed", "client_reported_consistent", requestedModelId);
+}
+
+/** Whole-run readers: a source here reads every event of the run (not one event) and may know the requested model id. */
+const SERVED_IDENTITY_RUN_SOURCES = Object.freeze({ [CLAUDE_MULTI_SOURCE]: readClaudeMultiSource });
+
+/**
+ * The served-model finding in the text of a run's events (one JSON event per line) under the adapter's declared
+ * capability, or null. Pure; an unparsable line is skipped. Per-event sources return the model the CLI stated;
+ * whole-run sources (Claude) need `context.requestedModelId` and return `{ servedModelId, identitySource, identityConfidence,
+ * identityReason, observedModels, normalizedModels }`, where servedModelId is the single confirmed id or null.
  * @param {string} text
  * @param {string} adapterId
  * @param {{ source: string|null }|null} [capability] defaults to the adapter's declaration in the provider policy
+ * @param {{ requestedModelId?: string }} [context]
  */
-export function servedModelFromEvents(text, adapterId, capability = getServedIdentityCapability(adapterId)) {
-  const read = typeof capability?.source === "string" && Object.hasOwn(SERVED_IDENTITY_SOURCES, capability.source) ? SERVED_IDENTITY_SOURCES[capability.source] : null;
+export function servedModelFromEvents(text, adapterId, capability = getServedIdentityCapability(adapterId), context = {}) {
+  const source = typeof capability?.source === "string" ? capability.source : null;
+  if (source !== null && Object.hasOwn(SERVED_IDENTITY_RUN_SOURCES, source)) return SERVED_IDENTITY_RUN_SOURCES[source](text, adapterId, context ?? {});
+  const read = source !== null && Object.hasOwn(SERVED_IDENTITY_SOURCES, source) ? SERVED_IDENTITY_SOURCES[source] : null;
   if (!read) return null;
   for (const line of String(text ?? "").split("\n")) {
     let event;
@@ -127,11 +201,11 @@ export function servedModelFromEvents(text, adapterId, capability = getServedIde
   return null;
 }
 
-/** The model the provider CLI itself reported as running, read from the run's own events before they are scrubbed. */
-function confirmedServedModel(homeDir, runId, adapterId) {
+/** The served-model finding the provider CLI itself reported, read from the run's own events before they are scrubbed. */
+function confirmedServedModel(homeDir, runId, adapterId, requestedModelId) {
   if (typeof runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)) return null;
   try {
-    return servedModelFromEvents(readFileSync(runPaths(homeDir, runId).eventsPath, "utf8"), adapterId);
+    return servedModelFromEvents(readFileSync(runPaths(homeDir, runId).eventsPath, "utf8"), adapterId, getServedIdentityCapability(adapterId), { requestedModelId });
   } catch { /* No readable events: the identity stays unconfirmed. */ }
   return null;
 }
@@ -352,7 +426,7 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
       const metrics = runMetrics(record);
       const after = snapshot(workspaceRoot);
       const changed = [...new Set([...before.keys(), ...after.keys()])].filter(path => before.get(path) !== after.get(path)).sort();
-      const servedModel = confirmedServedModel(homeDir, run.runId, identity.adapterId);
+      const servedModel = confirmedServedModel(homeDir, run.runId, identity.adapterId, identity.modelId);
       const sessionRef = await sessionRefOf({ homeDir, runId: run.runId, adapterId: identity.adapterId, record, resolveCliVersion });
       const result = { ...metrics, workspaceRoot, snapshotPaths: { changed }, dispose: workspace.dispose, ...(servedModel ? { servedModel } : {}), ...(sessionRef ? { sessionRef } : {}) };
       if (record?.state !== "completed") return { ...result, launchDiagnostic: extractLaunchDiagnostic(homeDir, run.runId, record), transcriptRetained: scrubRunArtifacts(homeDir, run.runId), errorKind: /timed?\s*out|timeout/i.test(record?.error ?? "") ? "timeout" : "run_failed", error: record?.error ?? "run did not complete" };
@@ -377,7 +451,7 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
         ? CLAUDE_PREFLIGHT_CANCELLATION_LIMITATION
         : null;
       const launchDiagnostic = runHandle && record ? extractLaunchDiagnostic(homeDir, runHandle.runId, record) : null;
-      const servedModel = runHandle && record ? confirmedServedModel(homeDir, runHandle.runId, identity.adapterId) : null;
+      const servedModel = runHandle && record ? confirmedServedModel(homeDir, runHandle.runId, identity.adapterId, identity.modelId) : null;
       const sessionRef = runHandle ? await sessionRefOf({ homeDir, runId: runHandle.runId, adapterId: identity.adapterId, record, resolveCliVersion }) : null;
       // A live run may still write; scrub only once its completion settled.
       const transcriptRetained = !runHandle ? false : cleanupFailed ? true : scrubRunArtifacts(homeDir, runHandle.runId);

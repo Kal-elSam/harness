@@ -43,7 +43,8 @@ export function asTestDoubleInvokeAdapter(fn) {
  * Tag a callback as the real provider bridge path. Only this kind may
  * produce production-enabling operational evidence when the run passes.
  * `adapterVersion` is the adapter's own declared version, recorded on every new row; when absent the row stores null.
- * An adapter result may carry `servedModel: { servedModelId, identitySource }` only when the provider itself confirmed it.
+ * An adapter result may carry `servedModel: { servedModelId, identitySource }` only when the provider itself confirmed it, or a multi-source
+ * finding (`identityConfidence`, `identityReason`, `observedModels`, see role-aptitude-invoke.js) whose claims buildAttemptIdentity re-checks.
  * It may also carry `sessionRef` (run id and provider session link, see role-aptitude-evidence.js): traceability only, never a confirmation.
  * @param {(ctx: object) => Promise<object>|object} fn
  * @param {{ adapterVersion?: string }} [options]

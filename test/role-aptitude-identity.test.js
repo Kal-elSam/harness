@@ -136,7 +136,7 @@ test("a truncated transcript is persisted as an error attempt and does not quali
   assert.notEqual(stateOfRow(outcome.attempt).state, "QUALIFIED");
 });
 
-async function invokeWithEvents(t, { adapterId, events }) {
+async function invokeWithEvents(t, { adapterId, events, modelId = "requested-id" }) {
   const homeDir = mkdtempSync(join(tmpdir(), "identity-events-"));
   t.after(() => rmSync(homeDir, { recursive: true, force: true }));
   const adapter = createRunInvokeAdapter({ homeDir, teamProviders: [adapterId], materializeWorkspace: id => { const w = materializeProbeWorkspace(id); t.after(w.dispose); return w; },
@@ -147,15 +147,24 @@ async function invokeWithEvents(t, { adapterId, events }) {
       writeFileSync(paths.eventsPath, events.map(event => JSON.stringify(event)).join("\n") + "\n");
       return { runId: "events-run", completion: Promise.resolve({ state: "completed", tokenUsage: { total: 1 }, startedAt: "2026-10-19T00:00:00Z", completedAt: "2026-10-19T00:00:01Z" }) };
     } });
-  return adapter({ probe, identity: { adapterId, modelId: "requested-id" }, limits: { absoluteTimeoutMs: 1000, maxOutputBytes: 4000 } });
+  return adapter({ probe, identity: { adapterId, modelId }, limits: { absoluteTimeoutMs: 1000, maxOutputBytes: 4000 } });
 }
 
-test("the Claude system init event is the only served-model source the invoke adapter reads", async t => {
+test("the Claude init event alone is never a confirmation; the three client-reported sources are read from the run events", async t => {
   const init = { type: "agent.system", source: "claude", data: { subtype: "init", model: "claude-served-1" } };
-  const claude = await invokeWithEvents(t, { adapterId: "claude", events: [init] });
-  assert.deepEqual(claude.servedModel, { servedModelId: "claude-served-1", identitySource: "provider_output" });
-  const noInit = await invokeWithEvents(t, { adapterId: "claude", events: [{ type: "agent.assistant", source: "claude", data: { model: "claude-served-1" } }] });
-  assert.equal(noInit.servedModel ?? null, null);
+  const initOnly = await invokeWithEvents(t, { adapterId: "claude", events: [init], modelId: "claude-served-1" });
+  assert.equal(initOnly.servedModel.identityConfidence, "unconfirmed");
+  assert.equal(initOnly.servedModel.servedModelId, null);
+  assert.equal(initOnly.servedModel.identityReason, "no_result_event");
+  const full = await invokeWithEvents(t, { adapterId: "claude", modelId: "claude-served-1", events: [init,
+    { type: "agent.assistant", source: "claude", data: { message: { model: "claude-served-1-20251001" } } },
+    { type: "agent.result", source: "claude", data: { subtype: "success", is_error: false, modelUsage: { "claude-served-1": { inputTokens: 1, outputTokens: 2 } } } }] });
+  assert.equal(full.servedModel.identityConfidence, "confirmed");
+  assert.equal(full.servedModel.servedModelId, "claude-served-1");
+  assert.equal(full.servedModel.identitySource, "claude_stream_multi_source");
+  // An alias request (the probe's own request id here) is never confirmed.
+  const alias = await invokeWithEvents(t, { adapterId: "claude", events: [init] });
+  assert.equal(alias.servedModel.identityReason, "alias_requested");
   // Codex exec --json exposes no served model: even an event that mentions one is not trusted.
   const codex = await invokeWithEvents(t, { adapterId: "codex", events: [{ type: "agent.system", source: "codex", data: { subtype: "init", model: "gpt-served" } }] });
   assert.equal(codex.servedModel ?? null, null);

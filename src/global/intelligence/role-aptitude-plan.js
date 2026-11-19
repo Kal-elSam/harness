@@ -175,7 +175,8 @@ function reconciliationOf(result, probe, capability) {
     contractDigest: currentContractDigest(probe)
   });
   return { probeId: probe.probeId, pending: change.unchanged, change, attemptIdentity: {
-    identitySource: result.detail.identity.identitySource, identityConfidence: result.detail.identity.identityConfidence, adapterVersion: result.detail.identity.adapterVersion } };
+    identitySource: result.detail.identity.identitySource, identityConfidence: result.detail.identity.identityConfidence, adapterVersion: result.detail.identity.adapterVersion,
+    ...(result.detail.identity.identityReason === undefined ? {} : { identityReason: result.detail.identity.identityReason }) } };
 }
 
 /**

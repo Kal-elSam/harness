@@ -43,9 +43,18 @@ import { sessionLinkProblem } from "../runtime/provider-session.js";
  * synthesizes one and nothing infers equivalence between model ids from it.
  *   requestedModelId    the model id Kairo asked the CLI to run;
  *   servedModelId       the model the provider itself reported, or null (never copied from requestedModelId);
- *   identitySource      "provider_output" | "bridge_receipt" when servedModelId is confirmed, otherwise "none";
- *   identityConfidence  "confirmed" (reliable provider confirmation) | "unconfirmed";
+ *   identitySource      "provider_output" | "bridge_receipt" | "claude_stream_multi_source" when servedModelId is confirmed (the
+ *                       multi-source label is also kept on a mismatch), otherwise "none";
+ *   identityConfidence  "confirmed" (reliable provider confirmation) | "unconfirmed" | "mismatch" (the provider reported a model
+ *                       other than the requested one, or several models);
  *   provider, adapterVersion (null when the adapter declares none), probeId, probeVersion;
+ *   identityReason (optional, additive): bounded code of why a multi-source read was confirmed, a mismatch or unconfirmed
+ *   (IDENTITY_REASONS); absent on legacy rows. identityReasonText() renders it.
+ *   observedModels (optional, additive): the raw model ids the provider process reported, `[{ id, source, tokens? }]`, at most
+ *   MAX_OBSERVED_MODELS entries, ids restricted to a model-id charset (never free text).
+ *   CLIENT-REPORTED, NOT ATTESTED: for "claude_stream_multi_source" every observed value is stated by the Claude Code process
+ *   itself (init event, assistant message.model, result modelUsage); there is no independent server attestation. "confirmed"
+ *   therefore means consistent client-reported evidence, never "proven served".
  *   identityCondition (optional, additive): the identity capability declared for the adapter ({ source|null, version }) and
  *   the digest of the probe contract in force when the attempt ran. Planners compare it with the current condition to tell
  *   whether another probe could bring new identity information; a row without it is never reinterpreted.
@@ -53,30 +62,100 @@ import { sessionLinkProblem } from "../runtime/provider-session.js";
  *   threadIdState: captured|conflict|invalid, providerCliVersion|null, providerCliVersionSource: "probe"|null }. It is never evidence of the
  *   served model and never feeds identityConfidence, identityPermitsApproval, state or planner output; rows without it are never reinterpreted.
  * @typedef {{
- *   requestedModelId: string, servedModelId: string|null, identitySource: "provider_output"|"bridge_receipt"|"none",
- *   identityConfidence: "confirmed"|"unconfirmed", provider: string, adapterVersion: string|null, probeId: string, probeVersion: string
+ *   requestedModelId: string, servedModelId: string|null, identitySource: "provider_output"|"bridge_receipt"|"claude_stream_multi_source"|"none",
+ *   identityConfidence: "confirmed"|"unconfirmed"|"mismatch", provider: string, adapterVersion: string|null, probeId: string, probeVersion: string
  * }} RoleAptitudeIdentity
  */
-const CONFIRMING_SOURCES = new Set(["provider_output", "bridge_receipt"]);
+/** Sources whose confirmation is derived from `observedModels` (several client-reported values combined strictly). */
+const MULTI_SOURCES = new Set(["claude_stream_multi_source"]);
+const CONFIRMING_SOURCES = new Set(["provider_output", "bridge_receipt", ...MULTI_SOURCES]);
 const nonEmpty = value => typeof value === "string" && value.trim() !== "";
+
+export const MAX_OBSERVED_MODELS = 16;
+export const OBSERVED_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,127}$/;
+const OBSERVED_SOURCES = new Set(["init", "message", "modelUsage", "canonicalModel"]);
+const OBSERVED_KEYS = new Set(["id", "source", "tokens"]);
+/** Reasons a multi-source read ended as it did; the unconfirmed ones name what is missing or why the request cannot be judged. */
+const UNCONFIRMED_REASONS = Object.freeze(["alias_requested", "no_result_event", "result_error", "no_model_usage", "no_message_model", "no_init_model", "invalid_observed_model", "claim_unsupported"]);
+export const IDENTITY_REASONS = Object.freeze(["client_reported_consistent", "model_mismatch", ...UNCONFIRMED_REASONS]);
+const REASON_TEXT = Object.freeze({
+  client_reported_consistent: "init, assistant message and result modelUsage all report the requested model; these values are client-reported by the provider process, with no independent server attestation",
+  model_mismatch: "the provider process reported a model other than the requested one, or several models (client-reported values)",
+  alias_requested: "an alias, context-window marker or plan alias was requested, not a full model id, so the served model cannot be judged",
+  no_result_event: "the run has no result event, so the reported models are incomplete",
+  result_error: "the result event is an error",
+  no_model_usage: "the result event reports no modelUsage",
+  no_message_model: "no assistant message reported a model",
+  no_init_model: "the init event reported no model",
+  invalid_observed_model: "a reported model id has unexpected characters and was not recorded",
+  claim_unsupported: "the adapter claimed a confirmation that its observed models do not support"
+});
+/** Human text of an identity reason code, or null. Every text states that the values are client-reported. */
+export function identityReasonText(code) { return Object.hasOwn(REASON_TEXT, code) ? REASON_TEXT[code] : null; }
+
+/** Strip one trailing `-YYYYMMDD` (the dated API id of a model); anything else is left alone. Non-strings give null. */
+export function normalizeObservedModelId(value) {
+  return typeof value === "string" ? value.trim().replace(/-\d{8}$/, "") : null;
+}
+const DATED_SUFFIX = /-\d{8}$/;
+/** Whether an observed id is the requested model: equal, or (only for an undated request) equal after the date suffix. */
+export function observedModelMatchesRequest(observedId, requestedModelId) {
+  if (typeof observedId !== "string" || typeof requestedModelId !== "string") return false;
+  const observed = observedId.trim();
+  return observed === requestedModelId || (!DATED_SUFFIX.test(requestedModelId) && normalizeObservedModelId(observed) === requestedModelId);
+}
+
+/** Why `list` is not a valid observedModels value, or null. Strict: bounded, exact keys, charset-limited ids. */
+function observedModelsProblem(list) {
+  if (!Array.isArray(list) || list.length === 0 || list.length > MAX_OBSERVED_MODELS) return "observedModels size";
+  for (const item of list) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return "observedModels entry";
+    if (Object.keys(item).some(key => !OBSERVED_KEYS.has(key))) return "observedModels key";
+    if (typeof item.id !== "string" || !OBSERVED_ID_SHAPE.test(item.id)) return "observedModels id";
+    if (!OBSERVED_SOURCES.has(item.source)) return "observedModels source";
+    if (item.tokens !== undefined && !(Number.isInteger(item.tokens) && item.tokens >= 0)) return "observedModels tokens";
+  }
+  return null;
+}
+const canonicalObserved = list => list.map(item => ({ id: item.id, source: item.source, ...(item.tokens === undefined ? {} : { tokens: item.tokens }) }));
+const allMatchRequest = (list, requested) => list.every(item => observedModelMatchesRequest(item.id, requested));
 
 /**
  * Build the identity of one attempt. `served` is `{ servedModelId, identitySource }` as reported by the adapter; it counts
  * only with a recognised confirming source and a non-empty string id. Anything else leaves servedModelId null.
+ * A multi-source claim (`identityConfidence`, `identityReason`, `observedModels`) must carry its own proof: a confirmation
+ * needs observed models that all match the request, a mismatch needs a differing observed model; otherwise it is downgraded.
  */
 export function buildAttemptIdentity({ requestedModelId, provider, adapterVersion = null, probeId, probeVersion, served = null, sessionRef = null }) {
-  const confirmed = served && typeof served === "object" && nonEmpty(served.servedModelId) && CONFIRMING_SOURCES.has(served.identitySource);
+  const claim = served && typeof served === "object" ? served : null;
+  const multi = Boolean(claim) && MULTI_SOURCES.has(claim.identitySource);
+  const observed = claim && observedModelsProblem(claim.observedModels) === null ? canonicalObserved(claim.observedModels) : null;
+  const reason = typeof claim?.identityReason === "string" && IDENTITY_REASONS.includes(claim.identityReason) ? claim.identityReason : null;
+  const claimsServed = Boolean(claim) && nonEmpty(claim.servedModelId) && CONFIRMING_SOURCES.has(claim.identitySource);
+  let confidence = "unconfirmed";
+  let extraReason = reason !== null && UNCONFIRMED_REASONS.includes(reason) && reason !== "claim_unsupported" ? reason : null;
+  if (claimsServed && !multi) confidence = "confirmed";
+  else if (claimsServed && multi) {
+    if (claim.identityConfidence === "confirmed" && observed && reason === "client_reported_consistent" && claim.servedModelId === requestedModelId && allMatchRequest(observed, requestedModelId)) confidence = "confirmed";
+    else extraReason = "claim_unsupported";
+  } else if (multi && claim.identityConfidence === "mismatch" && observed && reason === "model_mismatch" && !allMatchRequest(observed, requestedModelId)) confidence = "mismatch";
+  else if (multi && claim.identityConfidence === "mismatch") extraReason = "claim_unsupported";
+  const confirmed = confidence === "confirmed";
+  const mismatch = confidence === "mismatch";
   // An adapter-reported link joins the row only when it is canonical; anything else is dropped so a bad value never loses the attempt.
   const link = sessionRef && typeof sessionRef === "object" && !Array.isArray(sessionRef) ? { ...sessionRef, adapterId: provider } : null;
+  const recordedReason = confirmed || mismatch ? reason : extraReason;
   return {
     requestedModelId,
-    servedModelId: confirmed ? served.servedModelId : null,
-    identitySource: confirmed ? served.identitySource : "none",
-    identityConfidence: confirmed ? "confirmed" : "unconfirmed",
+    servedModelId: confirmed ? claim.servedModelId : null,
+    identitySource: confirmed || mismatch ? claim.identitySource : "none",
+    identityConfidence: confidence,
     provider,
     adapterVersion: nonEmpty(adapterVersion) ? adapterVersion : null,
     probeId,
     probeVersion: String(probeVersion),
+    ...(recordedReason === null ? {} : { identityReason: recordedReason }),
+    ...(observed && multi ? { observedModels: observed } : {}),
     ...(link && sessionRefProblem(link) === null ? { sessionRef: canonicalSessionRef(link) } : {})
   };
 }
@@ -97,12 +176,18 @@ function sessionRefProblem(ref) {
 
 /**
  * Whether a row's identity allows its pass to count as approval: always for a historical row (no `identity`, never
- * reinterpreted), otherwise only a provider-confirmed served model equal to the requested one.
+ * reinterpreted), otherwise only a provider-confirmed served model equal to the requested one. A mismatch or unconfirmed
+ * identity never permits. A multi-source confirmation must also still hold its own evidence: every observed model matches
+ * the request, so a stored row whose observed models contradict its "confirmed" is denied.
  * @param {RoleAptitudeIdentity|undefined|null} identity
  */
 export function identityPermitsApproval(identity) {
   if (!identity) return true;
-  return identity.identityConfidence === "confirmed" && identity.servedModelId === identity.requestedModelId;
+  if (identity.identityConfidence !== "confirmed" || identity.servedModelId !== identity.requestedModelId) return false;
+  if (MULTI_SOURCES.has(identity.identitySource)) {
+    return observedModelsProblem(identity.observedModels) === null && allMatchRequest(identity.observedModels, identity.requestedModelId);
+  }
+  return !Array.isArray(identity.observedModels) || allMatchRequest(identity.observedModels, identity.requestedModelId);
 }
 
 /** Throws unless `identity` is a complete, self-consistent identity object (no coercion, no repair). */
@@ -122,10 +207,28 @@ function assertIdentity(identity) {
     const problem = sessionRefProblem(identity.sessionRef);
     if (problem) fail(`sessionRef ${problem}`);
   }
+  if (identity.identityReason !== undefined && !IDENTITY_REASONS.includes(identity.identityReason)) fail("identityReason");
+  if (identity.observedModels !== undefined) {
+    const problem = observedModelsProblem(identity.observedModels);
+    if (problem) fail(problem);
+  }
+  const multi = MULTI_SOURCES.has(identity.identitySource);
   if (identity.identityConfidence === "confirmed") {
     if (!nonEmpty(identity.servedModelId) || !CONFIRMING_SOURCES.has(identity.identitySource)) fail("confirmed without a served model and source");
+    if (multi) {
+      if (identity.servedModelId !== identity.requestedModelId) fail("confirmed served model differs from the requested one");
+      if (identity.identityReason !== "client_reported_consistent") fail("confirmed without its reason");
+      if (identity.observedModels === undefined) fail("confirmed without observedModels");
+      if (!allMatchRequest(identity.observedModels, identity.requestedModelId)) fail("confirmed with a differing observed model");
+    }
+  } else if (identity.identityConfidence === "mismatch") {
+    if (identity.servedModelId !== null || !multi) fail("mismatch with a served model or without a multi-source label");
+    if (identity.identityReason !== "model_mismatch") fail("mismatch without its reason");
+    if (identity.observedModels === undefined) fail("mismatch without observedModels");
+    if (allMatchRequest(identity.observedModels, identity.requestedModelId)) fail("mismatch without a differing observed model");
   } else if (identity.identityConfidence === "unconfirmed") {
     if (identity.servedModelId !== null || identity.identitySource !== "none") fail("unconfirmed with a served model or source");
+    if (identity.identityReason !== undefined && !UNCONFIRMED_REASONS.includes(identity.identityReason)) fail("unconfirmed with a confirming reason");
   } else fail("identityConfidence");
   return identity;
 }
@@ -165,7 +268,7 @@ function cloneAttempt(attempt) {
     artifactRefs: Array.isArray(attempt.artifactRefs) ? [...attempt.artifactRefs] : [],
     validatorId: attempt.validatorId ?? null,
     validatorVersion: attempt.validatorVersion ?? null,
-    ...(attempt.identity == null ? {} : { identity: { ...attempt.identity, ...(attempt.identity.sessionRef ? { sessionRef: { ...attempt.identity.sessionRef } } : {}) } })
+    ...(attempt.identity == null ? {} : { identity: { ...attempt.identity, ...(attempt.identity.sessionRef ? { sessionRef: { ...attempt.identity.sessionRef } } : {}), ...(Array.isArray(attempt.identity.observedModels) ? { observedModels: attempt.identity.observedModels.map(item => ({ ...item })) } : {}) } })
   };
 }
 

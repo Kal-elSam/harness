@@ -8,7 +8,7 @@
 // Absence of evidence is never an aptitude failure and a timeout or error is never a verdict.
 // Identity: a row written with an `identity` object (requested/served model, source, confidence) is QUALIFIED only when the
 // provider confirmed the served model and it equals the requested one; otherwise PENDING `identity_unconfirmed` or
-// `identity_mismatch`. A row without `identity` is historical: it is never reinterpreted and no identity is inferred for it.
+// `identity_mismatch` (a confirmed-but-different or a `mismatch` identity). "Confirmed" can be client-reported evidence only. A row without `identity` is historical: it is never reinterpreted and no identity is inferred for it.
 // Only QUALIFIED may later enable production eligibility; this module adds no consumer in the router or
 // strategy layers. PENDING may take part in probe planning only. It never writes, migrates or merges records.
 //
@@ -205,6 +205,8 @@ function identityDetailOf(identity) {
   return {
     identityConfidence: identity?.identityConfidence ?? null, identitySource: identity?.identitySource ?? null,
     adapterVersion: identity?.adapterVersion ?? null,
+    ...(typeof identity?.identityReason === "string" ? { identityReason: identity.identityReason } : {}),
+    ...(Array.isArray(identity?.observedModels) ? { observedModels: identity.observedModels.map(item => ({ ...item })) } : {}),
     ...(recorded && typeof recorded === "object" ? { condition: { source: recorded.source, version: recorded.version, ...(recorded.contractDigest === undefined ? {} : { contractDigest: recorded.contractDigest }) } } : {})
   };
 }
@@ -302,7 +304,7 @@ export function aptitudeStateOf({ candidate, role, probe, evidence, contract, ta
     // A row without `identity` is historical and is never reinterpreted (and no identity is inferred for it).
     if (!identityPermitsApproval(head.identity)) {
       // The identity facts of the deciding row travel with the state so a planner can tell what was already acquired.
-      return pending(head.identity.identityConfidence === "confirmed" ? "identity_mismatch" : "identity_unconfirmed", { ...detail, identity: identityDetailOf(head.identity) });
+      return pending(head.identity.identityConfidence === "unconfirmed" ? "identity_unconfirmed" : "identity_mismatch", { ...detail, identity: identityDetailOf(head.identity) });
     }
     return { state: APTITUDE_STATES.QUALIFIED, reason: "validated_pass_current_contract", detail };
   }
