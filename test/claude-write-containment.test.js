@@ -11,6 +11,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as containment from "../src/global/runtime/claude-write-containment.js";
+import * as harnessPaths from "../src/global/paths.js";
 import claude, { buildClaudeLaunch, preflightClaude } from "../src/global/runtime/execution-adapters/claude.js";
 import {
   DELEGATED_WRITE_ADMISSION, DelegatedWriteAdmissionError, WRITE_CONTAINMENT_STATUS, assertDelegatedWriteAdmission
@@ -862,4 +863,126 @@ test("a spawn failure removes the per-run settings file and directory", async ()
   assert.ok(settingsFile);
   assert.equal(existsSync(settingsFile), false);
   assert.equal(existsSync(dirname(settingsFile)), false);
+});
+
+// ------------------------------------------------------------------------------------------- the pinned srt install (T61 phase 1)
+
+// A fake Kairo-owned install: <toolsDir>/<version>/{install-manifest.json, package-lock.json, node_modules/.bin/srt -> package cli.js}.
+const FAKE_PIN = Object.freeze({ version: "9.9.9", integrity: "sha512-FAKEFAKEFAKE" });
+function pinnedInstall(w, { pin = FAKE_PIN, manifest = {}, lockIntegrity = pin.integrity, installedVersion = pin.version } = {}) {
+  const toolsDir = join(w.base, "tools", "sandbox-runtime");
+  const dir = join(toolsDir, pin.version);
+  const pkg = join(dir, "node_modules", "@anthropic-ai", "sandbox-runtime");
+  mkdirSync(join(pkg, "dist"), { recursive: true });
+  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  const cli = join(pkg, "dist", "cli.js");
+  writeFileSync(cli, "#!/usr/bin/env node\n");
+  chmodSync(cli, 0o755);
+  symlinkSync("../@anthropic-ai/sandbox-runtime/dist/cli.js", join(dir, "node_modules", ".bin", "srt"));
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@anthropic-ai/sandbox-runtime", version: installedVersion }));
+  writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ packages: { "node_modules/@anthropic-ai/sandbox-runtime": { version: installedVersion, integrity: lockIntegrity } } }));
+  const bin = join(dir, "node_modules", ".bin", "srt");
+  writeFileSync(join(dir, "install-manifest.json"), JSON.stringify({
+    schema: 1, package: "@anthropic-ai/sandbox-runtime", version: pin.version, integrity: pin.integrity, binPath: bin, binRealpath: realpathSync(bin), ...manifest
+  }));
+  return { toolsDir, dir, pkg, cli: realpathSync(cli), bin, manifestFile: join(dir, "install-manifest.json") };
+}
+// The world's own PATH still holds a (different) fake srt, so a run that resolves it proves the pinned install was NOT used first.
+function pinnedDeps(w, install, extra = {}) {
+  const { srtPath: _override, ...deps } = w.deps;
+  w.state.srtVersion = FAKE_PIN.version;
+  return { ...deps, toolsDir: install.toolsDir, pinnedSrt: FAKE_PIN, ...extra };
+}
+
+test("pinned srt: the code carries an explicit {version, integrity} record for a stable release", () => {
+  assert.equal(Object.isFrozen(containment.PINNED_SRT), true);
+  assert.match(containment.PINNED_SRT.version, /^\d+\.\d+\.\d+$/);
+  assert.match(containment.PINNED_SRT.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
+  assert.equal(harnessPaths.sandboxRuntimeInstallDir("/h", "1.2.3"), "/h/.harness/tools/sandbox-runtime/1.2.3");
+});
+
+test("pinned srt: resolved FIRST from the Kairo-owned install, ahead of an srt on PATH, and bound into the launch", async () => {
+  const w = world();
+  const install = pinnedInstall(w);
+  const deps = pinnedDeps(w, install);
+  const receipt = await containment.verifyClaudeWriteSandbox({ cwd: w.root, role: "Builder", ...deps });
+  const record = receipt.claudeWriteContainment;
+  assert.equal(record.srtPath, install.cli, "the realpath of the pinned install, not the PATH srt");
+  assert.equal(record.srtVersion, FAKE_PIN.version);
+  assert.equal(w.calls.some((call) => call.command === realpathSync(w.srtPath)), false, "the PATH srt never ran");
+  assert.ok(w.calls.filter((call) => call.command === install.cli).length >= 3);
+  const admittedRecord = containment.consumeClaudeWriteEvidence(receipt, w.root, { role: "Builder" });
+  const launch = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: admittedRecord, ...deps });
+  assert.equal(launch.command, install.cli, "the same pinned path is used for the launch");
+  launch.cleanup();
+  const pathReceipt = await containment.verifyClaudeWriteSandbox({ cwd: w.root, role: "Builder", ...w.deps });
+  assert.notEqual(pathReceipt.claudeWriteContainment.launchArgsDigest, record.launchArgsDigest, "the srt realpath binds into the argv digest");
+  assert.deepEqual(leftovers(w), []);
+});
+
+test("pinned srt: found through HARNESS_HOME when no tools directory is injected", async () => {
+  const w = world();
+  const home = join(w.base, "kairo-home");
+  const dir = harnessPaths.sandboxRuntimeInstallDir(home, FAKE_PIN.version);
+  const install = pinnedInstall(w);
+  mkdirSync(dirname(dir), { recursive: true });
+  symlinkSync(install.dir, dir);
+  const { toolsDir: _t, ...deps } = pinnedDeps(w, install);
+  const receipt = await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...deps, env: { PATH: w.bin, HARNESS_HOME: home } });
+  assert.equal(receipt.claudeWriteContainment.srtPath, install.cli);
+});
+
+test("pinned srt: a missing install falls back to the absolute PATH resolution unchanged", async () => {
+  const w = world();
+  const deps = pinnedDeps(w, { toolsDir: join(w.base, "tools", "sandbox-runtime") });
+  w.state.srtVersion = "0.0.83";
+  const receipt = await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...deps });
+  assert.equal(receipt.claudeWriteContainment.srtPath, realpathSync(w.srtPath));
+  assert.equal(receipt.claudeWriteContainment.srtVersion, "0.0.83", "no pinned version is enforced on the PATH fallback");
+});
+
+const pinnedRefusals = {
+  "the manifest integrity was tampered with": [(w) => pinnedInstall(w, { manifest: { integrity: "sha512-TAMPERED" } }), /integrity/],
+  "the manifest version differs from the pin": [(w) => pinnedInstall(w, { manifest: { version: "9.9.8" } }), /version/],
+  "the manifest names another package": [(w) => pinnedInstall(w, { manifest: { package: "evil" } }), /package/],
+  "the manifest binRealpath differs from the real bin": [(w) => pinnedInstall(w, { manifest: { binRealpath: "/usr/bin/true" } }), /bin/],
+  "the lockfile integrity differs from the pin": [(w) => pinnedInstall(w, { lockIntegrity: "sha512-OTHER" }), /integrity/],
+  "the installed package version differs from the pin": [(w) => pinnedInstall(w, { installedVersion: "9.9.8" }), /version/],
+  "the manifest is not valid JSON": [(w) => { const i = pinnedInstall(w); writeFileSync(i.manifestFile, "{not json"); return i; }, /manifest/],
+  "the manifest is missing from an existing install": [(w) => { const i = pinnedInstall(w); rmSync(i.manifestFile); return i; }, /manifest/],
+  "the pinned bin is missing": [(w) => { const i = pinnedInstall(w); rmSync(i.bin); return i; }, /srt/],
+  "the install lies inside a path the sandbox may write": [(w) => {
+    const i = pinnedInstall(w);
+    w.deps.claudeTempDir = dirname(i.toolsDir);
+    return i;
+  }, /inside a path the sandbox may write/]
+};
+for (const [name, [make, reason]] of Object.entries(pinnedRefusals)) {
+  test(`pinned srt: refused (fail closed, no PATH fallback) when ${name}`, async () => {
+    const w = world();
+    const install = make(w);
+    const deps = pinnedDeps(w, install);
+    await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...deps }),
+      (error) => error.code === "isolation_unavailable" && reason.test(error.message), name);
+    assert.equal(w.calls.length, 0, "nothing ran: neither the pinned nor the PATH srt");
+    assert.deepEqual(leftovers(w), []);
+  });
+}
+
+test("pinned srt: `srt --version` that differs from the pinned version is refused", async () => {
+  const w = world();
+  const install = pinnedInstall(w);
+  const deps = pinnedDeps(w, install);
+  w.state.srtVersion = "9.9.8";
+  await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...deps }),
+    (error) => error.code === "isolation_unavailable" && /pinned/.test(error.message) && /9\.9\.9/.test(error.message));
+  assert.equal(w.calls.some((call) => call.args[0] === "--settings"), false, "no probe ran under an srt of the wrong version");
+  assert.deepEqual(leftovers(w), []);
+});
+
+test("pinned srt: an explicit srtPath override (test seam) still wins and enforces no pin", async () => {
+  const w = world();
+  const install = pinnedInstall(w);
+  const receipt = await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps, toolsDir: install.toolsDir, pinnedSrt: FAKE_PIN });
+  assert.equal(receipt.claudeWriteContainment.srtPath, realpathSync(w.srtPath));
 });

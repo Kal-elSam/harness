@@ -1156,11 +1156,19 @@ a failure would be visible (the run errors), never unsafe. The child environment
 still the `buildProviderEnv` allowlist (no API key, no ambient token); `srt` is
 started by the same launch boundary.
 
-- Requirements: macOS, `srt` (`@anthropic-ai/sandbox-runtime`) and `claude` on an
-  absolute `PATH` entry (relative and empty entries are ignored), both installed
-  outside every path the sandbox may write, Claude Code 2.1.259 or later, an
-  existing `~/.claude`. Anything missing is refused as `isolation_unavailable` and
-  nothing is spawned unsandboxed. Kairo never installs `srt`.
+- Requirements: macOS, `srt` (`@anthropic-ai/sandbox-runtime`) and `claude`, both
+  installed outside every path the sandbox may write, Claude Code 2.1.259 or later,
+  an existing `~/.claude`. `claude` comes from an absolute `PATH` entry (relative
+  and empty entries are ignored). `srt` comes first from the Kairo-owned pinned
+  install `<kairo home>/.harness/tools/sandbox-runtime/<version>/` (an isolated
+  `npm install --prefix ... --ignore-scripts`; the code pins `{version, integrity}`
+  and checks it against `install-manifest.json`, the lockfile, the installed
+  package and `srt --version`; an install that does not match is refused with no
+  PATH fallback) and, only when that directory does not exist, from an absolute
+  `PATH` entry. Anything missing is refused as `isolation_unavailable` and nothing
+  is spawned unsandboxed. Kairo's runtime code never installs `srt`; the pinned
+  install is a separate, owner-authorized step (see
+  `docs/delegated-execution-containment.md`, "Pinned `srt` install").
 - Pinned binaries: both are resolved once, by realpath, bound in the launch digest,
   and the launch runs exactly those paths (no new `PATH` lookup, and the canary's
   `claude --version` uses the pinned path too).

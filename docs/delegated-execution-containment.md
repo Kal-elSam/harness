@@ -143,13 +143,48 @@ are denied) and reads are unrestricted. No receipt, no `srt`, an unsupported pla
 canary failure is refused as `isolation_unavailable` and nothing runs unsandboxed;
 force/yolo, `--bare` and `--permission-mode auto` are never used. A canary against a live
 model (full session, keychain under Seatbelt, `--restricted` in practice) is pending the
-owner's authorization. Further fail-closed rules: `srt` and `claude` are pinned by realpath from
-absolute `PATH` entries only and bound in the launch digest; too-broad workspace roots (`/`,
+owner's authorization. Further fail-closed rules: `srt` is resolved first from the Kairo-owned
+pinned install (below), then from absolute `PATH` entries; `claude` from absolute `PATH` entries
+only; both are pinned by realpath and bound in the launch digest; too-broad workspace roots (`/`,
 `/private`, `/tmp`, `/var`, `/Volumes`, `/Users`, the home, ancestors of any grant, `~/.claude`)
 are refused; a receipt is good for 60 s at launch; a write counts as denied only with `EPERM` or
 `EROFS`; a strict request with `read-only` or any bypass alias is refused before any preflight.
 A TMPDIR under `/private/tmp` is recorded as `granted`, not probed. Debugger and Test Runner get
 Bash inside `srt` only when the run carries that role (kernel spawns pass the WorkRequest role). Details: `docs/cli-reference.md`, "Claude write containment (srt)".
+
+### Pinned `srt` install (Claude)
+
+`srt` comes from an isolated, Kairo-owned install of one exact npm release:
+`<kairo home>/.harness/tools/sandbox-runtime/<version>/` (`npm install --prefix <dir>
+--ignore-scripts --no-audit --no-fund --save-exact @anthropic-ai/sandbox-runtime@<version>`;
+no global install, no PATH, profile, `~/.npmrc` or Claude Code change). The code carries the
+pin as `PINNED_SRT = { version, integrity }` (`claude-write-containment.js`) and the install
+directory carries `install-manifest.json` (package, version, integrity, shasum, registry URL,
+provenance source, npm and node versions, install command, bin path and realpath, every
+installed package).
+
+Resolution order for `srt`: an explicit `srtPath` (test seam, never passed in production), then
+the pinned install, then an `srt` on an absolute `PATH` entry. When the pinned directory does not
+exist the PATH fallback applies unchanged. When it exists it must be exactly the pinned release
+or the run is refused as `isolation_unavailable`, with no PATH fallback: the manifest package,
+version and integrity, the lockfile integrity and the installed `package.json` version must equal
+the pin, the `.bin/srt` realpath must lie inside the installed package and equal the manifest
+`binRealpath`, it must be an executable outside every writable grant, and `srt --version` must
+print the pinned version. The pinned realpath is bound into the launch argv digest, and the same
+path runs the canary and the launch. The install is found through `HARNESS_HOME` (else `HOME`) of
+the environment the launch uses; an environment with neither gets no pinned lookup (PATH fallback).
+`srt` is a `#!/usr/bin/env node` script, so `node` must resolve on the PATH the `sandbox` kind
+passes (the allowlist keeps `PATH`; the env policy was not widened); if it does not, the canary
+fails closed.
+
+Pinned: `@anthropic-ai/sandbox-runtime@0.0.82` (npm, Apache-2.0, published 2026-11-10; source
+tag `v0.0.82` at commit `f7a0f19fd3b4437bcf808f9c18c1f73e9f1a9889` of
+`github.com/anthropics/sandbox-runtime`, the commit the npm SLSA provenance names). Verified at
+install time: registry integrity (`sha512` in the lockfile equals `dist.integrity`), registry
+signatures and the SLSA provenance attestation (`npm audit signatures`), the tag commit through
+the GitHub API, and no `install`/`postinstall` script (only `prepare`/`prepublishOnly`, which do
+not run for a registry dependency; `--ignore-scripts` was used anyway). Not re-verified at each
+launch: the bytes of the installed files (only the recorded integrity, versions and bin path).
 
 Promote to `verified_effective` only with an applicable effective canary (in-cwd
 write OK, outside denied), including auto-approval/native config behavior.

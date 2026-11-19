@@ -37,6 +37,15 @@ export function harnessHomePaths(homeDir) {
   };
 }
 
+/**
+ * The Kairo-owned, version-pinned install of Anthropic's sandbox runtime: `<home>/.harness/tools/sandbox-runtime/<version>/`
+ * (an isolated `npm install --prefix`, never a global install). `version` is a path segment, so it must be a plain semver.
+ */
+export function sandboxRuntimeInstallDir(homeDir, version) {
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Invalid sandbox runtime version "${String(version)}".`);
+  return join(harnessHomePaths(homeDir).root, "tools", "sandbox-runtime", version);
+}
+
 export function runPaths(homeDir, runId) {
   const { runsDir } = harnessHomePaths(homeDir);
   const runDir = join(runsDir, runId);

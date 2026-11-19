@@ -24,9 +24,11 @@
 //  - "denied" means EPERM or EROFS only. EACCES, ENOENT and any other errno fail the canary: they can come from ordinary file
 //    permissions or a missing path rather than from the sandbox, so they prove nothing. If live srt reports another denial code the
 //    live canary will show it and this rule is revisited with the owner.
-//  - srt and claude are resolved from ABSOLUTE PATH entries only (relative and empty entries are ignored), pinned by realpath, both
-//    required to lie outside every granted write path, both bound in the launch digest, and the launch runs exactly those pinned
-//    paths (never a new PATH lookup).
+//  - srt is resolved FIRST from the Kairo-owned pinned install (PINNED_SRT {version, integrity}, checked against install-manifest.json,
+//    the lockfile, the installed package and `srt --version`; an install that exists but does not match is refused with no PATH
+//    fallback), and only when no such install exists from ABSOLUTE PATH entries. claude is resolved from ABSOLUTE PATH entries only
+//    (relative and empty entries are ignored). Both are pinned by realpath, required to lie outside every granted write path, bound
+//    in the launch digest, and the launch runs exactly those pinned paths (never a new PATH lookup).
 //  - The workspace root must not be, contain or lie inside a sensitive location (/, /private, /tmp, /var, /Volumes, /Users, the home,
 //    an ancestor of any grant, or ~/.claude).
 //  - An admitted receipt is good for 60 s at launch; a stale one is refused.
@@ -52,6 +54,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { createProviderSpawnSync } from "./provider-env.js";
 import { canonicalDirectory } from "./execution-adapters/codex-trust.js";
+import { sandboxRuntimeInstallDir } from "../paths.js";
 
 export const CLAUDE_WRITE_CONTAINMENT_SCHEMA = 1;
 export const CLAUDE_WRITE_MECHANISM = "srt-whole-process";
@@ -67,6 +70,15 @@ const MIN_CLAUDE_VERSION = Object.freeze([2, 1, 259]);
 const ALLOWED_DOMAINS = Object.freeze(["api.anthropic.com", "claude.ai", "platform.claude.com"]);
 const PROBE_MARKER = "kairo-write-probe:";
 const CONTROL_MARKER = "kairo-control-ok";
+// The ONE srt release the strict path trusts: a Kairo-owned isolated install of this exact npm release
+// (`<kairo home>/.harness/tools/sandbox-runtime/<version>/`, installed with --ignore-scripts, registry integrity and SLSA provenance
+// checked at install time; see docs/delegated-execution-containment.md). Changing it is a security decision: install the new
+// release, record its integrity, and update this record in the same change.
+export const PINNED_SRT = Object.freeze({
+  version: "0.0.82",
+  integrity: "sha512-SCPWkuhLw4ieL+06Jp72yFevltS0s2GD1kMOZdSJ6XxeuqTcoyAa1EDwiLxuONp6szNEOD7x02+vYxPa0oAWwg=="
+});
+const SRT_PACKAGE = "@anthropic-ai/sandbox-runtime";
 const receipts = new WeakMap();
 // record -> admission time (ms). Only a record that consumeClaudeWriteEvidence returned is ever in it.
 const admittedRecords = new WeakMap();
@@ -246,6 +258,41 @@ function pinBinary(name, override, env, rp, grants) {
   return real;
 }
 
+function readJson(path, what, readFile) {
+  try { return JSON.parse(readFile(path, "utf8")); } catch { return refuse(`the ${what} is missing or invalid`); }
+}
+
+// The Kairo-owned pinned srt. Returns the path of its `.bin/srt`, or null when no install exists at all (the caller then falls back to
+// the absolute PATH resolution). An install that exists but is not exactly the pinned release is NEVER skipped over: it is refused,
+// so a tampered or half-installed directory cannot silently demote the run to whatever `srt` is on PATH.
+function resolvePinnedSrt({ pin, toolsDir, harnessHome, rp, readFile }) {
+  let installDir = null;
+  if (toolsDir !== undefined) installDir = join(toolsDir, pin.version);
+  else if (harnessHome) installDir = sandboxRuntimeInstallDir(harnessHome, pin.version);
+  if (installDir === null) return null;
+  try { lstatSync(installDir); } catch (error) {
+    if (error.code === "ENOENT") return null;
+    return refuse("the pinned srt install directory cannot be inspected");
+  }
+  let realDir;
+  try { realDir = rp(installDir); } catch { return refuse("the pinned srt install directory cannot be resolved"); }
+  const manifest = readJson(join(realDir, "install-manifest.json"), "srt install manifest", readFile);
+  if (!manifest || typeof manifest !== "object") refuse("the srt install manifest is missing or invalid");
+  if (manifest.package !== SRT_PACKAGE) refuse("the srt install manifest package is not the sandbox runtime");
+  if (manifest.version !== pin.version) refuse(`the srt install manifest version does not match the pinned version ${pin.version}`);
+  if (manifest.integrity !== pin.integrity) refuse("the srt install manifest integrity does not match the pinned integrity");
+  const lock = readJson(join(realDir, "package-lock.json"), "srt install lockfile", readFile);
+  if (lock?.packages?.[`node_modules/${SRT_PACKAGE}`]?.integrity !== pin.integrity) refuse("the srt install lockfile integrity does not match the pinned integrity");
+  const installed = readJson(join(realDir, "node_modules", SRT_PACKAGE, "package.json"), "installed srt package.json", readFile);
+  if (installed?.name !== SRT_PACKAGE || installed?.version !== pin.version) refuse(`the installed srt package version does not match the pinned version ${pin.version}`);
+  const bin = join(realDir, "node_modules", ".bin", "srt");
+  let realBin;
+  try { realBin = rp(bin); } catch { return refuse("the pinned srt bin cannot be resolved"); }
+  if (!within(join(realDir, "node_modules", SRT_PACKAGE), realBin)) refuse("the pinned srt bin does not resolve inside the pinned install");
+  if (manifest.binRealpath !== realBin) refuse("the srt install manifest binRealpath does not match the installed srt bin");
+  return bin;
+}
+
 // Best effort: a canary file left by a crashed canary (older than STALE_CANARY_MS) is removed. Only canary-named entries are touched
 // and a fresh one may belong to a concurrent canary.
 function sweepStaleCanaries(root, now = Date.now()) {
@@ -307,12 +354,19 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
     // Pin both binaries before anything runs: absolute PATH entries only, realpath, outside every path the sandboxed process may
     // write (sandbox-environments: srt must not be replaceable by the session), and the launch will run exactly these paths.
     const grants = [plan.root, plan.claudeDir, plan.claudeJson, plan.claudeTemp];
-    const srtPath = pinBinary("srt", deps.srtPath, env, rp, grants);
+    // srt: an explicit override (tests) first; otherwise the Kairo-owned pinned install (verified against the pinned record, the
+    // install manifest and `srt --version`), and only when no such install exists the absolute PATH resolution.
+    const pin = deps.pinnedSrt ?? PINNED_SRT;
+    const pinnedBin = deps.srtPath === undefined
+      ? resolvePinnedSrt({ pin, toolsDir: deps.toolsDir, harnessHome: env.HARNESS_HOME ?? env.HOME, rp, readFile: deps.readFileSync ?? readFileSync })
+      : null;
+    const srtPath = pinBinary("srt", pinnedBin ?? deps.srtPath, env, rp, grants);
     const claudePath = pinBinary("claude", deps.claudePath, env, rp, grants);
     pinned.claudePath = claudePath;
     sweepStaleCanaries(plan.root);
     const srtVersion = parseVersion(await invoke(srtPath, ["--version"]), /^(\d+\.\d+\.\d+\S*)$/)?.[1];
     if (!srtVersion) refuse("srt --version returned unknown output");
+    if (pinnedBin && srtVersion !== pin.version) refuse(`srt --version (${srtVersion}) does not match the pinned version ${pin.version}`);
     const claudeMatch = parseVersion(await invoke(claudePath, ["--version"]), /^(\d+)\.(\d+)\.(\d+)/);
     if (!claudeMatch) refuse("claude --version returned unknown output");
     if (olderThan(claudeMatch.slice(1, 4).map(Number), MIN_CLAUDE_VERSION)) {
