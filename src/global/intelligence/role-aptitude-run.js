@@ -30,6 +30,12 @@ export function resolveStageTwo(plan, stageOneResults) {
   };
 }
 
+const GRANT_LIMIT_NAMES = ["absoluteTimeoutMs", "maxOutputBytes"];
+/** The grant limit values a plan is bound to ({} for a plan with null limits, which keeps the previous grant behavior). */
+function boundGrantLimits(plan) {
+  return Object.fromEntries(GRANT_LIMIT_NAMES.map(name => [name, plan?.limits?.[name]?.value]).filter(([, value]) => value != null));
+}
+
 const modelKey = model => `${model.adapterId}::${model.modelId}`;
 /** Probes still to run for one selected model: the plan's per-candidate list, else every probe of the role. */
 const probesFor = (entry, model) => entry.probesByCandidate?.[modelKey(model)] ?? entry.probes;
@@ -145,6 +151,7 @@ export function planFromStage1Snapshot(snapshot) {
   if (!verdict.ok) fail(`stage-1 snapshot unusable (${verdict.code}): ${verdict.detail}`);
   return {
     fingerprint: snapshot.planFingerprint, snapshotDigest: snapshot.snapshotDigest, experimentScope: snapshot.experimentScope ?? null,
+    limits: snapshot.inputs.limits ?? null,
     roles: snapshot.inputs.roles.map(entry => ({
       role: entry.role, probes: entry.contracts.map(contract => contract.probeId),
       stage1: entry.calls.stage1.map(call => ({ adapterId: call.adapterId, modelId: call.modelId })),
@@ -154,7 +161,9 @@ export function planFromStage1Snapshot(snapshot) {
   };
 }
 
-const limitFlags = limits => Object.fromEntries(Object.entries(limits ?? {}).map(([name, value]) => [name, { enforced: value?.enforced ?? null, requiredInGrant: value?.requiredInGrant ?? false }]));
+// Flags plus the owner-approved grant limit values (maxCalls and token estimates drift with the plan and are not material).
+const limitFlags = limits => Object.fromEntries(Object.entries(limits ?? {}).map(([name, value]) => [name, { enforced: value?.enforced ?? null, requiredInGrant: value?.requiredInGrant ?? false,
+  ...(GRANT_LIMIT_NAMES.includes(name) ? { value: value?.value ?? null } : {}) }]));
 
 /** Material differences between the authorized snapshot and the current plan (see the block above); [] means stage 2 may continue. */
 export function stage1SnapshotMaterialChanges(snapshot, currentPlan) {
@@ -198,8 +207,10 @@ export function buildAptitudeAuthorizationRequest({ plan: rawPlan, stage = 1, ma
   if (!Number.isSafeInteger(cap) || cap < 1 || cap > calls.length) fail("invalid maximum call binding");
   const snapshot = stage === 1 && typeof plan.fingerprint === "string" && plan.fingerprintInputs ? buildStage1Snapshot(plan, calls) : null;
   const snapshotDigest = snapshot?.snapshotDigest ?? (stage === 2 ? plan.snapshotDigest : undefined);
+  const grantLimits = boundGrantLimits(plan);
   const binding = { stage, calls, maxCalls: cap, ...(typeof plan.fingerprint === "string" ? { planDigest: plan.fingerprint } : {}),
-    ...(plan.experimentScope ? { experimentScope: plan.experimentScope } : {}), ...(snapshotDigest ? { snapshotDigest } : {}) };
+    ...(plan.experimentScope ? { experimentScope: plan.experimentScope } : {}), ...(snapshotDigest ? { snapshotDigest } : {}),
+    ...(Object.keys(grantLimits).length ? { grantLimits } : {}) };
   return { ...binding, planFingerprint: createHash("sha256").update(JSON.stringify(binding)).digest("hex"), ...(snapshot ? { stage1Snapshot: snapshot } : {}) };
 }
 
@@ -243,9 +254,19 @@ export async function executeAuthorizedAptitudeRun({
   }
   if (auth.grants.length !== groups.size) fail("grant models outside binding");
   const grants = new Map();
+  const bound = boundGrantLimits(plan);
   for (const [id, calls] of groups) {
     const matching = auth.grants.filter(grant => JSON.stringify([grant.provider, grant.modelId]) === id);
     const grant = matching[0];
+    // A plan bound to owner-approved limits runs only grants that carry exactly those limits and exactly the calls bound for
+    // their model; a missing or different value refuses before any call. A plan with null limits keeps the previous behavior.
+    if (matching.length === 1 && Object.keys(bound).length) {
+      for (const [name, value] of Object.entries(bound)) {
+        if (grant[name] !== value) fail(grant[name] === undefined ? `grant ${name} is missing; the bound plan limit is ${value}` : `grant ${name} ${grant[name]} differs from the bound plan limit ${value}`);
+      }
+      const exact = Math.min(calls.length, auth.maxCalls);
+      if (grant.maxCalls !== exact) fail(`grant maxCalls ${grant.maxCalls} differs from the ${exact} call(s) bound for this model`);
+    }
     if (matching.length !== 1 || !Number.isSafeInteger(grant.maxCalls) || grant.maxCalls > auth.maxCalls
       || grant.maxCalls < Math.min(calls.length, auth.maxCalls)
       || JSON.stringify([...(grant.roles ?? [])].sort()) !== JSON.stringify([...new Set(calls.map(call => call.role))].sort())) {

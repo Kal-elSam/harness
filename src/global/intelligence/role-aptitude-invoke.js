@@ -1,6 +1,6 @@
 import childProcess from "node:child_process";
 import { resolveTeamProviders, DEFAULT_TEAM_PROVIDERS } from "../profile.js";
-import { readFileSync, rmSync, mkdirSync } from "node:fs";
+import { readFileSync, rmSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { runPaths } from "../paths.js";
 import { stopRun } from "../runtime/run-manager.js";
@@ -78,6 +78,16 @@ function readAnswer(homeDir, runId, maxBytes, role) {
       && (ANSWER_KEYS[answerRole(role)] ?? []).some(key => Object.hasOwn(parsed.structured, key))) return parsed;
   }
   throw new Error(`run has no structured output with ${role} fields`);
+}
+
+/** Builder and Test Runner capture no transcript: bound the captured provider event stream instead, with the same
+ * authorized limit and the same error kind as an oversize transcript. A missing events file has nothing to bound.
+ */
+function assertEventsWithinLimit(homeDir, runId, maxBytes) {
+  if (!Number.isFinite(maxBytes) || typeof runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)) return;
+  let size;
+  try { size = statSync(runPaths(homeDir, runId).eventsPath).size; } catch { return; }
+  if (size > maxBytes) throw new Error("captured provider events exceed authorized output limit");
 }
 
 /** Version of this bridge adapter, recorded on every new evidence row (bump when its identity or launch behavior changes). */
@@ -305,6 +315,7 @@ export function createRunInvokeAdapter({ homeDir, startRun, cancelRun = stopRun,
       const result = { ...metrics, workspaceRoot, snapshotPaths: { changed }, dispose: workspace.dispose, ...(servedModel ? { servedModel } : {}) };
       if (record?.state !== "completed") return { ...result, launchDiagnostic: extractLaunchDiagnostic(homeDir, run.runId, record), transcriptRetained: scrubRunArtifacts(homeDir, run.runId), errorKind: /timed?\s*out|timeout/i.test(record?.error ?? "") ? "timeout" : "run_failed", error: record?.error ?? "run did not complete" };
       try {
+        if (!captureTranscript) assertEventsWithinLimit(homeDir, run.runId, limits.maxOutputBytes);
         const parsed = captureTranscript ? readAnswer(homeDir, run.runId, limits.maxOutputBytes, probe.role) : { structured: {}, fileWrites: [] };
         return { ...parsed, ...result, transcriptRetained: scrubRunArtifacts(homeDir, run.runId), errorKind: null };
       } catch (error) {

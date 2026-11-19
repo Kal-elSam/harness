@@ -491,7 +491,11 @@ async function printAptitudePlan(options, deps, silent = false) {
   catch (error) { evidence = unreadableEvidenceReader(error); }
   // Experiment scope: restricts the candidate pool of THIS plan only; it is recorded in the plan and never stored.
   const experimentScope = options.aptitudeProviders ? { providers: options.aptitudeProviders } : undefined;
+  // Owner-approved grant limits: bound into the plan (and so its fingerprint and binding) only when given.
+  const grantLimits = { ...(options.aptitudeAbsoluteTimeoutMs == null ? {} : { absoluteTimeoutMs: options.aptitudeAbsoluteTimeoutMs }),
+    ...(options.aptitudeMaxOutputBytes == null ? {} : { maxOutputBytes: options.aptitudeMaxOutputBytes }) };
   const plan = (deps.buildAptitudePlan ?? buildAptitudePlan)({ probes, candidates, capabilityByRole, roles, evidence, experimentScope,
+    ...(Object.keys(grantLimits).length ? { grantLimits } : {}),
     teamProviders: deps.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: options.cwd ?? undefined }), providerCapacity: inputs.providerCapacity, roleTelemetry });
   if (silent) return plan;
   if (options.aptitudeAuthorization === "request-stage-2") {
@@ -534,12 +538,12 @@ async function printAptitudePlan(options, deps, silent = false) {
         console.log(`  ${key}: calls=${value.calls}, tokens=${value.tokens} (${value.tokenSource}), USD=${value.usd ?? "unknown"}; ${value.priceAssumption}`);
       }
     }
-    console.log(`\nLimits: maxCalls ${plan.limits.maxCalls.value} (enforced by ${plan.limits.maxCalls.by}); absoluteTimeoutMs and maxOutputBytes are set in each grant (enforced: timeout aborts the call; output bytes bound the answer read); tokens ${plan.limits.tokens.value} — ${plan.limits.tokens.label}`);
+    console.log(`\nLimits: maxCalls ${plan.limits.maxCalls.value} (enforced by ${plan.limits.maxCalls.by}); absoluteTimeoutMs ${plan.limits.absoluteTimeoutMs.value ?? "(set in each grant)"} and maxOutputBytes ${plan.limits.maxOutputBytes.value ?? "(set in each grant)"} (enforced: timeout aborts the call; output bytes bound the captured transcript or, for Builder and Test Runner, the captured provider events${plan.limits.absoluteTimeoutMs.value != null || plan.limits.maxOutputBytes.value != null ? "; every grant must carry exactly the bound values" : ""}); tokens ${plan.limits.tokens.value} — ${plan.limits.tokens.label}`);
     console.log(`Auth: ${plan.authModality.modality}; billingCertainty=${plan.authModality.billingCertaintyRequired}; pay-as-you-go: no`);
     console.log(`\nTotals: calls=${plan.totals.calls}, tokens=${plan.totals.tokens}, USD=${plan.totals.usd ?? "unknown"}`);
     console.log(plan.totalsAssumption);
     console.log(plan.stage2Policy);
-    console.log("Authorization binding: kairo intelligence aptitude-plan --authorization request --json");
+    console.log("Authorization binding: kairo intelligence aptitude-plan --authorization request --json (repeat --roles, --providers, --absolute-timeout-ms and --max-output-bytes here and on aptitude-run)");
     console.log("Run: kairo intelligence aptitude-run --authorization '<JSON binding plus grants>'");
     console.log("Grants require provider, modelId, accountKey, exact roles, maxCalls, absoluteTimeoutMs, maxOutputBytes, billingCertainty=no_additional_charge, verifiedIdentity; bridge receipts are mandatory.");
     console.log("Stage 2 binding (derived from the stage-1 snapshot stored by the authorized run, plus its stage 1 results): kairo intelligence aptitude-plan --authorization request-stage-2 --snapshot <snapshotDigest of the run report>");

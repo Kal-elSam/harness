@@ -63,7 +63,8 @@
 //
 // Fingerprint (`plan.fingerprint` = sha256 of `plan.fingerprintInputs`, so anyone can recompute it). MATERIAL inputs:
 //   selection and exact calls (stage 1 and stage 2 members with the probes each runs), exploration budget,
-//   limits as exposed (maxCalls value, enforced/requiredInGrant flags of timeout and output bytes, tokens enforced
+//   limits as exposed (maxCalls value, the owner-set absoluteTimeoutMs and maxOutputBytes values when the plan is
+//   bound to them with `grantLimits` and null otherwise, enforced/requiredInGrant flags of both, tokens enforced
 //   flag), experiment scope, criteria version and weights, alias table (including contract digests) and team
 //   providers, candidate states with reason, attempts, latest verdict, evidence digest and per-probe
 //   missing/reused lists, capability values with known flags, role contracts (probe id/version, validator
@@ -86,7 +87,10 @@ export const APTITUDE_EXPLORATION_BUDGET = Object.freeze({ maxConsideredPerRole:
   topGroupRule: "score >= lowest selected stage-1 score" });
 const UNCERTAINTY = Object.freeze({
   no_evidence: .6, evidence_unreadable: .6, account_mismatch: .6, stale_probe_version: .5, stale_validator_version: .5,
-  non_operational_origin: .5, insufficient_evidence: .5, technical_error: .4, timeout: .4, stale_age: .4
+  non_operational_origin: .5, insufficient_evidence: .5, technical_error: .4, timeout: .4, stale_age: .4,
+  // A pass whose served model the provider did not confirm (or that differs from the requested one) approves nothing:
+  // the information is as missing as with no evidence. Explicit so the table states it instead of the default.
+  identity_unconfirmed: .6, identity_mismatch: .6
 });
 const UNKNOWN_CAPABILITY_WIDENING = .4;
 const UNKNOWN_HEADROOM = .5;
@@ -178,6 +182,19 @@ function normalizeBudget(override) {
     if (!Number.isSafeInteger(budget[name]) || budget[name] < 1) throw new Error(`Invalid aptitude exploration budget: ${name} must be a positive integer`);
   }
   return budget;
+}
+
+/** Owner-set grant limits bound into ONE plan: strict positive safe integers, each optional. */
+function normalizeGrantLimits(limits) {
+  const normalized = { absoluteTimeoutMs: null, maxOutputBytes: null };
+  if (limits == null) return normalized;
+  for (const name of Object.keys(normalized)) {
+    if (!Object.hasOwn(limits, name) || limits[name] === undefined) continue;
+    const value = limits[name];
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error(`Invalid aptitude grant limit: ${name} must be a positive integer`);
+    normalized[name] = value;
+  }
+  return normalized;
 }
 
 function normalizeScope(scope, teamProviders, candidates) {
@@ -314,7 +331,7 @@ function planRole({ role, probes, models, providerCapacity, roleTelemetry, capab
 }
 
 /** Pure dry-run plan. Totals include conditional stage 2, never an authorization. */
-export function buildAptitudePlan({ probes = [], candidates = [], teamProviders = TEAM_PROVIDERS, providerCapacity = {}, roleTelemetry = null, capabilityByRole = {}, roles: onlyRoles, evidence, aliasTable = ROLE_ALIAS_TABLE, experimentScope, explorationBudget } = {}) {
+export function buildAptitudePlan({ probes = [], candidates = [], teamProviders = TEAM_PROVIDERS, providerCapacity = {}, roleTelemetry = null, capabilityByRole = {}, roles: onlyRoles, evidence, aliasTable = ROLE_ALIAS_TABLE, experimentScope, explorationBudget, grantLimits } = {}) {
   if (onlyRoles != null) {
     const valid = [...new Set(probes.map(probe => probe.role))];
     const unknown = onlyRoles.filter(role => !valid.includes(role));
@@ -323,6 +340,7 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
   }
   const scope = normalizeScope(experimentScope, teamProviders, candidates);
   const budget = normalizeBudget(explorationBudget);
+  const bound = normalizeGrantLimits(grantLimits);
   const eligible = candidates.filter(model => teamProviders.includes(model.adapterId) && (!scope || scope.providers.includes(model.adapterId)));
   const byRole = new Map();
   for (const probe of probes) {
@@ -353,8 +371,9 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
   }).sort((a, b) => b.value - a.value || a.provider.localeCompare(b.provider));
   const limits = {
     maxCalls: { value: totals.calls, enforced: true, by: "executor call cap and per-model ledger", note: scope ? "experiment scope: stage 1 only, no conditional stage 2; the authorization binds the exact number" : "envelope including conditional stage 2; the authorization binds the exact number" },
-    absoluteTimeoutMs: { value: null, requiredInGrant: true, enforced: true, by: "runner deadline aborts the call; cleanup gets a bounded grace period and an unsettled call retains its workspace" },
-    maxOutputBytes: { value: null, requiredInGrant: true, enforced: true, enforcedAs: "bound applied when the captured answer is read; not a cap on what the provider generates" },
+    absoluteTimeoutMs: { value: bound.absoluteTimeoutMs, requiredInGrant: true, enforced: true, by: "runner deadline aborts the call; cleanup gets a bounded grace period and an unsettled call retains its workspace" },
+    maxOutputBytes: { value: bound.maxOutputBytes, requiredInGrant: true, enforced: true,
+      enforcedAs: "bound on captured provider output, checked when it is read: the captured transcript for roles with a structured answer, the captured provider event stream for Builder and Test Runner (no transcript); an over-limit capture is recorded as an error and never a pass; not a cap on what the provider generates" },
     tokens: { value: totals.tokens, enforced: false, label: "estimate (not enforced by the execution mechanism)" }
   };
   const authModality = {
