@@ -441,9 +441,20 @@ const classRepairPool = () => poolOf([["claude", "claude-m0", 61, null, null, 40
   ["claude", "claude-m2", 54, 54, null, 16], ["claude", "claude-m3", 94, null, null, 5],
   ["claude", "claude-m4", 60, 60, null, 40], ["codex", "codex-m5", 79, 79, null, 9]]);
 // C2: codex-m3 is the only codex resource with coding evidence and is repaired onto Builder.
+// Dispersion-floor owner decision (conservative 0.10 spread below three observations of a signal): with ONE coding observation
+// the other resources' imputed coding is now the pool median minus 0.10, so at codex-m3 = 81 the evidenced resource wins on
+// merit and no repair is needed (pinned separately below as staleReasonDirectPool). The repair path this test exists for is
+// kept by lowering codex-m3 to 70, which leaves the rivals' stronger agentic evidence ahead of it again.
 const staleReasonPool = () => poolOf([["codex", "codex-m0", 83, null, 0.5, 38], ["codex", "codex-m1", 84, null, null, 19],
+  ["codex", "codex-m2", 80, null, 0.5, 20], ["codex", "codex-m3", 70, 70, null, 26]]);
+const staleReasonDirectPool = () => poolOf([["codex", "codex-m0", 83, null, 0.5, 38], ["codex", "codex-m1", 84, null, null, 19],
   ["codex", "codex-m2", 80, null, 0.5, 20], ["codex", "codex-m3", 81, 81, null, 26]]);
+// Same decision: with TWO coding observations (both 0.63) claude-m3's imputed coding drops from 0.63 to 0.53, so at reasoning 74
+// it no longer outranks the fully evidenced codex-m0 for Technical Lead (pinned below as selfBlockFlooredPool). Reasoning 80 keeps
+// the repair path (claude-m3 repaired onto Technical Lead to free claude-m2 for Reviewer) that C2 and C3 exercise.
 const selfBlockPool = () => poolOf([["codex", "codex-m0", 63, 63, null, 31], ["claude", "claude-m1", 42, null, 0.5, 3],
+  ["claude", "claude-m2", 63, 63, 0.5, 26], ["claude", "claude-m3", 80, null, null, 8]]);
+const selfBlockFlooredPool = () => poolOf([["codex", "codex-m0", 63, 63, null, 31], ["claude", "claude-m1", 42, null, 0.5, 3],
   ["claude", "claude-m2", 63, 63, 0.5, 26], ["claude", "claude-m3", 74, null, null, 8]]);
 // C4: only the T12c cap widening resolves Deliverer here (codex-m1 holds Builder and the only terminal evidence in range).
 const wideningOnlyPool = () => poolOf([["codex", "codex-m0", 47, 47, null, 37], ["codex", "codex-m1", 76, 76, 0.5, 14],
@@ -482,6 +493,29 @@ for (const [mode, build] of Object.entries(builders)) {
       const own = entry.selection.evaluated.find(candidate => candidate.modelId === entry.primary.modelId);
       assert.equal(own.blockedBy, null, `${entry.role} on ${entry.primary.modelId}`);
     }
+  });
+
+  test(`${mode}: T12e dispersion floor: a single coding observation seats the evidenced resource directly, without a repair`, () => {
+    const team = build(staleReasonDirectPool(), followUpRoles, { providerCapacity: bothHealthy });
+    const builderSeat = seat(team, "Builder");
+    assert.equal(builderSeat.primary.modelId, "codex-m3");
+    assert.notEqual(builderSeat.selection.reasonKind, "evidence-gap-repair", "the rivals' imputed coding (median - 0.10) no longer ties the evidenced resource");
+    // Reviewer and Quality Lead stay unseated here (reviewer independence on a single-provider pool), as before the floor.
+    const seated = team.filter(entry => entry.primary);
+    assert.ok(seated.every(entry => seated.filter(peer => peer.primary.modelId === entry.primary.modelId).length <= 2));
+  });
+
+  test(`${mode}: T12e dispersion floor: two coding observations no longer let a partial model displace a fully evidenced one`, () => {
+    const team = build(selfBlockFlooredPool(), followUpRoles, { providerCapacity: bothHealthy });
+    // Before the floor claude-m3 (reasoning 74, coding imputed at the 0.63 median) took Technical Lead through an evidence-gap
+    // repair; with the floor its imputed coding is 0.53 and the fully evidenced codex-m0 holds the seat (a cap repair).
+    assert.equal(seat(team, "Technical Lead").primary.modelId, "codex-m0");
+    assert.equal(seat(team, "Reviewer").primary.modelId, "claude-m2");
+    assert.equal(seat(team, "Quality Lead").primary.modelId, "claude-m2");
+    assert.equal(seat(team, "Builder").primary.modelId, "codex-m0");
+    assert.notEqual(seat(team, "Reviewer").primary.adapterId, seat(team, "Builder").primary.adapterId);
+    assert.equal(team.filter(entry => entry.primary).length, Object.keys(followUpRoles).length, "no seat is lost");
+    assert.ok(holdsAtMostTwo(team));
   });
 
   test(`${mode}: T12e C4 the cap widening alone resolves a gap the repair pass cannot`, () => {

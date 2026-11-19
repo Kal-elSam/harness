@@ -28,10 +28,11 @@ const builders = {
 test("estimateMissingSignal: pool median minus one robust spread, floored at 0, null without observations", () => {
   assert.equal(IMPUTATION_SPREAD_WEIGHT, 1);
   assert.deepEqual(estimateMissingSignal([]), null);
-  // One observation has no spread to measure: the pool median is the estimate (the coverage penalty carries the uncertainty).
-  assert.deepEqual(estimateMissingSignal([0.8]), { value: 0.8, poolMedian: 0.8, spread: 0, observations: 1 });
-  // Two observations: the spread is the half range, so the estimate is the lower value (the same as adding their median).
-  assert.deepEqual(estimateMissingSignal([0.7, 0.5]), { value: 0.5, poolMedian: 0.6, spread: 0.1, observations: 2 });
+  // One observation has no spread to measure: since the dispersion-floor owner decision the 0.10 minimum applies below three
+  // observations (see test/dispersion-floor.test.js), so the estimate is the pool median minus 0.10, not the median itself.
+  assert.deepEqual(estimateMissingSignal([0.8]), { value: 0.7, poolMedian: 0.8, spread: 0.1, observations: 1, floorApplied: true, measuredSpread: 0 });
+  // Two observations: the spread is the half range (here equal to the floor), so the estimate is the lower value.
+  assert.deepEqual(estimateMissingSignal([0.7, 0.5]), { value: 0.5, poolMedian: 0.6, spread: 0.1, observations: 2, floorApplied: true, measuredSpread: 0.1 });
   assert.equal(estimateMissingSignal([0.9, 0.3]).value, 0.3, "two far apart observations: the lower one");
   const est = estimateMissingSignal([0.7, 0.5, 0.6, 0.8]);
   assert.equal(est.poolMedian, 0.65);

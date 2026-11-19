@@ -305,6 +305,14 @@ export function incompleteEvidencePenalty(missingCount, requiredCount) {
 // estimate is made (null) and only the coverage penalty applies. This estimate never grants eligibility: it only orders
 // candidates that other gates already admit (capability unknown still needs aptitude evidence, see eligibility-view.js).
 export const IMPUTATION_SPREAD_WEIGHT = 1;
+// Owner decision (dispersion below three observations): with fewer than DISPERSION_FLOOR_MIN_OBSERVATIONS observations
+// of a signal in the pool the median absolute deviation is 0 (one value, or identical values) or noise (two values), so
+// the estimate collapsed to the pool median and a model with a missing signal looked exactly as good as the median
+// model. Below three observations the spread therefore never drops under this conservative floor. 0.10 equals the
+// capability reference span and the S20 coverage penalty, and exceeds typical same-tier gaps (~0.03-0.05). With three
+// or more observations the measured spread stands alone: the arithmetic is unchanged.
+export const DISPERSION_FLOOR = 0.10;
+export const DISPERSION_FLOOR_MIN_OBSERVATIONS = 3;
 export const medianOf = values => {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
@@ -312,7 +320,10 @@ export const medianOf = values => {
 };
 /**
  * @param {number[]} observed - the signal's real 0-1 values over the pool candidates that report it.
- * @returns {{value: number, poolMedian: number, spread: number, observations: number}|null}
+ * @returns {{value: number, poolMedian: number, spread: number, observations: number, floorApplied?: true, measuredSpread?: number}|null}
+ *   `spread` is the spread the estimate used. With fewer than DISPERSION_FLOOR_MIN_OBSERVATIONS observations it is
+ *   max(measured MAD, DISPERSION_FLOOR) and the additive `floorApplied` and `measuredSpread` fields report it; with
+ *   three or more neither field exists and the result is unchanged.
  */
 export function estimateMissingSignal(observed) {
   const values = (observed ?? []).filter(Number.isFinite);
@@ -321,11 +332,17 @@ export function estimateMissingSignal(observed) {
   // The spread is the median absolute deviation of however many values there are. For two observations (a, b) that is
   // the half range |b - a| / 2, so the estimate is min(a, b): exactly what adding their median as a third observation
   // gives, i.e. LESS data is never more favourable than more data (the old "no spread below three observations" rule
-  // returned the median for [.5, .7] (.6) but .5 for [.5, .6, .7]). One observation has no spread to measure (0): the
-  // pool median itself is the estimate, and the coverage penalty is what carries the uncertainty there.
-  const spread = medianOf(values.map(value => Math.abs(value - poolMedian)));
+  // returned the median for [.5, .7] (.6) but .5 for [.5, .6, .7]). One observation (or identical ones) has no spread
+  // to measure (0): below three observations DISPERSION_FLOOR replaces it, see below.
+  const measuredSpread = medianOf(values.map(value => Math.abs(value - poolMedian)));
   const round = value => Math.round(value * 1e6) / 1e6;
-  return { value: round(Math.max(0, poolMedian - IMPUTATION_SPREAD_WEIGHT * spread)), poolMedian: round(poolMedian), spread: round(spread), observations: values.length };
+  if (values.length >= DISPERSION_FLOOR_MIN_OBSERVATIONS) {
+    return { value: round(Math.max(0, poolMedian - IMPUTATION_SPREAD_WEIGHT * measuredSpread)), poolMedian: round(poolMedian), spread: round(measuredSpread), observations: values.length };
+  }
+  // Fewer than three observations: the measured spread is too thin to trust, so it cannot fall under the floor. The cap at
+  // the model's own present-signal score and the S20 coverage penalty are applied by the caller and stay unchanged.
+  const spread = Math.max(measuredSpread, DISPERSION_FLOOR);
+  return { value: round(Math.max(0, poolMedian - IMPUTATION_SPREAD_WEIGHT * spread)), poolMedian: round(poolMedian), spread: round(spread), observations: values.length, floorApplied: true, measuredSpread: round(measuredSpread) };
 }
 export function incompleteEvidenceReason({ missing, present, penalty, signals = null }) {
   // F5: when a pool estimate stands in for a missing signal, the score includes it: say so (it is provisional and already
