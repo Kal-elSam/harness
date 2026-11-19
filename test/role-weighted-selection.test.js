@@ -83,14 +83,25 @@ for (const [name, build] of Object.entries({
 })) {
   test(`${name}: live snapshot - projected deficit downshifts demanding roles, light roles stay qualified and cheap, Reviewer is independent`, () => {
     const team = build();
-    assert.equal(pickOf(team, "Technical Lead"), "gpt-5.6-terra");
-    assert.equal(pickOf(team, "Debugger (fix)"), "claude-sonnet-5-5");
-    // S13: band-first earlier seats rebalance light work; the selected resource remains light-band.
-    // L126: terra no longer holds four roles (hard cap two), so Explorer takes the other light-band resource, luna.
-    assert.equal(pickOf(team, "Explorer"), "gpt-6-luna");
-    // S9: the captured mid-price resource is eligible for labor despite its high index.
-    // Builder provider unity and independent review still apply.
-    assert.equal(pickOf(team, "Test Runner"), "gpt-6-luna");
+    // F5 (changed pins): Sonnet 5.5, Opus 5.5 and Luna have no terminalExecution evidence in this snapshot. Their missing
+    // signal is now imputed from the pool (median, penalised) instead of ignored, so on Builder/Debugger (fix) the fully
+    // evidenced Terra (.668) outranks the partial Sonnet (.456, was .577) and the cap/composition repair re-seats the
+    // dependent roles. Terra takes Builder, so Technical Lead moves to Astra; Explorer and Test Runner are re-seated by the
+    // composition repair under the codex provider cap.
+    // The Explorer / Test Runner picks below are NOT endorsed: Test Runner seated on claude-opus-5-5 is the outcome of the
+    // pre-existing repair ordering (regret is allowed above the price band; known finding F6). F5 did not touch the
+    // composition (repairComposition, searchComposition, familyKey): it only changed the scores that ordering starts from.
+    // The pins record what the current code does so a later composition ruling shows up as a deliberate repin.
+    assert.equal(pickOf(team, "Technical Lead"), "gpt-6-astra");
+    assert.equal(pickOf(team, "Debugger (fix)"), "gpt-5.6-terra");
+    assert.equal(pickOf(team, "Explorer"), "claude-haiku-4-5-20251001");
+    assert.equal(pickOf(team, "Test Runner"), "claude-opus-5-5");
+    const builderEvaluated = team.find(entry => entry.role === "Builder").selection.evaluated;
+    const sonnetBuilder = builderEvaluated.find(row => row.modelId === "claude-sonnet-5-5");
+    const sonnetCoverage = team.find(entry => entry.role === "Builder").selection.evidenceCoverage["claude::claude-sonnet-5-5"];
+    assert.deepEqual(sonnetCoverage.missing, ["terminalExecution"]);
+    assert.equal(sonnetCoverage.imputed, true);
+    assert.ok(sonnetBuilder.gapValue < builderEvaluated.find(row => row.modelId === "gpt-5.6-terra").gapValue, "partial evidence no longer outranks complete evidence");
     const builder = team.find(entry => entry.role === "Builder").primary;
     const reviewer = team.find(entry => entry.role === "Reviewer").primary;
     assert.notEqual(reviewer.adapterId, builder.adapterId);

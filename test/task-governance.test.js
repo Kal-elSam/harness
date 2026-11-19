@@ -406,7 +406,8 @@ test('route: a Builder launch is never admission-gated', async t => {
   assert.equal(distribution.applied, true);
   assert.match(base.json.why, /All Builders must use codex; the other provider is reserved for independent review/);
   assert.doesNotMatch(rest.why, /All Builders must use/);
-  assert.deepEqual(base.json.rejections, [{ provider: 'claude', model: 'son-a', reason: 'unqualified' }]);
+  // F5: the legacy fields are unchanged; `reasonCode` names the verifiable cause behind the shared 'unqualified' label.
+  assert.deepEqual(base.json.rejections, [{ provider: 'claude', model: 'son-a', reason: 'unqualified', reasonCode: 'provider_unity_veto' }]);
   assert.equal(rest.rejections, undefined);
   const { why: _activeWhy, rejections: _activeRejections, ...restSame } = rest;
   const { why: _baseWhy, rejections: _baseRejections, ...baseSame } = base.json;
@@ -432,10 +433,15 @@ test('route: valid-disabled, flag alone, file alone and an unlinked task all sta
       // With the file enabled and the capability declared, the contract is active even for a task that is not linked:
       // only its two confirmed-exhaustion keys are added (C2), nothing else moves.
       const body = Object.fromEntries(Object.entries(other.json ?? {}).filter(([key]) => !['admissionContract', 'exhaustedProviders'].includes(key)));
+      // F5: `reasonCode` is the cause behind a legacy label. An active contract retires the independence veto, so the same
+      // rejected candidate can carry a different (more precise) cause there; the legacy label and every other field stay equal.
+      const withoutCodes = rows => Array.isArray(rows) ? rows.map(({ reasonCode: _code, ...row }) => row) : rows;
+      if (body.rejections) body.rejections = withoutCodes(body.rejections);
       // Slice D additive differences of an active route, listed explicitly: a Builder pool is no longer pinned to one
       // provider (a distribution trace appears) and a Reviewer carries no `independence` credit (the veto is soft).
       const active = ['unlinked task', 'invalid task'].includes(label);
       const expected = { ...(base.json ?? {}) };
+      if (expected.rejections) expected.rejections = withoutCodes(expected.rejections);
       if (active && role === 'Reviewer') delete expected.independence;
       if (active && role === 'Builder') {
         assert.equal(body.distribution?.applied, true, `${label} ${role} distribution`);

@@ -10,14 +10,14 @@ import { isModelCompatibleWithRole, currentRegistry, withRoleCatalog, DEFAULT_RO
 import { AA_CATALOG_IDENTITIES } from "./aa-identity.js";
 
 import { standardCandidates, standardSeatMarker, standardSeatReason, noStandardCandidateReason, resolveStandardTeamOption, STANDARD_FALLBACK_CAUSES } from "./standard-team.js";
-import { BUILDER_FIT_MARGIN, TEAM_PROVIDERS, roleTier, roleFitScore, primaryCapabilities, isLightRole, nearEquivalenceBandFor, demandCandidates, floorMissReason, incompleteEvidencePenalty, incompleteEvidenceReason, roleDemandFloor, roleWorkVolume, roleTradeoffWeights, ASSESSMENT_CAPABILITY_RULES, tradeoffReason, withProjectReason } from "./role-demand.js";
+import { BUILDER_FIT_MARGIN, TEAM_PROVIDERS, roleTier, roleFitScore, primaryCapabilities, isLightRole, nearEquivalenceBandFor, demandCandidates, floorMissReason, incompleteEvidencePenalty, incompleteEvidenceReason, estimateMissingSignal, medianOf, roleDemandFloor, roleWorkVolume, roleTradeoffWeights, ASSESSMENT_CAPABILITY_RULES, tradeoffReason, withProjectReason } from "./role-demand.js";
 import { balanceRoleCosts, providerTargetShares } from "./provider-balance.js";
 import { MIN_ROLE_RUNS, measuredRoleCosts } from "./role-telemetry.js";
 import { bestTradeoffCandidates, lowestCostCandidates, withQuotaCosts } from "./model-cost.js";
 import { providerPriceTiers, listPrice } from "./price-tier.js";
 import { quotaPressure } from "./quota-pacing.js";
 import { bestEvidence, createCapabilityRegistry } from "./model-capability-registry.js";
-import { CONFIDENCE_RANK, computeRoleEvaluations, computeRoleGapValue, computeCapabilityGapValue, activeBenchmarkCountForCapability, isCapabilityComparable, hasCapabilityEvidence } from "./capability-scoring.js";
+import { CONFIDENCE_RANK, computeRoleEvaluations, computeRoleGapValue, computeCapabilityGapValue, weightedAverage, activeBenchmarkCountForCapability, isCapabilityComparable, hasCapabilityEvidence } from "./capability-scoring.js";
 import { ROLE_CAPABILITIES, getRoleProfile } from "./role-profiles.js";
 import {
   collectOwnedEvidenceCompetitors,
@@ -520,6 +520,7 @@ function buildAiTeamRoleDefinitions(registry, models, roleCapabilities = DEFAULT
     // every candidate lacking a comparable signal (including one with no percentile
     // cohort yet) is treated alike. A model with NONE has no evaluation and stays out.
     const incomplete = new Map();
+    let signalGaps = null;
     // Missing is judged on the evaluation that gates ranking (no comparable
     // cohort counts as missing). One refinement for the newer agentic signal:
     // when NO candidate reports it (e.g. an AA cache from before it was
@@ -532,11 +533,35 @@ function buildAiTeamRoleDefinitions(registry, models, roleCapabilities = DEFAULT
       const missing = required.filter((capability) => evaluation.capabilities[capability] == null && !poolWideAbsent(capability));
       if (!missing.length) continue;
       const penalty = incompleteEvidencePenalty(missing.length, required.length);
+      // F5: provisional imputation. A missing signal the model has no real magnitude for is estimated from the pool
+      // (median minus one robust spread, see role-demand.js) and the role is scored on the completed vector; the S20
+      // coverage penalty below stays on top. No pool observation of a signal means no estimate for it.
+      signalGaps ??= Object.fromEntries(required.map((capability) => [capability, computeCapabilityGapValue(registry, models, capability)]));
+      const ownGaps = {};
+      for (const capability of required) {
+        const value = signalGaps[capability].get(modelKey(model));
+        if (value != null) ownGaps[capability] = value;
+      }
+      const signals = {};
+      for (const capability of missing) {
+        if (ownGaps[capability] != null) continue; // a real magnitude without a comparable cohort is measured, not imputed
+        const estimate = estimateMissingSignal([...signalGaps[capability].values()]);
+        if (estimate) signals[capability] = estimate;
+      }
+      const imputed = Object.keys(signals).length > 0;
       // `held` names the missing signals other evidence sources do measure; a gap repair reports only the rest.
       incomplete.set(modelKey(model), { missing, present: required.filter((capability) => !missing.includes(capability)), penalty,
-        held: missing.filter((capability) => measuredBy(model, capability)) });
+        held: missing.filter((capability) => measuredBy(model, capability)),
+        // Additive trace of how the score was completed; `penalty` keeps its S20 meaning.
+        imputed, signals });
       const gap = gapValueByRole[role].get(modelKey(model));
-      if (gap != null) gapValueByRole[role].set(modelKey(model), gap - penalty);
+      if (gap != null) {
+        const completed = { ...ownGaps, ...Object.fromEntries(Object.entries(signals).map(([capability, estimate]) => [capability, estimate.value])) };
+        // Imputation can only LOWER a partial candidate: a model is never assumed better on what it has not shown than
+        // on what it has (no evidence must not become an advantage, in either direction).
+        const base = !imputed ? gap : Math.min(gap, metricWeights ? weightedAverage(completed, metricWeights) : medianOf(Object.values(completed)));
+        gapValueByRole[role].set(modelKey(model), base - penalty);
+      }
     }
     incompleteByRole[role] = incomplete;
     evidenceGapByRole[role] = evidenceGapsFor(registry, models, role, normalizeRoleCapabilities(evidenceCapabilities[role] ?? rawCapabilities).required, metricWeights, evidenceModels, measuredBy);
@@ -661,9 +686,14 @@ function withMeasuredQuality(ranked, telemetry, role, models, eligibility, floor
  * being undefined leaves entries unchanged — defensive, no current
  * caller passes one without it.
  */
-function attachGapValues(ranked, gapValueByModel) {
+function attachGapValues(ranked, gapValueByModel, incompleteByModel = null) {
   if (!gapValueByModel) return ranked;
-  return ranked.map((entry) => ({ ...entry, gapValue: gapValueByModel.get(modelKey(entry.model)) ?? null }));
+  return ranked.map((entry) => {
+    const info = incompleteByModel?.get(modelKey(entry.model));
+    // F5: a candidate scored on incomplete evidence says so (additive; absent for fully evidenced candidates).
+    return { ...entry, gapValue: gapValueByModel.get(modelKey(entry.model)) ?? null,
+      ...(info ? { evidenceCoverage: { present: info.present, missing: info.missing, imputed: info.imputed === true, penalty: info.penalty, signals: info.signals ?? {} } } : {}) };
+  });
 }
 
 
@@ -947,6 +977,12 @@ function passesConcentration(candidate, role, modelUsage, providerTechnicalUsage
  * state BEFORE this role was assigned. Pure evidence; never feeds back into
  * selection.
  */
+function coverageMap(candidates) {
+  const rows = candidates.filter(candidate => candidate.evidenceCoverage)
+    .map(candidate => [candidate.model.candidateKey ?? `${candidate.model.adapterId}::${candidate.model.modelId}`, candidate.evidenceCoverage]);
+  return rows.length ? { evidenceCoverage: Object.fromEntries(rows) } : null;
+}
+
 function buildSelectionEvidence({ modelRoleCap, capOf = null, result, ranked, outsideBand = [], pool, role, modelUsage, providerTechnicalUsage, reviewerBuilderAdapter, volumes = null, excluded = null, selected = null }) {
   const inPool = new Set(pool.map((candidate) => modelKey(candidate.model)));
   const outsideKeys = new Set(outsideBand.map((candidate) => modelKey(candidate.model)));
@@ -961,6 +997,9 @@ function buildSelectionEvidence({ modelRoleCap, capOf = null, result, ranked, ou
     reserveReason: result.reserveReason ?? null,
     reasonKind: result.reasonKind ?? null,
     poolSize: result.poolSize ?? null,
+    // F5: candidates scored on incomplete evidence, by candidateKey (present, missing, imputed signals and the S20 penalty).
+    // A separate map, so the shape of every `evaluated` row stays as it was; absent when every candidate is fully evidenced.
+    ...(coverageMap([...ranked, ...outsideBand]) ?? {}),
     evaluated: [...ranked, ...outsideBand].map((candidate) => ({
       candidateKey: candidate.model.candidateKey ?? `${candidate.model.adapterId}::${candidate.model.modelId}`,
       adapterId: candidate.model.adapterId,
@@ -1255,7 +1294,8 @@ function seatIncompleteEvidence(info, result) {
   const missing = info.missing.filter(capability => !info.held.includes(capability));
   if (!missing.length) return null;
   const required = info.missing.length + info.present.length;
-  return { missing, present: [...info.present, ...info.held], penalty: incompleteEvidencePenalty(missing.length, required) };
+  return { missing, present: [...info.present, ...info.held], penalty: incompleteEvidencePenalty(missing.length, required),
+    signals: Object.fromEntries(Object.entries(info.signals ?? {}).filter(([capability]) => missing.includes(capability))) };
 }
 
 function evidenceGapOf(rolePool, entry) {
@@ -2799,7 +2839,7 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     }
     // S18: a model that failed this role's own probe is discarded, not re-ranked on public scores.
     const roleModels = aaModels.filter(model => compatible(model) && !owned.failed.has(`${model.adapterId}::${model.modelId}`));
-    const eligibleRanked = withMeasuredQuality(attachGapValues(rankEligible(roleModels, eligibility, compute, better), gapValueByRole[role]), roleTelemetry, role, models.filter(model => compatible(model) && !owned.failed.has(`${model.adapterId}::${model.modelId}`)), eligibility, roleDemandFloor(role, projectDemand));
+    const eligibleRanked = withMeasuredQuality(attachGapValues(rankEligible(roleModels, eligibility, compute, better), gapValueByRole[role], incompleteByRole[role]), roleTelemetry, role, models.filter(model => compatible(model) && !owned.failed.has(`${model.adapterId}::${model.modelId}`)), eligibility, roleDemandFloor(role, projectDemand));
     // Broad evidence wins at similar strength; clearly stronger thin evidence
     // still competes after the incomplete-evidence penalty.
     const { pool: ranked, usedProvisionalFallback } = preferComparableCandidates(eligibleRanked, evaluationsByRole[role], role, providerCapacity);
@@ -3452,9 +3492,9 @@ function adequateCandidates(eligibleRanked, leader, better, capabilityFloor) {
   return eligibleRanked.filter((entry) => entry.gapValue != null && entry.gapValue >= floorValue);
 }
 
-function efficientPublicRoleRanking(models, eligibility, compute, better, gaps, evaluations, role, providerCapacity = null, qualityOptions = null) {
+function efficientPublicRoleRanking(models, eligibility, compute, better, gaps, evaluations, role, providerCapacity = null, qualityOptions = null, incompleteByModel = null) {
   const entries = eligibility ? rankEligible(models, eligibility, compute, better) : rankBy(models, compute, better);
-  const publicRanked = attachGapValues(entries, gaps);
+  const publicRanked = attachGapValues(entries, gaps, incompleteByModel);
   const eligibleRanked = qualityOptions ? withMeasuredQuality(publicRanked, ...qualityOptions) : publicRanked;
   return { ...preferComparableCandidates(eligibleRanked, evaluations, role, providerCapacity), eligibleRanked };
 }
@@ -3551,7 +3591,7 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     }
     // Same strength-aware comparability gate and S20 penalties as QUALITY;
     // apply the absolute role floor to the resulting candidates.
-    const { pool: ranked, eligibleRanked, usedProvisionalFallback } = efficientPublicRoleRanking(aaModels.filter(model => compatible(model) && !owned.failed.has(`${model.adapterId}::${model.modelId}`)), eligibility, compute, better, gapValueByRole[role], evaluationsByRole[role], role, providerCapacity, [roleTelemetry, role, models.filter(model => compatible(model) && !owned.failed.has(`${model.adapterId}::${model.modelId}`)), eligibility, capabilityFloor ?? roleDemandFloor(role, projectDemand)]);
+    const { pool: ranked, eligibleRanked, usedProvisionalFallback } = efficientPublicRoleRanking(aaModels.filter(model => compatible(model) && !owned.failed.has(`${model.adapterId}::${model.modelId}`)), eligibility, compute, better, gapValueByRole[role], evaluationsByRole[role], role, providerCapacity, [roleTelemetry, role, models.filter(model => compatible(model) && !owned.failed.has(`${model.adapterId}::${model.modelId}`)), eligibility, capabilityFloor ?? roleDemandFloor(role, projectDemand)], incompleteByRole[role]);
     return { role, compute, better, ranked, reviewerRanked: eligibleRanked, usedProvisionalFallback };
   });
 

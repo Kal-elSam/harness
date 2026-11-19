@@ -33,6 +33,7 @@ import { estimateTaskCost, admit } from "../intelligence/task-admission.js";
 import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
 import { requiresEntitlementProof } from "../intelligence/model-candidate-catalog.js";
 import { resolveManualModel } from "./manual-picks.js";
+import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON } from "../intelligence/eligibility-view.js";
 
 /**
  * Whether Kairo can launch an automatic run against this real candidate
@@ -172,13 +173,19 @@ function distributeAcrossPool({ role, pool, ledger, capacity, providerCapacity, 
   };
 }
 
-function blocked(role, strategyFingerprint, why, { blockedAssignment = null, suggestedAlternative = null } = {}) {
+function blocked(role, strategyFingerprint, why, { blockedAssignment = null, suggestedAlternative = null, ...extra } = {}) {
   return {
     decision: PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM, role, strategyFingerprint, why,
     provider: null, model: null, assignmentSource: null,
-    blockedAssignment, suggestedAlternative
+    blockedAssignment, suggestedAlternative, ...extra
   };
 }
+
+// F5: stable reason codes for a candidate the router did not admit (additive next to the legacy reason strings, which stay
+// as they are because tests, hooks and docs read them).
+// `entitlement_temporary`: the entitlement is blocked only by a temporary limit (a 429 with retryAfterMs). `entitlement_unverified`:
+// the entitlement is stale, never probed or without evidence, i.e. unknown, not lost: its remedy is a re-probe, not reapproval.
+const TEMPORARY_REJECTION_CODES = new Set(['quota_exhausted', 'provider_ineligible', 'entitlement_temporary']);
 
 // Below half the sustainable reset pace, preserve headroom by re-routing.
 export const QUOTA_REROUTE_PACE_THRESHOLD = 0.5;
@@ -278,6 +285,13 @@ export function resolveProjectRoute({ contextRemainingPercent, activeHost, ...ar
   if (trace.tierMigration) route = { ...route, reapprovalRequired: true, migration: trace.tierMigration,
     why: `${route.why} ${formatReapprovalNotice([trace.tierMigration])}` };
   if (host.id) route = { ...route, host };
+  // F5: additive eligibility views for the model this route names (or, when it blocks for reapproval, the approved one).
+  const eligibilitySubject = route.model ?? route.approvedModel ?? null;
+  // The view is explanatory only: an exception in it never changes or breaks the route (the view is absent and a code says why).
+  if (eligibilitySubject && typeof trace.eligibilityFor === 'function') {
+    try { route = { ...route, eligibility: trace.eligibilityFor(eligibilitySubject) }; }
+    catch { route = { ...route, eligibilityUnavailable: { code: 'eligibility_view_failed' } }; }
+  }
   const seat = args.strategy?.status === 'active' ? args.strategy.projectTeam?.find(row => row.role === args.role) : null;
   if (route.decision === PROJECT_ROUTE_DECISION.ROUTED && isCapabilityAcknowledged(seat) && route.model
       && route.model.adapterId === seat.model.adapterId && route.model.modelId === seat.model.modelId) {
@@ -478,27 +492,65 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     return capacity?.quotaRemainingPercent === 0 || capacity?.quotaWindows?.some(window => window.remainingPercent === 0)
       || capacity?.exhaustion?.expiresAt > (now ?? Date.now());
   };
-  const rejection = candidate => {
-    if (!isModelCompatibleWithRole(candidate, role, compatibilityCatalog) && !tierGrandfathered(candidate)) return 'outside band';
-    if (!bandAllowed(candidate) || (independent && !independentAllowed(candidate)) || !qualified.has(modelKey(candidate))) return 'unqualified';
+  // The legacy 'not entitled' label covers three different situations. A temporary limit expires by itself, an unverified or
+  // missing entry is unknown (re-probe it), and only a denial (or an unrecognised status, treated conservatively) is a lasting loss.
+  const entitlementCode = candidate => {
+    const block = blockingEntitlement(candidate, modelEntitlement);
+    if (!block) return 'not_entitled';
+    if (block.temporary) return 'entitlement_temporary';
+    return block.status === ENTITLEMENT.DENIED ? 'not_entitled' : 'entitlement_unverified';
+  };
+  // The legacy `reason` string is unchanged; `code` is the verifiable cause behind it (four different causes share 'unqualified').
+  const rejectionCause = candidate => {
+    if (!isModelCompatibleWithRole(candidate, role, compatibilityCatalog) && !tierGrandfathered(candidate)) return { reason: 'outside band', code: 'outside_band' };
+    if (!bandAllowed(candidate) || (independent && !independentAllowed(candidate)) || !qualified.has(modelKey(candidate))) {
+      const code = builderProvider && candidate?.adapterId !== builderProvider ? 'provider_unity_veto'
+        : excluded.has(candidate?.adapterId) ? 'independence_excluded'
+        : independent && !independentAllowed(candidate) ? 'independence_veto'
+        : !bandAllowed(candidate) ? 'capability_unverified' : 'not_in_qualified_set';
+      return { reason: 'unqualified', code };
+    }
     const entitlement = modelEntitlement[candidate.adapterId]?.[candidate.modelId];
-    if (entitlement && !ROUTABLE_ENTITLEMENTS.has(entitlement.status)) return 'not entitled';
-    if (!entitlement && requiresEntitlementProof(candidate.adapterId)) return 'not entitled';
-    if (!isAutomatic(candidate)) return 'unqualified';
+    if (entitlement && !ROUTABLE_ENTITLEMENTS.has(entitlement.status)) return { reason: 'not entitled', code: entitlementCode(candidate) };
+    if (!entitlement && requiresEntitlementProof(candidate.adapterId)) return { reason: 'not entitled', code: entitlementCode(candidate) };
+    if (!isAutomatic(candidate)) return { reason: 'unqualified', code: 'not_automatic' };
     // Non-quota ineligibility (CLI missing, unavailable) never contributes a reset wait.
     const ineligible = eligibility[candidate.adapterId];
-    if (ineligible?.ok === false && ineligible.cause && !['quota_exhausted', 'quota_reserve'].includes(ineligible.cause)) return 'unqualified';
-    if (exhausted(candidate) || ['quota_exhausted', 'quota_reserve'].includes(eligibility[candidate.adapterId]?.cause)) return 'exhausted';
-    if (eligibility[candidate.adapterId]?.ok !== true) return 'unqualified';
+    if (ineligible?.ok === false && ineligible.cause && !['quota_exhausted', 'quota_reserve'].includes(ineligible.cause)) return { reason: 'unqualified', code: 'provider_ineligible' };
+    if (exhausted(candidate) || ['quota_exhausted', 'quota_reserve'].includes(eligibility[candidate.adapterId]?.cause)) return { reason: 'exhausted', code: 'quota_exhausted' };
+    if (eligibility[candidate.adapterId]?.ok !== true) return { reason: 'unqualified', code: 'provider_ineligible' };
     return null;
   };
-  const recordRejection = (candidate, reason, detail = null) => {
-    trace.rejections.set(modelKey(candidate), { provider: candidate.adapterId, model: candidate.modelId, reason, ...(detail ? { detail } : {}) });
+  const rejection = candidate => rejectionCause(candidate)?.reason ?? null;
+  // F5: the three eligibility views for one candidate (additive on the route result). Capability and aptitude read only what
+  // the approved seat recorded; the persistent aptitude store is never read here. Identity and containment are not
+  // evaluated by a route (they are confirmed per launch), so they are reported as unevaluated, never as passed.
+  trace.eligibilityFor = candidate => {
+    const cause = rejectionCause(candidate);
+    const code = cause?.code;
+    const entitlementBlock = blockingEntitlement(candidate, modelEntitlement);
+    const evidenceRow = catalog.find(row => row.adapterId === candidate.adapterId && row.modelId === candidate.modelId && row.evidenceStatus);
+    const recorded = isSeatModel(candidate) ? entry.decisionEvidence : null;
+    return buildEligibilityView({
+      role, model: candidate,
+      capability: { compatibility: modelRoleCompatibility(candidate, role, compatibilityCatalog), coverage: coverageFromDecisionEvidence(recorded), evidenceStatus: evidenceRow?.evidenceStatus ?? candidate.evidenceStatus ?? null },
+      aptitude: recorded?.ownedEvidence ?? null,
+      gates: {
+        access: entitlementBlock ? { ok: false, code: { not_entitled: ELIGIBILITY_REASON.NOT_ENTITLED, entitlement_temporary: ELIGIBILITY_REASON.ENTITLEMENT_TEMPORARY, entitlement_unverified: ELIGIBILITY_REASON.ENTITLEMENT_UNVERIFIED }[entitlementCode(candidate)], detail: entitlementBlock.reason ?? entitlementBlock.status } : { ok: true },
+        band: code === 'outside_band' ? { ok: false, code: ELIGIBILITY_REASON.OUTSIDE_BAND } : { ok: true },
+        providerContract: ['provider_unity_veto', 'independence_excluded', 'independence_veto', 'not_automatic'].includes(code)
+          ? { ok: false, code: code === 'provider_unity_veto' ? ELIGIBILITY_REASON.PROVIDER_UNITY_VETO : code } : { ok: true },
+        quota: code === 'quota_exhausted' ? { ok: false, code: ELIGIBILITY_REASON.QUOTA_EXHAUSTED } : { ok: true }
+      }
+    });
+  };
+  const recordRejection = (candidate, reason, detail = null, code = null) => {
+    trace.rejections.set(modelKey(candidate), { provider: candidate.adapterId, model: candidate.modelId, reason, ...(code ? { reasonCode: code } : {}), ...(detail ? { detail } : {}) });
   };
   for (const candidate of alternatives) {
-    const reason = rejection(candidate);
-    if (reason) recordRejection(candidate, reason, modelEntitlement[candidate.adapterId]?.[candidate.modelId]?.reason
-      ?? (requiresEntitlementProof(candidate.adapterId) && !modelEntitlement[candidate.adapterId]?.[candidate.modelId] ? 'no access evidence' : eligibility[candidate.adapterId]?.reason));
+    const cause = rejectionCause(candidate);
+    if (cause) recordRejection(candidate, cause.reason, modelEntitlement[candidate.adapterId]?.[candidate.modelId]?.reason
+      ?? (requiresEntitlementProof(candidate.adapterId) && !modelEntitlement[candidate.adapterId]?.[candidate.modelId] ? 'no access evidence' : eligibility[candidate.adapterId]?.reason), cause.code);
   }
   const allRoutable = () => alternatives.filter(candidate => !rejection(candidate));
 
@@ -512,14 +564,20 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     if (!model) return blocked(role, strategyFingerprint, `No role-compatible model is available for ${role}.`);
   }
   let admissionApplied = false;
+  // The approved model is still the one this role would use when admission starts (no earlier band or independence rule moved it).
+  const seatHeld = modelKey(model) === modelKey(approvedModel);
 
   // Admission precedes distribution and every legacy fallback. Missing samples
   // or ledger preserves the historical route byte-for-byte.
   if (Array.isArray(samples) && samples.length && Array.isArray(ledger)) {
     admissionApplied = true;
     const estimates = estimateTaskCost({ role, ledger: admissionLedger, samples });
-    const candidates = (Array.isArray(pool) ? pool : [model])
+    // F5: the approved seat is a candidate of its own. A pool built without it (stale, narrowed or over-cut) must not make
+    // admission silently pick another model: the seat is assessed like any member and kept while it stays admissible.
+    const poolMembers = (Array.isArray(pool) ? pool : [model])
       .filter(candidate => routableAlternative(candidate, eligibility, modelEntitlement));
+    const candidates = seatHeld && !poolMembers.some(isSeatModel) && routableAlternative(model, eligibility, modelEntitlement)
+      ? [model, ...poolMembers] : poolMembers;
     const assess = candidate => {
       const result = admit({ candidate, cost: estimates.byProvider[candidate.adapterId] ?? estimates.defaultCost,
         capacity: providerCapacity[candidate.adapterId], now });
@@ -528,7 +586,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       if (!result.admitted && result.reason.includes('is unknown') && !exhausted(candidate)) {
         return { ...result, admitted: true, reason: 'Quota unknown; retaining qualified candidate without a guessed refill.', model: candidate };
       }
-      if (!result.admitted) recordRejection(candidate, 'exhausted', result.reason);
+      if (!result.admitted) recordRejection(candidate, 'exhausted', result.reason, 'quota_not_admitted');
       return { ...result, model: candidate };
     };
     const assessments = candidates.filter(candidate => !rejection(candidate)).map(assess);
@@ -579,8 +637,44 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
         : 'Task admission cannot fund this delegation now.', { blockedAssignment: assignmentRef(model, assignmentSource) });
     // All admitted band peers remain eligible for distribution.
     pool = selected.map(row => row.model);
-    // A sole admitted member must replace an unaffordable approved model too.
     if (!pool.some(candidate => modelKey(candidate) === modelKey(model))) {
+      // F5: an approved seat that is no longer admissible is never replaced here. The route blocks, asks for reapproval and
+      // reports the best admitted alternative as a recommendation only. `suggestedAlternative` stays null on purpose: the
+      // cockpit treats it as executable after one confirmation, which would be the substitution this rule forbids.
+      const manualKept = !!manualModel && pool.some(candidate => modelKey(candidate) === modelKey(manualModel));
+      const cause = rejectionCause(model);
+      // Temporary causes (quota not fundable now, quota exhausted, provider unavailable, a temporary entitlement limit) are the
+      // designed admission reroute: it stays, but it is labelled as a replacement below and never described as the approved
+      // team. An unverified entitlement is handled just above (re-probe). Every other cause that can still reach this point
+      // (entitlement denied, not in the qualified set, not automatic) is a lasting loss of admissibility and needs
+      // reapproval. The tier-band, independent-review and builder-provider filters already replaced `model` before admission,
+      // so they cannot be the cause here.
+      const temporary = !cause || TEMPORARY_REJECTION_CODES.has(cause.code);
+      if (seatHeld && !manualKept && cause?.code === 'entitlement_unverified') {
+        // An unverified or stale entitlement is unknown, not lost: the remedy is a re-probe, never reapproval. The seat is
+        // still not routable for this launch (no entitlement proof) and nothing is substituted in its place.
+        const approvedName = approvedModel.displayName ?? approvedModel.modelId;
+        const recommended = bestNow.model;
+        const detail = blockingEntitlement(model, modelEntitlement)?.reason ?? 'account entitlement unverified';
+        return blocked(role, strategyFingerprint,
+          `${role} keeps no substitute: the approved ${approvedName} cannot be used until its account entitlement is verified (${detail}); nothing was substituted and reapproval is not needed yet. `
+          + `Recommended alternative (not applied, not part of the approved team): ${recommended.displayName ?? recommended.modelId}. ${REPROBE_HINT}`,
+          { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null,
+            approvedModel: model, blockedReason: cause.code,
+            recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } });
+      }
+      if (seatHeld && !manualKept && !temporary) {
+        const blockedReason = cause.code;
+        const detail = modelEntitlement[model.adapterId]?.[model.modelId]?.reason ?? cause.reason;
+        const approvedName = approvedModel.displayName ?? approvedModel.modelId;
+        const recommended = bestNow.model;
+        return blocked(role, strategyFingerprint,
+          `${role} keeps no substitute: the approved ${approvedName} is no longer admissible (${blockedReason}: ${detail}). Reapproval is required before another model can be used; nothing was substituted. `
+          + `Recommended alternative (not applied, not part of the approved team): ${recommended.displayName ?? recommended.modelId}.`,
+          { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null,
+            reapprovalRequired: true, approvedModel: model, blockedReason,
+            recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } });
+      }
       model = bestNow.model;
       assignmentSource = 'admission';
     }
@@ -702,6 +796,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     const reason = eligibility[model.adapterId]?.reason ?? "unknown reason";
     const candidate = [fallback, ...allRoutable()].find(row => row && !rejection(row));
     const alternative = candidate ? { provider: candidate.adapterId, model: candidate } : null;
+    const persistedFallback = !!(candidate && fallback && modelKey(candidate) === modelKey(fallback));
     // Preserve the persisted fallback preference, then exhaust every other
     // qualified, entitled, executable alternative before declaring WAIT.
     if (alternative) {
@@ -709,7 +804,9 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
         decision: PROJECT_ROUTE_DECISION.ROUTED, role, provider: alternative.provider, model: alternative.model,
         assignmentSource: "availability-fallback", strategyFingerprint,
         blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null,
-        why: `${model.displayName ?? model.modelId} is temporarily unavailable (${reason}) — ${role} uses its fallback ${alternative.model.displayName ?? alternative.model.modelId} until the team is recovered.${quotaNotice}`
+        why: persistedFallback
+          ? `${model.displayName ?? model.modelId} is temporarily unavailable (${reason}) — ${role} uses its fallback ${alternative.model.displayName ?? alternative.model.modelId} until the team is recovered.${quotaNotice}`
+          : `${model.displayName ?? model.modelId} is temporarily unavailable (${reason}) — ${role} uses ${alternative.model.displayName ?? alternative.model.modelId} for this task instead; it is not the persisted fallback (${fallback ? `the persisted fallback ${fallback.displayName ?? fallback.modelId} is not usable now` : 'no persisted fallback exists for this seat'}) and not part of the approved team.${quotaNotice}`
       };
     }
     return blocked(role, strategyFingerprint,
@@ -734,12 +831,18 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const rerouteNotice = distributionReroute
     ? `${role} re-routed from ${approvedModel.displayName ?? approvedModel.modelId} to ${model.displayName ?? model.modelId}: ${approvedModel.adapterId} ${providerCapacity?.[approvedModel.adapterId]?.quotaRemainingPercent ?? "unknown"}% quota left. `
     : "";
+  // F5: a model other than the approved one is never described as the approved team. Re-routes carry their own notice above.
+  const replacementNotice = !pinned && !phaseModel && !distributionReroute && assignmentSource !== 'distribution' && modelKey(model) !== modelKey(approvedModel)
+    ? ` ${model.displayName ?? model.modelId} replaces the approved ${approvedModel.displayName ?? approvedModel.modelId} for this task (${assignmentSource}); it is not part of the approved project team, which changes only through reapproval.`
+    : '';
   return {
     decision: PROJECT_ROUTE_DECISION.ROUTED, role, provider: model.adapterId, model, assignmentSource, strategyFingerprint,
     blockedAssignment: null, suggestedAlternative: null,
     ...(distributionReroute ? { rerouted: true, reroutedFrom: approvedModel, reroutedTo: model } : {}),
     why: pinned ? `${role} keeps your manual pick ${model.displayName ?? model.modelId} (reason: manual); it counts in quota and distribution and moves only if admission rejects it for quota.` : phaseModel ? `${role} delegates to ${model.displayName ?? model.modelId} per the current quota phase.` : distributed
-      ? `${rerouteNotice}${role} delegates to ${model.displayName ?? model.modelId}: ${trace.distribution.reason}`
-      : `${role} delegates to ${model.displayName ?? model.modelId} per the approved project team.`
+      ? `${rerouteNotice}${role} delegates to ${model.displayName ?? model.modelId}: ${trace.distribution.reason}${replacementNotice}`
+      : modelKey(model) === modelKey(approvedModel)
+        ? `${role} delegates to ${model.displayName ?? model.modelId} per the approved project team.`
+        : `${role} delegates to ${model.displayName ?? model.modelId}.${replacementNotice}`
   };
 }

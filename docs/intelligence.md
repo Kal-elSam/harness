@@ -49,6 +49,32 @@ Before returning the team, **measured Builder evidence outranks price band** whe
 
 A read-only cost-only counterfactual preserves the historical reason text when the selected resource is unchanged; it never supplies an executable assignment. Price-band explanations appear in `selection.bandReason` only when the preferred band changed that cost-only pick. Changed exchange seats use rebuilt explanations; a seat already using the same resource in the counterfactual retains its exact historical reason, even when another seat participates in an exchange. This adds an explanation-only formation pass; scores, coverage and fallback identities still come from the actual assignment.
 
+## Missing signals: provisional imputation with explicit uncertainty
+
+A model that lacks some (not all) of a role's required benchmark signals is no longer judged on the
+signals it has alone. Each missing signal is imputed provisionally with the **pool median** of that
+signal (over the candidates that report it) minus one robust spread (median absolute deviation, about
+the pool's lower quartile), floored at 0. For two observations the spread is the half range, so the
+estimate is the lower value and is monotone: less data is never more favourable than more data (adding the
+median as a third observation gives the same estimate). One observation has no spread (the pool median is
+the estimate); the coverage penalty carries the uncertainty there. The
+role score is then computed on the completed vector exactly as for a fully evidenced model and capped at
+the model's own score on the signals it has, so imputation only lowers a partial candidate. The S20
+coverage penalty (`INCOMPLETE_EVIDENCE_PENALTY`, 0.10 times the missing share) stays applied on top. The
+seat reason says what the score contains: `Missing X evidence, scored on Y plus a provisional pool-based
+estimate for X (median minus uncertainty), with -0.NN coverage penalty.` (the old `scored on Y only` wording
+remains only when no estimate was possible and says so for any signal left without one). A signal no
+candidate reports is dropped from the requirement as before, so nobody is advantaged by it. The
+penalised score is what the absolute floors, the near-equivalence band and the comparability cut
+(`preferComparableCandidates`) judge, so a partial candidate with one strong signal no longer outranks
+or hides a comparable, fully evidenced one, while a truly dominant partial candidate can still win. Each
+affected candidate appears in `selection.evidenceCoverage` (a map by `candidateKey`: `{present, missing, imputed,
+penalty, signals}`); the shape of the `selection.evaluated` rows is unchanged and the map is absent when every
+candidate is fully evidenced. The persisted routing-input cache keeps
+its role pools until the next `team route --refresh`, so a cached route changes only after a refresh; an
+installed Kairo copy does not carry this scoring until the change is merged and installed. The
+persistent aptitude store is not connected to the production pools by this change.
+
 ## Team formation: evidence gap marker
 
 A role's **primary capabilities** are the highest-weighted entries among its original required capabilities in the role's `metricWeights` (before any pool-aware demotion); when several share the top weight, all of them are primary. A model has an **evidence gap** for a role when it has no usable recognized measurement (canonical, supplementary or the composite fallback metric) in one of those primary capabilities. Measured telemetry does not clear a gap; only that evidence or a validated local role probe does.

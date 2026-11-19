@@ -294,6 +294,45 @@ export const INCOMPLETE_EVIDENCE_PENALTY = .10;
 export function incompleteEvidencePenalty(missingCount, requiredCount) {
   return requiredCount > 0 ? Math.round(INCOMPLETE_EVIDENCE_PENALTY * missingCount / requiredCount * 1e6) / 1e6 : 0;
 }
-export function incompleteEvidenceReason({ missing, present, penalty }) {
-  return `Missing ${missing.join(", ")} evidence, scored on ${present.join(", ")} only with -${penalty.toFixed(2)} penalty.`;
+// F5: a missing required signal is no longer ignored (which let one strong signal stand for the whole role and made
+// partial evidence an automatic advantage over complete evidence). It is imputed PROVISIONALLY with the pool median of
+// that signal minus IMPUTATION_SPREAD_WEIGHT robust deviations (median absolute deviation, ~ the pool's lower quartile
+// for symmetric data), floored at 0, and the model is then scored on the completed vector exactly like a fully evidenced
+// one, but never above its score on the signals it does have (imputation only lowers a partial candidate). The S20
+// coverage penalty above stays applied on top, so the explicit uncertainty is two-fold: the lowered
+// estimate (how little the pool tells about this signal) and the coverage penalty (how much of the role is unmeasured).
+// With no observation of the signal in the pool there is nothing to compare against and nobody is advantaged, so no
+// estimate is made (null) and only the coverage penalty applies. This estimate never grants eligibility: it only orders
+// candidates that other gates already admit (capability unknown still needs aptitude evidence, see eligibility-view.js).
+export const IMPUTATION_SPREAD_WEIGHT = 1;
+export const medianOf = values => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+};
+/**
+ * @param {number[]} observed - the signal's real 0-1 values over the pool candidates that report it.
+ * @returns {{value: number, poolMedian: number, spread: number, observations: number}|null}
+ */
+export function estimateMissingSignal(observed) {
+  const values = (observed ?? []).filter(Number.isFinite);
+  if (!values.length) return null;
+  const poolMedian = medianOf(values);
+  // The spread is the median absolute deviation of however many values there are. For two observations (a, b) that is
+  // the half range |b - a| / 2, so the estimate is min(a, b): exactly what adding their median as a third observation
+  // gives, i.e. LESS data is never more favourable than more data (the old "no spread below three observations" rule
+  // returned the median for [.5, .7] (.6) but .5 for [.5, .6, .7]). One observation has no spread to measure (0): the
+  // pool median itself is the estimate, and the coverage penalty is what carries the uncertainty there.
+  const spread = medianOf(values.map(value => Math.abs(value - poolMedian)));
+  const round = value => Math.round(value * 1e6) / 1e6;
+  return { value: round(Math.max(0, poolMedian - IMPUTATION_SPREAD_WEIGHT * spread)), poolMedian: round(poolMedian), spread: round(spread), observations: values.length };
+}
+export function incompleteEvidenceReason({ missing, present, penalty, signals = null }) {
+  // F5: when a pool estimate stands in for a missing signal, the score includes it: say so (it is provisional and already
+  // marked down for uncertainty) instead of claiming the score rests on the present signals only.
+  const estimated = missing.filter(capability => signals?.[capability]);
+  if (!estimated.length) return `Missing ${missing.join(", ")} evidence, scored on ${present.join(", ")} only with -${penalty.toFixed(2)} penalty.`;
+  const unestimated = missing.filter(capability => !estimated.includes(capability));
+  return `Missing ${missing.join(", ")} evidence, scored on ${present.join(", ")} plus a provisional pool-based estimate for ${estimated.join(", ")} (median minus uncertainty), with -${penalty.toFixed(2)} coverage penalty.`
+    + (unestimated.length ? ` No estimate was possible for ${unestimated.join(", ")}.` : "");
 }

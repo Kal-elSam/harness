@@ -129,11 +129,17 @@ for (const [name, build] of Object.entries(builders)) {
 
 for (const [name, build] of Object.entries(builders)) {
   test(`${name}: excluding a Builder candidate with a gap never leaves a later independent reviewer unseatable`, () => {
-    // Claude Builder candidate with a coding gap (higher fit), Codex Builder candidate with complete evidence (fit .60),
-    // and the only qualified Reviewer on Codex: the gap candidate stays, with the marker, and the Reviewer is seated.
+    // Claude Builder candidate with a coding gap (still the best Builder after F5: its missing coding is imputed from the
+    // pool and penalised, and it stays above both rivals), Codex Builder candidate with complete evidence (fit .60), and
+    // the only qualified Reviewer on Codex: the gap candidate stays, with the marker, and the Reviewer is seated.
+    // F5 repin: the Reviewer-only candidate used to be coding 90 / agentic 60. A partial candidate is no longer an
+    // automatic winner (the owner's rule), so against that stronger Builder (.78 vs the partial .678) the full-evidence
+    // model wins the Builder seat and no independent Reviewer remains; the companion test below pins that rule. Here the
+    // Reviewer-only model is a weak Builder (coding 75 / agentic 40, fit .61) but still a strong Reviewer, so the gap
+    // candidate dominates the Builder role even after imputation and the coverage penalty and the guard is exercised as before.
     const claudeGapBuilder = row("claude", "c-gap-build", { agenticIndex: 92, intelligenceIndex: 54 });
     const codexFullBuilder = row("codex", "x-full-build", { codingIndex: 60, agenticIndex: 60, intelligenceIndex: 50 });
-    const codexOnlyReviewer = row("codex", "x-only-rev", { codingIndex: 90, agenticIndex: 60, intelligenceIndex: 90 });
+    const codexOnlyReviewer = row("codex", "x-only-rev", { codingIndex: 75, agenticIndex: 40, intelligenceIndex: 90 });
     const team = build([claudeGapBuilder, codexFullBuilder, codexOnlyReviewer]);
     const builder = seatFor(team, "Builder");
     const reviewer = seatFor(team, "Reviewer");
@@ -145,6 +151,19 @@ for (const [name, build] of Object.entries(builders)) {
     assert.equal(reviewer.primary.adapterId, "codex");
     assert.equal(reviewer.primary.available, true);
     assert.notEqual(reviewer.assignmentState, "blocked");
+  });
+
+  test(`${name}: a partial Builder candidate does not outrank a dominant fully evidenced one (F5 imputation, companion of the guard above)`, () => {
+    // Same pool as the guard above but the Reviewer-only model is also a strong Builder (coding 90 / agentic 60: .78). The
+    // partial candidate's agentic 92 no longer carries the whole role: its missing coding is imputed and penalised (.678).
+    const claudeGapBuilder = row("claude", "c-gap-build", { agenticIndex: 92, intelligenceIndex: 54 });
+    const codexFullBuilder = row("codex", "x-full-build", { codingIndex: 60, agenticIndex: 60, intelligenceIndex: 50 });
+    const codexStrong = row("codex", "x-only-rev", { codingIndex: 90, agenticIndex: 60, intelligenceIndex: 90 });
+    const builder = seatFor(build([claudeGapBuilder, codexFullBuilder, codexStrong]), "Builder");
+    const gap = candidate => builder.selection.evaluated.find(row => row.modelId === candidate).gapValue;
+    assert.ok(gap("c-gap-build") < gap("x-only-rev"), `partial ${gap("c-gap-build")} vs full ${gap("x-only-rev")}`);
+    assert.ok(gap("c-gap-build") > gap("x-full-build"), "the partial candidate still beats the weaker fully evidenced one");
+    assert.equal(builder.selection.evidenceCoverage["claude::c-gap-build"].imputed, true);
   });
 
   test(`${name}: primary capabilities come from the original requirements, independent of pool-aware demotion`, () => {

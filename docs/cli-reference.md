@@ -716,11 +716,73 @@ Before waiting, routing tries every qualified, entitled, executable alternative
 across configured Claude/Codex providers within the role's capability band.
 Builder-provider unity and independent-review constraints still apply. A narrowed
 cost cohort cannot hide another qualified alternative. `rejections` records each
-refused alternative as `{provider, model, reason, detail?}`; `reason` is `exhausted`,
-`unqualified`, `outside band`, or `not entitled`. The same refusals appear in `why`,
+refused alternative as `{provider, model, reason, reasonCode?, detail?}`; `reason` is `exhausted`,
+`unqualified`, `outside band`, or `not entitled`. `reasonCode` (additive) names the verifiable cause
+behind the label, because four different causes share `unqualified`: `outside_band`, `not_entitled`,
+`quota_exhausted`, `quota_not_admitted`, `provider_unity_veto`, `independence_veto`,
+`independence_excluded`, `capability_unverified`, `not_in_qualified_set`, `not_automatic`,
+`entitlement_unverified`, `entitlement_temporary` and `provider_ineligible`. The same refusals appear in `why`,
 including on WAIT. Entitlement rejection can switch to an entitled alternative;
 it never authorizes the rejected model. WAIT means no compatible candidate can
 currently run; a known feasible reset is reported when available.
+
+**The approved model is kept while it stays admissible.** Admission always assesses the
+approved model of the role, even when the supplied pool does not list it, and keeps it
+(`assignmentSource` stays the approved one and `why` says "per the approved project team")
+while it passes the entitlement, qualification and quota gates. Before admission runs the
+router has already applied the tier band, the independent-review rule and the builder-provider
+rule to the role's model, so at admission time only three kinds of loss can still make the
+approved seat inadmissible, and they are handled as follows:
+
+- **Lasting loss** (`not_entitled`, i.e. the entitlement is denied, `not_in_qualified_set`,
+  `not_automatic`): never substitutes another model. The route is `WAIT_FOR_PROJECT_TEAM` with
+  `reapprovalRequired: true`, `approvedModel`, `blockedReason` (the reason code) and
+  `recommendation: {provider, model, assignmentSource: "recommendation", applied: false}`, the best
+  admitted alternative. The recommendation is deliberately not `suggestedAlternative`: the cockpit
+  executes that field after one confirmation, which would be the substitution. Reapprove the team
+  (or assign the role) to change the model.
+- **Unverified entitlement** (`entitlement_unverified`: a stale, never-probed or missing entry, which is
+  unknown rather than lost): also `WAIT_FOR_PROJECT_TEAM` with the recommendation and nothing
+  substituted, but without `reapprovalRequired`; `why` ends with the remedy, `Run kairo team
+  verify-access --refresh to re-probe.` The seat is never routable without entitlement proof.
+- **Temporary cause** (the provider's quota cannot fund the task now, quota exhausted, provider
+  unavailable, or an entitlement blocked only by a temporary limit such as a 429 with `retryAfterMs`,
+  `entitlement_temporary`): keeps the designed per-task admission reroute, but the route says
+  `<model> replaces the approved <model> for this task` and never describes a replacement as "per
+  the approved project team".
+
+Substitution paths that remain, none of which is described as the approved team: admission off (no
+samples or ledger), where the role-pool yield (`tier-band`) and `availability-fallback` still replace
+an unavailable or unentitled model, naming the replaced approved model and, for the fallback, saying
+whether the model used is the persisted fallback or that no persisted fallback exists; per-task
+`distribution` among admitted peers (rotation); the tier-band filter, the independent-review rule and
+the builder-provider rule, which replace the model before admission; and the temporary quota
+reroute above. This change does not block the tier-band, independent-review and distribution
+substitutions: they keep their behavior and their honest replacement text and await an owner ruling.
+Manual picks keep their own `assignmentSource` and text. Roles without an approved seat keep the
+previous route. `kairo` copies installed before this change do not carry it; it only affects the
+checkout that contains it until it is merged and installed.
+
+**Eligibility views.** A routed result, and a reapproval block, carry an additive `eligibility`
+object (`schema: "kairo.eligibility/v1"`) for the model the route names (the approved model on a
+block) with three independent answers: `capabilityEligible {state: eligible|ineligible|unknown,
+reasons[], evidence[]}` (role-class gate plus the evidence coverage the approved seat recorded; a
+required signal nobody measured for the model makes it `unknown`, never `eligible` by omission),
+`aptitudeQualified {state: QUALIFIED|NOT_QUALIFIED|PENDING|none, evidenceRef, reason}` (read only from
+the evidence record recorded on the seat; the persistent aptitude store is not read, and `none` is
+not a failure) and `executionEligible {eligible, status, complete, reasons[], gates, unevaluated[]}` with the gates
+`access`, `identity`, `containment`, `providerContract`, `band` and `quota` (`identity` and
+`containment` are confirmed per launch, so the route reports them as `ok: null` / unevaluated, never
+as passed). `eligible` is three-valued: `false` (`status: "ineligible"`) when an evaluated gate
+fails, `null` (`status: "incomplete"`) when no evaluated gate fails but some gate is unevaluated, and
+`true` (`status: "eligible"`) only when every gate was evaluated and passed; `complete` says whether
+every gate was evaluated. A route always evaluates four of the six gates, so it reports `null` (never
+a bare pass) unless it fails. If building the view throws, the route is unchanged, `eligibility` is
+absent and `eligibilityUnavailable: {code: "eligibility_view_failed"}` is set. Reason codes:
+`outside_band`, `capability_ineligible`, `capability_unknown`, `no_aptitude_evidence`,
+`provider_unity_veto`, `not_entitled`, `entitlement_unverified`, `entitlement_temporary`,
+`quota_exhausted`. No existing field
+changes. An unknown capability can justify an evaluation; it does not grant productive eligibility.
 
 Normal route reads reuse persisted quota for up to 30 minutes, including across
 fresh CLI processes, without spawning provider usage probes. Explicit refresh

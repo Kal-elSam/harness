@@ -284,7 +284,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
       bandNote = [bandNote, builder.note].filter(Boolean).join(' ') || null;
     }
     const pool = bandedPool.filter(row => !provider || row.adapterId === provider);
-    if (provider && !pool.length) throw routeError('unqualified_provider', `No qualified ${provider} model for ${role}.`);
+    if (provider && !pool.length) throw routeError('unqualified_provider', `No ${provider} model is admitted for ${role}: none passes the role's capability, band, access and quota gates.`);
     if (provider && (cache.providerCapacity[provider]?.exhaustion || cache.providerCapacity[provider]?.quotaRemainingPercent === 0)) {
       throw routeError('exhausted_provider', `${provider} has no quota available.`);
     }

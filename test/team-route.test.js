@@ -298,6 +298,9 @@ test('cached lead route never uses the provider frontier model; no price-band su
   assert.equal(route.code, 'unqualified_provider');
   assert.equal(route.model, undefined);
   assert.doesNotMatch(route.message, /light band|demanding band|price band/);
+  // F5: the message says what is wrong (no admitted model), not that a model is 'qualified'; the error code stays pinned.
+  assert.match(route.message, /No codex model is admitted for Technical Lead/);
+  assert.doesNotMatch(route.message, /No qualified/);
 });
 
 // Seed account observations so the public route exercises task admission, not only distribution.
