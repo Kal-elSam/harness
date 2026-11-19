@@ -11,6 +11,7 @@ import { asRealBridgeInvokeAdapter, parseOperationalAptitudeAnswer, waitForAptit
 import { materializeProbeWorkspace, listRelativeFiles } from "./role-aptitude-probes.js";
 import { legacyKeyForRole } from "./role-registry.js";
 import { PROVIDER_ENV_PROVIDERS, createProviderSpawn } from "../runtime/provider-env.js";
+import { getServedIdentityCapability } from "./role-aptitude-providers.js";
 
 const OUTPUT_FIELDS = {
   "Test Designer": "testCases: [{name: string, input: [number, number, number], expected: number}]",
@@ -94,22 +95,41 @@ function assertEventsWithinLimit(homeDir, runId, maxBytes) {
 export const ROLE_APTITUDE_INVOKE_ADAPTER_VERSION = "role-aptitude-invoke/1";
 
 /**
- * The model the provider CLI itself reported as running, read from the run's own events before they are scrubbed.
- * The only source is the Claude `system`/`init` event (the launch args pass `--model`; the event states what started).
- * `codex exec --json` emits no served-model field, so Codex is never confirmed; nothing is guessed or copied from the
- * requested id. Returns null unless the CLI confirmed a non-empty id.
+ * Readers of the declared served-identity sources (the `servedIdentity.source` of role-aptitude-providers.js is the single
+ * source of truth for what this bridge reads). Each reader takes one parsed provider event and the adapter id and returns
+ * the served model id the provider CLI itself stated, or null. A declared source without a reader here reads nothing, and
+ * an adapter that declares no source (source null) is never confirmed: nothing is guessed or copied from the requested id.
  */
+const SERVED_IDENTITY_SOURCES = Object.freeze({
+  // The CLI's own stream `system`/`init` event states the model that started (the launch args pass `--model`).
+  stream_init_event: (event, adapterId) => (event?.type === "agent.system" && event.source === adapterId && event.data?.subtype === "init"
+    && typeof event.data.model === "string" && event.data.model.trim() ? event.data.model.trim() : null)
+});
+
+/**
+ * The confirmed served model found in the text of a run's events (one JSON event per line) under the adapter's declared
+ * capability, or null. Pure; an unparsable line is skipped.
+ * @param {string} text
+ * @param {string} adapterId
+ * @param {{ source: string|null }|null} [capability] defaults to the adapter's declaration in the provider policy
+ */
+export function servedModelFromEvents(text, adapterId, capability = getServedIdentityCapability(adapterId)) {
+  const read = typeof capability?.source === "string" && Object.hasOwn(SERVED_IDENTITY_SOURCES, capability.source) ? SERVED_IDENTITY_SOURCES[capability.source] : null;
+  if (!read) return null;
+  for (const line of String(text ?? "").split("\n")) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    const servedModelId = read(event, adapterId);
+    if (servedModelId) return { servedModelId, identitySource: "provider_output" };
+  }
+  return null;
+}
+
+/** The model the provider CLI itself reported as running, read from the run's own events before they are scrubbed. */
 function confirmedServedModel(homeDir, runId, adapterId) {
-  if (adapterId !== "claude" || typeof runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)) return null;
+  if (typeof runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)) return null;
   try {
-    for (const line of readFileSync(runPaths(homeDir, runId).eventsPath, "utf8").split("\n")) {
-      let event;
-      try { event = JSON.parse(line); } catch { continue; }
-      if (event?.type === "agent.system" && event.source === "claude" && event.data?.subtype === "init"
-        && typeof event.data.model === "string" && event.data.model.trim()) {
-        return { servedModelId: event.data.model.trim(), identitySource: "provider_output" };
-      }
-    }
+    return servedModelFromEvents(readFileSync(runPaths(homeDir, runId).eventsPath, "utf8"), adapterId);
   } catch { /* No readable events: the identity stays unconfirmed. */ }
   return null;
 }

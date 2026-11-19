@@ -196,6 +196,39 @@ export function isProductionEligibleState(value) {
   return (typeof value === "string" ? value : value?.state) === APTITUDE_STATES.QUALIFIED;
 }
 
+/**
+ * Compact identity facts of one stored row, as the planner needs them. `condition` is what the row recorded about the
+ * identity capability and probe contract in force when the attempt ran (absent on rows written before it existed).
+ */
+function identityDetailOf(identity) {
+  const recorded = identity?.identityCondition;
+  return {
+    identityConfidence: identity?.identityConfidence ?? null, identitySource: identity?.identitySource ?? null,
+    adapterVersion: identity?.adapterVersion ?? null,
+    ...(recorded && typeof recorded === "object" ? { condition: { source: recorded.source, version: recorded.version, ...(recorded.contractDigest === undefined ? {} : { contractDigest: recorded.contractDigest }) } } : {})
+  };
+}
+
+const CONDITION_FIELDS = ["source", "version", "adapterVersion", "contractDigest"];
+
+/**
+ * Compare the condition under which an unconfirmed-identity attempt ran with the one in force now: the adapter's
+ * declared served-identity source and version, the adapter version and the probe contract digest. Information missing
+ * on either side is never a change (a row that recorded nothing is treated as unchanged); `source: null` IS a value
+ * ("no source declared"). Pure: no evidence is read or written.
+ * @param {{ adapterVersion?: string|null, condition?: object }} recorded identity detail of the attempt
+ * @param {{ source?: string|null, version?: string, adapterVersion?: string|null, contractDigest?: string }} current
+ * @returns {{ unchanged: boolean, changed: string[], recorded: boolean, atAttempt: object, current: object }}
+ */
+export function identityConditionChange(recorded, current) {
+  const row = recorded?.identityCondition ?? recorded?.condition ?? null;
+  const before = { source: row?.source, version: row?.version, adapterVersion: recorded?.adapterVersion ?? undefined, contractDigest: row?.contractDigest };
+  const now = Object.fromEntries(CONDITION_FIELDS.map(name => [name, current?.[name]]));
+  const changed = CONDITION_FIELDS.filter(name => before[name] !== undefined && now[name] !== undefined && before[name] !== now[name]);
+  const shown = values => Object.fromEntries(CONDITION_FIELDS.map(name => [name, values[name] === undefined ? null : values[name]]));
+  return { unchanged: changed.length === 0, changed, recorded: row != null, atAttempt: shown(before), current: shown(now) };
+}
+
 const pending = (reason, detail = {}) => ({ state: APTITUDE_STATES.PENDING, reason, detail });
 const TIMEOUT = /timed?[\s-]*out|timeout/i;
 
@@ -268,7 +301,8 @@ export function aptitudeStateOf({ candidate, role, probe, evidence, contract, ta
     // Rows written since identity capture only: a pass counts when the provider confirmed it ran the model that was requested.
     // A row without `identity` is historical and is never reinterpreted (and no identity is inferred for it).
     if (!identityPermitsApproval(head.identity)) {
-      return pending(head.identity.identityConfidence === "confirmed" ? "identity_mismatch" : "identity_unconfirmed", detail);
+      // The identity facts of the deciding row travel with the state so a planner can tell what was already acquired.
+      return pending(head.identity.identityConfidence === "confirmed" ? "identity_mismatch" : "identity_unconfirmed", { ...detail, identity: identityDetailOf(head.identity) });
     }
     return { state: APTITUDE_STATES.QUALIFIED, reason: "validated_pass_current_contract", detail };
   }

@@ -122,6 +122,9 @@ test("the CLI threads the limit options into the plan, the request binding and t
     readAgentSessionTelemetry: async () => ({ records: [] }), listRunRecords: async () => [],
     preflightProject: async () => ({ candidates: { scoredAll: [{ adapterId: "codex", modelId: "offline", costPerTask: 1 }] } }),
     teamProviders: ["codex"], evidenceReader: evidenceReaderFromAttempts([]),
+    // The real Codex declaration has no served-identity source, which blocks planning (T46); this test is about limits,
+    // so it injects an adapter that declares one.
+    identityCapabilities: { codex: { source: "stream_init_event", version: "1" } },
     createRealBridgeInvokeAdapter: () => assert.fail("tests must never construct a real bridge adapter")
   };
   const options = { intelligenceAction: "aptitude-plan", json: true, aptitudeRoles: ["Builder"], aptitudeProviders: ["codex"] };

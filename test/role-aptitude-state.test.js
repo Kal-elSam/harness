@@ -266,6 +266,8 @@ test("the router and strategy layers do not consume the qualification state modu
   assert.deepEqual(consumers, [
     "src/global/intelligence-cli.js",
     "src/global/intelligence/role-aptitude-plan.js",
+    // T46: the run executor records the probe contract digest on new identity rows.
+    "src/global/intelligence/role-aptitude-run.js",
     "src/global/intelligence/role-aptitude-state.js"
   ].filter(path => consumers.includes(path)));
   for (const forbidden of ["project-router", "project-strategy", "model-intelligence", "role-aptitude-selection", "role-aptitude-evidence"]) {

@@ -17,7 +17,8 @@ import {
   stage1SnapshotMaterialChanges, stageOneResultsFromEvidence
 } from "./intelligence/role-aptitude-run.js";
 import { readEvidenceReader, unreadableEvidenceReader } from "./intelligence/role-aptitude-state.js";
-import { createRunInvokeAdapter } from "./intelligence/role-aptitude-invoke.js";
+import { createRunInvokeAdapter, ROLE_APTITUDE_INVOKE_ADAPTER_VERSION } from "./intelligence/role-aptitude-invoke.js";
+import { servedIdentityCapabilities } from "./intelligence/role-aptitude-providers.js";
 import { startRun } from "./runtime/run-manager.js";
 import { createPersistentRoleAptitudeEvidenceStore } from "./intelligence/role-aptitude-evidence.js";
 import { buildAptitudePlan, readOnlyAptitudeRoles } from "./intelligence/role-aptitude-plan.js";
@@ -53,6 +54,11 @@ export async function runIntelligenceCli(options, packageManifest, deps = {}) {
       if (!result.ok) throw new Error(`aptitude-run: authorization refused (${result.code}): ${result.reason}`);
     }
     const freshPlan = await printAptitudePlan(options, deps, true);
+    // A plan that plans nothing because of a reported blocker (for example an adapter without a served-identity source)
+    // is never executed: name the blocker instead of failing on an empty binding.
+    if (freshPlan.blockers?.length && (freshPlan.totals?.calls ?? 0) === 0) {
+      throw new Error(`aptitude-run: refused: ${aptitudeBlockerSummary(freshPlan)}`);
+    }
     const stage = authorization.stage ?? 1;
     let plan = freshPlan;
     // Stage 2 of an adaptive plan continues from the stored stage-1 snapshot, never from a replan.
@@ -74,6 +80,8 @@ export async function runIntelligenceCli(options, packageManifest, deps = {}) {
         return output;
       };
       wrapped.executionKind = adapter.executionKind;
+      // The adapter's own version is recorded on every new row; the wrapper must not drop it.
+      if (adapter.adapterVersion !== undefined) wrapped.adapterVersion = adapter.adapterVersion;
       return wrapped;
     };
     // Adapter construction stays behind the executor's exact binding checks.
@@ -455,6 +463,11 @@ async function authorizedStageTwoPlan(digest, { deps, homeDir, plan }) {
   return planFromStage1Snapshot(read.snapshot);
 }
 
+/** One line per blocker of a plan, naming code, scope, affected candidates and the resolution requested before planning more probes. */
+function aptitudeBlockerSummary(plan) {
+  return `no probe is planned: ${plan.blockers.map(item => `${item.code} (${item.scope} ${item.adapterId}, ${item.affectedCandidates.length} candidate(s) affected): ${item.detail}; ${item.resolution}`).join("; ")}. Resolve it before planning more probes`;
+}
+
 async function printAptitudePlan(options, deps, silent = false) {
   const preflightProject = deps.preflightProject ?? (async args => {
     const { createConversationService } = await import("./team/service.js");
@@ -494,9 +507,13 @@ async function printAptitudePlan(options, deps, silent = false) {
   // Owner-approved grant limits: bound into the plan (and so its fingerprint and binding) only when given.
   const grantLimits = { ...(options.aptitudeAbsoluteTimeoutMs == null ? {} : { absoluteTimeoutMs: options.aptitudeAbsoluteTimeoutMs }),
     ...(options.aptitudeMaxOutputBytes == null ? {} : { maxOutputBytes: options.aptitudeMaxOutputBytes }) };
+  const teamProviders = deps.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: options.cwd ?? undefined });
+  // What each adapter can reliably confirm about the model that served a call: the provider policy declaration (the
+  // same one the invoke bridge reads), with the adapter version recorded on every row. Planning never writes it anywhere.
+  const identityCapabilities = deps.identityCapabilities ?? servedIdentityCapabilities(teamProviders, { extra: { adapterVersion: ROLE_APTITUDE_INVOKE_ADAPTER_VERSION } });
   const plan = (deps.buildAptitudePlan ?? buildAptitudePlan)({ probes, candidates, capabilityByRole, roles, evidence, experimentScope,
-    ...(Object.keys(grantLimits).length ? { grantLimits } : {}),
-    teamProviders: deps.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: options.cwd ?? undefined }), providerCapacity: inputs.providerCapacity, roleTelemetry });
+    ...(Object.keys(grantLimits).length ? { grantLimits } : {}), identityCapabilities,
+    teamProviders, providerCapacity: inputs.providerCapacity, roleTelemetry });
   if (silent) return plan;
   if (options.aptitudeAuthorization === "request-stage-2") {
     // Stage 2 is resolved from stored stage-1 results before authorization is requested.
@@ -523,6 +540,11 @@ async function printAptitudePlan(options, deps, silent = false) {
     console.log("Role aptitude plan — dry run, no model invoked (Artificial Analysis prices); planning is not authorization");
     console.log(`Criteria v${plan.criteriaVersion}, fingerprint ${plan.fingerprint}`);
     if (plan.experimentScope) console.log(`Experiment scope: providers ${plan.experimentScope.providers.join(", ")} (this plan only, never persisted); the algorithm still selects the candidate; no conditional stage 2 is planned`);
+    for (const blocker of plan.blockers ?? []) {
+      console.log(`Blocker (${blocker.scope} ${blocker.adapterId}): ${blocker.code} — ${blocker.detail}`);
+      console.log(`  Affected candidates (${blocker.affectedCandidates.length}): ${blocker.affectedCandidates.join(", ")}`);
+      console.log(`  Resolution: ${blocker.resolution}. Resolve it before planning more probes: repeating a probe or promoting another candidate of this adapter adds no information.`);
+    }
     console.log(`Evidence: ${plan.evidence?.consulted ? (plan.evidence.readable ? "own store read (read-only)" : "own store UNREADABLE, every candidate stays PENDING_QUALIFICATION") : "not consulted"}`);
     console.log(`Most paced quota headroom: ${plan.headroomProvider ?? "unknown"}`);
     console.log(`Default tokens/call: ${plan.defaults.tokensPerCall} (conservative context/tool-turn allowance)`);
@@ -533,6 +555,10 @@ async function printAptitudePlan(options, deps, silent = false) {
       for (const model of entry.stage1) console.log(`  Stage 1: ${model.adapterId}::${model.modelId} — ${justification(model)}`);
       for (const { model, reason } of entry.stage2) console.log(`  Stage 2 (conditional): ${model.adapterId}::${model.modelId} — ${reason}; ${justification(model)}`);
       for (const item of entry.excluded) console.log(`  Excluded: ${item.key} — ${item.reason}${item.prunedBy ? ` by ${item.prunedBy}` : ""} (${item.state})`);
+      for (const item of entry.criteria.filter(candidate => candidate.identityReconciliation)) {
+        const reconciliation = item.identityReconciliation;
+        console.log(`  Identity reconciliation: ${item.key} — ${reconciliation.pending ? "pending (a repeat adds no information while the condition is unchanged)" : "re-opened (the condition changed)"}; changed: ${reconciliation.condition.changed.join(", ") || "nothing"}`);
+      }
       for (const item of entry.excludedHighValue) console.log(`  Left out by one-per-provider: ${item.key} (score ${item.score}, rank ${item.rank}) behind ${item.displacedBy}`);
       for (const [key, value] of Object.entries(entry.estimate)) {
         console.log(`  ${key}: calls=${value.calls}, tokens=${value.tokens} (${value.tokenSource}), USD=${value.usd ?? "unknown"}; ${value.priceAssumption}`);

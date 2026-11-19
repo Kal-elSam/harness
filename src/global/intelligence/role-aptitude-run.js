@@ -5,7 +5,9 @@ import { harnessHomePaths, resolveHomeDir } from "../paths.js";
 import { assertOperationalAuthorization } from "./role-aptitude-authorization.js";
 import { failedCheckName, identityPermitsApproval, stableDigest } from "./role-aptitude-evidence.js";
 import { getRoleAptitudeProbe } from "./role-aptitude-probes.js";
+import { getServedIdentityCapability } from "./role-aptitude-providers.js";
 import { runOperationalProbe, createOperationalCallLedger } from "./role-aptitude-runner.js";
+import { currentContractDigest } from "./role-aptitude-state.js";
 
 const fail = reason => { throw new Error(`aptitude-run: authorization refused: ${reason}`); };
 const key = call => JSON.stringify([call.role, call.provider, call.modelId, call.probeId]);
@@ -179,6 +181,7 @@ export function stage1SnapshotMaterialChanges(snapshot, currentPlan) {
   differs("explorationBudget", before.explorationBudget, now.explorationBudget);
   differs("aliasTable", before.aliasTable, now.aliasTable);
   differs("teamProviders", before.teamProviders, now.teamProviders);
+  differs("identityCapabilities", before.identityCapabilities, now.identityCapabilities);
   differs("evidenceAccount", before.evidence?.accountKey, now.evidence?.accountKey);
   const names = roles => roles.map(entry => entry.role).sort();
   differs("roleSet", names(before.roles), names(now.roles));
@@ -203,6 +206,10 @@ export function buildAptitudeAuthorizationRequest({ plan: rawPlan, stage = 1, ma
   if (!Array.isArray(plan?.roles)) fail("plan binding requires roles");
   const calls = collectCalls(plan, stage, probeLookup);
   if (new Set(calls.map(key)).size !== calls.length) fail("duplicate calls in plan binding");
+  if (!calls.length && plan.blockers?.length) {
+    // Nothing is planned because of a blocker the plan itself reports: say so, never issue an empty authorization.
+    fail(`no probe is planned: ${plan.blockers.map(item => `${item.code} (${item.scope} ${item.adapterId})${item.affectedCandidates?.length ? `, ${item.affectedCandidates.length} candidate(s) affected` : ""}: ${item.detail}; ${item.resolution}`).join("; ")}. Resolve it before planning more probes`);
+  }
   const cap = maxCalls ?? calls.length;
   if (!Number.isSafeInteger(cap) || cap < 1 || cap > calls.length) fail("invalid maximum call binding");
   const snapshot = stage === 1 && typeof plan.fingerprint === "string" && plan.fingerprintInputs ? buildStage1Snapshot(plan, calls) : null;
@@ -312,8 +319,16 @@ export async function executeAuthorizedAptitudeRun({
       };
       guarded.executionKind = activeAdapter.executionKind;
       guarded.adapterVersion = activeAdapter.adapterVersion;
+      // New rows record the identity condition in force (declared capability, probe contract), so a later plan can tell
+      // whether another probe could bring new identity information. Historical rows are never touched.
+      const identityCondition = () => {
+        const declaration = getServedIdentityCapability(call.provider);
+        const probe = getRoleAptitudeProbe(call.probeId);
+        return declaration && probe ? { identityCondition: { source: declaration.source, version: declaration.version, contractDigest: currentContractDigest(probe) } } : {};
+      };
       const outcome = await runOperationalProbe({
-        probeId: call.probeId, authorization: grant, store: { ...evidenceStore, recordAttempt: fields => evidenceStore.recordAttempt({ ...fields, ...(durationMs === null ? {} : { durationMs }) }) },
+        probeId: call.probeId, authorization: grant, store: { ...evidenceStore, recordAttempt: fields => evidenceStore.recordAttempt({ ...fields,
+          ...(fields.identity ? { identity: { ...fields.identity, ...identityCondition() } } : {}), ...(durationMs === null ? {} : { durationMs }) }) },
         invokeAdapter: guarded, ledger, bridge, providerPolicy, sessionInspectionPermission
       });
       const errorCode = diagnosticCode(outcome.errorKind ?? errorKind ?? (outcome.blocked ? outcome.code : outcome.verdict === "error" ? "invoke_error"

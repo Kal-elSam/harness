@@ -61,13 +61,35 @@
 // the restricted pool. A scoped plan plans no conditional stage 2: stage 2 needs the stored stage-1 snapshot and a
 // new authorization (role-aptitude-run.js), never an experiment plan.
 //
+// Attempt-aware planning (T46): per candidate and probe the planner keeps four things apart, never one blended number.
+//   capability uncertainty   whether a technical verdict on the probe exists yet (`information.capability`: open, partial,
+//                            acquired);
+//   identity uncertainty     whether the provider confirmed which model served the call (`information.identity`: none,
+//                            open, mismatch);
+//   acquired evidence        attempts and latest verdict already stored (never rewritten or discarded);
+//   expected new information what one more probe could still add (`information.expectedNewInformation`: none, capability,
+//                            identity, capability+identity).
+// A pass whose served model is unconfirmed keeps its state (PENDING_QUALIFICATION `identity_unconfirmed`), but its probe is
+// "pending identity reconciliation": repeating it adds nothing while the condition that made it unconfirmed is unchanged.
+// The condition is the adapter's declared served-identity capability (source and version), the adapter version and the
+// probe contract digest, as recorded on the row (`identity.identityCondition`) against the ones in force now; information
+// missing on either side is never a change. Such a candidate is excluded `identity_reconciliation_pending` with its
+// scoring terms and score computed exactly as for any other candidate: nothing is subtracted, no model is named, and a
+// changed condition re-opens it. When an adapter declares NO served-identity source, no pass of any of its models can ever
+// be QUALIFIED, so every open candidate of that adapter is excluded `adapter_identity_blocked` and one derived (never
+// persisted, never a preference) blocker `identity_mechanism_unavailable` is reported at the top level: the planner does
+// not promote other candidates of that adapter to spend the budget, other adapters are unaffected, and historical
+// QUALIFIED rows remain reusable. Declarations come from the caller (`identityCapabilities`); without one nothing is
+// blocked and the condition cannot differ on that side.
+//
 // Fingerprint (`plan.fingerprint` = sha256 of `plan.fingerprintInputs`, so anyone can recompute it). MATERIAL inputs:
 //   selection and exact calls (stage 1 and stage 2 members with the probes each runs), exploration budget,
 //   limits as exposed (maxCalls value, the owner-set absoluteTimeoutMs and maxOutputBytes values when the plan is
 //   bound to them with `grantLimits` and null otherwise, enforced/requiredInGrant flags of both, tokens enforced
 //   flag), experiment scope, criteria version and weights, alias table (including contract digests) and team
 //   providers, candidate states with reason, attempts, latest verdict, evidence digest and per-probe
-//   missing/reused lists, capability values with known flags, role contracts (probe id/version, validator
+//   missing/reused lists, identity reconciliation, capability values with known flags, the served-identity declarations
+//   and the blockers (each only when present), role contracts (probe id/version, validator
 //   id/version and the evaluation-contract digest), evidence summary (readability, store status, account, max age).
 // EXCLUDED on purpose: quota headroom, cost and USD, score, rank and token estimates. They drift continuously and
 //   only matter through the selection, which IS material: drift that flips the selection changes the fingerprint,
@@ -77,7 +99,7 @@
 import { withQuotaCosts } from "./model-cost.js";
 import { nearEquivalenceBandFor, TEAM_PROVIDERS } from "./role-demand.js";
 import { measuredRoleCosts } from "./role-telemetry.js";
-import { APTITUDE_STATES, ROLE_ALIAS_TABLE, aptitudeStateOf, currentContractDigest, stableDigest } from "./role-aptitude-state.js";
+import { APTITUDE_STATES, ROLE_ALIAS_TABLE, aptitudeStateOf, currentContractDigest, identityConditionChange, stableDigest } from "./role-aptitude-state.js";
 
 // Conservative fixture-run allowance including context/tool turns, not a spending grant.
 export const DEFAULT_APTITUDE_TOKENS_PER_CALL = 200_000;
@@ -143,14 +165,31 @@ function headroomOf(capacity) {
   return { value: UNKNOWN_HEADROOM, known: false };
 }
 
+const IDENTITY_REASONS = Object.freeze(["identity_unconfirmed", "identity_mismatch"]);
+
+/** Reconciliation of one probe whose pass the provider did not confirm: pending while the condition is unchanged. */
+function reconciliationOf(result, probe, capability) {
+  if (result.state !== APTITUDE_STATES.PENDING || result.reason !== "identity_unconfirmed" || !result.detail.identity) return null;
+  const change = identityConditionChange(result.detail.identity, {
+    ...(capability ? { source: capability.source, version: capability.version, ...(capability.adapterVersion == null ? {} : { adapterVersion: capability.adapterVersion }) } : {}),
+    contractDigest: currentContractDigest(probe)
+  });
+  return { probeId: probe.probeId, pending: change.unchanged, change, attemptIdentity: {
+    identitySource: result.detail.identity.identitySource, identityConfidence: result.detail.identity.identityConfidence, adapterVersion: result.detail.identity.adapterVersion } };
+}
+
 /**
  * One state per (candidate, role) from one state per probe: any validated fail blocks, all probes QUALIFIED
- * qualifies, otherwise PENDING (`insufficient_evidence` when some probes already qualify).
+ * qualifies, otherwise PENDING (`insufficient_evidence` when some probes already qualify). Probes pending identity
+ * reconciliation keep the state machine's output but are not offered for a repeat (`missingProbes`).
  */
-function roleState(model, role, roleProbes, evidence, table) {
-  const perProbe = roleProbes.map(probe => ({ probeId: probe.probeId, result: aptitudeStateOf({ candidate: model, role, probe, evidence, table }) }));
+function roleState(model, role, roleProbes, evidence, table, capability) {
+  const perProbe = roleProbes.map(probe => {
+    const result = aptitudeStateOf({ candidate: model, role, probe, evidence, table });
+    return { probeId: probe.probeId, result, reconciliation: reconciliationOf(result, probe, capability) };
+  });
   if (!perProbe.length) {
-    return { state: APTITUDE_STATES.PENDING, reason: "no_evidence", missingProbes: [], reusedProbes: [],
+    return { state: APTITUDE_STATES.PENDING, reason: "no_evidence", missingProbes: [], reusedProbes: [], reconciliations: [], probeInfo: [],
       detail: { attempts: 0, latestVerdict: null, evidenceRef: stableDigest({ none: true }) } };
   }
   const qualified = perProbe.filter(item => item.result.state === APTITUDE_STATES.QUALIFIED);
@@ -166,12 +205,53 @@ function roleState(model, role, roleProbes, evidence, table) {
   const viaAlias = perProbe.flatMap(item => (item.result.detail.viaAlias ? [item.result.detail.viaAlias] : []));
   return {
     state, reason, reusedProbes: qualified.map(item => item.probeId),
-    missingProbes: state === APTITUDE_STATES.PENDING ? pendingProbes.map(item => item.probeId) : [],
+    missingProbes: state === APTITUDE_STATES.PENDING ? pendingProbes.filter(item => !item.reconciliation?.pending).map(item => item.probeId) : [],
+    reconciliations: perProbe.flatMap(item => (item.reconciliation ? [item.reconciliation] : [])),
+    // Per probe: has a technical verdict been acquired, and is the identity of that verdict still open?
+    probeInfo: perProbe.map(item => ({ probeId: item.probeId, reason: item.result.reason,
+      acquired: item.result.state !== APTITUDE_STATES.PENDING || IDENTITY_REASONS.includes(item.result.reason),
+      identity: item.result.reason === "identity_unconfirmed" ? "open" : item.result.reason === "identity_mismatch" ? "mismatch" : "none" })),
     detail: {
       attempts: perProbe.reduce((sum, item) => sum + (item.result.detail.attempts ?? 0), 0), latestVerdict: decisive.detail.latestVerdict ?? null,
       evidenceRef: perProbe.length === 1 ? decisive.detail.evidenceRef : stableDigest(perProbe.map(item => item.result.detail.evidenceRef)),
       ...(historical.length ? { historicalUnderAlias: historical } : {}),
       ...(viaAlias.length ? { viaAlias } : {})
+    }
+  };
+}
+
+/** Capability, identity, acquired evidence and expected new information of one candidate (see the attempt-aware block). */
+function informationOf(row) {
+  const acquired = row.probeInfo.filter(item => item.acquired).length;
+  const capability = !row.probeInfo.length || acquired === 0 ? "open" : acquired === row.probeInfo.length ? "acquired" : "partial";
+  const identity = row.probeInfo.some(item => item.identity === "open") ? "open" : row.probeInfo.some(item => item.identity === "mismatch") ? "mismatch" : "none";
+  const kinds = new Set();
+  if (!row.excluded || !["adapter_identity_blocked", "identity_reconciliation_pending", "evidence_reused", "validated_fail_current_version"].includes(row.excluded.reason)) {
+    for (const probeId of row.missingProbes) {
+      const info = row.probeInfo.find(item => item.probeId === probeId);
+      kinds.add(info?.identity === "open" || info?.identity === "mismatch" ? "identity" : "capability");
+    }
+  }
+  return { capability, identity, acquired: { attempts: row.detail.attempts, latestVerdict: row.detail.latestVerdict },
+    expectedNewInformation: kinds.size ? [...kinds].sort().join("+") : "none" };
+}
+
+/** Compact traceability of the identity reconciliation of one candidate, or null when it has no unconfirmed attempt. */
+function reconciliationSummary(row) {
+  if (!row.reconciliations.length) return null;
+  const pending = row.reconciliations.filter(item => item.pending);
+  const reopened = row.reconciliations.filter(item => !item.pending);
+  const lead = pending[0] ?? reopened[0];
+  const { change } = lead;
+  return {
+    pending: pending.length > 0, reason: "identity_unconfirmed", probes: pending.map(item => item.probeId),
+    ...(reopened.length ? { reopenedProbes: reopened.map(item => item.probeId) } : {}),
+    attemptIdentity: lead.attemptIdentity,
+    condition: {
+      recorded: change.recorded, sourceAtAttempt: change.atAttempt.source, currentSource: change.current.source,
+      versionAtAttempt: change.atAttempt.version, currentVersion: change.current.version,
+      adapterVersionAtAttempt: change.atAttempt.adapterVersion, currentAdapterVersion: change.current.adapterVersion,
+      unchanged: change.unchanged, changed: change.changed
     }
   };
 }
@@ -210,11 +290,34 @@ function normalizeScope(scope, teamProviders, candidates) {
   return { providers, persisted: false };
 }
 
+/**
+ * Served-identity declarations by adapter: `{ source: string|null, version: string, adapterVersion?: string, reason?: string }`.
+ * Returns only the adapters of the candidate pool, sorted, or null when none applies (so a plan without declarations keeps
+ * the previous shape and fingerprint).
+ */
+function normalizeIdentityCapabilities(capabilities, adapterIds) {
+  if (capabilities == null) return null;
+  const filled = value => typeof value === "string" && value.trim() !== "";
+  const entries = [];
+  for (const [adapterId, value] of Object.entries(capabilities)) {
+    const bad = why => { throw new Error(`Invalid aptitude identity capability for ${adapterId}: ${why}`); };
+    if (!value || typeof value !== "object" || Array.isArray(value)) bad("an object is required");
+    if (value.source !== null && !filled(value.source)) bad("source must be a non-empty string or null");
+    if (!filled(value.version)) bad("version must be a non-empty string");
+    if (value.adapterVersion != null && !filled(value.adapterVersion)) bad("adapterVersion must be a non-empty string");
+    if (adapterIds.includes(adapterId)) {
+      entries.push([adapterId, { source: value.source, version: value.version, ...(value.adapterVersion == null ? {} : { adapterVersion: value.adapterVersion }),
+        ...(filled(value.reason) ? { reason: value.reason } : {}) }]);
+    }
+  }
+  return entries.length ? Object.fromEntries(entries.sort(([a], [b]) => byKey(a, b))) : null;
+}
+
 const ordering = (a, b) => (b.score - a.score)
   || ((a.cost ?? Infinity) === (b.cost ?? Infinity) ? 0 : (a.cost ?? Infinity) < (b.cost ?? Infinity) ? -1 : 1)
   || byKey(a.key, b.key);
 
-function planRole({ role, probes, models, providerCapacity, roleTelemetry, capabilityByRole, evidence, table, budget, planStage2 }) {
+function planRole({ role, probes, models, providerCapacity, roleTelemetry, capabilityByRole, evidence, table, budget, planStage2, identityCapabilities }) {
   const sorted = [...models].sort((a, b) => byKey(keyOf(a), keyOf(b)));
   const weights = new Map(withQuotaCosts(sorted.map(model => ({ model })), {}, undefined, measuredRoleCosts(roleTelemetry, role))
     .map(entry => [keyOf(entry.model), entry.quotaCostWeight]));
@@ -228,7 +331,7 @@ function planRole({ role, probes, models, providerCapacity, roleTelemetry, capab
   const rows = sorted.map(model => {
     const key = keyOf(model);
     const capabilityKnown = nonnegative(capabilityOf(model));
-    const verdict = roleState(model, role, probes, evidence, table);
+    const verdict = roleState(model, role, probes, evidence, table, identityCapabilities?.[model.adapterId]);
     const cost = costOf(model);
     const x = cost == null ? Infinity : medianCost > 0 ? cost / medianCost : cost > 0 ? Infinity : 0;
     const costNorm = x === Infinity ? 1 : x / (1 + x);
@@ -241,6 +344,7 @@ function planRole({ role, probes, models, providerCapacity, roleTelemetry, capab
       utility: capabilityKnown ? utilityOf(model) : provisional, uncertainty, cost, costNorm, headroom: head.value, headroomKnown: head.known,
       coverage: 0, costUsd: estimateModel(model, 1, roleTelemetry?.roles?.[role]?.get(key)).usd,
       missingProbes: verdict.missingProbes, reusedProbes: verdict.reusedProbes,
+      reconciliations: verdict.reconciliations, probeInfo: verdict.probeInfo,
       excluded: null, rank: null, score: null
     };
   });
@@ -250,6 +354,16 @@ function planRole({ role, probes, models, providerCapacity, roleTelemetry, capab
   for (const row of rows) {
     if (row.state === APTITUDE_STATES.QUALIFIED) row.excluded = { reason: "evidence_reused", evidenceRef: row.detail.evidenceRef };
     else if (row.state === APTITUDE_STATES.NOT_QUALIFIED) row.excluded = { reason: "validated_fail_current_version", evidenceRef: row.detail.evidenceRef };
+  }
+  // An adapter that declares no served-identity source can never confirm a pass; a probe pending identity reconciliation
+  // under an unchanged condition would add no information. Neither is penalized: the terms stay as computed above.
+  for (const row of rows.filter(item => !item.excluded)) {
+    const declaration = identityCapabilities?.[row.adapterId];
+    if (declaration && declaration.source === null) row.excluded = { reason: "adapter_identity_blocked", adapterId: row.adapterId };
+    else if (row.state === APTITUDE_STATES.PENDING && !row.missingProbes.length && row.reconciliations.some(item => item.pending)) {
+      row.excluded = { reason: "identity_reconciliation_pending", evidenceRef: row.detail.evidenceRef };
+      row.score = round(base(row), 9);
+    }
   }
   const anchors = rows.filter(row => row.state === APTITUDE_STATES.QUALIFIED && row.capabilityKnown && row.cost != null);
   for (const row of rows.filter(item => !item.excluded && item.capabilityKnown && item.cost != null)) {
@@ -315,6 +429,7 @@ function planRole({ role, probes, models, providerCapacity, roleTelemetry, capab
     score: row.score, rank: row.rank, selection: row.selection, evidenceRef: row.detail.evidenceRef,
     attempts: row.detail.attempts, latestVerdict: row.detail.latestVerdict,
     missingProbes: row.missingProbes, reusedProbes: row.reusedProbes,
+    information: informationOf(row), ...(reconciliationSummary(row) ? { identityReconciliation: reconciliationSummary(row) } : {}),
     ...(row.detail.historicalUnderAlias ? { historicalUnderAlias: row.detail.historicalUnderAlias } : {}),
     ...(row.detail.viaAlias ? { viaAlias: row.detail.viaAlias } : {}),
     ...(row.excluded ? { excluded: row.excluded } : {}), justification: row.justification
@@ -331,7 +446,7 @@ function planRole({ role, probes, models, providerCapacity, roleTelemetry, capab
 }
 
 /** Pure dry-run plan. Totals include conditional stage 2, never an authorization. */
-export function buildAptitudePlan({ probes = [], candidates = [], teamProviders = TEAM_PROVIDERS, providerCapacity = {}, roleTelemetry = null, capabilityByRole = {}, roles: onlyRoles, evidence, aliasTable = ROLE_ALIAS_TABLE, experimentScope, explorationBudget, grantLimits } = {}) {
+export function buildAptitudePlan({ probes = [], candidates = [], teamProviders = TEAM_PROVIDERS, providerCapacity = {}, roleTelemetry = null, capabilityByRole = {}, roles: onlyRoles, evidence, aliasTable = ROLE_ALIAS_TABLE, experimentScope, explorationBudget, grantLimits, identityCapabilities: declaredCapabilities } = {}) {
   if (onlyRoles != null) {
     const valid = [...new Set(probes.map(probe => probe.role))];
     const unknown = onlyRoles.filter(role => !valid.includes(role));
@@ -342,6 +457,7 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
   const budget = normalizeBudget(explorationBudget);
   const bound = normalizeGrantLimits(grantLimits);
   const eligible = candidates.filter(model => teamProviders.includes(model.adapterId) && (!scope || scope.providers.includes(model.adapterId)));
+  const identityCapabilities = normalizeIdentityCapabilities(declaredCapabilities, [...new Set(eligible.map(model => model.adapterId))]);
   const byRole = new Map();
   for (const probe of probes) {
     if (!byRole.has(probe.role)) byRole.set(probe.role, new Map());
@@ -351,7 +467,7 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
   const roles = [...byRole].map(([role, byId]) => {
     const unique = [...new Map(eligible.map(model => [keyOf(model), model])).values()];
     const roleProbes = [...byId.values()].sort((a, b) => byKey(a.probeId, b.probeId));
-    const planned = planRole({ role, probes: roleProbes, models: unique, providerCapacity, roleTelemetry, capabilityByRole, evidence, table: aliasTable, budget, planStage2: !scope });
+    const planned = planRole({ role, probes: roleProbes, models: unique, providerCapacity, roleTelemetry, capabilityByRole, evidence, table: aliasTable, budget, planStage2: !scope, identityCapabilities });
     const estimate = Object.fromEntries([...planned.stage1, ...planned.stage2.map(entry => entry.model)].map(model => {
       const value = estimateModel(model, planned.probesByCandidate[keyOf(model)].length, roleTelemetry?.roles?.[role]?.get(keyOf(model)));
       totals.calls += value.calls;
@@ -362,6 +478,15 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
     const contracts = roleProbes.map(probe => ({ probeId: probe.probeId, probeVersion: probe.probeVersion ?? null, validatorId: probe.validatorId ?? null,
       validatorVersion: probe.validatorVersion ?? null, contractDigest: currentContractDigest(probe) }));
     return { role, probes: roleProbes.map(probe => probe.probeId), contracts, ...planned, estimate };
+  });
+  const blockers = Object.entries(identityCapabilities ?? {}).filter(([, declaration]) => declaration.source === null).flatMap(([adapterId, declaration]) => {
+    const affectedCandidates = [...new Set(roles.flatMap(entry => entry.excluded.filter(item => item.adapterId === adapterId && item.reason === "adapter_identity_blocked").map(item => item.key)))].sort();
+    return affectedCandidates.length ? [{
+      scope: "adapter", adapterId, code: "identity_mechanism_unavailable", reason: declaration.reason ?? null,
+      declaration: { source: null, version: declaration.version },
+      detail: `the adapter declares no reliable served-model source${declaration.reason ? ` (${declaration.reason})` : ""}: no probe of this adapter can be confirmed, so no pass of any of its models can become QUALIFIED; it is a property of the adapter, not of a model`,
+      affectedCandidates, resolution: "declare a reliable served-model source for this adapter, then replan"
+    }] : [];
   });
   const headroom = Object.entries(providerCapacity ?? {}).flatMap(([provider, capacity]) => {
     const remaining = capacity?.quotaRemainingPercent;
@@ -391,6 +516,9 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
     limits: Object.fromEntries(Object.entries(limits).map(([name, value]) => [name, name === "tokens"
       ? { enforced: value.enforced } : { value: value.value, enforced: value.enforced, requiredInGrant: value.requiredInGrant ?? false }])),
     aliasTable: stableDigest(aliasTable), teamProviders: [...teamProviders].sort(), experimentScope: scope, evidence: evidenceInfo,
+    ...(identityCapabilities ? { identityCapabilities: Object.fromEntries(Object.entries(identityCapabilities).map(([adapterId, value]) => [adapterId,
+      { source: value.source, version: value.version, adapterVersion: value.adapterVersion ?? null }])) } : {}),
+    ...(blockers.length ? { blockers } : {}),
     roles: roles.map(entry => ({
       role: entry.role,
       contracts: entry.contracts,
@@ -403,7 +531,9 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
       candidates: [...entry.criteria].sort((a, b) => byKey(a.key, b.key)).map(item => ({
         key: item.key, state: item.state, reason: item.reason, attempts: item.attempts, latestVerdict: item.latestVerdict,
         evidenceRef: item.evidenceRef, capability: item.capability, capabilityKnown: item.capabilityKnown,
-        selection: item.selection, missingProbes: item.missingProbes, reusedProbes: item.reusedProbes
+        selection: item.selection, missingProbes: item.missingProbes, reusedProbes: item.reusedProbes,
+        ...(item.identityReconciliation ? { identityReconciliation: { pending: item.identityReconciliation.pending, probes: item.identityReconciliation.probes,
+          unchanged: item.identityReconciliation.condition.unchanged } } : {})
       }))
     })).sort((a, b) => byKey(a.role, b.role))
   };
@@ -411,6 +541,7 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
   return {
     readOnly: true, planningIsNotAuthorization: true, criteriaVersion: APTITUDE_CRITERIA_VERSION, fingerprint, fingerprintInputs,
     experimentScope: scope,
+    ...(identityCapabilities ? { identityCapabilities } : {}), ...(blockers.length ? { blockers } : {}),
     roles, totals, headroomProvider: headroom[0]?.provider ?? null,
     weights: APTITUDE_WEIGHTS, explorationBudget: budget, limits, authModality,
     evidence: { ...evidenceInfo, byState }, aliasTable: { version: aliasTable?.version ?? null },

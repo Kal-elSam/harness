@@ -44,7 +44,10 @@ import { writeAtomicJson } from "../runtime/write-atomic-json.js";
  *   servedModelId       the model the provider itself reported, or null (never copied from requestedModelId);
  *   identitySource      "provider_output" | "bridge_receipt" when servedModelId is confirmed, otherwise "none";
  *   identityConfidence  "confirmed" (reliable provider confirmation) | "unconfirmed";
- *   provider, adapterVersion (null when the adapter declares none), probeId, probeVersion.
+ *   provider, adapterVersion (null when the adapter declares none), probeId, probeVersion;
+ *   identityCondition (optional, additive): the identity capability declared for the adapter ({ source|null, version }) and
+ *   the digest of the probe contract in force when the attempt ran. Planners compare it with the current condition to tell
+ *   whether another probe could bring new identity information; a row without it is never reinterpreted.
  * @typedef {{
  *   requestedModelId: string, servedModelId: string|null, identitySource: "provider_output"|"bridge_receipt"|"none",
  *   identityConfidence: "confirmed"|"unconfirmed", provider: string, adapterVersion: string|null, probeId: string, probeVersion: string
@@ -87,6 +90,13 @@ function assertIdentity(identity) {
   if (!identity || typeof identity !== "object" || Array.isArray(identity)) fail("not an object");
   for (const key of ["requestedModelId", "provider", "probeId", "probeVersion"]) if (!nonEmpty(identity[key])) fail(key);
   if (identity.adapterVersion !== null && !nonEmpty(identity.adapterVersion)) fail("adapterVersion");
+  if (identity.identityCondition !== undefined) {
+    const condition = identity.identityCondition;
+    if (!condition || typeof condition !== "object" || Array.isArray(condition)) fail("identityCondition");
+    if (condition.source !== null && !nonEmpty(condition.source)) fail("identityCondition.source");
+    if (!nonEmpty(condition.version)) fail("identityCondition.version");
+    if (condition.contractDigest !== undefined && !nonEmpty(condition.contractDigest)) fail("identityCondition.contractDigest");
+  }
   if (identity.identityConfidence === "confirmed") {
     if (!nonEmpty(identity.servedModelId) || !CONFIRMING_SOURCES.has(identity.identitySource)) fail("confirmed without a served model and source");
   } else if (identity.identityConfidence === "unconfirmed") {
