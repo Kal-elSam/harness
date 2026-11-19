@@ -10,6 +10,7 @@ import { redactText } from '../runtime/run-redact.js';
 import { FRONTIER_REFERENCE } from '../intelligence/frontier-reference.js';
 import { CODEX_EVIDENCE_REASONS, CODEX_EVIDENCE_STATES, isClassifiedCodexEvidence, isCodexThreadId } from './codex-provider-evidence.js';
 import { assessModelIdentity, compareLaunchModel, inferProvider, isClaudeAlias } from './model-identity.js';
+import { buildEffectiveLaunch, SELECTION_MODES, REASSIGNMENT_CODES } from './effective-launch.js';
 
 import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
 
@@ -182,7 +183,10 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
   const traceId = typeof input.traceId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(input.traceId) ? input.traceId : randomUUID();
   // Fixed vocabulary only: raw error text or paths are never persisted.
   const reason = input.identityReason === undefined ? {} : { identityReason: ['unreadable', 'no-model'].includes(input.identityReason) ? input.identityReason : null };
-  return {
+  // A caller may declare how the model was selected and why it was reassigned (fixed vocabularies only); the core never trusts any other value.
+  const declaredMode = SELECTION_MODES.includes(input.selectionMode) ? input.selectionMode : null;
+  const declaredReassignment = REASSIGNMENT_CODES.includes(input.reassignmentCode) ? input.reassignmentCode : null;
+  const row = {
     schema: 'kairo.routing-trace/v2', at: new Date(now).toISOString(), traceId,
     executionId: null, parentExecutionId: validExecutionId(input.parentExecutionId), governance,
     ...(isResolvedTaskIdentity(taskIdentity) ? taskIdentity : { taskId: null, taskIdStatus: 'absent' }),
@@ -215,7 +219,13 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
     // Exec only, closed set: whether the provider proved a subscription session for this launch; any other value is dropped.
     ...(input.source === 'exec' && EXEC_SESSION_STATES.includes(input.session) ? { session: input.session } : {}),
     ...(input.source === 'exec' && isClassifiedCodexEvidence(input.providerEvidence) ? { providerEvidence: providerEvidence(input.providerEvidence) } : {}),
+    ...(declaredMode ? { selectionMode: declaredMode } : {}),
+    ...(declaredReassignment ? { reassignmentCode: declaredReassignment } : {}),
   };
+  // kairo.effective-launch/v1, built from this row alone: the recommendation (selected*), the request after policy (the launched model, before an
+  // observation replaces it), what the process reported and a served model that stays null. Additive; no reader of the row above changes.
+  if (!denied) row.launchRecord = buildEffectiveLaunch({ traceRows: [row], launched: { provider, model }, reportedIds: observedList, native: true });
+  return row;
 }
 
 export async function appendRoutingTrace(home, root, input, deps = {}) {

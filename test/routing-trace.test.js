@@ -420,7 +420,11 @@ const forgedEvidence = () => ({ provider: 'codex', status: 'controlled', provide
 const execBase = { source: 'exec', selectedProvider: 'codex', selectedModel: 'gpt-a', routingDecision: { kind: 'caller_selected' }, effectiveLaunch: { provider: 'codex', model: 'gpt-a', evidence: 'confirmed' } };
 const genuineEvidence = async (preflight = { untrusted: ['proxy-enabled'], unavailable: [] }) => (await import('../src/global/team/codex-provider-evidence.js')).classifyCodexExecution({
   preflight, requestedModel: 'gpt-a', executionId: 'execution-1234', cwd: tmpdir(), codexHome: join(tmpdir(), 'no-such-codex-home'), result: { code: 1, stdout: '' } });
-const stable = row => { const { at, traceId, ...rest } = row; return rest; };
+// The v1 launch record repeats the row's time and trace id (random per row), so those copies are normalized too.
+const stable = row => {
+  const { at, traceId, launchRecord, ...rest } = row;
+  return launchRecord ? { ...rest, launchRecord: { ...launchRecord, at: null, executionId: null, recommended: launchRecord.recommended && { ...launchRecord.recommended, evidenceRefs: [] } } } : rest;
+};
 
 test('R2b buildRoutingTrace emits providerEvidence only for a classifier result of an exec row, rebuilt from the fixed vocabulary', async () => {
   const { buildRoutingTrace } = await import('../src/global/team/routing-trace.js');
@@ -579,4 +583,25 @@ test('exec trace rows carry session only from the closed set verified|unverified
   assert.equal(buildRoutingTrace({ ...exec, session: 'verified' }, Date.now()).session, 'verified');
   for (const session of ['chatgpt', '', 3, null, undefined, { x: 1 }]) assert.equal('session' in buildRoutingTrace({ ...exec, session }, Date.now()), false, String(session));
   assert.equal('session' in buildRoutingTrace({ ...exec, source: 'hook', session: 'verified' }, Date.now()), false, 'a hook row never claims a session');
+});
+
+test('record-trace persists the effective-launch record next to the unchanged identity fields, and an older row in the file stays byte-identical', async () => {
+  const { runRecordTraceCli, routingTracePath } = await import('../src/global/team/routing-trace.js');
+  const home = mkdtempSync(join(tmpdir(), 'trace-launch-record-'));
+  const id = '22222222-2222-4222-8222-222222222222';
+  const legacy = JSON.stringify({ schema: 'kairo.routing-trace/v2', at: new Date().toISOString(), traceId: 'old-trace', taskId: null, source: 'hook', identityStatus: 'mismatch' });
+  mkdirSync(dirname(routingTracePath(home, home)), { recursive: true });
+  writeFileSync(routingTracePath(home, home), legacy + '\n');
+  const payload = { source: 'hook', traceId: id, executionId: id, role: 'Builder', agent: 'team-builder', routingDecision: { kind: 'valid', code: 'ROUTE' },
+    selectedProvider: 'claude', selectedModel: 'claude-opus-4-7', effectiveLaunch: { agent: 'team-builder', provider: 'claude', model: 'sonnet', evidence: 'requested' },
+    quotaSnapshot: { generatedAt: new Date().toISOString(), stale: false, providers: { claude: { tier: 'CRITICAL', windows: [] } } } };
+  const row = await runRecordTraceCli({ payload: JSON.stringify(payload) }, { homeDir: home, resolveRoot: async () => home });
+  assert.equal(row.launchRecord.executionId, id);
+  assert.equal(row.launchRecord.requested.reassignment.reasonCode, 'pacing_downgrade');
+  assert.equal(row.launchRecord.served.id, null);
+  assert.equal(row.requestedModelId, 'claude-opus-4-7');
+  assert.equal(row.identityStatus, 'unverified');
+  const lines = readFileSync(routingTracePath(home, home), 'utf8').trim().split('\n');
+  assert.equal(lines[0], legacy);
+  assert.deepEqual(JSON.parse(lines[1]).launchRecord, row.launchRecord);
 });

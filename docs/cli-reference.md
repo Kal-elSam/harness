@@ -849,7 +849,19 @@ the same project role catalog as `team route --agent`. Success exits 0; unknown
 agents exit non-zero with a clear message and write nothing.
 
 Records contain `at` (ISO time), `role`, `agent`, `adapterId`, `modelId`, and
-`source: "launch"`. `modelId` always means the model that was requested.
+`source: "launch"`. In the ledger, `modelId` means the model that was requested **after**
+quota and availability policy (for a Claude host launch, the alias the host received).
+It is not the selector's recommendation and not the model that ran. The recommendation
+lives in the routing trace (`selectedModel`, see "Effective launch record" below), and
+the ledger can carry it separately as the optional `recommendedModelId`.
+
+Optional effective-launch declarations (additive; a value outside the fixed vocabulary is
+dropped, and a launch without them keeps its exact old row shape):
+`--selection-mode kairo_selector|host_bootstrap_alias|explicit` adds `selectionMode`,
+`--recommended-model ID` adds `recommendedModelId` (at most 120 characters) and
+`--reassignment-code pacing_downgrade|provider_handover_exhausted|provider_handover_error|explicit_model_overrode`
+adds `reassignmentCode`. They are declarations by the launcher, never proof; only
+`record-launch` takes them, and an outcome row never carries them.
 
 Model identity is opt-in and additive. `--track-identity` adds `requestedModelId`
 and `identityStatus`; `--dispatched-alias ALIAS` adds `dispatchedModelAlias`, the
@@ -2219,6 +2231,76 @@ Removes managed sections from agent configs (with a fresh backup first),
 deletes `~/.harness/state.json` and `~/.harness/core/`. Backups are preserved.
 
 
+### Effective launch record and `kairo team launches`
+
+Selecting a model before a launch and the assignment a launch really received are
+different facts, and Kairo records them separately in the `kairo.effective-launch/v1`
+record. It has four identities that are never merged:
+
+- `recommended`: the model the selector recommended before the launch (`provider`,
+  `modelId`, `reasonCode`, `evidenceRefs`). It is a plan, never the executed model.
+- `requested`: the model asked for after quota and availability policy (`provider`,
+  `modelId`, `alias`, `resolvedAliasVersion`, `reassignment`). An alias is kept as
+  requested and `resolvedAliasVersion` records the version the process reported for it, or
+  `null`. `reassignment` is `null` or `{from, to, reasonCode, tier, provenance}` with
+  `reasonCode` one of `pacing_downgrade`, `provider_handover_exhausted`,
+  `provider_handover_error`, `explicit_model_overrode` and `provenance` one of
+  `hook_declared` (the launcher declared it), `inferred_from_trace` (the core inferred it from
+  the trace row: for example a recommended opus family model, the `sonnet` alias requested and
+  the Claude tier CONSERVE or CRITICAL at launch) or `core_recorded` (the core wrote a
+  `team exec` capacity switch itself). A difference the core cannot explain stays `null`.
+- `reported`: `{ids, sources}`, the models the launched process reported about itself.
+  For host subagents the only source is `message` (the `message.model` of the subagent
+  transcript); an id read from the ledger without a recorded source has source `unspecified`.
+- `served`: always `{id: null, ...}` today. No reliable source of the served model exists
+  for host subagents or for Codex (`team exec` records `confirmedModel: null` on purpose).
+
+`identity.status` (`matched`, `mismatch`, `unverified`) compares **requested** with
+**reported** only. The recommendation never takes part, so a quota reassignment (recommended
+opus, requested sonnet, reported `claude-sonnet-5-5`) reads `matched` with the warning
+`recommended_ne_requested`, never `mismatch`. A real mismatch (requested `sonnet`, reported
+another family) reads `mismatch` with `requested_ne_reported`. A client-reported model is a
+declared consistency check, not a cryptographic attestation. Warnings come from a fixed
+list (`recommended_ne_requested`, `requested_ne_reported`, `host_bootstrap_alias`,
+`reassignment_inferred`) with fixed texts.
+
+`selectionMode` is `kairo_selector` (Kairo chose a concrete model), `host_bootstrap_alias` (the
+host still resolves a Claude alias such as `sonnet`: a bootstrap selection, not an
+autonomous composition validated by Kairo) or `explicit` (a caller or the agent's own model);
+it is `null` when nothing proves it. Every Claude alias dispatch recorded today is
+`host_bootstrap_alias`. `outcome` joins the ledger status and the verdict by execution id
+(`quality.verdict` is `pass`, `fail` or `none`). `legacy: true` marks a record built from
+rows written before this record existed. Consumption is not part of v1 and the field is absent.
+
+New routing-trace rows carry the record as `launchRecord` (built from the row itself, never
+for a denied launch), and the optional payload fields `selectionMode` and `reassignmentCode`
+(fixed vocabularies only) are kept as hook declarations. The existing trace fields keep
+their old meaning for old consumers: in a trace row `requestedModelId` and `identityStatus`
+still compare the **recommendation** (`selectedModel`) with the observation, which is why
+the older fields can read `mismatch` for a launch whose `launchRecord.identity` reads
+`matched`. New code reads the record, not those fields.
+
+```bash
+kairo team launches [--json] [--since DURATION|ISO] [--limit N] [--role R] [--cwd PATH]
+```
+
+A read-only view: it spawns nothing, writes nothing and takes no lock. It joins the routing
+trace, the launch ledger and the verdict rows by execution id (the trace id for rows the hook
+wrote) and shows one compact line per launch, oldest first: `recommended -> requested
+[reassignment, provenance] -> reported [source]`, then identity, selection mode, outcome and
+warnings, with `legacy` for older rows. A footer states that recommended is not the executed
+model, that reported is client-declared and that served is unknown unless attested. `--json`
+prints the v1 records as an array. `--since` takes a duration (`90m`, `2h`, `7d`) or an ISO
+timestamp, `--limit` keeps the latest N and `--role` matches the role case-insensitively.
+Launches of agents outside the role catalog (role `unknown`) are listed too. Rows follow the
+existing eight-day retention.
+
+Availability: the installed Kairo and the installed host plugin do not carry the record,
+the new columns or this command until the change is merged and installed. Until then the
+view still reads older rows and shows them as `legacy` with the fields it can infer from
+the trace. The host plugin still chooses models through aliases; that is recorded as a
+bootstrap selection, not as autonomous composition.
+
 ### Running delegated work
 
 Use `kairo team running` to see each active role, model, provider, agent name,
@@ -2357,4 +2439,4 @@ Use focused plus affected tests per unit, and one full run per PR/slice. See [Te
 
 ### Routing observations
 
-`kairo team record-trace --payload JSON [--cwd PATH]` records observations without refreshing routing. Records are stored in `routing-trace.jsonl` alongside the project launch ledger. They include candidates, rejections, selected provider and model, routing decision, effective launch, fallback, quota snapshot, policy version, and consumption. Decision kinds are `valid`, `invalid`, `absent`, `denied`, and `caller_selected`. `unknown` means not observed, not zero. Effective launch evidence is `requested` for an instruction without an observed process, `dispatched` when the child process started and did not close with exit code 0, `confirmed` when the child process closed with exit code 0, or `unknown` when evidence is insufficient. An empty role is `unknown`; it is never inferred. If the parent `team exec` process is killed before the child closes, no exec trace record is written. Rows carry `requestedModelId`, `dispatchedModelAlias`, `observedModelId`, `identityStatus` (`matched`, `mismatch`, `unverified`) and `identityDivergence` (`none`, `version`, `family`, `provider`, or `unverified`). A launch row (`source: "hook"` or `"exec"`) never claims an observation: a Claude alias launch is `unverified`, and `fallbackDetected` is `null` with no reason when only a same-family alias was sent, because an alias never proves a version. Provider or family differences known at launch still report `true` with a reason. After a Claude subagent stops, the hook adds one separate row with `source: "observation"` and the same `traceId` as its launch row, built from the `message.model` of the subagent's own assistant messages in its transcript (never request-shape lines or metadata files); a changed version reports `fallbackDetected: true` with a reason naming the version change, and `effectiveLaunch` then names the observed model with `confirmed` evidence. Source `hook` rows stay exactly one per launch, and every launch has its own `traceId`: a provider handover writes two hook rows with two ids, and an observation row carries the id of the launch it observes. The hook passes each observation as distinct model ids in frequency order, capped at eight, however long the transcript is. A foreground result is matched to a transcript only through the host trailer, the last `agentId:` line of the result; an id quoted earlier in the subagent's own output never selects a transcript. Codex-backed agents and `kairo-*` transport wrappers have a Claude transcript for the transport only, so they are never observed and stay `unverified`; a missing transcript path writes no observation row, while a transcript that cannot be read or names no model writes an observation row with `identityStatus` `unverified` and no observed model. Such a row may also carry `identityReason`, either `unreadable` or `no-model`; any other value is stored as `null`, so no raw error text or path is persisted. Rows expire after 8 days. For provider handovers in hook records and capacity switches in exec records, selected holds the previous route and effective holds the replacement. Failed writes are reported on stderr or by a hook toast on failures 1, 5, 25, and 125 per session, including the running count.
+`kairo team record-trace --payload JSON [--cwd PATH]` records observations without refreshing routing. Records are stored in `routing-trace.jsonl` alongside the project launch ledger. They include candidates, rejections, selected provider and model, routing decision, effective launch, fallback, quota snapshot, policy version, and consumption. Decision kinds are `valid`, `invalid`, `absent`, `denied`, and `caller_selected`. `unknown` means not observed, not zero. Effective launch evidence is `requested` for an instruction without an observed process, `dispatched` when the child process started and did not close with exit code 0, `confirmed` when the child process closed with exit code 0, or `unknown` when evidence is insufficient. An empty role is `unknown`; it is never inferred. If the parent `team exec` process is killed before the child closes, no exec trace record is written. New rows also carry `launchRecord` (`kairo.effective-launch/v1`), which keeps the recommendation, the request after quota policy, the reported model and the served model apart; `requestedModelId` in a trace row is the recommendation, not the request after policy (see "Effective launch record"). Rows carry `requestedModelId`, `dispatchedModelAlias`, `observedModelId`, `identityStatus` (`matched`, `mismatch`, `unverified`) and `identityDivergence` (`none`, `version`, `family`, `provider`, or `unverified`). A launch row (`source: "hook"` or `"exec"`) never claims an observation: a Claude alias launch is `unverified`, and `fallbackDetected` is `null` with no reason when only a same-family alias was sent, because an alias never proves a version. Provider or family differences known at launch still report `true` with a reason. After a Claude subagent stops, the hook adds one separate row with `source: "observation"` and the same `traceId` as its launch row, built from the `message.model` of the subagent's own assistant messages in its transcript (never request-shape lines or metadata files); a changed version reports `fallbackDetected: true` with a reason naming the version change, and `effectiveLaunch` then names the observed model with `confirmed` evidence. Source `hook` rows stay exactly one per launch, and every launch has its own `traceId`: a provider handover writes two hook rows with two ids, and an observation row carries the id of the launch it observes. The hook passes each observation as distinct model ids in frequency order, capped at eight, however long the transcript is. A foreground result is matched to a transcript only through the host trailer, the last `agentId:` line of the result; an id quoted earlier in the subagent's own output never selects a transcript. Codex-backed agents and `kairo-*` transport wrappers have a Claude transcript for the transport only, so they are never observed and stay `unverified`; a missing transcript path writes no observation row, while a transcript that cannot be read or names no model writes an observation row with `identityStatus` `unverified` and no observed model. Such a row may also carry `identityReason`, either `unreadable` or `no-model`; any other value is stored as `null`, so no raw error text or path is persisted. Rows expire after 8 days. For provider handovers in hook records and capacity switches in exec records, selected holds the previous route and effective holds the replacement. Failed writes are reported on stderr or by a hook toast on failures 1, 5, 25, and 125 per session, including the running count.

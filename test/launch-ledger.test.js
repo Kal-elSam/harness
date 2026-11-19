@@ -175,3 +175,45 @@ test('exec session persists only from the closed set verified|unverified; an unk
   const [legacyShape] = (await rows(w)).slice(2);
   assert.deepEqual(Object.keys(legacyShape.exec), ['state', 'provider', 'requestedModel', 'confirmedModel', 'exitCode', 'signal', 'forced', 'durationMs'], 'no session key unless proven');
 });
+
+test('effective-launch columns are written on a launch row only when declared with a fixed value, and an outcome never takes them', async t => {
+  const w = await world(t);
+  await appendLaunchRecord(w.home, w.project, { ...base, selectionMode: 'host_bootstrap_alias', recommendedModelId: 'claude-opus-4-7', reassignmentCode: 'pacing_downgrade' }, { now: () => NOW });
+  await appendOutcomeRecord(w.home, w.project, { ...base, status: 'completed', selectionMode: 'explicit', reassignmentCode: 'pacing_downgrade' }, { now: () => NOW });
+  const [launch, outcome] = await rows(w);
+  assert.equal(launch.selectionMode, 'host_bootstrap_alias');
+  assert.equal(launch.recommendedModelId, 'claude-opus-4-7');
+  assert.equal(launch.reassignmentCode, 'pacing_downgrade');
+  assert.equal('selectionMode' in outcome || 'reassignmentCode' in outcome || 'recommendedModelId' in outcome, false);
+  assert.equal(launch.modelId, 'sol');
+  const bad = await world(t);
+  await appendLaunchRecord(bad.home, bad.project, { ...base, selectionMode: 'made_up', recommendedModelId: 'x'.repeat(300), reassignmentCode: 'made_up' }, { now: () => NOW });
+  const [row] = await rows(bad);
+  assert.equal('selectionMode' in row || 'reassignmentCode' in row, false);
+  assert.ok(row.recommendedModelId.length <= 120);
+});
+
+test('record-launch accepts the declared effective-launch options and a launch without them keeps the exact old row shape', async t => {
+  const { runRecordLaunchCli } = await import('../src/global/team/launch-ledger.js');
+  const { parseArgs } = await import('../src/cli.js');
+  const { options } = parseArgs(['team', 'record-launch', '--agent', 'a', '--adapter', 'claude', '--model', 'sonnet', '--selection-mode', 'host_bootstrap_alias', '--recommended-model', 'claude-opus-4-7', '--reassignment-code', 'pacing_downgrade']);
+  assert.equal(options.selectionMode, 'host_bootstrap_alias');
+  assert.equal(options.recommendedModel, 'claude-opus-4-7');
+  assert.equal(options.reassignmentCode, 'pacing_downgrade');
+  assert.throws(() => parseArgs(['team', 'record-launch', '--agent', 'a', '--selection-mode']), /Missing value/);
+  assert.throws(() => parseArgs(['team', 'record-outcome', '--selection-mode', 'explicit']), /Unknown option/);
+  const w = await world(t);
+  const deps = { homeDir: w.home, resolveRoot: async () => w.project, log: () => {} };
+  const roleAgent = 'Builder';
+  await runRecordLaunchCli({ agent: roleAgent, adapter: 'claude', model: 'sonnet', executionId: EXEC, selectionMode: 'host_bootstrap_alias', recommendedModel: 'claude-opus-4-7', reassignmentCode: 'pacing_downgrade' }, deps);
+  const [declared] = await rows(w);
+  assert.equal(declared.selectionMode, 'host_bootstrap_alias');
+  assert.equal(declared.recommendedModelId, 'claude-opus-4-7');
+  assert.equal(declared.reassignmentCode, 'pacing_downgrade');
+  assert.equal(declared.modelId, 'sonnet');
+  const plain = await world(t);
+  await runRecordLaunchCli({ agent: roleAgent, adapter: 'claude', model: 'sonnet', executionId: EXEC }, { ...deps, homeDir: plain.home, resolveRoot: async () => plain.project });
+  const [row] = await rows(plain);
+  assert.equal(row.agent, roleAgent);
+  assert.equal('selectionMode' in row || 'recommendedModelId' in row || 'reassignmentCode' in row, false);
+});

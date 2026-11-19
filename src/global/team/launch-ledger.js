@@ -13,6 +13,7 @@ import { isCapabilityAcknowledged, isSeatCapabilityVerified } from '../intellige
 import { createPersistentRoleAptitudeEvidenceStore } from '../intelligence/role-aptitude-evidence.js';
 import { readUsageSamples } from '../observability/usage-samples.js';
 import { hasIdentity, identityFields, identityLabel, inferProvider } from './model-identity.js';
+import { SELECTION_MODES, REASSIGNMENT_CODES } from './effective-launch.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
 import { classifyCursorPool } from '../observability/cursor-entitlement.js';
 import { invalidateCursorPoolAccess, readCursorAccessCache, writeCursorAccessCache } from '../observability/cursor-entitlement-store.js';
@@ -71,7 +72,12 @@ function launchFacts(record) {
   return { ...(LAUNCH_CLASSES.includes(record.launchClass) ? { launchClass: record.launchClass } : {}),
     // MA30-A: a launch through the user's acknowledged manual seat, capability unverified. Set only by the core, from the decision of this launch.
     ...(record.override === true && record.capabilityUsed === 'unverified' ? { override: true, capabilityUsed: 'unverified' } : {}),
-    ...(requestedProvider ? { requestedProvider } : {}), ...(selectedProvider ? { selectedProvider } : {}) };
+    ...(requestedProvider ? { requestedProvider } : {}), ...(selectedProvider ? { selectedProvider } : {}),
+    // kairo.effective-launch/v1 declarations, additive and optional: a fixed vocabulary or a bounded model id, never anything else.
+    // modelId keeps meaning the request after policy; recommendedModelId is the selector's earlier recommendation, a different identity.
+    ...(SELECTION_MODES.includes(record.selectionMode) ? { selectionMode: record.selectionMode } : {}),
+    ...(typeof record.recommendedModelId === 'string' && record.recommendedModelId.trim() ? { recommendedModelId: record.recommendedModelId.trim().slice(0, 120) } : {}),
+    ...(REASSIGNMENT_CODES.includes(record.reassignmentCode) ? { reassignmentCode: record.reassignmentCode } : {}) };
 }
 
 /**
@@ -238,6 +244,7 @@ export async function runRecordLaunchCli(options, deps = {}) {
       role, agent: options.agent, adapterId: options.adapter, modelId: options.model, ...identityFromOptions(options), ...markers,
       taskId: options.taskId, executionId: options.executionId,
       launchClass: options.launchClass, requestedProvider: options.requestedProvider, selectedProvider: options.selectedProvider,
+      selectionMode: options.selectionMode, recommendedModelId: options.recommendedModel, reassignmentCode: options.reassignmentCode,
     });
   } catch (error) {
     log(error.message);
