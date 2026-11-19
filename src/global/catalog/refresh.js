@@ -36,7 +36,7 @@ export async function refreshClaudeCatalog({ homeDir, now = Date.now, deps = {},
     const models = mergeCatalogSources({ ...sources, previous: history[0] ?? null, accessMap, nowMs });
     const snapshot = buildSnapshot({
       provider: PROVIDER, adapter: ADAPTER_ID, sourceId: CLAUDE_SOURCE_ID,
-      fetchedAt: new Date(nowMs).toISOString(), adapterVersion: ADAPTER_VERSION, cliVersion: deps.cliVersion, models
+      fetchedAt: new Date(nowMs).toISOString(), adapterVersion: ADAPTER_VERSION, cliVersion: deps.cliVersion, models, rejectedHints: sources.rejectedHints
     });
     const diff = diffSnapshots(snapshot, history);
     const written = await writeCatalogSnapshot(homeDir, PROVIDER, snapshot, { assumeLocked: true });

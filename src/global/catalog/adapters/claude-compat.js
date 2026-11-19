@@ -18,5 +18,5 @@ export async function readClaudeCatalog({ homeDir, nowMs = Date.now(), deps = {}
   }
   const models = snapshot?.models
     ?? mergeCatalogSources({ documented: documentedEntries(deps.readModels), nowMs });
-  return { ...buildCatalogView(models, { nowMs }), snapshot: snapshot ? { digest: snapshot.digest, fetchedAt: snapshot.fetchedAt } : null };
+  return { ...buildCatalogView(models, { nowMs, rejectedHints: snapshot?.rejectedHints ?? [] }), snapshot: snapshot ? { digest: snapshot.digest, fetchedAt: snapshot.fetchedAt } : null };
 }

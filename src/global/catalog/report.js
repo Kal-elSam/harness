@@ -53,7 +53,9 @@ export function catalogNoticeLine(notice) {
 
 /**
  * The merged catalog report for one provider. `models` holds documented and
- * observed ids; `candidates` holds hint-only ids (discovered, not routable).
+ * observed ids; `hints` splits hint-only ids into `current`, `legacy` and
+ * `uncertain` (records only); `candidates` is current + legacy (discovered, not
+ * routable). Nothing a hint carries grants access, aptitude or launchability.
  */
 export async function readCatalogReport({ homeDir, provider = CLAUDE, nowMs = Date.now(), deps = {} } = {}) {
   const view = await readClaudeCatalog({ homeDir, nowMs, deps });
@@ -70,15 +72,18 @@ export async function readCatalogReport({ homeDir, provider = CLAUDE, nowMs = Da
     snapshot: view.snapshot,
     models: view.models,
     candidates: view.candidates,
+    hints: view.hints,
     lastChange,
     pendingReevaluation: notice ?? { pending: false, provider }
   };
 }
 
 const modelLine = (m) => {
-  const policy = m.probePolicy ? ` probePolicy=${m.probePolicy}` : "";
+  const policy = m.probePolicy ? ` probePolicy=${m.probePolicy} (owner consent required before any probe)` : "";
   return `  ${m.id} (${m.displayName}) existence=${m.existence} access=${m.access} state=${m.discoveryState}${policy}`;
 };
+
+const uncertainLine = (r) => `  ${r.slug} [${r.source}] reason=${r.reason}`;
 
 function changeLine(change) {
   const s = change.summary ?? {};
@@ -100,7 +105,11 @@ export function formatCatalogReport(report) {
     : `Model catalog (${report.provider}): no snapshot yet; documented list only. Run kairo team route --refresh to record one.`];
   lines.push("Launchable models:", ...(launchable.length ? launchable.map(modelLine) : ["  none"]));
   lines.push("Listed, not launchable (access not verified):", ...(listed.length ? listed.map(modelLine) : ["  none"]));
-  lines.push("Candidates (hints: discovered, not routable):", ...(report.candidates.length ? report.candidates.map(modelLine) : ["  none"]));
+  // `hints` is absent only on a report built by an older caller: fall back to the flat list.
+  const hints = report.hints ?? { current: report.candidates, legacy: [], uncertain: [] };
+  lines.push("Candidates (hints: discovered, not routable):", ...(hints.current.length ? hints.current.map(modelLine) : ["  none"]));
+  lines.push("Legacy hints (older generations than the newest documented one; valid history, not routable):", ...(hints.legacy.length ? hints.legacy.map(modelLine) : ["  none"]));
+  lines.push("Uncertain hints (ambiguous or malformed listing slugs; records only, never candidates):", ...(hints.uncertain.length ? hints.uncertain.map(uncertainLine) : ["  none"]));
   lines.push(report.lastChange ? changeLine(report.lastChange) : "Last change: none recorded");
   const pending = report.pendingReevaluation;
   lines.push(pending.pending

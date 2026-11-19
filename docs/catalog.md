@@ -9,17 +9,22 @@ Code: `src/global/catalog/`. Tests: `test/catalog-*.test.js`.
 
 ## Contract
 
-Snapshot: `{schema, provider, adapter, sourceId, fetchedAt, adapterVersion, cliVersion?, digest, models[]}`.
+Snapshot: `{schema, provider, adapter, sourceId, fetchedAt, adapterVersion, cliVersion?, digest, models[], rejectedHints?[]}`.
 `digest` is the sha256 of the canonical JSON of the models sorted by id, with
 timestamps excluded, so two snapshots with the same content have the same digest.
+`rejectedHints` is outside the digest (it holds records, not models); see
+"Hint rules" below. Both new fields are additive: the schema stays
+`kairo.catalog-snapshot/v1`, and a snapshot written before them still loads with
+its digest verified.
 
-Model entry: `{id, displayName?, family, generation, aliases[], capabilities?, existence, access, evidenceRefs[], idDerived?, launchable, probePolicy?}`.
+Model entry: `{id, displayName?, family, generation, aliases[], capabilities?, existence, access, evidenceRefs[], idDerived?, launchable, probePolicy?, hintClass?}`.
 
 | Field | Values |
 | --- | --- |
 | `existence` | `hint` (derived from a public listing), `documented` (static list), `observed` (a real run reported it) |
 | `access` | `unverified`, `allowed`, `denied`, `probe_timeout`, `stale` |
 | `probePolicy` | `owner_consent` for frontier or credit-billing families (Claude: `fable`). The catalog never probes them. |
+| `hintClass` | Only on `hint` entries: `current` or `legacy` (see "Hint rules"). A record; readers recompute it. |
 
 `access` is defined in this contract. The entitlement store's states are mapped
 onto it at integration time; nothing here imports them.
@@ -42,6 +47,60 @@ and an email or secret-looking value is dropped.
 | `access_denied` | access `denied` |
 | `probe_timeout` | access `probe_timeout` |
 | `stale` | access `stale` |
+
+## Hint rules (`hint-policy.js`, `adapters/claude-discovery.js`)
+
+A hint is a pointer from a public listing. It never grants access, aptitude or
+launchability, and an external hint never replaces the entitlement store, a real
+run or an owner decision.
+
+**Derivation.** `deriveHintId(slug)` reads both slug orders with one parser:
+family-first (`claude-sonnet-4-5`, `claude-opus-5`) and generation-first
+(`claude-3-5-sonnet`, `claude-4-sonnet`, `anthropic/claude-3.5-sonnet`). A provider
+prefix, a `:variant` tail, an 8-digit date, `-reasoning` and the shared effort
+suffixes are stripped; dots become dashes. A generation is a one-digit major with
+an optional one-digit minor behind a separator (`3-5` becomes `claude-sonnet-3-5`;
+a `0` minor is dropped, `4-0` is `4`). The id is then checked against the strict
+shape `^claude-(opus|sonnet|haiku|fable)-[1-9](-\d)?$` and against `resolveLineage`;
+a hint id is never dated. Anything else is not guessed.
+
+**Ambiguity.** A digit run of two or more (`claude-35-sonnet`, `claude-sonnet-45`)
+could be 3.5 or 35, so it produces no id. It is recorded as a rejected hint with
+reason `ambiguous_generation`; a claude-looking slug of another shape (`claude-instant`,
+`claude-opus-4-6-adaptive`) is recorded with `unrecognized_shape`. Non-claude slugs
+are ignored. `claude-sonnet-35` can no longer appear.
+
+**Records.** Rejected slugs live in the snapshot as `rejectedHints[]`:
+`{source, slug, fetchedAt, reason}`. They are evidence pointers only (bounded to 200,
+unique per source and slug, never a model id, never a candidate). The field is
+omitted when empty.
+
+**Classes.** Relative to the newest documented (or observed) generation of the
+same family in the same snapshot:
+
+| Class | Meaning |
+| --- | --- |
+| `current` | generation at or above that reference, or a family with no documented model (for example `claude-fable-5-2` while `claude-fable-5-1` is the newest documented Fable) |
+| `legacy` | an older generation (`claude-sonnet-4-5` next to `claude-sonnet-5-5`): valid, kept as history, never discarded only for being old |
+| `uncertain` | malformed or ambiguous: a record, never a candidate |
+
+`merge.js` stamps `hintClass` (`current`/`legacy`) on stored hint entries and drops a
+hint whose id is not well-formed. The view recomputes the class from the model set,
+so an older snapshot reads like a new one: a malformed hint-only id in an old
+snapshot (such as `claude-sonnet-35`) is shown as an `uncertain` record with reason
+`malformed_id`, while the stored file is left untouched.
+
+**Access.** A hint-only id stays `access: unverified`, `launchable: false`, whatever
+the injected access map says (the map entry is ignored for it). It earns access only
+once the id is documented or observed.
+
+**Owner consent.** Fable keeps `probePolicy: owner_consent` even when the access
+store says `allowed` (`claude-fable-5-1` is `allowed` in the real store): `allowed` is
+access evidence, not consent to probe. The policy is derived from the family when an
+entry carries none, and `kairo team catalog` says "owner consent required before any probe".
+
+`newerGenerationDetected` (diff) counts only `current` hints: a legacy or uncertain
+hint never moves the reference generation.
 
 ## Freshness (`ttl.js`)
 
@@ -73,7 +132,7 @@ corrupt, foreign-schema or digest-mismatched file.
 
 - The first snapshot is an `initial` baseline: it raises no notice.
 - `removed` only after 2 consecutive successful snapshots of the same `sourceId` lack the id. It is never derived from a failed fetch (a failure stores no snapshot) or from a hint disappearing.
-- `newerGenerationDetected` reuses `resolveLineage` from `model-candidate-catalog.js`.
+- `newerGenerationDetected` reuses `resolveLineage` from `model-candidate-catalog.js` and considers documented and observed ids plus `current` hints only (see "Hint rules").
 
 ## Change notice (`notice.js`)
 
@@ -94,18 +153,18 @@ change creates a fresh notice with its own `firstDetectedAt` and `changeCount`. 
 
 Three offline sources, read from local caches or injected readers (cache-only defaults, a fetch that throws):
 
-1. hint: Artificial Analysis slugs (`claude-fable-5-2`, `-high`, `-low`, ...) and OpenRouter permaslugs (`anthropic/claude-fable-5.2-20261109`) become the undated id `claude-fable-5-2`. Dated ids are never emitted. New generations appear without editing `DOCUMENTED_MODELS`.
+1. hint: Artificial Analysis slugs (`claude-fable-5-2`, `-high`, `-low`, ...) and OpenRouter permaslugs (`anthropic/claude-fable-5.2-20261109`) become the undated id `claude-fable-5-2`, under the strict rules in "Hint rules". Dated ids are never emitted. New generations appear without editing `DOCUMENTED_MODELS`. Slugs that cannot safely become an id are returned as `rejectedHints`.
 2. documented: `readClaudeModels()` wrapped as-is.
 3. observed: `parseObservedModels(events, ctx)` parses stream-json (`system/init`, assistant `message.model`, result `modelUsage` keys) into `{requestedId, servedId, source, observedAt, runRef}`.
 
-`refreshClaudeCatalog` (`refresh.js`) runs one offline refresh and writes only under the catalog directory. `readClaudeCatalog` (`adapters/claude-compat.js`) returns `{models, candidates, snapshot}`: `models` holds documented and observed ids, `candidates` holds hint-only ids, so a consumer of the model list never launches or shows a hint-only id. `readClaudeModels()` is unchanged.
+`refreshClaudeCatalog` (`refresh.js`) runs one offline refresh and writes only under the catalog directory. `readClaudeCatalog` (`adapters/claude-compat.js`) returns `{models, candidates, hints, snapshot}`: `models` holds documented and observed ids; `hints` is `{current, legacy, uncertain}` (hint entries with `hintClass`, and records for `uncertain`); `candidates` is `current` + `legacy` for older readers. A consumer of the model list never launches or shows a hint-only id. `readClaudeModels()` is unchanged.
 
 ## Integration
 
 - **Refresh.** `service.refreshRoutingInputs` (behind `kairo team route --refresh`) calls `refreshCatalogForRouting` (`routing-refresh.js`) right after the routing snapshot is read. It writes only under the catalog directory. Any error is caught: the result then carries `catalogRefresh: {state: "failed", reason}` (a reason code, never a message) and the routing refresh continues unchanged. A recorded change adds `catalogRefresh: {state: "written", changed: true, digest}`. A clean or baseline refresh, and an unreadable documented list (`no_documented_models`), add nothing, so the result keeps its previous shape.
 - **Access mapping** (`entitlement-map.js`). The resolved entitlement view (C0) becomes the injected `accessMap`: `allowed` -> `allowed`, `denied` -> `denied`, `unverified` with `evidenceState: probe_timeout` -> `probe_timeout`. Never-tested, expired and temporary-limit states are left out (they read as `unverified`); evidence without a usable time is not mapped. `stale` is only ever derived by the TTL. The mapper imports the store's vocabulary constants and nothing else.
 - **Notice.** While `pending-reevaluation.json` exists, `team route --refresh` prints one `Model catalog changed (claude): ...; approved teams unchanged. Run kairo team catalog to review.` line and the JSON adds `catalogReevaluation`. `kairo team route` without `--refresh`, `team providers` and every other command are unchanged. `kairo team catalog --ack` acknowledges it (see below); until then the line repeats on every `--refresh`.
-- **Read command.** `kairo team catalog [--json] [--provider claude]` (`report.js`, `catalog-cli.js`) prints the merged view: launchable models, models listed but not launchable, hint candidates (discovered, not routable), per-model `existence`, `access`, `discoveryState` and `probePolicy`, the last diff and the pending notice. Read-only: no refresh, probe, fetch or write.
+- **Read command.** `kairo team catalog [--json] [--provider claude]` (`report.js`, `catalog-cli.js`) prints the merged view in separate groups: launchable models, models listed but not launchable, current hint candidates (discovered, not routable), legacy hints (older generations, valid history), uncertain hints (records with a reason, never candidates), per-model `existence`, `access`, `discoveryState` and `probePolicy`, the last diff and the pending notice. Read-only: no refresh, probe, fetch or write.
 - **Acknowledge.** `kairo team catalog --ack [--json] [--provider claude]` acknowledges the pending notice by its digest: it appends one ack line to `changes.jsonl` and removes `pending-reevaluation.json`, so `team route --refresh` stops printing the notice line. It prints what was acknowledged (changes, first detection, short digest), keeps all change history and snapshots, never probes, fetches or reads models, and never touches teams, strategy or approval files. With nothing pending it prints `No pending re-evaluation notice to acknowledge (claude).` and exits 0, so it is idempotent. If the notice changed between reading and clearing, it refuses (exit 1) and leaves the notice in place. A catalog change after the ack raises a new notice.
 - **Not wired into routing.** Hint candidates reach no routing candidate catalog, router pool or `team providers` row. `readClaudeModels()` consumers are untouched.
 

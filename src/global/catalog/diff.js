@@ -4,7 +4,8 @@
 // previous one); the snapshot being diffed is not part of it. A failed fetch
 // never produces a snapshot, so no diff can be derived from a failure.
 import { resolveLineage } from "../intelligence/model-candidate-catalog.js";
-import { EXISTENCE } from "./contract.js";
+import { EXISTENCE, HINT_CLASS } from "./contract.js";
+import { classifyHints } from "./hint-policy.js";
 
 // An id leaves the catalog only after this many consecutive successful
 // snapshots of the same source lack it (the current one counts).
@@ -20,9 +21,18 @@ function lineageOf(entry) {
   return null;
 }
 
+// Only `current` hints count as a generation signal. A legacy hint is older than
+// a documented generation by definition, and an uncertain (malformed) hint says
+// nothing: neither may move the reference generation. Classes are recomputed so
+// snapshots written before `hintClass` existed behave the same.
+function generationSignals(models) {
+  const classes = classifyHints(models);
+  return models.filter((model) => model.existence !== EXISTENCE.HINT || classes.get(model.id) === HINT_CLASS.CURRENT);
+}
+
 function maxGenerations(models) {
   const max = new Map();
-  for (const model of models) {
+  for (const model of generationSignals(models)) {
     const lineage = lineageOf(model);
     if (!lineage) continue;
     if (!max.has(lineage.lineageKey) || lineage.generation > max.get(lineage.lineageKey)) max.set(lineage.lineageKey, lineage.generation);
@@ -90,11 +100,12 @@ export function diffSnapshots(current, history = []) {
   }
 
   const maxBefore = maxGenerations(previous.models);
+  const signalsNow = generationSignals(current.models);
   const maxNow = maxGenerations(current.models);
   for (const [lineageKey, to] of [...maxNow].sort((a, b) => a[0].localeCompare(b[0]))) {
     const from = maxBefore.get(lineageKey);
     if (from == null || to <= from) continue;
-    const ids = current.models.filter((model) => {
+    const ids = signalsNow.filter((model) => {
       const lineage = lineageOf(model);
       return lineage?.lineageKey === lineageKey && lineage.generation === to;
     }).map((model) => model.id);

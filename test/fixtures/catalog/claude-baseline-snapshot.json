@@ -1,0 +1,181 @@
+{
+  "schema": "kairo.catalog-snapshot/v1",
+  "provider": "claude",
+  "adapter": "claude-discovery",
+  "sourceId": "claude-merged",
+  "fetchedAt": "2026-11-19T16:07:07.586Z",
+  "adapterVersion": "1",
+  "digest": "ee8c068c2bf39fea2f687e057bdcf8e74d94e218be02e40a41e4f4d5f6686d70",
+  "models": [
+    {
+      "id": "claude-fable-5-1",
+      "family": "fable",
+      "generation": 5.1,
+      "aliases": [],
+      "existence": "documented",
+      "access": "allowed",
+      "evidenceRefs": [
+        {
+          "source": "documented",
+          "slug": "claude-fable-5-1",
+          "fetchedAt": null
+        },
+        {
+          "source": "entitlement",
+          "slug": "claude-fable-5-1",
+          "fetchedAt": "2026-11-17T16:06:04.837Z"
+        }
+      ],
+      "launchable": true,
+      "displayName": "Claude Fable 5.1",
+      "probePolicy": "owner_consent"
+    },
+    {
+      "id": "claude-fable-5-2",
+      "family": "fable",
+      "generation": 5.2,
+      "aliases": [],
+      "existence": "hint",
+      "access": "unverified",
+      "evidenceRefs": [
+        {
+          "source": "artificial-analysis",
+          "slug": "claude-fable-5-2",
+          "fetchedAt": "2026-11-19T16:07:07.586Z"
+        },
+        {
+          "source": "openrouter",
+          "slug": "anthropic/claude-fable-5.2-20261109",
+          "fetchedAt": "2026-11-19T15:07:12.622Z"
+        }
+      ],
+      "launchable": false,
+      "idDerived": true,
+      "probePolicy": "owner_consent"
+    },
+    {
+      "id": "claude-haiku-3-5",
+      "family": "haiku",
+      "generation": 3.5,
+      "aliases": [],
+      "existence": "hint",
+      "access": "unverified",
+      "evidenceRefs": [
+        {
+          "source": "artificial-analysis",
+          "slug": "claude-3-5-haiku",
+          "fetchedAt": "2026-11-19T16:07:07.586Z"
+        }
+      ],
+      "launchable": false,
+      "idDerived": true
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "family": "haiku",
+      "generation": 5.5,
+      "aliases": [],
+      "existence": "documented",
+      "access": "unverified",
+      "evidenceRefs": [
+        {
+          "source": "documented",
+          "slug": "claude-haiku-5-5",
+          "fetchedAt": null
+        }
+      ],
+      "launchable": false,
+      "displayName": "Claude Haiku 5.5"
+    },
+    {
+      "id": "claude-opus-4-1",
+      "family": "opus",
+      "generation": 4.1,
+      "aliases": [],
+      "existence": "hint",
+      "access": "unverified",
+      "evidenceRefs": [
+        {
+          "source": "artificial-analysis",
+          "slug": "claude-4-1-opus",
+          "fetchedAt": "2026-11-19T16:07:07.586Z"
+        }
+      ],
+      "launchable": false,
+      "idDerived": true
+    },
+    {
+      "id": "claude-opus-5-5",
+      "family": "opus",
+      "generation": 5.5,
+      "aliases": [],
+      "existence": "documented",
+      "access": "allowed",
+      "evidenceRefs": [
+        {
+          "source": "documented",
+          "slug": "claude-opus-5-5",
+          "fetchedAt": null
+        },
+        {
+          "source": "entitlement",
+          "slug": "claude-opus-5-5",
+          "fetchedAt": "2026-11-17T16:06:04.837Z"
+        }
+      ],
+      "launchable": true,
+      "displayName": "Claude Opus 5.5"
+    },
+    {
+      "id": "claude-sonnet-35",
+      "family": "sonnet",
+      "generation": 35,
+      "aliases": [],
+      "existence": "hint",
+      "access": "unverified",
+      "evidenceRefs": [
+        {
+          "source": "artificial-analysis",
+          "slug": "claude-35-sonnet",
+          "fetchedAt": "2026-11-19T16:07:07.586Z"
+        }
+      ],
+      "launchable": false,
+      "idDerived": true
+    },
+    {
+      "id": "claude-sonnet-4-5",
+      "family": "sonnet",
+      "generation": 4.5,
+      "aliases": [],
+      "existence": "hint",
+      "access": "unverified",
+      "evidenceRefs": [
+        {
+          "source": "artificial-analysis",
+          "slug": "claude-4-5-sonnet",
+          "fetchedAt": "2026-11-19T16:07:07.586Z"
+        }
+      ],
+      "launchable": false,
+      "idDerived": true
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "family": "sonnet",
+      "generation": 5.5,
+      "aliases": [],
+      "existence": "documented",
+      "access": "unverified",
+      "evidenceRefs": [
+        {
+          "source": "documented",
+          "slug": "claude-sonnet-5-5",
+          "fetchedAt": null
+        }
+      ],
+      "launchable": false,
+      "displayName": "Claude Sonnet 5.5"
+    }
+  ]
+}

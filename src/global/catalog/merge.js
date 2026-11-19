@@ -3,10 +3,13 @@
 // Existence precedence is observed > documented > hint. Access is NOT derived
 // from existence: it comes from an injected access map (already expressed in the
 // catalog's own access enum) or from a real run that reported the id. States stay
-// separate; a hint with proven access is still not launchable (contract.js).
+// separate. A hint is a pointer from a public listing: it never gains access, so
+// a hint-only id stays `unverified` whatever the access map says (an id earns
+// access only once it is documented or observed).
 import {
-  ACCESS, EVIDENCE_SOURCE, EXISTENCE, discoveryState, normalizeModelEntry, safeIso
+  ACCESS, EVIDENCE_SOURCE, EXISTENCE, HINT_CLASS, discoveryState, normalizeModelEntry, safeIso
 } from "./contract.js";
+import { classifyHints, probePolicyForId } from "./hint-policy.js";
 import { applyEntryTtl, applyTtl } from "./ttl.js";
 
 const RANK = { [EXISTENCE.HINT]: 1, [EXISTENCE.DOCUMENTED]: 2, [EXISTENCE.OBSERVED]: 3 };
@@ -30,13 +33,15 @@ function mergeGroup(entries) {
     evidenceRefs: ordered.flatMap((e) => e.evidenceRefs ?? []),
     capabilities: Object.assign({}, ...[...ordered].reverse().map((e) => e.capabilities ?? {})),
     idDerived: ordered.every((e) => e.idDerived === true),
-    probePolicy: first((e) => e.probePolicy)
+    // A frontier family keeps owner_consent even when its entry carried none.
+    probePolicy: first((e) => e.probePolicy) ?? probePolicyForId(ordered[0].id).probePolicy
   };
   if (!Object.keys(merged.capabilities).length) delete merged.capabilities;
   return merged;
 }
 
 function resolveAccess(merged, accessMap) {
+  if (merged.existence === EXISTENCE.HINT) return { access: ACCESS.UNVERIFIED, ref: null };
   const mapped = accessMap?.[merged.id];
   const map = mapped && ACCESS_VALUES.has(mapped.access) ? { access: mapped.access, at: timeOf(mapped.fetchedAt), fetchedAt: safeIso(mapped.fetchedAt) } : null;
   let run = null;
@@ -75,40 +80,81 @@ export function mergeCatalogSources({ hint = [], documented = [], observed = [],
     if (!groups.has(normalized.id)) groups.set(normalized.id, []);
     groups.get(normalized.id).push(normalized);
   }
-  const out = [];
+  const staged = [];
   for (const entries of groups.values()) {
     const merged = mergeGroup(entries);
     const { access, ref } = resolveAccess(merged, accessMap);
     const entry = normalizeModelEntry({ ...merged, access, evidenceRefs: ref ? [...merged.evidenceRefs, ref] : merged.evidenceRefs });
-    if (entry) out.push(applyEntryTtl(entry, nowMs));
+    if (entry) staged.push(entry);
+  }
+  // Hint class is relative to the documented models of this same merge. A hint
+  // whose id is not well-formed is not kept: the adapter records it instead.
+  const classes = classifyHints(staged);
+  const out = [];
+  for (const entry of staged) {
+    if (entry.existence !== EXISTENCE.HINT) { out.push(applyEntryTtl(entry, nowMs)); continue; }
+    const hintClass = classes.get(entry.id);
+    if (hintClass === HINT_CLASS.UNCERTAIN) continue;
+    out.push(applyEntryTtl({ ...entry, hintClass }, nowMs));
   }
   return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 function viewEntry(entry) {
+  // A hint-only id never reads as verified, even in a snapshot written with proven access.
+  const access = entry.existence === EXISTENCE.HINT && entry.access === ACCESS.ALLOWED ? ACCESS.UNVERIFIED : entry.access;
   const view = {
     id: entry.id, displayName: entry.displayName ?? entry.id, family: entry.family, generation: entry.generation,
-    aliases: entry.aliases, existence: entry.existence, access: entry.access,
-    discoveryState: discoveryState(entry), launchable: entry.launchable
+    aliases: entry.aliases, existence: entry.existence, access,
+    discoveryState: discoveryState({ existence: entry.existence, access }), launchable: entry.launchable
   };
   if (entry.idDerived) view.idDerived = true;
-  if (entry.probePolicy) view.probePolicy = entry.probePolicy;
+  const probePolicy = entry.probePolicy ?? probePolicyForId(entry.id).probePolicy;
+  if (probePolicy) view.probePolicy = probePolicy;
   return view;
 }
 
+// Records for hints that are not candidates: stored rejections plus any hint-only
+// entry of an older snapshot whose id is malformed (one record per evidence slug).
+function uncertainRecords(uncertainEntries, rejectedHints) {
+  const byKey = new Map();
+  for (const record of rejectedHints) byKey.set(`${record.source}\u0000${record.slug}`, record);
+  for (const entry of uncertainEntries) {
+    for (const ref of entry.evidenceRefs) {
+      const key = `${ref.source}\u0000${ref.slug}`;
+      if (!byKey.has(key)) byKey.set(key, { source: ref.source, slug: ref.slug, fetchedAt: ref.fetchedAt, reason: "malformed_id" });
+    }
+  }
+  return [...byKey.values()].sort((a, b) => a.source.localeCompare(b.source) || a.slug.localeCompare(b.slug));
+}
+
 /**
- * The merged read view. `models` holds documented and observed ids only (the
- * legacy inventory: unverified ids are listed, never silently available);
- * `candidates` holds hint-only ids in a separate field so a consumer of the
- * model list can never launch or show a hint-only id by accident.
+ * The merged read view, four groups kept apart:
+ *   models      documented and observed ids only (the legacy inventory: unverified
+ *               ids are listed, never silently available);
+ *   hints       {current, legacy, uncertain}. `current` hints are at or above the
+ *               newest documented generation of their family, `legacy` hints are
+ *               older generations (valid, kept as history), `uncertain` holds
+ *               records {source, slug, fetchedAt, reason} that are never candidates;
+ *   candidates  current + legacy hint entries, kept for older readers. A hint never
+ *               grants access, aptitude or launchability.
+ * The class is recomputed here from the model set, so a snapshot written before
+ * `hintClass` existed reads the same way as a new one.
  */
-export function buildCatalogView(models, { nowMs = Date.now() } = {}) {
+export function buildCatalogView(models, { nowMs = Date.now(), rejectedHints = [] } = {}) {
   const live = applyTtl(models, nowMs);
+  const classes = classifyHints(live);
+  const hintEntries = live.filter((m) => m.existence === EXISTENCE.HINT);
+  const ofClass = (hintClass) => hintEntries.filter((m) => classes.get(m.id) === hintClass);
+  const withClass = (hintClass) => ofClass(hintClass).map((entry) => ({ ...viewEntry(entry), hintClass }));
+  const current = withClass(HINT_CLASS.CURRENT);
+  const legacy = withClass(HINT_CLASS.LEGACY);
   return {
     status: "merged",
     source: "kairo catalog (documented + observed + hint candidates)",
     models: live.filter((m) => m.existence !== EXISTENCE.HINT).map(viewEntry),
-    candidates: live.filter((m) => m.existence === EXISTENCE.HINT).map(viewEntry),
+    candidates: [...current, ...legacy].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+    hints: { current, legacy, uncertain: uncertainRecords(ofClass(HINT_CLASS.UNCERTAIN), rejectedHints) },
     error: null
   };
 }

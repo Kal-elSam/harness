@@ -14,20 +14,22 @@ import { resolveLineage, stripLineageSuffixes } from "../../intelligence/model-c
 import { readClaudeModels } from "../../observability/claude-models.js";
 import { readArtificialAnalysisModels } from "../../observability/artificial-analysis-models.js";
 import { readOpenRouterBenchmarks } from "../../observability/openrouter-benchmarks.js";
-import { EVIDENCE_SOURCE, EXISTENCE, PROBE_POLICY, normalizeEvidenceRef, normalizeModelEntry, safeId, safeIso, safeText } from "../contract.js";
+import { EVIDENCE_SOURCE, EXISTENCE, PROBE_POLICY, normalizeEvidenceRef, normalizeModelEntry, normalizeRejectedHints, safeId, safeIso, safeText } from "../contract.js";
+import { FRONTIER_CREDIT_FAMILIES, isWellFormedHintId } from "../hint-policy.js";
 
 export const PROVIDER = "claude";
 export const ADAPTER_ID = "claude-discovery";
 export const ADAPTER_VERSION = "1";
 
-// Families whose probe may bill credits or is frontier-priced. The catalog never
-// probes them; only an explicit owner consent may.
-export const FRONTIER_CREDIT_FAMILIES = Object.freeze(new Set(["fable"]));
+export { FRONTIER_CREDIT_FAMILIES };
 
-const TIER = "(opus|sonnet|fable|haiku)";
-const VERSION = "(\\d+(?:-\\d{1,2})?)";
-const FORWARD = new RegExp(`^claude-${TIER}-${VERSION}$`);
-const REORDERED = new RegExp(`^claude-${VERSION}-${TIER}$`);
+// Why a claude-looking listing slug did not become a hint candidate.
+export const HINT_REJECTION = Object.freeze({ AMBIGUOUS_GENERATION: "ambiguous_generation", UNRECOGNIZED_SHAPE: "unrecognized_shape" });
+// Both slug orders, generation tokens kept as raw digit runs so a fused or
+// multi-digit token can be told apart from a real one:
+//   family-first      claude-sonnet-4-5, claude-opus-5
+//   generation-first  claude-3-5-sonnet, claude-35-sonnet, claude-4-sonnet
+const SLUG = /^claude-(?:(opus|sonnet|fable|haiku)-(\d+(?:-\d+)*)|(\d+(?:-\d+)*)-(opus|sonnet|fable|haiku))$/;
 const DATE_SUFFIX = /-\d{8}$/;
 const SERVED_ID = /^claude-[a-z0-9.-]+$/;
 const OBSERVED_SOURCES = new Set([EVIDENCE_SOURCE.STREAM_INIT, EVIDENCE_SOURCE.MODEL_USAGE]);
@@ -43,20 +45,37 @@ const normalized = (entries) => entries.map(normalizeModelEntry).filter(Boolean)
 const probePolicyFor = (family) => (FRONTIER_CREDIT_FAMILIES.has(family) ? { probePolicy: PROBE_POLICY.OWNER_CONSENT } : {});
 
 /**
- * Canonical undated id from a listing slug, or null. Effort/reasoning suffixes,
- * a provider prefix, a `:variant` tail and a date are stripped; dots become
- * dashes. A dated id is never emitted: the date cannot be derived.
+ * Reads one listing slug. Returns null for anything that is not claude-looking
+ * (nothing to record), `{ id }` for a provably well-formed undated id, or
+ * `{ reason }` for a claude-looking slug that cannot safely become an id.
+ *
+ * Effort/reasoning suffixes, a provider prefix, a `:variant` tail and a date are
+ * stripped; dots become dashes. A generation is a one-digit major with an
+ * optional one-digit minor behind a separator (`3-5`). A digit run of two or
+ * more (`35`, `10`) is ambiguous (3.5? 35?) and is never guessed. A minor of 0
+ * is dropped (`4-0` is `4`). Every id is checked against the strict hint shape
+ * and the shared lineage parser before it leaves this function.
  */
-export function deriveHintId(raw) {
+export function interpretHintSlug(raw) {
   if (typeof raw !== "string") return null;
   let id = raw.trim().toLowerCase().replace(/^anthropic\//, "").replace(/:.*$/, "");
+  if (!id.startsWith("claude-")) return null;
   id = id.replace(DATE_SUFFIX, "").replace(/\./g, "-").replace(/-(?:non-)?reasoning$/, "");
   id = stripLineageSuffixes(id).replace(DATE_SUFFIX, "");
-  const forward = id.match(FORWARD);
-  if (forward) return `claude-${forward[1]}-${forward[2]}`;
-  const reordered = id.match(REORDERED);
-  if (reordered) return `claude-${reordered[2]}-${reordered[1]}`;
-  return null;
+  const match = id.match(SLUG);
+  if (!match) return { reason: HINT_REJECTION.UNRECOGNIZED_SHAPE };
+  const tier = match[1] ?? match[4];
+  const parts = (match[2] ?? match[3]).split("-");
+  if (parts.length <= 2 && parts.some((part) => part.length > 1)) return { reason: HINT_REJECTION.AMBIGUOUS_GENERATION };
+  if (parts.length > 2 || parts[0] === "0") return { reason: HINT_REJECTION.UNRECOGNIZED_SHAPE };
+  const generation = parts[1] && parts[1] !== "0" ? `${parts[0]}-${parts[1]}` : parts[0];
+  const derived = `claude-${tier}-${generation}`;
+  return isWellFormedHintId(derived) ? { id: derived } : { reason: HINT_REJECTION.UNRECOGNIZED_SHAPE };
+}
+
+/** Canonical undated id from a listing slug, or null. A dated id is never emitted: the date cannot be derived. */
+export function deriveHintId(raw) {
+  return interpretHintSlug(raw)?.id ?? null;
 }
 
 function hintEntry(id, ref) {
@@ -64,16 +83,26 @@ function hintEntry(id, ref) {
   return { id, family, generation, aliases: [], existence: EXISTENCE.HINT, evidenceRefs: [ref], idDerived: true, ...probePolicyFor(family) };
 }
 
-/** Hint candidates from cached Artificial Analysis models and OpenRouter rows. Evidence pointers only. */
-export function parseHintCandidates({ aa, openRouter } = {}) {
+/**
+ * Hint candidates and rejected-slug records from cached Artificial Analysis
+ * models and OpenRouter rows. Evidence pointers only. A claude-looking slug that
+ * cannot safely become an id is recorded with its reason, never guessed.
+ * @returns {{candidates: Array, rejected: Array<{source: string, slug: string, fetchedAt: string|null, reason: string}>}}
+ */
+export function parseHintSources({ aa, openRouter } = {}) {
   const byId = new Map();
+  const rejected = [];
   const add = (slug, fetchedAt, source) => {
-    const id = deriveHintId(slug);
-    if (!id) return;
+    const read = interpretHintSlug(slug);
+    if (!read) return;
+    if (!read.id) {
+      rejected.push({ source, slug, fetchedAt, reason: read.reason });
+      return;
+    }
     const ref = normalizeEvidenceRef({ source, slug, fetchedAt });
     if (!ref) return;
-    if (byId.has(id)) byId.get(id).evidenceRefs.push(ref);
-    else byId.set(id, hintEntry(id, ref));
+    if (byId.has(read.id)) byId.get(read.id).evidenceRefs.push(ref);
+    else byId.set(read.id, hintEntry(read.id, ref));
   };
   for (const model of Array.isArray(aa?.models) ? aa.models : []) {
     if (model?.creator && model.creator !== "anthropic") continue;
@@ -83,7 +112,12 @@ export function parseHintCandidates({ aa, openRouter } = {}) {
     const slug = row?.model_permaslug;
     if (typeof slug === "string" && slug.startsWith("anthropic/")) add(slug, openRouter.fetchedAt, EVIDENCE_SOURCE.OPENROUTER);
   }
-  return normalized([...byId.values()]);
+  return { candidates: normalized([...byId.values()]), rejected: normalizeRejectedHints(rejected) };
+}
+
+/** Hint candidates only (see parseHintSources for the rejected records). */
+export function parseHintCandidates(sources = {}) {
+  return parseHintSources(sources).candidates;
 }
 
 /** The documented list as catalog entries. `read` is readClaudeModels (sync); any failure yields no entries. */
@@ -181,7 +215,8 @@ async function readCaches(homeDir, deps) {
 }
 
 /**
- * Reads the three sources. Hint sources come from local caches only (injectable
+ * Reads the three sources (plus `rejectedHints`: hint slugs that were not
+ * turned into candidates, with a reason). Hint sources come from local caches only (injectable
  * readers, cache-only defaults); the documented list from `readModels`; observed
  * identities from `readObservations` (default: none; the invoke path is wired
  * elsewhere).
@@ -190,8 +225,10 @@ export async function collectClaudeSources({ homeDir, deps = {} } = {}) {
   const { aa, openRouter } = await readCaches(homeDir, deps);
   let observations = [];
   try { observations = observationsFromRows(await (deps.readObservations?.() ?? [])); } catch { observations = []; }
+  const { candidates, rejected } = parseHintSources({ aa, openRouter });
   return {
-    hint: parseHintCandidates({ aa, openRouter }),
+    hint: candidates,
+    rejectedHints: rejected,
     documented: documentedEntries(deps.readModels ?? readClaudeModels),
     observed: observedEntries(observations)
   };

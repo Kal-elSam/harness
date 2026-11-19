@@ -31,6 +31,13 @@ export const DISCOVERY_STATE = Object.freeze({
   DISCOVERED: "discovered", LISTED: "listed", ACCESS_VERIFIED: "access_verified",
   ACCESS_DENIED: "access_denied", PROBE_TIMEOUT: "probe_timeout", STALE: "stale"
 });
+// Class of a hint entry, relative to the newest documented generation of its
+// family (hint-policy.js owns the rule). Stored on hint entries as a record;
+// readers recompute it. `uncertain` is never stored on a model entry: such
+// hints are kept as `rejectedHints` records on the snapshot instead.
+export const HINT_CLASS = Object.freeze({ CURRENT: "current", LEGACY: "legacy", UNCERTAIN: "uncertain" });
+const STORED_HINT_CLASSES = new Set([HINT_CLASS.CURRENT, HINT_CLASS.LEGACY]);
+
 // A model whose probe may bill credits or is frontier-priced: the catalog never
 // probes it; only an explicit owner consent may.
 export const PROBE_POLICY = Object.freeze({ OWNER_CONSENT: "owner_consent" });
@@ -49,6 +56,8 @@ const EXISTENCE_VALUES = new Set(Object.values(EXISTENCE));
 const ACCESS_VALUES = new Set(Object.values(ACCESS));
 const MAX_TEXT = 200;
 const MAX_MODELS = 2000;
+const MAX_REJECTED_HINTS = 200;
+const REJECTION_REASON = /^[a-z][a-z_]{0,47}$/;
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/;
 const SECRET = /\b(?:sk|pk|key|tok|token|secret|api)[-_][A-Za-z0-9_-]{12,}|\bBearer\s+\S+/i;
 const SAFE_ID = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
@@ -153,6 +162,7 @@ export function normalizeModelEntry(raw) {
   const capabilities = normalizeCapabilities(raw.capabilities);
   if (capabilities) entry.capabilities = capabilities;
   if (raw.idDerived === true) entry.idDerived = true;
+  if (existence === EXISTENCE.HINT && STORED_HINT_CLASSES.has(raw.hintClass)) entry.hintClass = raw.hintClass;
   if (raw.probePolicy === PROBE_POLICY.OWNER_CONSENT) entry.probePolicy = PROBE_POLICY.OWNER_CONSENT;
   return entry;
 }
@@ -187,6 +197,24 @@ function normalizeModels(models) {
   return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
+/**
+ * Hint slugs that did not become a candidate: {source, slug, fetchedAt, reason}.
+ * Records only (never a model id): bounded, unique per source+slug, sorted.
+ */
+export function normalizeRejectedHints(raw) {
+  const byKey = new Map();
+  for (const item of Array.isArray(raw) ? raw : []) {
+    if (!item || typeof item !== "object") continue;
+    const source = safeText(item.source, 64);
+    const slug = safeText(item.slug, 160);
+    const reason = typeof item.reason === "string" && REJECTION_REASON.test(item.reason) ? item.reason : null;
+    if (!source || !slug || !reason) continue;
+    const key = `${source}\u0000${slug}`;
+    if (!byKey.has(key)) byKey.set(key, { source, slug, fetchedAt: safeIso(item.fetchedAt), reason });
+  }
+  return [...byKey.values()].sort((a, b) => a.source.localeCompare(b.source) || a.slug.localeCompare(b.slug)).slice(0, MAX_REJECTED_HINTS);
+}
+
 function normalizeVersion(value) {
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return safeText(value, 64);
@@ -211,7 +239,10 @@ export function normalizeSnapshot(raw, { verifyDigest = true } = {}) {
   const snapshot = { schema: CATALOG_SNAPSHOT_SCHEMA, provider, adapter, sourceId, fetchedAt, adapterVersion };
   const cliVersion = normalizeVersion(raw.cliVersion);
   if (cliVersion) snapshot.cliVersion = cliVersion;
-  return { ...snapshot, digest, models };
+  // Additive and optional: absent on every snapshot written before it existed, and
+  // outside the digest (the digest covers models only).
+  const rejectedHints = normalizeRejectedHints(raw.rejectedHints);
+  return { ...snapshot, digest, models, ...(rejectedHints.length ? { rejectedHints } : {}) };
 }
 
 /** Builds a snapshot from adapter output; throws on an invalid envelope. */
