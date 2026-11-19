@@ -48,12 +48,15 @@ test('entitlement changes do not re-form an unchanged provider catalog', async t
   }
 });
 
-test('empty provider catalog still triggers a re-form', async t => {
+test('empty provider catalog holds the approved team instead of re-forming it', async t => {
   const { h, state, service } = await world(t);
+  const before = await readProjectStrategy(h.home, h.root);
   state.claudeModels = [];
   const result = await service.refreshRoutingInputs({ cwd: h.root });
   assert.equal(result.reformError, undefined);
-  const entries = (await readTeamReform(h.home, h.root)).entries;
-  assert.equal(entries.length, 1);
-  assert.deepEqual(entries[0].reasons.map(({ kind, provider }) => [kind, provider]), [['provider_lost', 'claude']]);
+  assert.equal(result.reformHeld?.wouldReform, true);
+  assert.equal(result.reformHeld?.reason, 'catalog_unavailable');
+  assert.equal(result.catalogUnavailable?.[0]?.provider, 'claude');
+  assert.equal((await readTeamReform(h.home, h.root)).entries.length, 0);
+  assert.deepEqual(await readProjectStrategy(h.home, h.root), before);
 });

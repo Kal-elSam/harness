@@ -1,5 +1,6 @@
 import { createProviderConnections } from '../provider-connections/service.js';
 import { PROVIDER_IDS } from '../provider-connections/allowlist.js';
+import { EVIDENCE_STATES } from '../provider-connections/evidence.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveTeamProviders, resolveTeamProvidersWithSource, saveGlobalTeamProviders, KNOWN_TEAM_PROVIDER_IDS } from '../profile.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
@@ -14,6 +15,14 @@ function inventoryRow(provider, teamProviders) {
     .filter(model => model.scope !== 'pool' && typeof model.modelId === 'string' && model.modelId.trim())
     .map(model => model.modelId);
   const models = ids.length ? [...new Set(ids)] : 'unknown';
+  // Additive: the evidence state (allowed | denied | probe_timeout | never_tested) of the models that carry one.
+  // `models` keeps the routing view; a probe timeout is neither denied nor never tested.
+  const modelEvidence = [];
+  for (const model of provider.modelAccess?.models ?? []) {
+    if (model.scope === 'pool' || typeof model.modelId !== 'string' || !model.modelId.trim()) continue;
+    if (!EVIDENCE_STATES.includes(model.evidence)) continue;
+    if (!modelEvidence.some(entry => entry.modelId === model.modelId)) modelEvidence.push({ modelId: model.modelId, evidence: model.evidence });
+  }
   const quota = provider.quota;
   const remainingPercent = Number.isFinite(quota?.remainingPercent) ? quota.remainingPercent : 'unknown';
   const reason = !configured ? 'not_configured'
@@ -23,7 +32,8 @@ function inventoryRow(provider, teamProviders) {
         : quota?.state !== 'available' ? 'no_quota_data'
           : models === 'unknown' ? 'catalog_unknown' : null;
   return { providerId: provider.providerId, configured, installed, authenticated, models,
-    remainingPercent, available: reason === null, ...(reason ? { reason } : {}) };
+    remainingPercent, available: reason === null, ...(reason ? { reason } : {}),
+    ...(modelEvidence.length ? { modelEvidence } : {}) };
 }
 
 /** --enable ID / --disable ID: update the global profile's teamProviders and print the result. */
@@ -67,7 +77,7 @@ export async function runTeamProvidersCli(options = {}, deps = {}) {
   const log = deps.log ?? console.log;
   if (options.json) log(JSON.stringify(result));
   else for (const row of result.providers) {
-    log(`${row.providerId} configured=${row.configured} installed=${row.installed} authenticated=${row.authenticated} models=${Array.isArray(row.models) ? row.models.join(',') : row.models} quota=${row.remainingPercent === 'unknown' ? 'unknown' : `${row.remainingPercent}%`} available=${row.available}${row.reason ? ` reason=${row.reason}` : ''}`);
+    log(`${row.providerId} configured=${row.configured} installed=${row.installed} authenticated=${row.authenticated} models=${Array.isArray(row.models) ? row.models.join(',') : row.models} quota=${row.remainingPercent === 'unknown' ? 'unknown' : `${row.remainingPercent}%`} available=${row.available}${row.reason ? ` reason=${row.reason}` : ''}${row.modelEvidence ? ` evidence=${row.modelEvidence.map(entry => `${entry.modelId}:${entry.evidence}`).join(',')}` : ''}`);
   }
   return result;
 }

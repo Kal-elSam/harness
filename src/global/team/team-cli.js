@@ -436,9 +436,11 @@ async function runVerifyAccessCli(options, deps) {
     const lines = [`Model access (${options.refresh ? 'refreshed' : 'cached; account identity not rechecked'})`];
     for (const provider of result.providers) {
       const count = status => provider.models.filter(model => model.status === status).length;
-      lines.push(`${provider.providerId}: ${count('allowed')} allowed, ${count('denied')} rejected, ${count('unverified')} unverified${provider.error ? `; ${provider.error}` : ''}`);
+      // A probe timeout is a technical result, still counted as unverified (never access); shown apart from never tested and denied.
+      const timedOut = provider.models.filter(model => model.evidence === 'probe_timeout').length;
+      lines.push(`${provider.providerId}: ${count('allowed')} allowed, ${count('denied')} rejected, ${count('unverified')} unverified${timedOut ? ` (${timedOut} probe_timeout)` : ''}${provider.error ? `; ${provider.error}` : ''}`);
       for (const model of provider.models) {
-        lines.push(`  ${model.modelId}: ${model.status}; age ${model.age ?? 'unknown'}; ${model.reason}${model.cause ? ` (cause: ${model.cause})` : ''}`);
+        lines.push(`  ${model.modelId}: ${model.status}${model.evidence === 'probe_timeout' ? ' (probe_timeout)' : ''}; age ${model.age ?? 'unknown'}; ${model.reason}${model.cause ? ` (cause: ${model.cause})` : ''}`);
       }
     }
     log(options.json ? JSON.stringify(result) : lines.join('\n'));

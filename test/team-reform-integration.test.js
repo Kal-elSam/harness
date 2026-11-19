@@ -129,22 +129,36 @@ test('a transient Codex catalog failure keeps the last good catalog and does not
   assert.ok(strategy.projectTeam.some(entry => entry.model?.adapterId === 'codex'), 'codex stays assigned');
 });
 
-test('a Codex catalog failure without a recent good read still reports the provider lost', async t => {
+test('a Codex catalog failure without a recent good read reports the unavailable catalog and holds the approved team', async t => {
   const { h, state, service } = await world(t);
+  const before = await readProjectStrategy(h.home, h.root);
   state.codexCatalog = { status: 'unknown', models: [], error: 'codex app-server timeout' };
   const result = await service.refreshRoutingInputs({ cwd: h.root });
-  assert.equal(result.reform?.reasons.find(r => r.provider === 'codex')?.reason, 'catalog_unknown');
+  assert.equal(result.reformError, undefined);
+  assert.equal(result.reform ?? null, null);
+  assert.equal(result.reformHeld?.wouldReform, true);
+  assert.equal(result.catalogUnavailable?.[0]?.provider, 'codex');
+  assert.equal(result.catalogUnavailable?.[0]?.reason, 'catalog_read_failed');
+  assert.equal((await readTeamReform(h.home, h.root)).entries.length, 0);
+  assert.deepEqual(await readProjectStrategy(h.home, h.root), before);
 });
 
-test('a last good Codex catalog older than a day no longer stands in for a failed read', async t => {
+test('a last good Codex catalog older than a day no longer stands in for a failed read, and the team is still held', async t => {
   const { h, state, service } = await world(t);
   await service.refreshRoutingInputs({ cwd: h.root });
+  const before = await readProjectStrategy(h.home, h.root);
   const path = harnessHomePaths(h.home).codexModelsLastGoodPath;
   const saved = JSON.parse(await readFile(path, 'utf8'));
   await writeFile(path, JSON.stringify({ ...saved, savedAt: Date.now() - 25 * 60 * 60_000 }));
   state.codexCatalog = { status: 'unknown', models: [], error: 'codex app-server timeout' };
   const result = await service.refreshRoutingInputs({ cwd: h.root });
-  assert.equal(result.reform?.reasons.find(r => r.provider === 'codex')?.reason, 'catalog_unknown');
+  assert.equal(result.reformError, undefined);
+  assert.equal(result.reform ?? null, null);
+  assert.equal(result.reformHeld?.wouldReform, true);
+  assert.equal(result.catalogUnavailable?.[0]?.provider, 'codex');
+  assert.equal(result.catalogUnavailable?.[0]?.reason, 'catalog_read_failed');
+  assert.equal((await readTeamReform(h.home, h.root)).entries.length, 0);
+  assert.deepEqual(await readProjectStrategy(h.home, h.root), before);
 });
 
 // S15 / risk item 2: the routing cache holds no evidence records and no account label (the evidence file is the only store).

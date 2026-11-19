@@ -16,6 +16,11 @@ export const ENTITLEMENT = Object.freeze({
   NOT_APPLICABLE: "not_applicable"
 });
 
+// Persisted status of a probe that timed out on every attempt. A technical
+// result, never a verdict: it is not allowed, not denied, and not "never tested".
+// Resolved views keep `status: "unverified"` so every gate keeps failing closed.
+export const PROBE_TIMEOUT = "probe_timeout";
+
 // Explicit denials only. A bare 429 is a TEMPORARY limit, not a permission
 // denial (see classifyClaudeEntitlementResponse).
 const DENIED_ERROR_CODES = new Set(["credits_required"]);
@@ -101,13 +106,15 @@ function probeArgv(modelId) {
 }
 
 // Why a result is UNVERIFIED: timeout | spawn | exit | parse | api | skipped.
-// Informational only — it is never stored as access evidence.
-function unverifiedResult(modelId, reason = null, cause = "api") {
+// Only `timeout` is persisted (as a distinct technical status, see PROBE_TIMEOUT);
+// no cause is ever stored as access evidence.
+function unverifiedResult(modelId, reason = null, cause = "api", extra = {}) {
   return {
     modelId,
     status: ENTITLEMENT.UNVERIFIED,
     reason: reason == null ? null : String(reason),
     cause,
+    ...extra,
     probedAt: new Date().toISOString()
   };
 }
@@ -153,7 +160,9 @@ export async function probeClaudeModelEntitlement({
   return unverifiedResult(
     modelId,
     `claude entitlement probe was inconclusive after ${MAX_ATTEMPTS} attempts (timed out after ${timeoutMs}ms each)`,
-    "timeout"
+    "timeout",
+    // Structured facts the entitlement store persists for a timeout (no text, no output).
+    { attempts: MAX_ATTEMPTS, timeoutMs }
   );
 }
 

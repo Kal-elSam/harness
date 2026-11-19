@@ -27,12 +27,24 @@ re-forms the active team without approval and activates it:
 
 - a catalog role is activated or deactivated (for example a git remote appears);
 - `teamProviders` changed;
-- a configured provider lost its install, login or model catalog.
+- a configured provider lost its install or login.
 
 Quota changes (limited windows, remaining percent, resets) never re-form.
 The first formation still needs your approval, and a draft is never touched.
 Your per-role overrides are carried over unless their provider left the team.
 If the rebuilt team has no usable model, the previous team keeps serving.
+
+An empty, failed or timed-out provider catalog read is not a structural change.
+When a team provider the team was formed with has no catalog model, the refresh
+holds the approved team unchanged: the result carries `catalogUnavailable`
+(`provider`, `reason` `catalog_empty` or `catalog_read_failed`, `at`) and
+`reformHeld` (`reason: "catalog_unavailable"`, `wouldReform`, and the `reasons` a
+re-form would have recorded). Nothing is written to `team-reform.json` and the
+strategy file stays byte-identical. While a catalog is unavailable, every re-form
+is held, including one a role change would cause; the held reasons show it. Only
+the explicit path changes the team: `kairo team rebuild` and your approval.
+A provider lost to install or login, and a role change with healthy catalogs,
+still re-form as described above.
 
 ## Where it is recorded
 

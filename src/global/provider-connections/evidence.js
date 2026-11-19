@@ -42,6 +42,20 @@ export const MODEL_ACCESS_STATES = Object.freeze([
   "allowed", "denied", "unverified", "catalogued", "rate_limited", "limited"
 ]);
 
+// ADDITIVE evidence vocabulary (modelAccess.models[].evidence): what the cached probes say, apart from the routing
+// state. `probe_timeout` is a technical result (the probe never concluded): it is not denied, not never_tested and
+// it never grants access, so its routing state stays "unverified". Closed list, no free text.
+export const EVIDENCE_STATES = Object.freeze(["allowed", "denied", "probe_timeout", "never_tested"]);
+
+function evidenceOf(raw, state) {
+  if (raw?.scope === "pool") return null;
+  if (state === "allowed" || state === "denied") return state;
+  if (raw?.status !== "unverified" || raw?.limit === "temporary") return null;
+  if (raw?.evidenceState === "probe_timeout") return "probe_timeout";
+  if (raw?.evidenceState === "never_tested" || raw?.catalogued === true) return "never_tested";
+  return null;
+}
+
 const SAFE_REASON = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 function stateOf(raw) {
@@ -57,7 +71,7 @@ function stateOf(raw) {
 /**
  * Normalize raw evidence from an injected/default reader into the optional
  * per-model array `modelAccess.models`: {modelId, label, state, reusable?, retryAfterMs?,
- * reason?, scope?}. Entries without a model id are dropped (they cannot be
+ * reason?, scope?, evidence?}. Entries without a model id are dropped (they cannot be
  * keyed); free-text reasons are dropped (only short codes are exposed).
  * @param {unknown} evidence one entry or an array of raw entries
  */
@@ -69,6 +83,8 @@ export function normalizeModelAccess(evidence) {
     const state = stateOf(raw);
     const row = { modelId: raw.modelId, label: typeof raw.label === "string" && raw.label ? raw.label : raw.modelId, state };
     if (state === "allowed") row.reusable = true;
+    const evidence = evidenceOf(raw, state);
+    if (evidence) row.evidence = evidence;
     if (state === "rate_limited" && Number.isFinite(raw.retryAfterMs)) row.retryAfterMs = raw.retryAfterMs;
     if (typeof raw.reason === "string" && SAFE_REASON.test(raw.reason)) row.reason = raw.reason;
     if (raw.scope === "pool") row.scope = "pool";

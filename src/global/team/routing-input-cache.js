@@ -398,6 +398,11 @@ export async function runTeamRouteCli(options, deps = {}) {
     if (options.json) log(JSON.stringify(pending && result && typeof result === 'object' ? { ...result, reform: pending } : result));
     else {
       if (pending) log(reformNoticeLine(pending));
+      // An unavailable catalog never re-forms the approved team: say so and what would have changed.
+      for (const entry of result?.catalogUnavailable ?? []) {
+        const kinds = [...new Set((result.reformHeld?.reasons ?? []).map(reason => reason.kind))].join(', ');
+        log(`${entry.provider} catalog unavailable (${entry.reason}); approved team unchanged${kinds ? ` (a re-form would have applied: ${kinds})` : ''}. Run kairo team rebuild to review a re-form.`);
+      }
       log(result.why ?? 'Routing inputs refreshed.');
       if (pending) await markReformAnnounced(homeDir, projectRoot, pending);
     }

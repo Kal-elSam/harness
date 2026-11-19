@@ -482,6 +482,22 @@ with a rejected model; missing evidence or a failed auth/catalog/entitlement pro
 exits nonzero and identifies the failure. A refresh failure is never masked by an
 older successful cache entry in the command's output. Other providers are not checked.
 
+A Claude probe that times out on every attempt (two attempts) is stored as a distinct
+technical result, `probe_timeout`, in the same entitlement file (with `probedAt`,
+`attempts`, `timeoutMs` and `cause: "timeout"`; no prompt or output text). It is
+not a denial and it grants no access: the model stays `unverified` and is not
+routable, exactly like an untested model. Each `--json` model row carries an
+additive `evidence` field: `allowed`, `denied`, `probe_timeout`, `temporary_limit`,
+`expired` or `never_tested`; a timeout row also carries `probe` (`outcome`,
+`probedAt`, `attempts`, `timeoutMs`). Text output marks it `unverified (probe_timeout)`
+and adds `(N probe_timeout)` to the provider's counts. A timeout never replaces
+`allowed` or `denied` evidence that is still within its seven days: it is recorded beside it
+as `lastProbe`, and the access status stays. A later allowed or denied probe overwrites
+a timeout. A timeout expires after 30 minutes (until then an implicit sweep does not
+re-probe the model); afterwards the model reads as `never_tested`, with the timeout
+kept as `lastProbe`, and a re-probe is permitted. Files written before this status
+load unchanged.
+
 ```bash
 kairo team route --refresh --cwd /path/to/project --json
 kairo team route --role Builder --cwd /path/to/project --json
@@ -496,6 +512,19 @@ without effort support (and unrouted decisions) carry no effort. Generated Claud
 agents hardcode no model or effort; they follow this route, and the host default
 model applies only when no route exists. Role IDs are case-sensitive. `--cwd PATH` defaults to the
 current directory; `--json` emits machine-readable output. No model is launched.
+
+`team route --refresh` never changes the approved team because a provider catalog
+read came back empty, failed or timed out. When a team provider the team was formed
+with has no catalog model, the refresh keeps the approved team, marks the provider
+as `unavailable` in the routing-input state (`catalogAvailability`: `state`, `reason`
+`catalog_empty` or `catalog_read_failed`, `at`; present only while a catalog is
+unavailable) and reports `catalogUnavailable` plus `reformHeld` (`reason:
+"catalog_unavailable"`, `wouldReform`, and the `reasons` the re-form would have
+recorded). Text output prints one line per provider and the plain refresh line.
+While the catalog is unavailable every re-form is held, including one a role change
+would cause. A team change then needs the explicit path (`kairo team rebuild` and
+approval). A provider lost to installation or login, and a role change with healthy
+catalogs, keep their previous behavior.
 
 ### Per-task admission (inactive by default)
 
@@ -774,6 +803,19 @@ column only when a pending row carries identity.
 finished time (`at`). With `--json`, it returns an array of outcome records,
 including `agent`, `modelId`, and `at`; an empty list is `[]`. Do not combine
 `--pending` with `--agent`, `--result`, `--retry`, or `--execution-id`. Both forms accept `--cwd PATH`.
+
+`kairo team exec` records the Codex thread id (`thread.started.thread_id`) and
+the Codex CLI version on the `exec` column of the outcome row as `exec.sessionRef`
+(`threadId`, `threadIdState` `captured|conflict|invalid`, `providerCliVersion`,
+`providerCliVersionSource` `probe`). It is captured from the child's output for
+every Codex execution, also when the run ends in a timeout, a signal or a
+nonzero exit, and is absent when the child printed no `thread.started`. A
+non-UUID id is recorded as `invalid` without its raw value, and two differing ids
+as `conflict`. The link is traceability only: it never confirms the model that
+served the call, and the CLI version is the Codex version from `codex --version`,
+not the Kairo version. It is private: `team verdict --pending` and every default
+reader and output omit it. Only `kairo team verdict --pending --show-session`
+shows it (a `Session` column, or `exec.sessionRef` with `--json`).
 
 `--execution-id ID` (optional) selects the pending outcome whose own row carries
 that execution id, instead of the latest pending outcome of the agent. An unknown
