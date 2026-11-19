@@ -11,6 +11,7 @@ import { exhaustionState } from "./launch-gate.js";
 import { evaluateReviewAdmission } from "./task-governance.js";
 import { validateLaunchDirective, DECLARABLE_ROWS } from "./launch-decision.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
+import { refreshCatalogForRouting } from "../catalog/routing-refresh.js";
 import { createRoleAptitudeEvidenceStore } from "../intelligence/role-aptitude-evidence.js";
 import { createProviderConnections } from "../provider-connections/service.js";
 import { PROVIDER_IDS } from "../provider-connections/allowlist.js";
@@ -1699,6 +1700,12 @@ export function createConversationService(deps = {}) {
       const snap = await this.snapshot({ cwd: projectRoot });
       if (snap.routingInputCacheError) throw new Error(snap.routingInputCacheError);
       if (!enableProviderProbes) throw new Error("Routing refresh requires model intelligence probes.");
+      // Offline catalog snapshot + diff + pending notice. It writes only under the catalog directory and can
+      // never fail, alter or re-form routing: a failure is recorded as a reason code and the refresh continues.
+      const catalogRefresh = await refreshCatalogForRouting({
+        homeDir, now, entitlement: snap.modelIntelligence?.claudeEntitlement, readModels: readClaudeModelsImpl,
+        deps: { ...(deps.catalogRefreshDeps ?? {}), ...(deps.refreshClaudeCatalog ? { refresh: deps.refreshClaudeCatalog } : {}) }
+      });
       // A structural change (role set, teamProviders, a provider's install/login) re-forms
       // the active team here, without approval. Quota never does, and neither does an
       // unavailable catalog (empty read, failure, timeout): that holds the re-form and
@@ -1720,9 +1727,10 @@ export function createConversationService(deps = {}) {
         // The routing cache is bound to the approval: write it again for the re-formed team.
         const refreshed = await this.snapshot({ cwd: projectRoot });
         if (refreshed.routingInputCacheError) throw new Error(refreshed.routingInputCacheError);
-        return { refreshed: true, approvedAt: refreshed.projectStrategy.approvedAt, reform };
+        return { refreshed: true, approvedAt: refreshed.projectStrategy.approvedAt, reform, ...(catalogRefresh ? { catalogRefresh } : {}) };
       }
       return { refreshed: true, approvedAt: snap.projectStrategy.approvedAt, ...(reformError ? { reformError } : {}),
+        ...(catalogRefresh ? { catalogRefresh } : {}),
         ...(held ? { catalogUnavailable: held.catalogUnavailable,
           reformHeld: { reason: held.reason, wouldReform: held.wouldReform, ...(held.reasons ? { reasons: held.reasons } : {}) } } : {}) };
     },

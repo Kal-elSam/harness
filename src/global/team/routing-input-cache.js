@@ -30,6 +30,7 @@ import { evaluateReviewAdmission } from './task-governance.js';
 import { declaresAdmission, readAdmissionContract, readEffectiveActivation } from './admission-contract.js';
 import { decideLaunchDirective } from './launch-decision.js';
 import { refreshReviewerSnapshot } from './reviewer-snapshot.js';
+import { catalogNoticeLine, readCatalogNotice } from '../catalog/report.js';
 
 export const ROUTING_INPUT_CACHE_SCHEMA = 'kairo.routing-input-cache/v2';
 export const ROUTING_INPUT_CACHE_TTL_MS = 30 * 60_000;
@@ -395,9 +396,15 @@ export async function runTeamRouteCli(options, deps = {}) {
       projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
       pending = unannouncedReform(await readTeamReform(homeDir, projectRoot));
     } catch { /* the notice is informational */ }
-    if (options.json) log(JSON.stringify(pending && result && typeof result === 'object' ? { ...result, reform: pending } : result));
-    else {
+    // A pending catalog re-evaluation notice (refresh only): one line, or an additive JSON field. Read-only; approved teams are never modified.
+    const catalogNotice = options.refresh ? await readCatalogNotice(homeDir) : null;
+    if (options.json) {
+      const extra = { ...(pending ? { reform: pending } : {}), ...(catalogNotice ? { catalogReevaluation: catalogNotice } : {}) };
+      log(JSON.stringify(Object.keys(extra).length && result && typeof result === 'object' ? { ...result, ...extra } : result));
+    } else {
       if (pending) log(reformNoticeLine(pending));
+      if (catalogNotice) log(catalogNoticeLine(catalogNotice));
+      if (result?.catalogRefresh?.state === 'failed') log(`Model catalog refresh failed (${result.catalogRefresh.reason}); routing inputs were refreshed and the approved team is unchanged.`);
       // An unavailable catalog never re-forms the approved team: say so and what would have changed.
       for (const entry of result?.catalogUnavailable ?? []) {
         const kinds = [...new Set((result.reformHeld?.reasons ?? []).map(reason => reason.kind))].join(', ');

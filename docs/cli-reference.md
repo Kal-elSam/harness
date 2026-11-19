@@ -526,6 +526,33 @@ would cause. A team change then needs the explicit path (`kairo team rebuild` an
 approval). A provider lost to installation or login, and a role change with healthy
 catalogs, keep their previous behavior.
 
+### Common model catalog
+
+```bash
+kairo team catalog [--json] [--provider claude]
+```
+
+`team route --refresh` also records one offline snapshot of the common model catalog
+(`~/.harness/catalog/claude/`: cache-only discovery from the static list, cached public
+listings and the entitlement store; no network, no probe). When discovery changes (a new
+model, an access change, a removal, a newer generation) it leaves a pending
+re-evaluation notice. The approved team and the routing inputs are never modified, a
+discovered model is never promoted, and a failed catalog refresh never fails or alters
+the routing refresh (the result then carries `catalogRefresh` with `state: "failed"` and a
+reason code). While a notice is pending, text output of `team route --refresh` adds one
+line (`Model catalog changed (claude): ...`) and the JSON gains `catalogReevaluation`
+(`pending`, `provider`, `changeCount`, `firstDetectedAt`, `updatedAt`, `added`, `removed`,
+`accessChanged`, `newerGenerationDetected`); without a notice the output is unchanged.
+
+`team catalog` is read-only. It prints launchable models, models listed but not
+launchable (access not verified), and candidates (hints: discovered, not routable), each
+with `existence`, `access`, `discoveryState` and `probePolicy` when set, then the last
+recorded diff and whether a re-evaluation notice is pending. `--json` emits `provider`,
+`snapshot`, `models`, `candidates`, `lastChange` and `pendingReevaluation`. Only the
+`claude` provider exists. A hint-only id appears under `candidates`, never in
+`team providers` or in routing. There is no command to clear a notice. Design
+notes live in the repository's `docs/catalog.md`.
+
 ### Per-task admission (inactive by default)
 
 ```bash

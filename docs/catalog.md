@@ -91,8 +91,16 @@ Three offline sources, read from local caches or injected readers (cache-only de
 
 `refreshClaudeCatalog` (`refresh.js`) runs one offline refresh and writes only under the catalog directory. `readClaudeCatalog` (`adapters/claude-compat.js`) returns `{models, candidates, snapshot}`: `models` holds documented and observed ids, `candidates` holds hint-only ids, so a consumer of the model list never launches or shows a hint-only id. `readClaudeModels()` is unchanged.
 
+## Integration
+
+- **Refresh.** `service.refreshRoutingInputs` (behind `kairo team route --refresh`) calls `refreshCatalogForRouting` (`routing-refresh.js`) right after the routing snapshot is read. It writes only under the catalog directory. Any error is caught: the result then carries `catalogRefresh: {state: "failed", reason}` (a reason code, never a message) and the routing refresh continues unchanged. A recorded change adds `catalogRefresh: {state: "written", changed: true, digest}`. A clean or baseline refresh, and an unreadable documented list (`no_documented_models`), add nothing, so the result keeps its previous shape.
+- **Access mapping** (`entitlement-map.js`). The resolved entitlement view (C0) becomes the injected `accessMap`: `allowed` -> `allowed`, `denied` -> `denied`, `unverified` with `evidenceState: probe_timeout` -> `probe_timeout`. Never-tested, expired and temporary-limit states are left out (they read as `unverified`); evidence without a usable time is not mapped. `stale` is only ever derived by the TTL. The mapper imports the store's vocabulary constants and nothing else.
+- **Notice.** While `pending-reevaluation.json` exists, `team route --refresh` prints one `Model catalog changed (claude): ...; approved teams unchanged. Run kairo team catalog to review.` line and the JSON adds `catalogReevaluation`. `kairo team route` without `--refresh`, `team providers` and every other command are unchanged. There is no command that clears the notice: `clearPendingReevaluation()` stays an explicit API.
+- **Read command.** `kairo team catalog [--json] [--provider claude]` (`report.js`, `catalog-cli.js`) prints the merged view: launchable models, models listed but not launchable, hint candidates (discovered, not routable), per-model `existence`, `access`, `discoveryState` and `probePolicy`, the last diff and the pending notice. Read-only: no refresh, probe, fetch or write.
+- **Not wired into routing.** Hint candidates reach no routing candidate catalog, router pool or `team providers` row. `readClaudeModels()` consumers are untouched.
+
 ## Deferred
 
-- Wiring `refreshClaudeCatalog` / `readClaudeCatalog` into `team/service.js`, `routing-input-cache.js` and `team-cli.js` (after the C0 entitlement writer lands), including the entitlement-to-catalog access mapping.
+- Feeding hint candidates into routing: `buildCompleteCandidateCatalog` (`model-candidate-catalog.js`) would have to take the catalog view's candidates as its `newerGenerationKnown` input (and keep them non-routable until qualified), which needs an explicit qualification and approval path first.
 - Feeding real runs into the observed parser (C2 owns the invoke path).
 - Adapters for Codex, OpenCode and Cursor.
