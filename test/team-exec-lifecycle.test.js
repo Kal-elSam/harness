@@ -222,12 +222,12 @@ const THREAD = '0196a4c2-7b1e-7c3a-9d2f-4e5a6b7c8d9e';
 const jsonl = (...events) => events.map(event => JSON.stringify(event) + '\n').join('');
 const started = id => ({ type: 'thread.started', thread_id: id });
 /** A fake codex child (no process, no provider): writes stdout, then exits with `code`, or stays alive until it is killed. */
-function codexSpawn({ stdout = '', code = 0, hang = false } = {}) {
+function codexSpawn({ stdout = '', stderr = '', code = 0, hang = false } = {}) {
   return () => {
     const child = new EventEmitter();
     child.stdout = new PassThrough(); child.stderr = new PassThrough();
     child.kill = () => queueMicrotask(() => child.emit('close', null, 'SIGTERM'));
-    queueMicrotask(() => { child.stdout.write(stdout); if (!hang) { child.stdout.end(); child.emit('close', code, null); } });
+    queueMicrotask(() => { for (const chunk of [].concat(stderr)) if (chunk) child.stderr.write(chunk); child.stdout.write(stdout); if (!hang) { child.stdout.end(); child.emit('close', code, null); } });
     return child;
   };
 }
@@ -343,4 +343,47 @@ test('--show-session is accepted only on `team verdict --pending` and reaches th
   assert.equal(parseArgs(['team', 'verdict', '--pending', '--show-session']).options.showSession, true);
   assert.notEqual(parseArgs(['team', 'verdict', '--pending']).options.showSession, true);
   assert.throws(() => parseArgs(['team', 'exec', '--provider', 'pi', '--model', 'm', '--show-session']), /show-session/);
+});
+
+// ---- the thread id never reaches a normal output; only the private sessionRef (--show-session) keeps it ----
+test('a codex child without an agent_message: the raw fallback drops the thread id lines, keeps the other lines, and the sessionRef is still persisted', async t => {
+  const f = await setup(t);
+  const keep = [{ type: 'turn.started' }, { type: 'item.completed', item: { type: 'reasoning', text: 'thinking' } }, { type: 'turn.completed' }];
+  const lines = [started(THREAD), keep[0], { type: 'unknown', payload: { thread_id: THREAD } }, { thread_id: THREAD, type: 'other' }, keep[1], keep[2]];
+  assert.equal(await runCodex(f, { spawnOptions: { stdout: jsonl(...lines) } }), 0);
+  const text = [...f.output, ...f.errors].join('');
+  assert.equal(text.includes(THREAD), false, 'no normal output carries the thread id');
+  assert.equal(text.includes('thread_id'), false);
+  assert.equal(f.output.join(''), jsonl(...keep));
+  assert.equal((await sessionOf(f)).exec.sessionRef.threadId, THREAD, 'the private sessionRef is unchanged');
+  assert.equal(JSON.stringify((await f.ledger()).filter(r => r.source === 'launch')).includes(THREAD), false);
+});
+
+test('the raw fallback passes non-JSON and invalid JSON lines through unchanged', async t => {
+  const f = await setup(t);
+  const stdout = `plain line\n{not json thread_id\n${jsonl(started(THREAD))}{"type":"turn.completed"}\ntrailing without newline`;
+  assert.equal(await runCodex(f, { spawnOptions: { stdout } }), 0);
+  assert.equal(f.output.join(''), 'plain line\n{not json thread_id\n{"type":"turn.completed"}\ntrailing without newline');
+});
+
+test('a codex child stderr never echoes a thread id line, split across chunks or not; other stderr lines are kept', async t => {
+  const f = await setup(t);
+  const line = JSON.stringify(started(THREAD));
+  const stderr = ['warn one\n', line.slice(0, 20), `${line.slice(20)}\nwarn `, 'two\n', 'tail no newline'];
+  assert.equal(await runCodex(f, { spawnOptions: { stdout: 'answer\n', stderr } }), 0);
+  assert.equal(f.errors.join(''), 'warn one\nwarn two\ntail no newline');
+});
+
+test('a non-codex child output is byte-identical, thread.started lines included', async t => {
+  const f = await setup(t);
+  const stdout = jsonl(started(THREAD), { type: 'turn.completed' });
+  assert.equal(await runCodex(f, { spawnOptions: { stdout }, options: { provider: 'pi' } }), 0);
+  assert.equal(f.output.join(''), stdout);
+  assert.equal(Object.hasOwn((await sessionOf(f)).exec, 'sessionRef'), false);
+});
+
+test('the agent_message path is unchanged: only the message is printed', async t => {
+  const f = await setup(t);
+  assert.equal(await runCodex(f, { spawnOptions: { stdout: jsonl(started(THREAD), { type: 'item.completed', item: { type: 'agent_message', text: 'final' } }) } }), 0);
+  assert.equal(f.output.join(''), 'final\n');
 });

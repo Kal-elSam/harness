@@ -496,7 +496,8 @@ test('R2b a stalled evidence read times out as evidence-timeout and preserves ex
   const started = Date.now();
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', verifyProvider: true }, stalled), 7);
   assert.ok(Date.now() - started < 3000);
-  assert.equal(f.output.join(''), `answer\n${EVIDENCE_STDOUT}`);
+  // The raw fallback keeps every line except the one carrying the (private) thread id.
+  assert.equal(f.output.join(''), `answer\n${JSON.stringify({ type: 'turn.completed' })}\n`);
   const [row] = await readTrace(f);
   assert.ok(row.providerEvidence.reasons.includes('evidence-timeout'));
   assert.equal(row.providerEvidence.providerVerified, false);

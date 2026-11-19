@@ -855,6 +855,7 @@ served the call, and the CLI version is the Codex version from `codex --version`
 not the Kairo version. It is private: `team verdict --pending` and every default
 reader and output omit it. Only `kairo team verdict --pending --show-session`
 shows it (a `Session` column, or `exec.sessionRef` with `--json`).
+`team exec` never prints the thread id: for a Codex child, lines carrying it (`thread.started`, or a `thread_id` key) are dropped from the raw stdout fallback and from relayed stderr.
 
 `--execution-id ID` (optional) selects the pending outcome whose own row carries
 that execution id, instead of the latest pending outcome of the agent. An unknown

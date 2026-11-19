@@ -89,6 +89,42 @@ export function lastCodexAgentMessage(stdout) {
   return last;
 }
 
+/** True for a Codex JSONL event that carries the provider thread id: `thread.started`, or a top-level or `payload` `thread_id` key. */
+function isCodexThreadLine(line) {
+  if (!line.includes('thread')) return false;
+  let event;
+  try { event = JSON.parse(line); } catch { return false; }
+  if (!event || typeof event !== 'object' || Array.isArray(event)) return false;
+  return event.type === 'thread.started' || Object.hasOwn(event, 'thread_id')
+    || (event.payload && typeof event.payload === 'object' && Object.hasOwn(event.payload, 'thread_id'));
+}
+
+/**
+ * Codex JSONL text for a normal output: every line that carries the thread id is dropped, all other lines (non-JSON included) are kept as is.
+ * The id stays reachable only through the private exec.sessionRef (kairo team verdict --pending --show-session).
+ */
+export function withoutCodexThreadLines(text) {
+  return String(text).split('\n').filter(line => !isCodexThreadLine(line)).join('\n');
+}
+
+/** Line-buffered stderr writer for a codex child: lines carrying the thread id are dropped; any other provider is passed through unchanged. */
+function createStderrRelay(provider, write) {
+  if (provider !== 'codex') return { push: chunk => write(chunk), flush: () => {} };
+  let pending = '';
+  return {
+    push(chunk) {
+      pending += String(chunk);
+      const cut = pending.lastIndexOf('\n');
+      if (cut < 0) return;
+      const complete = pending.slice(0, cut + 1);
+      pending = pending.slice(cut + 1);
+      const kept = withoutCodexThreadLines(complete);
+      if (kept) write(kept);
+    },
+    flush() { const rest = withoutCodexThreadLines(pending); pending = ''; if (rest) write(rest); },
+  };
+}
+
 /** Match provider diagnostics, never assistant/task prose that quotes an error. */
 function capacityFailure(result, provider) {
   if (result.code === 0 || !['codex', 'claude'].includes(provider)) return null;
@@ -346,16 +382,17 @@ export async function runTeamExecCli(options, deps = {}) {
       }
       launchAttempted = true;
       startedAt = Date.now();
+      const stderrRelay = createStderrRelay(options.provider, chunk => stderr.write(chunk));
       try {
         childResult = await superviseChild({ spawn: deps.spawn ?? spawn, provider: adapter.id, command: launch.command, args: launch.args,
           spawnOptions: { cwd: launch.cwd, env: launch.env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] }, timeoutMs, graceMs: killGraceMs, signals: deps.signals ?? process,
           // Codex emits raw JSONL; buffer it and return the final assistant message instead.
-          onStdout: chunk => { if (options.provider !== 'codex') (deps.stdout ?? process.stdout).write(chunk); }, onStderr: chunk => stderr.write(chunk) });
+          onStdout: chunk => { if (options.provider !== 'codex') (deps.stdout ?? process.stdout).write(chunk); }, onStderr: chunk => stderrRelay.push(chunk) });
       } catch (error) {
         // The launch boundary refused the provider environment: nothing was spawned, so this is a launch error, not a provider error.
         if (error?.name === 'ProviderEnvPolicyError') launchAttempted = false;
         throw error;
-      }
+      } finally { stderrRelay.flush(); }
       launchAttempted = false;
       if (childResult.providerSession) {
         // The version is read only after a capture; a failed probe is an unknown version, never an execution error.
@@ -409,7 +446,7 @@ export async function runTeamExecCli(options, deps = {}) {
       stdout.write(`status: blocked\nreason: ${exhaustion.reason}\n${fallback ? `fallback: ${fallback}\n` : ''}`);
     } else if (options.provider === 'codex') {
       const message = lastCodexAgentMessage(childResult.stdout);
-      stdout.write(message === null ? childResult.stdout : `${message}\n`);
+      stdout.write(message === null ? withoutCodexThreadLines(childResult.stdout) : `${message}\n`);
     }
     let finalCode = childResult.code, outcome;
     if (terminated?.kind === 'timeout') {
