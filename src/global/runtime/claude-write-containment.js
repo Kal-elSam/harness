@@ -31,8 +31,9 @@
 //    in the launch digest, and the launch runs exactly those pinned paths (never a new PATH lookup).
 //  - srt is a node script and never runs through its `#!/usr/bin/env node` shebang (that would pick the first `node` on the caller's
 //    PATH, which may be broken or older than srt's engines.node >= 22.12.0). The launch runs ONE absolute node, the running executable
-//    (process.execPath, realpath; never a PATH lookup, never downloaded), validated (executable outside every write grant and not
-//    world-writable with a non-world-writable parent, a genuine node host, `--version` exactly `vX.Y.Z` >= MIN_NODE_VERSION, sha256 of
+//    (process.execPath, realpath; never a PATH lookup, never downloaded), validated (executable outside every write grant, on a
+//    trusted path (trusted-path.js, the same rule set as srt and claude: owner, no world/group/sticky write, no setuid, every ancestor
+//    and symlink), a genuine node host, `--version` exactly `vX.Y.Z` >= MIN_NODE_VERSION, sha256 of
 //    the bytes) and bound in the receipt record and the launch digest; a node swapped after the
 //    canary is refused at launch.
 //  - The workspace root must not be, contain or lie inside a sensitive location (/, /private, /tmp, /var, /Volumes, /Users, the home,
@@ -62,6 +63,7 @@ import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { createProviderSpawnSync } from "./provider-env.js";
 import { canonicalDirectory } from "./execution-adapters/codex-trust.js";
 import { sandboxRuntimeInstallDir } from "../paths.js";
+import { UNTRUSTED_EXECUTABLE_PATH, assertTrustedExecutablePath } from "./trusted-path.js";
 
 // Schema 2 adds the node identity (nodePath, nodeVersion, nodeSha256) to schema 1; every schema 1 field is unchanged.
 export const CLAUDE_WRITE_CONTAINMENT_SCHEMA = 2;
@@ -255,8 +257,12 @@ export function claudeLaunchArgsDigest({ srtPath, claudePath, nodePath, nodeVers
 
 // Pins one binary: an explicit absolute override (tests) or the first ABSOLUTE PATH entry that holds an executable file, then its
 // realpath. A relative or empty PATH entry would let a workspace file shadow the binary, so it is never consulted. The realpath must
-// be an executable file outside every granted write path (the sandboxed process must not be able to replace what runs next time).
-function pinBinary(name, override, env, rp, grants, { notWorldWritable = false } = {}) {
+// be an executable file outside every granted write path (the sandboxed process must not be able to replace what runs next time) and
+// every component of its path must be trusted (trusted-path.js: owner, world/group/sticky, setuid, every ancestor up to `/`, every
+// symlink on the way from the configured path). The same rule set applies to node, srt and claude at the canary and again at launch;
+// the exec still happens by path after the hash, so what cannot be closed is who may write any component of that path.
+// `trust` is `{ fs, trace }`: `fs` holds the test seams of the walk, `trace[name]` receives the number of components checked.
+function pinBinary(name, override, env, rp, grants, trust = {}) {
   let candidate = override;
   if (candidate === undefined) {
     for (const entry of String(env.PATH ?? "").split(delimiter)) {
@@ -276,17 +282,18 @@ function pinBinary(name, override, env, rp, grants, { notWorldWritable = false }
     if (!statSync(real).isFile()) throw new Error("not a file");
   } catch { refuse(`${name} is not an executable file`); }
   if (grants.some((granted) => within(granted, real))) refuse(`${name} is installed inside a path the sandbox may write`);
-  // World-writable means any local user could replace the bytes between the hash and the exec. Group-writable is allowed (common for
-  // Homebrew and nvm layouts), and only the file and its parent directory are checked, not every ancestor.
-  if (notWorldWritable) {
-    try {
-      if (statSync(real).mode & 0o002) throw new Error("file");
-      if (statSync(dirname(real)).mode & 0o002) throw new Error("directory");
-    } catch (error) {
-      if (error.message === "file" || error.message === "directory") refuse(`${name} ${error.message === "file" ? "file" : "parent directory"} is world-writable (any local user could replace it)`);
-      refuse(`${name} permissions cannot be inspected`);
+  const walk = (start) => {
+    try { return assertTrustedExecutablePath(start, trust.fs); } catch (error) {
+      if (error?.code === UNTRUSTED_EXECUTABLE_PATH) refuse(`the ${name} executable path is not trusted: ${error.message}`);
+      throw error;
     }
-  }
+  };
+  // The configured path first (a symlink in an untrusted place is a swap point even when its target is fine), then the realpath that
+  // is hashed and exec'd. The walk of the realpath must end on exactly that file.
+  if (candidate !== real) walk(candidate);
+  const trusted = walk(real);
+  if (trusted.realpath !== real) refuse(`the ${name} executable path does not resolve to the pinned file`);
+  if (trust.trace) trust.trace[name] = trusted.components;
   return real;
 }
 
@@ -423,11 +430,12 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
     const pinnedBin = deps.srtPath === undefined
       ? resolvePinnedSrt({ pin, toolsDir: deps.toolsDir, harnessHome: env.HARNESS_HOME ?? env.HOME, rp, readFile: deps.readFileSync ?? readFileSync })
       : null;
-    const srtPath = pinBinary("srt", pinnedBin ?? deps.srtPath, env, rp, grants);
-    const claudePath = pinBinary("claude", deps.claudePath, env, rp, grants);
+    const trust = { fs: deps.pathTrust, trace: {} };
+    const srtPath = pinBinary("srt", pinnedBin ?? deps.srtPath, env, rp, grants, trust);
+    const claudePath = pinBinary("claude", deps.claudePath, env, rp, grants, trust);
     // node: the running executable (process.execPath) by default, never a PATH lookup (pinBinary only consults PATH when it gets no
     // override). srt runs as `<this node> <srt script>`, so the srt shebang and the caller's PATH never choose the runtime.
-    const nodePath = pinBinary("node", deps.nodePath ?? process.execPath, env, rp, grants, { notWorldWritable: true });
+    const nodePath = pinBinary("node", deps.nodePath ?? process.execPath, env, rp, grants, trust);
     pinned.claudePath = claudePath;
     pinned.nodePath = nodePath;
     sweepStaleCanaries(plan.root);
@@ -516,6 +524,9 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
     const record = deepFreeze({
       schema: CLAUDE_WRITE_CONTAINMENT_SCHEMA, mechanism: CLAUDE_WRITE_MECHANISM, srtVersion, claudeVersion, srtPath, claudePath,
       nodePath, nodeVersion, nodeSha256, settingsDigest,
+      // Additive (schema stays 2): when the trusted-path walk ran and how many components each pinned path held. In memory only, and
+      // deliberately not part of the launch digest: the launch re-runs the walk instead of trusting this record.
+      pathTrust: { checkedAt: new Date().toISOString(), components: { node: trust.trace.node, srt: trust.trace.srt, claude: trust.trace.claude } },
       root: plan.root, platform: deps.platform ?? process.platform,
       canary: { cwdWrite: canary.cwdWrite, home: canary.home, tmp: canary.tmp, parent: canary.parent, claudeConfig: canary.claudeConfig, echoControl: canary.echoControl },
       at: new Date().toISOString(), launchArgsDigest
@@ -572,10 +583,14 @@ export function prepareClaudeStrictLaunch({ cwd, role = null, model = null, admi
   if (claudeLaunchArgsDigest({ srtPath, claudePath, nodePath, nodeVersion, nodeSha256, settingsDigest: plan.digest, args }) !== admitted.launchArgsDigest) {
     refuse("the launch argv does not match the verified receipt");
   }
-  // Re-check the node the canary proved: a node replaced after the canary no longer matches the identity bound in the digest.
+  // Re-check the three executables the canary proved: each must still resolve to the recorded realpath, lie outside every write grant
+  // and still pass the trusted-path walk (a permission or ownership change after the canary refuses the launch).
   const rp = deps.realpathSync ?? canonicalDirectory;
   const grants = [plan.root, plan.claudeDir, plan.claudeJson, plan.claudeTemp];
-  if (pinBinary("node", nodePath, {}, rp, grants, { notWorldWritable: true }) !== nodePath) refuse("the pinned node no longer resolves to the verified executable");
+  const trust = { fs: deps.pathTrust };
+  for (const [name, recorded] of [["node", nodePath], ["srt", srtPath], ["claude", claudePath]]) {
+    if (pinBinary(name, recorded, {}, rp, grants, trust) !== recorded) refuse(`the pinned ${name} no longer resolves to the verified executable`);
+  }
   // Always from the bytes (never a cache): the node is still exec'd by path after this hash, a residual shared with the srt and claude pins.
   if (nodeSha256Of(nodePath, deps.hashFileSync) !== nodeSha256) refuse("the pinned node changed since the canary (sha256 mismatch)");
   const settings = materializeClaudeSrtSettings(plan, deps);

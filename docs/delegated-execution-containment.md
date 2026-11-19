@@ -197,11 +197,8 @@ reason (no fallback to a `PATH` node, and no Node is ever downloaded or installe
 
 - its realpath is an executable regular file outside every writable grant (same guard as `srt`
   and `claude`);
-- neither the node file (realpath) nor its parent directory is world-writable (`mode & 0o002`),
-  because that would let any local user replace the bytes between the hash and the exec.
-  Group-writable is allowed: Homebrew and nvm layouts commonly install group-writable
-  directories, and a group member is already inside the user's own trust boundary. Only the
-  file and its immediate parent are checked, not every ancestor;
+- its path passes the trusted-path rule set below (owner, world/group/sticky, setuid, every
+  ancestor up to `/`, every symlink), the same rule set as `srt` and `claude`;
 - `<node> --version` runs through the provider launch boundary (the `version` kind) and its
   stdout is exactly one line `vMAJOR.MINOR.PATCH` (one trailing newline is allowed; a banner,
   a second line, leading or trailing spaces or `\r` are unknown output) that is `>= 22.12.0`;
@@ -215,18 +212,54 @@ reason (no fallback to a `PATH` node, and no Node is ever downloaded or installe
 
 The realpath, version and sha256 are part of the `claudeWriteContainment` record (`nodePath`,
 `nodeVersion`, `nodeSha256`; schema 2, additive over schema 1) and of the launch argv digest. At
-launch the node is re-checked: same realpath, still an executable outside every grant, still not
-world-writable, and the node bytes are re-hashed and compared with the sha256 in the record. A
+launch the node is re-checked: same realpath, still an executable outside every grant, still
+passing the trusted-path rule set, and the node bytes are re-hashed and compared with the sha256
+in the record. A
 node swapped after the canary invalidates the launch. The version follows from the bytes (the
 launch builder is synchronous and does not run `--version` again). The `srt` script is launched
 through node in the `PATH` fallback too: a `srt` that is not a node script fails the canary
 closed.
 
+#### Trusted executable paths (node, srt and claude)
+
+The launch hashes or verifies an executable and then execs it BY PATH. macOS has no exec by
+file descriptor, so that window cannot be closed; what is closed is WHO could use it. The same
+rule set, in `src/global/runtime/trusted-path.js`, applies to all three pinned executables, at
+the canary and again at launch (a permission or ownership change after the canary refuses the
+launch). It walks the configured path (every symlink met on the way, judged by its own owner and
+by the directory that contains it) and then the realpath that is hashed and exec'd, and checks
+every component from `/` down to the file:
+
+- the owner is the current user or root (uid 0);
+- not world-writable (`mode & 0o002`). A sticky bit does not help: `/tmp`-like directories
+  (`1777`) still let any local user create or rename entries, so a pinned executable must not
+  live under one;
+- not group-writable (`mode & 0o020`), EXCEPT root's own group on a root-owned component (uid 0,
+  gid 0, wheel). The rationale is macOS: the shared groups `staff` (gid 20) and `admin` (gid 80)
+  contain other local users, so a group-writable component of those groups is untrusted. This
+  replaces the earlier rule that accepted group-writable node directories (Homebrew and nvm
+  layouts); such a node is now refused with a precise reason;
+- the file is a regular file, executable by the user, and not setuid or setgid (`mode & 0o6000`);
+- a symlink in a trusted directory that points into an untrusted directory fails at that
+  directory; a symlink in an untrusted directory fails at its containing directory; a symlink to
+  another binary is already caught by the realpath binding.
+
+A failure is `isolation_unavailable` naming the binary, the component, its octal mode, owner uid
+and gid, and which rule it broke; there is no fallback. The check never changes a permission and
+never reads file content. The canary record carries the result in memory only, as the additive
+field `pathTrust: { checkedAt, components: { node, srt, claude } }` (components counted per
+pinned path; schema stays 2 because nothing a reader used changes). It is NOT part of the launch
+digest: the launch re-runs the walk instead of trusting the record, and the existing bindings
+(srt version and integrity, claude pin, node sha256 at every launch, the single-use receipt)
+are unchanged. Credentials, the global install and the sandbox policy (the srt settings) are
+untouched by this rule.
+
 Residual TOCTOU: the launch hashes the node and then execs it by path, so a writer with
-permission on the file or its directory could still swap it in that window. This is the same
-residual the `srt` and `claude` pins have, and it is accepted because exec by file descriptor
-is not available on macOS and the window is only open to a principal that can already write
-the binary's directory, which the world-writable guard excludes for the node.
+permission on the file or on any component of its path could still swap it in that window. This
+is the same residual the `srt` and `claude` pins have, and it is accepted because exec by file
+descriptor is not available on macOS. It is exactly why untrusted writability of ANY component
+matters: the window is only open to a principal that can already write the binary or a
+directory above it, which the trusted-path rule set excludes for all three executables.
 
 Pinned: `@anthropic-ai/sandbox-runtime@0.0.82` (npm, Apache-2.0, published 2026-11-10; source
 tag `v0.0.82` at commit `f7a0f19fd3b4437bcf808f9c18c1f73e9f1a9889` of

@@ -5,7 +5,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync
+  accessSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync,
+  utimesSync, writeFileSync
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,6 +27,20 @@ function tempDir(prefix) {
   return dir;
 }
 test.after(() => { for (const dir of scratch) rmSync(dir, { recursive: true, force: true }); });
+
+// The trusted-path walk (src/global/runtime/trusted-path.js) checks every directory up to `/`. The fixtures live in scratch directories
+// whose ancestors belong to the host (a sticky 1777 /tmp on Linux CI), so this seam keeps the REAL lstat inside any scratch directory
+// (real chmod effects) and presents everything above as a root-owned 0755 directory. `patch` maps an absolute path to stat fields
+// (uid, gid, mode) for what chown cannot give; a test mutates it before or after the canary.
+function trustSeam(patch) {
+  const inside = (path) => scratch.some((dir) => path === dir || path.startsWith(`${dir}/`));
+  const lstat = (path) => {
+    const real = lstatSync(path);
+    const fields = { ...(inside(path) ? {} : { uid: 0, gid: 0, mode: (real.mode & ~0o7777) | 0o755 }), ...(patch[path] ?? {}) };
+    return Object.assign(Object.create(Object.getPrototypeOf(real)), real, fields);
+  };
+  return { lstatSync: lstat, readlinkSync, accessSync, uid: process.getuid() };
+}
 
 /**
  * A world with a workspace, a fake home that already has ~/.claude, a fake Claude runtime directory, an unrelated temp dir, and an
@@ -75,7 +90,7 @@ function world(overrides = {}) {
     const command = viaNode ? rawArgs[0] : rawCommand;
     const args = viaNode ? rawArgs.slice(1) : rawArgs;
     calls.push(viaNode ? { command, args, node: viaNode } : { command, args });
-    if (command === claudePath || command.endsWith("/claude")) return { status: 0, stdout: `${state.claudeVersion}\n` };
+    if (command === (state.claudeReal ?? claudePath) || command.endsWith("/claude")) return { status: 0, stdout: `${state.claudeVersion}\n` };
     if (command === "claude") return { status: 127, stdout: "" };
     if (args[0] === "--version") return { status: 0, stdout: `${state.srtVersion}\n` };
     if (args[0] !== "--settings" || args[2] !== "--") return { status: 2, stdout: "" };
@@ -97,13 +112,15 @@ function world(overrides = {}) {
     }
     return { status: 0, stdout: `kairo-write-probe:${JSON.stringify(out)}\n` };
   };
+  const trustPatch = {};
+  const pathTrust = trustSeam(trustPatch);
   const deps = {
     platform: "darwin", homeDir: home, claudeTempDir: claudeTemp, tempDir: tempDirectory, srtPath, claudePath, nodePath,
-    env: { PATH: bin }, run: async (command, args) => simulate(command, args)
+    env: { PATH: bin }, run: async (command, args) => simulate(command, args), pathTrust
   };
   // What buildClaudeLaunch needs to rebuild the same profile; the launch environment itself stays the caller's (process.env).
-  const launchDeps = { homeDir: home, claudeTempDir: claudeTemp };
-  return { base, root, home, claudeTemp, tempDirectory, bin, srtPath, claudePath, nodePath, calls, state, simulate, deps, launchDeps, profile };
+  const launchDeps = { homeDir: home, claudeTempDir: claudeTemp, pathTrust };
+  return { base, root, home, claudeTemp, tempDirectory, bin, srtPath, claudePath, nodePath, calls, state, simulate, deps, launchDeps, profile, trustPatch };
 }
 
 const leftovers = (w) => [w.root, w.home, join(w.home, ".claude"), w.claudeTemp, w.tempDirectory, dirname(w.root)]
@@ -1292,14 +1309,16 @@ test("node: the default host (process.execPath) must be node: another runtime na
   assert.equal(record.nodePath, realpathSync(overridden.nodePath));
 });
 
-test("node: a node file or parent directory that is WORLD-writable is refused (canary and launch); group-writable and 0755 are accepted", async () => {
+test("node: a node file or parent directory that is WORLD-writable or group-writable is refused (canary and launch); 0755 is accepted", async () => {
   const cases = [
     ["world-writable file 0777", (w) => chmodSync(w.nodePath, 0o777), false, /world-writable/],
     ["world-writable file 0757", (w) => chmodSync(w.nodePath, 0o757), false, /world-writable/],
     ["world-writable directory 0777", (w) => chmodSync(w.bin, 0o777), false, /world-writable/],
     ["world-writable directory 0757", (w) => chmodSync(w.bin, 0o757), false, /world-writable/],
-    ["group-writable file 0775", (w) => chmodSync(w.nodePath, 0o775), true],
-    ["group-writable directory 0775", (w) => chmodSync(w.bin, 0o775), true],
+    // Changed by the trusted-path hardening: group-writable used to be accepted for node (Homebrew and nvm layouts). A shared group
+    // (staff gid 20, admin gid 80) includes other local users on macOS, so it is refused now, for the file and for the directory.
+    ["group-writable file 0775", (w) => chmodSync(w.nodePath, 0o775), false, /group-writable/],
+    ["group-writable directory 0775", (w) => chmodSync(w.bin, 0o775), false, /group-writable/],
     ["plain 0755", () => {}, true]
   ];
   for (const [name, set, ok, reason] of cases) {
@@ -1310,7 +1329,9 @@ test("node: a node file or parent directory that is WORLD-writable is refused (c
       assert.equal(record.nodePath, realpathSync(w.nodePath), name);
     } else {
       await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps }),
-        (error) => error.code === "isolation_unavailable" && reason.test(error.message) && /node/.test(error.message), name);
+        // srt, claude and node share this directory and srt is pinned first, so the refusal may name any of the three (the
+        // per-binary matrix in the trusted-paths section proves node on its own path).
+        (error) => error.code === "isolation_unavailable" && reason.test(error.message) && /(?:node|srt|claude) executable path is not trusted/.test(error.message), name);
       assert.equal(w.calls.length, 0, `${name}: nothing ran`);
       assert.deepEqual(leftovers(w), []);
     }
@@ -1382,5 +1403,161 @@ test("node: a pinned srt whose package declares another engines.node than the pi
         (error) => error.code === "isolation_unavailable" && /engines/.test(error.message), JSON.stringify(engines));
       assert.equal(w.calls.length, 0);
     }
+  }
+});
+
+// ------------------------------------------------------------------------------------------------------------- trusted executable paths
+// Owner decision (L196): node, srt and claude are all pinned and exec'd BY PATH after a hash or verification, a residual that cannot be
+// closed on macOS (no fd-exec). So no component of any of the three paths may be writable by an untrusted local user: see
+// src/global/runtime/trusted-path.js for the rule set (owner, world/group/sticky, setuid, every ancestor, symlinks).
+
+const BINARIES = ["srt", "claude", "node"];
+const S_IFDIR = 0o040000;
+
+// Moves one fake binary to base/opt/<name>/bin/<name> (grandparent opt/<name>, great-grandparent opt) and points the world at it.
+function relocate(w, name) {
+  const top = join(w.base, "opt");
+  const grand = join(top, name);
+  const dir = join(grand, "bin");
+  mkdirSync(dir, { recursive: true });
+  for (const d of [top, grand, dir]) chmodSync(d, 0o755);
+  const file = join(dir, name);
+  copyFileSync(w[`${name}Path`], file);
+  chmodSync(file, 0o755);
+  w.deps[`${name}Path`] = file;
+  if (name === "node") w.state.nodeReal = file;
+  return { file, dir, grand, top };
+}
+
+// Each mutation breaks one rule on one component of the relocated binary's path. `host` mutations use a real chmod, `seam` mutations
+// patch the stat (chown to another uid is not possible without root).
+const OTHER_UID = process.getuid() + 1;
+const MUTATIONS = [
+  ["world-writable file", /world-writable/, (w, p) => chmodSync(p.file, 0o777)],
+  ["world-writable parent", /world-writable/, (w, p) => chmodSync(p.dir, 0o777)],
+  ["world-writable grandparent", /world-writable/, (w, p) => chmodSync(p.grand, 0o757)],
+  ["world-writable great-grandparent", /world-writable/, (w, p) => chmodSync(p.top, 0o777)],
+  ["group-writable parent of a shared group (staff 20)", /group-writable/, (w, p) => { w.trustPatch[p.dir] = { mode: S_IFDIR | 0o775, gid: 20 }; }],
+  ["group-writable grandparent of admin (80)", /group-writable/, (w, p) => { w.trustPatch[p.grand] = { mode: S_IFDIR | 0o775, gid: 80 }; }],
+  ["group-writable file", /group-writable/, (w, p) => chmodSync(p.file, 0o775)],
+  ["file owned by another user", /owned by another user/, (w, p) => { w.trustPatch[p.file] = { uid: OTHER_UID }; }],
+  ["ancestor owned by another user", /owned by another user/, (w, p) => { w.trustPatch[p.top] = { uid: OTHER_UID }; }],
+  ["sticky 1777 ancestor", /world-writable.*sticky/, (w, p) => { w.trustPatch[p.top] = { mode: S_IFDIR | 0o1777 }; }],
+  ["setuid file", /setuid or setgid/, (w, p) => { w.trustPatch[p.file] = { mode: 0o104755 }; }],
+  ["setgid file", /setuid or setgid/, (w, p) => { w.trustPatch[p.file] = { mode: 0o102755 }; }]
+];
+
+test("trusted paths: node, srt AND claude each refuse an untrusted component of their path at the canary, naming the binary, and nothing runs", async () => {
+  for (const name of BINARIES) {
+    for (const [label, reason, mutate] of MUTATIONS) {
+      const w = world();
+      mutate(w, relocate(w, name));
+      await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps }),
+        (error) => error.code === "isolation_unavailable" && new RegExp(`${name}\\b.*${reason.source}`).test(error.message), `${name}: ${label}`);
+      assert.equal(w.calls.length, 0, `${name}: ${label}: nothing ran`);
+      assert.deepEqual(leftovers(w), []);
+    }
+  }
+});
+
+test("trusted paths: a permission change AFTER the canary refuses the launch for node, srt and claude alike", async () => {
+  for (const name of BINARIES) {
+    for (const [label, reason, mutate] of MUTATIONS) {
+      const w = world();
+      const parts = relocate(w, name);
+      const record = await admitted(w);
+      mutate(w, parts);
+      assert.throws(() => containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.launchDeps }),
+        (error) => error.code === "isolation_unavailable" && new RegExp(`${name}\\b.*${reason.source}`).test(error.message), `${name}: ${label}`);
+    }
+  }
+});
+
+test("trusted paths: the check result is part of the in-memory record (additive, schema stays 2) and binds nothing into the launch digest", async () => {
+  const w = world();
+  const first = (await receiptFor(w)).claudeWriteContainment;
+  assert.equal(first.schema, 2);
+  assert.equal(Object.isFrozen(first.pathTrust), true);
+  assert.equal(Object.isFrozen(first.pathTrust.components), true);
+  assert.ok(!Number.isNaN(Date.parse(first.pathTrust.checkedAt)));
+  assert.deepEqual(Object.keys(first.pathTrust.components).sort(), ["claude", "node", "srt"]);
+  for (const name of BINARIES) {
+    assert.ok(Number.isInteger(first.pathTrust.components[name]) && first.pathTrust.components[name] >= 2, name);
+  }
+  // Same inputs, a later canary: the digest does not depend on the trust record.
+  const second = (await receiptFor(w)).claudeWriteContainment;
+  assert.equal(second.launchArgsDigest, first.launchArgsDigest);
+  // The record is never persisted anywhere: it only lives on the frozen in-memory record the receipt returns.
+  assert.equal(containment.consumeClaudeWriteEvidence(JSON.parse(JSON.stringify(await receiptFor(w))), w.root, { role: "Builder" }), null);
+});
+
+test("trusted paths: symlink chains are walked; a trusted link into an untrusted directory and an untrusted link directory both refuse", async () => {
+  for (const name of BINARIES) {
+    // A symlink in a trusted directory whose target lies in a world-writable directory.
+    const evil = world();
+    const parts = relocate(evil, name);
+    const open = join(evil.base, "open");
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const planted = join(open, name);
+    copyFileSync(parts.file, planted);
+    chmodSync(planted, 0o755);
+    rmSync(parts.file);
+    symlinkSync(planted, parts.file);
+    await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: evil.root, ...evil.deps }),
+      (error) => error.code === "isolation_unavailable" && new RegExp(`${name}\\b.*${open}.*world-writable`).test(error.message), `${name}: link into untrusted directory`);
+    assert.equal(evil.calls.length, 0);
+    // A symlink that lives in a world-writable directory and points at a perfectly trusted binary: the swap point is the link.
+    const swap = world();
+    const trusted = relocate(swap, name);
+    const loose = join(swap.base, "loose");
+    mkdirSync(loose);
+    chmodSync(loose, 0o777);
+    const link = join(loose, name);
+    symlinkSync(trusted.file, link);
+    swap.deps[`${name}Path`] = link;
+    await assert.rejects(() => containment.verifyClaudeWriteSandbox({ cwd: swap.root, ...swap.deps }),
+      (error) => error.code === "isolation_unavailable" && new RegExp(`${name}\\b.*${loose}.*world-writable`).test(error.message), `${name}: link in untrusted directory`);
+    assert.equal(swap.calls.length, 0);
+  }
+});
+
+test("trusted paths: a real-path-shaped fixture (home 0750, ~/.local/bin/node -> ~/.hermes/node/bin/node, versions/2.1.328, .bin/srt link) passes", async () => {
+  const w = world();
+  const home = join(w.base, "devhome");
+  const dirs = [join(home, ".hermes", "node", "bin"), join(home, ".local", "bin"), join(home, ".local", "share", "claude", "versions"), join(home, ".tools", "node_modules", ".bin"), join(home, ".tools", "node_modules", "pkg", "dist")];
+  for (const dir of dirs) mkdirSync(dir, { recursive: true });
+  chmodSync(home, 0o750);
+  const realNode = join(dirs[0], "node");
+  const realClaude = join(dirs[2], "2.1.328");
+  const realSrt = join(dirs[4], "cli.js");
+  for (const [file, source] of [[realNode, w.nodePath], [realClaude, w.claudePath], [realSrt, w.srtPath]]) { copyFileSync(source, file); chmodSync(file, 0o755); }
+  symlinkSync(realNode, join(dirs[1], "node"));
+  symlinkSync(realClaude, join(dirs[1], "claude"));
+  symlinkSync("../pkg/dist/cli.js", join(dirs[3], "srt"));
+  w.deps.nodePath = join(dirs[1], "node");
+  w.deps.claudePath = join(dirs[1], "claude");
+  w.deps.srtPath = join(dirs[3], "srt");
+  w.state.nodeReal = realNode;
+  w.state.claudeReal = realClaude;
+  const record = (await containment.verifyClaudeWriteSandbox({ cwd: w.root, ...w.deps })).claudeWriteContainment;
+  assert.equal(record.nodePath, realNode);
+  assert.equal(record.claudePath, realClaude);
+  assert.equal(record.srtPath, realSrt);
+});
+
+test("trusted paths: the launch re-checks srt and claude (not only node) and a path that stays trusted still launches", async () => {
+  const w = world();
+  const record = await admitted(w);
+  const launch = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Builder", admitted: record, ...w.launchDeps });
+  assert.equal(launch.command, record.nodePath);
+  launch.cleanup();
+  // Removing the pinned srt or claude after the canary refuses the launch (it is re-pinned by realpath, not trusted from the record).
+  for (const name of ["srt", "claude"]) {
+    const other = world();
+    const admittedRecord = await admitted(other);
+    rmSync(other[`${name}Path`]);
+    assert.throws(() => containment.prepareClaudeStrictLaunch({ cwd: other.root, role: "Builder", admitted: admittedRecord, ...other.launchDeps }),
+      (error) => error.code === "isolation_unavailable" && new RegExp(name).test(error.message), name);
   }
 });
