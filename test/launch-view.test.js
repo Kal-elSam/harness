@@ -9,6 +9,7 @@ import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import { routingTracePath } from '../src/global/team/routing-trace.js';
 import { runTeamCli } from '../src/global/team/team-cli.js';
 import { readLaunchViews, formatLaunchLine, LAUNCH_LEGEND } from '../src/global/team/launch-view.js';
+import { buildConsumption, consumptionPath } from '../src/global/team/launch-consumption.js';
 
 const NOW = Date.parse('2026-11-19T12:00:00.000Z');
 const at = minutes => new Date(NOW - minutes * 60000).toISOString();
@@ -173,4 +174,47 @@ test('formatLaunchLine is pure and prints a reported mismatch plainly', () => {
   assert.match(line, /identity mismatch/);
   assert.match(line, /outcome unknown/);
   assert.match(line, /warn requested_ne_reported/);
+});
+
+// Step 3: an additive join of the consumption rows. A launch with no row, and every legacy row, is shown exactly as before.
+const consumed = (n, minutes, extra = {}) => buildConsumption({ executionId: ID(n), provider: 'claude', launchAt: NOW - minutes * 60000, outcomeAt: NOW - (minutes - 5) * 60000, collectedAt: NOW, ...extra });
+const measured = { source: 'codex_rollout', tokens: { input: 40, output: 20, cacheRead: 10, cacheWrite: 2 }, model: null, ref: 'rollout-x.jsonl' };
+
+test('a launch with a consumption row shows its tokens and confidence; a launch without one is unchanged', async t => {
+  const f = await fixture(t, { trace: [hook(1, 30), hook(2, 20)], ledger: [launched(1, 30), outcome(1, 25), launched(2, 20), outcome(2, 15)] });
+  await run({}, f); await run({ json: true }, f);
+  const [plainText, plainJson] = [f.output[0], JSON.parse(f.output[1])];
+  await mkdir(dirname(f.ledgerPath), { recursive: true });
+  await writeFile(consumptionPath(f.home, f.home), JSON.stringify(consumed(1, 30, { measured })) + '\n');
+  f.output.length = 0;
+  await run({}, f); await run({ json: true }, f);
+  const [text, json] = [f.output[0].split('\n'), JSON.parse(f.output[1])];
+  assert.match(text[0], /tokens in 40 out 20 cache 10\/2 \[exact\]/);
+  assert.equal(text[1], plainText.split('\n')[1], 'the launch with no row prints the same line as before');
+  assert.equal(json[0].consumption.tokens.input, 40);
+  assert.equal(json[0].consumption.attributionConfidence, 'exact');
+  assert.equal(json[0].consumption.measuredBy, 'codex_rollout');
+  assert.equal(json[0].consumption.tokenSource, 'observed_usage');
+  assert.equal('consumption' in json[1], false);
+  const { consumption, ...rest } = json[0];
+  assert.deepEqual(rest, plainJson[0], 'every other field of the record is unchanged');
+});
+
+test('an unattributed quota delta is summarized but never becomes tokens in the launch view', async t => {
+  const f = await fixture(t, { trace: [hook(1, 30)], ledger: [launched(1, 30), outcome(1, 25)] });
+  const row = consumed(1, 30, { others: [{ id: ID(2), startAt: NOW - 29 * 60000, endAt: NOW - 20 * 60000 }],
+    samples: [{ provider: 'claude', window: 'weekly', remainingPercent: 55, resetsAt: NOW + 86400000, timestamp: NOW - 31 * 60000 }, { provider: 'claude', window: 'weekly', remainingPercent: 53, resetsAt: NOW + 86400000, timestamp: NOW - 24 * 60000 }] });
+  await writeFile(consumptionPath(f.home, f.home), JSON.stringify(row) + '\n');
+  await run({}, f); await run({ json: true }, f);
+  assert.match(f.output[0], /tokens unknown \[concurrent_ambiguous\]/);
+  const [record] = JSON.parse(f.output[1]);
+  assert.equal(record.consumption.tokens, null);
+  assert.deepEqual(record.consumption.quotaDelta, { points: 2, window: 'weekly', attribution: 'unattributed' });
+});
+
+test('a corrupt or foreign consumption line is ignored by the launches view', async t => {
+  const f = await fixture(t, { trace: [hook(1, 30)], ledger: [launched(1, 30)] });
+  await writeFile(consumptionPath(f.home, f.home), 'not json\n' + JSON.stringify({ schema: 'other', executionId: ID(1), prompt: 'x' }) + '\n' + JSON.stringify({ ...consumed(1, 30), prompt: 'extra key' }) + '\n');
+  await run({ json: true }, f);
+  assert.equal('consumption' in JSON.parse(f.output[0])[0], false);
 });

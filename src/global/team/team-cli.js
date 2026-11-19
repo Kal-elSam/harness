@@ -600,6 +600,7 @@ export async function runTeamCli(options, deps = {}) {
   if (options.teamAction === 'catalog') return (await import('../catalog/catalog-cli.js')).runTeamCatalogCli(options, deps);
   if (options.teamAction === 'running') return (await import('./running-cli.js')).runTeamRunningCli(options, deps);
   if (options.teamAction === 'launches') return (await import('./launch-view.js')).runTeamLaunchesCli(options, deps);
+  if (options.teamAction === 'consumption') return (await import('./launch-consumption.js')).runTeamConsumptionCli(options, deps);
   if (options.teamAction === 'pacing') return (await import('./pacing-cli.js')).runTeamPacingCli(options, deps);
   if (options.teamAction === 'plan') return runTeamPlanCli(options, deps);
   if (options.teamAction === 'routes') return (await import('./team-routes-view.js')).runTeamRoutesCli(options, deps);

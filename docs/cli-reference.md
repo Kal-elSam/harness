@@ -2270,7 +2270,7 @@ autonomous composition validated by Kairo) or `explicit` (a caller or the agent'
 it is `null` when nothing proves it. Every Claude alias dispatch recorded today is
 `host_bootstrap_alias`. `outcome` joins the ledger status and the verdict by execution id
 (`quality.verdict` is `pass`, `fail` or `none`). `legacy: true` marks a record built from
-rows written before this record existed. Consumption is not part of v1 and the field is absent.
+rows written before this record existed. Consumption is not part of the v1 record; `kairo team launches` adds a separate `consumption` summary to a launch only when a `kairo.consumption/v1` row exists for it (see below), and the field is absent otherwise.
 
 New routing-trace rows carry the record as `launchRecord` (built from the row itself, never
 for a denied launch), and the optional payload fields `selectionMode` and `reassignmentCode`
@@ -2300,6 +2300,85 @@ the new columns or this command until the change is merged and installed. Until 
 view still reads older rows and shows them as `legacy` with the fields it can infer from
 the trace. The host plugin still chooses models through aliases; that is recorded as a
 bootstrap selection, not as autonomous composition.
+
+### Passive consumption and `kairo team consumption`
+
+```bash
+kairo team consumption collect [--since DURATION|ISO] [--json] [--cwd PATH]
+kairo team consumption [--json] [--since DURATION|ISO] [--limit N] [--cwd PATH]
+```
+
+Kairo records what each launch consumed in `kairo.consumption/v1` rows, appended to
+`consumption.jsonl` beside the launch ledger (`~/.harness/sessions/<project-key>/`, under
+`HARNESS_HOME` when set). It is passive: `collect` reads data that already exists locally (the
+launch ledger, the usage samples, a Codex rollout, and a Claude subagent transcript when an exact
+key supplies it) and never spawns a provider or contacts a model. `collect` is the only writing
+mode; it appends the missing rows (idempotent by execution id, so a second run adds nothing),
+prunes rows older than the ledger's eight days, keeps the file at mode `0600` and takes a
+`consumption.jsonl.lock` directory while it writes. The view without `collect` is read-only and
+creates nothing. `collect` prints how many rows it added, skipped (existing or still pending)
+and pruned, how they split by attribution, and how many launches had no exact join key.
+`--since` limits collection to launches after that time. A launch with no recorded outcome is
+left pending for six hours and is then recorded as open (`outcomeAt: null`).
+
+Each row holds only numbers, ids, enum strings, timestamps and opaque references. It never holds a
+prompt, message text, tool input or output, an email, authentication data or an absolute path;
+`evidenceRef` is a file basename (for Codex, the `rollout-...-<thread id>.jsonl` name). The fields:
+
+- `schema`, `executionId`, `provider`, `launchAt`, `outcomeAt` (or `null`), `collectedAt`.
+- `durationMs` and `durationBasis`: `process_exit` (the duration a `team exec` recorded),
+  `host_stop_bounded` (launch to the outcome row; `completed` means the host stopped, not that the
+  worker finished) or `unknown`.
+- `tokens`: `{input, output, cacheRead, cacheWrite, reasoning?}` of observed usage, or `null`.
+  `tokenSource` is `observed_usage`, `estimated` or `unknown`; `measuredBy` is
+  `claude_subagent_transcript`, `codex_rollout`, `claude_result_event` (reserved: no collector writes it yet) or `none`. Missing evidence
+  gives `tokens: null` and source `unknown`, never `0`. Tokens are deduplicated by `message.id`:
+  one API call is logged once per content block with identical usage, and summing the lines would
+  count it several times. No collector produces an estimate today; one, if ever supplied, lives in a separate
+  `estimatedTokens` field with `tokenSource: estimated` and is never added into `tokens`.
+- `model.reported`: the model the artifact itself reported, or `null`. Nothing is attributed per
+  model when the telemetry does not allow it.
+- `quota`: `before` and `after` (the usage samples at or before the launch and at or after the
+  outcome: provider, window, integer `remainingPercent`, `sampleAt`) and `delta`
+  (`{points, window, attribution}`), the weekly window first and the 5h window when only it moved.
+  `delta` is `null` for a change below one point, a rise, a quota window that rolled over, or a
+  missing bracketing sample.
+- `concurrency`: `overlappingLaunches` and `ids`, the other recorded launches of the same
+  provider (in any project of the same home) active anywhere between the two bracketing samples.
+  A launch with no recorded end counts as open for six hours.
+- `attributionConfidence`: `exact` (tokens from an artifact joined by an exact id),
+  `concurrent_ambiguous` (the launch finished while another overlapped and no exact artifact
+  exists) or `none` (no evidence).
+
+Attribution rule. Tokens come only from a transcript or rollout joined by an exact id. A quota
+delta is attributed to a launch (`observed_quota_delta`) only when exactly one recorded launch
+overlaps the bracketed span, two usage samples bracket it and the delta is at least one point;
+otherwise it is `unattributed`. A quota delta is never copied into `tokens`. Honesty note: a
+change in a quota snapshot is not that launch's consumption. It is the account's change between two
+probes, and Kairo cannot see other usage in that span (the orchestrating session, a launch started
+outside Kairo, another device). Weekly percentages move in whole 1% steps, so a small launch often
+shows no delta. With concurrent launches the snapshot difference does not belong to any one agent,
+which is why those rows say `concurrent_ambiguous` and list the overlapping ids. Nothing here
+changes quota policy, pacing, routing or composition.
+
+Join keys. A `team exec` Codex launch is joined by `exec.sessionRef.threadId` on the exec
+outcome row, only when `threadIdState` is `captured`, to the rollout whose file name ends in that
+thread id (never by time); only `token_count` records are read, and two files for one thread id
+are treated as missing. A host subagent launch has no exact key today: the ledger and the routing
+trace carry neither the agent id nor the transcript path, so its tokens are `null` and
+`measuredBy` is `none`, and `collect` reports those launches as `unjoinable`. Kairo does not link
+them by time proximity. A later change that records the host agent id with the launch can supply
+the exact transcript to the collector. Compressed (`.jsonl.zst`) rollouts are not read.
+
+`kairo team launches` adds `consumption` (`tokens`, `tokenSource`, `measuredBy`,
+`attributionConfidence`, `quotaDelta`, `durationMs`, `durationBasis`) and a compact
+`tokens in X out Y cache R/W [confidence]` fragment to a launch that has a row. A launch without a
+row, and every legacy row, is shown exactly as before. The text view ends with the legend: observed
+tokens come from the provider artifact joined by id; quota deltas are shown only when exactly one
+launch overlaps; otherwise ambiguous; nothing here changes quota policy.
+
+Availability: the installed Kairo and the installed host plugin do not carry this command, the
+store or the `team launches` join until the change is merged and installed.
 
 ### Running delegated work
 

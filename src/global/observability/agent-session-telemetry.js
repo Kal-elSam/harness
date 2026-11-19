@@ -77,10 +77,10 @@ function include(record, since) {
   return !since || record.completedAt === null || Date.parse(record.completedAt) >= Date.parse(since);
 }
 
-function claudeRecord(rows, meta, file, roleMap) {
+// One entry per API message: a message logged once per content block shares its id, its requestId and identical usage, and streamed
+// rows repeat a message with growing usage, so the last row of each message carries its final counts.
+function claudeUsage(rows) {
   const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
-  // One entry per API message. Streamed rows repeat a message with growing
-  // usage, so the last row of each message carries its final counts.
   const messages = new Map();
   let anonymous = 0;
   let sessionId = null;
@@ -103,12 +103,17 @@ function claudeRecord(rows, meta, file, roleMap) {
     tokens.cacheWrite += number(usage?.cache_creation_input_tokens);
   }
   tokens.total = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite;
+  return { tokens, model: [...models].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null, messageCount: messages.size, sessionId, agentId };
+}
+
+function claudeRecord(rows, meta, file, roleMap) {
+  const { tokens, model, sessionId, agentId } = claudeUsage(rows);
   const agentType = text(meta.agentType);
   // Only project explicitly permitted metadata; never access the description field.
   return {
     source: "claude-subagent",
     provider: "claude",
-    model: [...models].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
+    model,
     agentType,
     role: Object.hasOwn(roleMap, agentType) ? text(roleMap[agentType]) : null,
     // Tuple encoding avoids collisions between different session/agent boundaries.
@@ -119,6 +124,22 @@ function claudeRecord(rows, meta, file, roleMap) {
     tokens,
     outcome: meta.finished === true ? "completed" : "unknown"
   };
+}
+
+/**
+ * Passive usage of one Claude subagent transcript (its file text), deduplicated by message.id. Returns only numeric counts, the most
+ * frequent reported model and the message count, never any content; null when the transcript holds no assistant message.
+ */
+export function summarizeClaudeTranscript(fileText) {
+  const rows = [];
+  for (const line of String(fileText ?? "").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try { const row = JSON.parse(line); if (object(row)) rows.push(row); } catch { /* a torn or foreign line is not a measurement */ }
+  }
+  const { tokens, model, messageCount } = claudeUsage(rows);
+  if (messageCount === 0) return null;
+  const { total, ...counts } = tokens;
+  return { tokens: counts, model, messageCount };
 }
 
 /** Read local Claude subagent pairs. Returns only allowlisted metrics, never transcript content. */
@@ -158,14 +179,28 @@ function codexTokens(usage) {
 function codexRecord(rows, file) {
   let model = null;
   let originator = null;
-  let previous = null;
-  const tokens = codexTokens({});
   for (const row of rows) {
     if (row.type === "session_meta") originator = text(row.payload?.originator);
     if (row.type === "turn_context") model = text(row.payload?.model);
+  }
+  const tokens = codexSegments(rows) ?? codexTokens({});
+  return {
+    source: "codex-rollout", provider: "codex", model, agentType: null, role: null,
+    originator, linkedBy: null,
+    runKey: hash(basename(file)), ...timing(rows), tokens, outcome: rows.some(row => row.payload?.type === "task_complete") ? "completed" : "unknown"
+  };
+}
+
+// Cumulative counters sum their completed segments when the total resets; null when no token_count record exists.
+function codexSegments(rows) {
+  let previous = null;
+  let seen = false;
+  const tokens = codexTokens({});
+  for (const row of rows) {
     if (row.type !== "token_count" && row.payload?.type !== "token_count") continue;
     const usage = row.payload?.info?.total_token_usage;
     if (!object(usage)) continue;
+    seen = true;
     const current = codexTokens(usage);
     if (previous && current.total < previous.total) {
       for (const key of Object.keys(tokens)) tokens[key] += previous[key];
@@ -173,11 +208,53 @@ function codexRecord(rows, file) {
     previous = current;
   }
   if (previous) for (const key of Object.keys(tokens)) tokens[key] += previous[key];
-  return {
-    source: "codex-rollout", provider: "codex", model, agentType: null, role: null,
-    originator, linkedBy: null,
-    runKey: hash(basename(file)), ...timing(rows), tokens, outcome: rows.some(row => row.payload?.type === "task_complete") ? "completed" : "unknown"
-  };
+  return seen ? tokens : null;
+}
+
+/** Numeric usage of one rollout's text. Only lines naming token_count are parsed: conversation content is never read. */
+export function summarizeCodexRolloutTokens(fileText) {
+  const rows = [];
+  for (const line of String(fileText ?? "").split(/\r?\n/)) {
+    if (!line.includes("token_count")) continue;
+    try { const row = JSON.parse(line); if (object(row)) rows.push(row); } catch { /* skip */ }
+  }
+  const tokens = codexSegments(rows);
+  if (!tokens) return null;
+  const { total, ...counts } = tokens;
+  return counts;
+}
+
+const ROLLOUT_THREAD = /^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+
+/**
+ * Join rollouts to exact thread ids by the id in the file name, never by time. Returns records (thread id -> numeric tokens and the
+ * file's basename as an opaque reference) and the ids that matched more than one file (ambiguous, never guessed). Regular files only.
+ */
+export async function readCodexRolloutByThreadIds({
+  sessionsDir = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "sessions"),
+  threadIds,
+  readdir = defaultReaddir,
+  readFile = defaultReadFile
+} = {}) {
+  const wanted = new Set([...(threadIds ?? [])].map((id) => String(id).toLowerCase()));
+  const result = { records: new Map(), ambiguous: new Set(), skipped: 0 };
+  if (wanted.size === 0) return result;
+  const files = new Map();
+  await walk(sessionsDir, readdir, async (file) => {
+    const id = ROLLOUT_THREAD.exec(basename(file))?.[1]?.toLowerCase();
+    if (!id || !wanted.has(id)) return;
+    files.set(id, [...(files.get(id) ?? []), file]);
+  }, result);
+  for (const [id, matches] of files) {
+    if (matches.length > 1) { result.ambiguous.add(id); continue; }
+    try {
+      const tokens = summarizeCodexRolloutTokens(await readFile(matches[0], "utf8"));
+      if (tokens) result.records.set(id, { tokens, ref: basename(matches[0]) });
+    } catch {
+      result.skipped += 1;
+    }
+  }
+  return result;
 }
 
 /** Read cumulative Codex usage, summing completed counter segments when totals reset. */

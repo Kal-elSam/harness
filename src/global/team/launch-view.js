@@ -1,15 +1,15 @@
 // Read-only view of launches: joins the routing trace, the launch ledger and the verdict rows by execution id into kairo.effective-launch/v1
-// records. It spawns nothing, writes nothing and takes no lock. Old rows are shown as legacy; a missing piece is shown as missing.
+// records, and attaches a compact consumption summary when a kairo.consumption/v1 row exists for the execution. It spawns nothing, writes nothing
+// and takes no lock. Old rows are shown as legacy; a missing piece is shown as missing.
 import { readFile } from 'node:fs/promises';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { launchLedgerPath } from './launch-ledger.js';
 import { routingTracePath } from './routing-trace.js';
 import { buildEffectiveLaunch } from './effective-launch.js';
+import { consumptionBrief, consumptionSummary, parseSince, readConsumption } from './launch-consumption.js';
 
 export const LAUNCH_LEGEND = 'recommended is not the executed model; reported is client-declared; served unknown unless attested.';
-const SINCE_ERROR = 'Invalid --since. Use a duration such as 90m, 2h or 7d, or an ISO timestamp.';
-const UNITS = { m: 60000, h: 3600000, d: 86400000 };
 const TRACE_SOURCES = ['hook', 'exec', 'observation', 'outcome'];
 
 async function readRows(path) {
@@ -18,20 +18,11 @@ async function readRows(path) {
   return text.split('\n').filter(Boolean).flatMap(line => { try { const row = JSON.parse(line); return row && typeof row === 'object' && !Array.isArray(row) ? [row] : []; } catch { return []; } });
 }
 
-function parseSince(value, now) {
-  if (value === undefined || value === null) return null;
-  const text = String(value).trim();
-  const duration = /^([1-9]\d*)([mhd])$/.exec(text);
-  if (duration) return now - Number(duration[1]) * UNITS[duration[2]];
-  const iso = /^\d{4}-\d{2}-\d{2}/.test(text) ? Date.parse(text) : NaN;
-  if (Number.isFinite(iso)) return iso;
-  throw new Error(SINCE_ERROR);
-}
-
 /** One record per execution: the trace rows and ledger rows that share an execution id (a trace id for rows the hook wrote). */
 export async function readLaunchViews(home, root, { now = Date.now(), since, role, limit } = {}) {
   const cutoff = parseSince(since, now);
-  const [traceRows, ledgerRows] = await Promise.all([readRows(routingTracePath(home, root)), readRows(launchLedgerPath(home, root))]);
+  const [traceRows, ledgerRows, consumption] = await Promise.all([readRows(routingTracePath(home, root)), readRows(launchLedgerPath(home, root)), readConsumption(home, root, { now })]);
+  const consumed = new Map(consumption.map(row => [row.executionId, row]));
   const groups = new Map();
   const group = key => { if (!groups.has(key)) groups.set(key, { traceRows: [], ledgerRows: [], verdictRows: [] }); return groups.get(key); };
   for (const row of traceRows) {
@@ -53,6 +44,7 @@ export async function readLaunchViews(home, root, { now = Date.now(), since, rol
   const records = [...groups.values()]
     .filter(entry => entry.traceRows.length || entry.ledgerRows.some(row => row.source === 'launch'))
     .map(entry => buildEffectiveLaunch(entry))
+    .map(record => consumed.has(record.executionId) ? { ...record, consumption: consumptionSummary(consumed.get(record.executionId)) } : record)
     .filter(record => !wanted || record.role?.toLowerCase() === wanted)
     .filter(record => cutoff === null || (record.at && Date.parse(record.at) >= cutoff))
     .sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
@@ -70,6 +62,7 @@ export function formatLaunchLine(record) {
     `recommended ${record.recommended?.modelId ?? '-'} -> requested ${requested} -> reported ${reported}`,
     `identity ${record.identity?.status ?? 'unverified'}`, `mode ${record.selectionMode ?? 'unknown'}`,
     `outcome ${record.outcome?.status ?? 'unknown'}${verdict && verdict !== 'none' ? ` (${verdict})` : ''}`,
+    ...(record.consumption ? [consumptionBrief(record.consumption)] : []),
     ...(warnings.length ? [`warn ${warnings.join(',')}`] : []), ...(record.legacy ? ['legacy'] : [])].join(' | ');
 }
 
