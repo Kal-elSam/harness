@@ -217,3 +217,33 @@ test('record-launch accepts the declared effective-launch options and a launch w
   assert.equal(row.agent, roleAgent);
   assert.equal('selectionMode' in row || 'recommendedModelId' in row || 'reassignmentCode' in row, false);
 });
+
+// G5: the record-launch CLI reports a per-task model cap refusal as a refused launch with the remedy: exit code 1, the message, and no
+// persistence-failure marker (nothing was lost; the launch was refused).
+test('record-launch refuses a third role of the task on one model without a persistence-failure marker', async t => {
+  const { runRecordLaunchCli } = await import('../src/global/team/launch-ledger.js');
+  const { execFileSync } = await import('node:child_process');
+  const { realpath } = await import('node:fs/promises');
+  const w = await world(t);
+  const project = await realpath(w.project);
+  execFileSync('git', ['init', '-q', project]);
+  const dir = join(project, '.ai', 'tasks', 'task-1');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'task.md'), '# Task\n\nTask\n');
+  await writeFile(join(dir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: 'task-1', projectRoot: project, baseHead: 'a'.repeat(40), state: 'draft',
+    createdAt: new Date(Date.now() - 3600000).toISOString(), artifacts: { task: '.ai/tasks/task-1/task.md', plan: '.ai/tasks/task-1/plan.md' } }));
+  const out = [], err = [];
+  const deps = { homeDir: w.home, resolveRoot: async () => project, log: line => out.push(line), error: line => err.push(line) };
+  const launch = (agent, n) => runRecordLaunchCli({ agent, adapter: 'codex', model: 'gpt-test', taskId: 'task-1', executionId: `00000000-0000-4000-8000-00000000000${n}`, cwd: project }, deps);
+  const savedExit = process.exitCode;
+  try {
+    assert.ok(await launch('Builder', 1));
+    assert.ok(await launch('Documenter', 2));
+    assert.equal(process.exitCode ?? 0, 0);
+    assert.equal(await launch('Deliverer', 3), null);
+    assert.equal(process.exitCode, 1);
+    assert.match(out.join('\n'), /Launch refused: gpt-test already holds 2 roles \(Builder, Documenter\) in this task/);
+    assert.match(out.join('\n'), /finish or release a role/);
+    assert.deepEqual(err, [], 'no persistence-failure marker');
+  } finally { process.exitCode = savedExit; }
+});

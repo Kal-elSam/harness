@@ -10,7 +10,7 @@ import { classifyCodexLoginStatus } from '../architect/architect-codex.js';
 import { assertCodexSubscriptionSession, scrubCodexBillingEnv, SubscriptionSessionError, SUBSCRIPTION_SESSION_ERRORS } from '../runtime/execution-adapters/subscription-env.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readRoutingInputCache, readRoutingLaunchLedger, readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA, ROUTING_INPUT_CACHE_TTL_MS } from './routing-input-cache.js';
-import { appendLaunchRecord, appendOutcomeRecord, acknowledgedSeatLaunch, launchLedgerPath } from './launch-ledger.js';
+import { appendLaunchRecord, appendOutcomeRecord, acknowledgedSeatLaunch, assertTaskModelCapRoom, launchLedgerPath } from './launch-ledger.js';
 import { buildSessionLink, resolveProviderCliVersion } from '../runtime/provider-session.js';
 import { superviseChild, persistOutcome, writeRecoveryEvidence, resolveExecTimeoutMs, resolveKillGraceMs, cancelExitCode, EXEC_EXIT } from './exec-lifecycle.js';
 import { appendRoutingTrace } from './routing-trace.js';
@@ -357,10 +357,14 @@ export async function runTeamExecCli(options, deps = {}) {
       // --no-record: the caller (kairo-router) already owns this launch's ledger rows.
       // Markers: P12u (decided above) or, on any other path, the acknowledged seat itself, read here (the same rule the trace row of this launch follows).
       const seatMarked = Boolean(unverified) || (options.role && await acknowledgedSeatLaunch(homeDir, projectRoot, { role: options.role, adapterId: options.provider, modelId: options.model }));
-      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}), ...(seatMarked ? { override: true, capabilityUsed: 'unverified' } : {}) };
+      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, timeoutMs, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}), ...(seatMarked ? { override: true, capabilityUsed: 'unverified' } : {}) };
+      // The row of a --no-record launch belongs to the router, which records it without any refusal: the per-task model cap is still checked here, before the spawn.
+      if (!record && options.role) await assertTaskModelCapRoom(homeDir, projectRoot, { taskIdentity, role: options.role, adapterId: options.provider, modelId: options.model }, { now: deps.now });
       if (record) {
         try { await (deps.appendLaunchRecord ?? appendLaunchRecord)(homeDir, projectRoot, record); launchRecorded = true; }
-        catch (error) { error.kairoPersistence = true; throw error; }
+        // A per-task model cap refusal (model_cap_reached) is a refused launch with a remedy, exactly like the other launch refusals: nothing was
+        // written or spawned, and it is not a persistence failure.
+        catch (error) { if (error?.code !== 'model_cap_reached') error.kairoPersistence = true; throw error; }
       }
       childResult = undefined;
       sessionLink = null;

@@ -244,6 +244,9 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
   const gentle = isGentleOwnedActor(facts.agent) || isGentleOwnedActor(facts.role);
   const admissionCandidate = facts.agent?.startsWith('review-') || facts.task !== null;
   const scoringTarget = gentle ? { role: evidence.roleFacts.reviewerRole ?? 'Reviewer' } : facts.agent ? { agent: facts.agent } : { role: facts.role };
+  // G5: the shared scorer also reads the roles this task already holds per model (occupancy only: it is not the admission `taskId`, so no
+  // gate, exclusion or contract state of the scorer changes). A launch without a task scores exactly as before.
+  if (facts.task?.id) scoringTarget.occupancyTaskId = facts.task.id;
   if (gentle && !admissionCandidate) { evidence.qualification = { state: 'ok', role: null, qualified: [], poolModels: [], scored: false }; return evidence; }
   evidence.qualification = await readQualification({ scoringTarget, cwd, homeDir, activeHost, snapshotReader, scorer });
   // The core's own resolution: the role the approved team routed this launch to, with the registry's independent-review flag. A task kind

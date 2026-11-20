@@ -2,7 +2,7 @@ import { appendRoutingTrace } from './routing-trace.js';
 import { resolveTaskIdentity, bindTaskExecution } from './task-identity.js';
 import { homedir } from "node:os";
 import { seatNeedsCapabilityAcknowledgement, isStandardSeat, isCapabilityAcknowledged, staleAcknowledgementNote } from "../intelligence/role-aptitude-selection.js";
-import { readOutcomeRecords } from './launch-ledger.js';
+import { readOutcomeRecords, readTaskOccupancy } from './launch-ledger.js';
 import { creditedOutcomes } from './model-identity.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { buildManualAnalystCatalog } from './bootstrap-analyst-profile.js';
@@ -2921,13 +2921,15 @@ export function createConversationService(deps = {}) {
           if (gate.applicable) { excludedProviders = gate.excludedProviders; unknownAuthorWriters = Number.isFinite(gate.unknownProviderWriters) ? gate.unknownProviderWriters : 0; }
         } catch { /* an unreadable task identity leaves today's route; it can never grant anything */ }
       }
-      const resolveRoute = routeArgs => resolveProjectRoute(excludedProviders.length || unknownAuthorWriters ? { ...routeArgs, excludedProviders, unknownAuthorWriters } : routeArgs);
+      // The roles this task already holds per model: a route never puts a third role on one model identity inside one task (read-only; an unreadable ledger holds nothing).
+      const occupancy = typeof context.taskId === "string" && context.taskId ? await readTaskOccupancy(homeDir, projectRoot, context.taskId, { now }) : [];
+      const resolveRoute = routeArgs => resolveProjectRoute({ ...(excludedProviders.length || unknownAuthorWriters ? { ...routeArgs, excludedProviders, unknownAuthorWriters } : routeArgs), ...(occupancy.length ? { assignedRoles: occupancy } : {}) });
       const waitForReview = fingerprint => ({ decision: "WAIT_FOR_INDEPENDENT_REVIEW", role, provider: null, model: null, assignmentSource: null,
         strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
         why: `Independent review of task ${context.taskId} has no eligible provider: ${excludedProviders.join(", ")} wrote for it.` });
       // No candidate remains because of the exclusion (and only because of it): wait. An earlier unroutable route keeps its decision.
       const guard = (route, without) => {
-        if (!excludedProviders.length) return route;
+        if (!excludedProviders.length || route.blockedReason === "model_cap_reached") return route;
         if (route.provider && excludedProviders.includes(route.provider)) return waitForReview(route.strategyFingerprint);
         if (!["ROUTED", "MANUAL_HANDOFF"].includes(route.decision) && ["ROUTED", "MANUAL_HANDOFF"].includes(without().decision)) return waitForReview(route.strategyFingerprint);
         return route;

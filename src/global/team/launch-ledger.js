@@ -21,6 +21,7 @@ import { invalidateCursorPoolAccess, readCursorAccessCache, writeCursorAccessCac
 import { resolveTaskIdentity, isResolvedTaskIdentity, validExecutionId } from './task-identity.js';
 import { EXEC_STATES, EXEC_REASON_CODES, STATE_TO_STATUS } from './exec-lifecycle.js';
 import { sessionLinkProblem } from '../runtime/provider-session.js';
+import { activeTaskOccupancy, modelCapBreach, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from './model-cap-occupancy.js';
 
 const RETENTION_MS = 8 * 86400000;
 const STALE_LOCK_MS = 30000;
@@ -48,6 +49,18 @@ export async function readLaunchLedger(homeDir, projectRoot, role) {
     .map(row => ({ adapterId: row.adapterId, modelId: row.modelId, role, status: 'completed', at: Date.parse(row.at) }));
 }
 
+/**
+ * Read-only: the distinct `{ role, adapterId, modelId }` one task holds right now (launches of the task without an outcome yet, a role once
+ * per model). It is what the router counts against the per-task model cap. No task id, or an unreadable ledger, holds nothing.
+ */
+export async function readTaskOccupancy(homeDir, projectRoot, taskId, { now = Date.now, knownRole } = {}) {
+  if (typeof taskId !== 'string' || !taskId) return [];
+  try {
+    const rows = (await readText(launchLedgerPath(homeDir, projectRoot))).split('\n').filter(Boolean).map(parseLine).filter(Boolean);
+    return activeTaskOccupancy(rows, taskId, { now: now(), ...(knownRole ? { knownRole } : {}) });
+  } catch { return []; }
+}
+
 // Additive and optional: modelId keeps meaning "requested", so readers that pair, count or rank are untouched.
 function identityColumns(record) {
   if (!hasIdentity(record)) return {};
@@ -72,6 +85,8 @@ function launchFacts(record) {
   return { ...(LAUNCH_CLASSES.includes(record.launchClass) ? { launchClass: record.launchClass } : {}),
     // MA30-A: a launch through the user's acknowledged manual seat, capability unverified. Set only by the core, from the decision of this launch.
     ...(record.override === true && record.capabilityUsed === 'unverified' ? { override: true, capabilityUsed: 'unverified' } : {}),
+    // The exec timeout in force for this launch (ms, 0 = none configured): the per-task model cap holds the slot for exactly that long without an outcome.
+    ...(Number.isInteger(record.timeoutMs) && record.timeoutMs >= 0 ? { timeoutMs: record.timeoutMs } : {}),
     ...(requestedProvider ? { requestedProvider } : {}), ...(selectedProvider ? { selectedProvider } : {}),
     // kairo.effective-launch/v1 declarations, additive and optional: a fixed vocabulary or a bounded model id, never anything else.
     // modelId keeps meaning the request after policy; recommendedModelId is the selector's earlier recommendation, a different identity.
@@ -177,7 +192,43 @@ async function releaseLedgerLock(lock, token) {
   await rm(lock, { recursive: true, force: true });
 }
 
-async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = Date.now, onStaleLock } = {}) {
+/** The candidate catalog the F7 identity is proven against: the routing cache's models. An unreadable cache proves nothing (the family rule alone applies). */
+async function cachedModelCatalog(homeDir, projectRoot) {
+  try {
+    const { readRoutingInputCache } = await import('./routing-input-cache.js');
+    const models = (await readRoutingInputCache(homeDir, projectRoot))?.models;
+    return Array.isArray(models) ? models : [];
+  } catch { return []; }
+}
+
+/**
+ * The per-task model cap at record time, run under the ledger lock on the same text the append reads, so two simultaneous launches can
+ * never both take the last slot. A launch of a task-linked role that would create a third distinct role on one model identity throws
+ * `model_cap_reached` (with `remedy`) and writes nothing. Launches without a linked task, or of no team role, are not counted.
+ */
+export async function assertModelCapRoom({ lines, now, task, record, homeDir, projectRoot, deps = {} }) {
+  if (task.taskIdStatus !== 'linked' || typeof task.taskId !== 'string' || !task.taskId) return;
+  const rows = lines.map(parseLine).filter(Boolean);
+  const occupancy = activeTaskOccupancy(rows, task.taskId, { now });
+  if (!occupancy.length) return;
+  const models = await (deps.modelCapCatalog ?? (() => cachedModelCatalog(homeDir, projectRoot)))();
+  const breach = modelCapBreach({ occupancy, role: record.role, model: { adapterId: record.adapterId, modelId: record.modelId }, models });
+  if (!breach) return;
+  throw Object.assign(new Error(`Launch refused: ${modelCapMessage({ modelId: record.modelId }, breach.holders, breach.limit)} ${MODEL_CAP_REMEDY}`),
+    { code: MODEL_CAP_BLOCKED_REASON, remedy: MODEL_CAP_REMEDY, holders: breach.holders, limit: breach.limit });
+}
+
+/**
+ * The same cap check WITHOUT the lock and without writing, for a launch whose ledger row another component owns (`team exec --no-record`).
+ * Not atomic with that component's own record: it refuses a launch that the current ledger already shows to be a third role, nothing more.
+ */
+export async function assertTaskModelCapRoom(homeDir, projectRoot, { taskIdentity, role, adapterId, modelId }, deps = {}) {
+  if (taskIdentity?.taskIdStatus !== 'linked' || !role) return;
+  const lines = (await readText(launchLedgerPath(homeDir, projectRoot))).split('\n').filter(Boolean);
+  await assertModelCapRoom({ lines, now: (deps.now ?? Date.now)(), task: taskIdentity, record: { role, adapterId, modelId }, homeDir, projectRoot, deps });
+}
+
+async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = Date.now, onStaleLock, modelCapCatalog } = {}) {
   const path = launchLedgerPath(homeDir, projectRoot);
   const lock = path + '.lock';
   await mkdir(dirname(path), { recursive: true });
@@ -215,6 +266,7 @@ async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = 
         ...(record.consumption && typeof record.consumption === 'object' && !Array.isArray(record.consumption) ? { consumption: record.consumption } : {}),
         ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}),
         ...(record.exec ? { exec: record.exec } : {}) } : {}) };
+    if (source === 'launch') await assertModelCapRoom({ lines, now: at, task, record, homeDir, projectRoot, deps: { modelCapCatalog } });
     // One write of one complete line. A torn tail left by a crash (no trailing newline) is closed first, so the new row never
     // glues onto it and both stay separately readable or ignorable.
     const handle = await open(path, 'a');

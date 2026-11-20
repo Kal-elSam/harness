@@ -14,7 +14,7 @@ import { redactText, redactString } from '../runtime/run-redact.js';
 // blocking state with an explicit reason and remedy, never an invented exception.
 
 export const ROUTE_SUBSTITUTION_SCHEMA = 'kairo.route-substitution/v1';
-export const ROUTE_SUBSTITUTION_CAUSES = Object.freeze(['independent_review', 'tier_band', 'distribution_rotation', 'availability_fallback', 'quota_reroute', 'admission', 'quota_phase', 'manual_pick']);
+export const ROUTE_SUBSTITUTION_CAUSES = Object.freeze(['independent_review', 'tier_band', 'distribution_rotation', 'availability_fallback', 'quota_reroute', 'admission', 'quota_phase', 'manual_pick', 'model_cap']);
 export const DECISION_CLASS = Object.freeze({
   APPROVED: 'approved_composition',
   TASK_DYNAMIC: 'task_dynamic_selection',
@@ -29,6 +29,7 @@ const POLICIES = Object.freeze({
   quota_reroute: { id: 'quota-reroute', summary: 'When quota pressure or exhaustion blocks the approved provider, an entitled, executable alternative serves this task; the approved team is unchanged.' },
   admission: { id: 'task-admission', summary: 'Task admission funds this delegation on an admitted candidate; the approved team is unchanged.' },
   quota_phase: { id: 'quota-phase-plan', summary: "The approved strategy's current quota phase plans a different model for this role; the phase model serves this task while it is admitted, entitled and executable. The approved team is unchanged." },
+  model_cap: { id: 'task-model-cap', summary: 'The approved model already holds two other roles in this task (the hard limit of two roles per model, by F7 identity), so an eligible model with room serves this role for this task; the approved team is unchanged. With no model that has room the route blocks with model_cap_reached and a remedy.' },
   manual_pick: { id: 'manual-pick', summary: 'A manual host pick pins this role to the picked model for this task while it is eligible and admissible; the approved team is unchanged.' }
 });
 export const ROUTE_SUBSTITUTION_POLICY_IDS = Object.freeze(Object.values(POLICIES).map(policy => policy.id));
@@ -36,7 +37,7 @@ export const ROUTE_SUBSTITUTION_POLICY_IDS = Object.freeze(Object.values(POLICIE
 export const ROUTE_SUBSTITUTION_REASON_CODES = Object.freeze([
   'independence_veto', 'independence_excluded', 'outside_band', 'provider_unity_veto', 'capability_unverified', 'not_in_qualified_set', 'not_entitled',
   'entitlement_temporary', 'entitlement_unverified', 'not_automatic', 'provider_ineligible', 'quota_exhausted', 'quota_not_admitted',
-  'outside_pool_band', 'capacity_rotation', 'approved_unavailable', 'quota_pressure', 'task_admission', 'quota_phase', 'manual_pick'
+  'outside_pool_band', 'capacity_rotation', 'approved_unavailable', 'quota_pressure', 'task_admission', 'quota_phase', 'manual_pick', 'model_cap'
 ]);
 const UNRECOGNIZED = 'unrecognized';
 const REASON_CODE_SET = new Set(ROUTE_SUBSTITUTION_REASON_CODES);
@@ -141,6 +142,8 @@ function causeOf(route, { trace, approvedCode }) {
   const independenceMoved = trace.substitutionCause === 'independent_review' && ['independence_excluded', 'independence_veto'].includes(approvedCode);
   if (['tier-band', 'independent-review'].includes(route.assignmentSource) && trace.substitutionCause) return { cause: trace.substitutionCause, also: trace.bandYield ? ['tier_band'] : [] };
   if (independenceMoved && ['distribution_rotation', 'admission', 'tier_band'].includes(mechanism)) return { cause: 'independent_review', also: [mechanism] };
+  // The approved model is full in this task (two other roles hold it): that is why it could not serve, whichever mechanism then picked.
+  if (approvedCode === 'model_cap' && mechanism !== 'manual_pick') return { cause: 'model_cap', also: mechanism === 'tier_band' ? [] : [mechanism] };
   return { cause: mechanism, also: [] };
 }
 
@@ -150,7 +153,7 @@ function reasonCodeOf(cause, { approvedCode, trace }) {
   if (cause === 'distribution_rotation') return 'capacity_rotation';
   if (cause === 'availability_fallback') return trace.fallbackReason?.code ?? approvedCode ?? 'approved_unavailable';
   if (cause === 'quota_reroute') return QUOTA_CODES.has(approvedCode) ? approvedCode : 'quota_pressure';
-  if (cause === 'quota_phase' || cause === 'manual_pick') return cause;
+  if (cause === 'quota_phase' || cause === 'manual_pick' || cause === 'model_cap') return cause;
   return approvedCode ?? 'task_admission';
 }
 
@@ -186,6 +189,8 @@ function evidenceOf(cause, route, { approved, approvedCode, trace, providerCapac
     if (block.independenceStatus === 'verified' && !block.certification.certified) notes.push(`Authorship is verified but the review is not certified (${block.certification.certificationBasis}): aptitude and identity are not both established by this route.`);
     const note = notes.join(' ') || null;
     evidence.push({ kind: 'review_contract', independent, ...block, outsideBuilderProviders: block.teamIndependent, independentOfTaskAuthors: block.taskIndependent, eligible: true, qualification, ...(note ? { note } : {}) });
+  } else if (cause === 'model_cap') {
+    evidence.push({ kind: 'model_cap', limit: trace.modelCap?.limit ?? null, fullModel: ref(approved), holders: trace.modelCap?.holders ?? [] });
   } else if (cause === 'tier_band') {
     const tiers = providerPriceTiers(priceCatalog ?? []);
     evidence.push({ kind: 'price_band', approved: tiers.get(keyOf(approved)) ?? null, selected: tiers.get(keyOf(selected)) ?? null });

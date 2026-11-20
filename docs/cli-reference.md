@@ -928,6 +928,81 @@ quota or a temporary entitlement limit, the route stays the legacy `WAIT_FOR_PRO
 when a temporary limit reported one and `retryAt` (absolute ISO time of the earliest known quota reset) when a reset
 is known. A reviewer that is absent keeps `no_independent_reviewer`.
 
+**Two roles per model inside one task (hard limit).** The limit of two roles per model is checked when the team is
+formed and again whenever a task routes or records a launch. A route with `--task-id` reads the roles that task
+already holds from its own launch ledger rows (`src/global/team/model-cap-occupancy.js`, `readTaskOccupancy`) and never
+selects a model that already holds two OTHER roles of that task, on any path: approved seat, tier band, capacity
+rotation, availability fallback, quota reroute, admission, phase, independent-review replacement. What counts:
+
+- A role counts once per model, however many times it launched or retried in the task, and role aliases of one
+  responsibility (`Backend Builder`, `Frontend Builder`, `Refactorer` ... all read as `Builder`) are one role. The role
+  being routed never counts against its own slot.
+- The identity is the F7 cap identity (a dated and an undated twin of one model are one model, see `docs/intelligence.md`).
+- A launch holds its slot until its execution has an outcome row (`completed`, `failed`, `exhausted`, `stopped`). A launch
+  that never reported an outcome stops counting after the timeout that was in force for it plus the 5 s kill grace:
+  `kairo team exec` records that timeout on the launch row as `timeoutMs` (the `--timeout` flag, else `KAIRO_EXEC_TIMEOUT_MS`,
+  else the 3,600,000 ms default; `0` means none configured). `timeoutMs: 0`, or a timeout longer than the safety ceiling, holds
+  the slot for at most 24 hours (`ACTIVE_LAUNCH_CEILING_MS`, an upper bound on any launch that never reports). A row without
+  `timeoutMs` (a hook-launched agent, or a row written before the field existed) keeps the default window of 3,605 seconds.
+  On-demand specialists therefore count only while active.
+- Occupancy is per task (`taskId`, linked tasks only). Another task, or a route with no `--task-id`, sees none, and
+  without occupancy the route is byte-identical to the route without this rule.
+
+When the approved model is full for a new role and an eligible model has room, the route uses it and records a
+`model_cap` substitution (`cause: "model_cap"`, `reasonCode: "model_cap"`, `decisionClass: "task_dynamic_selection"`,
+`scope: {kind: "this_task", persisted: false}`); a rejected full model appears in `rejections` with `reasonCode: "model_cap"`,
+and the route carries `modelCap: {limit, skipped}`. When no eligible model has room, or a manual pick would breach the limit,
+the route is `WAIT_FOR_PROJECT_TEAM` with `blockedReason: "model_cap_reached"`, `reapprovalRequired: false`,
+`modelCap: {limit, holders, blocked}` and the remedy "every eligible model already holds two roles in this task: finish or
+release a role (a launch with an outcome frees its slot), or wait; no model may hold a third role." Nothing is
+substituted and no exception is invented.
+
+**Concurrency.** The route cannot reserve a slot (two routes of one task can read the same occupancy and both see one free slot).
+The reservation is the launch record itself: `appendLaunchRecord` counts the task's active roles on the very ledger text it
+appends to, under the existing ledger lock (an atomic `mkdir` lock with stale-lock breaking), so of two simultaneous launches
+only one can take the last slot. The other is refused with the error code `model_cap_reached` and writes no row; the caller
+re-routes on the fresh occupancy. The remaining window: only launches recorded through `appendLaunchRecord` hold a slot (a
+launch that is never recorded holds none), and a launch that never reports an outcome releases its slot only after the
+window above.
+
+**Where the cap is hard and where it is not yet.**
+
+- Hard (the launch is refused or re-routed before any provider runs): `kairo team route` and the conversation service with a
+  task id (routing); `kairo team exec` with recording (the record guard under the ledger lock); `kairo team exec --no-record`
+  with `--role` and a linked task (a read-only check of the same occupancy before the spawn: it refuses a launch the ledger
+  already shows to be a third role, but it is not atomic with the router's own record); `kairo team record-launch` (refuses and
+  writes no row).
+- NOT yet hard: the host hook path. The Claude Code hook records a launch fire-and-forget (`kairo team record-launch`, a
+  failure only raises a toast and never stops the Agent launch), and the launch directive for a non-review role stays
+  `keep` (row P15) even when the requested model is full: the hook honours only the closed matrix of rows and reason codes it
+  mirrors from the core, and none of them means "model cap". A native agent launched unchanged on a full model therefore
+  runs; its record is refused by the guard, so it holds no slot (a refused launch is not counted as an occupant), and every
+  later route, exec and record still sees only the roles that were recorded.
+- Deferred host item (needs a plugin change, not made here): `integrations/claude-code/kairo-router/hooks/launch-protocol.ts`
+  must learn a new matrix row and reason code `MODEL_CAP_REACHED` (lines 31-51, mirrored by the core `MATRIX` and its parity
+  test) with a `denyWords` entry (line 309) carrying the remedy, and the core directive must then return that row (deny, or
+  redirect to an eligible model with room) when the requested model is full for the task; and
+  `integrations/claude-code/kairo-router/hooks/register.ts` `recordLaunch` (lines 1064-1081, call sites near 1324, 1327 and
+  1415) must treat a `record-launch` exit 1 with `model_cap_reached` as a denial of the Agent launch instead of a silent toast.
+
+What is counted, precisely: only launches of a linked task (`taskIdStatus: "linked"`) with a known team role count as an
+occupant. A launch with no task id, an unlinked or unknown task id, or no role (`role: "task"`) is not counted, so it escapes
+the cap (it is still refused when it names a model that is already full for a linked task it belongs to). Identity is the F7
+twin rule only: an alias such as `sonnet` and a full id such as `claude-sonnet-5-5` are not merged, so a launch by alias and a
+launch by full id count as two models.
+
+The launch directive of the hook path (`--launch-protocol`) scores the role with the launch's task id (read-only occupancy, no
+admission side effect), so its `qualification.candidates` never name a model that already holds two other roles of the task; its
+action is not changed (see above). A launch the record refuses through `kairo team exec` or `kairo team record-launch` is a
+refused launch, not a persistence failure: `kairo team exec` prints
+`Launch refused: <model> already holds 2 roles (...) in this task; the limit is 2 roles per model. <remedy>` on stderr, exits 1
+(not 74), writes no ledger row and never runs the provider command; `kairo team record-launch` prints the same message and
+exits 1 with no `kairo.persistence-failure/v1` marker.
+
+**Not yet implemented: the aggregate quota of one task.** The per-task two-role cap is enforced. The aggregate task quota check
+is NOT yet implemented: `admit()` still checks one role against the full provider window, so the summed cost of the several active
+roles of one task on one provider is not compared with that window.
+
 An independent-review replacement whose entitlement is `unverified` (no probe or a stale one) is not launchable: it follows
 the same 'must pass every gate' rule as every other replacement, so a route that returned such a replacement before this
 contract now ends in `WAIT_FOR_PROJECT_TEAM` with `blockedReason: "no_independent_reviewer"`. That is a launchability change,

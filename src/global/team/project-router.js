@@ -35,6 +35,7 @@ import { requiresEntitlementProof } from "../intelligence/model-candidate-catalo
 import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON } from "../intelligence/eligibility-view.js";
 import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY } from "./route-substitution.js";
+import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
 
 /**
  * Whether Kairo can launch an automatic run against this real candidate
@@ -273,7 +274,47 @@ export function attachRouteSubstitution(route, context, build = withRouteSubstit
   try { return build(route, context); }
   catch { return { ...route, substitutionUnavailable: { code: 'substitution_record_failed' } }; }
 }
-export function resolveProjectRoute({ contextRemainingPercent, activeHost, ...args }) {
+/**
+ * The route for one role, enforcing the hard limit of two roles per model INSIDE one task.
+ * `assignedRoles` is the task's occupancy, `[{ role, adapterId, modelId }]` (the roles assigned and still active in this task, see
+ * model-cap-occupancy.js); the caller reads it from the task's ledger rows. Without it (absent or empty) this is exactly the route of today.
+ * With it, a route that would put a third role on a model identity (F7) is re-resolved with every full model removed from each selection
+ * path (approved seat, tier band, rotation, availability fallback, quota reroute, admission, phase, independent review); a replacement is
+ * recorded as a `model_cap` task-level substitution. A manual pick on a full model, or no model with room, blocks with
+ * `blockedReason: 'model_cap_reached'`, `reapprovalRequired: false` and a remedy. The cap is never an exception and never silently exceeded.
+ */
+export function resolveProjectRoute({ assignedRoles, ...input }) {
+  const first = resolveProjectRouteOnce(input);
+  if (!Array.isArray(assignedRoles) || !assignedRoles.length) return first;
+  const strategy = input.strategy;
+  const view = createModelCapView({ occupancy: assignedRoles, role: input.role,
+    models: [...(input.models ?? []), ...(input.priceCatalog ?? []), ...(input.pool ?? []), ...(strategy?.projectTeam ?? []).flatMap(row => [row?.model, row?.fallback])].filter(Boolean) });
+  if (!first.model || !view.isCapped(first.model)) return first;
+  const full = first.model;
+  const holders = view.holders(full);
+  const message = modelCapMessage(full, holders, view.limit);
+  const seat = strategy?.status === 'active' && Array.isArray(strategy.projectTeam) ? strategy.projectTeam.find(row => row.role === first.role)?.model ?? null : null;
+  const blockedByCap = detail => blocked(first.role, first.strategyFingerprint ?? null,
+    `${message} ${detail} Blocked: ${MODEL_CAP_REMEDY}`,
+    { blockedAssignment: assignmentRef(full, first.assignmentSource), suggestedAlternative: null, ...(seat ? { approvedModel: seat } : {}),
+      reapprovalRequired: false, blockedReason: MODEL_CAP_BLOCKED_REASON, remedy: MODEL_CAP_REMEDY,
+      modelCap: { limit: view.limit, holders, blocked: { provider: full.adapterId, modelId: full.modelId } } });
+  // A manual pick is the user's explicit choice: it is neither silently allowed past the cap nor silently replaced.
+  if (first.assignmentSource === 'manual') return blockedByCap('The manual pick cannot run.');
+  const second = resolveProjectRouteOnce({ ...input, modelCap: view });
+  if (![PROJECT_ROUTE_DECISION.ROUTED, PROJECT_ROUTE_DECISION.MANUAL_HANDOFF].includes(second.decision) || !second.model || view.isCapped(second.model)) {
+    return blockedByCap(second.decision === PROJECT_ROUTE_DECISION.ROUTED || !second.why ? 'No other eligible model has room.' : `No other eligible model has room (${second.why}).`);
+  }
+  // The primary cause of a replacement is unchanged (independent review stays independent review); the cap that also shaped the pick is recorded next to it.
+  const substitution = second.substitution && second.substitution.cause !== 'model_cap' && Array.isArray(second.substitution.evidence)
+    ? { ...second.substitution, evidence: second.substitution.evidence.some(row => row.kind === 'also_applied')
+      ? second.substitution.evidence.map(row => row.kind === 'also_applied' ? { ...row, causes: [...new Set([...row.causes, 'model_cap'])] } : row)
+      : [...second.substitution.evidence, { kind: 'also_applied', causes: ['model_cap'] }] } : second.substitution;
+  return { ...second, ...(substitution ? { substitution } : {}), modelCap: { limit: view.limit, skipped: [{ provider: full.adapterId, modelId: full.modelId, holders }] },
+    ...(second.why.includes(message) ? {} : { why: `${second.why} ${message}` }) };
+}
+
+function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args }) {
   args = { ...args, role: roleIdsOnRead(args.role)[0], strategy: normalizeRoleDocument(args.strategy) };
   if (args.roleCapabilities) args.roleCapabilities = normalizeRoleCapabilities(args.roleCapabilities);
   const host = resolveActiveHost({ host: activeHost });
@@ -337,7 +378,7 @@ export function resolveProjectRoute({ contextRemainingPercent, activeHost, ...ar
   return hintLast(route);
 }
 
-function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false }, trace) {
+function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false, modelCap = null }, trace) {
   const strategyFingerprint = strategy?.profileFingerprint ?? null;
 
   if (!strategy) {
@@ -358,6 +399,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   let { model, assignmentSource, fallback = null } = entry;
   const approvedModel = model;
   trace.approvedModel = approvedModel;
+  if (modelCap) trace.modelCap = { limit: modelCap.limit, holders: modelCap.holders(approvedModel) };
   const qualificationModels = models;
   const projectDemand = storedProjectDemand(strategy);
   model = models.find(candidate => candidate.adapterId === model.adapterId && candidate.modelId === model.modelId) ?? model;
@@ -402,7 +444,9 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // S101: with an active contract (supplied only by core callers from the one admission reader, never from a prompt or an
   // option) the two team-wide vetoes below become per-task decisions. Anything but the literal true keeps today's routes.
   const contractActive = admissionActive === true;
-  const bandAllowed = candidate => {
+  // Per-task model cap: only a second pass with the task occupancy (resolveProjectRoute) supplies `modelCap`; without it nothing is capped.
+  const capped = candidate => !!(modelCap && candidate && modelCap.isCapped(candidate));
+  const bandAllowedBase = candidate => {
     const evidenceModel = catalog.find(row => row.adapterId === candidate?.adapterId && row.modelId === candidate?.modelId && row.evidenceStatus) ?? candidate;
     return (!builderProvider || candidate?.adapterId === builderProvider)
       && !excluded.has(candidate?.adapterId)
@@ -410,9 +454,13 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       && (!seatNeedsCapabilityAcknowledgement(isSeatModel(candidate) ? entry : null, evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
         || (lockedSeat && isSeatModel(candidate)));
   };
-  trace.priceBandExclusions = [...new Map(catalog.filter(candidate => !bandAllowed(candidate))
+  // A full model is skipped by every path below that asks bandAllowed (pool, fallback, manual, phase, replacement, quota reroute);
+  // the price-band exclusions launch adapters read stay the capability facts alone.
+  const bandAllowed = candidate => bandAllowedBase(candidate) && !capped(candidate);
+  trace.priceBandExclusions = [...new Map(catalog.filter(candidate => !bandAllowedBase(candidate))
     .map(candidate => [modelKey(candidate), { provider: candidate.adapterId, modelId: candidate.modelId }])).values()];
   const compatibilityReason = candidate => {
+    if (bandAllowedBase(candidate) && capped(candidate)) return modelCapMessage(candidate, modelCap.holders(candidate), modelCap.limit);
     if (excluded.has(candidate?.adapterId)) return `${candidate.adapterId} wrote for this task, so it cannot review it independently.`;
     if (builderProvider && candidate?.adapterId !== builderProvider) return `All Builders must use ${builderProvider}; the other provider is reserved for independent review.`;
     const evidenceModel = catalog.find(row => row.adapterId === candidate?.adapterId && row.modelId === candidate?.modelId && row.evidenceStatus) ?? candidate;
@@ -540,13 +588,14 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // The legacy `reason` string is unchanged; `code` is the verifiable cause behind it (four different causes share 'unqualified').
   const rejectionCause = candidate => {
     if (!isModelCompatibleWithRole(candidate, role, compatibilityCatalog) && !tierGrandfathered(candidate)) return { reason: 'outside band', code: 'outside_band' };
-    if (!bandAllowed(candidate) || (independent && !independentAllowed(candidate)) || !qualified.has(modelKey(candidate))) {
+    if (!bandAllowedBase(candidate) || (independent && !independentAllowed(candidate)) || !qualified.has(modelKey(candidate))) {
       const code = builderProvider && candidate?.adapterId !== builderProvider ? 'provider_unity_veto'
         : excluded.has(candidate?.adapterId) ? 'independence_excluded'
         : independent && !independentAllowed(candidate) ? 'independence_veto'
-        : !bandAllowed(candidate) ? 'capability_unverified' : 'not_in_qualified_set';
+        : !bandAllowedBase(candidate) ? 'capability_unverified' : 'not_in_qualified_set';
       return { reason: 'unqualified', code };
     }
+    if (capped(candidate)) return { reason: 'model cap', code: 'model_cap', detail: modelCapMessage(candidate, modelCap.holders(candidate), modelCap.limit) };
     const entitlement = modelEntitlement[candidate.adapterId]?.[candidate.modelId];
     if (entitlement && !ROUTABLE_ENTITLEMENTS.has(entitlement.status)) return { reason: 'not entitled', code: entitlementCode(candidate) };
     if (!entitlement && requiresEntitlementProof(candidate.adapterId)) return { reason: 'not entitled', code: entitlementCode(candidate) };
@@ -586,7 +635,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   };
   for (const candidate of alternatives) {
     const cause = rejectionCause(candidate);
-    if (cause) recordRejection(candidate, cause.reason, modelEntitlement[candidate.adapterId]?.[candidate.modelId]?.reason
+    if (cause) recordRejection(candidate, cause.reason, cause.detail ?? modelEntitlement[candidate.adapterId]?.[candidate.modelId]?.reason
       ?? (requiresEntitlementProof(candidate.adapterId) && !modelEntitlement[candidate.adapterId]?.[candidate.modelId] ? 'no access evidence' : eligibility[candidate.adapterId]?.reason), cause.code);
   }
   const allRoutable = () => alternatives.filter(candidate => !rejection(candidate));

@@ -37,7 +37,7 @@ const reviewArgs = (over = {}) => ({
 
 test('exports the schema, the closed cause list and the three decision classes', () => {
   assert.equal(ROUTE_SUBSTITUTION_SCHEMA, 'kairo.route-substitution/v1');
-  assert.deepEqual([...ROUTE_SUBSTITUTION_CAUSES], ['independent_review', 'tier_band', 'distribution_rotation', 'availability_fallback', 'quota_reroute', 'admission', 'quota_phase', 'manual_pick']);
+  assert.deepEqual([...ROUTE_SUBSTITUTION_CAUSES], ['independent_review', 'tier_band', 'distribution_rotation', 'availability_fallback', 'quota_reroute', 'admission', 'quota_phase', 'manual_pick', 'model_cap']);
   assert.deepEqual({ ...DECISION_CLASS }, { APPROVED: 'approved_composition', TASK_DYNAMIC: 'task_dynamic_selection', STRUCTURAL: 'structural_change_requires_reapproval' });
 });
 
@@ -768,7 +768,7 @@ async function serviceWorld(t, { writer = 'codex', evaluateReviewAdmission } = {
     readPlan: async () => ({ taskId: 'task-1', state: 'approved', planMarkdown: '# plan' }), verifyExecution: async () => ({ taskId: 'task-1', state: 'approved', planMarkdown: '# plan' }),
     startRun: async args => ({ runId: args.runId, metadata: {}, completion: null }) });
   service.snapshot = async () => ({ modelIntelligence: { scoredAll: [sol, haiku, sonnet], eligibility: { codex: { ok: false, reason: 'temporarily unavailable' }, claude: { ok: true } }, providerCapacity: {}, modelEntitlement: access } });
-  return { service, root };
+  return { service, root, home };
 }
 
 test('task independence (service): recorded authors verify the review; an unidentified writer makes it unverified; no recorded author certifies nothing', async t => {
@@ -781,6 +781,23 @@ test('task independence (service): recorded authors verify the review; an uniden
   const incomplete = await partial.service.routeProjectExecution('Reviewer', partial.root, { taskId: 'task-1' });
   assert.equal(incomplete.provider, 'claude');
   assert.deepEqual([incomplete.substitution.independence.taskIndependent, incomplete.substitution.independence.independenceStatus, incomplete.substitution.independence.independenceBasis], [null, 'unverified', 'task_authors_incomplete']);
+});
+
+test('model cap (service): the roles of the task that hold a model keep a third role off it, by the occupancy of the task own ledger rows', async t => {
+  const w = await serviceWorld(t);
+  const ask = context => w.service.routeProjectExecution('Reviewer', w.root, { legacyCandidate: true, ...context });
+  const free = await ask({ taskId: 'task-1' });
+  assert.deepEqual([free.decision, free.model.modelId], ['ROUTED', 'haiku']);
+  const hold = (role, n, taskId = 'task-1') => appendLaunchRecord(w.home, w.root, { role, agent: role, adapterId: 'claude', modelId: 'haiku', taskId, executionId: `exec-cap-000${n}` });
+  await hold('Quality Lead', 1);
+  await hold('Security Reviewer', 2);
+  const capped = await ask({ taskId: 'task-1' });
+  assert.deepEqual([capped.decision, capped.model.modelId], ['ROUTED', 'sonnet']);
+  assert.deepEqual(capped.rejections.filter(row => row.model === 'haiku').map(row => row.reasonCode), ['model_cap']);
+  assert.equal(capped.modelCap.skipped[0].modelId, 'haiku');
+  // A task without those launches, and a route without a task, see no occupancy.
+  assert.equal((await ask({ taskId: 'task-2' })).model.modelId, 'haiku');
+  assert.equal((await ask({})).model.modelId, 'haiku');
 });
 
 // ---- certification: authorship, team independence and certification are three separate layers ----

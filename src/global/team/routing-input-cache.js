@@ -6,7 +6,7 @@ import { isModelCompatibleWithRole, normalizeRoleDocument, normalizeRoleCapabili
 // Persistent routing inputs: refreshed with model intelligence, consumed without
 // constructing a service (and therefore without recovery or provider probes).
 import { readUsageSamples } from '../observability/usage-samples.js';
-import { launchLedgerPath, readExhaustionMarkers } from './launch-ledger.js';
+import { launchLedgerPath, readExhaustionMarkers, readTaskOccupancy } from './launch-ledger.js';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -167,7 +167,7 @@ export async function readLaunchDirective({ role, agent, cwd, activeHost, homeDi
   return answer;
 }
 
-export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts }, deps = {}) {
+export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts, occupancyTaskId }, deps = {}) {
   if (launchProtocol !== undefined) return readLaunchDirective({ role, agent, cwd, activeHost, homeDir, launchProtocol, launchFacts }, deps);
   role = roleIdsOnRead(role)[0];
   // Return before reading strategy/cache: even unconfigured projects must leave
@@ -299,12 +299,15 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     const picked = manualPickForRole(picks, role, host.id) ?? (requestedRole !== role ? manualPickForRole(picks, requestedRole, host.id) : null);
     const manualPick = picked && (!provider || picked.adapterId === provider) ? picked : null;
     const launches = snapshot ? snapshot.launches : await readRoutingLaunchLedger(homeDir, projectRoot);
+    // The roles this task already holds, per model: the router never puts a third role on one model identity inside one task.
+    const occupancyTask = typeof taskId === 'string' && taskId ? taskId : occupancyTaskId;
+    const occupancy = typeof occupancyTask === 'string' && occupancyTask ? await readTaskOccupancy(homeDir, projectRoot, occupancyTask, { now: () => now, knownRole: id => Object.hasOwn(catalog.registry ?? {}, id) }) : [];
     const admission = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...deps, projectRoot, providerCapacity: cache.providerCapacity });
     // contractActive comes from the one admission reader above (file enabled and capability declared); it is the only
     // source of the router's admissionActive, so a caller option or a prompt can never switch the contract on.
     // S121: V5 and V6 retire only with an effective activation; an enabled file without a valid record keeps the legacy vetoes.
     const vetoRemoval = contractActive && await readEffectiveActivation(homeDir, projectRoot);
-    const argsFor = inputs => ({ ...(vetoRemoval ? { admissionActive: true } : {}), ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
+    const argsFor = inputs => ({ ...(vetoRemoval ? { admissionActive: true } : {}), ...(occupancy.length ? { assignedRoles: occupancy } : {}), ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
       modelEntitlement: cache.modelEntitlement, providerCapacity: cache.providerCapacity,
       models: provider ? pool : configuredModels, priceCatalog: configuredModels, registry, ...(Array.isArray(cache.unscoredModels) ? { unscoredModels: cache.unscoredModels } : {}), ...(manualPick ? { manualPick } : {}),
       ...((provider || pool.length || inputs.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...inputs } : {}) });
@@ -312,13 +315,14 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     route = resolveProjectRoute(withAuthors(routeArgs));
     // No candidate remains because of the exclusion (and only because of it): WAIT_FOR_INDEPENDENT_REVIEW. A route
     // that was already unroutable without the exclusion keeps today's decision.
-    if (excludedProviders.length && !['ROUTED', 'MANUAL_HANDOFF'].includes(route.decision)
+    const capBlocked = route.blockedReason === 'model_cap_reached';
+    if (excludedProviders.length && !capBlocked && !['ROUTED', 'MANUAL_HANDOFF'].includes(route.decision)
         && ['ROUTED', 'MANUAL_HANDOFF'].includes(resolveProjectRoute(routeArgs).decision)) route = waitForReview(route.strategyFingerprint);
     // S100: a route that would launch a confirmed-exhausted provider, or has no candidate only because of the markers,
     // waits for an available provider. Reading the inputs without markers shows whether exhaustion is the cause.
     if (exhaustedProviders.length) {
       if (route.decision === PROJECT_ROUTE_DECISION.ROUTED && exhaustedProviders.includes(route.provider)) route = waitForProvider(route.strategyFingerprint);
-      else if (route.decision === PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM) {
+      else if (route.decision === PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM && !capBlocked) {
         const unmarked = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...deps, projectRoot: undefined, providerCapacity: cache.providerCapacity });
         const without = argsFor(unmarked);
         if (['ROUTED', 'MANUAL_HANDOFF'].includes(resolveProjectRoute(withAuthors(without)).decision)) route = waitForProvider(route.strategyFingerprint);
@@ -330,7 +334,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   if (provider && exhaustedProviders.includes(provider) && route.provider !== provider && route.decision !== 'WAIT_FOR_INDEPENDENT_REVIEW') route = waitForProvider(route.strategyFingerprint);
   if (bandNote) route = { ...route, why: `${route.why} ${bandNote}` };
   if (disabledNote) route = { ...route, why: `${route.why} ${disabledNote}` };
-  if (provider && route.provider !== provider && !['WAIT_FOR_INDEPENDENT_REVIEW', PROJECT_ROUTE_DECISION.WAIT_FOR_AVAILABLE_PROVIDER].includes(route.decision)) throw routeError('provider_unavailable', `No launchable ${provider} route for ${role}.`);
+  if (provider && route.provider !== provider && route.blockedReason !== 'model_cap_reached' && !['WAIT_FOR_INDEPENDENT_REVIEW', PROJECT_ROUTE_DECISION.WAIT_FOR_AVAILABLE_PROVIDER].includes(route.decision)) throw routeError('provider_unavailable', `No launchable ${provider} route for ${role}.`);
   // S16: effort rides with every routed role; routes without role or capacity data simply carry none.
   const tier = withRoleCatalog(catalog, () => currentRegistry()[role]?.tier);
   const picked = route.decision === 'ROUTED' ? chooseEffort({ role, tier, provider: route.provider, risk: deps.risk,

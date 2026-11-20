@@ -733,3 +733,69 @@ test('trust: the verified environment pins exactly the Codex home that the trust
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, f.deps), 0);
   assert.equal(f.calls[0].options.env.CODEX_HOME, f.codexHome);
 });
+
+// G5: a launch that would put a third role of one task on one model is refused at the launch record. It is a refused launch with the
+// remedy, never a persistence failure, and the provider command never runs.
+async function capWorld(t) {
+  const { appendLaunchRecord } = await import('../src/global/team/launch-ledger.js');
+  const { execFileSync } = await import('node:child_process');
+  const f = await setup(t);
+  await mkdir(join(f.home, 'project'));
+  const project = await realpath(join(f.home, 'project'));
+  execFileSync('git', ['init', '-q', project]);
+  const dir = join(project, '.ai', 'tasks', 'task-1');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'task.md'), '# Task\n\nTask\n');
+  await writeFile(join(dir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: 'task-1', projectRoot: project, baseHead: 'a'.repeat(40), state: 'draft',
+    createdAt: new Date(Date.now() - 3600000).toISOString(), artifacts: { task: '.ai/tasks/task-1/task.md', plan: '.ai/tasks/task-1/plan.md' } }));
+  const hold = (role, n) => appendLaunchRecord(f.home, project, { role, agent: `team-${role.toLowerCase().replace(/\W+/g, '-')}`, adapterId: 'codex', modelId: 'gpt-test', taskId: 'task-1', executionId: `00000000-0000-4000-8000-00000000000${n}` });
+  await hold('Builder', 1);
+  await hold('Test Repro Runner', 2);
+  return { f, project, deps: { ...f.deps, resolveRoot: async () => project } };
+}
+
+test('exec refuses a third role of the task on one model: remedy shown, nothing spawned, not reported as a persistence failure', async t => {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const { f, project, deps } = await capWorld(t);
+  const refused = await runTeamExecCli({ provider: 'codex', model: 'gpt-test', cwd: project, role: 'Documenter', taskId: 'task-1' }, deps);
+  const stderr = f.errors.join('');
+  assert.notEqual(refused, 0);
+  assert.notEqual(refused, 74, 'a cap refusal is not a persistence failure');
+  assert.equal(f.calls.length, 0, 'the provider command never ran');
+  assert.match(stderr, /Launch refused: gpt-test already holds 2 roles \(Builder, Test Repro Runner\) in this task/);
+  assert.match(stderr, /finish or release a role/);
+  assert.doesNotMatch(stderr, /kairo\.persistence-failure/);
+  const rows = (await readFile(launchLedgerPath(f.home, project), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 2, 'the refused launch wrote no row');
+  // The same launch without a task is not refused.
+  const f2 = await setup(t);
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', cwd: f2.home, role: 'Documenter' }, f2.deps), 0);
+});
+
+test('exec --no-record (a launch whose row the router owns) is refused on a full model too, without writing anything', async t => {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const { f, project, deps } = await capWorld(t);
+  const refused = await runTeamExecCli({ provider: 'codex', model: 'gpt-test', cwd: project, role: 'Documenter', taskId: 'task-1', noRecord: true }, deps);
+  assert.notEqual(refused, 0);
+  assert.equal(f.calls.length, 0, 'the provider command never ran');
+  assert.match(f.errors.join(''), /Launch refused: gpt-test already holds 2 roles \(Builder, Test Repro Runner\) in this task/);
+  assert.equal((await readFile(launchLedgerPath(f.home, project), 'utf8')).trim().split('\n').length, 2);
+  // A role that already holds one of the slots (the router recorded this very launch) is not counted against itself.
+  const own = await runTeamExecCli({ provider: 'codex', model: 'gpt-test', cwd: project, role: 'Builder', taskId: 'task-1', noRecord: true }, { ...deps, stdin: Readable.from([prompt]) });
+  assert.equal(own, 0);
+});
+
+// G5: the launch row records the exec timeout in force, so the per-task model cap holds the slot exactly as long as the run may live.
+test('exec records the timeout in force on its launch row (flag, environment, default, and 0 for none)', async t => {
+  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const timeoutOf = async (options, env = {}) => {
+    const f = await setup(t);
+    assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', cwd: f.home, role: 'odd-worker', ...options }, { ...f.deps, env: { ...f.deps.env, ...env } }), 0);
+    const [launch] = (await readFile(launchLedgerPath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
+    return launch.timeoutMs;
+  };
+  assert.equal(await timeoutOf({}), 3600000);
+  assert.equal(await timeoutOf({ timeoutMs: 7200000 }), 7200000);
+  assert.equal(await timeoutOf({ timeoutMs: 0 }), 0);
+  assert.equal(await timeoutOf({}, { KAIRO_EXEC_TIMEOUT_MS: '5400000' }), 5400000);
+});
