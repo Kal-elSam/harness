@@ -2,15 +2,19 @@
 //
 // Existence precedence is observed > documented > hint. Access is NOT derived
 // from existence: it comes from an injected access map (already expressed in the
-// catalog's own access enum) or from a real run that reported the id. States stay
+// catalog's own access enum) or from a verified host observation (see
+// judgeObservation: explicit id, account binding, consistent client-reported
+// identity, provenance, freshness; never an owner_consent family). Any other
+// observation is kept as non-granting evidence with reason codes. States stay
 // separate. A hint is a pointer from a public listing: it never gains access, so
 // a hint-only id stays `unverified` whatever the access map says (an id earns
 // access only once it is documented or observed).
 import {
-  ACCESS, EVIDENCE_SOURCE, EXISTENCE, HINT_CLASS, discoveryState, normalizeModelEntry, safeIso
+  ACCESS, ATTESTATION, EVIDENCE_SOURCE, EXISTENCE, HINT_CLASS, IDENTITY_CONSISTENT, OBSERVATION_GRANT, OBSERVATION_REASON,
+  OBSERVATION_SOURCE, PROBE_POLICY, discoveryState, normalizeModelEntry, safeIso
 } from "./contract.js";
 import { classifyHints, probePolicyForId } from "./hint-policy.js";
-import { applyEntryTtl, applyTtl } from "./ttl.js";
+import { ACCESS_ALLOWED_TTL_MS, applyEntryTtl, applyTtl } from "./ttl.js";
 
 const RANK = { [EXISTENCE.HINT]: 1, [EXISTENCE.DOCUMENTED]: 2, [EXISTENCE.OBSERVED]: 3 };
 // Precedence for descriptive fields (name, family, generation).
@@ -40,21 +44,84 @@ function mergeGroup(entries) {
   return merged;
 }
 
-function resolveAccess(merged, accessMap) {
-  if (merged.existence === EXISTENCE.HINT) return { access: ACCESS.UNVERIFIED, ref: null };
+const FULL_CLAUDE_ID = /^claude-[a-z0-9.-]+$/;
+// A run dated this far ahead of the merge clock is not a believable observation.
+const FUTURE_SKEW_MS = 5 * 60 * 1000;
+// A map entry in one of these states always wins over an observation.
+const MAP_ALWAYS_WINS = new Set([ACCESS.DENIED, ACCESS.PROBE_TIMEOUT]);
+
+/**
+ * Judges the host observation of one id. A run counts as access only when ALL hold:
+ *   alias       the requested id is the explicit full id, not an alias or marker;
+ *   account     the refs carry the accountFingerprint and subscriptionType equal to
+ *               the account in use (`accountBinding`, the entitlement store's);
+ *   identity    stream_init and modelUsage refs of the same run both carry the
+ *               strict client-reported consistent status (init, assistant message
+ *               and result modelUsage agree). Still client-reported: attestation
+ *               stays "none", there is no provider attestation;
+ *   provenance  runRef and observedAt present;
+ *   freshness   observedAt within the access TTL (the entitlement store's 7 days);
+ *   consent     the family is not owner_consent (Fable): never granted here.
+ * @returns {{reasons: string[], at: number|null}|null} null when there is no run ref
+ */
+function judgeObservation(merged, accountBinding, nowMs) {
+  // One ref per run source: the newest (a carried-forward ref may sit next to a fresh one).
+  const newestOf = (source) => merged.evidenceRefs.filter((ref) => ref.source === source)
+    .reduce((best, ref) => (best === null || (timeOf(ref.fetchedAt) ?? -1) > (timeOf(best.fetchedAt) ?? -1) ? ref : best), null);
+  const init = newestOf(EVIDENCE_SOURCE.STREAM_INIT);
+  const usage = newestOf(EVIDENCE_SOURCE.MODEL_USAGE);
+  const refs = [init, usage].filter(Boolean);
+  if (refs.length === 0) return null;
+  const reasons = new Set();
+  if (merged.probePolicy === PROBE_POLICY.OWNER_CONSENT) reasons.add(OBSERVATION_REASON.OWNER_CONSENT);
+  if (!init || !usage) reasons.add(OBSERVATION_REASON.IDENTITY_UNCONFIRMED);
+  if (init && usage && init.runRef && usage.runRef && init.runRef !== usage.runRef) reasons.add(OBSERVATION_REASON.IDENTITY_UNCONFIRMED);
+  const currentFingerprint = accountBinding?.accountFingerprint;
+  const currentSubscription = accountBinding?.subscriptionType ?? null;
+  for (const ref of refs) {
+    if (ref.requestedId == null) reasons.add(OBSERVATION_REASON.IDENTITY_UNCONFIRMED);
+    else if (ref.requestedId !== merged.id) {
+      reasons.add(!FULL_CLAUDE_ID.test(ref.requestedId) ? OBSERVATION_REASON.ALIAS_REQUESTED : OBSERVATION_REASON.IDENTITY_UNCONFIRMED);
+    }
+    if (ref.identityStatus === OBSERVATION_REASON.ALIAS_REQUESTED) reasons.add(OBSERVATION_REASON.ALIAS_REQUESTED);
+    else if (ref.identityStatus !== IDENTITY_CONSISTENT) reasons.add(OBSERVATION_REASON.IDENTITY_UNCONFIRMED);
+    if (!ref.runRef || timeOf(ref.fetchedAt) === null) reasons.add(OBSERVATION_REASON.PROVENANCE_MISSING);
+    if (!ref.accountFingerprint || typeof currentFingerprint !== "string" || !currentFingerprint) reasons.add(OBSERVATION_REASON.ACCOUNT_UNBOUND);
+    else if (ref.accountFingerprint !== currentFingerprint || (ref.subscriptionType ?? null) !== currentSubscription) reasons.add(OBSERVATION_REASON.ACCOUNT_MISMATCH);
+  }
+  const times = refs.map((ref) => timeOf(ref.fetchedAt));
+  const dated = times.every((t) => t !== null);
+  // The older of the run refs bounds both freshness and the comparison with the map.
+  const at = dated ? Math.min(...times) : null;
+  if (at !== null) {
+    if (at > nowMs + FUTURE_SKEW_MS) reasons.add(OBSERVATION_REASON.PROVENANCE_MISSING);
+    else if (nowMs - at > ACCESS_ALLOWED_TTL_MS) reasons.add(OBSERVATION_REASON.STALE);
+  }
+  return { reasons: [...reasons].sort(), at };
+}
+
+function resolveAccess(merged, accessMap, { accountBinding, nowMs }) {
+  if (merged.existence === EXISTENCE.HINT) return { access: ACCESS.UNVERIFIED, ref: null, observation: null, grants: false };
   const mapped = accessMap?.[merged.id];
   const map = mapped && ACCESS_VALUES.has(mapped.access) ? { access: mapped.access, at: timeOf(mapped.fetchedAt), fetchedAt: safeIso(mapped.fetchedAt) } : null;
-  let run = null;
-  for (const ref of merged.evidenceRefs) {
-    const at = RUN_SOURCES.has(ref.source) ? timeOf(ref.fetchedAt) : null;
-    if (at !== null && (run === null || at > run)) run = at;
+  const judged = judgeObservation(merged, accountBinding, nowMs);
+  const reasons = judged ? [...judged.reasons] : [];
+  let grants = false;
+  if (judged && reasons.length === 0) {
+    // A denied or probe_timeout map entry wins over any observation; an undated map
+    // entry is the explicit statement; otherwise only a strictly newer run overrides.
+    const mapWins = map && (MAP_ALWAYS_WINS.has(map.access) || map.at === null || judged.at <= map.at);
+    if (mapWins) reasons.push(OBSERVATION_REASON.ACCESS_MAP_WINS);
+    else grants = true;
   }
-  // A dated real run newer than the dated map entry wins; an undated map entry is the explicit statement.
-  if (run !== null && (!map || (map.at !== null && run > map.at))) return { access: ACCESS.ALLOWED, ref: null };
+  const observation = judged
+    ? { source: OBSERVATION_SOURCE.CLIENT, attestation: ATTESTATION.NONE, grant: grants ? OBSERVATION_GRANT.OBSERVED_VERIFIED : OBSERVATION_GRANT.NONE, reasons }
+    : null;
+  if (grants) return { access: ACCESS.ALLOWED, ref: null, observation, grants };
   if (map && map.access !== ACCESS.UNVERIFIED) {
-    return { access: map.access, ref: { source: EVIDENCE_SOURCE.ENTITLEMENT, slug: merged.id, fetchedAt: map.fetchedAt } };
+    return { access: map.access, ref: { source: EVIDENCE_SOURCE.ENTITLEMENT, slug: merged.id, fetchedAt: map.fetchedAt }, observation, grants };
   }
-  return { access: ACCESS.UNVERIFIED, ref: null };
+  return { access: ACCESS.UNVERIFIED, ref: null, observation, grants };
 }
 
 /** Observed existence never expires, so previous observed ids are carried forward with their run evidence only. */
@@ -68,11 +135,13 @@ function carriedObserved(previous) {
  * @param {object} input
  * @param {Array} [input.hint] @param {Array} [input.documented] @param {Array} [input.observed]
  * @param {object|null} [input.previous] previous snapshot (observed ids carry over)
+ * @param {{accountFingerprint: string, subscriptionType: string|null}|null} [input.accountBinding]
+ *        the account in use (the entitlement store's fingerprint and subscription type); without it no observation grants access
  * @param {Record<string,{access:string,fetchedAt:string|null}>} [input.accessMap]
  * @param {number} [input.nowMs]
  * @returns {Array} normalized model entries sorted by id, TTL applied
  */
-export function mergeCatalogSources({ hint = [], documented = [], observed = [], previous = null, accessMap = {}, nowMs = Date.now() } = {}) {
+export function mergeCatalogSources({ hint = [], documented = [], observed = [], previous = null, accessMap = {}, accountBinding = null, nowMs = Date.now() } = {}) {
   const groups = new Map();
   for (const entry of [...hint, ...documented, ...observed, ...carriedObserved(previous)]) {
     const normalized = normalizeModelEntry(entry);
@@ -83,8 +152,10 @@ export function mergeCatalogSources({ hint = [], documented = [], observed = [],
   const staged = [];
   for (const entries of groups.values()) {
     const merged = mergeGroup(entries);
-    const { access, ref } = resolveAccess(merged, accessMap);
-    const entry = normalizeModelEntry({ ...merged, access, evidenceRefs: ref ? [...merged.evidenceRefs, ref] : merged.evidenceRefs });
+    const { access, ref, observation, grants } = resolveAccess(merged, accessMap, { accountBinding, nowMs });
+    // Every run ref is marked with the verdict, so a non-granting observation never dates access (ttl.js).
+    const refs = merged.evidenceRefs.map((r) => (RUN_SOURCES.has(r.source) ? { ...r, verified: grants } : r));
+    const entry = normalizeModelEntry({ ...merged, access, observation, evidenceRefs: ref ? [...refs, ref] : refs });
     if (entry) staged.push(entry);
   }
   // Hint class is relative to the documented models of this same merge. A hint
@@ -109,6 +180,7 @@ function viewEntry(entry) {
     discoveryState: discoveryState({ existence: entry.existence, access }), launchable: entry.launchable
   };
   if (entry.idDerived) view.idDerived = true;
+  if (entry.observation) view.observation = entry.observation;
   const probePolicy = entry.probePolicy ?? probePolicyForId(entry.id).probePolicy;
   if (probePolicy) view.probePolicy = probePolicy;
   return view;

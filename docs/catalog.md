@@ -17,7 +17,7 @@ timestamps excluded, so two snapshots with the same content have the same digest
 `kairo.catalog-snapshot/v1`, and a snapshot written before them still loads with
 its digest verified.
 
-Model entry: `{id, displayName?, family, generation, aliases[], capabilities?, existence, access, evidenceRefs[], idDerived?, launchable, probePolicy?, hintClass?}`.
+Model entry: `{id, displayName?, family, generation, aliases[], capabilities?, existence, access, evidenceRefs[], idDerived?, launchable, probePolicy?, hintClass?, observation?}`.
 
 | Field | Values |
 | --- | --- |
@@ -25,6 +25,7 @@ Model entry: `{id, displayName?, family, generation, aliases[], capabilities?, e
 | `access` | `unverified`, `allowed`, `denied`, `probe_timeout`, `stale` |
 | `probePolicy` | `owner_consent` for frontier or credit-billing families (Claude: `fable`). The catalog never probes them. |
 | `hintClass` | Only on `hint` entries: `current` or `legacy` (see "Hint rules"). A record; readers recompute it. |
+| `observation` | Additive, only when a host run was observed: `{source: "client", attestation: "none", grant: "observed_verified" \| "none", reasons?[]}` (see "Observations"). |
 
 `access` is defined in this contract. The entitlement store's states are mapped
 onto it at integration time; nothing here imports them.
@@ -109,7 +110,47 @@ Applied when a snapshot is built and again when it is read; never written back a
 - Hint sources go stale at 3x their fetch window (Artificial Analysis 6h, OpenRouter 24h). Any fresh hint source keeps the candidate alive.
 - `access: allowed` follows the 7-day entitlement TTL (constant; the entitlement code owns the real value and both must stay equal). Undated proof fails closed to `stale`.
 - `probe_timeout` lasts 30 minutes, then reads as `unverified` (C0 owns the real value; both must stay equal).
-- Observed existence never expires (it is carried forward from the previous snapshot with its run evidence); observed access can go `stale`. Documented existence never expires.
+- Observed existence never expires (it is carried forward from the previous snapshot with its run evidence, re-judged on every merge); observed access can go `stale`. Documented existence never expires.
+- A run ref the merge marked `verified: false` (a non-granting observation) never dates access: it cannot extend a map entry's 7 days.
+
+## Observations (client-reported, non-granting by default)
+
+An observation is a fact a host process stated about one of its own runs: the Claude Code
+`system/init` event, the assistant `message.model` and the result `modelUsage` keys. It
+is a **client observation**. It proves the id exists and was served to someone; it is not
+access. Three notions stay separate:
+
+| Notion | Where it lives | Today |
+| --- | --- | --- |
+| client observation | run refs (`stream_init`, `modelUsage`) and `observation` | the host's own statement |
+| provider attestation | `observation.attestation` | always `"none"`: no independent server statement exists |
+| probe-confirmed access | the injected access map (the entitlement store: probe results bound to subscription type and account fingerprint) | only source of `allowed` besides a verified observation |
+
+A run may produce `access: allowed` (`observation.grant: "observed_verified"`) only when
+ALL of these hold, judged at merge time with the injected `accountBinding`
+(`{accountFingerprint, subscriptionType}` of the account in use):
+
+1. the requested id is the explicit full model id, not an alias or context-window marker (`alias_requested`);
+2. the run refs carry the same `accountFingerprint` and `subscriptionType` as the account in use (`account_unbound`, `account_mismatch`); without an `accountBinding` no observation ever grants;
+3. identity is consistent: the `stream_init` and `modelUsage` refs of the same run both carry `identityStatus: "client_reported_consistent"` (init, assistant message and result `modelUsage` all report that one id; the word is the strict multi-source vocabulary of `role-aptitude-evidence.js`). Still client-reported (`identity_unconfirmed`);
+4. provenance: `runRef` and `observedAt` are present and `observedAt` is not in the future (`provenance_missing`);
+5. freshness: `observedAt` is within the 7-day entitlement TTL (`stale`);
+6. the family has no `owner_consent` policy (`owner_consent`): Fable is never made launchable or probed by an observation, nor by quota or benchmark availability;
+7. no map entry says otherwise: a `denied` or `probe_timeout` entry always wins, an undated entry is the explicit statement, and any other entry wins unless the observation is strictly newer (`access_map_wins`).
+
+When any condition fails the id stays `access: unverified`, the observation is kept as
+non-granting evidence (`existence: observed`), and `observation.reasons` lists the codes
+above (sorted, codes only, never free text); the run refs carry `verified: false`.
+Run refs carry additive provenance only on run sources: `runRef`, `requestedId`,
+`accountFingerprint` (the one-way hash of `account-fingerprint.js`, never an email),
+`subscriptionType`, `identityStatus`. Snapshots written before these fields existed still
+load; their `allowed` access still expires by TTL, and the next merge re-judges the
+carried run under this rule.
+
+The ledger field `observedModelId` (`effective-launch.js`, source `unspecified`, no
+`observedAt`, run reference or account fingerprint) can never satisfy these conditions.
+Earlier host observations (for example of `claude-opus-5-5` through the `opus` alias)
+are not promoted: they stay unverified until a run with full provenance exists.
 
 ## Storage (`store.js`)
 
@@ -155,7 +196,7 @@ Three offline sources, read from local caches or injected readers (cache-only de
 
 1. hint: Artificial Analysis slugs (`claude-fable-5-2`, `-high`, `-low`, ...) and OpenRouter permaslugs (`anthropic/claude-fable-5.2-20261109`) become the undated id `claude-fable-5-2`, under the strict rules in "Hint rules". Dated ids are never emitted. New generations appear without editing `DOCUMENTED_MODELS`. Slugs that cannot safely become an id are returned as `rejectedHints`.
 2. documented: `readClaudeModels()` wrapped as-is.
-3. observed: `parseObservedModels(events, ctx)` parses stream-json (`system/init`, assistant `message.model`, result `modelUsage` keys) into `{requestedId, servedId, source, observedAt, runRef}`.
+3. observed: `parseObservedModels(events, ctx)` parses stream-json (`system/init`, assistant `message.model`, result `modelUsage` keys) into `{requestedId, servedId, source, observedAt, runRef, accountFingerprint, subscriptionType, identityStatus}`; the provenance fields are whatever the caller supplies (null when absent) and `identityStatus` is the strict multi-source status. See "Observations": these are client-reported and non-granting unless every condition holds.
 
 `refreshClaudeCatalog` (`refresh.js`) runs one offline refresh and writes only under the catalog directory. `readClaudeCatalog` (`adapters/claude-compat.js`) returns `{models, candidates, hints, snapshot}`: `models` holds documented and observed ids; `hints` is `{current, legacy, uncertain}` (hint entries with `hintClass`, and records for `uncertain`); `candidates` is `current` + `legacy` for older readers. A consumer of the model list never launches or shows a hint-only id. `readClaudeModels()` is unchanged.
 
@@ -171,5 +212,5 @@ Three offline sources, read from local caches or injected readers (cache-only de
 ## Deferred
 
 - Feeding hint candidates into routing: `buildCompleteCandidateCatalog` (`model-candidate-catalog.js`) would have to take the catalog view's candidates as its `newerGenerationKnown` input (and keep them non-routable until qualified), which needs an explicit qualification and approval path first.
-- Feeding real runs into the observed parser (C2 owns the invoke path).
+- Feeding real runs into the observed parser (C2 owns the invoke path). `observationsFromRows` has no caller today; a caller must supply `runRef`, `observedAt`, the account fingerprint and `accountBinding` for an observation to count as access.
 - Adapters for Codex, OpenCode and Cursor.

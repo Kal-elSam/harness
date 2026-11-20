@@ -565,6 +565,17 @@ uncertain record with reason `malformed_id`). Only the `claude` provider exists.
 never grants access, aptitude or launchability, and a hint-only id appears under
 `candidates`/`hints`, never in `team providers` or in routing.
 
+A model seen in a real host run (`existence: observed`) is a client observation, not
+access. It becomes `access: allowed` only with an explicit full model id, the same account
+fingerprint and subscription type as the account in use, consistent client-reported
+identity across init, assistant message and `modelUsage`, a run reference, a recent
+`observedAt` (7 days) and no `owner_consent` policy; a `denied` or `probe_timeout` entry always
+wins. Otherwise it stays `unverified` and the `--json` model entry carries an additive
+`observation` field (`{source: "client", attestation: "none", grant, reasons[]}`, reason
+codes such as `alias_requested`, `account_unbound`, `identity_unconfirmed`,
+`provenance_missing`, `stale`, `owner_consent`). Text output is unchanged. See
+`docs/catalog.md`, "Observations".
+
 `team catalog --ack` acknowledges the pending re-evaluation notice by its digest: it
 appends one ack line to the change log (`changes.jsonl`, append-only) and removes the
 notice, so `team route --refresh` stops printing the line. It prints what was

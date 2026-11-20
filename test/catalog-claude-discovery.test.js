@@ -8,6 +8,7 @@ import {
   observedEntries, parseHintCandidates, parseObservedModels
 } from "../src/global/catalog/adapters/claude-discovery.js";
 import { readClaudeModels } from "../src/global/observability/claude-models.js";
+import { mergeCatalogSources } from "../src/global/catalog/merge.js";
 
 const AA_AT = "2026-11-18T06:00:00.000Z";
 const OR_AT = "2026-11-18T05:00:00.000Z";
@@ -106,7 +107,30 @@ test("parseObservedModels reads init, assistant and modelUsage identities", () =
     "claude-haiku-5-5|modelUsage", "claude-opus-5-5|modelUsage", "claude-opus-5-5|stream_init", "claude-sonnet-5-5|stream_init"
   ]);
   const init = observations.find((o) => o.servedId === "claude-opus-5-5" && o.source === "stream_init");
-  assert.deepEqual(init, { requestedId: "opus", servedId: "claude-opus-5-5", source: "stream_init", observedAt: ctx.observedAt, runRef: "run_abc" });
+  assert.deepEqual(init, {
+    requestedId: "opus", servedId: "claude-opus-5-5", source: "stream_init", observedAt: ctx.observedAt, runRef: "run_abc",
+    accountFingerprint: null, subscriptionType: null, identityStatus: "alias_requested"
+  });
+});
+
+test("parseObservedModels carries supplied provenance and a strict identity status per served id", () => {
+  const full = { requestedId: "claude-opus-5-5", observedAt: ctx.observedAt, runRef: "run_abc", accountFingerprint: "0123456789abcdef0123456789abcdef", subscriptionType: "max" };
+  const events = (usage) => [
+    { type: "system", subtype: "init", model: "claude-opus-5-5" },
+    { type: "assistant", message: { model: "claude-opus-5-5" } },
+    { type: "result", is_error: false, modelUsage: usage }
+  ];
+  const consistent = parseObservedModels(events({ "claude-opus-5-5": {} }), full);
+  assert.deepEqual(consistent.map((o) => o.identityStatus), ["client_reported_consistent", "client_reported_consistent"]);
+  assert.equal(consistent[0].accountFingerprint, full.accountFingerprint);
+  assert.equal(consistent[0].subscriptionType, "max");
+  // A second model in modelUsage breaks the single-source agreement for both ids.
+  assert.ok(parseObservedModels(events({ "claude-opus-5-5": {}, "claude-haiku-5-5": {} }), full).every((o) => o.identityStatus === "model_mismatch"));
+  // Missing init, message or usage is named, never assumed consistent.
+  assert.equal(parseObservedModels([{ type: "system", subtype: "init", model: "claude-opus-5-5" }], full)[0].identityStatus, "no_message_model");
+  assert.equal(parseObservedModels([{ type: "assistant", message: { model: "claude-opus-5-5" } }], full)[0].identityStatus, "no_init_model");
+  // A malformed fingerprint is dropped, not stored.
+  assert.equal(parseObservedModels(events({ "claude-opus-5-5": {} }), { ...full, accountFingerprint: "me@example.com" })[0].accountFingerprint, null);
 });
 
 test("parseObservedModels skips synthetic, non-claude and failed-result identities", () => {
@@ -131,12 +155,26 @@ test("observationsFromRows validates ledger rows", () => {
   assert.deepEqual(observationsFromRows(rows).map((o) => o.runRef), ["r1"]);
 });
 
+test("observationsFromRows keeps a row without provenance as non-granting evidence with null fields", () => {
+  const [row] = observationsFromRows([{ servedId: "claude-opus-5-5", source: "modelUsage", observedAt: ctx.observedAt }]);
+  assert.equal(row.runRef, null);
+  assert.equal(row.requestedId, null);
+  assert.equal(row.accountFingerprint, null);
+  assert.equal(row.identityStatus, null);
+  const merged = mergeCatalogSources({ observed: observedEntries([row]), accountBinding: { accountFingerprint: "0123456789abcdef0123456789abcdef", subscriptionType: "max" }, nowMs: Date.parse("2026-11-18T12:00:00.000Z") });
+  assert.equal(merged[0].existence, "observed");
+  assert.equal(merged[0].access, "unverified");
+  assert.equal(merged[0].launchable, false);
+});
+
 test("observedEntries produce observed existence with the requested alias and a dated run reference", () => {
   const entries = observedEntries(parseObservedModels([{ type: "system", subtype: "init", model: "claude-opus-5-5" }], ctx));
   assert.equal(entries.length, 1);
   assert.equal(entries[0].existence, "observed");
   assert.deepEqual(entries[0].aliases, ["opus"]);
-  assert.deepEqual(entries[0].evidenceRefs, [{ source: "stream_init", slug: "claude-opus-5-5", fetchedAt: ctx.observedAt }]);
+  assert.deepEqual(entries[0].evidenceRefs, [{
+    source: "stream_init", slug: "claude-opus-5-5", fetchedAt: ctx.observedAt, runRef: "run_abc", requestedId: "opus", identityStatus: "alias_requested"
+  }]);
 });
 
 async function fixtureHome() {

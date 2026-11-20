@@ -52,6 +52,33 @@ export const EVIDENCE_SOURCE = Object.freeze({
   ENTITLEMENT: "entitlement"
 });
 
+// Three notions kept apart. A run the host reports is a CLIENT OBSERVATION
+// (stated by the Claude Code process itself). A PROVIDER ATTESTATION would be an
+// independent server statement: none exists today, so `attestation` is always
+// "none". PROBE-CONFIRMED access comes only from the entitlement map (probe
+// results bound to subscription type and account fingerprint).
+export const OBSERVATION_SOURCE = Object.freeze({ CLIENT: "client" });
+export const ATTESTATION = Object.freeze({ NONE: "none" });
+export const OBSERVATION_GRANT = Object.freeze({ OBSERVED_VERIFIED: "observed_verified", NONE: "none" });
+// Why an observation did not grant access. Codes only, never free text.
+export const OBSERVATION_REASON = Object.freeze({
+  ALIAS_REQUESTED: "alias_requested",
+  ACCOUNT_UNBOUND: "account_unbound",
+  ACCOUNT_MISMATCH: "account_mismatch",
+  IDENTITY_UNCONFIRMED: "identity_unconfirmed",
+  PROVENANCE_MISSING: "provenance_missing",
+  STALE: "stale",
+  OWNER_CONSENT: "owner_consent",
+  ACCESS_MAP_WINS: "access_map_wins"
+});
+// Same word as the strict multi-source identity vocabulary of
+// intelligence/role-aptitude-evidence.js (IDENTITY_REASONS); a test pins them equal.
+export const IDENTITY_CONSISTENT = "client_reported_consistent";
+const OBSERVATION_REASON_VALUES = new Set(Object.values(OBSERVATION_REASON));
+const RUN_EVIDENCE_SOURCES = new Set([EVIDENCE_SOURCE.STREAM_INIT, EVIDENCE_SOURCE.MODEL_USAGE]);
+const FINGERPRINT = /^[a-f0-9]{32}$/;
+const IDENTITY_STATUS = /^[a-z][a-z_]{0,47}$/;
+
 const EXISTENCE_VALUES = new Set(Object.values(EXISTENCE));
 const ACCESS_VALUES = new Set(Object.values(ACCESS));
 const MAX_TEXT = 200;
@@ -92,7 +119,31 @@ export function normalizeEvidenceRef(ref) {
   const source = safeText(ref.source, 64);
   const slug = safeText(ref.slug, 160);
   if (!source || !slug) return null;
-  return { source, slug, fetchedAt: safeIso(ref.fetchedAt) };
+  const out = { source, slug, fetchedAt: safeIso(ref.fetchedAt) };
+  // Provenance of a host-observed run, additive and only on run sources. Absent
+  // keys stay absent so refs written before these fields existed are unchanged.
+  if (RUN_EVIDENCE_SOURCES.has(source)) {
+    const runRef = safeText(ref.runRef, 128);
+    const requestedId = safeText(ref.requestedId, 128);
+    const subscriptionType = safeText(ref.subscriptionType, 32);
+    if (runRef) out.runRef = runRef;
+    if (requestedId) out.requestedId = requestedId;
+    if (typeof ref.accountFingerprint === "string" && FINGERPRINT.test(ref.accountFingerprint)) out.accountFingerprint = ref.accountFingerprint;
+    if (subscriptionType) out.subscriptionType = subscriptionType;
+    if (typeof ref.identityStatus === "string" && IDENTITY_STATUS.test(ref.identityStatus)) out.identityStatus = ref.identityStatus;
+    // Set by the merge: false when the observation did not grant access.
+    if (typeof ref.verified === "boolean") out.verified = ref.verified;
+  }
+  return out;
+}
+
+function normalizeObservation(raw) {
+  if (!raw || typeof raw !== "object" || raw.source !== OBSERVATION_SOURCE.CLIENT) return undefined;
+  const grant = raw.grant === OBSERVATION_GRANT.OBSERVED_VERIFIED ? OBSERVATION_GRANT.OBSERVED_VERIFIED : OBSERVATION_GRANT.NONE;
+  const out = { source: OBSERVATION_SOURCE.CLIENT, attestation: ATTESTATION.NONE, grant };
+  const reasons = [...new Set((Array.isArray(raw.reasons) ? raw.reasons : []).filter((r) => OBSERVATION_REASON_VALUES.has(r)))].sort();
+  if (grant === OBSERVATION_GRANT.NONE) out.reasons = reasons;
+  return out;
 }
 
 function normalizeRefs(refs) {
@@ -164,6 +215,8 @@ export function normalizeModelEntry(raw) {
   if (raw.idDerived === true) entry.idDerived = true;
   if (existence === EXISTENCE.HINT && STORED_HINT_CLASSES.has(raw.hintClass)) entry.hintClass = raw.hintClass;
   if (raw.probePolicy === PROBE_POLICY.OWNER_CONSENT) entry.probePolicy = PROBE_POLICY.OWNER_CONSENT;
+  const observation = normalizeObservation(raw.observation);
+  if (observation) entry.observation = observation;
   return entry;
 }
 

@@ -37,9 +37,13 @@ function newest(refs, accept) {
   return best;
 }
 
-/** Newest timestamp (ms) of the access evidence, or null when there is none. */
+/**
+ * Newest timestamp (ms) of the access evidence, or null when there is none. A run
+ * ref the merge marked `verified: false` is a non-granting observation: it never
+ * dates (or extends) access.
+ */
 export function accessEvidenceAt(entry) {
-  return newest(entry.evidenceRefs ?? [], (ref) => ACCESS_EVIDENCE_SOURCES.has(ref.source));
+  return newest(entry.evidenceRefs ?? [], (ref) => ACCESS_EVIDENCE_SOURCES.has(ref.source) && ref.verified !== false);
 }
 
 function hintIsStale(entry, nowMs) {

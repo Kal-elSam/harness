@@ -145,40 +145,83 @@ function servedIdOf(value) {
   return SERVED_ID.test(id) ? safeId(id) : null;
 }
 
+const FINGERPRINT = /^[a-f0-9]{32}$/;
+const FULL_ID = /^claude-[a-z0-9.-]+$/;
+const accountFingerprintOf = (value) => (typeof value === "string" && FINGERPRINT.test(value) ? value : null);
+// Provenance carried from the caller; every field is optional and null when not supplied.
+const provenanceOf = (ctx) => ({
+  requestedId: safeText(ctx?.requestedId, 128), observedAt: safeIso(ctx?.observedAt), runRef: safeText(ctx?.runRef, 128),
+  accountFingerprint: accountFingerprintOf(ctx?.accountFingerprint), subscriptionType: safeText(ctx?.subscriptionType, 32)
+});
+
+/**
+ * Identity status of one served id inside one run, in the strict multi-source
+ * vocabulary of role-aptitude-evidence.js (IDENTITY_REASONS). `client_reported_consistent`
+ * needs the init event, an assistant message and a successful result modelUsage to
+ * all report exactly this id, and the request to be that same full id. It stays
+ * client-reported: the process states it, nothing attests it.
+ */
+function identityStatusOf(servedId, requestedId, seen) {
+  if (requestedId && requestedId !== servedId && !FULL_ID.test(requestedId)) return "alias_requested";
+  if (requestedId && requestedId.includes("[")) return "alias_requested";
+  const checks = [["init", "no_init_model"], ["message", "no_message_model"], ["usage", "no_model_usage"]];
+  for (const [key, missing] of checks) if (seen[key].size === 0) return missing;
+  for (const [key] of checks) if (seen[key].size !== 1 || !seen[key].has(servedId)) return "model_mismatch";
+  return requestedId === servedId ? "client_reported_consistent" : "identity_unconfirmed";
+}
+
 /**
  * Pure parser for stream-json events. Returns one observation per distinct
  * (servedId, source): system/init and assistant `message.model` count as
  * `stream_init`, the keys of a successful result's `modelUsage` as `modelUsage`.
  * Token counts and costs are never read.
+ *
+ * Each observation carries the provenance the caller supplies (observedAt, runRef,
+ * requestedId, accountFingerprint, subscriptionType; null when absent) and
+ * `identityStatus`. These are client-reported facts: the merge decides whether
+ * they may count as access, and without account, run and time provenance they never do.
  */
-export function parseObservedModels(events, { requestedId = null, observedAt = null, runRef = null } = {}) {
+export function parseObservedModels(events, ctx = {}) {
   if (!Array.isArray(events)) return [];
-  const seen = new Map();
-  const note = (served, source) => {
+  const provenance = provenanceOf(ctx);
+  const seen = { init: new Set(), message: new Set(), usage: new Set() };
+  const order = new Map();
+  const note = (served, source, kind) => {
     const servedId = servedIdOf(served);
     if (!servedId) return;
+    seen[kind].add(servedId);
     const key = `${servedId}|${source}`;
-    if (!seen.has(key)) seen.set(key, { requestedId: safeText(requestedId, 128), servedId, source, observedAt: safeIso(observedAt), runRef: safeText(runRef, 128) });
+    if (!order.has(key)) order.set(key, { servedId, source });
   };
   for (const event of events) {
     if (!event || typeof event !== "object") continue;
-    if (event.type === "system" && event.subtype === "init") note(event.model, EVIDENCE_SOURCE.STREAM_INIT);
-    else if (event.type === "assistant") note(event.message?.model, EVIDENCE_SOURCE.STREAM_INIT);
+    if (event.type === "system" && event.subtype === "init") note(event.model, EVIDENCE_SOURCE.STREAM_INIT, "init");
+    else if (event.type === "assistant") note(event.message?.model, EVIDENCE_SOURCE.STREAM_INIT, "message");
     else if (event.type === "result" && event.is_error !== true && event.modelUsage && typeof event.modelUsage === "object") {
-      for (const key of Object.keys(event.modelUsage)) note(key, EVIDENCE_SOURCE.MODEL_USAGE);
+      for (const key of Object.keys(event.modelUsage)) note(key, EVIDENCE_SOURCE.MODEL_USAGE, "usage");
     }
   }
-  return [...seen.values()];
+  return [...order.values()].map(({ servedId, source }) => ({
+    ...provenance, servedId, source, identityStatus: identityStatusOf(servedId, provenance.requestedId, seen)
+  }));
 }
 
-/** Validated observations from ledger rows {requestedId, servedId, source, observedAt, runRef}. */
+/**
+ * Validated observations from ledger rows {requestedId, servedId, source, observedAt, runRef,
+ * accountFingerprint, subscriptionType, identityStatus}. A row without servedId, a run source or
+ * observedAt is dropped. Provenance a row lacks stays null: the row is then non-granting evidence
+ * (the merge decides), never a proof of access.
+ */
 export function observationsFromRows(rows) {
   const out = [];
   for (const row of Array.isArray(rows) ? rows : []) {
     const servedId = servedIdOf(row?.servedId);
     const observedAt = safeIso(row?.observedAt);
     if (!servedId || !observedAt || !OBSERVED_SOURCES.has(row?.source)) continue;
-    out.push({ requestedId: safeText(row.requestedId, 128), servedId, source: row.source, observedAt, runRef: safeText(row.runRef, 128) });
+    out.push({
+      ...provenanceOf({ ...row, observedAt }), servedId, source: row.source,
+      identityStatus: typeof row.identityStatus === "string" ? row.identityStatus : null
+    });
   }
   return out;
 }
@@ -189,7 +232,10 @@ export function observedEntries(observations) {
   for (const obs of observations ?? []) {
     const id = safeId(obs?.servedId);
     if (!id) continue;
-    const ref = normalizeEvidenceRef({ source: obs.source, slug: id, fetchedAt: obs.observedAt });
+    const ref = normalizeEvidenceRef({
+      source: obs.source, slug: id, fetchedAt: obs.observedAt, runRef: obs.runRef, requestedId: obs.requestedId,
+      accountFingerprint: obs.accountFingerprint, subscriptionType: obs.subscriptionType, identityStatus: obs.identityStatus
+    });
     const alias = obs.requestedId && obs.requestedId !== id ? safeText(obs.requestedId, 128) : null;
     const entry = byId.get(id) ?? (() => {
       const { family, generation } = claudeIdentity(id);
