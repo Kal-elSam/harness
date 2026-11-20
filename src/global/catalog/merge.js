@@ -37,16 +37,17 @@ function mergeGroup(entries) {
     evidenceRefs: ordered.flatMap((e) => e.evidenceRefs ?? []),
     capabilities: Object.assign({}, ...[...ordered].reverse().map((e) => e.capabilities ?? {})),
     idDerived: ordered.every((e) => e.idDerived === true),
-    // A frontier family keeps owner_consent even when its entry carried none.
-    probePolicy: first((e) => e.probePolicy) ?? probePolicyForId(ordered[0].id).probePolicy
+    probePolicy: first((e) => e.probePolicy) ?? probePolicyForId(ordered[0].id, first((e) => e.family)).probePolicy
   };
   if (!Object.keys(merged.capabilities).length) delete merged.capabilities;
   return merged;
 }
 
 const FULL_CLAUDE_ID = /^claude-[a-z0-9.-]+$/;
-// A run dated this far ahead of the merge clock is not a believable observation.
-const FUTURE_SKEW_MS = 5 * 60 * 1000;
+// An observation dated ahead of the merge clock is accepted only within this clock-skew tolerance (core and host run on one machine).
+export const OBSERVED_AT_FUTURE_TOLERANCE_MS = 60 * 1000;
+// An id that is itself a marker (`-latest`) is not an explicit full model id.
+const ALIAS_MARKER_ID = /-latest$/;
 // A map entry in one of these states always wins over an observation.
 const MAP_ALWAYS_WINS = new Set([ACCESS.DENIED, ACCESS.PROBE_TIMEOUT]);
 
@@ -74,6 +75,8 @@ function judgeObservation(merged, accountBinding, nowMs) {
   if (refs.length === 0) return null;
   const reasons = new Set();
   if (merged.probePolicy === PROBE_POLICY.OWNER_CONSENT) reasons.add(OBSERVATION_REASON.OWNER_CONSENT);
+  // Judged on the merged id itself: an alias or marker id never counts, even when the run requested exactly that id.
+  if (!FULL_CLAUDE_ID.test(merged.id) || ALIAS_MARKER_ID.test(merged.id)) reasons.add(OBSERVATION_REASON.ALIAS_REQUESTED);
   if (!init || !usage) reasons.add(OBSERVATION_REASON.IDENTITY_UNCONFIRMED);
   if (init && usage && init.runRef && usage.runRef && init.runRef !== usage.runRef) reasons.add(OBSERVATION_REASON.IDENTITY_UNCONFIRMED);
   const currentFingerprint = accountBinding?.accountFingerprint;
@@ -87,14 +90,17 @@ function judgeObservation(merged, accountBinding, nowMs) {
     else if (ref.identityStatus !== IDENTITY_CONSISTENT) reasons.add(OBSERVATION_REASON.IDENTITY_UNCONFIRMED);
     if (!ref.runRef || timeOf(ref.fetchedAt) === null) reasons.add(OBSERVATION_REASON.PROVENANCE_MISSING);
     if (!ref.accountFingerprint || typeof currentFingerprint !== "string" || !currentFingerprint) reasons.add(OBSERVATION_REASON.ACCOUNT_UNBOUND);
-    else if (ref.accountFingerprint !== currentFingerprint || (ref.subscriptionType ?? null) !== currentSubscription) reasons.add(OBSERVATION_REASON.ACCOUNT_MISMATCH);
+    else if (ref.accountFingerprint !== currentFingerprint) reasons.add(OBSERVATION_REASON.ACCOUNT_MISMATCH);
+    // A subscription type missing on the run or on the account proves nothing: two nulls are not a match.
+    else if (typeof currentSubscription !== "string" || !currentSubscription || typeof ref.subscriptionType !== "string" || !ref.subscriptionType) reasons.add(OBSERVATION_REASON.ACCOUNT_UNBOUND);
+    else if (ref.subscriptionType !== currentSubscription) reasons.add(OBSERVATION_REASON.ACCOUNT_MISMATCH);
   }
   const times = refs.map((ref) => timeOf(ref.fetchedAt));
   const dated = times.every((t) => t !== null);
   // The older of the run refs bounds both freshness and the comparison with the map.
   const at = dated ? Math.min(...times) : null;
   if (at !== null) {
-    if (at > nowMs + FUTURE_SKEW_MS) reasons.add(OBSERVATION_REASON.PROVENANCE_MISSING);
+    if (at > nowMs + OBSERVED_AT_FUTURE_TOLERANCE_MS) reasons.add(OBSERVATION_REASON.PROVENANCE_MISSING);
     else if (nowMs - at > ACCESS_ALLOWED_TTL_MS) reasons.add(OBSERVATION_REASON.STALE);
   }
   return { reasons: [...reasons].sort(), at };
@@ -181,7 +187,7 @@ function viewEntry(entry) {
   };
   if (entry.idDerived) view.idDerived = true;
   if (entry.observation) view.observation = entry.observation;
-  const probePolicy = entry.probePolicy ?? probePolicyForId(entry.id).probePolicy;
+  const probePolicy = entry.probePolicy ?? probePolicyForId(entry.id, entry.family).probePolicy;
   if (probePolicy) view.probePolicy = probePolicy;
   return view;
 }

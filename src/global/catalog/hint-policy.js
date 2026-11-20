@@ -39,9 +39,21 @@ export function familyOf(id) {
   return lineage ? lineage.lineageKey.replace(/^claude-/, "") : null;
 }
 
-/** `{probePolicy: "owner_consent"}` for a frontier family id, else an empty object. */
-export function probePolicyForId(id) {
-  return FRONTIER_CREDIT_FAMILIES.has(familyOf(id)) ? { probePolicy: PROBE_POLICY.OWNER_CONSENT } : {};
+const segmentsOf = (value) => String(value ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+
+/**
+ * True when the id (or an explicit family name) belongs to a credit-billing family. Fails CLOSED: it does not depend on the lineage parser
+ * reading the id, so `claude-fable-latest`, `claude-fable-preview`, `claude-fable-5.2` or `claude-fable-5-5-beta` are Fable too. The match is
+ * on a whole segment of the normalized id (split on every non-alphanumeric), derived from FRONTIER_CREDIT_FAMILIES, never from a model list.
+ */
+export function isCreditBillingId(id, family = null) {
+  if (FRONTIER_CREDIT_FAMILIES.has(familyOf(id))) return true;
+  return [...segmentsOf(id), ...segmentsOf(family)].some((segment) => FRONTIER_CREDIT_FAMILIES.has(segment));
+}
+
+/** `{probePolicy: "owner_consent"}` for a frontier (credit-billing) family id, else an empty object. `family` is the entry's own family name, when it has one. */
+export function probePolicyForId(id, family = null) {
+  return isCreditBillingId(id, family) ? { probePolicy: PROBE_POLICY.OWNER_CONSENT } : {};
 }
 
 // Documented and observed ids both count as known generations: merging lets a

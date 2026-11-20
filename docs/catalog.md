@@ -97,7 +97,7 @@ once the id is documented or observed.
 
 **Owner consent.** Fable keeps `probePolicy: owner_consent` even when the access
 store says `allowed` (`claude-fable-5-1` is `allowed` in the real store): `allowed` is
-access evidence, not consent to probe. The policy is derived from the family when an
+access evidence, not consent to probe. The policy is derived from the id's family token (any whole segment, see the observation rule 6) when an
 entry carries none, and `kairo team catalog` says "owner consent required before any probe".
 
 `newerGenerationDetected` (diff) counts only `current` hints: a legacy or uncertain
@@ -130,12 +130,12 @@ A run may produce `access: allowed` (`observation.grant: "observed_verified"`) o
 ALL of these hold, judged at merge time with the injected `accountBinding`
 (`{accountFingerprint, subscriptionType}` of the account in use):
 
-1. the requested id is the explicit full model id, not an alias or context-window marker (`alias_requested`);
-2. the run refs carry the same `accountFingerprint` and `subscriptionType` as the account in use (`account_unbound`, `account_mismatch`); without an `accountBinding` no observation ever grants;
+1. the requested id is the explicit full model id, not an alias or context-window marker, and the merged id itself is a full `claude-...` id that is not a `-latest` marker (`alias_requested`; an id `opus` with a run that requested `opus` is refused too);
+2. the run refs carry the same `accountFingerprint` and `subscriptionType` as the account in use (`account_unbound`, `account_mismatch`); without an `accountBinding` no observation ever grants, and a subscription type missing on the run or on the account (two nulls included) is `account_unbound`, never a match;
 3. identity is consistent: the `stream_init` and `modelUsage` refs of the same run both carry `identityStatus: "client_reported_consistent"` (init, assistant message and result `modelUsage` all report that one id; the word is the strict multi-source vocabulary of `role-aptitude-evidence.js`). Still client-reported (`identity_unconfirmed`);
-4. provenance: `runRef` and `observedAt` are present and `observedAt` is not in the future (`provenance_missing`);
+4. provenance: `runRef` and `observedAt` are present and `observedAt` is not ahead of the merge clock by more than the clock-skew tolerance `OBSERVED_AT_FUTURE_TOLERANCE_MS` (60 seconds, exported by `merge.js`; beyond it `provenance_missing`);
 5. freshness: `observedAt` is within the 7-day entitlement TTL (`stale`);
-6. the family has no `owner_consent` policy (`owner_consent`): Fable is never made launchable or probed by an observation, nor by quota or benchmark availability;
+6. the id has no `owner_consent` policy (`owner_consent`). The policy fails closed: an id is a credit-billing id when the lineage family is one OR when any whole segment of the normalized id (split on every non-alphanumeric character) or the entry's own family name is a family of `FRONTIER_CREDIT_FAMILIES` (today `fable`). So `claude-fable-latest`, `claude-fable-preview`, `claude-fable-5.2` and `claude-fable-5-5-beta` are owner-consent ids even though the lineage parser cannot read them. Such an id is never made launchable or probed by an observation, nor by quota or benchmark availability;
 7. no map entry says otherwise: a `denied` or `probe_timeout` entry always wins, an undated entry is the explicit statement, and any other entry wins unless the observation is strictly newer (`access_map_wins`).
 
 When any condition fails the id stays `access: unverified`, the observation is kept as

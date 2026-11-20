@@ -4,7 +4,7 @@ import { buildCompleteCandidateCatalog } from "../src/global/intelligence/model-
 import { readClaudeModels } from "../src/global/observability/claude-models.js";
 import { IDENTITY_CONSISTENT, buildSnapshot } from "../src/global/catalog/contract.js";
 import { IDENTITY_REASONS } from "../src/global/intelligence/role-aptitude-evidence.js";
-import { buildCatalogView, mergeCatalogSources } from "../src/global/catalog/merge.js";
+import { OBSERVED_AT_FUTURE_TOLERANCE_MS, buildCatalogView, mergeCatalogSources } from "../src/global/catalog/merge.js";
 import { readClaudeCatalog } from "../src/global/catalog/adapters/claude-compat.js";
 import { applyEntryTtl, ACCESS_ALLOWED_TTL_MS, HINT_STALE_FACTOR, PROBE_TIMEOUT_TTL_MS } from "../src/global/catalog/ttl.js";
 
@@ -293,4 +293,48 @@ test("a host-observed stream_init ref with an alias and no account fingerprint l
   assert.equal(opus.launchable, false);
   const view = buildCatalogView(models, { nowMs: NOW });
   assert.equal(byId(view.models, "claude-opus-5-5").access, "unverified");
+});
+
+// ---- T15 follow-ups: the owner_consent guarantee fails closed, whatever the id looks like ----
+const grantsFor = (id, extra = {}, observedExtra = {}) => byId(mergeCatalogSources({ observed: observedOf(id, runRefs(id, NOW - HOUR), observedExtra), accountBinding: ACCOUNT, nowMs: NOW, ...extra }), id);
+
+test("a Fable id of any shape resolves to owner_consent and is never granted by an observation, even when the lineage parser cannot read it", () => {
+  for (const id of ["claude-fable-latest", "claude-fable-preview", "claude-fable", "claude-fable-5.2", "claude-fable-5-5-beta", "claude-fable-5-1", "claude-fable-5-1-20261101"]) {
+    const entry = grantsFor(id);
+    assert.equal(entry.access, "unverified", `${id}: must not grant access`);
+    assert.equal(entry.launchable, false, id);
+    assert.equal(entry.probePolicy, "owner_consent", id);
+    assert.ok(entry.observation.reasons.includes("owner_consent"), `${id}: ${JSON.stringify(entry.observation?.reasons)}`);
+    const view = byId(buildCatalogView([entry], { nowMs: NOW }).models, id);
+    assert.equal(view.probePolicy, "owner_consent", `${id}: the read view says it too`);
+  }
+  // A family named by the entry itself counts as well; a non-Fable id keeps granting when every condition holds.
+  const named = grantsFor("claude-mystery-9", {}, { family: "fable" });
+  assert.equal(named.access, "unverified");
+  assert.equal(grantsFor(ID).access, "allowed");
+});
+
+test("an observation whose id is itself an alias or marker never grants, even when the requested id equals it", () => {
+  for (const id of ["opus", "sonnet", "claude-opus-latest"]) {
+    const entry = grantsFor(id);
+    assert.equal(entry.access, "unverified", id);
+    assert.ok(entry.observation.reasons.includes("alias_requested"), `${id}: ${JSON.stringify(entry.observation?.reasons)}`);
+  }
+});
+
+test("a missing subscription type on both the run and the account is not a match", () => {
+  const both = grantsFor(ID, { accountBinding: { accountFingerprint: FP, subscriptionType: null } }, {});
+  assert.equal(byId(mergeCatalogSources({ observed: observedOf(ID, runRefs(ID, NOW - HOUR, { subscriptionType: null })), accountBinding: { accountFingerprint: FP, subscriptionType: null }, nowMs: NOW }), ID).access, "unverified");
+  assert.equal(both.access, "unverified", "the run says max but the account has none: no match either");
+  const missingOnRun = byId(mergeCatalogSources({ observed: observedOf(ID, runRefs(ID, NOW - HOUR, { subscriptionType: undefined })), accountBinding: ACCOUNT, nowMs: NOW }), ID);
+  assert.equal(missingOnRun.access, "unverified");
+});
+
+test("an observation dated ahead of the clock is accepted only within the named skew tolerance", () => {
+  assert.equal(OBSERVED_AT_FUTURE_TOLERANCE_MS, 60 * 1000);
+  assert.equal(merge(observedOf(ID, runRefs(ID, NOW + OBSERVED_AT_FUTURE_TOLERANCE_MS))).access, "allowed");
+  const ahead = merge(observedOf(ID, runRefs(ID, NOW + OBSERVED_AT_FUTURE_TOLERANCE_MS + 1000)));
+  assert.equal(ahead.access, "unverified");
+  assert.ok(ahead.observation.reasons.includes("provenance_missing"));
+  assert.equal(merge(observedOf(ID, runRefs(ID, NOW + 4 * 60 * 1000))).access, "unverified", "four minutes ahead is no longer accepted");
 });
