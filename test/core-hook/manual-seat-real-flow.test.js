@@ -1,6 +1,7 @@
 // MA30-A on the state a user really has: no evaluation data, models with verified access, `assign --yes`, `approve --yes`, and the real routing refresh
 // that writes the routing input cache (which holds no unscored model). Nothing is written by hand: no seat, no route, no evidence status. The route
 // answer, the launch decision and the verification evidence are read the way `kairo team route` and the launch decision read them.
+import { confirmedIdentity } from '../helpers/confirmed-identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { realFlowWorld } from './helpers.js';
@@ -39,7 +40,8 @@ test('R1/R2: under an effective contract a linked Quality Lead launch on that se
 async function verifyQualityLeadModel(w) {
   const probe = currentProbeForRole('Quality Lead');
   const attempt = { adapterId: 'claude', modelId: 'claude-haiku-5-5', accountKey: 'default', role: probe.role, probeId: probe.probeId, probeVersion: probe.probeVersion,
-    validatorId: probe.validatorId, validatorVersion: probe.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge' };
+    validatorId: probe.validatorId, validatorVersion: probe.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge',
+    identity: confirmedIdentity({ adapterId: 'claude', modelId: 'claude-haiku-5-5', probe }) };
   const { createPersistentRoleAptitudeEvidenceStore } = await import('../../src/global/intelligence/role-aptitude-evidence.js');
   const store = await createPersistentRoleAptitudeEvidenceStore({ homeDir: w.h.home });
   store.recordAttempt(attempt);

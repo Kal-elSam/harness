@@ -201,6 +201,16 @@ export function identityPermitsApproval(identity) {
   return !Array.isArray(identity.observedModels) || allMatchRequest(identity.observedModels, identity.requestedModelId);
 }
 
+/**
+ * Whether a row may count as an operational proof for a NEW admission (competition for a seat, approval of a team, an automatic launch):
+ * its identity must exist and be permitted. A historical row without `identity` is conserved and still readable (identityPermitsApproval
+ * is unchanged), but it never certifies a new admission: it stays pending, not failed. Never reinterprets or infers an identity.
+ * @param {RoleAptitudeIdentity|undefined|null} identity
+ */
+export function identityAdmitsOperationalProof(identity) {
+  return Boolean(identity) && identityPermitsApproval(identity);
+}
+
 /** Throws unless `identity` is a complete, self-consistent identity object (no coercion, no repair). */
 function assertIdentity(identity) {
   const fail = why => { throw new Error(`role-aptitude-evidence: invalid identity (${why})`); };

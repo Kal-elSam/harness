@@ -11,6 +11,7 @@ import { buildRoleTelemetry, MIN_ROLE_RUNS } from "../src/global/intelligence/ro
 import { readProjectStrategy } from "../src/global/team/project-strategy-store.js";
 import { runTeamCli } from "../src/global/team/team-cli.js";
 import { harness } from "./helpers/setup-harness.js";
+import { confirmedIdentity } from "./helpers/confirmed-identity.js";
 
 // S3: primary-capability evidence guard. Offline synthetic pools only; no network, no real home directory.
 const eligibility = { claude: { ok: true }, codex: { ok: true } };
@@ -328,7 +329,8 @@ test("approval is seat-aware: a seat with an evidence gap is not capability veri
   const probe = currentProbeForRole("Reviewer");
   store.recordAttempt({ adapterId: seat.model.adapterId, modelId: seat.model.modelId, accountKey: "default", role: "Reviewer",
     probeId: probe.probeId, probeVersion: probe.probeVersion, verdict: "pass", origin: "operational", executionKind: "real-bridge",
-    cost: null, durationMs: 1000, validatorId: probe.validatorId, validatorVersion: probe.validatorVersion });
+    cost: null, durationMs: 1000, validatorId: probe.validatorId, validatorVersion: probe.validatorVersion,
+    identity: confirmedIdentity({ adapterId: seat.model.adapterId, modelId: seat.model.modelId, probe }) });
   assert.equal(gate(seat, store), null);
   assert.equal(isSeatCapabilityVerified(seat, model, "Reviewer", { store }), true);
 });

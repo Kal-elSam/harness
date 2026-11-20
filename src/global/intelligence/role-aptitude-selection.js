@@ -1,7 +1,7 @@
 // E4 — owned-evidence competition helpers. Synthetic evidence never enables
 // production selection unless explicitly allowed (tests only).
 
-import { identityPermitsApproval, isProductionEnablingEvidence, normalizeAccountKey } from "./role-aptitude-evidence.js";
+import { identityAdmitsOperationalProof, identityPermitsApproval, isProductionEnablingEvidence, normalizeAccountKey } from "./role-aptitude-evidence.js";
 import { probeForRole } from "./role-aptitude-probes.js";
 
 /**
@@ -60,9 +60,9 @@ export function collectOwnedEvidenceCompetitors({
       continue;
     }
     if (!isProductionEnablingEvidence(validated, { allowSynthetic })) continue;
-    // Same identity rule as the generation policy: a pass whose served model is not confirmed as the requested one never competes.
-    // A historical row with no identity object is read exactly as identityPermitsApproval reads it (permitted, never reinterpreted).
-    if (!identityPermitsApproval(validated.identity)) continue;
+    // Same identity rule as the generation policy: a pass whose served model is not confirmed as the requested one never competes, and a
+    // historical row without identity is conserved but pending (never a new proof, never a failure).
+    if (!identityAdmitsOperationalProof(validated.identity)) continue;
     if (
       validated.validatorId != null
       && validated.validatorId !== probe.validatorId
@@ -160,9 +160,9 @@ export function buildOwnedEvidenceExclusionLines({
     };
     const validated = store.getValidatedVerdict(key);
     const lastAttempt = store.getLastAttempt?.(key) ?? null;
-    if (isProductionEnablingEvidence(validated, { allowSynthetic }) && identityPermitsApproval(validated.identity)) continue;
+    if (isProductionEnablingEvidence(validated, { allowSynthetic }) && identityAdmitsOperationalProof(validated.identity)) continue;
     if (isProductionEnablingEvidence(validated, { allowSynthetic })) {
-      lines.push(`${label} — identidad del modelo servido no confirmada para ${probe.probeId}: no habilita producción`);
+      lines.push(`${label} — identidad del modelo servido ${validated.identity ? "no confirmada" : "ausente (evidencia histórica)"} para ${probe.probeId}: no habilita producción`);
       continue;
     }
     if (validated?.verdict === "fail") {
@@ -221,11 +221,11 @@ function hasLocalRoleProof(model, role, { store = null, accountKey = "default", 
   const sameProbe = evidence.probeId === probe.probeId && evidence.probeVersion === probe.probeVersion
     && evidence.validatorId === probe.validatorId && evidence.validatorVersion === probe.validatorVersion
     && evidence.accountKey === normalizeAccountKey(accountKey);
-  // Legacy approvals persisted no identity or executionKind: the assignment supplies the identity and the
-  // baseline acceptance (operational pass for the current probe and account) applies. Forged synthetic origins,
-  // other accounts and any evidence that does declare identity or executionKind take the strict rule below.
+  // The shape persisted before executionKind existed (no adapterId, modelId or executionKind) proves neither the real bridge nor the
+  // served identity: it is conserved on the seat but never certifies it. The approval-time copy below carries no identity by design
+  // (decisionEvidence keeps a fixed field list), so only a declared identity is checked here.
   const legacy = evidence.adapterId === undefined && evidence.modelId === undefined && evidence.executionKind === undefined;
-  if (legacy) return sameProbe && evidence.verdict === "pass" && evidence.origin === "operational";
+  if (legacy) return false;
   return Boolean(isProductionEnablingEvidence(evidence) && identityPermitsApproval(evidence.identity)
     && evidence.adapterId === model.adapterId && evidence.modelId === model.modelId && sameProbe);
 }

@@ -269,8 +269,10 @@ test('N4: the shared launch gate (team exec, run launches) declares P12u: the sa
 });
 
 // ---- F1: the seat is unverified only while its capability is actually unverified -------------------------------------------------------
-const probeEvidence = () => { const probe = currentProbeForRole(ROLE); return { probeId: probe.probeId, probeVersion: probe.probeVersion, validatorId: probe.validatorId, validatorVersion: probe.validatorVersion,
-  accountKey: 'default', verdict: 'pass', origin: 'operational' }; };
+// The approval-time copy of a real operational pass (adapterId, modelId and executionKind present). The shape persisted before executionKind existed
+// proves neither the bridge nor the served model and no longer certifies a seat (see test/legacy-evidence-policy.test.js).
+const probeEvidence = (model = QL) => { const probe = currentProbeForRole(ROLE); return { adapterId: model.adapterId, modelId: model.modelId, executionKind: 'real-bridge', probeId: probe.probeId,
+  probeVersion: probe.probeVersion, validatorId: probe.validatorId, validatorVersion: probe.validatorVersion, accountKey: 'default', verdict: 'pass', origin: 'operational' }; };
 const setSeat = async (w, changes) => {
   const strategy = await readProjectStrategy(w.dirs.harness, w.dirs.project);
   await writeProjectStrategy(w.dirs.harness, w.dirs.project, { ...strategy, projectTeam: strategy.projectTeam.map(entry => ({ ...entry, ...changes })) });

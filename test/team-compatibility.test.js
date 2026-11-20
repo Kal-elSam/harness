@@ -13,6 +13,7 @@ import { buildProjectStrategy, qualifiedRolePool, assertCompatibleProjectTeam } 
 import { resolveProjectRoute } from './helpers/claude-access.js';
 import { harness } from './helpers/setup-harness.js';
 import { readTeamRoute, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
+import { confirmedIdentity } from './helpers/confirmed-identity.js';
 import { createRoleAptitudeEvidenceStore } from '../src/global/intelligence/role-aptitude-evidence.js';
 import { currentProbeForRole } from '../src/global/intelligence/role-aptitude-selection.js';
 import { structuralSnapshot } from '../src/global/team/team-recovery.js';
@@ -318,7 +319,7 @@ test('S15 a validated local role probe qualifies an AA-unmatched model in the sh
   const probe = currentProbeForRole('Explorer');
   store.recordAttempt({ adapterId: 'codex', modelId: 'local', accountKey: 'default', role: 'Explorer',
     probeId: probe.probeId, probeVersion: probe.probeVersion, validatorId: probe.validatorId,
-    validatorVersion: probe.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge' });
+    validatorVersion: probe.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge', identity: confirmedIdentity({ adapterId: 'codex', modelId: 'local', probe }) });
   const options = { role: 'Explorer', models: [model], eligibility, roleCapabilities: requirements(['Explorer']) };
   assert.deepEqual(qualifiedRolePool(options).pool, []);
   assert.equal(qualifiedRolePool({ ...options, ownedEvidenceStore: store }).pool[0]?.modelId, 'local');
@@ -328,7 +329,8 @@ test('S15 a validated local role probe qualifies an AA-unmatched model in the sh
 const localModel = { adapterId: 'codex', modelId: 'local', accessMode: 'automatic', utility: 1, evidenceStatus: 'unscored', intelligenceIndex: null };
 const probeAttempt = account => { const probe = currentProbeForRole('Explorer');
   return { adapterId: 'codex', modelId: 'local', accountKey: account, role: 'Explorer', probeId: probe.probeId, probeVersion: probe.probeVersion,
-    validatorId: probe.validatorId, validatorVersion: probe.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge' }; };
+    validatorId: probe.validatorId, validatorVersion: probe.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge',
+    identity: confirmedIdentity({ adapterId: 'codex', modelId: 'local', probe }) }; };
 const embedded = (shape, account) => { const { adapterId, modelId, executionKind, role, ...rest } = probeAttempt(account);
   return shape === 'baseline' ? { ...rest, cost: null, durationMs: null } : { ...rest, adapterId, modelId, executionKind, cost: null, durationMs: null }; };
 const persistEvidence = async (home, attempt) => {
@@ -378,14 +380,18 @@ const cachedExplorer = async (h, strategy, now, account, extraDeps = {}) => {
     now: () => now, readUsageSamples: async () => [], readManualPicks: async () => ({}), ownedEvidenceAccountKey: account, ...extraDeps,
     snapshot: { projectRoot: h.root, strategy, cache, teamProviders: ['codex', 'claude'], records: [], launches: [] } });
 };
-test('S15 a legacy-shaped embedded approval with an empty store and the default account still routes (baseline acceptance)', async () => {
+// Historical policy change (see legacy-evidence-policy.test.js): the shape persisted before executionKind and identity existed proves neither the real
+// bridge nor the served model, so it is conserved on the seat but no longer certifies it. The approved strategy itself is not rewritten.
+test('S15 a legacy-shaped embedded approval with an empty store is conserved but no longer certifies the seat or routes it', async () => {
   const h = await harness(); const now = Date.now();
   const strategy = legacyStrategy(new Date(now).toISOString());
-  assert.equal((await cachedExplorer(h, strategy, now, 'default')).decision, 'ROUTED');
+  const before = JSON.stringify(strategy);
+  assert.equal((await cachedExplorer(h, strategy, now, 'default')).decision, 'WAIT_FOR_PROJECT_TEAM');
   const { createConversationService } = await import('../src/global/team/service.js');
   const service = createConversationService({ homeDir: '/unused', resolveRoot: async () => '/repo', readProjectStrategy: async () => strategy, listRunRecords: async () => [] });
   service.snapshot = async () => ({ modelIntelligence: { eligibility, scoredAll: [localModel], providerCapacity: {} } });
-  assert.equal((await service.routeProjectExecution('Explorer', '/repo')).decision, 'ROUTED');
+  assert.equal((await service.routeProjectExecution('Explorer', '/repo')).decision, 'WAIT_FOR_PROJECT_TEAM');
+  assert.equal(JSON.stringify(strategy), before, 'the approved strategy is untouched');
 });
 test('S15 legacy-shaped embedded evidence stays rejected when forged synthetic or bound to another account', async () => {
   for (const patch of [{ origin: 'synthetic' }, { accountKey: 'other-account' }, { verdict: 'fail' }]) {

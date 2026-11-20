@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { buildAiTeam, buildEfficientTeam } from "../src/global/intelligence/model-intelligence.js";
 import { resolveLineage } from "../src/global/intelligence/model-candidate-catalog.js";
 import { capIdentity } from "../src/global/intelligence/model-identity-equivalence.js";
+import { confirmedIdentity } from "./helpers/confirmed-identity.js";
 import { createRoleAptitudeEvidenceStore } from "../src/global/intelligence/role-aptitude-evidence.js";
 import { currentProbeForRole } from "../src/global/intelligence/role-aptitude-selection.js";
 import { buildAptitudePlan } from "../src/global/intelligence/role-aptitude-plan.js";
@@ -83,7 +84,8 @@ const qualify = (store, adapterId, modelId, role) => {
   const probe = currentProbeForRole(role);
   assert.ok(probe, `the ${role} probe exists`);
   store.recordAttempt({ adapterId, modelId, accountKey: "default", role: probe.role, probeId: probe.probeId, probeVersion: probe.probeVersion,
-    verdict: "pass", origin: "operational", executionKind: "real-bridge", cost: null, durationMs: 1000, validatorId: probe.validatorId, validatorVersion: probe.validatorVersion });
+    verdict: "pass", origin: "operational", executionKind: "real-bridge", cost: null, durationMs: 1000, validatorId: probe.validatorId, validatorVersion: probe.validatorVersion,
+    identity: confirmedIdentity({ adapterId, modelId, probe }) });
   return probe;
 };
 const storeFor = (models, roles, adapterId = "claude") => {

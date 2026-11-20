@@ -17,6 +17,7 @@ const onlyRole = name => ({ [name]: LEGACY_DEFAULT_ROLE_CAPABILITIES[name] });
 // S4 flipped the default team to the v2 roles; these fixtures pin the legacy role set so the selection mechanics they assert stay unchanged.
 const buildAiTeam = (models, eligibility, registry, capabilities = LEGACY_DEFAULT_ROLE_CAPABILITIES, options) => buildAiTeamPolicy(models, eligibility, registry, capabilities, options);
 const buildEfficientTeam = (models, eligibility, registry, options = {}) => buildEfficientTeamPolicy(models, eligibility, registry, { roleCapabilities: LEGACY_DEFAULT_ROLE_CAPABILITIES, ...options });
+import { confirmedIdentity } from "./helpers/confirmed-identity.js";
 import { createRoleAptitudeEvidenceStore } from "../src/global/intelligence/role-aptitude-evidence.js";
 import { currentProbeForRole, isRoleCapabilityVerified } from "../src/global/intelligence/role-aptitude-selection.js";
 import { ENTITLEMENT } from "../src/global/observability/claude-model-entitlement.js";
@@ -52,7 +53,8 @@ function operationalPass(store, { adapterId, modelId, role, accountKey = "defaul
     cost,
     durationMs,
     validatorId: probe.validatorId,
-    validatorVersion: probe.validatorVersion
+    validatorVersion: probe.validatorVersion,
+    identity: confirmedIdentity({ adapterId, modelId, probe })
   });
 }
 

@@ -23,7 +23,7 @@
 // used here to plan its evaluation, never to pass an access or aptitude gate.
 import { createCapResolver, normalizeModelId } from "./model-identity-equivalence.js";
 import { currentProbeForRole } from "./role-aptitude-selection.js";
-import { identityPermitsApproval, isProductionEnablingEvidence, normalizeAccountKey } from "./role-aptitude-evidence.js";
+import { identityAdmitsOperationalProof, isProductionEnablingEvidence, normalizeAccountKey } from "./role-aptitude-evidence.js";
 import { isCreditBillingId } from "../catalog/hint-policy.js";
 import { nearEquivalenceBandFor } from "./role-demand.js";
 
@@ -88,7 +88,7 @@ export function aptitudeLookupFromStore({ store = null, accountKey = "default", 
       && (validated.validatorVersion == null || validated.validatorVersion === probe.validatorVersion);
     if (!current) return { state: APTITUDE.PENDING, ...base };
     if (validated.verdict === "fail" && (validated.origin === "operational" || (allowSynthetic && validated.origin === "synthetic"))) return { state: APTITUDE.NOT_QUALIFIED, ...base };
-    if (isProductionEnablingEvidence(validated, { allowSynthetic }) && identityPermitsApproval(validated.identity)) return { state: APTITUDE.QUALIFIED, ...base };
+    if (isProductionEnablingEvidence(validated, { allowSynthetic }) && identityAdmitsOperationalProof(validated.identity)) return { state: APTITUDE.QUALIFIED, ...base };
     return { state: APTITUDE.PENDING, ...base };
   };
 }

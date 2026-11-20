@@ -43,11 +43,11 @@ test("I1 a real-bridge pass with a confirmed identity competes; unconfirmed and 
   assert.deepEqual(competitorsOf(store, ["ok", "unconfirmed", "mismatch"]), ["ok"]);
 });
 
-test("I2 historical rows without identity keep competing, exactly as the generation policy already reads them (no new exception)", () => {
+test("I2 historical rows without identity are conserved but no longer compete, and the generation policy reads them the same way (see legacy-evidence-policy.test.js)", () => {
   const store = createRoleAptitudeEvidenceStore();
   record(store, "historical");
-  assert.deepEqual(competitorsOf(store, ["historical"]), ["historical"]);
-  assert.equal(policyState(store, "historical"), "QUALIFIED", "the policy accepts the same historical row");
+  assert.deepEqual(competitorsOf(store, ["historical"]), []);
+  assert.equal(policyState(store, "historical"), "PENDING_QUALIFICATION");
 });
 
 test("I3 a pass that is not real-bridge never competes whatever its identity", () => {
