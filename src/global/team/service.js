@@ -9,6 +9,7 @@ import { buildManualAnalystCatalog } from './bootstrap-analyst-profile.js';
 import { resolveAdmissionActive, resolveVetoRemoval, readNegotiationRequired } from "./admission-contract.js";
 import { exhaustionState } from "./launch-gate.js";
 import { evaluateReviewAdmission } from "./task-governance.js";
+import { readBootstrapAuthors } from "./default-team-bootstrap.js";
 import { validateLaunchDirective, DECLARABLE_ROWS } from "./launch-decision.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
 import { refreshCatalogForRouting } from "../catalog/routing-refresh.js";
@@ -2950,6 +2951,13 @@ export function createConversationService(deps = {}) {
           const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: context.taskId, role, declared: true, catalog: loadProjectRoleCatalogImpl({ projectRoot }) });
           if (gate.applicable) { excludedProviders = gate.excludedProviders; unknownAuthorWriters = Number.isFinite(gate.unknownProviderWriters) ? gate.unknownProviderWriters : 0; }
         } catch { /* an unreadable task identity leaves today's route; it can never grant anything */ }
+      }
+      // S26: with no strategy at all the ephemeral bootstrap decides independence per task from the effective authors, with no contract file
+      // involved. A configured project (any strategy) never takes this path.
+      if (!strategy && !admissionActive && typeof context.taskId === "string" && context.taskId) {
+        const authors = await readBootstrapAuthors({ homeDir, projectRoot, taskId: context.taskId, role, catalog: loadProjectRoleCatalogImpl({ projectRoot }) }, deps);
+        excludedProviders = authors.excludedProviders;
+        unknownAuthorWriters = authors.unknownAuthorWriters;
       }
       // The roles this task already holds per model: a route never puts a third role on one model identity inside one task (read-only; an unreadable ledger holds nothing).
       const occupancyAt = typeof context.taskId === "string" && context.taskId ? now() : null;

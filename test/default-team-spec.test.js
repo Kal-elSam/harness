@@ -4,6 +4,7 @@ import { readdir } from "node:fs/promises";
 import { buildAiTeam } from "../src/global/intelligence/model-intelligence.js";
 import { shippedStandardTeam, validateStandardTeam } from "../src/global/intelligence/standard-team.js";
 import { modelRoleCompatibility } from "../src/global/intelligence/role-registry.js";
+import { resolveProjectRoute } from "../src/global/team/project-router.js";
 import { baseline, fairRows, fairRow, quota, team, open, frontierWorld, noProjectWorld } from "./helpers/default-team-spec-world.js";
 
 // S26/T32: characterization first, then six desired rules. TODO bodies execute
@@ -86,10 +87,26 @@ test("S26 desired (1): a run without Git or project analysis produces a default 
   assert.ok((await world.strategy())?.projectTeam?.length > 0, "setup left no team; team steps were skipped");
 });
 
-test("S26 desired (2): same selection method, verified access and aptitude before quota/efficiency and composition, no fixed table",
-  { todo: "No public no-project formation entry accepts catalog, per-model access evidence and quota; buildAiTeam alone is not that entry." }, () => {
-    assert.fail("No public no-project formation interface exercises the complete ordered method; existing prerequisites are characterized separately.");
-  });
+// S26 steps 1-2: the public no-project entry is resolveProjectRoute without a strategy. It covers the mandatory constraints of the
+// method (verified access, minimum aptitude, only Claude and Codex, Builder/Reviewer provider separation) and no fixed table. The
+// ordered quota/efficiency comparison and composition constraints stay those of the shared selector (case 3-4 above) and are not re-asserted.
+test("S26 desired (2): the no-project entry applies the shared method: verified access and aptitude first, no fixed table", () => {
+  const auto = (row, extra = {}) => ({ ...row, accessMode: "automatic", codingIndex: row.intelligenceIndex + 30, ...extra });
+  const rows = [...fairRows(), fairRow("cursor", "outsider", 53, .001), fairRow("claude", "weak", 10, .001), fairRow("claude", "unverified", 60, .001)].map(row => auto(row));
+  const entitlement = { claude: Object.fromEntries(rows.filter(row => row.adapterId === "claude" && row.modelId !== "unverified").map(row => [row.modelId, { status: "allowed", reason: null }])) };
+  const inputs = { strategy: null, models: rows, eligibility: { codex: { ok: true }, claude: { ok: true }, cursor: { ok: true } }, modelEntitlement: entitlement,
+    providerCapacity: quota(80, 80), teamProviders: ["codex", "claude"] };
+  const seats = (overrides = inputs) => resolveProjectRoute({ role: "Builder", ...overrides }).bootstrap.team;
+  const team = seats();
+  assert.deepEqual(team.map(seat => seat.role).sort(), ["Builder", "Reviewer", "Test Repro Runner"]);
+  assert.ok(team.every(seat => ["codex", "claude"].includes(seat.provider) && !["outsider", "unverified"].includes(seat.modelId)));
+  // The Test Runner is a light role: the shared selector gives it its own lower aptitude band, so only Builder and Reviewer assert the floor here.
+  assert.ok(team.filter(seat => seat.role !== "Test Repro Runner").every(seat => seat.modelId !== "weak"));
+  assert.notEqual(team.find(seat => seat.role === "Builder").provider, team.find(seat => seat.role === "Reviewer").provider);
+  const renamed = rows.map(row => ({ ...row, modelId: `different-${row.modelId}` }));
+  const renamedEntitlement = { claude: Object.fromEntries(renamed.filter(row => row.adapterId === "claude").map(row => [row.modelId, { status: "allowed", reason: null }])) };
+  assert.equal(seats({ ...inputs, models: renamed, modelEntitlement: renamedEntitlement }).length, team.length);
+});
 
 test("S26 desired (3): identical inputs give identical teams through the reusable selector", { todo: true }, () => {
   assert.deepEqual(baseline(), baseline());

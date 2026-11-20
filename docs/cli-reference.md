@@ -533,6 +533,22 @@ agents hardcode no model or effort; they follow this route, and the host default
 model applies only when no route exists. Role IDs are case-sensitive. `--cwd PATH` defaults to the
 current directory; `--json` emits machine-readable output. No model is launched.
 
+Without any project strategy the shared router (`resolveProjectRoute`, `strategy: null`) keeps `decision: WAIT_FOR_PROJECT_TEAM`
+and its text, and adds a `bootstrap` object: a provisional Default Team (Builder, Test Runner, Reviewer, from the role registry) formed in
+memory from the models and access evidence the caller supplies. It is never persisted, never approved and never permission to launch
+(`persisted`, `approved` and `launchPermitted` are `false`; `humanConfirmationRequired` is `true`), so approving a strategy still needs the
+analyst confirmation. Only inside it does the router run with the per-task admission contract: the team-wide Builder provider veto does not
+apply and independence follows the task's effective authors. `bootstrap.reviewer.certified` is `true` only when those authors are known and the
+Reviewer provider is outside them; otherwise `humanApprovalRequired` is `true`. With no eligible Builder the route carries
+`blockedReason: bootstrap_no_eligible_builder` and a `remedy`. Credit-billing families need explicit consent and are listed in
+`bootstrap.excluded`. `kairo team route --role ROLE_ID` takes this path only when no strategy is readable for the project: a strategy that
+`readProjectStrategy` returns (suggested, stale, active or legacy) keeps its existing result, but a missing, malformed, wrong-schema or
+inactive-provider suggested file reads as none and now takes this path (exit 0, not `no_approved_team`). It exits 0 with `decision: WAIT_FOR_PROJECT_TEAM`, builds the bootstrap from the cached routing
+inputs only while they are fresh (30 minutes, never refreshed, since `--refresh` needs an approved team), with `--provider P` selects the role's provisional seat from that provider (an explicit block with
+`blockedReason: bootstrap_provider_unavailable` and a `remedy` when it has no eligible candidate; `requestedProvider` echoes it), and with `--task-id` reads
+the task's effective authors (read-only) so independence is decided per task; incomplete authorship coverage or a related anomaly counts as unknown authors,
+so the review is never certified. It writes nothing: no strategy, approval or cache.
+
 `team route --refresh` never changes the approved team because a provider catalog
 read came back empty, failed or timed out. When a team provider the team was formed
 with has no catalog model, the refresh keeps the approved team, marks the provider

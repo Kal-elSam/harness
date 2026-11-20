@@ -21,6 +21,7 @@ import { resolveTeamProviders } from '../profile.js';
 import { createCapabilityRegistry } from '../intelligence/model-capability-registry.js';
 import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
 import { resolveProjectRoute, PROJECT_ROUTE_DECISION } from './project-router.js';
+import { readBootstrapAuthors } from './default-team-bootstrap.js';
 import { qualifiedRolePool, storedProjectDemand } from './project-strategy.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { builderQuotaPool } from '../intelligence/price-tier.js';
@@ -167,7 +168,7 @@ export async function readLaunchDirective({ role, agent, cwd, activeHost, homeDi
   return answer;
 }
 
-export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts, occupancyTaskId }, deps = {}) {
+export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts, occupancyTaskId, bootstrap = false }, deps = {}) {
   if (launchProtocol !== undefined) return readLaunchDirective({ role, agent, cwd, activeHost, homeDir, launchProtocol, launchFacts }, deps);
   role = roleIdsOnRead(role)[0];
   // Return before reading strategy/cache: even unconfigured projects must leave
@@ -227,6 +228,21 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     else if (role === 'Builder' || base === 'Builder') {
       role = strategy?.projectTeam?.find(entry => ['Backend Builder', 'Frontend Builder'].includes(entry.role) && entry.model)?.role ?? role;
     }
+  }
+  // S26: only the `team route` command asks for the bootstrap, and only a repository with no strategy at all gets it (a suggested, stale or
+  // legacy strategy keeps its error). Read-only: the cached routing inputs are used when fresh, never refreshed, and nothing is written.
+  if (bootstrap === true && !strategy) {
+    const at = (deps.now ?? Date.now)();
+    const stored = snapshot ? snapshot.cache : await readRoutingInputCache(homeDir, projectRoot);
+    const fresh = stored?.schema === ROUTING_INPUT_CACHE_SCHEMA && Number.isFinite(stored.generatedAt) && stored.generatedAt <= at && at - stored.generatedAt <= ROUTING_INPUT_CACHE_TTL_MS
+      && stored.eligibility && stored.modelEntitlement && stored.providerCapacity ? stored : null;
+    const providers = deps.teamProviders ?? snapshot?.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: projectRoot });
+    const authors = await readBootstrapAuthors({ homeDir, projectRoot, taskId, role, catalog }, deps);
+    const known = authors.excludedProviders.length > 0 || authors.unknownAuthorWriters > 0;
+    const answer = resolveProjectRoute({ role, strategy: null, roleCatalog: catalog, teamProviders: providers, activeHost: host.id ? host : undefined,
+      models: (fresh?.models ?? []).filter(row => providers.includes(row?.adapterId)), eligibility: fresh?.eligibility ?? {}, modelEntitlement: fresh?.modelEntitlement ?? {},
+      providerCapacity: fresh?.providerCapacity ?? {}, registry: fresh ? hydrateRoutingRegistry(fresh.registry) : null, ...(provider ? { constrainProvider: provider } : {}), ...(known ? authors : {}) });
+    return { ...answer, ...(authors.excludedProviders.length ? { excludedProviders: authors.excludedProviders, taskId } : {}), ...(host.id ? { host } : {}) };
   }
   const entry = approvedRole(strategy, role);
   const cache = snapshot ? snapshot.cache : await readRoutingInputCache(homeDir, projectRoot);
@@ -388,7 +404,8 @@ export async function runTeamRouteCli(options, deps = {}) {
         return answer;
       }
       result = await readTeamRoute({ role: options.role, agent: options.agent, provider: options.provider, cwd: options.cwd, homeDir, activeHost: host.id ? host : undefined,
-        taskId: options.taskId ?? undefined, admissionContract: options.admissionContract });
+        taskId: options.taskId ?? undefined, admissionContract: options.admissionContract, bootstrap: true },
+        deps.readTaskAuthorship ? { readTaskAuthorship: deps.readTaskAuthorship } : {});
       // An invalid configuration is an explicit error on stderr, so stdout stays byte-identical to the inactive route.
       if (options.admissionContract !== undefined || options.taskId != null) {
         try {

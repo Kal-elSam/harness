@@ -133,6 +133,7 @@ Background facts (verified 2026-11-14, not requirements): Artificial Analysis do
 - T78 (S27): Aggregate task quota admission. Route: inline. Risk: item 3 (shared route decision). Status: complete, commit 7180e4c3d.
 
 - T79 (S28): Reject compact generation tokens in shared Claude lineage parsing. Route: inline. Risk: item 3 (shared catalog lifecycle and lineage). Status: focused checks passed; independent verification pending.
+- T80 (S26 steps 1-2): Minimal Default Team bootstrap with implicit per-task admission. Route: inline. Risk: item 3 (shared route decision) and item 2 (guard semantics, ephemeral admissionActive only). Status: checks passed, not committed (parent commits); step 3 diagnosed only, no code. CLI wired (owner acceptance): `team route` and the service route now reach the bootstrap.
 
 ## Log
 
@@ -1569,3 +1570,10 @@ Sin push, instalación ni despliegue. No declarar operativa la orquestación mul
 
 - L204 (continuation, 2026-11-20): T78 closed in 7180e4c3d after independent verification (94/94), parent spot (94/94) and native approval acknowledgement. Without windows or history there is no aggregate forecast. Next, fix the reported compact ID `claude-sonnet-35` without guessing its version.
   - T79 checks: two new failures on base 7180e4c3d, 268 focused tests green after the fix, and 46 existing lineage results unchanged. No remote or provider work.
+
+- L205 (S26 steps 1-2, 2026-11-20): owner contract (verbatim): "Repositorio sin .kairo: Activar bootstrap implicito", "Admision por tarea: Activada automaticamente para ese bootstrap", "Estrategia persistente: No crear ni modificar", "Reviewer no calificado: Aprobacion humana; nunca revision certificada ficticia".
+  - Built: src/global/team/default-team-bootstrap.js, called from resolveProjectRoute when strategy is null; decision stays WAIT_FOR_PROJECT_TEAM, adds `bootstrap` (provisional, not persisted, not approved, launchPermitted false). Only that context routes with admissionActive true.
+  - T80 checks: test/default-team-bootstrap.test.js 12 tests (10 RED on base, 12 green; 4 mutations each broke a test); 229 regression tests green; 100 configured route probes byte-identical to e9aaeeac9 and `team route` stdout/stderr/exit identical on a no-strategy and a configured fixture. Full suite: 5 failures, all failing on base too.
+  - CLI wiring (owner acceptance, same unit): `readTeamRoute({bootstrap:true})`, set only by `runTeamRouteCli`, serves a no-strategy repo (exit 0, fresh cache only, nothing written); `readBootstrapAuthors` feeds excludedProviders from the CLI and from service.routeProjectExecution, only when strategy is null.
+  - Verifier batch (L205 in place): `--provider` now constrains the bootstrap seat or blocks with `bootstrap_provider_unavailable`; incomplete authorship (coverage, anomalies) keeps authors unknown; docs corrected for null-reading strategy files.
+  - Wiring checks: 6 new CLI/service tests (5 RED on the unwired code, 18/18 green; service mutation breaks one); configured fixtures stay byte-identical. Known open: Test Runner seat can take a below-floor model (light-role band), untouched.

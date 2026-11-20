@@ -36,6 +36,7 @@ import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON } from "../intelligence/eligibility-view.js";
 import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY } from "./route-substitution.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
+import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY } from "./default-team-bootstrap.js";
 
 /**
  * Whether Kairo can launch an automatic run against this real candidate
@@ -284,6 +285,7 @@ export function attachRouteSubstitution(route, context, build = withRouteSubstit
  * `blockedReason: 'model_cap_reached'`, `reapprovalRequired: false` and a remedy. The cap is never an exception and never silently exceeded.
  */
 export function resolveProjectRoute({ assignedRoles, ...input }) {
+  if (!input.strategy) return resolveBootstrapRoute({ assignedRoles, ...input });
   const first = resolveProjectRouteOnce({ ...input, assignedRoles });
   if (!Array.isArray(assignedRoles) || !assignedRoles.length) return first;
   const strategy = input.strategy;
@@ -312,6 +314,46 @@ export function resolveProjectRoute({ assignedRoles, ...input }) {
       : [...second.substitution.evidence, { kind: 'also_applied', causes: ['model_cap'] }] } : second.substitution;
   return { ...second, ...(substitution ? { substitution } : {}), modelCap: { limit: view.limit, skipped: [{ provider: full.adapterId, modelId: full.modelId, holders }] },
     ...(second.why.includes(message) ? {} : { why: `${second.why} ${message}` }) };
+}
+
+/**
+ * S26: a repository with no project strategy. The decision stays WAIT_FOR_PROJECT_TEAM with today's text (nothing launches and no
+ * approval exists); `bootstrap` carries the provisional, in-memory Default Team (default-team-bootstrap.js) and the route the same role
+ * would take through it. Only that ephemeral context routes with `admissionActive: true`, so the team-wide Builder provider veto does not
+ * run and independence is decided per task from `excludedProviders` (the effective authors); the reviewer-independence and two-roles-per-model
+ * rules are the router's own. Nothing is read from or written to disk here.
+ */
+function resolveBootstrapRoute({ assignedRoles, ...input }) {
+  const legacy = resolveProjectRouteOnce({ ...input, assignedRoles });
+  const hosted = hostRouteInputs({ ...input, priceCatalog: input.priceCatalog ?? input.models }, resolveActiveHost({ host: input.activeHost }));
+  const eligibility = hosted.eligibility ?? {}, entitlement = input.modelEntitlement ?? {};
+  const built = buildDefaultTeamBootstrap({ models: hosted.models ?? [], eligibility, registry: input.registry ?? null, providerCapacity: input.providerCapacity,
+    teamProviders: input.teamProviders, roleCatalog: input.roleCatalog, routable: model => routableAlternative(model, eligibility, entitlement) !== null });
+  // `constrainProvider` (the --provider option) selects the role's seat from that provider's candidates; without one the route is unconstrained.
+  const wanted = typeof input.constrainProvider === "string" && input.constrainProvider ? input.constrainProvider : null;
+  let strategy = built.strategy;
+  if (strategy && wanted && built.roles.includes(legacy.role) && strategy.projectTeam.find(row => row.role === legacy.role)?.model?.adapterId !== wanted) {
+    const only = buildDefaultTeamBootstrap({ models: (hosted.models ?? []).filter(model => model.adapterId === wanted), eligibility, registry: input.registry ?? null,
+      providerCapacity: input.providerCapacity, teamProviders: input.teamProviders, roleCatalog: input.roleCatalog, routable: model => routableAlternative(model, eligibility, entitlement) !== null });
+    const swapped = only.team.find(seat => seat.role === legacy.role);
+    if (swapped) strategy = { ...strategy, projectTeam: [...strategy.projectTeam.filter(row => row.role !== legacy.role), { role: legacy.role, model: swapped.model, assignmentSource: "bootstrap" }] };
+  }
+  const seatRoute = strategy && built.roles.includes(legacy.role)
+    ? resolveProjectRoute({ ...input, assignedRoles, role: legacy.role, strategy, admissionActive: true }) : null;
+  const reviews = role => withRoleCatalog(input.roleCatalog, () => currentRegistry()[role]?.independentReview === true);
+  const reviewer = bootstrapReviewerStatus({ reviewerRoute: reviews(legacy.role) ? seatRoute : null, hasReviewerSeat: built.team.some(seat => reviews(seat.role)),
+    excludedProviders: input.excludedProviders ?? [], unknownAuthorWriters: unknownWriterCount(input.unknownAuthorWriters) });
+  const bootstrap = { provisional: true, persisted: false, approved: false, launchPermitted: false, humanConfirmationRequired: true, admissionActive: true,
+    responsibilities: built.roles, team: built.team.map(({ model, ...seat }) => ({ ...seat, displayName: model.displayName ?? null })), excluded: built.excluded, reviewer, route: seatRoute };
+  if (built.blocked) return { ...legacy, blockedReason: built.blocked.code, remedy: built.blocked.remedy, bootstrap, ...(wanted ? { requestedProvider: wanted } : {}),
+    why: `${legacy.why} Bootstrap blocked (${built.blocked.code}): ${built.blocked.remedy}` };
+  if (wanted && !(seatRoute?.decision === PROJECT_ROUTE_DECISION.ROUTED && seatRoute.provider === wanted)) {
+    const remedy = `Drop --provider ${wanted} or choose a provider with an eligible provisional candidate for ${legacy.role}; then approve a project team with kairo team analyze.`;
+    return { ...legacy, blockedReason: BOOTSTRAP_PROVIDER_UNAVAILABLE, remedy, requestedProvider: wanted, bootstrap,
+      why: `${legacy.why} The requested provider ${wanted} has no eligible provisional candidate for ${legacy.role} (access, quota, independence for this task or the two-roles-per-model limit). ${remedy}` };
+  }
+  return { ...legacy, ...(wanted ? { requestedProvider: wanted } : {}), blockedReason: BOOTSTRAP_PROVISIONAL, remedy: BOOTSTRAP_CONFIRM_REMEDY, bootstrap,
+    why: `${legacy.why} A provisional bootstrap team is available for discovery only (${built.team.map(seat => `${seat.role}: ${seat.provider}/${seat.modelId}`).join(', ')}); it is not approved, not persisted and launches nothing. ${BOOTSTRAP_CONFIRM_REMEDY}` };
 }
 
 function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args }) {
