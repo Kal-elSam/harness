@@ -113,7 +113,9 @@ import {
   annotateWithRegistryEvidence, bestEfficientModelPerRoleGlobal, bestModelPerRole, bestModelPerRoleGlobal, buildAiTeam,
   buildEfficientTeam, scoreAvailableModels, summarizeCatalogCoverage
 } from "../intelligence/model-intelligence.js";
-import { buildTeamSelectionPool, buildAutomaticExecutionPool, buildCompleteCandidateCatalog, buildScoredCandidatePools } from "../intelligence/model-candidate-catalog.js";
+import { buildTeamSelectionPool, buildAutomaticExecutionPool, buildCompleteCandidateCatalog, buildGenerationInventory, buildScoredCandidatePools, resolveLineage } from "../intelligence/model-candidate-catalog.js";
+import { accessUpgradeRows, orderWithBoundedUpgrades } from "../intelligence/generation-competitiveness.js";
+import { isCreditBillingId } from "../catalog/hint-policy.js";
 import { toRuntimeModelRef } from "../intelligence/transport-registry.js";
 import { createCapabilityRegistry } from "../intelligence/model-capability-registry.js";
 import { ingestArtificialAnalysisEvidence, ingestHuggingFaceLeaderboardEvidence, ingestOpenRouterBenchmarksEvidence } from "../intelligence/model-capability-registry-sources.js";
@@ -136,6 +138,17 @@ const CODEX_CATALOG_FALLBACK_MAX_AGE_MS = 24 * 60 * 60_000;
 
 /** Max Claude entitlement probes per `/models --verify-access` sweep. */
 const CLAUDE_ENTITLEMENT_MAX_PROBES = 12;
+
+/**
+ * The ids of the unverified Claude models that are the next generation of a lineage the account already has verified access to: the
+ * access probes the generation policy needs (a pending successor can never be a candidate until its access is verified). Newest first.
+ * Never an owner-consent family (a probe may bill credits). Pure; nothing is probed.
+ * @param {Array<{id: string, verified: boolean}>} models
+ */
+function pendingUpgradeProbeIds(models) {
+  return accessUpgradeRows(models.map(({ id, verified }) => ({ adapterId: "claude", modelId: id, ...(resolveLineage(id) ?? { lineageKey: null, generation: null }),
+    accessVerified: verified, ...(isCreditBillingId(id) ? { probePolicy: "owner_consent" } : {}) }))).map(row => row.modelId);
+}
 
 /**
  * Cost statement printed before any Claude entitlement spawn. Economy is
@@ -270,7 +283,7 @@ export function buildAccessVerificationPlan({ eligibility = {}, claudeModels = [
   for (const adapterId of teamProviders) {
     if (eligibility[adapterId]?.ok !== true) continue;
     if (adapterId === "claude" && claudeModels.length > 0) {
-      const checks = claudeModels.map((model) => {
+      const checks = claudeModels.filter((model) => !isCreditBillingId(model.id)).map((model) => {
         const entry = claudeEntitlement[model.id] ?? { status: ENTITLEMENT.UNVERIFIED };
         const cachedStatus = evidenceStatusLabel(entry.status);
         return {
@@ -280,9 +293,15 @@ export function buildAccessVerificationPlan({ eligibility = {}, claudeModels = [
           cachedStatus, age: cachedStatus ? (entry.age ?? null) : null
         };
       });
+      // A pending successor of a lineage the account already verified leads the pending checks, inside the same cap: its access probe
+      // is what the generation policy waits for. Without such a successor the order is exactly the catalog's.
+      const upgrades = pendingUpgradeProbeIds(checks.map((check) => ({ id: check.modelId, verified: check.cachedStatus === "allowed" })))
+        .filter((id) => checks.some((check) => check.modelId === id && check.state === "pending"));
+      // At most half of the cap is reserved: unrelated pending models are never starved, and the same rule orders the explicit sweep.
+      const ordered = orderWithBoundedUpgrades(checks, upgrades, CLAUDE_ENTITLEMENT_MAX_PROBES, (check) => check.modelId);
       // Same probe cap the explicit verify path has always honored.
       let pendingSeen = 0;
-      const capped = checks.filter((check) => check.state !== "pending" || (pendingSeen += 1) <= CLAUDE_ENTITLEMENT_MAX_PROBES);
+      const capped = ordered.filter((check) => check.state !== "pending" || (pendingSeen += 1) <= CLAUDE_ENTITLEMENT_MAX_PROBES);
       subscriptions.push(summarizeSubscription("claude", "model", capped));
     }
     if (adapterId === "cursor" && cursorModels.length > 0) {
@@ -631,6 +650,7 @@ export function createConversationService(deps = {}) {
   // Keep selection-only inputs out of public snapshots. Key by snapshot so
   // concurrent project reads cannot overwrite one another's candidate pool.
   const teamSelectionPools = new WeakMap();
+  const generationInventories = new WeakMap();
   const structuralCatalogs = new WeakMap();
   // Per snapshot: team providers whose catalog read came back empty or failed (reason code and time).
   const catalogAvailabilities = new WeakMap();
@@ -1479,6 +1499,9 @@ export function createConversationService(deps = {}) {
           completeCandidateCatalog
         );
         const teamSelectionPool = buildTeamSelectionPool(scoredAllRaw, completeCandidateCatalog);
+        // The lineage inventory: every non-denied catalog row (unverified and owner-consent families included), a view separate from the
+        // executable pool above. It plans the evaluation of a newer generation; it never lets a model pass an access or aptitude gate.
+        const generationInventory = buildGenerationInventory(scoredAllRaw, completeCandidateCatalog);
         const eligibleRecommendations = scoredAll.filter((candidate) => eligibility[candidate.adapterId]?.ok === true);
         // The Automatic Execution Pool: the real subset of scoredAll
         // Kairo could actually launch itself right now (accessMode
@@ -1634,8 +1657,8 @@ export function createConversationService(deps = {}) {
           // — PROJECT TEAM (the real, coordinated-portfolio result) once a
           // project has actually been analyzed; today's callers still read
           // these as the global view until the cockpit widget migrates.
-          aiTeam: buildAiTeam(teamSelectionPool, eligibility, registry, undefined, { teamProviders, providerCapacity, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry }),
-          efficientTeam: buildEfficientTeam(teamSelectionPool, eligibility, registry, { teamProviders, providerCapacity, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry }),
+          aiTeam: buildAiTeam(teamSelectionPool, eligibility, registry, undefined, { teamProviders, providerCapacity, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, generationInventory }),
+          efficientTeam: buildEfficientTeam(teamSelectionPool, eligibility, registry, { teamProviders, providerCapacity, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, generationInventory }),
           // Raw ingredients (never rendered directly) so a caller that
           // needs a PROJECT-specific re-scoring (see analyzeProject below)
           // can call buildAiTeam/buildEfficientTeam again with the
@@ -1655,6 +1678,7 @@ export function createConversationService(deps = {}) {
           automaticExecutionPool
         };
         teamSelectionPools.set(result, teamSelectionPool);
+        generationInventories.set(result, generationInventory);
         // Catalog presence is independent of scoring and model entitlement.
         structuralCatalogs.set(result, Object.entries(catalogsByAdapter).flatMap(([adapterId, models]) =>
           (Array.isArray(models) ? models : []).map(() => ({ adapterId }))));
@@ -1963,7 +1987,7 @@ export function createConversationService(deps = {}) {
         Object.keys(providerCapacity ?? {}).map(async provider => [provider,
           await (deps.readUsageSamples ?? readUsageSamples)(homeDir, provider, { now })])
       ));
-      const candidates = { now: now(), quotaSamples, scoredAll, structuralCatalog: structuralCatalogs.get(snap), teamSelectionPool: teamSelectionPools.get(snap) ?? scoredAll, eligibility, registry, providerCapacity, roleTelemetry, claudeEntitlement, cursorAccess, ownedEvidenceStore, ownedEvidenceAccountKey };
+      const candidates = { now: now(), quotaSamples, scoredAll, structuralCatalog: structuralCatalogs.get(snap), teamSelectionPool: teamSelectionPools.get(snap) ?? scoredAll, ...(generationInventories.has(snap) ? { generationInventory: generationInventories.get(snap) } : {}), eligibility, registry, providerCapacity, roleTelemetry, claudeEntitlement, cursorAccess, ownedEvidenceStore, ownedEvidenceAccountKey };
       const analystCatalog = analystMode === 'manual' ? buildManualAnalystCatalog(snap.modelIntelligence, preflightProviders) : analystCatalogFor(snap.modelIntelligence, preflightProviders);
       const unverifiedCount = Object.values(claudeEntitlement).filter(
         (entry) => entry?.status === ENTITLEMENT.UNVERIFIED
@@ -2088,11 +2112,17 @@ export function createConversationService(deps = {}) {
         ttlMs,
         ...(deps.claudeProbeTimeoutTtlMs !== undefined ? { probeTimeoutTtlMs: deps.claudeProbeTimeoutTtlMs } : {})
       });
-      // A refresh probes the whole catalog in capped batches; only the
+      // Owner-consent families are never automatic probe candidates, even on refresh.
+      const probeableIds = catalogIds.filter((id) => !isCreditBillingId(id));
+      // A refresh probes the eligible catalog in capped batches; only the
       // implicit (non-refresh) sweep stays bounded to one batch. A fresh
       // probe timeout suppresses an immediate re-probe like a temporary limit.
-      const unverifiedIds = catalogIds.filter((id) => resolved[id]?.status === ENTITLEMENT.UNVERIFIED && resolved[id]?.limit !== "temporary" && resolved[id]?.evidenceState !== "probe_timeout");
-      const pendingIds = refresh ? catalogIds : unverifiedIds.slice(0, CLAUDE_ENTITLEMENT_MAX_PROBES);
+      const unverifiedIds = probeableIds.filter((id) => resolved[id]?.status === ENTITLEMENT.UNVERIFIED && resolved[id]?.limit !== "temporary" && resolved[id]?.evidenceState !== "probe_timeout");
+      // The same reservation as the plan: a pending successor's probe is not cut by the cap (same number of probes, never more).
+      const upgradeIds = pendingUpgradeProbeIds(catalogIds.map((id) => ({ id, verified: resolved[id]?.status === ENTITLEMENT.ALLOWED })))
+        .filter((id) => unverifiedIds.includes(id));
+      const sweepIds = orderWithBoundedUpgrades(unverifiedIds, upgradeIds, CLAUDE_ENTITLEMENT_MAX_PROBES);
+      const pendingIds = refresh ? probeableIds : sweepIds.slice(0, CLAUDE_ENTITLEMENT_MAX_PROBES);
       const costStatement = buildClaudeEntitlementVerifyCostStatement({ pendingCount: pendingIds.length });
       if (typeof beforeProbe === "function") {
         await beforeProbe({ pendingCount: pendingIds.length, pendingIds, costStatement });

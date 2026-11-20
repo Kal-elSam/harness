@@ -302,6 +302,50 @@ export function variantUnmatchedFor(registry, models, capability) {
   return result;
 }
 
+/**
+ * The real measurements of one model for one capability, per underlying benchmark and per effort-variant class: a Map of
+ * benchmarkId -> Map(variant class -> 0-1 magnitude, higher is better; a latency is mapped like the gap math maps it). Only a
+ * usable, defined measurement counts (an unknown value or an imputed estimate is never listed), and nothing is aggregated:
+ * two models are comparable on a benchmark only when both list it, and only at a variant class both list. A model with no
+ * component benchmark of the capability falls back to the capability's composite index (id `composite:<metric>`), exactly the
+ * fallback the scoring itself uses, so the composite is compared only with another composite.
+ * @returns {Map<string, Map<string|null, number>>}
+ */
+export function benchmarkMeasurements(registry, model, capability) {
+  const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
+  // The effort variant of a measurement comes from the entry's own tag, then the row's display name and slug (the same
+  // classifier the scoring uses). The row's cost variant is a cost label, never the variant of its benchmark scores.
+  const variantOf = entry => classifyEffortVariant({ variant: entry.modelConfig ?? null, name: model.name ?? null, slug: model.slug ?? null });
+  const classesOf = identity => {
+    const classes = new Set();
+    for (const alias of identity.metricAliases) {
+      for (const entry of registry.getEvidence(id, alias.metric)) {
+        if (Number.isFinite(entry.value) && entry.provenance !== "unknown") classes.add(variantOf(entry));
+      }
+    }
+    return classes;
+  };
+  const measure = identity => {
+    const byVariant = new Map();
+    for (const variant of classesOf(identity)) {
+      const best = bestAcrossAliases(registry, id, identity, true, entry => variantOf(entry) === variant);
+      if (best) byVariant.set(variant, convertByScale(best.scale, best.entry.value, true));
+    }
+    return byVariant;
+  };
+  const found = new Map();
+  for (const identity of scoringBenchmarkIdentities(capability)) {
+    const byVariant = measure(identity);
+    if (byVariant.size) found.set(identity.benchmarkId, byVariant);
+  }
+  if (!found.size && COMPOSITE_FALLBACKS[capability]) {
+    const metric = COMPOSITE_FALLBACKS[capability];
+    const byVariant = measure({ metricAliases: [{ metric, scale: "hundred" }] });
+    if (byVariant.size) found.set(`composite:${metric}`, byVariant);
+  }
+  return found;
+}
+
 // Versioned cohorts remain independent for ranking. For each model, only
 // one version of their family may contribute to capability aggregation.
 // Non-versioned signals that share coverage (e.g. AA agentic and tau-airline)

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildAutomaticExecutionPool, buildCompleteCandidateCatalog, buildRecommendationPool, buildScoredCandidatePools,
+  buildAutomaticExecutionPool, buildCompleteCandidateCatalog, buildGenerationInventory, buildRecommendationPool, buildScoredCandidatePools,
   resolveLineage, stripDisplayVariant, stripLineageSuffixes
 } from "../src/global/intelligence/model-candidate-catalog.js";
 import { buildAiTeam, scoreAvailableModels } from "../src/global/intelligence/model-intelligence.js";
@@ -629,4 +629,22 @@ test("S28 automatic candidates collapse dated AA aliases deterministically witho
     assert.ok(pools.manualSelectionPool.some(model => model.modelId === ids[0]), "explicit overrides retain the exact dated CLI id");
     assert.ok(catalog.some(model => model.modelId === ids[0]));
   }
+});
+
+test("buildGenerationInventory holds every non-denied row (unverified and unscored included) without ever widening the executable pools", () => {
+  const providerCatalogs = [{ adapterId: "claude", models: [{ id: "claude-opus-4-6" }, { id: "claude-opus-5-5" }, { id: "claude-opus-4-7" }, { id: "claude-unscored-9" }] }];
+  const aaModels = [{ name: "Claude Opus 4.6", slug: "claude-opus-4-6", intelligenceIndex: 70, codingIndex: 70 }, { name: "Claude Opus 5.5", slug: "claude-opus-5-5", intelligenceIndex: 80, codingIndex: 80 },
+    { name: "Claude Opus 4.7", slug: "claude-opus-4-7", intelligenceIndex: 75, codingIndex: 75 }];
+  const modelEntitlement = { claude: { "claude-opus-4-6": { status: ENTITLEMENT.ALLOWED }, "claude-opus-4-7": { status: ENTITLEMENT.DENIED }, "claude-opus-5-5": { status: ENTITLEMENT.UNVERIFIED } } };
+  const catalog = buildCompleteCandidateCatalog(providerCatalogs, aaModels, { modelEntitlement });
+  const scored = aaModels.map((model) => ({ adapterId: "claude", modelId: model.slug, intelligenceIndex: model.intelligenceIndex, codingIndex: model.codingIndex, priceInputPerMTok: 1, priceOutputPerMTok: 5 }));
+  const inventory = buildGenerationInventory(scored, catalog);
+  const byId = Object.fromEntries(inventory.map((row) => [row.modelId, row]));
+  assert.deepEqual(Object.keys(byId).sort(), ["claude-opus-4-6", "claude-opus-5-5", "claude-unscored-9"], "a denied model is not part of the inventory");
+  assert.equal(byId["claude-opus-5-5"].entitlement, ENTITLEMENT.UNVERIFIED, "unverified access is kept as the fact it is");
+  assert.equal(byId["claude-opus-5-5"].generation, 5.5);
+  assert.equal(byId["claude-opus-5-5"].priceInputPerMTok, 1, "scored rows keep their signals");
+  assert.equal(byId["claude-unscored-9"].intelligenceIndex, null, "an unscored row has no signals: never imputed");
+  const { recommendationPool } = buildScoredCandidatePools(scored, catalog);
+  assert.deepEqual(recommendationPool.map((row) => row.modelId), ["claude-opus-4-6"], "the inventory is a separate view: the executable pool still holds only verified access");
 });

@@ -363,6 +363,14 @@ past the target carries `selection.providerCapExcess` with `target`,
 `providerRolesAfter`, the `reason`, and every evaluated alternative with
 `candidateKey` and `discardedBecause`. The model cap of 2 is never relaxed for it.
 
+When the lineage inventory is passed (the global `aiTeam` and `efficientTeam` of the models snapshot, and the project strategy built from that snapshot, whose
+`qualityTeam`, `efficientTeam` and phase teams carry the same `selection`), the `selection` of a seat also carries the additive generation evidence: a
+`generation` object on each `evaluated` row (`status`, `successor`, `successorResults[]`, `pendingReasons[]`, `basis`), the diagnostic rows of models outside
+the candidate list in `generationDiagnostics`, and `generationTrace` on a seat held by a dominated predecessor. They are explanation only and never exclude or
+promote a model (see `docs/intelligence.md`, "Generation competitiveness"). Without the inventory none of these fields exists. `aptitude-plan` roles gain
+`upgrades`, and the access plan and the implicit verify sweep order a pending successor of a verified lineage first, within the same probe cap and at most
+half of it.
+
 All team setup commands accept `--json`. Preview responses have `ok`, `action`,
 `applied: false`, `strategyStatus`, and either `analyst`/`spend` or `team`/`warnings`.
 `analysts` returns `analysts` rows (`number`, `modelId`, `provider`, `candidateKey`,
@@ -484,6 +492,15 @@ age. `--json` returns the same evidence. An explicit denial is a successful chec
 with a rejected model; missing evidence or a failed auth/catalog/entitlement probe
 exits nonzero and identifies the failure. A refresh failure is never masked by an
 older successful cache entry in the command's output. Other providers are not checked.
+
+Owner-consent credit families (currently Fable, matched as a whole segment of the
+normalized ID) are excluded from access-plan checks and implicit sweep/refresh
+probe candidates, even with verified allowed evidence already stored. `--refresh`
+does not authorize credit-family probes; `team verify-access` has no model-specific
+consent flag. The separate human-confirmed, single-model analyst verification
+path remains unchanged. Confirming the access-plan runner executes only its
+pending planned checks and does not bypass this exclusion.
+
 
 A Claude probe that times out on every attempt (two attempts) is stored as a distinct
 technical result, `probe_timeout`, in the same entitlement file (with `probedAt`,

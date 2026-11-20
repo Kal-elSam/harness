@@ -99,6 +99,7 @@
 import { withQuotaCosts } from "./model-cost.js";
 import { nearEquivalenceBandFor, TEAM_PROVIDERS } from "./role-demand.js";
 import { measuredRoleCosts } from "./role-telemetry.js";
+import { comparable as comparableGeneration, isOwnerConsentRow } from "./generation-competitiveness.js";
 import { ROLE_REGISTRY } from "./role-registry.js";
 import { APTITUDE_STATES, ROLE_ALIAS_TABLE, aptitudeStateOf, currentContractDigest, identityConditionChange, stableDigest } from "./role-aptitude-state.js";
 
@@ -447,9 +448,20 @@ function planRole({ role, probes, models, providerCapacity, roleTelemetry, capab
     ...(row.excluded.prunedBy ? { prunedBy: row.excluded.prunedBy } : {}) }));
   const probesByCandidate = Object.fromEntries([...stage1Rows, ...stage2Rows.map(item => item.row)]
     .sort((a, b) => byKey(a.key, b.key)).map(row => [row.key, [...row.missingProbes]]));
+  // Generation policy, planning only: a pending model that is the next generation of a lineage another candidate of the same provider
+  // already holds lists the evidence it still needs. It never changes a stage, a call or an estimate, and an owner-consent family (recognized
+  // from its id family by the catalog's own rule, not from an annotation) is never listed (nothing about it may be probed without the owner's consent). Absent when there is no such successor.
+  const upgrades = rows.filter(row => row.state === APTITUDE_STATES.PENDING && !isOwnerConsentRow(row.model) && row.model.lineageKey != null
+    && comparableGeneration(row.model.generation))
+    .map(row => ({ row, predecessors: rows.filter(other => other.adapterId === row.adapterId && other.model.lineageKey === row.model.lineageKey
+      && comparableGeneration(other.model.generation) && other.model.generation < row.model.generation) }))
+    .filter(item => item.predecessors.length > 0)
+    .sort((a, b) => byKey(a.row.key, b.row.key))
+    .map(({ row, predecessors }) => ({ key: row.key, predecessors: predecessors.map(other => other.key).sort(byKey), state: row.state, reason: row.reason,
+      missingProbes: [...row.missingProbes], selection: row.selection, planningOnly: true }));
   return {
     stage1: stage1Rows.map(row => row.model), stage2: stage2Rows.map(item => ({ model: item.row.model, reason: item.reason })),
-    candidates: order.map(row => row.model), criteria, excluded, excludedHighValue, probesByCandidate
+    candidates: order.map(row => row.model), criteria, excluded, excludedHighValue, probesByCandidate, ...(upgrades.length ? { upgrades } : {})
   };
 }
 

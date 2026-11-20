@@ -1,5 +1,5 @@
 import { createCapResolver } from "./model-identity-equivalence.js";
-import { isModelCompatibleWithRole, currentRegistry, withRoleCatalog, DEFAULT_ROLE_CAPABILITIES, normalizeBuilderRoles, rolesWhere } from "./role-registry.js";
+import { isModelCompatibleWithRole, modelRoleCompatibility, currentRegistry, withRoleCatalog, DEFAULT_ROLE_CAPABILITIES, normalizeBuilderRoles, rolesWhere } from "./role-registry.js";
 // Cross-references the models Kairo can actually launch right now (each
 // provider's real, discovered/documented catalog) with real Artificial
 // Analysis benchmark scores — deliberately NOT "download every model AA
@@ -18,8 +18,9 @@ import { bestTradeoffCandidates, lowestCostCandidates, withQuotaCosts } from "./
 import { providerPriceTiers, listPrice } from "./price-tier.js";
 import { quotaPressure } from "./quota-pacing.js";
 import { bestEvidence, createCapabilityRegistry } from "./model-capability-registry.js";
-import { CONFIDENCE_RANK, computeRoleEvaluations, computeRoleGapValue, computeCapabilityGapValue, weightedAverage, activeBenchmarkCountForCapability, isCapabilityComparable, hasCapabilityEvidence } from "./capability-scoring.js";
+import { CONFIDENCE_RANK, computeRoleEvaluations, computeRoleGapValue, computeCapabilityGapValue, benchmarkMeasurements, weightedAverage, activeBenchmarkCountForCapability, isCapabilityComparable, hasCapabilityEvidence } from "./capability-scoring.js";
 import { ROLE_CAPABILITIES, getRoleProfile } from "./role-profiles.js";
+import { GENERATION_STATUS, aptitudeLookupFromStore, classifyGenerations, dominatedKeysOf, hasSuccessorRelations, partitionSorter, relatedKeys } from "./generation-competitiveness.js";
 import {
   collectOwnedEvidenceCompetitors,
   formatOwnedEvidenceReason,
@@ -1421,6 +1422,112 @@ function withStandardDiagnosis(team, diagnosis, composition = null) {
   // T38: the composition search trace of a team whose greedy pass left seats incomplete; hidden from enumeration like the diagnosis.
   if (composition) Object.defineProperty(team, "composition", { value: composition, enumerable: false });
   return team;
+}
+
+/**
+ * Generation competitiveness (see generation-competitiveness.js), built only when the caller passes `options.generationInventory`
+ * (every non-denied catalog row, a view separate from the executable `models`) and at least one row has a newer generation of its own
+ * lineage on its own provider. Otherwise it is null and nothing below changes a byte. It classifies; it never excludes or promotes:
+ * the only effect on selection is the stable "non-dominated first" partition applied to each role's sorter.
+ */
+function buildGenerationPolicy({ options, models, registry, roleCapabilities, roles, eligibility, providerCapacity, compatibilityCatalog, roleRankings }) {
+  const inventory = options.generationInventory;
+  if (!Array.isArray(inventory) || !hasSuccessorRelations(inventory)) return null;
+  const scored = inventory.filter(row => row.evidenceStatus !== "unscored");
+  const poolKeys = new Set(models.map(modelKey));
+  const universe = [...models.filter(model => model.evidenceStatus !== "unscored"), ...scored.filter(row => !poolKeys.has(modelKey(row)))];
+  // A caller registry already holds every catalog row's evidence; without one the policy builds a private registry over the
+  // whole universe, so a pending successor is measured like the pool and the caller's pool is never touched.
+  const signalRegistry = registry ?? ensureRegistry(universe, null);
+  // The real per-benchmark, per-effort-variant measurements: comparable only on the same benchmark at the same variant.
+  const measurementCache = new Map();
+  const measurementsOf = (row, capability) => {
+    const key = `${modelKey(row)}|${capability}`;
+    if (!measurementCache.has(key)) measurementCache.set(key, benchmarkMeasurements(signalRegistry, row, capability));
+    return measurementCache.get(key);
+  };
+  const restrictionsOf = adapterId => {
+    const capacity = providerCapacity?.[adapterId];
+    if (!capacity) return [];
+    const exhausted = capacity.quotaRemainingPercent === 0 || capacity.quotaPaceFactor === 0;
+    const status = exhausted ? "exhausted" : quotaPressure(capacity).belowReserve ? "below_reserve" : null;
+    // Quota is a provider fact shared by every model of the provider: it is never attributed to one model.
+    return status ? [{ code: "quota_restricted", attribution: "provider", evidence: { provider: adapterId, status, quotaRemainingPercent: capacity.quotaRemainingPercent ?? null } }] : [];
+  };
+  const classification = classifyGenerations({
+    inventory, pool: models, measurementsOf, restrictionsOf, familyOf: row => canonicalModelFamily(row.modelId),
+    roles: roles.map(role => ({ role, required: normalizeRoleCapabilities(roleCapabilities[role] ?? []).required })),
+    aptitudeOf: aptitudeLookupFromStore({ store: options.ownedEvidenceStore ?? null, accountKey: options.accountKey ?? "default", allowSynthetic: options.allowSyntheticOwnedEvidence === true })
+  });
+  if (!classification.active) return null;
+  return { classification, inventory, related: relatedKeys(inventory), models, eligibility, compatibilityCatalog,
+    ownedPathRoles: new Set(roleRankings.filter(ranking => ranking.ownedPath).map(ranking => ranking.role)), teamProviders: options.teamProviders ?? TEAM_PROVIDERS };
+}
+
+/** The gate that kept an inventory row out of a role's candidate list (diagnostic only: such a row can never be seated). */
+function generationFilter(policy, role, row) {
+  if (!policy.teamProviders.includes(row.adapterId)) return { filteredBy: "provider_not_in_team" };
+  const automatic = row.entitlement === "allowed" || row.entitlement === "not_applicable";
+  if (!automatic || (row.accessMode ?? "automatic") !== "automatic") return { filteredBy: "access_unverified", entitlement: row.entitlement ?? null, accessMode: row.accessMode ?? null };
+  if (!policy.models.some(model => modelKey(model) === modelKey(row))) return { filteredBy: "not_in_candidate_pool" };
+  if (row.evidenceStatus === "unscored") return { filteredBy: "no_public_evidence" };
+  const compatibility = modelRoleCompatibility(row, role, policy.compatibilityCatalog);
+  if (!compatibility.compatible) return { filteredBy: "role_class", reason: compatibility.reason };
+  // A role with owned operational evidence is decided among the models holding it; every other model is outside that competition.
+  return { filteredBy: policy.ownedPathRoles.has(role) ? "owned_evidence_competition" : "not_ranked" };
+}
+
+/** Additive generation evidence on the seats of a team: a status on every evaluated row, diagnostic rows for filtered models, and the partition trace. */
+function withGenerationEvidence(entries, policy) {
+  if (!policy) return entries;
+  // The trace is judged against the FINAL team: a seat can be moved after the greedy pass (exchanges, repairs), so the usage a row saw
+  // when its role was assigned is not the state the seat finally stands in.
+  const held = entries.filter(entry => entry.primary?.available);
+  const finalUsage = new Map();
+  for (const entry of held) finalUsage.set(capKey(entry.primary), (finalUsage.get(capKey(entry.primary)) ?? 0) + 1);
+  const finalBuilderAdapters = new Set(held.filter(entry => isBuilder(entry.role)).map(entry => entry.primary.adapterId));
+  const finalBlock = (entry, row) => {
+    if (row.blockedBy === "outside_band" || row.blockedBy === "evidence_gap") return row.blockedBy;
+    if ((finalUsage.get(capKey(row)) ?? 0) >= (entry.selection.modelRoleCap ?? HARD_MODEL_ROLE_CAP)) return "model_cap";
+    if (isIndependentReview(entry.role) && finalBuilderAdapters.has(row.adapterId)) return "reviewer_independence";
+    return row.blockedBy === "provider_cap" ? "provider_cap" : null;
+  };
+  return entries.map(entry => {
+    const map = policy.classification.byRole.get(entry.role);
+    if (entry.standard || !map || !Array.isArray(entry.selection?.evaluated)) return entry;
+    const evaluated = entry.selection.evaluated.map(row => {
+      const generation = map.get(`${row.adapterId}::${row.modelId}`);
+      return generation ? { ...row, generation } : row;
+    });
+    const shown = new Set(evaluated.map(row => `${row.adapterId}::${row.modelId}`));
+    const diagnostics = policy.inventory.filter(row => policy.related.has(modelKey(row)) && !shown.has(modelKey(row)) && map.has(modelKey(row)))
+      .sort((a, b) => modelKey(a).localeCompare(modelKey(b)))
+      .map(row => ({ candidateKey: row.candidateKey ?? modelKey(row), adapterId: row.adapterId, modelId: row.modelId, diagnostic: true, candidate: false,
+        ...generationFilter(policy, entry.role, row), generation: map.get(modelKey(row)) }));
+    const held = entry.primary?.available ? map.get(`${entry.primary.adapterId}::${entry.primary.modelId}`) : null;
+    let generationTrace = null;
+    if (held?.status === GENERATION_STATUS.DOMINATED) {
+      // Said only when the condition was actually evaluated: every non-dominated competitor of the seat was blocked (against the final team) or outside its pool.
+      const checked = evaluated.filter(row => row.generation?.status !== GENERATION_STATUS.DOMINATED
+        && !(row.adapterId === entry.primary.adapterId && row.modelId === entry.primary.modelId))
+        .map(row => ({ candidateKey: row.candidateKey, generationStatus: row.generation?.status ?? null, inBand: row.inBand, blockedBy: finalBlock(entry, row) }));
+      if (checked.length && checked.every(row => row.blockedBy != null || row.inBand === false)) {
+        generationTrace = { code: "no_qualified_non_dominated", role: entry.role,
+          predecessor: { adapterId: entry.primary.adapterId, modelId: entry.primary.modelId }, successor: held.successor, checked };
+      }
+    }
+    return { ...entry, selection: { ...entry.selection, evaluated, ...(diagnostics.length ? { generationDiagnostics: diagnostics } : {}),
+      ...(generationTrace ? { generationTrace } : {}) } };
+  });
+}
+
+/** Names the verified successor on a seat held by a dominated predecessor (structured fields stay the contract). */
+function withGenerationReasons(team) {
+  return team.map(entry => {
+    const trace = entry.selection?.generationTrace;
+    if (!trace) return entry;
+    return { ...entry, reason: `${entry.reason ? `${entry.reason} ` : ""}Predecessor of ${trace.successor.modelId} (dominated by that verified successor); kept only because no non-dominated candidate qualified for this seat (${trace.code}).` };
+  });
 }
 
 // Soft provider target (L126): names the seat that exceeds it, the reason and every evaluated alternative with its discard reason.
@@ -2980,7 +3087,7 @@ export function buildAiTeam(models, eligibility = {}, registry = null, roleCapab
     const team = buildAiTeamImpl(models, eligibility, registry, roleCapabilities, options);
     if (options[COST_ONLY_EXPLANATION]) return team;
     const reference = buildAiTeamImpl(models, eligibility, registry, roleCapabilities, { ...options, [COST_ONLY_EXPLANATION]: true });
-    return withStandardDiagnosis(withStableSelectionReasons(team, reference, models), team.standardDiagnosis, team.composition);
+    return withStandardDiagnosis(withGenerationReasons(withStableSelectionReasons(team, reference, models)), team.standardDiagnosis, team.composition);
   }));
 }
 function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, options) {
@@ -3025,6 +3132,7 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     if (ranking.reviewerRanked) ranking.reviewerRanked = ranking.reviewerRanked.filter(allowed);
   }
 
+  const generationPolicy = buildGenerationPolicy({ options, models, registry, roleCapabilities, roles: roleDefinitions.map(definition => definition.role), eligibility, providerCapacity, compatibilityCatalog, roleRankings });
   let rolePools = roleRankings.map(({ role, better, ranked, reviewerRanked, ownedPath }) => {
     const weighted = withQuotaCosts(ranked, providerCapacity, (model, key) => resolveMetric(effectiveRegistry, model, key), measuredRoleCosts(roleTelemetry, role));
     const demand = demandCandidates(weighted, role, roleDemandFloor(role, projectDemand, normalizeRoleCapabilities(roleCapabilities[role]).required));
@@ -3039,7 +3147,8 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     const roleOptionalEvaluations = optionalEvaluationsByRole[role];
     const getConfidenceRank = (model) => CONFIDENCE_RANK[roleEvaluations?.get(modelKey(model))?.confidence] ?? 0;
     const getOptionalFitRank = (model) => roleOptionalEvaluations?.get(modelKey(model))?.capabilityPercentile ?? 0;
-    return (candidates) => sortByCapabilityPriority(candidates, better, modelUsage, providerTechnicalUsage, getConfidenceRank, getOptionalFitRank);
+    return partitionSorter((candidates) => sortByCapabilityPriority(candidates, better, modelUsage, providerTechnicalUsage, getConfidenceRank, getOptionalFitRank),
+      generationPolicy ? dominatedKeysOf(generationPolicy.classification, role) : null);
   };
   const { results, standardDiagnosis, composition } = assignCoordinatedTeam(rolePools, makeSorter, "capability", providerCapacity, projectDemand, volumes, options.strictModelCap === true, false, compatibilityCatalog, options.teamProviders ?? TEAM_PROVIDERS,
     standardContext(standardTeam, models, eligibility, null), options[COST_ONLY_EXPLANATION] === true, compositionBudgetOf(options), options.builderReviewerFeasibility !== false);
@@ -3208,7 +3317,7 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
       decisionEvidence: buildDecisionEvidence({ evaluation, requiredCapabilities, decisionType, ownedEvidence })
     });
   }
-  return withStandardDiagnosis(withProjectReason(withPolicyReasons(entries, volumes), projectDemand), standardDiagnosis, composition);
+  return withStandardDiagnosis(withGenerationEvidence(withProjectReason(withPolicyReasons(entries, volumes), projectDemand), options[COST_ONLY_EXPLANATION] ? null : generationPolicy), standardDiagnosis, composition);
 }
 
 // The real, per-MODEL signals EFFICIENT TEAM checks, in priority order, to
@@ -3731,7 +3840,7 @@ export function buildEfficientTeam(models, eligibility = {}, registry = null, op
     const team = buildEfficientTeamImpl(models, eligibility, registry, options);
     if (options[COST_ONLY_EXPLANATION]) return team;
     const reference = buildEfficientTeamImpl(models, eligibility, registry, { ...options, [COST_ONLY_EXPLANATION]: true });
-    return withStandardDiagnosis(withStableSelectionReasons(team, reference, models), team.standardDiagnosis, team.composition);
+    return withStandardDiagnosis(withGenerationReasons(withStableSelectionReasons(team, reference, models)), team.standardDiagnosis, team.composition);
   }));
 }
 function buildEfficientTeamImpl(models, eligibility, registry, options) {
@@ -3774,6 +3883,7 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     if (ranking.reviewerRanked) ranking.reviewerRanked = ranking.reviewerRanked.filter(allowed);
   }
 
+  const generationPolicy = buildGenerationPolicy({ options, models, registry, roleCapabilities, roles: roleDefinitions.map(definition => definition.role), eligibility, providerCapacity, compatibilityCatalog, roleRankings });
   let rolePools = roleRankings.map(({ role, better, ranked, reviewerRanked, ownedPath }) => {
     const weighted = withQuotaCosts(ranked, providerCapacity, (model, key) => resolveMetric(effectiveRegistry, model, key), measuredRoleCosts(roleTelemetry, role));
     return {
@@ -3805,9 +3915,10 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
   }
   const makeSorter = (role, modelUsage, providerTechnicalUsage) => {
     const ranking = roleRankings.find((r) => r.role === role);
+    const dominated = generationPolicy ? dominatedKeysOf(generationPolicy.classification, role) : null;
     if (ranking?.ownedPath) {
       // Prefer observed owned cost/duration (encoded in `.value`), then diversity.
-      return (candidates) => [...candidates].sort((a, b) => {
+      return partitionSorter((candidates) => [...candidates].sort((a, b) => {
         if (a.value !== b.value) return b.value - a.value;
         const aModelUsage = modelUsage.get(capKey(a.model)) ?? 0;
         const bModelUsage = modelUsage.get(capKey(b.model)) ?? 0;
@@ -3817,10 +3928,10 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
         if (aProviderUsage !== bProviderUsage) return aProviderUsage - bProviderUsage;
         const adapterCompare = a.model.adapterId.localeCompare(b.model.adapterId);
         return adapterCompare !== 0 ? adapterCompare : a.model.modelId.localeCompare(b.model.modelId);
-      });
+      }), dominated);
     }
     const { leader } = rolePools.find((r) => r.role === role);
-    return (candidates) => sortByEfficiencyPriority(candidates, effectiveRegistry, providerCapacity, modelUsage, providerTechnicalUsage, leader, role);
+    return partitionSorter((candidates) => sortByEfficiencyPriority(candidates, effectiveRegistry, providerCapacity, modelUsage, providerTechnicalUsage, leader, role), dominated);
   };
   const { results, standardDiagnosis, composition } = assignCoordinatedTeam(rolePools, makeSorter, "efficient", providerCapacity, projectDemand, volumes, options.strictModelCap === true, options.phaseProviders != null, compatibilityCatalog, options.teamProviders ?? TEAM_PROVIDERS,
     standardContext(standardTeam, models, eligibility, options.phaseProviders ?? null), options[COST_ONLY_EXPLANATION] === true, compositionBudgetOf(options), options.builderReviewerFeasibility !== false);
@@ -3968,7 +4079,7 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
       decisionEvidence: buildDecisionEvidence({ evaluation: evalFor(chosen.model), requiredCapabilities, decisionType, retention, requiredFloor, riskLevel, savings, ownedEvidence })
     });
   }
-  const team = withProjectReason(withPolicyReasons(entries, volumes), projectDemand);
+  const team = withGenerationEvidence(withProjectReason(withPolicyReasons(entries, volumes), projectDemand), options[COST_ONLY_EXPLANATION] ? null : generationPolicy);
   return withStandardDiagnosis(options.phaseProviders ? team.map(entry => ({ ...entry,
     qualifiedAlternatives: (qualifiedLadders.get(entry.role) ?? []).map(candidate => toTeamModel(candidate.model, true, effectiveRegistry))
   })) : team, standardDiagnosis, composition);

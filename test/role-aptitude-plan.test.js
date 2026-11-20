@@ -97,3 +97,22 @@ test("read-only roles are derived from probes without editable paths", async () 
     { role: "B", editablePaths: [] }, { role: "C", editablePaths: [] }
   ]), ["A", "C"]);
 });
+
+test("generation policy: a pending successor of a held lineage lists the evidence it needs, planning only, and an owner-consent family is never listed", () => {
+  const lineage = (modelId, lineageKey, generation, extra = {}) => ({ ...model("claude", modelId, 2), lineageKey, generation, ...extra });
+  const input = { probes: [{ role: "Builder", probeId: "one" }], candidates: [lineage("opus-4-6", "claude-opus", 4.6), lineage("opus-5-5", "claude-opus", 5.5),
+    lineage("fable-5-1", "claude-fable", 5.1), lineage("fable-5-2", "claude-fable", 5.2, { probePolicy: "owner_consent" }), lineage("haiku-4-5", "claude-haiku", 4.5)] };
+  const plan = buildAptitudePlan(input);
+  const [role] = plan.roles;
+  assert.deepEqual(role.upgrades.map(item => item.key), ["claude::opus-5-5"], "the owner-consent successor and lineages without a newer row are not listed");
+  assert.deepEqual(role.upgrades[0].predecessors, ["claude::opus-4-6"]);
+  assert.equal(role.upgrades[0].state, "PENDING_QUALIFICATION");
+  assert.deepEqual(role.upgrades[0].missingProbes, ["one"]);
+  assert.equal(role.upgrades[0].planningOnly, true);
+  // Nothing about stages, calls, totals or the fingerprint changes: the listing is information only.
+  const without = buildAptitudePlan({ ...input, candidates: input.candidates.map(({ lineageKey, generation, ...rest }) => rest) });
+  assert.equal(without.roles[0].upgrades, undefined, "no lineage means no listing");
+  assert.deepEqual(role.stage1.map(item => item.modelId), without.roles[0].stage1.map(item => item.modelId));
+  assert.deepEqual(plan.totals, without.totals);
+  assert.equal(plan.fingerprint, without.fingerprint);
+});

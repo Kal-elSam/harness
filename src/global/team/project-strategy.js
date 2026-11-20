@@ -616,15 +616,16 @@ export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null
   });
 }
 
-export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = scoredAll, teamProviders = TEAM_PROVIDERS, eligibility, registry, providerCapacity = null, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", roleTelemetry = null, roleCatalog = null, projectGoal = null, orchestrator = null, now = Date.now(), quotaSamples = {}, teamShape = false, standardTeam }, bootstrapAnalyst) {
+export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = scoredAll, teamProviders = TEAM_PROVIDERS, eligibility, registry, providerCapacity = null, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", roleTelemetry = null, roleCatalog = null, projectGoal = null, orchestrator = null, now = Date.now(), quotaSamples = {}, teamShape = false, standardTeam, generationInventory = null }, bootstrapAnalyst) {
   const activeProviderScored = teamSelectionPool.filter(model => teamProviders.includes(model.adapterId));
   const roleCapabilities = projectRoleCapabilities(profile, roleCatalog);
   // S14: the profile's own risks/architecture raise demand floors for THIS project only.
   const projectDemand = deriveProjectDemand(profile);
   const roleBandPools = Object.fromEntries(Object.keys(roleCapabilities).map(role => [role,
     qualifiedRolePool({ role, models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand }).pool]));
-  const aiTeam = buildAiTeam(activeProviderScored, eligibility, registry, roleCapabilities, { strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity, projectDemand, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
-  const efficientTeam = buildEfficientTeam(activeProviderScored, eligibility, registry, { strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity, projectDemand, roleCapabilities, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
+  const generationOption = generationInventory ? { generationInventory } : {};
+  const aiTeam = buildAiTeam(activeProviderScored, eligibility, registry, roleCapabilities, { ...generationOption, strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity, projectDemand, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
+  const efficientTeam = buildEfficientTeam(activeProviderScored, eligibility, registry, { ...generationOption, strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity, projectDemand, roleCapabilities, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
 
   const failure = [...aiTeam, ...efficientTeam].find(entry => entry.failureCode === 'reviewer_independence');
   const missingReview = withRoleCatalog(roleCatalog, () => {
@@ -743,7 +744,7 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
       const providers = teamProviders.filter(provider => !providerCapacity?.[provider]
         || available.includes(provider));
       const entries = buildEfficientTeam(activeProviderScored, eligibility, registry, {
-        strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity: capacity, phaseProviders: providers, phaseRoleProviderAllowed,
+        ...generationOption, strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity: capacity, phaseProviders: providers, phaseRoleProviderAllowed,
         projectDemand, roleCapabilities, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog
       });
       // Always use the coordinated selection for projected capacity. Restoring

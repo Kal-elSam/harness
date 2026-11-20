@@ -33,6 +33,7 @@
 
 import { matchArtificialAnalysisScore } from "./model-intelligence.js";
 import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
+import { probePolicyForId } from "../catalog/hint-policy.js";
 
 /**
  * @typedef {"allowed"|"denied"|"unverified"|"not_applicable"} ModelEntitlementStatus
@@ -690,6 +691,34 @@ export function buildTeamSelectionPool(scoredAll, completeCatalog) {
     });
   }
   return pool;
+}
+
+/**
+ * The lineage inventory for the generation-competitiveness policy: every NON-DENIED catalog row, a view separate from the
+ * executable pools. It holds the scored rows (verified or not, manual or automatic) joined with their identity, plus the catalog
+ * identities AA does not score (no signals: their evidence is incomplete, never imputed). A denied model is not part of it, and no
+ * row of it ever becomes a selection candidate through this view: it only lets the policy plan the evaluation of a newer generation.
+ * @param {Array<object>} scoredAll
+ * @param {Array<ModelCandidateIdentity>} completeCatalog
+ * @returns {Array<RecommendationPoolCandidate>}
+ */
+export function buildGenerationInventory(scoredAll, completeCatalog) {
+  const { pool } = hydrateScoredCandidatePool(scoredAll, completeCatalog);
+  const seen = new Set(pool.map((row) => row.candidateKey));
+  // An owner-consent (credit-billing) family is flagged from its id by the catalog layer's own fail-closed rule, never trusted to an annotation.
+  const inventory = pool.map((row) => ({ ...row, ...probePolicyForId(row.modelId) }));
+  for (const identity of completeCatalog) {
+    if (seen.has(identity.candidateKey) || identity.entitlement === ENTITLEMENT.DENIED) continue;
+    inventory.push({
+      adapterId: identity.adapterId, modelId: identity.modelId, displayName: identity.modelName ?? identity.modelId, candidateKey: identity.candidateKey,
+      modelName: identity.modelName ?? identity.modelId, accessMode: identity.accessMode ?? "manual", entitlement: identity.entitlement,
+      entitlementReason: identity.entitlementReason ?? null, evidenceStatus: identity.evidenceStatus ?? "unscored", warnings: identity.warnings ?? ["capability_unverified"],
+      lineageKey: identity.lineageKey ?? null, generation: identity.generation ?? null, lifecycle: identity.lifecycle ?? "unknown",
+      resourceCost: identity.resourceCost ?? null, intelligenceIndex: null, codingIndex: null, mathIndex: null,
+      ...probePolicyForId(identity.modelId)
+    });
+  }
+  return inventory;
 }
 
 /**
