@@ -228,7 +228,7 @@ export function stripDisplayVariant(rawDisplayName) {
 // (null) rather than inventing a lineage split.
 const EFFORT_SUFFIX_WORDS = new Set(["low", "medium", "high", "xhigh", "max", "none", "fast", "thinking"]);
 const LINEAGE_PARSERS = [
-  { pattern: /^claude-(opus|sonnet|fable|haiku)-(\d+(?:-\d{1,2})?)(?:-\d{8})?$/, resolve: (m) => ({ lineageKey: `claude-${m[1]}`, generation: parseVersionToken(m[2]) }) },
+  { pattern: /^claude-(opus|sonnet|fable|haiku)-(\d+(?:-\d{1,2})?)(?:-\d{8})?$/, resolve: (m) => resolveClaudeLineage(m[1], m[2]) },
   // A real, separate id ordering this session's own live integration
   // verification caught: Claude's documented catalog uses
   // "claude-{tier}-{version}" (claude-sonnet-5), but Cursor's own
@@ -242,7 +242,7 @@ const LINEAGE_PARSERS = [
   // as the same lineage's generations 4 and 5 — this is what actually
   // closes the original reported bug (an old Sonnet 4 still appearing
   // as an option once Sonnet 5 is real and accessible).
-  { pattern: /^claude-(\d+(?:\.\d+)?)-(opus|sonnet|fable|haiku)$/, resolve: (m) => ({ lineageKey: `claude-${m[2]}`, generation: parseFloat(m[1]) }) },
+  { pattern: /^claude-(\d+(?:\.\d+)?)-(opus|sonnet|fable|haiku)$/, resolve: (m) => resolveClaudeLineage(m[2], m[1]) },
   { pattern: /^glm-(\d+(?:\.\d+)?)(-[a-z0-9]+)?$/, resolve: (m) => resolveTieredVersion("glm", m[1], m[2]) },
   { pattern: /^gpt-(\d+(?:\.\d+)?)(-[a-z]+)?$/, resolve: (m) => resolveTieredVersion("gpt", m[1], m[2]) }
 ];
@@ -254,9 +254,10 @@ function resolveTieredVersion(base, versionToken, suffix) {
   return { lineageKey: tier ? `${base}-${tier}` : base, generation: parseFloat(versionToken) };
 }
 
-/** Turns Claude's real hyphenated minor-version token ("4-8") into a comparable number (4.8); a bare token ("5") becomes 5. */
-function parseVersionToken(token) {
-  return parseFloat(token.replace("-", "."));
+/** An unseparated multi-digit token can mean either a major or a fused major/minor. */
+function resolveClaudeLineage(family, versionToken) {
+  if (/^\d{2,}$/.test(versionToken)) return null;
+  return { lineageKey: `claude-${family}`, generation: parseFloat(versionToken.replace("-", ".")) };
 }
 
 // A real gap this session's own live-catalog verification found AFTER

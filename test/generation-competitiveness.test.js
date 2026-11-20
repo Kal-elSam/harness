@@ -574,10 +574,11 @@ test("T15 pure classification: structured pending reasons, stable order, no exec
   assert.deepEqual(accessUpgradeRows(rows).map(item => item.modelId), ["a-2"], "only the next generation of a verified lineage, never an owner-consent family");
 });
 
-test("T16 a legacy two-digit id the lineage parser reads as generation 35 is never a successor, never reserved an access probe", async () => {
+test("T16 a legacy compact id is never a successor, even if an older inventory annotated it as generation 35", async () => {
   const { classifyGenerations } = await import("../src/global/intelligence/generation-competitiveness.js");
-  assert.equal(resolveLineage("claude-sonnet-35").generation, 35, "the parser reads the legacy 3.5 id as generation 35 (the premise of this guard)");
-  const inventory = [row("claude", "claude-sonnet-5-5", 75, [3, 15]), row("claude", "claude-sonnet-35", 40, [3, 15], { entitlement: "unverified" })];
+  const oldLineage = { lineageKey: "claude-sonnet", generation: 35 };
+  const inventory = [row("claude", "claude-sonnet-5-5", 75, [3, 15]),
+    row("claude", "claude-sonnet-35", 40, [3, 15], { entitlement: "unverified", lineage: oldLineage })];
   assert.equal(classifyGenerations({ inventory, pool: [inventory[0]], roles: [{ role: "Builder", required: CODING }],
     measurementsOf: () => new Map(), aptitudeOf: () => ({ state: "QUALIFIED" }) }).active, false);
   const unrelated = Array.from({ length: 12 }, (_, index) => ({ id: `claude-unrelated-${index + 1}` }));

@@ -42,6 +42,8 @@ Background facts (verified 2026-11-14, not requirements): Artificial Analysis do
 
 - S27. Aggregate task quota (L203): compare the next role and the other active roles of this task against the current windows of the same provider. Reuse the existing role cost estimator and admission waits. Keep estimated reservations separate from observed usage. No launch, team approval or host changes.
 
+- S28. Compact Claude lineage (L204): a fused generation token such as `claude-sonnet-35` must not establish a version or supersede a proven generation; separated versions, exact model identifiers and access evidence remain unchanged.
+
 ## Tasks
 
 - T2 (S2): OpenRouter evidence ingest, identities, scales, source-specific identity matching and the capability-evidence helper, with a fixture and tests. Owns src/global/intelligence/capability-scoring.js, model-capability-registry.js and model-capability-registry-sources.js. Route: delegated first (Codex gpt-6.1-sol, caller-selected because the Builder role had no Kairo route), because T1 and T3 consume its interface. Status: done, commit 320161249. Independent verifier (Claude): two blockers fixed in one correction batch. Native review review-42e58dbc7c2c1fb3 (reliability): approved and acknowledged. Risk: item 3.
@@ -128,7 +130,9 @@ Background facts (verified 2026-11-14, not requirements): Artificial Analysis do
 - T76 (S23 qualification, same S23 scope as T43-T75; owner decision L197 and the F6 acceptance in L201, result in L201): F6 composition: light roles prefer candidates of their own price band, regret is measured against the best candidate of the role's own band, a higher band needs a recorded `team.composition.bandJustifications` entry, the first Builder avoids a provider that would leave the Reviewer without an independent seated candidate (verified by building with and without the clause on private copies), `providerCapExcess` is traced on the final team including repair-placed seats, and the measured-signal wording is accurate. Route: delegated (builder, then independent verifier). Status: done. Commit: 909d6b848 (6 files, +806/-37). Tests observed: test/f6-composition-regret.test.js, test/role-registry.test.js, test/role-weighted-selection.test.js; golden S41 changes only by six additive `providerCapExcess` leaves with no seat change. Verifier: no hard-cap or independence violation over about 40000 fuzzed teams; the first pass found one blocker, B1, in the Builder/Reviewer feasibility clause (the exact finding text stays in the verifier report and is not reproduced here); it was fixed (the commit message records that the clause is now kept only when no seated role is lost) and the recheck found no blocker. Residual advisories: Explorer and Test Repro Runner (equal criticality) swap which of them stays incomplete in 20 perturbed pools; cap-repair and gap-repair ordering unchanged.
 - T77 (S23 qualification, same S23 scope as T43-T76; result in L202): documentation of T71-T76 in docs/cli-reference.md, docs/intelligence.md and docs/delegated-execution-containment.md, including the verifier residuals, plus an accuracy pass of the new hunks against the code at HEAD 909d6b848 (corrections listed in L202). Route: delegated (builder, read-only analysts in parallel). Status: written, uncommitted at the time of this record; no source file changed. Commit: pending (the orchestrator commits).
 
-- T78 (S27): Aggregate task quota admission. Route: inline. Risk: item 3 (shared route decision). Status: focused checks passed; independent verification and commit pending.
+- T78 (S27): Aggregate task quota admission. Route: inline. Risk: item 3 (shared route decision). Status: complete, commit 7180e4c3d.
+
+- T79 (S28): Reject compact generation tokens in shared Claude lineage parsing. Route: inline. Risk: item 3 (shared catalog lifecycle and lineage). Status: focused checks passed; independent verification pending.
 
 ## Log
 
@@ -1562,3 +1566,6 @@ Sin push, instalación ni despliegue. No declarar operativa la orquestación mul
 
 - L203 (owner continuation, verbatim): "PUEDES CONTINUAR CON LO PENDIENTE?" Prior requirement: "Si la cuota agregada no alcanza, reducir activaciones o bloquear; nunca proyectar consumo negativo como si fuera ejecutable." Next in sequence: compact lineage parsing and a read-only cell proposal; provider-authority decisions and T61 phase 4 remain paused.
   - T78 checks: 179 focused tests passed in an isolated copy of the worktree; the same regression tests fail on the base. No-occupancy routes were byte-identical in 96 probes. No provider commands or team changes.
+
+- L204 (continuation, 2026-11-20): T78 closed in 7180e4c3d after independent verification (94/94), parent spot (94/94) and native approval acknowledgement. Without windows or history there is no aggregate forecast. Next, fix the reported compact ID `claude-sonnet-35` without guessing its version.
+  - T79 checks: two new failures on base 7180e4c3d, 268 focused tests green after the fix, and 46 existing lineage results unchanged. No remote or provider work.

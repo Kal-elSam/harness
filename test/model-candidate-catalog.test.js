@@ -648,3 +648,24 @@ test("buildGenerationInventory holds every non-denied row (unverified and unscor
   const { recommendationPool } = buildScoredCandidatePools(scored, catalog);
   assert.deepEqual(recommendationPool.map((row) => row.modelId), ["claude-opus-4-6"], "the inventory is a separate view: the executable pool still holds only verified access");
 });
+
+test("a fused Claude generation stays unknown in both catalog id orders", () => {
+  for (const id of ["claude-sonnet-35", "claude-35-sonnet", "claude-sonnet-35-20251001", "claude-35-sonnet-thinking"]) {
+    assert.equal(resolveLineage(id), null, id);
+  }
+});
+
+test("an accessible compact Claude id cannot mark an actual generation superseded", () => {
+  const compact = "claude-sonnet-35";
+  const current = "claude-sonnet-5-5";
+  const models = [compact, current].map(id => ({ id }));
+  const catalog = buildCompleteCandidateCatalog([{ adapterId: "claude", models }], [], {
+    modelEntitlement: { claude: Object.fromEntries(models.map(({ id }) => [id, { status: ENTITLEMENT.ALLOWED }])) }
+  });
+  const byId = Object.fromEntries(catalog.map(row => [row.modelId, row]));
+  assert.equal(byId[compact].modelId, compact);
+  assert.equal(byId[compact].entitlement, ENTITLEMENT.ALLOWED);
+  assert.equal(byId[compact].lifecycle, "unknown");
+  assert.equal(byId[current].lifecycle, "current");
+  assert.equal(byId[current].newerGenerationKnown, false);
+});

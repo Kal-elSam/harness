@@ -578,7 +578,9 @@ Then it prints the last recorded diff and whether a re-evaluation notice is pend
 `hintClass`; `uncertain` holds `{source, slug, fetchedAt, reason}` records) and `candidates`
 stays the union of `current` and `legacy`. `hints` is additive: snapshots written before it
 still load and display (a malformed hint-only id such as `claude-sonnet-35` reads as an
-uncertain record with reason `malformed_id`). Only the `claude` provider exists. A hint
+uncertain record with reason `malformed_id`). If a provider lists that exact ID, its
+lineage stays unknown rather than implying generation 35 or 3.5. Its ID and entitlement
+are unchanged. Only the `claude` provider exists. A hint
 never grants access, aptitude or launchability, and a hint-only id appears under
 `candidates`/`hints`, never in `team providers` or in routing.
 
