@@ -34,15 +34,14 @@ test("independent rows are verified while vendor rows stay unverified, even for 
   assert.deepEqual(entries.map((e) => [e.benchmarkVersion, e.verified]).sort(), [["4.0", false], ["4.1", true]]);
 });
 
-test("Haiku 4.5 holds low vendor terminalExecution evidence under both registry ids", () => {
+// Pin changed by the owner decision on data comparability: Haiku 4.5's terminal-bench cell (transcribed 0.0, no attested
+// measurement, no scale) is unknown, not a measured zero, so it contributes no terminalExecution evidence under either id.
+test("Haiku 4.5 has no terminal-bench evidence under either registry id: its vendor cell is unknown, not a measured zero", () => {
   const registry = createCapabilityRegistry();
   ingestOfficialSnapshotEvidence(registry);
   for (const modelId of ["claude-haiku-4-5-20251001", "claude-haiku-4-5"]) {
-    const entry = registry.getEvidence(`claude:${modelId}`, "terminal-bench")[0];
-    assert.equal(entry.value, 0.0);
-    assert.equal(entry.verified, false);
-    assert.equal(entry.source, "anthropic-official");
-    assert.equal(hasCapabilityEvidence(registry, { adapterId: "claude", modelId }, "terminalExecution"), true);
+    assert.deepEqual(registry.getEvidence(`claude:${modelId}`, "terminal-bench"), []);
+    assert.equal(hasCapabilityEvidence(registry, { adapterId: "claude", modelId }, "terminalExecution"), false);
   }
 });
 
@@ -92,14 +91,23 @@ test("shipped vendor and independent ingestion order leaves magnitudes and perce
   assert.deepEqual(results[0].percentiles.get("claude::claude-sonnet-5-5"), { percentile: 6 / 7, benchmarkCount: 1, verifiedCount: 1 });
 });
 
-test("vendor-only zero remains present with one family and no verified count", () => {
-  const registry = createCapabilityRegistry();
-  ingestOfficialSnapshotEvidence(registry);
+// Pin changed by the same decision: a bare vendor zero is unknown and never ranks as the worst score; a vendor zero the row
+// attests as measured (`measured: true`) stays a present zero with one family and no verified count.
+test("a vendor-only zero attested as measured stays present with one family and no verified count; an unattested zero is unknown", () => {
+  const zero = measured => ({ source: "test-vendor", url: "https://example.com/launch", published: "2026-10-07", benchmark: "terminal-bench",
+    benchmarkVersion: "4.0", caveat: "vendor table", scores: [{ adapterId: "claude", modelId: "claude-haiku-4-5", value: 0, ...(measured ? { measured: true } : {}) }] });
   const model = terminalModels.at(-1);
-  assert.equal(hasCapabilityEvidence(registry, model, "terminalExecution"), true);
-  assert.equal(countModelBenchmarks(registry, model, "terminalExecution"), 1);
-  assert.equal(computeCapabilityGapValue(registry, terminalModels, "terminalExecution").get(terminalKey(model)), 0);
-  assert.deepEqual(computeCapabilityPercentile(registry, terminalModels, "terminalExecution").get(terminalKey(model)), { percentile: 0, benchmarkCount: 1, verifiedCount: 0 });
+  const attested = createCapabilityRegistry();
+  ingestOfficialSnapshotEvidence(attested, [...OFFICIAL_BENCHMARK_SNAPSHOTS, zero(true)]);
+  assert.equal(hasCapabilityEvidence(attested, model, "terminalExecution"), true);
+  assert.equal(countModelBenchmarks(attested, model, "terminalExecution"), 1);
+  assert.equal(computeCapabilityGapValue(attested, terminalModels, "terminalExecution").get(terminalKey(model)), 0);
+  assert.deepEqual(computeCapabilityPercentile(attested, terminalModels, "terminalExecution").get(terminalKey(model)), { percentile: 0, benchmarkCount: 1, verifiedCount: 0 });
+  const unattested = createCapabilityRegistry();
+  ingestOfficialSnapshotEvidence(unattested, [...OFFICIAL_BENCHMARK_SNAPSHOTS, zero(false)]);
+  assert.equal(hasCapabilityEvidence(unattested, model, "terminalExecution"), false);
+  assert.equal(computeCapabilityGapValue(unattested, terminalModels, "terminalExecution").has(terminalKey(model)), false);
+  assert.equal(computeCapabilityPercentile(unattested, terminalModels, "terminalExecution").has(terminalKey(model)), false);
 });
 
 test("vendor-only family retains its previous magnitude", () => {

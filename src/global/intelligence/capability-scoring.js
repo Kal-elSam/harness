@@ -1,3 +1,5 @@
+import { chooseComparisonVariant, classifyEffortVariant } from "./benchmark-effort-variant.js";
+
 // Robust multi-metric role scoring: percentile-normalized, confidence-aware,
 // never a fabricated zero for missing evidence. Consumes the same raw
 // CapabilityRegistry evidence (model-capability-registry.js) that AI TEAM
@@ -53,7 +55,7 @@
  * score, as manufacturer launch tables tend to report) — used ONLY by the
  * real-gap calculation below, never by the percentile ranking (which is
  * scale-invariant by construction).
- * @type {Array<{benchmarkId: string, family?: string, benchmarkVersion?: string, prior?: boolean, supplementary?: boolean, weight?: number, capability: Capability, metricAliases: Array<{metric: string, scale: "unit"|"hundred", versions?: string[], exceptVersions?: string[]}>}>}
+ * @type {Array<{benchmarkId: string, family?: string, benchmarkVersion?: string, prior?: boolean, supplementary?: boolean, variantSensitive?: boolean, weight?: number, capability: Capability, metricAliases: Array<{metric: string, scale: "unit"|"hundred", versions?: string[], exceptVersions?: string[]}>}>}
  */
 export const BENCHMARK_IDENTITIES = [
   { benchmarkId: "gpqa", capability: "reasoning", metricAliases: [{ metric: "gpqa", scale: "unit" }, { metric: "gpqa-diamond", scale: "hundred" }, { metric: "gpqa_diamond", scale: "unit" }] },
@@ -93,7 +95,9 @@ export const BENCHMARK_IDENTITIES = [
   { benchmarkId: "design-arena-code", capability: "coding", supplementary: true, weight: 0.5, metricAliases: [{ metric: "designArenaCodeWinRate", scale: "hundred" }] },
   // S30: AA median end-to-end response time in seconds, LOWER is better (see
   // LOWER_IS_BETTER_METRICS). Only the Test Runner role lists this capability.
-  { benchmarkId: "aa-end-to-end-time", capability: "responseTime", metricAliases: [{ metric: "endToEndSeconds", scale: "seconds" }] }
+  // Latency is variant-sensitive: a Non-reasoning row and a Max row of the same model differ by a factor of ten or
+  // more, so it is compared only among rows of one effort-variant class (see benchmark-effort-variant.js).
+  { benchmarkId: "aa-end-to-end-time", capability: "responseTime", variantSensitive: true, metricAliases: [{ metric: "endToEndSeconds", scale: "seconds" }] }
 ];
 
 // A capability falls back to AA's own composite index ONLY when none of
@@ -215,11 +219,13 @@ function convertByScale(scale, value, asMagnitude = false) {
  * @param {string} id
  * @param {{preferNewestVersion?: boolean, metricAliases: Array<{metric: string, scale: string, benchmarkId?: string, benchmarkVersion?: string}>}} identity
  */
-function bestAcrossAliases(registry, id, identity, usableOnly = false) {
+function bestAcrossAliases(registry, id, identity, usableOnly = false, entryFilter = null) {
   let best = null;
   for (const alias of identity.metricAliases) {
     for (const entry of registry.getEvidence(id, alias.metric)) {
       if (usableOnly && !Number.isFinite(entry.value)) continue;
+      if (entry.provenance === "unknown") continue; // no defined measurement: never a value, whatever number it carries
+      if (entryFilter && !entryFilter(entry)) continue;
       if (alias.versions && !alias.versions.includes(entry.benchmarkVersion)) continue;
       if (alias.exceptVersions?.includes(entry.benchmarkVersion)) continue;
       // Version precedence is opt-in for family aggregation. Ordinary alias
@@ -242,6 +248,58 @@ function bestAcrossAliases(registry, id, identity, usableOnly = false) {
     }
   }
   return best;
+}
+
+/** The effort-variant class one evidence entry of a model was measured on; null when nothing says. */
+function entryVariantClass(entry, model) {
+  return classifyEffortVariant({ variant: entry.modelConfig ?? model.costPerTaskVariant ?? null, name: model.name ?? null, slug: model.slug ?? null });
+}
+
+/**
+ * How a pool compares a variant-sensitive signal: every model's rows are classified by effort variant and ONE class
+ * is chosen for the whole pool by the same rule for every model (chooseComparisonVariant). A model compares only
+ * on its rows of that class; a model with usable rows in other classes only is unmeasured-for-comparison. With no
+ * labeled row in the pool (or an identity that is not variant-sensitive) nothing is filtered, which is exactly the
+ * behaviour before variants existed.
+ * @returns {{compared: string|null, accepts: (model: object, entry: object) => boolean, classesOf: (key: string) => Set<string|null>}|null}
+ */
+function variantContext(registry, models, identity) {
+  if (!identity.variantSensitive) return null;
+  const perModel = new Map();
+  for (const model of models) {
+    const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
+    const classes = new Set();
+    for (const alias of identity.metricAliases) {
+      for (const entry of registry.getEvidence(id, alias.metric)) if (Number.isFinite(entry.value) && entry.provenance !== "unknown") classes.add(entryVariantClass(entry, model));
+    }
+    perModel.set(modelKey(model), classes);
+  }
+  const compared = chooseComparisonVariant([...perModel.values()].flatMap(classes => [...classes]));
+  return { compared, accepts: (model, entry) => entryVariantClass(entry, model) === compared, classesOf: key => perModel.get(key) ?? new Set() };
+}
+
+const entryFilterFor = (context, model) => context && (entry => context.accepts(model, entry));
+
+/**
+ * The models that have usable evidence for a variant-sensitive capability but none in the class the pool compares on,
+ * keyed by modelKey. They are UNMEASURED for comparison: they are left out of that capability's percentile and gap
+ * value, so the existing missing-signal path (F5 imputation and the coverage penalty) handles them, instead of being
+ * compared across effort variants.
+ * @returns {Map<string, {capability: string, reason: "variant_unmatched", variant: string, comparedVariant: string}>}
+ */
+export function variantUnmatchedFor(registry, models, capability) {
+  const result = new Map();
+  for (const identity of scoringBenchmarkIdentities(capability).filter(identity => identity.variantSensitive)) {
+    const context = variantContext(registry, models, identity);
+    if (context.compared == null) continue;
+    for (const model of models) {
+      const classes = context.classesOf(modelKey(model));
+      if (!classes.size || classes.has(context.compared) || result.has(modelKey(model))) continue;
+      const own = [...classes].sort((a, b) => (a ?? "~").localeCompare(b ?? "~"))[0];
+      result.set(modelKey(model), { capability, reason: "variant_unmatched", variant: own ?? "unlabeled", comparedVariant: context.compared });
+    }
+  }
+  return result;
 }
 
 // Versioned cohorts remain independent for ranking. For each model, only
@@ -289,11 +347,12 @@ function isPreferredFamilyBenchmark(preferred, key, identity) {
  */
 function percentileForBenchmark(registry, models, identity, eligibleKeys = null) {
   const direction = directionFor(identity.metricAliases[0].metric);
+  const variant = variantContext(registry, models, identity);
   const results = [];
   for (const model of models) {
     const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
     if (identity.prior && !eligibleKeys?.has(modelKey(model))) continue;
-    const best = bestAcrossAliases(registry, id, identity);
+    const best = bestAcrossAliases(registry, id, identity, false, entryFilterFor(variant, model));
     // Different models can win bestAcrossAliases via different metric
     // aliases of the SAME real benchmark identity (e.g. one model's best
     // evidence is a 0-1 "unit" alias, another's is a 0-100 "hundred"
@@ -447,10 +506,11 @@ export function computeCapabilityGapValue(registry, models, capability) {
   let anyComponentValue = false;
 
   for (const identity of identities) {
+    const variant = variantContext(registry, models, identity);
     for (const model of models) {
       if (!isPreferredFamilyBenchmark(preferred, modelKey(model), identity)) continue;
       const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
-      const best = bestAcrossAliases(registry, id, identity);
+      const best = bestAcrossAliases(registry, id, identity, false, entryFilterFor(variant, model));
       if (!best) continue;
       if (!identity.supplementary) anyComponentValue = true;
       perModel.get(modelKey(model)).push({ value: convertByScale(best.scale, best.entry.value, true), weight: identity.weight ?? evidenceWeight(best.entry) });
@@ -566,6 +626,7 @@ export function renormalizedWeights(capabilities, weights) {
  * @property {Record<string, number>} benchmarkCoverage - benchmarkCountsByCapability[capability] / activeBenchmarkCountForCapability(capability), 0-1, per relevant capability.
  * @property {string[]} provisionalCapabilities - relevant capabilities where this model's real coverage falls below the comparability floor (isCapabilityComparable) — empty when every relevant capability clears it.
  * @property {boolean} isProvisional - true whenever provisionalCapabilities is non-empty.
+ * @property {Array<{capability: string, reason: "variant_unmatched", variant: string, comparedVariant: string}>} [variantUnmatched] - present only when a relevant capability is unmeasured-for-comparison because the model was measured on another effort variant than the pool compares on.
  * @property {Record<string, number>|null} weights - S33 applied weights (sum 1) over the capabilities this model has evidence for; null when scored by the legacy median.
  */
 
@@ -606,6 +667,8 @@ export function computeRoleEvaluations(registry, models, role, relevantCapabilit
     capability, scores: computeCapabilityPercentile(registry, models, capability)
   }));
 
+  // Additive trace: a model measured only on an effort variant the pool does not compare on (see variantUnmatchedFor).
+  const unmatched = relevantCapabilities.map((capability) => variantUnmatchedFor(registry, models, capability));
   const evaluations = new Map();
   for (const model of models) {
     const key = modelKey(model);
@@ -645,6 +708,7 @@ export function computeRoleEvaluations(registry, models, role, relevantCapabilit
       if (count > 0 && !isCapabilityComparable(capability, count)) provisionalCapabilities.push(capability);
     }
     const isProvisional = provisionalCapabilities.length > 0;
+    const variantUnmatched = unmatched.map((byModel) => byModel.get(key)).filter((trace) => trace && capabilities[trace.capability] == null);
 
     const coverage = scoredCapabilities.length / relevantCapabilities.length;
     const weights = roleWeights ? renormalizedWeights(scoredCapabilities, roleWeights) : null;
@@ -656,7 +720,8 @@ export function computeRoleEvaluations(registry, models, role, relevantCapabilit
       confidence: confidenceFor(coverage, benchmarkCount, verifiedCount, isProvisional),
       benchmarkCount,
       capabilities,
-      benchmarkCountsByCapability, benchmarkCoverage, provisionalCapabilities, isProvisional
+      benchmarkCountsByCapability, benchmarkCoverage, provisionalCapabilities, isProvisional,
+      ...(variantUnmatched.length ? { variantUnmatched } : {})
     });
   }
   return evaluations;

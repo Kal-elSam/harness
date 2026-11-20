@@ -15,6 +15,12 @@
 // exact benchmark version, and the vendor's own methodology caveat) is
 // kept alongside every number specifically so this distinction survives
 // into anything built on top of it.
+//
+// A value without a defined measurement is UNKNOWN, never 0 (see benchmark-provenance.js): a blank or non-numeric
+// cell is skipped, and a bare 0 is skipped too unless its row attests `measured: true`, because a zero in a
+// hand-transcribed table cannot be told apart from a missing cell parsed as 0.
+
+import { isBlankCell, snapshotScoreValue } from "./benchmark-provenance.js";
 
 /**
  * Each entry is one benchmark's real, cross-vendor comparison table as
@@ -85,9 +91,12 @@ export const OFFICIAL_BENCHMARK_SNAPSHOTS = [
     caveat: "Anthropic's own reported results from the Haiku 5.5 launch comparison table; Sonnet 5.5 is listed there only \"For reference\".",
     scores: [
       { adapterId: "claude", modelId: "claude-haiku-5-5", value: 39.2 },
-      // Haiku 4.5 is reachable under two registry ids (the dated id and the alias); same real number for both.
-      { adapterId: "claude", modelId: "claude-haiku-4-5-20251001", value: 0.0 },
-      { adapterId: "claude", modelId: "claude-haiku-4-5", value: 0.0 },
+      // Haiku 4.5 is reachable under two registry ids (the dated id and the alias); same row for both. The cell was
+      // transcribed as 0.0 (commit 2e2759b19) with no attested measurement and no scale: it may be a real zero or a
+      // blank cell parsed as 0, and nothing cached proves which. It is therefore unknown, not a worst-case score.
+      // A genuine zero is written `value: 0, measured: true`.
+      { adapterId: "claude", modelId: "claude-haiku-4-5-20251001", value: null },
+      { adapterId: "claude", modelId: "claude-haiku-4-5", value: null },
       { adapterId: "codex", modelId: "gpt-6-luna", value: 16.4 },
       { adapterId: "claude", modelId: "claude-sonnet-5-5", value: 70.6 }
     ]
@@ -142,7 +151,8 @@ export function validateSnapshotIntegrity(snapshots) {
     if (!Array.isArray(snapshot.scores) || !snapshot.scores.length) throw new Error(`${where}: scores must be a non-empty array`);
     for (const score of snapshot.scores) {
       if (!score.adapterId || !score.modelId) throw new Error(`${where}: every score needs adapterId and modelId, got ${JSON.stringify(score)}`);
-      if (score.value != null && !Number.isFinite(score.value)) throw new Error(`${where}: score.value must be a finite number or null, got ${score.value}`);
+      if (!isBlankCell(score.value) && !Number.isFinite(score.value)) throw new Error(`${where}: score.value must be a finite number or a blank cell (unknown), got ${score.value}`);
+      if (score.measured != null && typeof score.measured !== "boolean") throw new Error(`${where}: score.measured must be a boolean, got ${score.measured}`);
       const key = `${snapshot.source}|${snapshot.benchmark}|${snapshot.benchmarkVersion}|${score.adapterId}|${score.modelId}`;
       if (seen.has(key)) throw new Error(`${where}: duplicate row for ${score.adapterId}/${score.modelId} — same vendor reporting the same benchmark/model twice is almost certainly a copy-paste mistake`);
       seen.add(key);
@@ -163,13 +173,15 @@ export function validateSnapshotIntegrity(snapshots) {
 export function ingestOfficialSnapshotEvidence(registry, snapshots = OFFICIAL_BENCHMARK_SNAPSHOTS) {
   validateSnapshotIntegrity(snapshots);
   for (const snapshot of snapshots) {
-    for (const { adapterId, modelId, value } of snapshot.scores) {
-      if (value == null) continue;
+    for (const score of snapshot.scores) {
+      const { adapterId, modelId } = score;
+      const value = snapshotScoreValue(score);
+      if (value == null) continue; // unknown: no evidence, never a zero
       const id = registry.registerIdentity(adapterId, modelId);
       registry.addEvidence(id, {
         metric: snapshot.benchmark, value, source: snapshot.source,
         benchmarkVersion: snapshot.benchmarkVersion, modelConfig: snapshot.caveat,
-        date: snapshot.published, verified: false, vendorReported: true
+        date: snapshot.published, verified: false, vendorReported: true, provenance: "vendor_reported"
       });
     }
   }

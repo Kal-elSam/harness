@@ -9,6 +9,7 @@
 // the registry itself.
 
 import { matchArtificialAnalysisScore } from "./model-intelligence.js";
+import { classifyEffortVariant, effortVariantTag, variantBaseSlug, VARIANT_CLASS_ORDER } from "./benchmark-effort-variant.js";
 
 // One evidence entry per real, non-null field AA reports — never a
 // fabricated zero for a metric AA doesn't have for that model. The
@@ -39,6 +40,31 @@ const AA_METRIC_SCALE = {
   agenticIndex: "hundred"
 };
 
+// AA publishes one row per effort variant of a model. These metrics change meaning with the variant, so every
+// variant row of the matched model is ingested for them (tagged with its class), next to the one default row.
+const AA_VARIANT_METRICS = ["endToEndSeconds"];
+
+/**
+ * The effort rows of the matched model that differ from its default row: same slug once the variant suffix is
+ * removed, a finite value for the metric and a recognizable class. One row per class (the lexically first slug, so
+ * the choice never depends on the order of the AA rows); a class the default row already covers is skipped.
+ */
+function variantSiblings(match, aaModels, metric) {
+  const base = variantBaseSlug(match.slug);
+  const own = classifyEffortVariant({ variant: match.costPerTaskVariant ?? null, name: match.name ?? null, slug: match.slug });
+  const byClass = new Map();
+  for (const row of aaModels) {
+    if (row === match || row.slug === match.slug || variantBaseSlug(row.slug) !== base) continue;
+    if (!Number.isFinite(row[metric]) || row[metric] < 0) continue;
+    const variantClass = classifyEffortVariant({ name: row.name ?? null, slug: row.slug });
+    if (variantClass == null || variantClass === own) continue;
+    const kept = byClass.get(variantClass);
+    if (!kept || String(row.slug) < String(kept.slug)) byClass.set(variantClass, row);
+  }
+  const rank = variantClass => { const index = VARIANT_CLASS_ORDER.indexOf(variantClass); return index === -1 ? VARIANT_CLASS_ORDER.length : index; };
+  return [...byClass].sort((a, b) => rank(a[0]) - rank(b[0]) || (a[0] < b[0] ? -1 : 1));
+}
+
 /**
  * Registers every real, matched (provider catalog ↔ Artificial Analysis)
  * model as an identity, and records one evidence entry per real metric it
@@ -63,8 +89,17 @@ export function ingestArtificialAnalysisEvidence(registry, providerCatalogs, aaM
         if (value == null) continue;
         registry.addEvidence(id, {
           metric, value, source: "artificial-analysis-free", scale: AA_METRIC_SCALE[metric] ?? null,
-          benchmarkVersion: null, modelConfig: metric === "costPerTask" ? match.costPerTaskVariant ?? null : null, date: fetchedAt, verified: false
+          benchmarkVersion: null, modelConfig: metric === "costPerTask" ? match.costPerTaskVariant ?? null : null, date: fetchedAt, verified: false,
+          provenance: "measured"
         });
+      }
+      for (const metric of AA_VARIANT_METRICS) {
+        for (const [variantClass, row] of variantSiblings(match, aaModels, metric)) {
+          registry.addEvidence(id, {
+            metric, value: row[metric], source: "artificial-analysis-free", scale: AA_METRIC_SCALE[metric] ?? null,
+            benchmarkVersion: null, modelConfig: effortVariantTag(variantClass), date: fetchedAt, verified: false, provenance: "measured"
+          });
+        }
       }
     }
   }
@@ -140,7 +175,7 @@ export function ingestHuggingFaceLeaderboardEvidence(registry, providerCatalogs,
         registry.addEvidence(id, {
           metric, value: match.value, source: "huggingface-leaderboard", scale,
           benchmarkVersion, modelConfig: match.notes ?? match.modelId ?? null,
-          date: fetchedAt, verified: match.verified === true
+          date: fetchedAt, verified: match.verified === true, provenance: "measured"
         });
       }
     }
@@ -196,7 +231,7 @@ export function ingestOpenRouterBenchmarksEvidence(registry, providerCatalogs, r
           registry.addEvidence(id, {
             metric, value, scale, source: `openrouter-benchmarks:${row.source}`,
             benchmarkVersion: null, modelConfig: row.model_permaslug,
-            date: row.last_run_timestamp ?? fetchedAt, verified: false
+            date: row.last_run_timestamp ?? fetchedAt, verified: false, provenance: "measured"
           });
         }
       }

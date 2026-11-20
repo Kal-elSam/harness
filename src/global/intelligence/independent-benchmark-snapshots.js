@@ -63,7 +63,7 @@ export function ingestIndependentBenchmarkEvidence(registry, snapshots = INDEPEN
       registry.addEvidence(id, {
         metric: snapshot.benchmark, value, source: snapshot.source, scale: "hundred",
         benchmarkVersion: snapshot.benchmarkVersion, modelConfig: `${agent}, effort ${effort}. ${snapshot.caveat}`,
-        date: date ?? snapshot.retrieved, verified: true, vendorReported: false
+        date: date ?? snapshot.retrieved, verified: true, vendorReported: false, provenance: "measured"
       });
     }
   }

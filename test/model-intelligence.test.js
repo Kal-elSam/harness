@@ -1625,9 +1625,12 @@ test("S21 scored models retain documented task cost, variant and stored agentic 
   assert.equal(scored[0].agenticIndex, 42);
 });
 
+// Pin changed by the owner decision on data comparability: a measured task cost is compared only between models that
+// measured it on the same effort variant, so both fixtures now carry the same variant ("medium"); with different variants
+// the list prices decide (covered in test/role-weighted-selection.test.js and test/data-comparability.test.js).
 test("S21 global efficient guide explains task cost instead of conflicting token price", () => {
   const models = [
-    { adapterId: "codex", modelId: "fixture-a", intelligenceIndex: 30, priceInputPerMTok: 1, priceOutputPerMTok: 1, costPerTask: 10, costPerTaskVariant: "fixture-a-high" },
+    { adapterId: "codex", modelId: "fixture-a", intelligenceIndex: 30, priceInputPerMTok: 1, priceOutputPerMTok: 1, costPerTask: 10, costPerTaskVariant: "fixture-a-medium" },
     { adapterId: "claude", modelId: "fixture-b", intelligenceIndex: 30, priceInputPerMTok: 10, priceOutputPerMTok: 10, costPerTask: .1, costPerTaskVariant: "fixture-b-medium" }
   ];
   const team = bestEfficientModelPerRoleGlobal(models, { codex: { ok: true }, claude: { ok: true } }, null,

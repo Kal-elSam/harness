@@ -95,7 +95,10 @@ test("bestEvidence can still surface a manufacturer snapshot when nothing else c
   assert.equal(best.source, "openai-official");
 });
 
-test("Anthropic's Haiku 5.5 page adds Terminal-Bench 4.0 vendor rows, unverified, with Haiku 4.5 at 0.0", () => {
+// Pin changed by the owner decision on data comparability: the Haiku 4.5 terminal-bench cell was transcribed as 0.0 with no
+// attested measurement and no scale, and nothing cached proves it is a real zero rather than a blank cell parsed as 0, so it
+// is UNKNOWN (null), never a measured zero. A genuine zero is written `value: 0, measured: true` (see data-comparability.test.js).
+test("Anthropic's Haiku 5.5 page adds Terminal-Bench 4.0 vendor rows, unverified, with Haiku 4.5 unknown (not a measured zero)", () => {
   const snapshot = OFFICIAL_BENCHMARK_SNAPSHOTS.find((s) => s.url === "https://www.anthropic.com/claude-haiku-5-5" && s.benchmark === "terminal-bench");
   assert.ok(snapshot);
   assert.equal(snapshot.source, "anthropic-official");
@@ -103,7 +106,8 @@ test("Anthropic's Haiku 5.5 page adds Terminal-Bench 4.0 vendor rows, unverified
   assert.equal(snapshot.published, "2026-10-07");
   const value = (modelId) => snapshot.scores.find((s) => s.modelId === modelId)?.value;
   assert.equal(value("claude-haiku-5-5"), 39.2);
-  assert.equal(value("claude-haiku-4-5-20251001"), 0.0);
+  assert.equal(value("claude-haiku-4-5-20251001"), null);
+  assert.equal(value("claude-haiku-4-5"), null);
   assert.equal(value("gpt-6-luna"), 16.4);
   assert.equal(value("claude-sonnet-5-5"), 70.6);
 });

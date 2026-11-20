@@ -69,3 +69,25 @@ test("bestEvidence returns null, never a guess, when there is no evidence for th
   const id = registry.registerIdentity("codex", "gpt-6-astra");
   assert.equal(bestEvidence(registry, id, "gpqa"), null);
 });
+
+// Per-value provenance (owner decision, data comparability): an ingestion source may declare where a value comes from.
+// The record keeps it only when declared, so every existing record keeps its exact shape.
+test("addEvidence keeps a declared provenance and adds no key when none is declared", () => {
+  const registry = createCapabilityRegistry();
+  const id = registry.registerIdentity("claude", "m");
+  const plain = registry.addEvidence(id, { metric: "gpqa", value: 0.5, source: "s" });
+  assert.equal(Object.hasOwn(plain, "provenance"), false);
+  assert.deepEqual(Object.keys(plain), ["metric", "value", "source", "benchmarkVersion", "modelConfig", "date", "verified", "vendorReported", "scale"]);
+  for (const provenance of ["measured", "vendor_reported", "unknown"]) {
+    assert.equal(registry.addEvidence(id, { metric: "gpqa", value: 0.5, source: "s", provenance }).provenance, provenance);
+  }
+  assert.equal(registry.getEvidence(id, "gpqa").filter(entry => entry.provenance === "vendor_reported").length, 1);
+});
+
+test("addEvidence rejects a provenance outside measured, vendor_reported and unknown", () => {
+  const registry = createCapabilityRegistry();
+  const id = registry.registerIdentity("claude", "m");
+  for (const provenance of ["vendor", "", 1, true]) {
+    assert.throws(() => registry.addEvidence(id, { metric: "gpqa", value: 0.5, source: "s", provenance }), /provenance/);
+  }
+});

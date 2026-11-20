@@ -122,9 +122,11 @@ for (const [name, build] of Object.entries({
 }
 
 for (const [name, build] of Object.entries(builders)) {
+  // Data comparability re-pin: a measured task cost overrides the token price only when the compared models measured it on
+  // the same effort variant (both "medium" here); with different variants the list prices decide (next test).
   test(`S21 ${name}: task cost overrides conflicting token price and records variant`, () => {
     const rows = [
-      { ...m("codex", "fixture-a", 60, 1, 1), intelligenceIndex: 50, costPerTask: 10, costPerTaskVariant: "fixture-a-high" },
+      { ...m("codex", "fixture-a", 60, 1, 1), intelligenceIndex: 50, costPerTask: 10, costPerTaskVariant: "fixture-a-medium" },
       { ...m("claude", "fixture-b", 60, 10, 10), intelligenceIndex: 50, costPerTask: .1, costPerTaskVariant: "fixture-b-medium" }
     ];
     const team = build(rows, "Explorer");
@@ -133,6 +135,13 @@ for (const [name, build] of Object.entries(builders)) {
     assert.equal(evaluated.costPerTaskVariant, "fixture-b-medium");
     assert.equal(evaluated.costPerTask, .1);
     assert.ok(!JSON.stringify(team).includes("aa_fixture_secret"));
+  });
+  test(`S21 ${name}: task costs of different effort variants are not compared, the list prices decide`, () => {
+    const rows = [
+      { ...m("codex", "fixture-a", 60, 1, 1), intelligenceIndex: 50, costPerTask: 10, costPerTaskVariant: "fixture-a-high" },
+      { ...m("claude", "fixture-b", 60, 10, 10), intelligenceIndex: 50, costPerTask: .1, costPerTaskVariant: "fixture-b-medium" }
+    ];
+    assert.equal(build(rows, "Explorer")[0].primary.modelId, "fixture-a");
   });
   test(`S21 ${name}: absent documented data preserves price-only team`, () => {
     const rows = [m("codex", "fixture-a", 60, 1, 1), m("claude", "fixture-b", 60, 10, 10)].map(row => ({ ...row, intelligenceIndex: 50 }));
