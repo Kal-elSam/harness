@@ -749,3 +749,109 @@ for (const mode of MODES) {
     assert.equal(generationOf(team, P, "Builder").status, "dominated_by_verified_successor");
   });
 }
+
+// ---- justified_legacy needs a MATERIAL, comparable advantage relevant to the role ----
+// Cases from the 2026-11-20 diagnosis of the current team: a predecessor was justified_legacy by a 0.013 deficit on one signal, by a 0.0025
+// deficit next to a cheaper successor, and by response time at a max effort that measures thinking budget, not aptitude.
+// Materiality: every measurement is already a 0-1 magnitude (higher is better; benchmarkMeasurements converts each scale the way the gap
+// math does), the unit in which the selector compares a role score with `(best - score) / |best| <= nearEquivalenceBandFor(role)`. The same
+// relative test is applied to one signal, so a shortfall inside the role's own band is no demonstrated advantage. Dominance stays strict.
+import { nearEquivalenceBandFor } from "../src/global/intelligence/role-demand.js";
+import { currentRegistry } from "../src/global/intelligence/role-registry.js";
+
+const status = generation => generation.status;
+const claimsBasis = (generation, basis) => (generation.successorResults ?? []).some(result => (result.bases ?? []).some(item => item.basis === basis))
+  || (generation.bases ?? []).some(item => item.basis === basis);
+const notMaterial = (generation, successor = S) => reasonOf(generation, "advantage_not_material", successor);
+
+for (const mode of MODES) {
+  test(`M1 ${mode}: Execution Coordinator, a 0.013 deficit on one agentic signal (1.7%, inside the role band) is not a demonstrated advantage`, () => {
+    const inventory = [row("claude", "claude-opus-4-8", 76.6, [5, 25]), row("claude", S, 75.3, [4, 20])];
+    const team = build(mode, inventory, ["Execution Coordinator"], { required: ["agenticExecution"] });
+    const generation = generationOf(team, "claude-opus-4-8", "Execution Coordinator");
+    assert.ok(0.013 / 0.766 < nearEquivalenceBandFor("Execution Coordinator"), "the fixture sits inside the role's band");
+    assert.notEqual(status(generation), "justified_legacy", JSON.stringify(generation.successorResults));
+    assert.equal(status(generation), "upgrade_pending_qualification");
+    assert.ok(!claimsBasis(generation, "task_signal"), "no task_signal basis is claimed");
+    const reason = notMaterial(generation);
+    assert.ok(reason, JSON.stringify(generation.pendingReasons));
+    assert.equal(reason.evidence.band, nearEquivalenceBandFor("Execution Coordinator"));
+    assert.deepEqual(reason.evidence.signals.map(item => [item.capability, item.reason]), [["agenticExecution", "within_role_band"]]);
+  });
+
+  test(`M2 ${mode}: Delivery Coordinator, a 0.0025 reasoning deficit and a 3.4% agentic deficit next to a cheaper successor do not justify the older generation`, () => {
+    const claudeP = (modelId, price, extra) => row("codex", modelId, 69.7, price, { entitlement: "not_applicable", ...extra });
+    const inventory = [claudeP("gpt-5.6-luna", [.2, 1.2], { intelligenceIndex: 87.6, costPerTask: .3313, costPerTaskVariant: "max" }),
+      { ...claudeP("gpt-6-luna", [.1, .5], { intelligenceIndex: 87.35, costPerTask: .152, costPerTaskVariant: "max" }), agenticIndex: 67.3 }];
+    const team = build(mode, inventory, ["Delivery Coordinator"], { required: ["reasoning", "agenticExecution"] });
+    const generation = generationOf(team, "gpt-5.6-luna", "Delivery Coordinator");
+    assert.ok(0.024 / 0.697 < nearEquivalenceBandFor("Delivery Coordinator"));
+    assert.notEqual(status(generation), "justified_legacy", JSON.stringify(generation.successorResults));
+    assert.equal(status(generation), "upgrade_pending_qualification");
+    assert.ok(!claimsBasis(generation, "task_signal"));
+    assert.ok(!claimsBasis(generation, "efficiency"), "a cheaper successor is never an efficiency basis of the predecessor");
+    assert.ok(notMaterial(generation, "gpt-6-luna"), JSON.stringify(generation.pendingReasons));
+  });
+
+  test(`M3 ${mode}: a cheaper successor of equivalent capability does not leave the dearer predecessor justified by a marginal score lead`, () => {
+    const inventory = [row("claude", P, 70, [5, 25]), row("claude", S, 69, [2, 10])];
+    const team = build(mode, inventory, ["Builder"], { required: ["coding"], ownedEvidenceStore: storeFor([P, S], ["Builder"]) });
+    const generation = generationOf(team, P, "Builder");
+    assert.notEqual(status(generation), "justified_legacy", JSON.stringify(generation.successorResults));
+    assert.notEqual(status(generation), "dominated_by_verified_successor", "dominance stays strict: any shortfall, however small, still blocks it");
+    assert.equal(status(generation), "upgrade_pending_qualification");
+    assert.ok(notMaterial(generation));
+  });
+
+  test(`M4 ${mode}: response time at the same max effort variant measures thinking budget, not aptitude: it never justifies the faster predecessor`, () => {
+    const at = (modelId, seconds) => row("claude", modelId, 60, [5, 25], { slug: `${modelId}-max`, endToEndSeconds: seconds });
+    const alone = build(mode, [at("claude-opus-4-7", 34), at(S, 720)], ["Deliverer"], { required: ["responseTime"] });
+    const generation = generationOf(alone, "claude-opus-4-7", "Deliverer");
+    assert.notEqual(status(generation), "justified_legacy", JSON.stringify(generation.successorResults));
+    assert.equal(status(generation), "upgrade_pending_qualification");
+    assert.ok(!claimsBasis(generation, "task_signal"));
+    assert.deepEqual(notMaterial(generation).evidence.signals.map(item => [item.capability, item.reason]), [["responseTime", "speed_not_aptitude"]]);
+    // Next to a material quality deficit the predecessor is justified by that quality signal only: the latency is not listed as a basis.
+    const rows = [row("claude", "claude-opus-4-7", 80, [5, 25], { slug: "claude-opus-4-7-max", endToEndSeconds: 34 }),
+      row("claude", S, 60, [5, 25], { slug: `${S}-max`, endToEndSeconds: 720 })];
+    const both = generationOf(build(mode, rows, ["Deliverer"], { required: ["coding", "responseTime"] }), "claude-opus-4-7", "Deliverer");
+    assert.equal(status(both), "justified_legacy");
+    assert.deepEqual([...new Set(both.evidence.measured.map(item => item.capability))], ["coding"]);
+  });
+}
+
+// Guards: a real, material advantage still justifies the older generation, exactly at the band edge, for any role band.
+for (const mode of MODES) {
+  test(`M5 ${mode}: a deficit beyond the role band still justifies the older generation; one inside it does not; dominance is unchanged`, () => {
+    const band = nearEquivalenceBandFor("Builder");
+    const at = (predecessor, successor) => build(mode, [row("claude", P, predecessor, [4, 20]), row("claude", S, successor, [4, 20])], ["Builder"],
+      { required: ["coding"], ownedEvidenceStore: storeFor([P, S], ["Builder"]) });
+    const over = generationOf(at(70, 70 * (1 - band) - 1), P, "Builder");
+    assert.equal(status(over), "justified_legacy");
+    assert.equal(over.basis, "task_signal");
+    const inside = generationOf(at(70, 70 * (1 - band) + 1), P, "Builder");
+    assert.equal(status(inside), "upgrade_pending_qualification");
+    const level = generationOf(at(70, 70), P, "Builder");
+    assert.equal(status(level), "dominated_by_verified_successor", "an equal, qualified, not dearer successor still dominates");
+    assert.equal(notMaterial(level), undefined);
+  });
+
+  test(`M6 ${mode}: a materially cheaper predecessor and an owned qualified pass still justify the older generation`, () => {
+    const cheap = generationOf(build(mode, [row("claude", P, 70, [3, 15]), row("claude", S, 70, [5, 25])], ["Builder"], { ownedEvidenceStore: storeFor([P, S], ["Builder"]) }), P, "Builder");
+    assert.equal(status(cheap), "justified_legacy");
+    assert.equal(cheap.basis, "efficiency");
+    const owned = generationOf(build(mode, [row("claude", P, 70, [5, 25]), row("claude", S, 80, [5, 25])], ["Builder"], { ownedEvidenceStore: storeFor([P], ["Builder"]) }), P, "Builder");
+    assert.equal(status(owned), "justified_legacy");
+    assert.equal(owned.basis, "owned_aptitude");
+  });
+}
+
+for (const mode of MODES) {
+  test(`M7 ${mode}: a predecessor that is only marginally cheaper (2% by list price) is not justified by efficiency`, () => {
+    const team = build(mode, [row("claude", P, 70, [4.9, 24.5]), row("claude", S, 70, [5, 25])], ["Builder"], { ownedEvidenceStore: storeFor([P, S], ["Builder"]) });
+    const generation = generationOf(team, P, "Builder");
+    assert.notEqual(status(generation), "justified_legacy");
+    assert.ok(!claimsBasis(generation, "efficiency"));
+    assert.deepEqual(notMaterial(generation).evidence.signals.map(item => [item.capability, item.reason]), [["listPrice", "within_role_band"]]);
+  });
+}

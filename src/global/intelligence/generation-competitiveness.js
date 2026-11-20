@@ -7,9 +7,13 @@
 //                                    measures (same benchmark, same effort variant) and not costlier by LIST price;
 //   upgrade_pending_qualification    a newer generation exists but at least one condition is unproven; the structured
 //                                    pendingReasons name the evidence still to obtain;
-//   justified_legacy                 the predecessor has a demonstrated advantage over EVERY successor (owned qualified
+//   justified_legacy                 the predecessor has a demonstrated, MATERIAL advantage over EVERY successor (owned qualified
 //                                    aptitude, a task signal measured on the same benchmark at the same variant, or a measured
-//                                    lower cost: list price, or costPerTask measured for the same variant on both);
+//                                    lower cost: list price, or costPerTask measured for the same variant on both). Material means
+//                                    the shortfall of the successor exceeds the role's own near-equivalence band, as a relative
+//                                    difference of the 0-1 magnitudes (the unit and test the selector already applies to role
+//                                    scores); a speed signal (response time) is never an aptitude and is never a basis. An advantage
+//                                    that is not material is reported as `advantage_not_material` and the status stays pending;
 //   no_successor                     no newer generation of the lineage exists in the inventory.
 // Capability, access, aptitude and operational eligibility stay separate: only a QUALIFIED aptitude (never the role floor)
 // lets a successor dominate, and an unverified, owner-consent or quota-restricted successor never does.
@@ -21,6 +25,7 @@ import { createCapResolver, normalizeModelId } from "./model-identity-equivalenc
 import { currentProbeForRole } from "./role-aptitude-selection.js";
 import { identityPermitsApproval, isProductionEnablingEvidence, normalizeAccountKey } from "./role-aptitude-evidence.js";
 import { isCreditBillingId } from "../catalog/hint-policy.js";
+import { nearEquivalenceBandFor } from "./role-demand.js";
 
 export const GENERATION_STATUS = Object.freeze({
   DOMINATED: "dominated_by_verified_successor",
@@ -31,7 +36,7 @@ export const GENERATION_STATUS = Object.freeze({
 
 /** Pending reason codes in the fixed order a successor's reasons are listed. */
 export const PENDING_CODES = Object.freeze([
-  "owner_consent", "access_unverified", "quota_restricted", "aptitude_unqualified", "evidence_incomplete", "variant_unmatched"
+  "owner_consent", "access_unverified", "quota_restricted", "aptitude_unqualified", "evidence_incomplete", "variant_unmatched", "advantage_not_material"
 ]);
 
 export const APTITUDE = Object.freeze({ QUALIFIED: "QUALIFIED", PENDING: "PENDING_QUALIFICATION", NOT_QUALIFIED: "NOT_QUALIFIED", NO_PROBE: "no_probe" });
@@ -43,6 +48,8 @@ const finite = value => typeof value === "number" && Number.isFinite(value);
 // by the lineage parser as generation 35: it is not a version, so it is never a predecessor or a successor of anything.
 const MAX_COMPARABLE_GENERATION = 10;
 export const comparable = value => finite(value) && value > 0 && value < MAX_COMPARABLE_GENERATION;
+/** Capabilities that measure speed, never aptitude: a faster predecessor shows a lower thinking budget or a lighter model, not a better one. */
+const SPEED_CAPABILITIES = new Set(["responseTime"]);
 const keyOf = row => `${row.adapterId}::${row.modelId}`;
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const refOf = row => ({ adapterId: row.adapterId, modelId: row.modelId, generation: row.generation });
@@ -166,7 +173,7 @@ export function orderWithBoundedUpgrades(items, upgradeIds, cap, idOf = item => 
  * @param {(row: object) => string} [input.familyOf] id normalization of the cap identity (effort variants collapse).
  * @returns {{active: boolean, byRole: Map<string, Map<string, object>>}}
  */
-export function classifyGenerations({ inventory = [], pool = [], roles = [], measurementsOf, aptitudeOf, restrictionsOf = () => [], familyOf = row => normalizeModelId(row.modelId) } = {}) {
+export function classifyGenerations({ inventory = [], pool = [], roles = [], measurementsOf, aptitudeOf, restrictionsOf = () => [], familyOf = row => normalizeModelId(row.modelId), bandOf = nearEquivalenceBandFor } = {}) {
   const rows = (inventory ?? []).filter(row => row?.adapterId && row?.modelId);
   const byRole = new Map();
   if (!hasSuccessorRelations(rows)) return { active: false, byRole };
@@ -239,16 +246,34 @@ export function classifyGenerations({ inventory = [], pool = [], roles = [], mea
       costPerTask = { variant: predecessor.costPerTaskVariant ?? null, predecessor: predecessor.costPerTask, successor: successor.costPerTask };
       if (costPerTask.successor > costPerTask.predecessor + EPSILON) advantages.push({ kind: "efficiency", basis: "costPerTask", ...costPerTask });
     }
+    // Only a MATERIAL advantage can justify the predecessor. Dominance keeps using every advantage (any shortfall blocks it), so this
+    // filter narrows the bases only. Every measure is a 0-1 magnitude, and the role's band is relative to it, exactly as the selector reads it.
+    const band = bandOf(role);
+    const verdictOf = advantage => {
+      if (advantage.kind === "task_signal") {
+        if (SPEED_CAPABILITIES.has(advantage.capability)) return "speed_not_aptitude";
+        return (advantage.predecessor - advantage.successor) / (Math.abs(advantage.predecessor) || 1) > band + EPSILON ? null : "within_role_band";
+      }
+      return (advantage.successor - advantage.predecessor) / (Math.abs(advantage.successor) || 1) > band + EPSILON ? null : "within_role_band";
+    };
+    const judged = advantages.map(advantage => ({ advantage, reason: verdictOf(advantage) }));
+    const immaterial = judged.filter(item => item.reason);
+    const advantagesMaterial = judged.filter(item => !item.reason).map(item => item.advantage);
+    if (immaterial.length && !advantagesMaterial.length) {
+      add("advantage_not_material", { band, rule: "a predecessor is justified only by a shortfall of the successor larger than the role's near-equivalence band; a speed signal is never an aptitude",
+        signals: immaterial.map(({ advantage, reason }) => ({ capability: advantage.capability ?? advantage.basis, ...(advantage.benchmark ? { benchmark: advantage.benchmark } : {}),
+          ...(advantage.variant !== undefined ? { variant: advantage.variant } : {}), predecessor: advantage.predecessor, successor: advantage.successor, reason })) });
+    }
     // The bases that justify the predecessor AGAINST THIS successor only.
     const own = aptitudeOf(role, predecessor);
     const bases = [];
     if (own.state === APTITUDE.QUALIFIED && aptitude.state !== APTITUDE.QUALIFIED) bases.push({ basis: "owned_aptitude", probeId: own.probeId ?? null, role });
-    const signals = advantages.filter(advantage => advantage.kind === "task_signal");
+    const signals = advantagesMaterial.filter(advantage => advantage.kind === "task_signal");
     if (signals.length) {
       bases.push({ basis: "task_signal", signals: [...new Set(signals.map(item => item.capability))].sort(),
         measured: signals.map(({ capability, benchmark, variant, predecessor: value, successor: other }) => ({ capability, benchmark, variant, predecessor: value, successor: other })) });
     }
-    const efficiency = advantages.filter(advantage => advantage.kind === "efficiency");
+    const efficiency = advantagesMaterial.filter(advantage => advantage.kind === "efficiency");
     if (efficiency.length) {
       bases.push({ basis: "efficiency", measured: efficiency.map(({ basis, variant, predecessor: value, successor: other }) => ({ basis, ...(variant === undefined ? {} : { variant }), predecessor: value, successor: other })),
         ...(listPrice ? { listPrice } : {}), ...(costPerTask ? { costPerTask } : {}) });
