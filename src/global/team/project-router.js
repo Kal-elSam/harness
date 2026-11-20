@@ -284,7 +284,7 @@ export function attachRouteSubstitution(route, context, build = withRouteSubstit
  * `blockedReason: 'model_cap_reached'`, `reapprovalRequired: false` and a remedy. The cap is never an exception and never silently exceeded.
  */
 export function resolveProjectRoute({ assignedRoles, ...input }) {
-  const first = resolveProjectRouteOnce(input);
+  const first = resolveProjectRouteOnce({ ...input, assignedRoles });
   if (!Array.isArray(assignedRoles) || !assignedRoles.length) return first;
   const strategy = input.strategy;
   const view = createModelCapView({ occupancy: assignedRoles, role: input.role,
@@ -301,7 +301,7 @@ export function resolveProjectRoute({ assignedRoles, ...input }) {
       modelCap: { limit: view.limit, holders, blocked: { provider: full.adapterId, modelId: full.modelId } } });
   // A manual pick is the user's explicit choice: it is neither silently allowed past the cap nor silently replaced.
   if (first.assignmentSource === 'manual') return blockedByCap('The manual pick cannot run.');
-  const second = resolveProjectRouteOnce({ ...input, modelCap: view });
+  const second = resolveProjectRouteOnce({ ...input, assignedRoles, modelCap: view });
   if (![PROJECT_ROUTE_DECISION.ROUTED, PROJECT_ROUTE_DECISION.MANUAL_HANDOFF].includes(second.decision) || !second.model || view.isCapped(second.model)) {
     return blockedByCap(second.decision === PROJECT_ROUTE_DECISION.ROUTED || !second.why ? 'No other eligible model has room.' : `No other eligible model has room (${second.why}).`);
   }
@@ -378,7 +378,7 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
   return hintLast(route);
 }
 
-function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false, modelCap = null }, trace) {
+function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false, modelCap = null, assignedRoles, aggregateQuota = true }, trace) {
   const strategyFingerprint = strategy?.profileFingerprint ?? null;
 
   if (!strategy) {
@@ -691,11 +691,32 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // The approved model is still the one this role would use when admission starts (no earlier band or independence rule moved it).
   const seatHeld = modelKey(model) === modelKey(approvedModel);
 
-  // Admission precedes distribution and every legacy fallback. Missing samples
-  // or ledger preserves the historical route byte-for-byte.
-  if (Array.isArray(samples) && samples.length && Array.isArray(ledger)) {
+  // Reserve once per other active role and provider, not once per model or retry.
+  const activeRolesByProvider = new Map();
+  for (const held of aggregateQuota && Array.isArray(assignedRoles) ? assignedRoles : []) {
+    const heldRole = typeof held?.role === 'string' ? roleIdsOnRead(held.role)[0] : null;
+    if (!heldRole || heldRole === role || !held.adapterId) continue;
+    if (!activeRolesByProvider.has(held.adapterId)) activeRolesByProvider.set(held.adapterId, new Set());
+    activeRolesByProvider.get(held.adapterId).add(heldRole);
+  }
+  // Current windows can establish aggregate affordability even without historical samples.
+  // Without current windows or historical admission inputs, preserve the legacy route.
+  const aggregate = [...activeRolesByProvider.keys()].some(provider => providerCapacity[provider]?.quotaWindows?.length);
+  if (aggregate || (Array.isArray(samples) && samples.length && Array.isArray(ledger))) {
     admissionApplied = true;
-    const estimates = estimateTaskCost({ role, ledger: admissionLedger, samples });
+    const estimates = new Map();
+    const costFor = (roleId, provider) => {
+      if (!estimates.has(roleId)) estimates.set(roleId, estimateTaskCost({ role: roleId,
+        ledger: admissionLedger ?? [], samples: Array.isArray(samples) ? samples : [] }));
+      const estimate = estimates.get(roleId);
+      return estimate.byProvider[provider] ?? estimate.defaultCost;
+    };
+    const assessCost = candidate => {
+      const provider = candidate.adapterId;
+      const reservedCosts = [...(activeRolesByProvider.get(provider) ?? [])].map(roleId => costFor(roleId, provider));
+      const result = admit({ candidate, cost: costFor(role, provider), capacity: providerCapacity[provider], now, reservedCosts });
+      return { result, reserved: reservedCosts.length > 0 };
+    };
     // F5: the approved seat is a candidate of its own. A pool built without it (stale, narrowed or over-cut) must not make
     // admission silently pick another model: the seat is assessed like any member and kept while it stays admissible.
     const poolMembers = (Array.isArray(pool) ? pool : [model])
@@ -703,11 +724,10 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     const candidates = seatHeld && !poolMembers.some(isSeatModel) && routableAlternative(model, eligibility, modelEntitlement)
       ? [model, ...poolMembers] : poolMembers;
     const assess = candidate => {
-      const result = admit({ candidate, cost: estimates.byProvider[candidate.adapterId] ?? estimates.defaultCost,
-        capacity: providerCapacity[candidate.adapterId], now });
+      const { result, reserved } = assessCost(candidate);
       // Unknown observations are not evidence of exhaustion. Keep the chosen
       // in-band model rather than manufacturing WAIT until an unknown reset.
-      if (!result.admitted && result.reason.includes('is unknown') && !exhausted(candidate)) {
+      if (!reserved && !result.admitted && result.reason.includes('is unknown') && !exhausted(candidate)) {
         return { ...result, admitted: true, reason: 'Quota unknown; retaining qualified candidate without a guessed refill.', model: candidate };
       }
       if (!result.admitted) recordRejection(candidate, 'exhausted', result.reason, 'quota_not_admitted');
@@ -726,8 +746,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     // provider before admission; it must never become an unknown-quota wait.
     for (const candidate of alternatives.filter(candidate => rejection(candidate) === 'exhausted')) {
       if (seen.has(modelKey(candidate))) continue;
-      const result = admit({ candidate, cost: estimates.byProvider[candidate.adapterId] ?? estimates.defaultCost,
-        capacity: providerCapacity[candidate.adapterId], now });
+      const { result } = assessCost(candidate);
       const reset = Date.parse(eligibility[candidate.adapterId]?.limit?.resetsAt);
       assessments.push({ ...result, admitted: false, model: candidate,
         reason: result.reason.includes('is unknown') ? 'Rejected: provider is known exhausted; no current reset is recorded.' : result.reason,

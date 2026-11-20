@@ -307,7 +307,8 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     // source of the router's admissionActive, so a caller option or a prompt can never switch the contract on.
     // S121: V5 and V6 retire only with an effective activation; an enabled file without a valid record keeps the legacy vetoes.
     const vetoRemoval = contractActive && await readEffectiveActivation(homeDir, projectRoot);
-    const argsFor = inputs => ({ ...(vetoRemoval ? { admissionActive: true } : {}), ...(occupancy.length ? { assignedRoles: occupancy } : {}), ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
+    // The hook may supply an occupancy-only task reference for the model cap. It does not opt into task quota admission.
+    const argsFor = inputs => ({ ...(occupancy.length && !taskId ? { aggregateQuota: false } : {}), ...(vetoRemoval ? { admissionActive: true } : {}), ...(occupancy.length ? { assignedRoles: occupancy, now } : {}), ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
       modelEntitlement: cache.modelEntitlement, providerCapacity: cache.providerCapacity,
       models: provider ? pool : configuredModels, priceCatalog: configuredModels, registry, ...(Array.isArray(cache.unscoredModels) ? { unscoredModels: cache.unscoredModels } : {}), ...(manualPick ? { manualPick } : {}),
       ...((provider || pool.length || inputs.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...inputs } : {}) });

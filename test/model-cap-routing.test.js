@@ -339,13 +339,13 @@ test('team route with --task-id: the third role of a task on one model is routed
   const approvedAt = '2026-10-22T10:00:00Z';
   const strategy = { status: 'active', approvedAt, profileFingerprint: 'fp', projectTeam: roles.map(role => ({ role, model: a1, assignmentSource: 'recommended' })) };
   await writeProjectStrategy(home, root, strategy);
-  const writeCache = async models => {
+  const writeCache = async (models, capacity = {}) => {
     const path = routingInputCachePath(home, root);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, JSON.stringify({ schema: ROUTING_INPUT_CACHE_SCHEMA, generatedAt: Date.now(), approvedAt, models,
-      roles: Object.fromEntries(roles.map(role => [role, { pool: models }])), eligibility: { alpha: { ok: true } }, modelEntitlement: {}, providerCapacity: {} }));
+      roles: Object.fromEntries(roles.map(role => [role, { pool: models }])), eligibility: { alpha: { ok: true } }, modelEntitlement: {}, providerCapacity: capacity }));
   };
-  const deps = { teamProviders: ['alpha'], now: () => Date.now() };
+  const deps = { teamProviders: ['alpha'], now: () => Date.now(), readUsageSamples: async () => [] };
   const route = role => readTeamRoute({ role, cwd: root, homeDir: home, taskId: 'task-1' }, deps);
   const launchOf = (role, modelId, n) => appendLaunchRecord(home, root, { role, agent: `team-${role.toLowerCase().replace(/\W+/g, '-')}`, adapterId: 'alpha', modelId, executionId: ID(n), taskId: 'task-1' });
 
@@ -371,4 +371,70 @@ test('team route with --task-id: the third role of a task on one model is routed
   // Finishing a role frees its slot.
   await appendOutcomeRecord(home, root, { role: 'Test Repro Runner', agent: 'team-test-repro-runner', adapterId: 'alpha', modelId: 'a1', executionId: ID(2), status: 'completed' });
   assert.equal((await route('Documenter')).decision, 'ROUTED');
+
+  await writeCache([a1, a2], { alpha: quotaWindows(35, 90, Date.now()) });
+  assert.equal((await route('Documenter')).admission?.decision, 'wait');
+  const scoreOnly = await readTeamRoute({ role: 'Documenter', cwd: root, homeDir: home, occupancyTaskId: 'task-1' }, deps);
+  assert.equal(scoreOnly.decision, 'ROUTED');
+  assert.equal(scoreOnly.admission, undefined);
+  await appendOutcomeRecord(home, root, { role: 'Builder', agent: 'team-builder', adapterId: 'alpha', modelId: 'a1', executionId: ID(1), status: 'completed' });
+  assert.equal((await route('Documenter')).decision, 'ROUTED');
+});
+
+const quotaWindows = (fiveHour, weekly, at = NOW) => ({ quotaWindows: [
+  { kind: '5h', remainingPercent: fiveHour, resetsAtIso: new Date(at + 3600000).toISOString() },
+  { kind: 'weekly', remainingPercent: weekly, resetsAtIso: new Date(at + 86400000).toISOString() }
+] });
+
+test('task quota blocks a second role on the same provider even without historical samples', () => {
+  const providerCapacity = { alpha: quotaWindows(35, 90) };
+  const assigned = [{ role: 'Builder', adapterId: 'alpha', modelId: 'a1' }];
+  assert.equal(routeOf('Documenter', { pool: [a2], extra: { providerCapacity } }).decision, 'ROUTED');
+  const route = routeOf('Documenter', { pool: [a2], assigned, extra: { providerCapacity } });
+  assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
+  assert.equal(route.model, null);
+  assert.equal(route.admission.decision, 'wait');
+  assert.match(route.why, /5h 35% left cannot cover 40% task cost/);
+});
+
+test('task quota does not charge roles from another provider', () => {
+  const providerCapacity = { alpha: quotaWindows(35, 90), beta: quotaWindows(35, 90) };
+  const assigned = [{ role: 'Builder', adapterId: 'beta', modelId: 'b1' }];
+  assert.equal(routeOf('Documenter', { pool: [a2], assigned, extra: { providerCapacity } }).model?.modelId, 'a2');
+});
+
+test('task quota counts a canonical role only once per provider across model retries', () => {
+  const providerCapacity = { alpha: quotaWindows(40, 80) };
+  const assigned = [
+    { role: 'Builder', adapterId: 'alpha', modelId: 'a1' },
+    { role: 'Refactorer', adapterId: 'alpha', modelId: 'a2' }
+  ];
+  const route = routeOf('Documenter', { pool: [a2], assigned, extra: { providerCapacity } });
+  assert.equal(route.model?.modelId, 'a2');
+  assert.match(route.admission.reason, /5h 40% covers 40%/);
+});
+
+test('task quota can reroute to an eligible provider with enough weekly quota', () => {
+  const providerCapacity = { alpha: quotaWindows(90, 35), beta: quotaWindows(90, 35) };
+  const assigned = [{ role: 'Builder', adapterId: 'alpha', modelId: 'a1' }];
+  const route = routeOf('Documenter', { pool: [a2, b1], assigned, extra: { providerCapacity } });
+  assert.equal(route.model?.modelId, 'b1');
+  assert.match(route.why, /weekly 35% left cannot cover 40% task cost/);
+});
+
+test('an occupancy-only scoring request does not activate aggregate task quota', () => {
+  const providerCapacity = { alpha: quotaWindows(35, 90) };
+  const assigned = [{ role: 'Builder', adapterId: 'alpha', modelId: 'a1' }];
+  const route = routeOf('Documenter', { pool: [a2], assigned, extra: { providerCapacity, aggregateQuota: false } });
+  assert.deepEqual(route, routeOf('Documenter', { pool: [a2], extra: { providerCapacity } }));
+});
+
+test('unknown quota windows do not admit a delegation with reserved active-role costs', () => {
+  const capacity = quotaWindows(35, 90);
+  capacity.quotaWindows.pop();
+  const assigned = [{ role: 'Builder', adapterId: 'alpha', modelId: 'a1' }];
+  const route = routeOf('Documenter', { pool: [a2], assigned, extra: { providerCapacity: { alpha: capacity } } });
+  assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
+  assert.equal(route.admission.waitUntil, null);
+  assert.match(route.why, /capacity or task cost is unknown/);
 });

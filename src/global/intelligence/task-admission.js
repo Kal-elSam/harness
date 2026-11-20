@@ -63,9 +63,10 @@ export function estimateTaskCost({ role, ledger = [], samples = [] }) {
 
 /** A known, current pair of quota windows must fund the task. Unknown weekly
  * conversion conservatively charges the same percentage points as the burst.
+ * Reservations use the same per-role estimates, not provider-attributed usage.
  * Future resets are opportunities, not promises: callers must route again.
  */
-export function admit({ candidate, cost, capacity, now }) {
+export function admit({ candidate, cost, capacity, now, reservedCosts = [] }) {
   const exhaustion = capacity?.exhaustion;
   if (exhaustion?.expiresAt > now) {
     return { provider: candidate.adapterId, cost, admitted: false, waitUntil: exhaustion.expiresAt,
@@ -77,21 +78,27 @@ export function admit({ candidate, cost, capacity, now }) {
   const reset = w => time(w?.resetsAtIso ?? w?.resetsAt);
   const fiveReset = reset(fiveHour), weekReset = reset(weekly);
   const points = cost?.fiveHourPercent;
+
   const base = { provider: candidate.adapterId, cost, admitted: false, waitUntil: null };
   if (!percent(points) || points === 0 || !percent(fiveHour?.remainingPercent) || !percent(weekly?.remainingPercent)
+    || reservedCosts.some(entry => !percent(entry?.fiveHourPercent) || entry.fiveHourPercent === 0)
     || !Number.isFinite(now) || !(fiveReset > now) || fiveReset - now > BURST || !(weekReset > now)) {
     return { ...base, reason: 'Rejected: current 5h/weekly capacity or task cost is unknown; refresh quota inputs.' };
   }
-  const conversion = cost.weeklyPercentPerBurst > 0 ? cost.weeklyPercentPerBurst : 100;
-  const weeklyCost = points / 100 * conversion;
+  const burstCost = points + reservedCosts.reduce((sum, reservation) => sum + reservation.fiveHourPercent, 0);
+  const conversionFor = entry => Number.isFinite(entry.weeklyPercentPerBurst) && entry.weeklyPercentPerBurst > 0
+    ? entry.weeklyPercentPerBurst : 100;
+  const conversion = conversionFor(cost);
+  const weeklyCost = points / 100 * conversion + reservedCosts.reduce((sum, reservation) =>
+    sum + reservation.fiveHourPercent / 100 * conversionFor(reservation), 0);
   const available = capacityUntil({ fiveHour, weekly, conversion, now, horizon: Math.min(fiveReset, weekReset) });
   if (weekly.remainingPercent < weeklyCost) {
-    return { ...base, waitUntil: weeklyCost <= 100 ? Math.max(weekReset, fiveHour.remainingPercent < points ? fiveReset : now) : null,
+    return { ...base, waitUntil: weeklyCost <= 100 ? Math.max(weekReset, fiveHour.remainingPercent < burstCost ? fiveReset : now) : null,
       reason: `Rejected: weekly ${weekly.remainingPercent}% left cannot cover ${weeklyCost}% task cost; 5h reset alone cannot help.` };
   }
-  if (fiveHour.remainingPercent < points || available.spendAvailable < points / 100) {
-    return { ...base, waitUntil: fiveReset,
-      reason: `Rejected: 5h ${fiveHour.remainingPercent}% left cannot cover ${points}% task cost; wait until ${new Date(fiveReset).toISOString()}.` };
+  if (fiveHour.remainingPercent < burstCost || (!reservedCosts.length && available.spendAvailable < points / 100)) {
+    return { ...base, waitUntil: burstCost <= 100 ? fiveReset : null,
+      reason: `Rejected: 5h ${fiveHour.remainingPercent}% left cannot cover ${burstCost}% task cost; wait until ${new Date(fiveReset).toISOString()}.` };
   }
-  return { ...base, admitted: true, reason: `Admitted: 5h ${fiveHour.remainingPercent}% covers ${points}%; weekly ${weekly.remainingPercent}% covers ${weeklyCost}%.` };
+  return { ...base, admitted: true, reason: `Admitted: 5h ${fiveHour.remainingPercent}% covers ${burstCost}%; weekly ${weekly.remainingPercent}% covers ${weeklyCost}%.` };
 }

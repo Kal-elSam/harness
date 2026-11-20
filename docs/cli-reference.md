@@ -1016,9 +1016,12 @@ refused launch, not a persistence failure: `kairo team exec` prints
 (not 74), writes no ledger row and never runs the provider command; `kairo team record-launch` prints the same message and
 exits 1 with no `kairo.persistence-failure/v1` marker.
 
-**Not yet implemented: the aggregate quota of one task.** The per-task two-role cap is enforced. The aggregate task quota check
-is NOT yet implemented: `admit()` still checks one role against the full provider window, so the summed cost of the several active
-roles of one task on one provider is not compared with that window.
+**Aggregate quota for a linked task.** When current provider windows are available, project routing compares the next role's
+estimated cost plus the other active roles' estimates against that provider's 5h and weekly windows. Each other role counts
+once per provider, regardless of model or retry. If the windows cannot fund the total, routing may choose a qualified
+alternative on another provider; otherwise admission waits. A candidate with active roles cannot pass this check on unknown
+or stale windows. These are conservative estimates, not observed per-model usage or atomic quota reservations. They neither
+change the approved team nor turn the host's occupancy-only model-cap check into quota admission.
 
 An independent-review replacement whose entitlement is `unverified` (no probe or a stale one) is not launchable: it follows
 the same 'must pass every gate' rule as every other replacement, so a route that returned such a replacement before this

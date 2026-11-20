@@ -2952,8 +2952,9 @@ export function createConversationService(deps = {}) {
         } catch { /* an unreadable task identity leaves today's route; it can never grant anything */ }
       }
       // The roles this task already holds per model: a route never puts a third role on one model identity inside one task (read-only; an unreadable ledger holds nothing).
-      const occupancy = typeof context.taskId === "string" && context.taskId ? await readTaskOccupancy(homeDir, projectRoot, context.taskId, { now }) : [];
-      const resolveRoute = routeArgs => resolveProjectRoute({ ...(excludedProviders.length || unknownAuthorWriters ? { ...routeArgs, excludedProviders, unknownAuthorWriters } : routeArgs), ...(occupancy.length ? { assignedRoles: occupancy } : {}) });
+      const occupancyAt = typeof context.taskId === "string" && context.taskId ? now() : null;
+      const occupancy = occupancyAt != null ? await readTaskOccupancy(homeDir, projectRoot, context.taskId, { now: () => occupancyAt }) : [];
+      const resolveRoute = routeArgs => resolveProjectRoute({ ...(excludedProviders.length || unknownAuthorWriters ? { ...routeArgs, excludedProviders, unknownAuthorWriters } : routeArgs), ...(occupancy.length ? { assignedRoles: occupancy, now: routeArgs.now ?? occupancyAt } : {}) });
       const waitForReview = fingerprint => ({ decision: "WAIT_FOR_INDEPENDENT_REVIEW", role, provider: null, model: null, assignmentSource: null,
         strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
         why: `Independent review of task ${context.taskId} has no eligible provider: ${excludedProviders.join(", ")} wrote for it.` });
