@@ -21,7 +21,8 @@ import { resolveTeamProviders } from '../profile.js';
 import { createCapabilityRegistry } from '../intelligence/model-capability-registry.js';
 import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
 import { resolveProjectRoute, PROJECT_ROUTE_DECISION } from './project-router.js';
-import { readBootstrapAuthors } from './default-team-bootstrap.js';
+import { readBootstrapAuthors, bootstrapRouteArgs, findLocalProjectRoot, specificGitError } from './default-team-bootstrap.js';
+import { DEFAULT_ENTITLEMENT_TTL_MS } from '../observability/claude-entitlement-store.js';
 import { qualifiedRolePool, storedProjectDemand } from './project-strategy.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { builderQuotaPool } from '../intelligence/price-tier.js';
@@ -65,6 +66,59 @@ export function hydrateRoutingRegistry(identities = []) {
     for (const entry of identity.evidence ?? []) registry.addEvidence(id, entry);
   }
   return registry;
+}
+
+/**
+ * The persisted routing inputs of this repository, read from disk and nothing else (the evidence source of `team route` for a repository with
+ * no strategy, with or without `--local-only`). No provider CLI runs and no store is written or refreshed. The inputs count only while the
+ * cache is fresh (schema v2, at most 30 minutes old, eligibility, entitlement and capacity present), and each piece of evidence also keeps
+ * its own date and validity: a provider whose observed quota window has since reset is `expired` (its quota and eligibility are unknown
+ * again, never granted and never exhausted) and a Claude entitlement older than its own validity is unverified again. Everything here is an
+ * observation made at `generatedAt`, never a guarantee of current availability. Returns the intelligence snapshot shape the shared bootstrap
+ * reads, the provenance (`evidence`) and, when nothing is usable, the reason (`stale`).
+ */
+export async function readLocalBootstrapEvidence({ homeDir, projectRoot, now = Date.now(), mode = 'local-only' }) {
+  const stored = await readRoutingInputCache(homeDir, projectRoot);
+  const evidence = { mode, source: 'routing-input-cache', ttlMs: ROUTING_INPUT_CACHE_TTL_MS, state: 'missing', generatedAt: null, ageMs: null };
+  if (!stored) return { intelligence: null, evidence, stale: 'no persisted routing inputs exist for this repository' };
+  const generatedAt = Number.isFinite(stored.generatedAt) ? stored.generatedAt : null;
+  Object.assign(evidence, { generatedAt, ageMs: generatedAt == null ? null : now - generatedAt });
+  if (stored.schema !== ROUTING_INPUT_CACHE_SCHEMA || generatedAt == null || generatedAt > now || !stored.eligibility || !stored.modelEntitlement || !stored.providerCapacity) {
+    return { intelligence: null, evidence: { ...evidence, state: 'invalid' }, stale: 'the persisted routing inputs are incomplete or from another schema' };
+  }
+  if (now - generatedAt > ROUTING_INPUT_CACHE_TTL_MS) {
+    return { intelligence: null, evidence: { ...evidence, state: 'stale' }, stale: `the persisted routing inputs are ${Math.round((now - generatedAt) / 60000)} minutes old (fresh means at most ${ROUTING_INPUT_CACHE_TTL_MS / 60000})` };
+  }
+  const observedAt = new Date(generatedAt).toISOString();
+  const resetMs = window => Number.isFinite(Date.parse(window?.resetsAtIso)) ? Date.parse(window.resetsAtIso)
+    : Number.isFinite(window?.resetsAt) ? (window.resetsAt > 1e12 ? window.resetsAt : window.resetsAt * 1000)
+    : typeof window?.resetsAt === 'string' && Number.isFinite(Date.parse(window.resetsAt)) ? Date.parse(window.resetsAt) : null;
+  const eligibility = { ...stored.eligibility };
+  const providers = {};
+  for (const provider of new Set([...Object.keys(stored.eligibility), ...Object.keys(stored.providerCapacity)])) {
+    const windows = (stored.providerCapacity[provider]?.quotaWindows ?? []).map(window => {
+      const reset = resetMs(window);
+      return { kind: window.kind ?? null, remainingPercent: window.remainingPercent ?? null, resetsAtIso: reset == null ? null : new Date(reset).toISOString(),
+        state: reset != null && reset <= now ? 'expired' : 'observed' };
+    });
+    const expired = windows.some(window => window.state === 'expired');
+    providers[provider] = { observedAt, state: expired ? 'expired' : 'observed', ...(windows.length ? { quotaWindows: windows } : {}) };
+    if (expired) eligibility[provider] = { ok: false, cause: 'evidence_expired', reason: `a cached quota window of ${provider} reset after it was observed (${observedAt}); its quota and access are unknown again`, installed: stored.eligibility[provider]?.installed };
+  }
+  const entitlementExpired = [];
+  const modelEntitlement = Object.fromEntries(Object.entries(stored.modelEntitlement).map(([adapter, models]) => [adapter, Object.fromEntries(Object.entries(models ?? {}).map(([modelId, entry]) => {
+    const probedAt = Date.parse(entry?.probedAt);
+    if (entry && (entry.status === 'allowed' || entry.status === 'denied') && (!Number.isFinite(probedAt) || probedAt > now || now - probedAt > DEFAULT_ENTITLEMENT_TTL_MS)) {
+      entitlementExpired.push(`${adapter}/${modelId}`);
+      return [modelId, { ...entry, status: 'unverified', reason: 'entitlement_evidence_expired' }];
+    }
+    return [modelId, entry];
+  }))]));
+  return {
+    intelligence: { scoredAll: stored.models ?? [], unscoredModels: stored.unscoredModels ?? [], eligibility, modelEntitlement,
+      providerCapacity: stored.providerCapacity, registry: hydrateRoutingRegistry(stored.registry) },
+    evidence: { ...evidence, state: 'fresh', availability: 'observation_not_current_availability', providers, entitlementExpired: entitlementExpired.sort() }, stale: null
+  };
 }
 
 export async function refreshRoutingInputs({ homeDir, cwd }, deps = {}) {
@@ -168,7 +222,7 @@ export async function readLaunchDirective({ role, agent, cwd, activeHost, homeDi
   return answer;
 }
 
-export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts, occupancyTaskId, bootstrap = false }, deps = {}) {
+export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts, occupancyTaskId, bootstrap = false, localOnly = false }, deps = {}) {
   if (launchProtocol !== undefined) return readLaunchDirective({ role, agent, cwd, activeHost, homeDir, launchProtocol, launchFacts }, deps);
   role = roleIdsOnRead(role)[0];
   // Return before reading strategy/cache: even unconfigured projects must leave
@@ -230,18 +284,20 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     }
   }
   // S26: only the `team route` command asks for the bootstrap, and only a repository with no strategy at all gets it (a suggested, stale or
-  // legacy strategy keeps its error). Read-only: the cached routing inputs are used when fresh, never refreshed, and nothing is written.
+  // legacy strategy keeps its error). Like the baseline route it reads the persisted routing inputs only: it launches no provider CLI, refreshes nothing and
+  // writes no strategy, approval or cache. The request is formed by the shared bootstrapRouteArgs, exactly as the service forms it.
   if (bootstrap === true && !strategy) {
-    const at = (deps.now ?? Date.now)();
-    const stored = snapshot ? snapshot.cache : await readRoutingInputCache(homeDir, projectRoot);
-    const fresh = stored?.schema === ROUTING_INPUT_CACHE_SCHEMA && Number.isFinite(stored.generatedAt) && stored.generatedAt <= at && at - stored.generatedAt <= ROUTING_INPUT_CACHE_TTL_MS
-      && stored.eligibility && stored.modelEntitlement && stored.providerCapacity ? stored : null;
+    if (!Object.hasOwn(catalog.registry, role)) throw routeError('unknown_role', `Unknown role "${role ?? ''}".`);
     const providers = deps.teamProviders ?? snapshot?.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: projectRoot });
+    const at = (deps.now ?? Date.now)();
+    const local = await readLocalBootstrapEvidence({ homeDir, projectRoot, now: at, mode: localOnly ? 'local-only' : 'persisted-cache' });
+    const { intelligence, evidence } = local;
+    const evidenceStale = local.stale ?? undefined;
     const authors = await readBootstrapAuthors({ homeDir, projectRoot, taskId, role, catalog }, deps);
-    const known = authors.excludedProviders.length > 0 || authors.unknownAuthorWriters > 0;
-    const answer = resolveProjectRoute({ role, strategy: null, roleCatalog: catalog, teamProviders: providers, activeHost: host.id ? host : undefined,
-      models: (fresh?.models ?? []).filter(row => providers.includes(row?.adapterId)), eligibility: fresh?.eligibility ?? {}, modelEntitlement: fresh?.modelEntitlement ?? {},
-      providerCapacity: fresh?.providerCapacity ?? {}, registry: fresh ? hydrateRoutingRegistry(fresh.registry) : null, ...(provider ? { constrainProvider: provider } : {}), ...(known ? authors : {}) });
+    // The roles this task already holds per model (the service reads the same ledger): never a third role on one model inside one task.
+    const held = typeof taskId === 'string' && taskId ? await readTaskOccupancy(homeDir, projectRoot, taskId, { now: () => at }) : [];
+    const answer = resolveProjectRoute(bootstrapRouteArgs({ role, intelligence, teamProviders: providers, roleCatalog: catalog, activeHost: host.id ? host : undefined,
+      constrainProvider: provider, authors, evidenceStale, evidence, occupancy: { assignedRoles: held, now: at } }));
     return { ...answer, ...(authors.excludedProviders.length ? { excludedProviders: authors.excludedProviders, taskId } : {}), ...(host.id ? { host } : {}) };
   }
   const entry = approvedRole(strategy, role);
@@ -389,8 +445,13 @@ export async function readTeamRoutes({ cwd, homeDir = resolveHomeDir() }, deps =
 export async function runTeamRouteCli(options, deps = {}) {
   const homeDir = deps.homeDir ?? resolveHomeDir();
   const log = deps.log ?? console.log;
+  const localOnly = options.localOnly === true;
+  const rootOf = localOnly ? findLocalProjectRoot : (deps.resolveRoot ?? resolveProjectRoot);
   try {
     let result;
+    if (localOnly && (options.refresh || options.launchProtocol !== undefined)) {
+      throw routeError('local_only_unsupported', '--local-only reads persisted evidence only and cannot be combined with --refresh or --launch-protocol (both read or refresh providers).');
+    }
     if (options.refresh) {
       result = await refreshRoutingInputs({ homeDir, cwd: options.cwd }, deps);
     } else {
@@ -404,12 +465,12 @@ export async function runTeamRouteCli(options, deps = {}) {
         return answer;
       }
       result = await readTeamRoute({ role: options.role, agent: options.agent, provider: options.provider, cwd: options.cwd, homeDir, activeHost: host.id ? host : undefined,
-        taskId: options.taskId ?? undefined, admissionContract: options.admissionContract, bootstrap: true },
-        deps.readTaskAuthorship ? { readTaskAuthorship: deps.readTaskAuthorship } : {});
+        taskId: options.taskId ?? undefined, admissionContract: options.admissionContract, bootstrap: true, localOnly },
+        { ...(localOnly ? { resolveRoot: findLocalProjectRoot } : {}), ...(deps.now ? { now: deps.now } : {}), ...(deps.readTaskAuthorship ? { readTaskAuthorship: deps.readTaskAuthorship } : {}) });
       // An invalid configuration is an explicit error on stderr, so stdout stays byte-identical to the inactive route.
       if (options.admissionContract !== undefined || options.taskId != null) {
         try {
-          const contract = await readAdmissionContract(homeDir, await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd));
+          const contract = await readAdmissionContract(homeDir, await rootOf(options.cwd));
           if (contract.state === 'invalid') (deps.error ?? console.error)(`Admission contract configuration is invalid (${contract.reason}); admission is inactive for this route and earns no credit through it.`);
         } catch { /* the notice is informational */ }
       }
@@ -418,8 +479,9 @@ export async function runTeamRouteCli(options, deps = {}) {
     // readable (a `reform` field) and never marks the notice as announced.
     let pending = null;
     let projectRoot = null;
-    try {
-      projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
+    // --local-only never announces: marking a re-form as announced would write a store.
+    if (!localOnly) try {
+      projectRoot = await rootOf(options.cwd);
       pending = unannouncedReform(await readTeamReform(homeDir, projectRoot));
     } catch { /* the notice is informational */ }
     // A pending catalog re-evaluation notice (refresh only): one line, or an additive JSON field. Read-only; approved teams are never modified.
@@ -440,7 +502,10 @@ export async function runTeamRouteCli(options, deps = {}) {
       if (pending) await markReformAnnounced(homeDir, projectRoot, pending);
     }
     return result;
-  } catch (error) {
+  } catch (raw) {
+    // Only bootstrap-facing reads rewrite the legacy root error; refresh, launch protocol and agent routes keep baseline output.
+    const bootstrapRead = !options.refresh && options.launchProtocol === undefined && !options.agent;
+    const error = bootstrapRead ? specificGitError(raw) : raw;
     if (options.json) log(JSON.stringify(routeErrorJson(error)));
     else log(error.message);
     process.exitCode = 1;

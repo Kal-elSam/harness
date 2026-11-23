@@ -9,7 +9,7 @@ import { buildManualAnalystCatalog } from './bootstrap-analyst-profile.js';
 import { resolveAdmissionActive, resolveVetoRemoval, readNegotiationRequired } from "./admission-contract.js";
 import { exhaustionState } from "./launch-gate.js";
 import { evaluateReviewAdmission } from "./task-governance.js";
-import { readBootstrapAuthors } from "./default-team-bootstrap.js";
+import { readBootstrapAuthors, bootstrapRouteArgs, modelEvidenceCatalog } from "./default-team-bootstrap.js";
 import { validateLaunchDirective, DECLARABLE_ROWS } from "./launch-decision.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
 import { refreshCatalogForRouting } from "../catalog/routing-refresh.js";
@@ -614,8 +614,7 @@ export function routingCacheInputs({ strategy, teamSelectionPool, eligibility, r
 /** Join scored evidence and explicitly unscored catalog identities for gates.
  * Model references in saved teams intentionally omit evidence status. */
 function modelEvidenceCatalogFor(intelligence = {}) {
-  return [...(intelligence.scoredAll ?? []), ...(intelligence.unscoredModels ?? [])
-    .map(model => ({ ...model, evidenceStatus: "unscored" }))];
+  return modelEvidenceCatalog(intelligence);
 }
 
 /** Bootstrap Analyst catalog from the snapshot's model intelligence (shared by preflight and the setup read). */
@@ -2933,8 +2932,9 @@ export function createConversationService(deps = {}) {
       const providerCapacity = snap.modelIntelligence?.providerCapacity ?? {};
       const host = context.activeHost ?? (activeHost.id ? activeHost : undefined);
       // A manual gentle-ai pick on this role pins it; admission can still move it for quota.
+      // A provisional bootstrap (no strategy) never reads or applies a manual pick: `team route` forms it without one, so both must agree.
       let manualPick = null;
-      try { manualPick = manualPickForRole(await readManualPicks({ homeDir, persist: true, catalog: loadProjectRoleCatalogImpl({ projectRoot }) }), role, resolveActiveHost({ host: context.activeHost ?? activeHost, env: deps.env ?? {} }).id); } catch { /* picks are optional inputs */ }
+      if (strategy) try { manualPick = manualPickForRole(await readManualPicks({ homeDir, persist: true, catalog: loadProjectRoleCatalogImpl({ projectRoot }) }), role, resolveActiveHost({ host: context.activeHost ?? activeHost, env: deps.env ?? {} }).id); } catch { /* picks are optional inputs */ }
       const roleCatalog = loadProjectRoleCatalogImpl({ projectRoot });
       // Core-owned route: the project file alone decides (S101). Read from the one admission reader, never from `context`.
       const admissionActive = await resolveAdmissionActive(homeDir, projectRoot, { declared: true });
@@ -2973,7 +2973,11 @@ export function createConversationService(deps = {}) {
         if (!["ROUTED", "MANUAL_HANDOFF"].includes(route.decision) && ["ROUTED", "MANUAL_HANDOFF"].includes(without().decision)) return waitForReview(route.strategyFingerprint);
         return route;
       };
-      const args = { ...(vetoRemoval ? { admissionActive: true } : {}), role, roleCatalog, strategy, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders: await teamProvidersFor(projectRoot), eligibility, modelEntitlement, models, registry, providerCapacity, ...(host ? { activeHost: host } : {}), ...(manualPick ? { manualPick } : {}) };
+      const bootstrapArgs = strategy ? null : bootstrapRouteArgs({ role, intelligence: snap.modelIntelligence, teamProviders: await teamProvidersFor(projectRoot), roleCatalog, activeHost: host });
+      const routeArgs = { ...(vetoRemoval ? { admissionActive: true } : {}), role, roleCatalog, strategy, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders: await teamProvidersFor(projectRoot), eligibility, modelEntitlement, models, registry, providerCapacity, ...(host ? { activeHost: host } : {}), ...(manualPick ? { manualPick } : {}) };
+      // With no strategy the bootstrap request comes from the one shared builder, so the service and `team route` form it identically.
+      // Only the shared request reaches the bootstrap router, exactly what `team route` builds (authors and occupancy join below, as they do there).
+      const args = bootstrapArgs ?? routeArgs;
       // Per-task distribution: recompute the qualified pool from the live
       // snapshot (a new key, subscription or model joins automatically) and
       // read this project+role's run history. Any failure keeps today's

@@ -1,13 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, writeFile, appendFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { spawnSync, execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveProjectRoute, PROJECT_ROUTE_DECISION } from "../src/global/team/project-router.js";
-import { runTeamRouteCli, writeRoutingInputCache } from "../src/global/team/routing-input-cache.js";
+import { runTeamRouteCli, writeRoutingInputCache, readLocalBootstrapEvidence } from "../src/global/team/routing-input-cache.js";
+import { launchLedgerPath } from "../src/global/team/launch-ledger.js";
 import { writeProjectStrategy } from "../src/global/team/project-strategy-store.js";
 import { createConversationService } from "../src/global/team/service.js";
 import { buildAiTeam } from "../src/global/intelligence/model-intelligence.js";
@@ -24,7 +26,7 @@ const world = (overrides = {}) => {
   const models = overrides.models ?? [row("codex", "alpha-1", 50), row("codex", "alpha-2", 50), row("claude", "beta-1", 49), row("claude", "beta-2", 49)];
   return {
     models, eligibility: { codex: { ok: true }, claude: { ok: true } },
-    modelEntitlement: { claude: Object.fromEntries(models.filter(model => model.adapterId === "claude").map(model => [model.modelId, { status: "allowed", reason: null }])) },
+    modelEntitlement: { claude: Object.fromEntries(models.filter(model => model.adapterId === "claude").map(model => [model.modelId, { status: "allowed", reason: null, probedAt: new Date().toISOString() }])) },
     providerCapacity: { codex: { quotaRemainingPercent: 80, quotaPaceFactor: 1 }, claude: { quotaRemainingPercent: 80, quotaPaceFactor: 1 } },
     teamProviders: ["codex", "claude"], ...overrides
   };
@@ -199,7 +201,11 @@ async function cliWorld(t) {
   await mkdir(home);
   await mkdir(repo);
   execFileSync("git", ["init", "-q", repo]);
-  const env = { ...process.env, HOME: home, HARNESS_HOME: home };
+  // Only git is on PATH: no provider CLI can be found, so the local evidence of a spawned run is deterministic and empty.
+  const bin = join(base, "bin");
+  await mkdir(bin);
+  await symlink(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(bin, "git"));
+  const env = { ...process.env, HOME: home, HARNESS_HOME: home, PATH: bin };
   for (const key of ["KAIRO_HOST", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDECODE", "OPENCODE_CLIENT"]) delete env[key];
   const cli = (...args) => spawnSync(process.execPath, [resolve("bin/kairo.js"), "team", "route", "--cwd", repo, "--json", ...args], { env, encoding: "utf8" });
   const inProcess = async (options, deps = {}) => {
@@ -208,10 +214,12 @@ async function cliWorld(t) {
     try { await runTeamRouteCli({ cwd: repo, json: true, ...options }, { homeDir: home, env: {}, log: line => lines.push(line), resolveRoot: async () => repo, ...deps }); return { exitCode: process.exitCode, route: JSON.parse(lines[0]) }; }
     finally { process.exitCode = saved; }
   };
-  const cache = (overrides = {}) => writeRoutingInputCache(home, repo, { generatedAt: Date.now(), ...routeInputs(), registry: [], roles: {}, ...overrides });
+  // The persisted routing inputs of this repository (the only evidence a plain or --local-only route reads), written like an approval or refresh would.
+  const cache = (overrides = {}) => { const inputs = world(overrides); return writeRoutingInputCache(home, repo, { generatedAt: Date.now(), models: inputs.models, unscoredModels: [], eligibility: inputs.eligibility,
+    modelEntitlement: inputs.modelEntitlement, providerCapacity: inputs.providerCapacity, registry: [], roles: {} }); };
   return { home, repo, cli, inProcess, cache };
 }
-const routeInputs = () => { const { models, eligibility, modelEntitlement, providerCapacity } = world(); return { models, eligibility, modelEntitlement, providerCapacity }; };
+const intelligenceOf = ({ models, eligibility, modelEntitlement, providerCapacity }) => ({ scoredAll: models, unscoredModels: [], eligibility, modelEntitlement, providerCapacity, registry: null });
 
 test("CLI on a fresh repo without .kairo: explainable block with cause and remedy, exit 0, nothing written", async t => {
   const w = await cliWorld(t);
@@ -221,7 +229,7 @@ test("CLI on a fresh repo without .kairo: explainable block with cause and remed
   assert.equal(out.stderr, "");
   const route = JSON.parse(out.stdout);
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
-  assert.equal(route.blockedReason, "bootstrap_no_eligible_builder");
+  assert.equal(route.blockedReason, "bootstrap_evidence_stale", "no persisted inputs: blocked, never probed");
   assert.match(route.remedy, /kairo team analyze/);
   assert.equal(route.bootstrap.provisional, true);
   assert.equal(route.bootstrap.launchPermitted, false);
@@ -234,9 +242,9 @@ test("CLI with fresh routing inputs and no strategy: provisional bootstrap team,
   const w = await cliWorld(t);
   await w.cache();
   const before = await treeDigest(w.home);
-  const out = w.cli("--role", "Builder");
-  assert.equal(out.status, 0, out.stderr);
-  const route = JSON.parse(out.stdout);
+  const out = await w.inProcess({ role: "Builder" });
+  assert.equal(out.exitCode, 0);
+  const route = out.route;
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
   assert.equal(route.blockedReason, "bootstrap_provisional");
   assert.deepEqual(route.bootstrap.team.map(seat => seat.role), BOOTSTRAP_ROLES);
@@ -247,12 +255,15 @@ test("CLI with fresh routing inputs and no strategy: provisional bootstrap team,
   assert.ok(!/strategy|approval/i.test(files.replace(/routing-input-cache/g, "")), files);
 });
 
-test("CLI never presents a stale routing cache as executable bootstrap input", async t => {
+test("CLI never presents corrupt persisted evidence as executable bootstrap input: explainable stale block, exit 0", async t => {
   const w = await cliWorld(t);
-  await w.cache({ generatedAt: Date.now() - 31 * 60000 });
-  const route = JSON.parse(w.cli("--role", "Builder").stdout);
-  assert.equal(route.blockedReason, "bootstrap_no_eligible_builder");
-  assert.deepEqual(route.bootstrap.team, []);
+  await w.cache();
+  const file = join(w.home, (await readdir(w.home, { recursive: true })).find(name => name.endsWith("routing-input-cache.json")));
+  await writeFile(file, "{ not json");
+  const out = await w.inProcess({ role: "Builder" });
+  assert.equal(out.exitCode, 0);
+  assert.equal(out.route.blockedReason, "bootstrap_evidence_stale");
+  assert.deepEqual(out.route.bootstrap.team, []);
 });
 
 test("CLI passes the effective task authors to the bootstrap route: independence per task reaches the router", async t => {
@@ -292,7 +303,7 @@ test("no read path creates a strategy or an approval: the CLI result is the boot
   const out = await w.inProcess({ role: "Builder" });
   assert.equal(out.exitCode, 0);
   assert.equal(out.route.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
-  assert.equal(out.route.blockedReason, "bootstrap_no_eligible_builder");
+  assert.equal(out.route.blockedReason, "bootstrap_evidence_stale");
   assert.equal(out.route.bootstrap.persisted, false);
   assert.equal(await treeDigest(w.home), before);
   assert.deepEqual(await readdir(w.home), []);
@@ -326,23 +337,23 @@ test("CLI --provider constrains the bootstrap route instead of being ignored, an
   const w = await cliWorld(t);
   await w.cache();
   const before = await treeDigest(w.home);
-  const free = JSON.parse(w.cli("--role", "Builder").stdout);
+  const free = (await w.inProcess({ role: "Builder" })).route;
   const seat = free.bootstrap.route.provider;
   const other = seat === "codex" ? "claude" : "codex";
-  const same = w.cli("--role", "Builder", "--provider", seat);
-  assert.equal(same.status, 0, same.stderr);
-  assert.equal(JSON.parse(same.stdout).bootstrap.route.provider, seat);
-  assert.equal(JSON.parse(same.stdout).requestedProvider, seat);
-  const swapped = w.cli("--role", "Builder", "--provider", other);
-  assert.equal(swapped.status, 0, swapped.stderr);
-  const constrained = JSON.parse(swapped.stdout);
+  const same = await w.inProcess({ role: "Builder", provider: seat });
+  assert.equal(same.exitCode, 0);
+  assert.equal(same.route.bootstrap.route.provider, seat);
+  assert.equal(same.route.requestedProvider, seat);
+  const swapped = await w.inProcess({ role: "Builder", provider: other });
+  assert.equal(swapped.exitCode, 0);
+  const constrained = swapped.route;
   assert.equal(constrained.bootstrap.route.decision, PROJECT_ROUTE_DECISION.ROUTED);
   assert.equal(constrained.bootstrap.route.provider, other, "the explicit --provider was silently ignored");
   assert.equal(constrained.requestedProvider, other);
   assert.equal(constrained.provider, null);
-  const missing = w.cli("--role", "Reviewer", "--provider", "nonexistent");
-  assert.equal(missing.status, 0, missing.stderr);
-  const blocked = JSON.parse(missing.stdout);
+  const missing = await w.inProcess({ role: "Reviewer", provider: "nonexistent" });
+  assert.equal(missing.exitCode, 0);
+  const blocked = missing.route;
   assert.equal(blocked.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
   assert.equal(blocked.blockedReason, "bootstrap_provider_unavailable");
   assert.match(blocked.remedy, /--provider/);
@@ -364,4 +375,553 @@ test("incomplete task authorship never certifies a bootstrap review: coverage an
     // The providers already known to have written stay excluded: incomplete evidence only removes the certification.
     assert.notEqual(answer.route.bootstrap.route?.provider, "claude", JSON.stringify(extra));
   }
+});
+
+// ---- S26 shared source: CLI and service form the same bootstrap from the same local evidence snapshot ----
+const weakRows = () => [row("codex", "w1", 8), row("codex", "w2", 8), row("claude", "w3", 8), row("claude", "w4", 8)];
+const mixedRows = () => [row("codex", "s1", 50), row("codex", "w1", 8), row("claude", "s2", 49), row("claude", "w3", 8)];
+const parityWorlds = () => ({
+  healthy: world(),
+  "codex quota exhausted": world({ eligibility: { codex: { ok: false, cause: "quota_exhausted", reason: "Codex weekly window is limited" }, claude: { ok: true } } }),
+  "claude entitlement unverified": world({ modelEntitlement: { claude: { "beta-1": { status: "unverified", reason: null }, "beta-2": { status: "unverified", reason: null } } } }),
+  "no eligibility evidence": world({ eligibility: {} }),
+  "every candidate below the floor": world({ models: weakRows() }),
+  "a catalog provider outside the team": world({ models: [...world().models, row("cursor", "gamma-1", 50)], eligibility: { codex: { ok: true }, claude: { ok: true }, cursor: { ok: false, cause: "policy_excluded" } } }),
+  "one weak candidate per provider": world({ models: mixedRows(), modelEntitlement: { claude: { s2: { status: "allowed", probedAt: new Date().toISOString() }, w3: { status: "allowed", probedAt: new Date().toISOString() } } } })
+});
+const seatsOf = answer => (answer.bootstrap?.team ?? []).map(seat => `${seat.role}:${seat.provider}/${seat.modelId}`);
+const comparable = answer => ({
+  decision: answer.decision, blockedReason: answer.blockedReason ?? null, remedy: answer.remedy ?? null, provider: answer.provider, seats: seatsOf(answer),
+  excluded: answer.bootstrap.excluded, withheld: answer.bootstrap.withheld, reviewer: answer.bootstrap.reviewer,
+  route: answer.bootstrap.route ? { decision: answer.bootstrap.route.decision, provider: answer.bootstrap.route.provider, model: answer.bootstrap.route.model?.modelId ?? null } : null
+});
+const serviceFor = (w, inputs, authorship) => {
+  const svc = createConversationService({ homeDir: w.home, resolveRoot: async () => w.repo, readProjectStrategy: async () => null, listRunRecords: async () => [],
+    readUsageSamples: async () => [], now: () => Date.now(), teamProviders: inputs.teamProviders, ...(authorship ? { readTaskAuthorship: authorship } : {}) });
+  svc.snapshot = async () => ({ modelIntelligence: intelligenceOf(inputs) });
+  return svc;
+};
+
+test("CLI and service form the same bootstrap composition, eligibility and block reasons from an equivalent snapshot", async t => {
+  const w = await cliWorld(t);
+  for (const [name, inputs] of Object.entries(parityWorlds())) {
+    await w.cache(inputs);
+    for (const role of ["Builder", "Test Repro Runner", "Reviewer"]) {
+      const cli = (await w.inProcess({ role })).route;
+      const service = await serviceFor(w, inputs).routeProjectExecution(role, w.repo, {});
+      assert.deepEqual(comparable(service), comparable(cli), `${name} / ${role}`);
+    }
+  }
+});
+
+test("CLI and service agree on a Reviewer's per-task independence for the same effective authors", async t => {
+  const w = await cliWorld(t);
+  const inputs = world();
+  await w.cache(inputs);
+  for (const excluded of [["claude"], ["codex"], ["claude", "codex"]]) {
+    const authorship = async () => ({ taskIdStatus: "linked", excludedProviders: excluded, unknownProviderWriters: 0, coverage: "window", relatedAnomalies: [] });
+    const cli = (await w.inProcess({ role: "Reviewer", taskId: "task-1" }, { readTaskAuthorship: authorship })).route;
+    const service = await serviceFor(w, inputs, authorship).routeProjectExecution("Reviewer", w.repo, { taskId: "task-1" });
+    assert.deepEqual(comparable(service), comparable(cli), excluded.join("+"));
+  }
+});
+
+test("a seat the selector could only fill below the role's absolute floor is withheld, never presented as executable", () => {
+  const all = route("Builder", { models: weakRows() });
+  assert.equal(all.blockedReason, "bootstrap_no_eligible_builder");
+  assert.deepEqual(all.bootstrap.team, []);
+  assert.ok(all.bootstrap.withheld.every(seat => seat.reason === "below_role_floor" && seat.provider && seat.modelId));
+  assert.ok(all.bootstrap.withheld.some(seat => seat.role === "Builder"));
+  assert.equal(all.bootstrap.route?.provider ?? null, null);
+  const partial = route("Test Repro Runner", { models: [row("codex", "s1", 50), row("codex", "w1", 8)], teamProviders: ["codex"], eligibility: { codex: { ok: true } }, modelEntitlement: {} });
+  assert.ok(partial.bootstrap.team.some(seat => seat.role === "Builder" && seat.modelId === "s1"));
+  for (const seat of partial.bootstrap.team) assert.ok(!partial.bootstrap.withheld.some(held => held.role === seat.role));
+  const runner = partial.bootstrap.team.find(seat => seat.role === "Test Repro Runner");
+  if (runner) assert.notEqual(runner.modelId, "w1", "the Test Runner seat took a below-floor model");
+});
+
+test("access exclusions name their real cause: quota, policy, unverified entitlement and absent evidence are never one generic reason", () => {
+  const reasons = overrides => Object.fromEntries(route("Builder", overrides).bootstrap.excluded.map(item => [`${item.provider}/${item.modelId}`, item.reason]));
+  const quota = reasons({ eligibility: { codex: { ok: false, cause: "quota_exhausted" }, claude: { ok: true } } });
+  assert.equal(quota["codex/alpha-1"], "provider_quota_exhausted");
+  const policy = reasons({ eligibility: { codex: { ok: false, cause: "policy_excluded" }, claude: { ok: true } } });
+  assert.equal(policy["codex/alpha-1"], "provider_not_automatic");
+  const none = reasons({ eligibility: { claude: { ok: true } } });
+  assert.equal(none["codex/alpha-1"], "provider_access_unverified");
+  const unverified = reasons({ modelEntitlement: { claude: { "beta-1": { status: "unverified" } } } });
+  assert.equal(unverified["claude/beta-1"], "entitlement_unverified");
+  assert.equal(unverified["claude/beta-2"], "entitlement_unverified", "an absent Claude entry is no access evidence");
+  const denied = reasons({ modelEntitlement: { claude: { "beta-1": { status: "denied", probedAt: new Date().toISOString() }, "beta-2": { status: "allowed", probedAt: new Date().toISOString() } } } });
+  assert.equal(denied["claude/beta-1"], "entitlement_denied");
+  assert.equal(denied["claude/beta-2"], undefined);
+  assert.equal(route("Builder", { modelEntitlement: {} }).bootstrap.excluded.some(item => item.provider === "codex"), false, "a non-Claude adapter needs no entitlement entry");
+});
+
+test("a role that does not exist is an explicit error with exit 1 on the bootstrap route, like a configured project", async t => {
+  const w = await cliWorld(t);
+  await w.cache();
+  const before = await treeDigest(w.home);
+  const out = await w.inProcess({ role: "Nonexistent" });
+  assert.equal(out.exitCode, 1);
+  assert.equal(out.route.decision, "ERROR");
+  assert.equal(out.route.code, "unknown_role");
+  assert.equal(await treeDigest(w.home), before);
+  assert.equal((await w.inProcess({ role: "Builder" })).exitCode, 0);
+});
+
+// ---- S26 --local-only: persisted evidence only, no provider CLI, no write, never historical quota as current availability ----
+const PRELOAD = resolve("test/helpers/side-effect-preload.mjs");
+const freshCache = (w, overrides = {}, inputs = world()) => writeRoutingInputCache(w.home, w.repo, { generatedAt: Date.now(), models: inputs.models, unscoredModels: [], eligibility: inputs.eligibility,
+  modelEntitlement: inputs.modelEntitlement, providerCapacity: inputs.providerCapacity, registry: [], roles: {}, ...overrides });
+/** Runs the real CLI with the preload: returns the parsed answer, the exit code and every recorded launch or write. */
+async function localOnlyCli(w, ...args) {
+  const sideEffects = join(w.home, "..", `side-effects-${Math.random().toString(36).slice(2)}.log`);
+  await writeFile(sideEffects, "");
+  const env = { ...process.env, HOME: w.home, HARNESS_HOME: w.home, PATH: "/nonexistent", KAIRO_SIDE_EFFECT_LOG: sideEffects };
+  for (const key of ["KAIRO_HOST", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDECODE", "OPENCODE_CLIENT"]) delete env[key];
+  const out = spawnSync(process.execPath, ["--import", PRELOAD, resolve("bin/kairo.js"), "team", "route", "--cwd", w.repo, "--json", ...args], { env, encoding: "utf8" });
+  const recorded = (await readFile(sideEffects, "utf8")).split("\n").filter(Boolean);
+  let answer = null;
+  try { answer = JSON.parse(out.stdout); } catch { /* reported through stdout below */ }
+  return { exitCode: out.status, answer, stdout: out.stdout, stderr: out.stderr, recorded };
+}
+
+test("--local-only on a fresh repository: zero launches, zero writes, an explainable bootstrap_evidence_stale block with remedy and exit 0", async t => {
+  const w = await cliWorld(t);
+  const before = await treeDigest(w.home);
+  for (const role of ["Builder", "Test Repro Runner", "Reviewer"]) {
+    const out = await localOnlyCli(w, "--role", role, "--local-only");
+    assert.deepEqual(out.recorded, [], `${role}: ${out.recorded.join(" | ")}`);
+    assert.equal(out.exitCode, 0, out.stderr);
+    assert.equal(out.stderr, "");
+    assert.equal(out.answer.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
+    assert.equal(out.answer.blockedReason, "bootstrap_evidence_stale");
+    assert.match(out.answer.remedy, /kairo team analyze/);
+    assert.match(out.answer.remedy, /never refreshes providers/);
+    assert.equal(out.answer.provider, null);
+    assert.deepEqual(out.answer.bootstrap.team, [], "a Builder was fabricated without current evidence");
+    assert.equal(out.answer.bootstrap.launchPermitted, false);
+    assert.deepEqual(out.answer.bootstrap.evidence, { mode: "local-only", source: "routing-input-cache", ttlMs: 30 * 60000, state: "missing", generatedAt: null, ageMs: null });
+  }
+  assert.equal(await treeDigest(w.home), before);
+  assert.deepEqual(await readdir(w.home), []);
+});
+
+test("--local-only with fresh persisted inputs forms the provisional team: zero launches, zero writes, never launchable", async t => {
+  const w = await cliWorld(t);
+  await freshCache(w);
+  const before = await treeDigest(w.home);
+  const out = await localOnlyCli(w, "--role", "Builder", "--local-only");
+  assert.deepEqual(out.recorded, [], out.recorded.join(" | "));
+  assert.equal(out.exitCode, 0, out.stderr);
+  assert.equal(out.answer.blockedReason, "bootstrap_provisional");
+  assert.deepEqual(out.answer.bootstrap.team.map(seat => seat.role), BOOTSTRAP_ROLES);
+  assert.equal(out.answer.bootstrap.route.decision, PROJECT_ROUTE_DECISION.ROUTED);
+  assert.equal(out.answer.bootstrap.launchPermitted, false);
+  assert.equal(out.answer.provider, null);
+  assert.equal(out.answer.bootstrap.evidence.state, "fresh");
+  assert.equal(await treeDigest(w.home), before);
+});
+
+test("--local-only never presents old, future, incomplete or foreign-schema persisted inputs as current availability", async t => {
+  const w = await cliWorld(t);
+  for (const [name, overrides, state] of [
+    ["31 minutes old", { generatedAt: Date.now() - 31 * 60000 }, "stale"],
+    ["a day old", { generatedAt: Date.now() - 86400000 }, "stale"],
+    ["generated in the future", { generatedAt: Date.now() + 3600000 }, "invalid"],
+    ["without eligibility", { eligibility: undefined }, "invalid"],
+    ["without quota capacity", { providerCapacity: undefined }, "invalid"],
+    ["foreign schema", { schema: "kairo.routing-input-cache/v1" }, "invalid"]
+  ]) {
+    await freshCache(w, overrides);
+    if (overrides.schema) { const path = (await readdir(w.home, { recursive: true })).find(name => name.endsWith("routing-input-cache.json")); const file = join(w.home, path); await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), schema: overrides.schema })); }
+    const out = await localOnlyCli(w, "--role", "Builder", "--local-only");
+    assert.deepEqual(out.recorded, [], name);
+    assert.equal(out.exitCode, 0, name);
+    assert.equal(out.answer.blockedReason, "bootstrap_evidence_stale", name);
+    assert.deepEqual(out.answer.bootstrap.team, [], name);
+    assert.equal(out.answer.bootstrap.evidence.state, state, name);
+    assert.equal(out.answer.provider, null, name);
+  }
+});
+
+test("CLI --local-only and the service form the same bootstrap from exactly the same persisted evidence", async t => {
+  const w = await cliWorld(t);
+  for (const [name, inputs] of Object.entries(parityWorlds())) {
+    await freshCache(w, {}, inputs);
+    const local = await readLocalBootstrapEvidence({ homeDir: w.home, projectRoot: w.repo });
+    assert.equal(local.evidence.state, "fresh", name);
+    const svc = serviceFor(w, inputs);
+    svc.snapshot = async () => ({ modelIntelligence: local.intelligence });
+    for (const role of ["Builder", "Test Repro Runner", "Reviewer"]) {
+      const cli = (await w.inProcess({ role, localOnly: true })).route;
+      const service = await svc.routeProjectExecution(role, w.repo, {});
+      assert.deepEqual(comparable(service), comparable(cli), `${name} / ${role}`);
+    }
+  }
+});
+
+test("--local-only keeps the aptitude floor, the access causes and the identity rules of the shared bootstrap", async t => {
+  const w = await cliWorld(t);
+  await freshCache(w, {}, world({ models: weakRows() }));
+  const weak = (await w.inProcess({ role: "Builder", localOnly: true })).route;
+  assert.equal(weak.blockedReason, "bootstrap_no_eligible_builder");
+  assert.deepEqual(weak.bootstrap.team, []);
+  assert.ok(weak.bootstrap.withheld.length > 0 && weak.bootstrap.withheld.every(seat => seat.reason === "below_role_floor"));
+  const gated = world({ eligibility: { codex: { ok: false, cause: "quota_exhausted" }, claude: { ok: true } }, modelEntitlement: { claude: { "beta-1": { status: "denied", probedAt: new Date().toISOString() } } } });
+  await freshCache(w, {}, gated);
+  const reasons = (await w.inProcess({ role: "Builder", localOnly: true })).route.bootstrap.excluded;
+  const byModel = Object.fromEntries(reasons.map(item => [`${item.provider}/${item.modelId}`, item.reason]));
+  assert.equal(byModel["codex/alpha-1"], "provider_quota_exhausted");
+  assert.equal(byModel["claude/beta-1"], "entitlement_denied");
+  assert.equal(byModel["claude/beta-2"], "entitlement_unverified", "an absent Claude entry is no access evidence");
+});
+
+test("--local-only counts the roles a task already holds per model, exactly like the service, and never seats a third role on one model", async t => {
+  const w = await cliWorld(t);
+  const inputs = world();
+  await freshCache(w, {}, inputs);
+  const free = (await w.inProcess({ role: "Builder", localOnly: true })).route.bootstrap.route;
+  assert.equal(free.decision, PROJECT_ROUTE_DECISION.ROUTED);
+  const held = { adapterId: free.provider, modelId: free.model.modelId };
+  const rows = ["Reviewer", "Test Repro Runner"].map((role, index) => JSON.stringify({ source: "launch", taskIdStatus: "linked", taskId: "task-1", role, ...held, at: new Date().toISOString(), executionId: `exec-${index}` }));
+  await mkdir(join(launchLedgerPath(w.home, w.repo), ".."), { recursive: true });
+  await writeFile(launchLedgerPath(w.home, w.repo), `${rows.join("\n")}\n`);
+  const local = await readLocalBootstrapEvidence({ homeDir: w.home, projectRoot: w.repo });
+  const svc = serviceFor(w, inputs);
+  svc.snapshot = async () => ({ modelIntelligence: local.intelligence });
+  const cli = (await w.inProcess({ role: "Builder", taskId: "task-1", localOnly: true })).route;
+  const service = await svc.routeProjectExecution("Builder", w.repo, { taskId: "task-1" });
+  assert.deepEqual(comparable(service), comparable(cli));
+  assert.ok(cli.bootstrap.route.decision !== PROJECT_ROUTE_DECISION.ROUTED || cli.bootstrap.route.model.modelId !== held.modelId, "a third role landed on a full model");
+  const withoutTask = (await w.inProcess({ role: "Builder", localOnly: true })).route.bootstrap.route;
+  assert.equal(withoutTask.model.modelId, held.modelId, "occupancy must come from the task, not leak into a taskless route");
+});
+
+test("--local-only exit codes: unknown role, missing role, unsupported combinations and a missing repository are errors with exit 1; a stale block is exit 0", async t => {
+  const w = await cliWorld(t);
+  await freshCache(w);
+  const before = await treeDigest(w.home);
+  const unknown = await localOnlyCli(w, "--role", "Nonexistent", "--local-only");
+  assert.equal(unknown.exitCode, 1);
+  assert.equal(unknown.answer.code, "unknown_role");
+  const missing = await localOnlyCli(w, "--local-only");
+  assert.equal(missing.exitCode, 1);
+  assert.equal(missing.answer.code, "missing_role");
+  for (const extra of [["--refresh"], ["--launch-protocol", "1"]]) {
+    const out = await localOnlyCli(w, "--role", "Builder", "--local-only", ...extra);
+    assert.equal(out.exitCode, 1, extra.join(" "));
+    assert.equal(out.answer.code, "local_only_unsupported", extra.join(" "));
+    assert.deepEqual(out.recorded, [], extra.join(" "));
+  }
+  assert.equal((await localOnlyCli(w, "--role", "Builder", "--local-only")).exitCode, 0);
+  assert.equal(await treeDigest(w.home), before);
+});
+
+test("a directory without Git is the specific not_a_git_repository error, with no Architect reference, in every mode and with exit 1", async t => {
+  const base = await mkdtemp(join(tmpdir(), "kairo-nogit-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const home = join(base, "home"), plain = join(base, "plain");
+  await mkdir(home);
+  await mkdir(plain);
+  for (const extra of [["--local-only"], []]) {
+    const lines = [], saved = process.exitCode;
+    process.exitCode = 0;
+    try {
+      await runTeamRouteCli({ cwd: plain, json: true, role: "Builder", localOnly: extra.length > 0 }, { homeDir: home, env: {}, log: line => lines.push(line) });
+      assert.equal(process.exitCode, 1, extra.join(" "));
+    } finally { process.exitCode = saved; }
+    const answer = JSON.parse(lines[0]);
+    assert.equal(answer.decision, "ERROR");
+    assert.equal(answer.code, "not_a_git_repository");
+    assert.match(answer.message, /No Git repository found/);
+    assert.match(answer.message, /git init/);
+    assert.doesNotMatch(answer.message, /Architect/);
+  }
+  assert.deepEqual(await readdir(home), []);
+  const w = await cliWorld(t);
+  const nested = join(w.repo, "deep", "dir");
+  await mkdir(nested, { recursive: true });
+  const inside = await localOnlyCli({ ...w, repo: nested }, "--role", "Builder", "--local-only");
+  assert.equal(inside.exitCode, 0, inside.stderr);
+  assert.equal(inside.answer.blockedReason, "bootstrap_evidence_stale", "a subdirectory resolves to its repository root without a git process");
+  assert.deepEqual(inside.recorded, []);
+});
+
+test("--local-only leaves configured projects exactly as they are: same answer with and without the flag, still no launch or write", async t => {
+  const w = await cliWorld(t);
+  const model = { adapterId: "codex", modelId: "alpha-1", accessMode: "automatic" };
+  for (const strategy of [{ status: "suggested", profileFingerprint: "fp", projectTeam: [{ role: "Builder", model, assignmentSource: "recommended" }] },
+    { status: "active", approvedAt: "2026-10-22T10:00:00Z", profileFingerprint: "fp", projectTeam: [{ role: "Builder", model, assignmentSource: "recommended" }] }]) {
+    await writeProjectStrategy(w.home, w.repo, strategy);
+    const plain = await w.inProcess({ role: "Builder" });
+    const local = await w.inProcess({ role: "Builder", localOnly: true });
+    assert.deepEqual(local, plain, strategy.status);
+    assert.equal("bootstrap" in local.route, false, strategy.status);
+    const before = await treeDigest(w.home);
+    const spawned = await localOnlyCli(w, "--role", "Builder", "--local-only");
+    assert.deepEqual(spawned.recorded, [], `${strategy.status}: ${spawned.recorded.join(" | ")}`);
+    assert.equal(await treeDigest(w.home), before, strategy.status);
+  }
+});
+
+test("plain team route and --local-only read the same persisted evidence: only the mode label differs", async t => {
+  const w = await cliWorld(t);
+  await freshCache(w);
+  const plain = (await w.inProcess({ role: "Builder" })).route;
+  const local = (await w.inProcess({ role: "Builder", localOnly: true })).route;
+  assert.equal(plain.bootstrap.evidence.mode, "persisted-cache");
+  assert.equal(local.bootstrap.evidence.mode, "local-only");
+  const strip = route => ({ ...route, bootstrap: { ...route.bootstrap, evidence: { ...route.bootstrap.evidence, mode: null, ageMs: null } } });
+  assert.deepEqual(strip(plain), strip(local));
+});
+
+// ---- T81 verifier blockers (independent review 2026-11-21): one regression per confirmed defect ----
+import { accessExclusionReason } from "../src/global/team/project-router.js";
+import { findLocalProjectRoot } from "../src/global/team/default-team-bootstrap.js";
+import { realpath } from "node:fs/promises";
+
+test("V1 roles inherited from Object.prototype are unknown_role with exit 1, in both modes, and never a bootstrap block", async t => {
+  const w = await cliWorld(t);
+  await w.cache();
+  for (const role of ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf"]) for (const localOnly of [false, true]) {
+    const out = await w.inProcess({ role, localOnly });
+    assert.equal(out.exitCode, 1, `${role} localOnly=${localOnly}`);
+    assert.equal(out.route.code, "unknown_role", `${role} localOnly=${localOnly}`);
+  }
+});
+
+test("V2 a .git marker must point at a real repository: dangling gitdir files and empty .git directories are not repositories, a real linked worktree is", async t => {
+  const base = await mkdtemp(join(tmpdir(), "kairo-gitmarker-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const real = join(base, "real");
+  execFileSync("git", ["init", "-q", real]);
+  const dangling = join(base, "dangling"), hollow = join(base, "hollow");
+  for (const dir of [dangling, hollow]) await mkdir(dir);
+  await writeFile(join(dangling, ".git"), "gitdir: /nonexistent/deleted\n");
+  await mkdir(join(hollow, ".git"));
+  execFileSync("git", ["-C", real, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]);
+  execFileSync("git", ["-C", real, "worktree", "add", "-q", "-b", "wt", join(base, "wt")]);
+  await assert.rejects(findLocalProjectRoot(dangling), error => error.code === "not_a_git_repository");
+  await assert.rejects(findLocalProjectRoot(hollow), error => error.code === "not_a_git_repository");
+  assert.equal(await findLocalProjectRoot(real), await realpath(real));
+  assert.equal(await findLocalProjectRoot(join(base, "wt")), await realpath(join(base, "wt")), "a linked worktree is a repository");
+  const home = join(base, "home");
+  await mkdir(home);
+  const lines = [], saved = process.exitCode;
+  process.exitCode = 0;
+  try { await runTeamRouteCli({ cwd: dangling, json: true, role: "Builder", localOnly: true }, { homeDir: home, env: {}, log: line => lines.push(line) }); assert.equal(process.exitCode, 1); }
+  finally { process.exitCode = saved; }
+  assert.equal(JSON.parse(lines[0]).code, "not_a_git_repository");
+});
+
+test("V3 access causes stay structured: quota_reserve, rate_limited, exhausted, policy and unverified are different reasons", () => {
+  const reason = eligibility => accessExclusionReason({ adapterId: "codex", modelId: "m", accessMode: "automatic" }, eligibility, {});
+  assert.equal(reason({ codex: { ok: false, cause: "quota_reserve", limit: { remainingPercent: 12 } } }), "provider_quota_reserve");
+  assert.equal(reason({ codex: { ok: false, cause: "rate_limited" } }), "provider_rate_limited");
+  assert.equal(reason({ codex: { ok: false, cause: "quota_exhausted" } }), "provider_quota_exhausted");
+  assert.equal(reason({ codex: { ok: false, limit: { remainingPercent: 0 } } }), "provider_quota_exhausted", "a bare limit with no cause keeps the exhausted reading");
+  assert.equal(reason({ codex: { ok: false, cause: "policy_excluded" } }), "provider_not_automatic");
+  assert.equal(reason({ codex: { ok: false, cause: "unavailable_verified" } }), "provider_unavailable");
+  assert.equal(reason({ codex: { ok: false, cause: "access_unknown" } }), "provider_access_unverified");
+  assert.equal(reason({}), "provider_access_unverified");
+});
+
+test("V4 a bootstrap never reads or applies a manual pick: the service and the CLI answer the same and the service writes no picks ledger", async t => {
+  const w = await cliWorld(t);
+  const inputs = world();
+  await w.cache(inputs);
+  const local = await readLocalBootstrapEvidence({ homeDir: w.home, projectRoot: w.repo });
+  // A host agent file naming a non-default model for the Builder agent: a manual pick when the ledger baseline says Kairo did not write it.
+  await mkdir(join(w.home, ".claude", "agents"), { recursive: true });
+  await writeFile(join(w.home, ".claude", "agents", "team-builder.md"), "---\nname: team-builder\nmodel: sonnet\n---\n");
+  const svc = createConversationService({ homeDir: w.home, resolveRoot: async () => w.repo, readProjectStrategy: async () => null, listRunRecords: async () => [], readUsageSamples: async () => [],
+    now: () => Date.now(), teamProviders: inputs.teamProviders });
+  svc.snapshot = async () => ({ modelIntelligence: local.intelligence });
+  for (const role of ["Builder", "Test Repro Runner", "Reviewer"]) {
+    const cli = (await w.inProcess({ role, localOnly: true })).route;
+    assert.deepEqual(comparable(await svc.routeProjectExecution(role, w.repo, {})), comparable(cli), role);
+  }
+  const files = await readdir(w.home, { recursive: true });
+  assert.ok(!files.some(name => /manual-picks/.test(name)), `a provisional route wrote the picks ledger: ${files.filter(name => /manual-picks/.test(name))}`);
+});
+
+test("V5 cached evidence keeps its own date and validity: an expired quota window or entitlement is never read as current availability", async t => {
+  const w = await cliWorld(t);
+  const now = Date.now();
+  const expiredWindow = { kind: "weekly", remainingPercent: 80, resetsAt: Math.floor(now / 1000) - 60, resetsAtIso: new Date(now - 60000).toISOString() };
+  const liveWindow = { kind: "weekly", remainingPercent: 80, resetsAt: Math.floor(now / 1000) + 3600, resetsAtIso: new Date(now + 3600000).toISOString() };
+  const capacity = window => ({ codex: { quotaRemainingPercent: 80, quotaPaceFactor: 1, quotaWindows: [window] }, claude: { quotaRemainingPercent: 80, quotaPaceFactor: 1 } });
+  await freshCache(w, { providerCapacity: capacity(expiredWindow) });
+  const stale = (await w.inProcess({ role: "Builder", localOnly: true })).route;
+  assert.equal(stale.bootstrap.evidence.providers.codex.state, "expired");
+  assert.equal(stale.bootstrap.evidence.providers.codex.observedAt, new Date(stale.bootstrap.evidence.generatedAt).toISOString());
+  assert.ok(stale.bootstrap.excluded.filter(item => item.provider === "codex").every(item => item.reason === "provider_evidence_expired"), JSON.stringify(stale.bootstrap.excluded));
+  assert.ok(!stale.bootstrap.team.some(seat => seat.provider === "codex"), "an expired reading seats nothing");
+  await freshCache(w, { providerCapacity: capacity(liveWindow) });
+  const live = (await w.inProcess({ role: "Builder", localOnly: true })).route;
+  assert.equal(live.bootstrap.evidence.providers.codex.state, "observed");
+  assert.ok(live.bootstrap.team.some(seat => seat.provider === "codex"));
+  assert.equal(live.bootstrap.evidence.availability, "observation_not_current_availability");
+  assert.equal(live.bootstrap.launchPermitted, false);
+  assert.match(live.bootstrap.route.why, /observed .*not a guarantee of current availability/i);
+  const claudeEntitlement = probedAt => ({ claude: Object.fromEntries(["beta-1", "beta-2"].map(id => [id, { status: "allowed", reason: null, probedAt }])) });
+  await freshCache(w, { modelEntitlement: claudeEntitlement(new Date(now - 8 * 86400000).toISOString()), providerCapacity: capacity(liveWindow) });
+  const old = (await w.inProcess({ role: "Builder", localOnly: true })).route;
+  assert.ok(old.bootstrap.excluded.filter(item => item.provider === "claude").every(item => item.reason === "entitlement_unverified"), JSON.stringify(old.bootstrap.excluded));
+  assert.deepEqual(old.bootstrap.evidence.entitlementExpired, ["claude/beta-1", "claude/beta-2"]);
+  await freshCache(w, { modelEntitlement: claudeEntitlement(new Date(now - 3600000).toISOString()), providerCapacity: capacity(liveWindow) });
+  const recent = (await w.inProcess({ role: "Builder", localOnly: true })).route;
+  assert.deepEqual(recent.bootstrap.evidence.entitlementExpired, []);
+  assert.ok(!recent.bootstrap.excluded.some(item => item.provider === "claude"));
+});
+
+test("V6 a catalog-only model from the standard list is never an executable seat, with no reliance on reason text", () => {
+  const standard = JSON.parse(readFileSync(new URL("../src/global/intelligence/standard-team.json", import.meta.url), "utf8"));
+  const listed = standard.roles.Builder.find(entry => entry.adapterId === "codex");
+  const catalogOnly = { adapterId: listed.adapterId, modelId: listed.modelId, displayName: listed.modelId, accessMode: "automatic", evidenceStatus: "unscored", intelligenceIndex: null };
+  const result = route("Builder", { models: [catalogOnly], teamProviders: [listed.adapterId], eligibility: { [listed.adapterId]: { ok: true } }, modelEntitlement: {} });
+  assert.deepEqual(result.bootstrap.team, [], "a catalog name is not an aptitude");
+  assert.equal(result.blockedReason, "bootstrap_no_eligible_builder");
+  assert.equal(result.bootstrap.route?.provider ?? null, null);
+});
+
+test("V7 plain team route is not a refresh: it reads the persisted cache like the baseline, launches no provider CLI and writes nothing", async t => {
+  const w = await cliWorld(t);
+  const spawned = async (...args) => {
+    const log = join(w.home, "..", `plain-${Math.random().toString(36).slice(2)}.log`);
+    await writeFile(log, "");
+    const env = { ...process.env, HOME: w.home, HARNESS_HOME: w.home, KAIRO_SIDE_EFFECT_LOG: log, PATH: join(w.home, "..", "bin"), KAIRO_SIDE_EFFECT_ALLOW: "git" };
+    for (const key of ["KAIRO_HOST", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDECODE", "OPENCODE_CLIENT"]) delete env[key];
+    const out = spawnSync(process.execPath, ["--import", PRELOAD, resolve("bin/kairo.js"), "team", "route", "--cwd", w.repo, "--json", ...args], { env, encoding: "utf8" });
+    return { out, recorded: (await readFile(log, "utf8")).split("\n").filter(Boolean), answer: JSON.parse(out.stdout) };
+  };
+  const gitOnly = lines => lines.filter(line => !/^spawn-allowed \w+ git rev-parse/.test(line));
+  const before = await treeDigest(w.home);
+  const none = await spawned("--role", "Builder");
+  assert.equal(none.out.status, 0, none.out.stderr);
+  assert.equal(none.answer.blockedReason, "bootstrap_evidence_stale", "a repository with no persisted inputs is blocked, never probed");
+  assert.equal(await treeDigest(w.home), before, "a plain route on a fresh repository wrote nothing");
+  assert.deepEqual(gitOnly(none.recorded), [], none.recorded.join(" | "));
+  await freshCache(w);
+  const afterCache = await treeDigest(w.home);
+  const cached = await spawned("--role", "Builder");
+  assert.equal(cached.answer.blockedReason, "bootstrap_provisional");
+  assert.deepEqual(gitOnly(cached.recorded), [], cached.recorded.join(" | "));
+  assert.equal(cached.answer.bootstrap.evidence.source, "routing-input-cache");
+  assert.equal(await treeDigest(w.home), afterCache, "the plain route wrote nothing");
+  assert.ok(!(await readdir(w.home, { recursive: true })).some(name => /codex-models-last-good|usage-samples/.test(name)), "no provider-owned store is written");
+});
+
+test("V8 a provider with no candidate rows is reported as unlisted (access not verified), never as allowed and never as quota exhausted", () => {
+  const result = route("Builder", { models: world().models.filter(model => model.adapterId === "codex") });
+  assert.deepEqual(result.bootstrap.unlisted.map(item => item.provider), ["claude"]);
+  assert.match(result.bootstrap.unlisted[0].reason, /no candidate models are listed/);
+  assert.ok(!result.bootstrap.excluded.some(item => item.provider === "claude"), "an unlisted provider has no excluded rows");
+  assert.deepEqual(route("Builder").bootstrap.unlisted, [], "a provider with candidates is not unlisted");
+});
+
+// Second and final T81 correction batch: public routes must not renew the evidence they read.
+test("C1 fresh cache never renews missing, invalid, future or expired entitlement evidence", async t => {
+  const w = await cliWorld(t);
+  const now = Date.now();
+  for (const probedAt of [undefined, "invalid", new Date(now + 3600000).toISOString(), new Date(now - 8 * 86400000).toISOString()]) {
+    const modelEntitlement = { claude: Object.fromEntries(["beta-1", "beta-2"].map(id => [id, { status: "allowed", probedAt }])) };
+    await freshCache(w, { modelEntitlement });
+    const before = await treeDigest(w.home);
+    const out = await localOnlyCli(w, "--role", "Builder", "--local-only");
+    assert.equal(out.exitCode, 0, out.stderr);
+    assert.equal(out.stderr, "");
+    assert.deepEqual(out.recorded, []);
+    assert.equal(await treeDigest(w.home), before);
+    assert.ok(!out.answer.bootstrap.team.some(seat => seat.provider === "claude"), String(probedAt));
+    assert.deepEqual(out.answer.bootstrap.evidence.entitlementExpired, ["claude/beta-1", "claude/beta-2"]);
+  }
+  await freshCache(w, { modelEntitlement: { claude: Object.fromEntries(["beta-1", "beta-2"].map(id => [id, { status: "allowed", probedAt: new Date(now).toISOString() }])) } });
+  const before = await treeDigest(w.home);
+  const out = await localOnlyCli(w, "--role", "Builder", "--local-only");
+  assert.equal(out.exitCode, 0, out.stderr);
+  assert.equal(out.stderr, "");
+  assert.ok(out.answer.bootstrap.team.some(seat => seat.provider === "claude"));
+  assert.equal(await treeDigest(w.home), before);
+});
+
+test("C2 OpenCode Go ISO resetsAt with null resetsAtIso expires independently of cache age", async t => {
+  const w = await cliWorld(t);
+  const now = Date.now();
+  const models = [row("opencode-go", "go-model", 50), ...world().models];
+  for (const [delta, state] of [[-60000, "expired"], [3600000, "observed"]]) {
+    await freshCache(w, { models, eligibility: { ...world().eligibility, "opencode-go": { ok: true } },
+      providerCapacity: { ...world().providerCapacity, "opencode-go": { quotaRemainingPercent: 80,
+        quotaWindows: [{ kind: "weekly", remainingPercent: 80, resetsAt: new Date(now + delta).toISOString(), resetsAtIso: null }] } } });
+    const before = await treeDigest(w.home);
+    const out = await localOnlyCli(w, "--role", "Builder", "--local-only");
+    assert.equal(out.exitCode, 0, out.stderr);
+    assert.equal(out.stderr, "");
+    assert.deepEqual(out.recorded, []);
+    assert.equal(out.answer.bootstrap.evidence.providers["opencode-go"].state, state);
+    if (state === "expired") assert.ok(!out.answer.bootstrap.team.some(seat => seat.provider === "opencode-go"));
+    assert.equal(await treeDigest(w.home), before);
+  }
+});
+
+test("C3 cached unscored identities share canonical access modes with the service", async t => {
+  const w = await cliWorld(t);
+  const unscoredModels = [{ adapterId: "codex", modelId: "unscored-codex" }, { adapterId: "codex", modelId: "manual-codex", accessMode: "manual" }];
+  const inputs = world();
+  await freshCache(w, { unscoredModels });
+  const before = await treeDigest(w.home);
+  const cli = await localOnlyCli(w, "--role", "Builder", "--local-only");
+  const svc = serviceFor(w, inputs);
+  svc.snapshot = async () => ({ modelIntelligence: { ...intelligenceOf(inputs), unscoredModels: unscoredModels.map(model => ({ accessMode: "automatic", ...model })) } });
+  const service = await svc.routeProjectExecution("Builder", w.repo, {});
+  assert.equal(cli.exitCode, 0, cli.stderr);
+  assert.equal(cli.stderr, "");
+  assert.deepEqual(comparable(cli.answer), comparable(service));
+  assert.ok(!cli.answer.bootstrap.excluded.some(item => item.modelId === "unscored-codex" && item.reason === "not_automatic"));
+  assert.equal(cli.answer.bootstrap.excluded.find(item => item.modelId === "manual-codex").reason, "not_automatic");
+  assert.ok(!cli.answer.bootstrap.team.some(seat => seat.modelId === "unscored-codex"));
+  assert.deepEqual(cli.recorded, []);
+  assert.equal(await treeDigest(w.home), before);
+});
+
+test("C4 refresh outside Git preserves baseline route_failed bytes and never refreshes providers", async t => {
+  const w = await cliWorld(t);
+  const plain = join(w.home, "..", "plain");
+  await mkdir(plain);
+  const message = `Architect requires a Git repository: ${await realpath(plain)}`;
+  for (const json of [true, false]) {
+    const before = await treeDigest(w.home);
+    const out = spawnSync(process.execPath, [resolve("bin/kairo.js"), "team", "route", "--cwd", plain, "--refresh", ...(json ? ["--json"] : [])],
+      { env: { ...process.env, HOME: w.home, HARNESS_HOME: w.home, PATH: join(w.home, "..", "bin") }, encoding: "utf8" });
+    assert.equal(out.status, 1, out.stderr);
+    assert.equal(out.stderr, "");
+    assert.equal(out.stdout, (json ? JSON.stringify({ decision: "ERROR", code: "route_failed", message }) : message) + "\n");
+    assert.equal(await treeDigest(w.home), before);
+  }
+});
+
+test("B5 non-bootstrap routes outside Git preserve baseline route_failed bytes", async t => {
+  const w = await cliWorld(t);
+  const plain = join(w.home, "..", "plain");
+  await mkdir(plain);
+  const message = `Architect requires a Git repository: ${await realpath(plain)}`;
+  for (const args of [["--launch-protocol", "1", "--role", "Builder"], ["--agent", "Builder"]]) {
+    await t.test(args.join(" "), () => {
+      const out = w.cli("--cwd", plain, ...args);
+      assert.equal(out.status, 1, out.stderr);
+      assert.equal(out.stderr, "");
+      assert.equal(out.stdout, JSON.stringify({ decision: "ERROR", code: "route_failed", message }) + "\n");
+    });
+  }
+});
+
+test("B5 plain role route outside Git keeps the bootstrap-specific error bytes", async t => {
+  const w = await cliWorld(t);
+  const plain = join(w.home, "..", "plain");
+  await mkdir(plain);
+  const out = w.cli("--cwd", plain, "--role", "Builder");
+  assert.equal(out.status, 1, out.stderr);
+  assert.equal(out.stderr, "");
+  assert.equal(JSON.parse(out.stdout).code, "not_a_git_repository");
 });

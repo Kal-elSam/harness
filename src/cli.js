@@ -1105,6 +1105,7 @@ export function parseArgs(argv) {
     else if (command === "team" && ["record-launch", "record-outcome", "verdict"].includes(options.teamAction) && (arg === "--execution-id" || arg.startsWith("--execution-id="))) {
       options.executionId = arg === "--execution-id" ? (args[index + 1] && !args[index + 1].startsWith("--") ? args[++index] : "") : arg.slice("--execution-id=".length);
     }
+    else if (command === "team" && [undefined, "route"].includes(options.teamAction) && arg === "--local-only") options.localOnly = true;
     else if (command === "team" && [undefined, "route"].includes(options.teamAction) && (arg === "--admission-contract" || arg.startsWith("--admission-contract="))) {
       options.admissionContract = arg === "--admission-contract" ? (args[index + 1] && !args[index + 1].startsWith("--") ? args[++index] : "") : arg.slice("--admission-contract=".length);
     }

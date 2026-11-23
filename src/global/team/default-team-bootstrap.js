@@ -1,7 +1,10 @@
+import { buildCompleteCandidateCatalog } from "../intelligence/model-candidate-catalog.js";
 import { buildAiTeam } from "../intelligence/model-intelligence.js";
 import { currentRegistry, roleIdsOnRead, withRoleCatalog } from "../intelligence/role-registry.js";
 import { isCreditBillingId } from "../catalog/hint-policy.js";
 import { readTaskAuthorship } from "./task-authorship.js";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 
 /**
  * S26: the provisional Default Team for a repository without a project strategy.
@@ -15,9 +18,86 @@ export const BOOTSTRAP_RESPONSIBILITIES = Object.freeze(["Builder", "Test Runner
 export const BOOTSTRAP_NO_BUILDER = "bootstrap_no_eligible_builder";
 export const BOOTSTRAP_PROVISIONAL = "bootstrap_provisional";
 export const BOOTSTRAP_PROVIDER_UNAVAILABLE = "bootstrap_provider_unavailable";
+export const BOOTSTRAP_EVIDENCE_STALE = "bootstrap_evidence_stale";
+export const BOOTSTRAP_EVIDENCE_STALE_REMEDY = "team route reads only the persisted routing inputs of this repository and none is current (live provider access and quota are never reconstructed from history, and a plain route never refreshes providers): they are written when a project team is approved or refreshed, so run kairo team analyze to draft and approve a project team; an explicit live read (kairo team route --refresh needs an approved team, kairo team verify-access --refresh) launches provider CLIs and needs your authorization.";
+export const NOT_A_GIT_REPOSITORY = "not_a_git_repository";
 export const BOOTSTRAP_NO_BUILDER_REMEDY = "No provisional Builder can be formed from fresh routing inputs: verify provider access (kairo team verify-access --refresh), then run kairo team analyze to draft and approve a project team.";
+export const BOOTSTRAP_BELOW_FLOOR_REMEDY = "No candidate with usable access meets the Builder quality floor: refresh the local catalog and capability evidence (kairo team verify-access --refresh), then run kairo team analyze to draft and approve a project team.";
 export const BOOTSTRAP_CONFIRM_REMEDY = "Review this provisional team and approve a project team with kairo team analyze before delegating; the bootstrap is not an approved strategy and launches nothing.";
 export const REVIEWER_HUMAN_APPROVAL_REASON = "No qualified independent Reviewer is certified for this task: the review needs human approval, never a certified automatic review.";
+
+/**
+ * The Git project root of `cwd` by walking up to the nearest `.git` (directory or linked-worktree file), with filesystem reads only: no git
+ * process runs, so `--local-only` stays free of any CLI invocation. No repository is the specific error below, never an Architect message.
+ */
+export async function findLocalProjectRoot(cwd) {
+  const requested = await realpath(resolve(cwd ?? process.cwd()));
+  for (let dir = requested; ; dir = dirname(dir)) {
+    const marker = await lstat(resolve(dir, ".git")).catch(() => null);
+    if (marker) {
+      // A marker counts only when it leads to a real, readable repository: a `.git` directory with a HEAD, or a linked-worktree
+      // file naming an existing gitdir with a HEAD. A dangling or hollow marker is the specific error (git itself refuses it).
+      if (await isRealGitDir(marker.isDirectory() ? resolve(dir, ".git") : await gitdirOf(resolve(dir, ".git"), dir))) return dir;
+      throw notAGitRepository(requested);
+    }
+    if (dirname(dir) === dir) throw notAGitRepository(requested);
+  }
+}
+async function gitdirOf(file, dir) {
+  try {
+    const match = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(file, "utf8"));
+    return match ? resolve(dir, match[1]) : null;
+  } catch { return null; }
+}
+async function isRealGitDir(path) {
+  if (!path) return false;
+  const info = await stat(path).catch(() => null);
+  if (!info?.isDirectory()) return false;
+  return Boolean(await stat(resolve(path, "HEAD")).then(head => head.isFile()).catch(() => false));
+}
+export function notAGitRepository(path) {
+  return Object.assign(new Error(`No Git repository found at or above ${path}: run git init there, or pass --cwd of a Git repository.`), { code: NOT_A_GIT_REPOSITORY });
+}
+/** The legacy shared root resolver names the Architect; a bootstrap-facing caller reports the specific error instead. */
+export function specificGitError(error) {
+  const match = /^Architect requires a Git repository: (.*)$/s.exec(String(error?.message ?? ""));
+  return match ? notAGitRepository(match[1]) : error;
+}
+
+/** Scored evidence plus the explicitly unscored catalog identities: the one candidate list every bootstrap read starts from (CLI and service). */
+export function modelEvidenceCatalog(intelligence = {}) {
+  return [...(intelligence.scoredAll ?? []), ...(intelligence.unscoredModels ?? []).map(model => ({ ...model, evidenceStatus: "unscored" }))];
+}
+
+/** The routing inputs the bootstrap reads from one local model-intelligence snapshot; the same shape for the CLI and the service. */
+export function bootstrapEvidenceInputs(intelligence = {}, teamProviders = null) {
+  const models = modelEvidenceCatalog(intelligence).map(model => {
+    if (model.evidenceStatus !== "unscored" || model.accessMode != null) return model;
+    // Cached catalog identities omit accessMode: restore it through the canonical catalog, never a second provider policy.
+    const [identity] = buildCompleteCandidateCatalog([{ adapterId: model.adapterId, models: [{ id: model.modelId }] }], []);
+    return { ...model, accessMode: identity.accessMode };
+  });
+  return {
+    models: Array.isArray(teamProviders) ? models.filter(model => teamProviders.includes(model.adapterId)) : models,
+    eligibility: intelligence.eligibility ?? {}, modelEntitlement: intelligence.modelEntitlement ?? {},
+    providerCapacity: intelligence.providerCapacity ?? {}, registry: intelligence.registry ?? null
+  };
+}
+
+/**
+ * The single place that turns the local evidence of a repository without a strategy into route arguments. `team route` and the conversation
+ * service both build their bootstrap request here, so an equivalent snapshot gives the same composition, eligibility and block reasons.
+ * Read-only: `intelligence` is a snapshot the caller already read locally (no model call, no refresh), `authors` the effective task authors.
+ */
+export function bootstrapRouteArgs({ role, intelligence, teamProviders, roleCatalog, activeHost, constrainProvider, authors, evidenceError, evidenceStale, evidence, occupancy } = {}) {
+  const known = (authors?.excludedProviders?.length ?? 0) > 0 || (authors?.unknownAuthorWriters ?? 0) > 0;
+  return {
+    role, strategy: null, roleCatalog, teamProviders, ...(activeHost ? { activeHost } : {}), ...bootstrapEvidenceInputs(intelligence ?? {}, teamProviders),
+    ...(constrainProvider ? { constrainProvider } : {}), ...(known ? { excludedProviders: authors.excludedProviders, unknownAuthorWriters: authors.unknownAuthorWriters } : {}),
+    ...(evidenceError ? { evidenceError } : {}), ...(evidenceStale ? { evidenceStale } : {}), ...(evidence ? { bootstrapEvidence: evidence } : {}),
+    ...(occupancy?.assignedRoles?.length ? { assignedRoles: occupancy.assignedRoles, now: occupancy.now } : {})
+  };
+}
 
 /** The roles the bootstrap seats, read from the registry; a role the registry does not mark `defaultTeam` is never seated. */
 export function bootstrapRoles(roleCatalog = null) {
@@ -27,10 +107,11 @@ export function bootstrapRoles(roleCatalog = null) {
 
 /**
  * Seats the minimal roles with the shared selector (same ranking, aptitude floor and hard two-roles-per-model cap as any team).
- * `routable(model)` is the router's own access predicate (automatic, eligible provider, verified entitlement): a candidate that fails
- * it, or whose capability evidence is unscored, never reaches a seat. A credit-billing family needs explicit owner consent and is
+ * `routable(model)` is the router's own access predicate (automatic, eligible provider, verified entitlement). It answers `true`, or the
+ * reason the candidate cannot be routed (a string; any other falsy answer is the generic access reason): a candidate that fails it, or whose
+ * capability evidence is unscored, never reaches a seat. A seat the selector could only fill below the role's absolute floor is withheld. A credit-billing family needs explicit owner consent and is
  * excluded and reported instead.
- * @returns {{ strategy: object|null, team: object[], excluded: object[], blocked: {code: string, remedy: string}|null, roles: string[] }}
+ * @returns {{ strategy: object|null, team: object[], excluded: object[], withheld: object[], unlisted: object[], blocked: {code: string, remedy: string}|null, roles: string[] }}
  */
 export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true } = {}) {
   return withRoleCatalog(roleCatalog, () => {
@@ -38,23 +119,38 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
     const excluded = [];
     const candidates = models.filter(model => {
       if (isCreditBillingId(model.modelId)) { excluded.push({ provider: model.adapterId, modelId: model.modelId, reason: "explicit_consent_required" }); return false; }
-      if (!routable(model)) { excluded.push({ provider: model.adapterId, modelId: model.modelId, reason: "access_unverified_or_not_automatic" }); return false; }
+      const verdict = routable(model);
+      if (verdict !== true && verdict !== undefined) { excluded.push({ provider: model.adapterId, modelId: model.modelId, reason: typeof verdict === "string" ? verdict : "access_unverified_or_not_automatic" }); return false; }
       return true;
     });
     const capabilities = Object.fromEntries(roles.map(role => [role, currentRegistry()[role].capabilities]));
+    // `standardTeam: null` turns the shipped standard list off: a catalog name is never a provisional seat, whatever the list says.
     const built = candidates.length
-      ? buildAiTeam(candidates, eligibility, registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity, ...(teamProviders ? { teamProviders } : {}) })
+      ? buildAiTeam(candidates, eligibility, registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity, standardTeam: null, ...(teamProviders ? { teamProviders } : {}) })
       : [];
-    const team = roles.map(role => built.find(entry => entry.role === role)).filter(entry => entry?.primary?.available)
+    const seated = roles.map(role => built.find(entry => entry.role === role)).filter(entry => entry?.primary?.available);
+    // A seat the selector could only fill without demonstrated aptitude is withheld, decided by structured state only (never by reason text):
+    // a standard-list marker, an unscored capability, or a `fallback` decision (the selector's own record of a missed role floor).
+    const withheldReason = entry => entry.standard ? "standard_list_without_aptitude" : entry.primary?.evidenceStatus === "unscored" ? "capability_unscored"
+      : entry.decisionEvidence?.decisionType === "fallback" ? "below_role_floor" : null;
+    const withheld = seated.filter(entry => withheldReason(entry))
+      .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, reason: withheldReason(entry) }));
+    const team = seated.filter(entry => !withheld.some(held => held.role === entry.role))
       .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, model: entry.primary, executable: true, reason: entry.reason ?? null }));
     const builder = team.find(seat => currentRegistry()[seat.role]?.builder === true);
-    const blocked = builder ? null : { code: BOOTSTRAP_NO_BUILDER, remedy: BOOTSTRAP_NO_BUILDER_REMEDY };
+    const builderBelowFloor = withheld.some(held => currentRegistry()[held.role]?.builder === true);
+    const blocked = builder ? null : { code: BOOTSTRAP_NO_BUILDER, remedy: builderBelowFloor ? BOOTSTRAP_BELOW_FLOOR_REMEDY : BOOTSTRAP_NO_BUILDER_REMEDY };
     // The ephemeral strategy only feeds the router below; it is never written anywhere and carries no approval.
     const strategy = blocked ? null : {
       status: "active", provisional: true, profileFingerprint: null,
       projectTeam: team.map(seat => ({ role: seat.role, model: seat.model, assignmentSource: "bootstrap" }))
     };
-    return { strategy, team, excluded, blocked, roles };
+    // A team provider with no candidate row at all was never evaluated (model access for it is not verified): that is neither granted access
+    // nor an exhausted quota, and it is reported apart from the excluded rows. The per-model exclusion of denied or unverified Claude models
+    // happens upstream of the candidate list and is not reported here (documented limitation).
+    const unlisted = [...new Set(teamProviders ?? [])].filter(provider => !models.some(model => model.adapterId === provider))
+      .map(provider => ({ provider, reason: "no candidate models are listed for this provider: model access is not verified (neither granted nor exhausted)" }));
+    return { strategy, team, excluded, withheld, unlisted, blocked, roles };
   });
 }
 

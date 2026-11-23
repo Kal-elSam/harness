@@ -36,7 +36,7 @@ import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON } from "../intelligence/eligibility-view.js";
 import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY } from "./route-substitution.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
-import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY } from "./default-team-bootstrap.js";
+import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY, BOOTSTRAP_EVIDENCE_STALE, BOOTSTRAP_EVIDENCE_STALE_REMEDY } from "./default-team-bootstrap.js";
 
 /**
  * Whether Kairo can launch an automatic run against this real candidate
@@ -114,14 +114,32 @@ function blockingEntitlement(model, modelEntitlement) {
  */
 function routableAlternative(model, eligibility, modelEntitlement = {}) {
   if (!model) return null;
-  if (!isAutomatic(model)) return null;
-  if (eligibility[model.adapterId]?.ok !== true) return null;
-  const entry = modelEntitlement?.[model.adapterId]?.[model.modelId];
-  if (entry && typeof entry === "object" && !ROUTABLE_ENTITLEMENTS.has(entry.status)) {
-    return null;
+  return accessExclusionReason(model, eligibility, modelEntitlement) === null ? { provider: model.adapterId, model } : null;
+}
+
+/**
+ * Why a candidate cannot be routed automatically right now, or null when it can: the one access predicate behind routableAlternative,
+ * with the cause kept apart (S26 must tell quota, policy, an unverified entitlement and absent evidence apart, never one generic reason).
+ * A non-Claude adapter needs no per-model entitlement entry; its live eligibility is its access evidence.
+ */
+export function accessExclusionReason(model, eligibility, modelEntitlement = {}) {
+  if (!isAutomatic(model)) return "not_automatic";
+  const provider = eligibility?.[model.adapterId];
+  if (provider?.ok !== true) {
+    if (!provider) return "provider_access_unverified";
+    // The structured cause decides; a bare limit with no cause keeps the exhausted reading.
+    if (provider.cause === "quota_reserve") return "provider_quota_reserve";
+    if (provider.cause === "rate_limited") return "provider_rate_limited";
+    if (provider.cause === "quota_exhausted") return "provider_quota_exhausted";
+    if (provider.cause === "evidence_expired") return "provider_evidence_expired";
+    if (provider.cause === "policy_excluded") return "provider_not_automatic";
+    if (provider.cause === "access_unknown") return "provider_access_unverified";
+    return provider.limit && !provider.cause ? "provider_quota_exhausted" : "provider_unavailable";
   }
-  if (!(entry && typeof entry === "object") && requiresEntitlementProof(model.adapterId)) return null;
-  return { provider: model.adapterId, model };
+  const entry = modelEntitlement?.[model.adapterId]?.[model.modelId];
+  if (entry && typeof entry === "object" && !ROUTABLE_ENTITLEMENTS.has(entry.status)) return `entitlement_${entry.status === ENTITLEMENT.DENIED ? "denied" : "unverified"}`;
+  if (!(entry && typeof entry === "object") && requiresEntitlementProof(model.adapterId)) return "entitlement_unverified";
+  return null;
 }
 
 const modelKey = model => `${model.adapterId}/${model.modelId}`;
@@ -327,24 +345,34 @@ function resolveBootstrapRoute({ assignedRoles, ...input }) {
   const legacy = resolveProjectRouteOnce({ ...input, assignedRoles });
   const hosted = hostRouteInputs({ ...input, priceCatalog: input.priceCatalog ?? input.models }, resolveActiveHost({ host: input.activeHost }));
   const eligibility = hosted.eligibility ?? {}, entitlement = input.modelEntitlement ?? {};
+  const accessReason = model => accessExclusionReason(model, eligibility, entitlement) ?? true;
   const built = buildDefaultTeamBootstrap({ models: hosted.models ?? [], eligibility, registry: input.registry ?? null, providerCapacity: input.providerCapacity,
-    teamProviders: input.teamProviders, roleCatalog: input.roleCatalog, routable: model => routableAlternative(model, eligibility, entitlement) !== null });
+    teamProviders: input.teamProviders, roleCatalog: input.roleCatalog, routable: accessReason });
   // `constrainProvider` (the --provider option) selects the role's seat from that provider's candidates; without one the route is unconstrained.
   const wanted = typeof input.constrainProvider === "string" && input.constrainProvider ? input.constrainProvider : null;
   let strategy = built.strategy;
   if (strategy && wanted && built.roles.includes(legacy.role) && strategy.projectTeam.find(row => row.role === legacy.role)?.model?.adapterId !== wanted) {
     const only = buildDefaultTeamBootstrap({ models: (hosted.models ?? []).filter(model => model.adapterId === wanted), eligibility, registry: input.registry ?? null,
-      providerCapacity: input.providerCapacity, teamProviders: input.teamProviders, roleCatalog: input.roleCatalog, routable: model => routableAlternative(model, eligibility, entitlement) !== null });
+      providerCapacity: input.providerCapacity, teamProviders: input.teamProviders, roleCatalog: input.roleCatalog, routable: accessReason });
     const swapped = only.team.find(seat => seat.role === legacy.role);
     if (swapped) strategy = { ...strategy, projectTeam: [...strategy.projectTeam.filter(row => row.role !== legacy.role), { role: legacy.role, model: swapped.model, assignmentSource: "bootstrap" }] };
   }
   const seatRoute = strategy && built.roles.includes(legacy.role)
     ? resolveProjectRoute({ ...input, assignedRoles, role: legacy.role, strategy, admissionActive: true }) : null;
+  // Persisted quota, access and entitlement are observations with a date, never a guarantee of current availability, and no snapshot launches anything.
+  const observed = input.bootstrapEvidence && Number.isFinite(input.bootstrapEvidence.generatedAt) ? new Date(input.bootstrapEvidence.generatedAt).toISOString() : null;
+  const seatRouteOut = seatRoute && observed
+    ? { ...seatRoute, why: `${seatRoute.why} Quota, access and entitlement were observed ${observed} from persisted routing inputs; this is not a guarantee of current availability.` } : seatRoute;
   const reviews = role => withRoleCatalog(input.roleCatalog, () => currentRegistry()[role]?.independentReview === true);
   const reviewer = bootstrapReviewerStatus({ reviewerRoute: reviews(legacy.role) ? seatRoute : null, hasReviewerSeat: built.team.some(seat => reviews(seat.role)),
     excludedProviders: input.excludedProviders ?? [], unknownAuthorWriters: unknownWriterCount(input.unknownAuthorWriters) });
   const bootstrap = { provisional: true, persisted: false, approved: false, launchPermitted: false, humanConfirmationRequired: true, admissionActive: true,
-    responsibilities: built.roles, team: built.team.map(({ model, ...seat }) => ({ ...seat, displayName: model.displayName ?? null })), excluded: built.excluded, reviewer, route: seatRoute };
+    responsibilities: built.roles, team: built.team.map(({ model, ...seat }) => ({ ...seat, displayName: model.displayName ?? null })), excluded: built.excluded, withheld: built.withheld,
+    unlisted: input.evidenceStale || input.evidenceError ? [] : built.unlisted, reviewer, route: seatRouteOut,
+    ...(input.evidenceError ? { evidenceError: input.evidenceError } : {}), ...(input.bootstrapEvidence ? { evidence: input.bootstrapEvidence } : {}) };
+  // Evidence that is not current (a local-only read with no fresh persisted inputs) is its own block, never "no eligible Builder".
+  if (input.evidenceStale) return { ...legacy, blockedReason: BOOTSTRAP_EVIDENCE_STALE, remedy: BOOTSTRAP_EVIDENCE_STALE_REMEDY, bootstrap, ...(wanted ? { requestedProvider: wanted } : {}),
+    why: `${legacy.why} Bootstrap blocked (${BOOTSTRAP_EVIDENCE_STALE}): ${input.evidenceStale}. ${BOOTSTRAP_EVIDENCE_STALE_REMEDY}` };
   if (built.blocked) return { ...legacy, blockedReason: built.blocked.code, remedy: built.blocked.remedy, bootstrap, ...(wanted ? { requestedProvider: wanted } : {}),
     why: `${legacy.why} Bootstrap blocked (${built.blocked.code}): ${built.blocked.remedy}` };
   if (wanted && !(seatRoute?.decision === PROJECT_ROUTE_DECISION.ROUTED && seatRoute.provider === wanted)) {
