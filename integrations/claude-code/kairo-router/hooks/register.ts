@@ -405,7 +405,7 @@ async function readPacing($: EngineInterface, cwd?: string): Promise<Pacing | un
   } catch { return undefined }
 }
 
-type PlanRow = { cell?: { id: string, name: string } | null, seatKind?: 'lead' | 'worker', role: string, provider: string | null, modelId: string | null, displayName: string | null, decision: string, waitUntil?: string | null, why?: string, independence?: string }
+type PlanRow = { cell?: { id: string, name: string } | null, seatKind?: 'lead' | 'worker', role: string, provider: string | null, modelId: string | null, displayName: string | null, decision: string, waitUntil?: string | null, why?: string, independence?: string, launchDenial?: string }
 type TeamPlan = { rows: PlanRow[], fingerprint: string, orchestrator?: { role: string, model: string, permission: string } }
 // What the routes command said: a plan, "none" (it answered status none with no rows: no team or plan configured), or
 // "unavailable" (it failed, timed out, printed malformed output, or answered something that fits neither case).
@@ -419,6 +419,20 @@ async function readPlan($: EngineInterface, cwd?: string): Promise<PlanRead> {
     if (plan?.status === 'none' && Array.isArray(plan.rows) && plan.rows.length === 0) return { state: 'none' }
     if (plan?.status === 'none') return unavailable
     if (typeof plan?.fingerprint !== 'string' || !plan.fingerprint || !Array.isArray(plan.rows) || !plan.rows.length || !plan.rows.every((r: any) => r && typeof r.role === 'string' && (r.provider === null || typeof r.provider === 'string') && (r.modelId === null || typeof r.modelId === 'string') && (r.displayName === null || typeof r.displayName === 'string') && typeof r.decision === 'string')) return unavailable
+    // A model recommendation is not evidence that Claude Code can launch its native target.
+    await Promise.all(plan.rows.filter((row: PlanRow) => row.decision === 'ROUTED').map(async (row: PlanRow) => {
+      try {
+        const routed = await bounded(() => $.process.run(['kairo', 'team', 'route', '--role', row.role, '--host', 'claude-code', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
+        if (routed.timedOut || routed.exitCode !== 0) return
+        const route = JSON.parse(routed.stdout)
+        if (route.decision !== 'ROUTED' || route.provider !== row.provider) return
+        const native = typeof route.targetAgent === 'string' && route.targetAgent.trim() ? route.targetAgent
+          : row.provider === 'claude' ? `kairo-${row.role.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}`
+          : `kairo-${row.provider}`
+        row.launchDenial = await agentDenial($, native, cwd)
+      } catch { /* Preserve the existing fail-open behavior when Kairo is unavailable. */ }
+    }))
+    if (plan.rows.some((row: PlanRow) => row.launchDenial)) plan.fingerprint += JSON.stringify(plan.rows.map((row: PlanRow) => row.launchDenial ?? null))
     return { plan, state: 'plan' }
   } catch { return unavailable }
 }
@@ -465,7 +479,8 @@ export function planTable(plan: TeamPlan, reasonChars = MAX_REASON_CHARS): strin
     const target = name && provider ? `${name} (${provider})` : name || provider || 'not assigned'
     const decision = typeof row.decision === 'string' ? row.decision.trim() : ''
     const reason = () => oneLineReason(row.why, reasonChars) || 'No information'
-    const state = decision === 'ROUTED' ? (row.independence === 'builder-provider' || row.why?.includes('Not provider-independent:') ? 'routed (not independent)' : 'routed')
+    const state = row.launchDenial ? `unlaunchable: ${oneLineReason(row.launchDenial, reasonChars)}`
+      : decision === 'ROUTED' ? (row.independence === 'builder-provider' || row.why?.includes('Not provider-independent:') ? 'routed (not independent)' : 'routed')
       : /^WAIT(_[A-Z_]+)?$/.test(decision)
         ? (row.waitUntil && Number.isFinite(Date.parse(row.waitUntil))
           ? `waiting until ${new Date(row.waitUntil).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
@@ -804,7 +819,7 @@ export const register: Register = (on, options = {}) => {
     await setPane($, {
       quota: snapshot ? quotaLines(snapshot, plan) : [],
       quotaMeta: snapshot ? { at: typeof snapshot.quotaObservedAt === 'string' ? snapshot.quotaObservedAt : null, stale: snapshot.stale === true } : null,
-      plan: paneTable ? [...paneTable.split('\n'), ...(plan!.rows.some(row => row?.decision === 'ROUTED') ? [] : [NO_ELIGIBLE_ROUTES])]
+      plan: paneTable ? [...paneTable.split('\n'), ...(plan!.rows.some(row => row?.decision === 'ROUTED' && !row.launchDenial) ? [] : [NO_ELIGIBLE_ROUTES])]
         : read.state === 'none' ? [`${PLAN_NOT_CONFIGURED} (check: ${PLAN_DIAGNOSTIC})`] : [], verdicts,
     })
     if (plan && table) {

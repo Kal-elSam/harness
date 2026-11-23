@@ -1269,6 +1269,27 @@ function t6World(on: On, getPlan: () => unknown) {
   const w = hookWorld(on, { routes: () => getPlan(), verdict: () => ok([]), pacing: () => ok(null), 'detect-exhaustion': () => ok(null) })
   return { ...w, messages }
 }
+for (const target of [
+  { provider: 'claude', agent: null, native: 'kairo-deliverer', allowed: false },
+  { provider: 'claude', agent: 'native-delivery', native: 'native-delivery', allowed: true },
+  { provider: 'codex', agent: null, native: 'kairo-codex', allowed: true },
+  { provider: 'claude', agent: 'plugin:deliverer', native: 'plugin:deliverer', allowed: true },
+]) test(`plan table checks native launch capability for ${target.native}`, async ($, on) => {
+  const reason = "Deliverer: no native agent is registered for 'kairo-deliverer'. Run kairo team roles sync."
+  const w = hookWorld(on, {
+    routes: () => ok({ fingerprint: 'delivery', rows: [{ role: 'Deliverer', provider: target.provider, modelId: 'model', displayName: 'Model', decision: 'ROUTED' }] }),
+    route: () => ok({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent, targetModel: 'model' }),
+    'check-agent': () => ok(target.allowed ? { allowed: true } : { allowed: false, reason }),
+    verdict: () => ok([]), pacing: () => ok(null),
+  })
+  await $.session.start({ cwd: '/tmp/project' })
+  await $.prompt.submit({ text: 'continue authorized delivery' })
+  expect(w.processes).toContainEqual(expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', target.native, '--cwd', '/tmp/project', '--json'] }))
+  const context = (w.prompts[0].context as string[]).join('\n')
+  expect(context).toContain(target.allowed ? 'Model (' + target.provider + ') | routed' : 'unlaunchable: Deliverer: no native agent is registered')
+  if (!target.allowed) expect(context).not.toContain('| routed')
+})
+
 test('T6: plan rows replace reminder and changed fingerprints produce one human notice', async ($, on) => {
   let fingerprint = 'one'
   const w = t6World(on, () => ok({ status: 'ok', rows: t6Rows, fingerprint }))

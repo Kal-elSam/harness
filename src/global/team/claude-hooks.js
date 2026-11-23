@@ -11,6 +11,7 @@ import { harnessHomePaths, resolveHomeDir } from '../paths.js';
 import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
+import { WRAPPER_COMMANDS } from '../hosts/claude-code.js';
 import { slugRole } from '../hosts/render.js';
 
 /** Claude Code's own helper agents, never routed through Kairo roles. */
@@ -26,14 +27,31 @@ function namesForRole(catalog, id) {
 
 /**
  * Only Kairo-routable agents may launch: catalog agents and role ids (user,
- * Kairo and gentle-ai roles), Kairo provider wrappers (kairo-*), plugin agents
+ * Kairo and gentle-ai roles), known Kairo provider wrappers, plugin agents
  * (namespace:name), Claude Code's own helpers and the agents the user defined
  * (userAgents). Anything else, including the default general-purpose agent,
  * inherits the orchestrator's model and skips the per-launch route.
  */
 export function evaluateAgentLaunch(subagentType, catalog, userAgents = new Set()) {
   const name = typeof subagentType === 'string' ? subagentType.trim() : '';
-  if (name && (agentNameToRole(catalog).byAgent.has(name) || name.startsWith('kairo-') || name.includes(':') || HOST_AGENTS.has(name) || userAgents.has(name))) {
+  const { byAgent } = agentNameToRole(catalog);
+  const registered = Object.values(catalog.registry).some(entry => (entry.agents ?? [])
+    .some(agent => (typeof agent === 'string' ? agent : agent.name) === name));
+  const wrapper = name.startsWith('kairo-') && Object.hasOwn(WRAPPER_COMMANDS, name.slice('kairo-'.length));
+  if (name.startsWith('kairo-') && !registered && !wrapper && !name.includes(':') && !userAgents.has(name)) {
+    const role = byAgent.get(name) ?? name;
+    const targets = [
+      ...(catalog.registry[role]?.agents ?? []).filter(agent => typeof agent === 'string' || agent.adapterId === 'claude')
+        .map(agent => typeof agent === 'string' ? agent : agent.name),
+      ...[...userAgents].filter(agent => byAgent.get(agent) === role || catalog.registry[byAgent.get(agent)]?.sourceRole === role),
+    ].filter(agent => agent !== name);
+    return {
+      allowed: false,
+      reason: `${role}: no native agent is registered for '${name}'. `
+        + (targets.length ? `Launch ${[...new Set(targets)].join(' or ')} to run ${role}.` : 'Run kairo team roles sync to register agents.'),
+    };
+  }
+  if (name && (byAgent.has(name) || wrapper || name.includes(':') || HOST_AGENTS.has(name) || userAgents.has(name))) {
     return { allowed: true };
   }
   const roles = Object.entries(catalog.registry)

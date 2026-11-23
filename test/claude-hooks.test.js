@@ -7,7 +7,7 @@ import { mkdtemp, writeFile, readFile, mkdir, realpath, rm, chmod } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
-import { evaluateAgentLaunch, buildDispatchContext, filterCodegraphContext, lastPlanPath } from '../src/global/team/claude-hooks.js';
+import { evaluateAgentLaunch, runTeamCheckAgentCli, buildDispatchContext, filterCodegraphContext, lastPlanPath } from '../src/global/team/claude-hooks.js';
 
 const BIN = resolve('bin/kairo.js');
 
@@ -37,6 +37,53 @@ test('agent enforcement allows catalog agents, Kairo wrappers, gentle actors, na
   for (const name of ['my-builder', 'my-explorer', 'team-builder', 'kairo-codex', 'review-risk', 'jd-judge-a', 'codex:codex-rescue', 'claude-code-guide', 'statusline-setup']) {
     assert.deepEqual(evaluateAgentLaunch(name, catalog), { allowed: true }, name);
   }
+});
+
+test('unregistered synthetic roles are denied with an actionable launch reason', async t => {
+  const { repo } = await fixture(t, rolesFile);
+  const catalog = loadProjectRoleCatalog({ projectRoot: repo });
+  const denied = evaluateAgentLaunch('kairo-deliverer', catalog);
+  assert.equal(denied.allowed, false);
+  assert.match(denied.reason, /Deliverer.*no native agent is registered/i);
+  assert.match(denied.reason, /kairo team roles sync/);
+  assert.deepEqual(evaluateAgentLaunch('kairo-deliverer', catalog, new Set(['kairo-deliverer'])), { allowed: true });
+  const builder = evaluateAgentLaunch('kairo-builder', catalog);
+  assert.equal(builder.allowed, false);
+  assert.match(builder.reason, /my-builder/);
+  assert.match(evaluateAgentLaunch('kairo-builder', catalog, new Set(['odd-worker'])).reason, /odd-worker/);
+  assert.equal(evaluateAgentLaunch('kairo-not-a-wrapper', catalog).allowed, false);
+});
+
+test('registered role agents, provider wrappers and plugin agents retain their verdicts', async t => {
+  const { repo } = await fixture(t, { roles: [{ id: 'Deliverer', agents: [{ name: 'kairo-native-delivery', adapterId: 'claude' }] }] });
+  const catalog = loadProjectRoleCatalog({ projectRoot: repo });
+  for (const name of ['kairo-native-delivery', 'kairo-codex', 'kairo-opencode', 'kairo-opencode-go', 'kairo-opencode-zen', 'kairo-cursor', 'kairo-gemini', 'plugin:kairo-deliverer']) {
+    assert.deepEqual(evaluateAgentLaunch(name, catalog), { allowed: true }, name);
+  }
+  assert.match(evaluateAgentLaunch('kairo-deliverer', catalog).reason, /kairo-native-delivery/);
+});
+
+test('check-agent handler rejects synthetic Deliverer in JSON and text and reads native registrations', async t => {
+  const { base, repo } = await fixture(t, rolesFile);
+  const userHome = join(base, 'isolated-user');
+  await mkdir(userHome);
+  const output = [];
+  const deps = { userHome, log: line => output.push(line) };
+  const options = { agent: 'kairo-deliverer', cwd: repo, json: true };
+  const verdict = await runTeamCheckAgentCli(options, deps);
+  assert.equal(verdict.allowed, false);
+  assert.match(verdict.reason, /Deliverer.*no native agent is registered/i);
+  assert.equal(output.pop(), JSON.stringify(verdict));
+  await runTeamCheckAgentCli({ ...options, json: false }, deps);
+  assert.equal(output.pop(), verdict.reason);
+  for (const name of ['my-builder', 'kairo-codex', 'plugin:builder']) {
+    assert.deepEqual(await runTeamCheckAgentCli({ ...options, agent: name }, deps), { allowed: true });
+    assert.equal(output.pop(), '{"allowed":true}');
+  }
+  await mkdir(join(repo, '.claude', 'agents'), { recursive: true });
+  await writeFile(join(repo, '.claude', 'agents', 'delivery.md'), '---\nname: kairo-deliverer\n---\n');
+  assert.deepEqual(await runTeamCheckAgentCli(options, deps), { allowed: true });
+  assert.equal(output.pop(), '{"allowed":true}');
 });
 
 test('agent enforcement denies generic and unknown agents with a reason listing Kairo agents', async t => {
