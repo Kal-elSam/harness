@@ -205,6 +205,7 @@ const prompt = 'Review it.\nKairo-Task-Id: task-1\n';
 
 test('N3a, R5: a hook that declares P12u gets P12u: the launch is redirected, the ledger and trace rows say override, unverified and no credit', async () => {
   const w = await seatWorld('p12u-live');
+  await w.registerAgents(AGENT); // the launch is expected, so its native agent is registered through the host's discovery
   await w.writer('claude', 'sonnet');
   const out = drive(w, { events: [agentEvent(AGENT, { prompt })] });
   const [d] = directivesOf(out);

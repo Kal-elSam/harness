@@ -35,6 +35,7 @@ test('R6 control: a linked review through a verified seat (P12) is counted by th
 
 test('R6: a review launched through P12u is not a review for the task: no review is found and verification stays pending', async () => {
   const w = await seatWorld('tg-p12u');
+  await w.registerAgents('kairo-quality-lead'); // the launch is expected, so its native agent is registered through the host's discovery
   await w.writer('claude', 'sonnet');
   const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt })] });
   assert.equal(directivesOf(out)[0].row, 'P12u');
@@ -57,6 +58,7 @@ test('R6: a P12u review never replaces the credited review the task already has'
   await writeProjectStrategy(w.dirs.harness, w.dirs.project, { ...strategy, projectTeam: [...strategy.projectTeam, { role: 'Quality Lead', model: QL, assignmentSource: 'override',
     overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Quality Lead', adapterId: 'codex', modelId: 'ql-unscored' } } }] });
   await w.writeCache({ models: [QL], roles: { Reviewer: { pool: [QL] }, 'Quality Lead': { pool: [QL] } } });
+  await w.registerAgents('kairo-quality-lead'); // the launch is expected, so its native agent is registered through the host's discovery
   const second = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt })] });
   const row = directivesOf(second)[0]?.row;
   assert.equal(row, 'P12u', 'the second review is the unverified one');

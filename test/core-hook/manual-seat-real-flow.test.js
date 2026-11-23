@@ -4,7 +4,7 @@
 import { confirmedIdentity } from '../helpers/confirmed-identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { realFlowWorld } from './helpers.js';
+import { realFlowWorld, registerAgents } from './helpers.js';
 import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
 import { currentProbeForRole } from '../../src/global/intelligence/role-aptitude-selection.js';
 
@@ -94,6 +94,7 @@ test('R4 gates on the real state: the seat provider wrote for the task (P10), is
 
 test('R1 on the real state through the plugin: the linked review runs as P12u with the markers on the trace rows and the ledger rows, and no credit', async t => {
   const w = await realFlowWorld(t, { assignments: ASSIGN });
+  await registerAgents(w.dirs, 'kairo-quality-lead'); // the launch is expected, so its native agent is registered through the host's discovery
   await w.writer('codex', 'cx-lead');
   const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: 'Review it.\nKairo-Task-Id: task-1\n' })] });
   assert.equal(directivesOf(out)[0].row, 'P12u');

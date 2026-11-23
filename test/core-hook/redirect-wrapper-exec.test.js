@@ -63,7 +63,7 @@ async function acknowledgedSeatWorld(label) {
 const CASES = [
   ['P14', 'Builder', async () => [await matrixWorld('rw-p14', { team: BUILDER_TEAM }), 'team-builder']],
   ['P12', 'Reviewer', async () => { const w = await matrixWorld('rw-p12'); await w.writer('claude', 'sonnet'); return [w, 'team-reviewer-codex']; }],
-  ['P12u', 'Quality Lead', async () => [await acknowledgedSeatWorld('rw-p12u'), 'kairo-quality-lead']],
+  ['P12u', 'Quality Lead', async () => { const w = await acknowledgedSeatWorld('rw-p12u'); await w.registerAgents('kairo-quality-lead'); return [w, 'kairo-quality-lead']; }],
 ];
 
 for (const [row, role, make] of CASES) {

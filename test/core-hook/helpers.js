@@ -20,6 +20,19 @@ export const ACTIVE = { schema: 'kairo.admission-contract/v1', contract: 1, enab
   activation: { protocolVersions: [V1], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } };
 
 /**
+ * Register native agents in a world through the host's own discovery mechanism: one minimal file per name with a frontmatter `name` in the
+ * world's scratch `<home>/.claude/agents` (the directory `readUserAgentNames` reads for `kairo team check-agent`). Only a scenario that
+ * expects a launch of a `kairo-*` agent calls this; `matrixWorld` registers nothing, so a world without the call keeps the unregistered
+ * denial. The scratch HOME is the only place written, never the real home.
+ */
+export async function registerAgents(dirs, names) {
+  const agents = join(dirs.home, '.claude', 'agents');
+  await mkdir(agents, { recursive: true });
+  for (const name of [names].flat()) await writeFile(join(agents, `${name}.md`), `---\nname: ${name}\ndescription: Registered by the test world\n---\nFixture agent.\n`);
+  return agents;
+}
+
+/**
  * Default team: a Reviewer on claude with both providers in its pool (both qualify). One Architect task,
  * `task-1`, registered in the project.
  */
@@ -82,7 +95,9 @@ export async function matrixWorld(label, { team, pools } = {}) {
     return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr, json };
   };
   const projectKey = projectKeyForPath(dirs.project);
-  return { projectKey, dirs, sessions, cachePath, access, writeCache, registerTask, setContract, contractPath, writer, exhaust, breakLedger, breakTask, ledgerPath, directive };
+  /** Opt-in: register native agents (see `registerAgents`); a world never has any by default. */
+  const registerNativeAgents = names => registerAgents(dirs, names);
+  return { projectKey, dirs, sessions, cachePath, access, writeCache, registerTask, setContract, contractPath, writer, exhaust, breakLedger, breakTask, ledgerPath, directive, registerAgents: registerNativeAgents };
 }
 
 

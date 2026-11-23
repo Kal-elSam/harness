@@ -47,6 +47,7 @@ test('R2: effective contract, no task marker: unchanged keep with no credit (and
 
 test('R2 live: no task marker, unrouted agent, effective contract: launched unchanged, no credit', async () => {
   const w = await matrixWorld('unrouted-r2-live');
+  await w.registerAgents(UNROUTED); // a launch is expected, so the native agent is registered through the host's discovery
   const event = agentEvent(UNROUTED);
   const out = drive(w, { events: [event] });
   assert.equal(directivesOf(out)[0].row, 'P15');
@@ -95,6 +96,7 @@ test('R5: contract inactive: the launch goes on unchanged with no credit, and th
   const w = await matrixWorld('unrouted-r5');
   const { ACTIVE } = await import('./helpers.js');
   await w.setContract({ ...ACTIVE, enabled: false });
+  await w.registerAgents('kairo-builder'); // both launches are expected to reach the host
   const a = agentEvent('team-builder'), b = agentEvent('kairo-builder');
   const out = drive(w, { events: [a, a, b, b] });
   for (const index of [0, 1, 2, 3]) assertLaunchedUnchanged(out, index, [a, a, b, b][index], `launch ${index}:`);

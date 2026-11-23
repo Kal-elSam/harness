@@ -107,6 +107,7 @@ test('M2: the exec rows of a P12u execution are operational, carry the row, the 
 
 test('M3: the hook admits a P12u launch redirected to the wrapper and the wrapper\'s team exec runs it: one coherent set of rows, one execution id, no credit, no second launch', async () => {
   const w = await seatWorld('ex-m3');
+  await w.registerAgents('kairo-quality-lead'); // the launch is expected, so its native agent is registered through the host's discovery
   await w.writer('claude', 'sonnet');
   const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
   assert.equal(directivesOf(out)[0].row, 'P12u');
@@ -218,6 +219,7 @@ const hookLaunchRow = async w => (await tracesOf(w)).find(row => row.source === 
 
 test('F4: a P12u launch keeps its markers on its outcome rows when the seat is reassigned while the worker runs (trace with and without the directive, and ledger)', async () => {
   const w = await seatWorld('ex-f4');
+  await w.registerAgents('kairo-quality-lead'); // the launch is expected, so its native agent is registered through the host's discovery
   await w.writer('claude', 'sonnet');
   const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
   assert.equal(directivesOf(out)[0].row, 'P12u');
@@ -270,6 +272,7 @@ async function wrapperArgv({ role, provider = 'codex', model = 'ql-unscored', ta
 
 test('F6: the argv the generated wrapper builds for the hook\'s redirect is what exec runs with: provider, model and the forwarded role', async () => {
   const w = await seatWorld('ex-f6');
+  await w.registerAgents('kairo-quality-lead'); // the launch is expected, so its native agent is registered through the host's discovery
   await w.writer('claude', 'sonnet');
   const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
   assert.equal(directivesOf(out)[0].row, 'P12u');
@@ -293,6 +296,7 @@ for (const [name, change, row, reason] of [
 ]) {
   test(`F6: state changes between the hook's decision and exec's (${name}): exec refuses with ${row}, nothing runs, and only the hook's rows exist`, async () => {
     const w = await seatWorld('ex-f6-change');
+    await w.registerAgents('kairo-quality-lead'); // the launch is expected, so its native agent is registered through the host's discovery
     await w.writer('claude', 'sonnet');
     const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
     assert.equal(directivesOf(out)[0].row, 'P12u');

@@ -40,6 +40,7 @@ const reviewLaunches = o => o.launches.filter(r => r.role !== 'Builder' || r.age
 
 test('row 1: Builder and Reviewer on different providers, contract effective: the Reviewer launches, with provisional credit at most', async () => {
   const w = await effective('t4-r1');
+  await w.registerAgents('kairo-reviewer');
   await w.writer('codex', 'sol');
   const o = await observe(w, { events: [reviewer()] });
   const [d] = directivesOf(o.out);
@@ -74,6 +75,7 @@ test('row 2: a linked Reviewer with an S5 conflict is denied at the host, nothin
 
 test('row 3: an UNLINKED Reviewer keeps operational routing with no credit and no review evidence', async () => {
   const w = await effective('t4-r3');
+  await w.registerAgents('kairo-reviewer');
   const o = await observe(w, { events: [agentEvent('kairo-reviewer')] });
   const [d] = directivesOf(o.out);
   assert.ok(['P14', 'P15', 'P7', 'P13'].includes(d.row), d.row);
