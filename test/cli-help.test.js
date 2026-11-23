@@ -74,3 +74,13 @@ test("help and docs do not say that plain setup runs the Clack wizard, and the k
   assert.doesNotMatch(docs("getting-started.md"), /\[Y\/n\]/);
   assert.match(docs("getting-started.md"), /claude -p \/usage --output-format json/);
 });
+
+test("the CLI reference documents team preflight, its modes, its provenance fields and its exit code", () => {
+  const doc = readFileSync(resolve("docs/cli-reference.md"), "utf8");
+  assert.match(doc, /kairo team preflight \[--refresh\] \[--cwd PATH\] \[--json\]/);
+  assert.match(doc, /\*\*Local read \(default\)\.\*\*/);
+  assert.match(doc, /\*\*`--refresh`\.\*\*/);
+  assert.match(doc, /`source`,\n`observedAt`, `ageSeconds` and `validity`/);
+  assert.match(doc, /provider_unresponsive/);
+  assert.match(doc, /Exit code, as `team verify-access`/);
+});

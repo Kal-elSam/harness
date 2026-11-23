@@ -13,6 +13,11 @@ import { readBootstrapAuthors, bootstrapRouteArgs, modelEvidenceCatalog } from "
 import { validateLaunchDirective, DECLARABLE_ROWS } from "./launch-decision.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
 import { refreshCatalogForRouting } from "../catalog/routing-refresh.js";
+import { readClaudeCatalog } from "../catalog/adapters/claude-compat.js";
+import {
+  PREFLIGHT_ERROR, PREFLIGHT_PROVIDERS, assemblePreflight, catalogSection, claudeAccess, codexAccess, emptyAccess, evidenceError,
+  providerError, quotaFromSamples, quotaFromUsage
+} from "./preflight.js";
 import { createRoleAptitudeEvidenceStore } from "../intelligence/role-aptitude-evidence.js";
 import { createProviderConnections } from "../provider-connections/service.js";
 import { PROVIDER_IDS } from "../provider-connections/allowlist.js";
@@ -644,7 +649,10 @@ function unreadableExecution(error) {
 export { qualifiedRolePool };
 
 export function createConversationService(deps = {}) {
-  const activeHost = resolveActiveHost({ host: deps.activeHost, env: deps.env ?? {} });
+  // `accountScope` (the preflight CLI) builds a service that never routes: account-level evidence does not depend on which
+  // host runs the command, so mixed or invalid host markers must not abort it. Every other construction resolves as before.
+  const activeHost = deps.accountScope === true ? { id: null, source: 'unknown', model: null }
+    : resolveActiveHost({ host: deps.activeHost, env: deps.env ?? {} });
   const ownedEvidenceStore = deps.ownedEvidenceStore ?? createRoleAptitudeEvidenceStore();
   const ownedEvidenceAccountKey = deps.ownedEvidenceAccountKey ?? "default";
   // Keep selection-only inputs out of public snapshots. Key by snapshot so
@@ -902,6 +910,15 @@ export function createConversationService(deps = {}) {
       return null;
     }
   }, claudeSubscriptionAuthTtlMs);
+  // One place for the reader invalidation both explicit refreshes need (routing refresh and preflight refresh).
+  const invalidateProbes = (probes) => { for (const probe of probes) probe.invalidate(); };
+  // The offline Claude catalog snapshot step shared by the routing refresh and the preflight refresh. It writes only under
+  // the catalog directory and never fails: an error becomes a reason code.
+  const refreshCatalog = (entitlement) => refreshCatalogForRouting({
+    homeDir, now, entitlement, readModels: readClaudeModelsImpl,
+    deps: { ...(deps.catalogRefreshDeps ?? {}), ...(deps.refreshClaudeCatalog ? { refresh: deps.refreshClaudeCatalog } : {}) }
+  });
+  const readUsageSamplesImpl = deps.readUsageSamples ?? readUsageSamples;
 
   async function executionFor(projectRoot, taskId) {
     let link;
@@ -1709,16 +1726,111 @@ export function createConversationService(deps = {}) {
       }
       return result;
     },
+    /**
+     * MA52 / R3: account-level quota, access and catalog evidence for Claude Code and Codex CLI, independent of any
+     * strategy, approved team, project root or git repository. It composes the existing readers one by one and never
+     * calls snapshot(): no OpenCode Go, Cursor, OpenCode or benchmark source, no strategy, no routing-input cache, no
+     * re-form, no aptitude probe, no entitlement probe, no approval.
+     *   local (default)  persisted evidence only: no process, no network, no write.
+     *   refresh          invalidates the claude and codex readers and probes them; it may write only the provider
+     *                    evidence stores those readers already write (usage samples, Codex model last-good, the
+     *                    catalog snapshot directory).
+     * A provider that fails becomes an error entry; the other provider is still reported. `cwd` is accepted for CLI
+     * uniformity only: the evidence is account-level.
+     */
+    async preflight({ refresh = false } = {}) {
+      const nowMs = now();
+      const catalogIds = (readClaudeModelsImpl().models ?? []).map(model => model.id).filter(Boolean);
+      const entitlementOptions = { ttlMs: deps.claudeEntitlementTtlMs ?? DEFAULT_ENTITLEMENT_TTL_MS,
+        ...(deps.claudeProbeTimeoutTtlMs !== undefined ? { probeTimeoutTtlMs: deps.claudeProbeTimeoutTtlMs } : {}) };
+      const found = { claude: [], codex: [] };
+      let rows;
+      let catalog;
+      if (!refresh) {
+        const quota = {};
+        for (const providerId of PREFLIGHT_PROVIDERS) {
+          const samples = await readUsageSamplesImpl(homeDir, providerId, { now }).catch(error => { found[providerId].push(evidenceError(providerId, error)); return []; });
+          quota[providerId] = quotaFromSamples({ samples, source: `usage samples (${providerId})`, nowMs });
+        }
+        const cache = await readClaudeEntitlementCacheImpl(homeDir).catch(error => { found.claude.push(evidenceError('claude', error)); return null; });
+        const resolved = resolveClaudeEntitlements({ cache, subscriptionType: cache?.subscriptionType ?? null, catalogIds, now: nowMs, ...entitlementOptions });
+        let saved = null;
+        try { saved = JSON.parse(await readFileImpl(harnessHomePaths(homeDir).codexModelsLastGoodPath, 'utf8')); }
+        catch (error) { if (error?.code !== 'ENOENT') found.codex.push(evidenceError('codex', error)); }
+        const codexSource = 'codex models last-good';
+        let codex = emptyAccess(codexSource);
+        if (saved && Array.isArray(saved.models) && Number.isFinite(saved.savedAt)) {
+          codex = codexAccess({ models: saved.models, source: codexSource, observedMs: saved.savedAt, maxAgeMs: CODEX_CATALOG_FALLBACK_MAX_AGE_MS, nowMs });
+        } else if (saved) found.codex.push(evidenceError('codex', new Error('codex models last-good holds no valid model evidence')));
+        rows = { claude: { quota: quota.claude, access: claudeAccess({ catalogIds, resolved, evidenceOf: accessEvidenceState,
+          source: 'claude entitlement cache', identityChecked: false, nowMs }) }, codex: { quota: quota.codex, access: codex } };
+        const view = await readClaudeCatalog({ homeDir, nowMs, deps: { readModels: readClaudeModelsImpl } });
+        catalog = catalogSection({ view, nowMs });
+      } else {
+        if (!enableProviderProbes) throw new Error('Preflight refresh requires model intelligence probes.');
+        invalidateProbes([readCodexUsageCached, readClaudeUsageCached, readCodexModelsCached, readClaudeEntitlementCacheCached,
+          verifyClaudeSubscriptionAuthCached]);
+        // The Codex last-good writer is best effort and does not create the harness home: on a first start (no team, maybe no
+        // home yet) that would silently drop the evidence this refresh exists to collect. Refresh may write its own store.
+        await mkdir(dirname(harnessHomePaths(homeDir).codexModelsLastGoodPath), { recursive: true }).catch(() => {});
+        const settle = async (read) => { try { return { value: await read() }; } catch (error) { return { value: null, error }; } };
+        // The Claude auth read goes straight to its impl: the cached wrapper turns a failure into null and loses the reason.
+        const [codexUsage, claudeUsage, codexModels, claudeAuth] = await Promise.all([
+          settle(() => readCodexUsageCached('global', {})), settle(() => readClaudeUsageCached('global', {})),
+          settle(() => readCodexModelsCached('global', {})), settle(() => verifyClaudeSubscriptionAuthImpl({}))
+        ]);
+        const usageFailure = (providerId, outcome) => outcome.error ?? (!outcome.value ? new Error(`${providerId} usage returned no data`)
+          : outcome.value.status === 'unknown' ? new Error(outcome.value.error ?? `${providerId} usage unavailable`) : null);
+        for (const [providerId, outcome] of [['codex', codexUsage], ['claude', claudeUsage]]) {
+          const failure = usageFailure(providerId, outcome);
+          if (failure) found[providerId].push(providerError(providerId, failure));
+        }
+        const auth = claudeAuth.value;
+        if (claudeAuth.error) found.claude.push(providerError('claude', claudeAuth.error));
+        else if (!auth) found.claude.push(providerError('claude', new Error('Claude auth probe returned no account evidence')));
+        const cache = await readClaudeEntitlementCacheCached('global', {}).catch(error => { found.claude.push(evidenceError('claude', error)); return null; });
+        const resolved = markStaleEntitlements(resolveClaudeEntitlements({ cache, subscriptionType: auth?.subscriptionType ?? null,
+          ...accountIdentity(auth), catalogIds, now: nowMs, ...entitlementOptions }));
+        const live = codexModels.value;
+        let codexAccessRow;
+        if (codexModels.error) {
+          found.codex.push(providerError('codex', codexModels.error));
+          codexAccessRow = emptyAccess('codex app-server model/list', true);
+        } else if (live?.status === 'measured' || live?.status === 'cached') {
+          const cached = live.status === 'cached';
+          if (cached) found.codex.push(providerError('codex', new Error(live.error ?? 'codex model/list unavailable; serving the last good catalog')));
+          codexAccessRow = codexAccess({ models: live.models, source: cached ? 'codex models last-good (live read failed)' : 'codex app-server model/list',
+            observedMs: cached ? Date.parse(live.cachedAt) : nowMs, maxAgeMs: CODEX_CATALOG_FALLBACK_MAX_AGE_MS, identityChecked: !cached, nowMs });
+          if (!codexAccessRow.models.length) found.codex.push(providerError('codex', new Error('codex app-server model/list returned no models')));
+        } else {
+          found.codex.push(providerError('codex', new Error(live?.error || 'codex app-server model/list returned no models')));
+          codexAccessRow = emptyAccess('codex app-server model/list', true);
+        }
+        rows = {
+          claude: { quota: quotaFromUsage({ usage: claudeUsage.value, source: 'claude -p "/usage"', nowMs }),
+            access: claudeAccess({ catalogIds, resolved, evidenceOf: accessEvidenceState,
+              source: 'claude entitlement cache', identityChecked: Boolean(auth), nowMs }) },
+          codex: { quota: quotaFromUsage({ usage: codexUsage.value, source: 'codex app-server account/rateLimits/read', nowMs }), access: codexAccessRow }
+        };
+        const outcome = await refreshCatalog(resolved);
+        if (outcome?.state === 'failed') found.claude.push({ provider: 'claude', code: PREFLIGHT_ERROR.CATALOG_REFRESH_FAILED, message: outcome.reason });
+        const view = await readClaudeCatalog({ homeDir, nowMs, deps: { readModels: readClaudeModelsImpl } });
+        catalog = catalogSection({ view, nowMs, refresh: outcome ?? { state: 'complete', changed: false } });
+      }
+      return assemblePreflight({ mode: refresh ? 'refresh' : 'local', nowMs,
+        providers: PREFLIGHT_PROVIDERS.map(providerId => ({ providerId, ...rows[providerId] })), catalog,
+        errors: [...found.claude, ...found.codex] });
+    },
     async refreshRoutingInputs({ cwd }) {
       const projectRoot = await root(cwd);
       const strategy = await readProjectStrategyImpl(homeDir, projectRoot);
       if (strategy?.status !== "active" || !strategy.projectTeam?.length || !strategy.approvedAt) {
         throw new Error("No approved team for this project. Analyze and approve a project team first.");
       }
-      for (const probe of [readCodexUsageCached, readClaudeUsageCached, readOpenCodeUsageCached,
+      invalidateProbes([readCodexUsageCached, readClaudeUsageCached, readOpenCodeUsageCached,
         readOpenCodeGoCached, readOpenCodeStatsCached, readCodexModelsCached, readOpenCodeGoModelsCached,
         readCursorModelsCached, readArtificialAnalysisModelsCached, readOpenRouterBenchmarksCached, readClaudeEntitlementCacheCached,
-        verifyClaudeSubscriptionAuthCached, readHuggingFaceLeaderboardCached, listRunRecordsCached]) probe.invalidate();
+        verifyClaudeSubscriptionAuthCached, readHuggingFaceLeaderboardCached, listRunRecordsCached]);
       // Routing reads never write; refresh is where the manual-pick starting point is stored.
       await readManualPicks({ homeDir, persist: true }).catch(() => null);
       const snap = await this.snapshot({ cwd: projectRoot });
@@ -1726,10 +1838,7 @@ export function createConversationService(deps = {}) {
       if (!enableProviderProbes) throw new Error("Routing refresh requires model intelligence probes.");
       // Offline catalog snapshot + diff + pending notice. It writes only under the catalog directory and can
       // never fail, alter or re-form routing: a failure is recorded as a reason code and the refresh continues.
-      const catalogRefresh = await refreshCatalogForRouting({
-        homeDir, now, entitlement: snap.modelIntelligence?.claudeEntitlement, readModels: readClaudeModelsImpl,
-        deps: { ...(deps.catalogRefreshDeps ?? {}), ...(deps.refreshClaudeCatalog ? { refresh: deps.refreshClaudeCatalog } : {}) }
-      });
+      const catalogRefresh = await refreshCatalog(snap.modelIntelligence?.claudeEntitlement);
       // A structural change (role set, teamProviders, a provider's install/login) re-forms
       // the active team here, without approval. Quota never does, and neither does an
       // unavailable catalog (empty read, failure, timeout): that holds the re-form and

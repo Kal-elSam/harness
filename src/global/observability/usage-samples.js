@@ -44,11 +44,13 @@ export async function appendUsageSamples(homeDir, provider, usage, { now = Date.
   const fs = { mkdir, rename, rmdir, stat, ...fsOps }; // fsOps is an internal test seam
   const path = usageSamplesPath(homeDir, provider);
   const at = now();
+  // Additive: an account-level denial (same condition quotaFromUsage uses) is persisted so local reads never claim availability.
+  const denied = usage?.status === 'exhausted' || usage?.ordinaryUsageAllowed === false;
   const rows = paceQuotaWindows(usage, at).flatMap(window => {
     const name = /week/i.test(window.kind) ? 'weekly' : /5h|session/i.test(window.kind) ? '5h' : null;
     const reset = Date.parse(window.resetsAtIso);
     return name && Number.isFinite(reset) ? [{ provider, window: name,
-      remainingPercent: window.remainingPercent, resetsAt: reset, timestamp: at }] : [];
+      remainingPercent: window.remainingPercent, resetsAt: reset, timestamp: at, ...(denied ? { exhausted: true } : {}) }] : [];
   });
   if (!rows.length) return [];
   const lock = path + '.lock';

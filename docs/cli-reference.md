@@ -518,6 +518,62 @@ re-probe the model); afterwards the model reads as `never_tested`, with the time
 kept as `lastProbe`, and a re-probe is permitted. Files written before this status
 load unchanged.
 
+### Provider preflight
+
+```sh
+kairo team preflight [--refresh] [--cwd PATH] [--json]
+```
+
+Account-level quota, model access and Claude catalog evidence for Claude Code and
+Codex CLI, collected without a strategy, an approved team, a project or a git
+repository (the first team needs this evidence, so the command cannot depend on
+one; `team route --refresh` still requires an approved team). `--cwd` is accepted
+for uniformity with the other team commands and is not used: the evidence is
+account-level and no project root is resolved. Only the `claude` and `codex`
+readers are used. The command never starts or reads OpenCode Go, OpenCode or
+Cursor, never calls a benchmark source (Artificial Analysis, OpenRouter, Hugging
+Face), approves nothing, runs no aptitude or entitlement probe and makes no model
+call.
+
+**Local read (default).** Reads only persisted evidence: the usage samples, the
+Claude entitlement cache, the Codex model last-good file and the catalog snapshot.
+It starts no process, makes no network call and writes nothing (not even the
+harness home). Missing evidence is reported as `unknown`, never as available.
+
+**`--refresh`.** Invalidates the claude and codex readers and probes them: Claude
+usage (`claude -p "/usage"`, zero cost) and subscription auth (`claude auth
+status`), Codex usage (`account/rateLimits/read`) and `model/list`, then records the
+offline Claude catalog snapshot (the same step as `team route --refresh`, which
+reads the local Artificial Analysis and OpenRouter cache files and never fetches).
+It may write only the evidence stores those readers already write: usage samples
+(`sessions/usage-samples/`), `codex-models-last-good.json` and the `catalog/claude/`
+directory. It never writes a strategy or the routing-input cache, never re-forms a
+team and does not require a git repository or an approved team. It does not run the
+paid per-model Claude entitlement probe: that stays behind `team verify-access
+--refresh`, so Claude access shows the cached entitlement evidence (checked against
+the live subscription and account identity).
+
+Every quota window, access entry and the catalog snapshot carries `source`,
+`observedAt`, `ageSeconds` and `validity`, with the validity rules the product
+already uses: a quota window whose reset time has passed is `expired`, a reset that
+cannot be read is `unknown`, a persisted usage sample older than 30 minutes is
+`expired`; Claude entitlement evidence is valid for seven days, the Codex last-good
+model list for 24 hours, and the catalog snapshot for seven days (after that its
+access evidence is stale). Only `fresh` evidence can be `available: true`; unknown
+and expired quota or access is never available.
+
+`--json` prints `{schema: "kairo.team-preflight/v1", ok, mode: "local"|"refresh",
+observedAt, providers: [{providerId, quota: {available, validity, windows},
+access: {identityChecked, models}}], catalog: {claude: {...}}, errors}`. A provider
+that does not respond, is not installed or is not logged in becomes an entry in
+`errors` (`{provider, code, message}`, codes `provider_unresponsive`,
+`provider_not_installed`, `provider_not_authenticated`, `evidence_unreadable`,
+`catalog_refresh_failed`); the other provider is still reported.
+
+Exit code, as `team verify-access`: `0` when the report was produced with no error
+entry (unknown or expired evidence is data, read from `validity`); `1` when any
+provider or reader reported an error, or the command itself failed.
+
 ```bash
 kairo team route --refresh --cwd /path/to/project --json
 kairo team route --role Builder --cwd /path/to/project --json

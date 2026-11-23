@@ -14,6 +14,7 @@ import { resolveActiveHost, hostAllowsProvider } from '../hosts/active-host.js';
 import { readTeamRoute } from './routing-input-cache.js';
 import { explainTeamDecision } from './team-decision.js';
 import { formatProposalEvidence } from './project-proposal.js';
+import { formatPreflight } from './preflight.js';
 
 const statusOf = strategy => ({ suggested: 'draft', active: 'approved' }[strategy?.status] ?? strategy?.status ?? 'none');
 const rowsOf = strategy => [
@@ -420,6 +421,35 @@ async function runTeamPlanCli(options, deps) {
   }
 }
 
+/**
+ * `kairo team preflight [--refresh] [--cwd PATH] [--json]`: account-level quota, access and catalog evidence for Claude and Codex.
+ * It needs no git repository and no approved team, so no project root is resolved (`--cwd` is accepted for uniformity).
+ * Exit code: 0 when the report was produced with no error entry (unknown or expired evidence is data, shown with its validity);
+ * 1 when a provider or reader reported an error, or the command itself failed, as `team verify-access` does.
+ */
+async function runPreflightCli(options, deps) {
+  const log = deps.log ?? console.log;
+  try {
+    const homeDir = deps.homeDir ?? resolveHomeDir();
+    const service = deps.getService ? await deps.getService() : await buildPreflightService(homeDir, deps.env ?? process.env);
+    const result = await service.preflight({ cwd: options.cwd, refresh: options.refresh === true });
+    log(options.json ? JSON.stringify(result) : formatPreflight(result));
+    if (!result.ok) process.exitCode = 1;
+    return result;
+  } catch (error) {
+    const result = { ok: false, action: 'preflight', error: error.message };
+    log(options.json ? JSON.stringify(result) : `Preflight failed: ${error.message}`);
+    process.exitCode = 1;
+    return result;
+  }
+}
+
+/** The service the preflight runs on: no routing host is resolved (accountScope), the routing-input cache writer is a no-op as a second guard; no other store is replaced. */
+async function buildPreflightService(homeDir, env) {
+  const { createConversationService } = await import('./service.js');
+  return createConversationService({ homeDir, env, accountScope: true, recoverRuns: async () => {}, writeRoutingInputCache: async () => {} });
+}
+
 /** Cached access display is probe-free; refresh uses the shared entitlement service. */
 async function runVerifyAccessCli(options, deps) {
   const log = deps.log ?? console.log;
@@ -596,6 +626,7 @@ export async function runTeamCli(options, deps = {}) {
     return result;
   }
   if (options.teamAction === 'verify-access') return runVerifyAccessCli(options, deps);
+  if (options.teamAction === 'preflight') return runPreflightCli(options, deps);
   if (options.teamAction === 'providers') return (await import('./providers-cli.js')).runTeamProvidersCli(options, deps);
   if (options.teamAction === 'catalog') return (await import('../catalog/catalog-cli.js')).runTeamCatalogCli(options, deps);
   if (options.teamAction === 'running') return (await import('./running-cli.js')).runTeamRunningCli(options, deps);

@@ -150,3 +150,42 @@ test('a fresh reclaim guard over a stale lock ends in the busy error within the 
   await assert.rejects(appendUsageSamples(home, 'codex', usage(), { now: () => now }), /Usage samples are busy/);
   assert.ok(Date.now() - started < 5000, `took ${Date.now() - started}ms`);
 });
+
+test('an account-level denial is stored additively and old rows are unchanged', async t => {
+  const { appendUsageSamples, readUsageSamples, usageSamplesPath } = await import('../src/global/observability/usage-samples.js');
+  const home = await fixture(t);
+  const written = await appendUsageSamples(home, 'codex', usage(), { now: () => now });
+  assert.ok(written.every(row => !('exhausted' in row)), 'no denial, no new field');
+  const exhausted = await appendUsageSamples(home, 'codex', { ...usage(), status: 'exhausted' }, { now: () => now + 1000 });
+  assert.ok(exhausted.length === 2 && exhausted.every(row => row.exhausted === true));
+  const blocked = await appendUsageSamples(home, 'codex', { ...usage(), ordinaryUsageAllowed: false }, { now: () => now + 2000 });
+  assert.ok(blocked.every(row => row.exhausted === true));
+  const rows = await readUsageSamples(home, 'codex', { now: () => now + 3000 });
+  assert.equal(rows.length, 6);
+  assert.deepEqual(rows[0], { provider: 'codex', window: '5h', remainingPercent: 18, resetsAt: now + HOUR, timestamp: now });
+  assert.equal(rows.filter(row => row.exhausted === true).length, 4);
+  // Compaction keeps earlier lines byte for byte.
+  const before = (await readFile(usageSamplesPath(home, 'codex'), 'utf8')).split('\n').slice(0, 2).join('\n');
+  await appendUsageSamples(home, 'codex', usage(), { now: () => now + 4000 });
+  assert.ok((await readFile(usageSamplesPath(home, 'codex'), 'utf8')).startsWith(before));
+});
+
+test('quotaFromSamples: samples without the field behave as before, a flagged sample is exhausted, a later probe supersedes it', async () => {
+  const { quotaFromSamples } = await import('../src/global/team/preflight.js');
+  const sample = (window, timestamp, extra = {}) => ({ provider: 'codex', window, remainingPercent: 40, resetsAt: now + 2 * HOUR, timestamp, ...extra });
+  const quota = samples => quotaFromSamples({ samples, source: 'usage samples (codex)', nowMs: now });
+  const legacy = quota([sample('5h', now - 1000), sample('weekly', now - 1000)]);
+  assert.equal(legacy.available, true);
+  assert.equal('exhausted' in legacy, false);
+  const flagged = quota([sample('5h', now - 1000, { exhausted: true }), sample('weekly', now - 1000, { exhausted: true })]);
+  assert.equal(flagged.available, false);
+  assert.equal(flagged.exhausted, true);
+  assert.ok(flagged.windows.every(window => window.remainingPercent === 40));
+  const superseded = quota([sample('5h', now - 5000, { exhausted: true }), sample('weekly', now - 5000, { exhausted: true }),
+    sample('5h', now - 1000), sample('weekly', now - 1000)]);
+  assert.equal(superseded.available, true);
+  assert.equal('exhausted' in superseded, false);
+  // A flag on an older sample of one window does not survive a newer unflagged sample of that window.
+  const mixed = quota([sample('5h', now - 5000, { exhausted: true }), sample('5h', now - 1000), sample('weekly', now - 1000)]);
+  assert.equal(mixed.available, true);
+});
