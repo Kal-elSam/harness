@@ -476,19 +476,12 @@ test('without evidencePolicy the formation is the previous one; with a policy th
   assert.deepEqual(rejecting.withheld.map((held) => [held.role, held.provider, held.modelId]), plain.team.map(key), 'a rejecting policy withholds exactly the seats the selector chose: it never reranks');
 });
 
-// ---------- item 5: seats to existing native agents, opt-in and not applied by default ----------
+// ---------- item 5 (superseded: the mapping now lives in native-agent-map.js and is wired into the launch verdict) ----------
 
-test('mapSeatsToNativeAgents is an opt-in pure mapping that the strict registered-agent rule still decides', () => {
+test('mapSeatsToNativeAgents (re-exported from default-preset) needs the parsed agent files: a bare name set is not enough to claim a launch path', () => {
   const roleCatalog = loadProjectRoleCatalog({ projectRoot: null });
-  const seats = [{ role: 'Builder', provider: 'claude' }, { role: 'Builder', provider: 'codex' }, { role: 'Test Repro Runner', provider: 'claude' }, { role: 'Reviewer', provider: 'codex' }, { role: 'Reviewer', provider: 'claude' }];
-  const installed = new Set(['team-builder', 'team-builder-codex', 'team-test-runner', 'team-reviewer-codex']);
-  const mapped = mapSeatsToNativeAgents({ seats, userAgents: installed, roleCatalog });
-  assert.deepEqual(mapped.map((entry) => [entry.role, entry.provider, entry.agent, entry.launchable]), [
-    ['Builder', 'claude', 'team-builder', true], ['Builder', 'codex', 'team-builder-codex', true], ['Test Repro Runner', 'claude', 'team-test-runner', true],
-    ['Reviewer', 'codex', 'team-reviewer-codex', true], ['Reviewer', 'claude', null, false]
-  ]);
-  const missing = mapSeatsToNativeAgents({ seats: seats.slice(0, 1), userAgents: new Set(), roleCatalog });
-  assert.equal(missing[0].launchable, false, 'an agent that is not installed is not launchable');
-  assert.ok(missing[0].reason);
-  assert.ok(mapped.every((entry) => entry.modelPinned === false), 'the mapping never claims that the agent file runs the seat model');
+  const seats = [{ role: 'Builder', provider: 'claude', modelId: 'claude-sonnet-5-5' }, { role: 'Reviewer', provider: 'claude', modelId: 'claude-opus-5-5' }];
+  const mapped = mapSeatsToNativeAgents({ seats, userAgents: new Set(['team-builder']), roleCatalog });
+  assert.deepEqual(mapped.map((entry) => [entry.role, entry.launchable, entry.reasonCode]), [['Builder', false, 'agent_not_installed'], ['Reviewer', false, 'no_native_agent']]);
+  assert.ok(mapped.every((entry) => entry.source === null));
 });

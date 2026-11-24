@@ -32,6 +32,9 @@ import {
   INSUFFICIENT_EVIDENCE, buildDefaultEvidenceRegistry, countQualifyingCandidates, createEvidencePolicy, readOpenRouterCacheOnly, summarizeEvidence
 } from './default-evidence.js';
 import { evaluateAgentLaunch, readUserAgentNames } from './claude-hooks.js';
+import { LAUNCH_REASON, NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents, readInstalledAgents, resolveSeatLaunch } from './native-agent-map.js';
+
+export { NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents };
 import { PREFLIGHT_PROVIDERS, VALIDITY } from './preflight.js';
 import { accessExclusionReason } from './project-router.js';
 import { BLOCKED_ENTITLEMENTS } from './project-strategy.js';
@@ -119,12 +122,32 @@ function unavailableSeat(role, access, quotas) {
   return { role, reason, detail: UNAVAILABLE_DETAIL[reason], causes };
 }
 
+const REGISTER_REASONS = new Set([LAUNCH_REASON.NOT_INSTALLED, LAUNCH_REASON.NO_NATIVE_AGENT, LAUNCH_REASON.REJECTED]);
+const MODEL_REASONS = new Set([LAUNCH_REASON.UNPINNED, LAUNCH_REASON.MISMATCH]);
+
+/** How many seats are launchable, kept apart for recommended and provisional seats, and which are not and why. Advice is text only: nothing here runs. */
+function summarizeLaunch(recommended, provisional) {
+  const seats = [...recommended, ...provisional];
+  const count = (list) => ({ seats: list.length, launchable: list.filter((seat) => seat.launch.launchable).length });
+  const notLaunchable = seats.filter((seat) => !seat.launch.launchable).map((seat) => ({
+    role: seat.role, provider: seat.provider, modelId: seat.modelId, tier: recommended.includes(seat) ? 'recommended' : 'provisional',
+    reasonCode: seat.launch.reasonCode, reason: seat.launch.reason }));
+  const advice = [];
+  if (notLaunchable.some((entry) => REGISTER_REASONS.has(entry.reasonCode))) {
+    advice.push('To register launch agents, install the kit with `kairo setup` or `kairo team roles sync` (advice only: not run by this command).');
+  }
+  if (notLaunchable.some((entry) => MODEL_REASONS.has(entry.reasonCode))) {
+    advice.push('An installed agent that pins another model, or none, is reported and never repaired: this command changes neither the seat model nor any agent file.');
+  }
+  return { seats: seats.length, launchable: seats.filter((seat) => seat.launch.launchable).length, recommended: count(recommended), provisional: count(provisional), notLaunchable, advice };
+}
+
 /**
  * The preset from one preflight result (local mode), the cached capability snapshot and the discovered native agents.
  * Pure: it reads nothing and writes nothing. `preflight.providers` outside the operational profile are dropped here.
  */
 export function composeDefaultPreset({ preflight, aaModels = [], capability = null, openRouter = null, officialSnapshots, independentSnapshots,
-  userAgents = new Set(), cwd = null, standardTeam = shippedStandardTeam() }) {
+  userAgents = new Set(), installedAgents = new Map(), cwd = null, standardTeam = shippedStandardTeam() }) {
   const nowMs = Date.parse(preflight.observedAt);
   const providers = preflight.providers.filter((provider) => PREFLIGHT_PROVIDERS.includes(provider.providerId));
   const access = providers.map(accessRow);
@@ -181,14 +204,20 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     role: held.role, provider: held.provider, modelId: held.modelId, displayName: displayName(held.provider, held.modelId),
     source: PROVISIONAL_SOURCE[held.reason] ?? 'unmeasured_capability', reason: PROVISIONAL_REASON[held.reason] ?? held.reason, withheldCode: held.reason,
     ...(held.standard ? { standardListVersion: held.standard.version } : {}), ...(held.evidence ? { evidence: held.evidence } : {}), routable: false }));
+  // Launch path per seat, recommended and provisional alike. It never promotes a seat and never authorizes one: operational authorization is a separate step.
+  const launchOf = (seat) => resolveSeatLaunch({ seat, strictAgent: `kairo-${generatedAgentName(seat.role)}`, installedAgents, userAgents, roleCatalog });
+  for (const seat of [...recommended, ...provisional]) Object.assign(seat, { launch: launchOf(seat), authorized: false });
   const seated = new Set([...recommended, ...provisional].map((seat) => seat.role));
   const unavailable = built.roles.filter((role) => !seated.has(role)).map((role) => unavailableSeat(role, access, quota));
 
   const launchability = built.roles.map((role) => {
     const agent = `kairo-${generatedAgentName(role)}`;
     const verdict = evaluateAgentLaunch(agent, roleCatalog, userAgents);
-    return { role, agent, launchable: verdict.allowed === true, reason: verdict.allowed === true ? null : verdict.reason };
+    const seat = [...recommended, ...provisional].find((entry) => entry.role === role);
+    const launch = seat ? seat.launch : { agent, source: null, launchable: false, modelPinned: false, pinnedModel: null, reasonCode: LAUNCH_REASON.NO_SEAT, reason: `${LAUNCH_REASON.NO_SEAT}: the role has no eligible candidate` };
+    return { role, agent, launchable: verdict.allowed === true, reason: verdict.allowed === true ? null : verdict.reason, launch };
   });
+  const launchSummary = summarizeLaunch(recommended, provisional);
 
   const manifestNow = readDefaultPresetManifest();
   return {
@@ -196,33 +225,10 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     presetVersion: `${manifestNow.kairoVersion}+${manifestNow.standardTeamVersion}`, kairoVersion: manifestNow.kairoVersion,
     standardTeamVersion: standardTeam?.version ?? manifestNow.standardTeamVersion, observedAt: new Date(nowMs).toISOString(),
     cwd, capabilityEvidence: { ...(capability ?? {}), ...evidenceSummary },
-    recommended, provisional, unavailable, access, quota, launchability,
+    recommended, provisional, unavailable, access, quota, launchability, launchSummary,
     authorization: { granted: false, source: 'none', governedLaunchPermitted: false, reason: AUTHORIZATION_REASON },
     errors: preflight.errors
   };
-}
-
-/**
- * Opt-in evaluation, never applied by the preset: which already installed native agent could run each seat. The preset itself keeps the
- * strict registered-agent rule (`kairo-<role>` agents written by `team roles sync`). An existing agent is launchable here only when its
- * file is installed AND the real launch policy (evaluateAgentLaunch) accepts the name. `modelPinned: false` always: these agent files
- * choose their own model, so a launchable mapping says nothing about the seat's recommended model.
- */
-export const NATIVE_AGENT_FOR_SEAT = Object.freeze({
-  Builder: Object.freeze({ claude: 'team-builder', codex: 'team-builder-codex' }),
-  'Test Repro Runner': Object.freeze({ claude: 'team-test-runner' }),
-  Reviewer: Object.freeze({ codex: 'team-reviewer-codex' })
-});
-
-export function mapSeatsToNativeAgents({ seats, userAgents = new Set(), roleCatalog }) {
-  return seats.map((seat) => {
-    const base = { role: seat.role, provider: seat.provider, modelPinned: false };
-    const agent = NATIVE_AGENT_FOR_SEAT[seat.role]?.[seat.provider] ?? null;
-    if (!agent) return { ...base, agent: null, launchable: false, reason: `no existing native agent is mapped for ${seat.role} on ${seat.provider}` };
-    if (!userAgents.has(agent)) return { ...base, agent, launchable: false, reason: `the native agent file '${agent}' is not installed under ~/.claude/agents` };
-    const verdict = evaluateAgentLaunch(agent, roleCatalog, userAgents);
-    return { ...base, agent, launchable: verdict.allowed === true, reason: verdict.allowed === true ? null : verdict.reason };
-  });
 }
 
 /** Informational only: whether a Git root exists at or above `cwd`, by filesystem reads alone (no process). Never required. */
@@ -245,10 +251,12 @@ export async function buildDefaultPreset({ service, homeDir, cwd, env = process.
   const preflight = await service.preflight({});
   const snapshot = await readModelIntelligence({ homeDir, env });
   const openRouter = await readOpenRouter({ homeDir, env });
-  const userAgents = await readUserAgentNames([join(userHome ?? homedir(), '.claude', 'agents')]);
+  const agentsDir = join(userHome ?? homedir(), '.claude', 'agents');
+  const userAgents = await readUserAgentNames([agentsDir]);
+  const installedAgents = await readInstalledAgents(agentsDir);
   const models = Array.isArray(snapshot?.models) ? snapshot.models : [];
   return composeDefaultPreset({
-    preflight, aaModels: models, userAgents, cwd: await describeCwd(cwd), openRouter, officialSnapshots, independentSnapshots,
+    preflight, aaModels: models, userAgents, installedAgents, cwd: await describeCwd(cwd), openRouter, officialSnapshots, independentSnapshots,
     capability: { source: 'model-intelligence snapshot (cache only)', fetchedAt: snapshot?.fetchedAt ?? null, models: models.length,
       openRouter: { source: 'openrouter benchmarks snapshot (cache only)', status: openRouter?.status ?? 'unknown', fetchedAt: openRouter?.fetchedAt ?? null, rows: openRouter?.rows?.length ?? 0 } }
   });
@@ -264,6 +272,12 @@ export function ttlText(ttlMs) {
   return `${Math.round(ttlMs / 60_000)}m`;
 }
 const expiryText = (row) => `TTL ${ttlText(row.ttlMs)}, expires ${row.expiresAt ?? 'unknown'}`;
+const launchLine = (seat) => {
+  const launch = seat.launch;
+  const pin = launch.modelPinned ? `; pins ${launch.pinnedModel}` : '; pins no model';
+  return launch.launchable ? `    launch: ${launch.agent} (${launch.source})${pin}; launchable; authorized no (operational authorization is a separate step)`
+    : `    launch: ${launch.agent ?? 'none'}: not launchable: ${launch.reason}; authorized no (operational authorization is a separate step)`;
+};
 const sourceText = (source) => `${source.source} [${source.verified ? 'verified' : 'unverified'}; ${source.capability}; group ${source.independentGroup}]`;
 
 /** The evidence a seat rests on, one line: counted sources with verified flag, role relevance and group, and the declared confidence. */
@@ -299,12 +313,13 @@ export function formatDefaultPreset(result) {
     '',
     `recommended (qualifying capability evidence; says nothing about launch permission): ${result.recommended.length}`
   ];
-  for (const seat of result.recommended) { lines.push(`${seatLine(seat)}; routable ${seat.routable ? 'yes' : 'no'}; confidence ${seat.confidence ?? 'none'}`); const line = evidenceLine(seat); if (line) lines.push(line); }
+  for (const seat of result.recommended) { lines.push(`${seatLine(seat)}; routable ${seat.routable ? 'yes' : 'no'}; confidence ${seat.confidence ?? 'none'}`); const line = evidenceLine(seat); if (line) lines.push(line); if (seat.launch) lines.push(launchLine(seat)); }
   lines.push('', `provisional (standard list, unmeasured or insufficient evidence; never routable): ${result.provisional.length}`);
   for (const seat of result.provisional) {
     lines.push(`${seatLine(seat)}; ${seat.source}${seat.standardListVersion ? ` ${seat.standardListVersion}` : ''}: ${seat.reason}`);
     const line = seat.source === 'standard_list' ? null : evidenceLine(seat);
     if (line) lines.push(line);
+    if (seat.launch) lines.push(launchLine(seat));
   }
   lines.push('', `unavailable (no eligible candidate): ${result.unavailable.length}`);
   for (const seat of result.unavailable) lines.push(`  ${seat.role}: ${seat.reason}: ${seat.detail}`);
@@ -317,6 +332,12 @@ export function formatDefaultPreset(result) {
   for (const provider of result.quota) {
     lines.push(`  ${provider.providerId}: ${provider.available ? 'available' : 'not available'} (${provider.validity}${provider.exhausted ? ', exhausted' : ''}); source ${provider.source}; observed ${provider.observedAt ?? 'never'} (age ${ageText(provider.ageSeconds)}); ${expiryText(provider)}`);
     for (const window of provider.windows) lines.push(`    ${window.kind}: ${window.remainingPercent}% remaining; resets ${window.resetsAtIso ?? 'unknown'}; ${window.validity}; ${expiryText(window)}`);
+  }
+  const summary = result.launchSummary;
+  if (summary) {
+    lines.push('', `Launchable seats: ${summary.launchable} of ${summary.seats} (recommended ${summary.recommended.launchable}/${summary.recommended.seats}, provisional ${summary.provisional.launchable}/${summary.provisional.seats}); launchability never changes a tier and grants no authorization.`);
+    for (const entry of summary.notLaunchable) lines.push(`  not launchable: ${entry.role} (${entry.tier}) ${entry.provider}/${entry.modelId}: ${entry.reason}`);
+    for (const advice of summary.advice) lines.push(`  ${advice}`);
   }
   lines.push('', 'launchability (native launch agent per seat):');
   for (const row of result.launchability) lines.push(`  ${row.role}: ${row.agent}: ${row.launchable ? 'launchable' : `unlaunchable: ${row.reason}`}`);

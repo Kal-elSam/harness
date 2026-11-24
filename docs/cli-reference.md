@@ -674,7 +674,29 @@ The output keeps seven sections strictly apart, in the text and in the JSON:
 - `launchability`: the native launch agent of each seat (`kairo-` plus the role
   slug), evaluated with the same rule as `team check-agent` and the real agent
   discovery (`~/.claude/agents`). An agent that is not registered is unlaunchable,
-  with the reason.
+  with the reason. Each row also carries `launch`, the effective verdict below.
+- `launch` (on every `recommended` and `provisional` seat, and on each `launchability`
+  row) and `launchSummary`: whether the seat can really be launched with the agents
+  installed now, without Git, analysis, `team roles sync` or `kairo setup`. Resolution:
+  an installed `kairo-<role>` agent launches as before (`source: "kairo-role"`);
+  otherwise the native mapping applies (`source: "native-mapping"`): Builder on Claude
+  `team-builder`, Builder on Codex `team-builder-codex`, Test Repro Runner on Claude
+  `team-test-runner`, Reviewer on Codex `team-reviewer-codex`. A mapping is launchable
+  only when the agent file is installed, the launch policy accepts the name, and the
+  agent is model-faithful: the model it pins is the seat's provider and model. A Codex
+  wrapper pins the model of its `codex exec -m <model>` line (its own frontmatter
+  `model` is only the wrapper); any other agent pins its frontmatter `model`, where a
+  family alias (`sonnet`, `opus`, `haiku`) pins that family only, not the release the
+  alias resolves to. Otherwise the seat is not launchable, with
+  `reasonCode`: `agent_not_installed`, `agent_launch_rejected`, `agent_model_mismatch`,
+  `agent_model_unpinned` (both models shown), `no_native_agent` (Reviewer on Claude and
+  Test Repro Runner on Codex have none; the RDD-only `review-*` and `jd-*` agents are
+  never mapped) or `no_seat`. The seat and the agent are never changed to fit each
+  other. Launchability never promotes a provisional seat; `launchSummary` counts
+  recommended and provisional seats apart, lists the seats that are not launchable and
+  prints advice as text only (`kairo setup`, `kairo team roles sync`: not run by this
+  command). Every seat carries `authorized: false`: operational authorization is a
+  separate step.
 - `authorization`: always `granted: false`, `source: "none"` and
   `governedLaunchPermitted: false`. The preset grants no operational permission;
   governed launches require a Git project with an approved team and admission.
