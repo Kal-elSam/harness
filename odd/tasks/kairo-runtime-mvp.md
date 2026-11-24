@@ -573,6 +573,16 @@ Quotes are Sam's exact strings from S125 and OD-MVP-1. Anything not stated by Sa
 
   "MA20 → revisión y cierre → MA21 → MA22 → cerrar M16."
 
+### Definitive product requirements (OD-MVP-FIRSTRUN, owner message 2026-11-23, L107)
+
+Mandatory product requirements. Nothing here is implemented yet; each one is tracked by the tasks MA52 to MA57 and by the Log entry L107.
+
+- R1 Official default team. Owner: "Kairo debe funcionar sin Git, sin proyecto configurado y sin necesidad de team analyze." and "Debe incluir un equipo predeterminado oficial, versionado y mantenido con cada release de @kal-elsam/kairo-runtime." The user can use Kairo directly without a repository, use the default team in a Git project, and optionally request a specialized team with team analyze. Recommendation, eligibility, launchability and authorization stay distinct, and "El preset no debe conceder permisos operativos implícitos." Owner: "No duplicar el motor actual de composición ni crear otro selector."
+- R2 Generation competitiveness. Owner: all operational providers, Claude Code and Codex CLI, "favorezcan generaciones más eficientes cuando exista evidencia comparable." "No fijar versiones específicas como ganadoras universales." "Un modelo antiguo solo debe conservar prioridad cuando exista una ventaja material demostrada o una restricción real de disponibilidad." To research later (not now): older models of the same family that survive the ranking; material differences in aptitude, latency, capacity and quota consumption; justifications based only on nominal API prices; missing evidence that keeps older models; outdated default recommendations.
+- R3 First-start contract. refreshRoutingInputs requires an approved team although quota, access and catalog can be collected without one (MA52). Owner: the preflight must be reusable and independent of the strategy, "Sin aprobación automática, probes implícitos ni nuevas inferencias."
+- R4 Analysis consistency. The analysis output must not contradict itself and must not present unsupported seats as backed (MA53). Owner: "No aprobar el borrador actual."
+- R5 Delivery security. Owner: the gate "debe ser determinista, cubrir las ejecuciones delegadas y denegar operaciones de entrega cuando no pueda acreditar autorización." "La clasificación textual de comandos Bash no debe considerarse por sí sola una garantía de seguridad." Verify later which subagent identity the native hooks expose and which execution paths could bypass them. Not implemented (MA55).
+
 ## Release contract
 
 The closure rule (M8) is the single release gate. Every future finding is classified exactly once:
@@ -727,6 +737,37 @@ Closed list (MA1-MA18 plus MA1b; MA19 added by OD-MVP-ORCHESTRATION; MA20 to MA2
 - MA25 (release hardening, OD-MVP-RELEASE-HARDENING APPROVED; Milestone A). Status: implementation closed for integration (OD-MVP-RELEASE PILOT_PREPARATION_APPROVED, L47); release acceptance requires the focused review of the installer diff and the pilot; not a complete security audit; implementation committed as fcd0f8d8e on feat/core-hook-t4 (L42); independent review: one blocker confirmed fixed, two closed by a second correction verified by tests only, one of them narrowed and not fully closable (L42); open decisions for Sam listed in L42. Result: two release blockers of the installer fixed. (A) When a destination under the Kairo home components directory is an existing symbolic link, Kairo does not overwrite it, even with the yes flag: it identifies the link without following it, reports the conflict, keeps the link and its target, and may stop that operation with a manual resolution hint; no advanced symlink management. (B) A nested failed receipt in `kairo setup --yes` produces a failed global result, a non-zero exit code and a diagnostic naming the affected operation; `Setup complete` is not shown and no successful installation is recorded; a partial modification is reported with what was applied and how to recover, reusing the existing backup and rollback mechanisms. Acceptance: for A, a test shows that a link pointing outside the installation stays intact, including the bytes of the target file; for B, tests show the failed result, the exit code, the diagnostic and the absence of a success record; both are tested with a temporary HOME. Closure: tests pass, independent review recorded here.
 - MA25b (release hardening, OD-MVP-RELEASE INTEGRATION_PREPARATION_APPROVED; Milestone A). Status: implementation closed for integration (OD-MVP-RELEASE PILOT_PREPARATION_APPROVED, L47), commit 8d30987d4 on feat/core-hook-t4 (L45); release acceptance requires the focused independent review limited to the installer diff, still pending, and the pilot; evidence recorded in L45: installer security tests pass, independent review done with a second correction verified by tests only, no reproducible regression attributable to the batch, final full suite 5361 of 5362 with the single failure classified as a pre-existing infrastructure test. Result: three installer defects fixed by reusing the existing checks and typed results, with no new security subsystem: (2) `kairo upgrade` and `kairo sync` return a failure or an explicit partial status and a non-zero exit code when a component that had to be updated is skipped because of a symbolic link; (3) the wizard detects conflicts before asking for confirmation and revalidates them before applying changes; (4) `kairo doctor` reports CONFLICT or UNSAFE_TARGET, never healthy, for a linked component that is not allowed. The yes flag accepts permitted changes only: it never authorizes overwriting an unsafe destination nor ignoring errors. Acceptance: installer security tests pass; independent review of the MA25b changes; no reproducible regression attributable to the batch; a final full-suite run on an idle machine after MA25b that is clean, or comparable evidence sufficient to classify the failures as pre-existing infrastructure failures. Closure: MA25 and MA25b close together when those hold, recorded here.
 - MA26 (release blocker fixes, OD-MVP-L48 BLOCKER_FIX_APPROVED, L50; Milestone C). Status: implementation closed on release/v0.37.0, evidence in L51; the classification of the remaining items is Sam's. Scope: blockers B1, B2 and B3 of `odd/release/v0.37.0-acceptance.md` only, no new capability. Route: delegated direct, one writer (team-builder), tests first with a temporary HOME; trigger evidence: the orchestrator never writes files (Sam's global rule) and the change touches the installer (high-risk item 5), so one focused independent cross-review of the functional changes followed the writer's own checks. Acceptance: Sam's table quoted in L50. Commits on release/v0.37.0: 93c3b9c03 (B2), 9e5d11cfe (B3), 1b1df7b8e and f53074712 (B1), 22d2b1326, 791fcd2f1 and c62e1d3e8 (documentation of B1 and B3). Candidate commit: c62e1d3e8.
+- MA27 (read-only audit of the Artificial Analysis integration, OD-MVP-AA-UTILIZATION READ_ONLY_AUDIT_APPROVED, L52; Milestone C). Status: audit done and recorded in L53; open pending the product owner's decisions (one authenticated check, the request budget, the frozen scores in the package). Scope: a focused audit, not a new routing system, with five checks: (1) whether MA18 and the router consume and process the free API, including pagination and null fields; (2) whether they distinguish model from effort variant; (3) whether benchmarks affect a real recommendation or are only stored; (4) cache, traceability of the query date and safe degradation without a key or when the API fails; (5) terms of use and attribution. Output: one verdict per capability, one of IMPLEMENTED, NOT_IMPLEMENTED, NOT_VERIFIED or BLOCKER; the existence of an integration in the code does not prove that the API adds value. A compatibility defect, if found, may be fixed for 0.37.0; no new selection algorithm before the end of the beta. Route: inline reading by the orchestrator plus one read-only code trace (team-verifier) and one external documentation check (team-researcher); trigger evidence: Mapping trigger, more than five sequential lookups. The product owner's claims listed in L52 are verified here. L54 adds one observed fact to row 11 of L53: with no evaluation data at all, team approval fails. L55 result of the authorized check: the path `/api/v2/data/llms/models` answers HTTP 410, so the integration is broken; the compatibility fix authorized in L52 is tracked as MA34.
+- MA28 (real-host pilot with `claude --plugin-dir`, OD-MVP-AA-UTILIZATION READ_ONLY_AUDIT_APPROVED, L52; Milestone C). Status: Claude Code headless pilot run and recorded in L54; open for the visual pane check, Codex, and the product owner's classification of the findings. Scope: start with `claude --plugin-dir` and the product owner's existing signed-in session, in a temporary project. Conditions quoted from L52: "no modificar configuraciones personales, no copiar credenciales, no acceder a proyectos productivos y registrar sólo trazas sanitizadas". Codex only after its isolation mechanism is verified to avoid writes to the global configuration; if that is not possible, a dedicated account or machine. It validates the local plugin and part of the host behavior; it does not validate GitHub distribution or the full installer. Findings D9 to D12 and the uninstall and TTY blockers stay open; D13 stays pending an authenticated test and cannot be classified PASS because of stub tests.
+- MA29 (single authorized run of `kairo aa-key check`, OD-MVP-REALHOST BLOCKERS_CONFIRMED, L55; Milestone C). Status: done, result in L55. Route: inline, one command.
+- MA30 (onboarding and team formation without Artificial Analysis data, OD-MVP-REALHOST BLOCKERS_CONFIRMED, L55 findings A and B; Milestone C). Status: open. Scope: a user with no key and no cache can form and use a team from models whose compatibility was verified by other means, with no fabricated score; when no valid team can be formed the product says what is missing and how to resolve it; the step `kairo setup` recommends works in the user's state; setup makes no automatic model verification calls and states the potential consumption of the active verification step. Route: delegated writer after one read-only map; high risk items 3 and 5. Seat policy decided in L56 (manual assignment by the user among models with verified access, marked capability unverified, no new probes, no change to the team's structural requirements). Part B written, pending commit; part A in progress. Part A implemented and reviewed (L58 status); row P12u authorized in L58 and pending.
+- MA31 (governance of generated and unrouted agents, OD-MVP-REALHOST BLOCKERS_CONFIRMED, L55 findings C and D; Milestone C). Status: open. Scope: one shared contract between agent generation by `roles sync` and router recognition, reusing the existing role registry, not accepting arbitrary agent names; with a governance contract verified as active and a task that requires governance, an agent with no authorized route is rejected with an identifiable reason or follows an alternative the contract explicitly allows; without active governance, host compatibility is kept and no governance credit is given. Route: delegated writer after one read-only map; high risk items 2 and 3.
+- MA32 (explain the three Explorer models seen in the pilot, OD-MVP-REALHOST BLOCKERS_CONFIRMED, L55; Milestone C). Status: done, result in L56. Scope: explain `claude-haiku-5-5`, `claude-fable-5-1` and `claude-haiku-4-5-20251001` by correlating launch, `taskId`, `executionId`, routes snapshot, selected model, executed model and query time. Investigation only, no scorer or strategy change. Route: inline evidence reading.
+- MA33 (validation of MA30 to MA32, OD-MVP-REALHOST BLOCKERS_CONFIRMED, L55; Milestone C). Status: open, in progress: runbook and rebuilt pilot project ready, real-contract rows P12u, P17 and P12 pending the product owner's run (L62, L63). Scope: focused tests, cross-review of the critical changes, repetition of the affected real-host scenarios, acceptance report update, documentary integration of L52 to L55 into `release/v0.37.0`. Round closed 2026-11-12 (L75): P12u evidence obtained, P17 and P12 PENDING not executed, contract disabled; a new small procedure is required to resume them.
+- MA34 (Artificial Analysis compatibility fix authorized by L52: "Si descubrimos que la integración actual está rota, autorizo corregir el defecto de compatibilidad para 0.37.0"; Milestone C). Status: open. Scope: the reader and `kairo aa-key check` stop depending on the removed path and use the documented free endpoint. Route: delegated writer; high risk item 3.
+- MA35 (test suite metrics, OD-KAIRO-TEST-FITNESS, L59; after the beta). Status: open, not started. Scope: measure total suite duration, the time of the ten slowest files, the percentage of reruns and the load-sensitive failures, to set evidence-based time budgets; evaluate one impact-selection candidate (DiffCI first, testpick if per-test coverage exists) against a historical set of changes, checking it misses no known regression; no new test selection engine before the beta.
+- MA36 (exec parity for an evidence-verified manual seat, L60; Milestone C). Status: done, commit 5a5420a24 on release/v0.37.0; Codex review APPROVED; suite 5605 of 5605 and plugin 584 of 584; real-host row under a contract not run (L61). Scope: under an effective contract `kairo team exec` must answer the same row as the hook path, P12, for an acknowledged manual seat whose unscored model is verified by owned evidence, instead of P6; only that seat and only its own model; any other explicit model outside the pool stays P6 or P7; rows P10 and P11 still run first; no new row, no cell change, no plugin or protocol change. Route: delegated (the orchestrator does not write product code, L59).
+- MA37 (local canary channel, OD-KAIRO ADAPTIVE_TEAMS, PROJECT INTELLIGENCE & LOCAL ADOPTION, L85 section 3; P1, before public release, once safe). Status: open, in preparation (feature document odd/tasks/local-canary.md). Scope: "apruebo preparar el canal canary local como diseño y procedimiento de validación"; execution on personal projects "requiere un entorno aislado que no dependa de modificar las configuraciones globales". Assumption from the decision's text: the pilot starts in a secondary repository with a backup, running the candidate binary by absolute path with an isolated configuration; no global install of the candidate while finding 10 and the plugin versus core mismatch remain open.
+- MA38 (adaptive standard team, OD-KAIRO ADAPTIVE_TEAMS, L85 section 1; P1, next functional increment). Status: open, not started. Scope: an approved team must not be required to start; three modalities (adaptive standard team, project-optimized team, custom team); the standard team is a capability template (analysis, implementation, quality, documentation, coordination) with models selected dynamically from those effectively accessible, not a fixed list; a provisional session without manual approval for low-risk query or exploration; for writes and governed delegations the user authorizes the scope once and Kairo operates inside it; "Esto no debe saltarse P17": a linked task without an authorized route is still rejected, and the standard team must generate and validate its own route.
+- MA39 (integral project analysis, OD-KAIRO ADAPTIVE_TEAMS, L85 sections 2 and 5; P1, next functional increment). Status: open, not started. Scope: a Project Intelligence Profile with verifiable references, explicit uncertainties and a cell proposal, over eight dimensions (objectives, documentation, architecture, technologies, quality, operation, organization, evolution); static inspection without models for facts such as language, database or tests; AI only to interpret objectives, evaluate architectural decisions and propose teams; understanding of the project separated from executor availability; missing quota telemetry marked `unknown`, separated from real access verification, allowing a provisional proposal without granting unproven eligibility or credit; a specific analyze error instead of a generic message pointing to `doctor` (related, not contained in main: commit `2fea40bf4` on `fix/team-analyze-error-detail`); rule: "no recomendar un stack por defecto si todavía no se conocen los requisitos que justificarían su elección", with alternatives compared from objectives and constraints and Artificial Analysis limited to model evaluation.
+- MA40 (teams without Git and temporary sessions, OD-KAIRO ADAPTIVE_TEAMS, L85 sections 3 and 6; P2, after the beta gate). Status: open, not started. Scope: "si es una tarea personal desde la terminal, debe funcionar sin obligarte a crear un repositorio Git"; support without Git is part of the goal but "no debemos afirmar que ya existe si todavía no se implementó". The decision gives no further detail on temporary sessions (assumption: they relate to the provisional session of MA38).
+- MA41 (deep optimization of Engram, Obsidian and context, OD-KAIRO ADAPTIVE_TEAMS, L85 section 4; P2, later iteration). Status: open, not started. Scope: an audit of what content is reloaded in each session, how much it contributes to model context, what is duplicated among Engram, Obsidian, ODD and instructions, which oversized test results could be summarized and kept as referenceable files, and which checkpoints allow continuing without recovering the whole history; `session-lens` as a Claude diagnostic tool complemented by Codex and router telemetry, no new memory manager; stored session sizes do not equal active context tokens; rule: "persistencia completa de la evidencia y recuperación selectiva del contexto", with no useful information removed only to reduce sizes.
+- MA42 (executor version awareness, OD-KAIRO-SECURITY CODEX_0.168_REVALIDATION_APPROVED, L87 section 5; after the pilot: "requisito posterior, no como una nueva implementación durante el piloto"). Status: open, not started. Scope: "Kairo debería conocer la versión efectiva de cada ejecutor, detectar cambios relevantes e invalidar únicamente las verificaciones de compatibilidad afectadas."; "No necesitamos bloquear todas las actualizaciones de Codex ni repetir miles de pruebas cada vez que cambia la versión."; "verificación focalizada por capacidades y contratos de seguridad".
+- MA43 (end-to-end scenario policy, OD-KAIRO-SECURITY R5_FINAL_EXECUTION_APPROVED, L89 section 5; after the pilot). Status: open, not started. Scope: every E2E scenario must have "Precondiciones estrictamente relacionadas con el contrato que valida.", "Seguridad y aislamiento como guardas obligatorias.", "Condiciones ambientales irrelevantes registradas como observaciones.", "Evidencia automática de ejecución y cierre." and "Una clasificación explícita de `PASS`, `FAIL` o `INCONCLUSIVE`."; "Esto puede incorporarse a nuestra política Test Fitness sin construir otro framework."
+- MA44 (routing hook resource audit, from OD-KAIRO-MA33 TRANSIENT_PROCESS_ALLOWLIST_APPROVED, L91, the section "Observación para Kairo Runtime"; not inside round 5: "No investigaremos eso dentro de R5."). Status: open, not started. Scope: "el hook de routing está lanzando consultas transitorias de Codex desde distintas sesiones de Claude"; "No lo considero un defecto demostrado, pero sí un candidato importante para la auditoría de recursos: frecuencia de refresh, reutilización de caché, deduplicación de consultas y consumo de procesos."
+- MA45 (project inspect capability, proposed and not an existing command, from OD-KAIRO T3_ACCEPTED / T4_AUTHORIZED section 4, recorded verbatim in odd/tasks/local-canary.md L8). Status: open, not started. Scope: "`kairo doctor`: salud de instalación, proveedores, configuración y herramientas."; "`kairo project inspect`: inventario local y determinista de arquitectura, documentación, tecnologías y estructura."; "`kairo team analyze`: interpretación del contexto y propuesta de células."; "`project inspect` es una capacidad propuesta, no un comando existente. Su diseño debe permitir obtener información útil sin consumir cuota ni requerir un equipo previamente aprobado."; "Kairo reconoce Inversion, pero todavía no lo comprende."
+- MA46 (T5 — KAIRO_SELF_DOGFOOD, L100): first task small and reversible inside the Kairo repository (a focused test or technical documentation improvement); success means Kairo selects and executes the route, the Builder really works from the chosen provider, another provider reviews the result, and everything is correlated in the evidence; registered only, no branch, starts after T4 closes; execution contract pending.
+- MA47 (Capability discovery: `team verify-access --refresh` has no not-probed state, L101, found in T4 G4 verification): Observed: a model whose probe never ran is reported in the refresh output as probed with no conclusive result (age "0s") and is otherwise identical to a never-probed model; the refresh output also shows a model already stored as allowed as unverified while disk and routing still hold it as allowed; the command cannot be limited to one model (it probes the whole documented Claude catalog, 13 models); it exits 1 whenever the Codex row errors. Expected: a separate not-probed status never shown as probed or inconclusive, earlier evidence not replaced in the display, an option to verify one model. Source: `src/global/team/service.js` 1917 to 1923, 1963, 1992, 2017; `src/global/observability/claude-entitlement-store.js` 198 to 199; `src/global/observability/claude-model-entitlement.js` 70 to 72, 167 to 171; `src/global/team/team-cli.js` 405 to 431. Registered only; candidate first task for T5 (MA46); not hidden by the T4 kit.
+- MA48 (Analysis failure reason is lost, L103, found in T4 G1): when the bootstrap analysis throws, the CLI prints only `analysis_failed` and "Team analyze failed. Run kairo team show or kairo doctor."; the real reason (for example the adapter's captured stderr in "Bootstrap Analyst did not answer: ...") is built in `src/global/team/service.js` around 1176 to 1185 and discarded between `src/global/team/operations.js` 94 to 117 and `src/global/team/team-cli.js` 774 to 779; no trace and no doctor record holds it. Expected: the reason is reported or stored where the operator can read it. Related gap: the analyst sandbox profile (`src/global/team/codex-sandbox.js` 145 to 180) allows `/dev/null` for reading only, so any shell wrapper or tool that redirects output to `/dev/null` fails inside it. Also: the analyst's served model leaves no evidence (`--ephemeral`, the work directory with the answer file is deleted, only the requested model is stored). Registered only; candidate task for T5 (MA46).
+- MA49 (P0 operative, L105): Effective Builder route. The routing table shows the Builder role as "unknown / waiting", so delegated implementation fell back to Claude Sonnet. Steps ordered by the owner: let the T4 correction in progress finish without resuming the same Claude Builder indefinitely; inspect the effective Builder route (contract, approved team, provider state, exact reason of unknown / waiting); if a supported configuration mechanism exists, enable a Builder route to Codex inside an isolated worktree with explicit admission; if Kairo cannot authorize that route because of its own defect, one bootstrap repair with the Codex CLI directly, declared as a manual execution and reviewed independently by Claude, not counted as a Kairo delegation; then run a real task through Kairo and verify that the router assigns it. Exit criterion: the first Codex implementation really dispatched by Kairo. Behaviour required when no route exists: NO_AUTHORIZED_ROUTE with cause and recovery action, never a silent fallback to Claude Sonnet; a provider without quota data is UNKNOWN, not unavailable. Registered, in progress.
+- MA50 (P2, L105): Project Intelligence plus Open Knowledge Format. A small read-only OKF bundle describing Kairo, then a measurement of whether it improves context retrieval. ODD stays the source of truth, Engram keeps operative memory, OKF is a derived interoperable representation, not another memory system; no migration of the documentation and no Google Cloud tooling as a dependency. The statements about the OKF article and specification are the owner's; the orchestrator has not verified them. Registered only.
+- MA51 (P0 operative, L106): Route presentation and recovery hide their cause. (a) The host routing table of the Claude Code plugin prints "unknown (unknown) | waiting until unknown" for a role without a route and omits the router's own reason and recovery action (`integrations/claude-code/kairo-router/hooks/register.ts` 338 to 343), although `kairo team route --role Builder --json` returns both. (b) `kairo team rebuild`, the recovery that `kairo team show` recommends, fails with "Team rebuild failed. Run kairo team show or kairo doctor."; only the JSON form shows the code `reviewer_independence`. Expected: NO_AUTHORIZED_ROUTE with the cause and the recovery action, in the table and in the command output. Related: MA47 (no single-model access verification) and MA48 (analysis failure reason lost). Registered, in progress under MA49.
+- MA52 (P0, blocker for the first supervised run, L107): Circular first-start contract. Observed in the pilot of 2026-11-23 (isolated harness home, throwaway repository): team route --refresh and refreshRoutingInputs (src/global/team/service.js 1712) throw "No approved team for this project. Analyze and approve a project team first." before invalidating any reader or refreshing anything, so quota and the catalog snapshot stay unknown (team providers: remainingPercent unknown, reason no_quota_data; team catalog: snapshot null, Claude models access unverified) until a team exists, while the first team needs that evidence. Separable by reading the code (not executed): reader invalidation; snapshot(), which computes entitlement, eligibility and provider capacity without a strategy (only the routing-cache write near line 1699 requires an active approved strategy); refreshCatalogForRouting (src/global/catalog/routing-refresh.js 28), which needs homeDir, the snapshot entitlement and a model reader, not the strategy. Coupled to the approval: the structural re-form and the routing-input cache bound to approvedAt. Proposal: one strategy-independent preflight that reuses those three calls, with no approval, no aptitude probe, no re-form, no cache write, no new adapter and no permission change; team verify-access --refresh already shows that the access part runs without a team. Not verified: whether the quota readers return data without a team. Status: proposed, no code.
+- MA53 (P0, blocker for the first supervised run, L107): Analysis consistency. Draft produced by team analyze (analyst gpt-6.1-sol through the Codex subscription, one inference, isolated harness home, throwaway repository, draft not approved). Master: "No qualified non-frontier coordination model is available", and the session model is not accredited (the host model is reported as null). Builder (GPT-6.1-Sol) and Test Repro Runner (Claude Haiku 5.5) have no evidence source that measures coding. Reviewer (Claude Opus 5.5) and Quality Lead (Claude Opus 5) come from the standard team list 2026.11.14.price-position.1 and are provisional. Explorer (GPT-5.6-Sol) and Test Repro Runner appear both in the role table and in the dropped seats list ("fewer than 10 files; nothing to map" and "no tests or test command found"). A phase change on 2026-11-26 (Builder to Claude Opus 5.5, Reviewer to Codex gpt-6-astra, Explorer to gpt-6-luna, Quality Lead to gpt-5.6-sol) is announced without enough operational evidence. The draft must not be approved. Status: open.
+- MA54 (P0, blocker for the first supervised run, L107): Launchability. The error "Agent type 'kairo-deliverer' not found" came from evaluateAgentLaunch (src/global/team/claude-hooks.js) accepting any name that starts with kairo- without checking registration, and from the router table labelling a role routed without a launch check. Fixed on integration/mvp-first-run by commit 7aefbedbb (independent verifier APPROVED); that commit is not in main nor on this branch. Remaining: kairo-deliverer and the other kairo-ROLE agents are installed only by the kairo setup kit and are absent in the real host, so the role shows unlaunchable; the bootstrap names only Builder, Test Repro Runner and Reviewer, never Explorer or Deliverer; check-agent validates names, not agent files (kairo-codex is allowed without a file); register.test.ts needs claude plugin test and was not run. Status: partly done.
+- MA55 (security, mandatory before any autonomous push or PR, L107): authorized-delivery gap in Claude Code. The authorized-delivery permission is applied by write-guard (src/global/team/write-guard.js 159 to 163) only where a host calls kairo team guard, which today are the Codex and OpenCode guard hooks. The Claude router denies delivery commands from the orchestrator context but never calls team guard for subagents, so a Claude Deliverer subagent (tools Bash and Read, a prompt that requires explicit authorization) is controlled by prompt only. A team recommendation never grants the permission (verified). Required gate (not implemented): deterministic, covers delegated executions, denies delivery when authorization cannot be proven. Candidate design to evaluate: a PreToolUse hook that calls the existing team guard with the agent role, plus an authorization record scoped per project, branch and operation with an expiry, created only from an interactive terminal (same pattern as admission enable --yes). Textual Bash classification alone is not a guarantee. To verify later, read-only: which subagent identity the native hooks expose (agent type or id) and which paths could bypass them (shell wrappers, interpreters, other tools such as MCP git tools, another host). Status: blocker documented, nothing implemented.
+- MA56 (P1, L107): Master model not accredited. active-host.js detects the host only from CLAUDECODE, the Codex session variables or KAIRO_HOST; the model is always null and the Master Orchestrator is a static label. Required: report "not accredited" instead of a model. Status: open.
+- MA57 (P1, L107): Quota observation provenance. The Kairo snapshot says unknown for Claude and Codex while the router hook reports observations (2026-11-23: Codex 43 percent left in the 5h window and 88 percent weekly; Claude 90 percent and 92 percent) without their age. Each quota figure must keep its source and observation time and must never be mixed with the unknown snapshot. Status: open.
 
 ## Log
 
@@ -1378,3 +1419,3453 @@ Closed list (MA1-MA18 plus MA1b; MA19 added by OD-MVP-ORCHESTRATION; MA20 to MA2
 - L49 (2026-11-10): decision by Sam `OD-KAIRO — REUSE_FIRST_POLICY`, quoted fragments verbatim; it is a Kairo-wide engineering policy, recorded here because its section 4 bounds the 0.37.0 release. "Adoptamos Reuse First como principio de ingeniería para Kairo Runtime: antes de implementar una capacidad nueva, debemos investigar qué soluciones existentes podemos aprovechar." "Esto aplica no sólo a Compaction Continuity, sino a routing, memoria, herramientas MCP, testing, onboarding, observabilidad y arquitectura de agentes." Rule: "Antes de desarrollar cualquier componente relevante, el equipo deberá evaluar cuatro alternativas en este orden": (1) "Reutilizar lo que ya tenemos" ("Funciones existentes de Kairo, capacidades nativas del host, Engram, CodeGraph y demás integraciones."); (2) "Integrar una solución existente" ("Bibliotecas, plugins, protocolos o herramientas maduras que satisfagan el contrato necesario."); (3) "Adaptar una implementación" ("Reutilizar una parte concreta, verificando licencia, mantenimiento, compatibilidad y riesgos."); (4) "Construir desde cero" ("Sólo cuando las anteriores no cumplan los requisitos o cuesten más de mantener que una solución propia pequeña."). "Esto no significa agregar dependencias indiscriminadamente. Una integración externa también tiene costos de mantenimiento, actualizaciones, seguridad y contexto." Reuse Assessment: "Propongo incorporar al contrato de tarea de Kairo una sección pequeña de Reuse Assessment" with the fields `Existing capability` ("¿Ya existe en el host o en Kairo?"), `External alternatives` ("¿Qué proyectos resuelven el problema?"), `Fit` ("¿Cumplen nuestro contrato funcional?"), `Integration cost` ("¿Cuánto cuesta integrarlos y mantenerlos?") and `Decision` ("¿Reutilizar, adaptar o construir?"). "No debe ser otra fase burocrática ni exigir una investigación extensa para cada modificación menor. Una función simple no necesita un análisis de cinco bibliotecas." "Para capacidades arquitectónicas, sí debe existir una decisión explícita." Compaction Continuity: "Kairo gobierna la continuidad; el host realiza la compactación; Engram u otro almacenamiento compatible conserva los checkpoints." "La referencia principal sería el protocolo de `agent-checkpoint`, complementado con el patrón `LATEST` de `claude-compact-memory`." "El contrato deberá garantizar que únicamente se recupere el checkpoint vigente, que las decisiones supersedidas no vuelvan a adquirir autoridad y que un fallo de persistencia no interrumpa la compactación nativa." "Todo ello sin instalar automáticamente esos proyectos ni copiar su código antes de comprobar si el host y Engram ya ofrecen las piezas suficientes." References named by Sam and his decision for each: `daurjoy/agent-checkpoint` ("Supersesión de decisiones, carga escalonada de memoria y verificación con Git", "Referencia principal"); `ultramcu/claude-compact-memory` ("Checkpoint semántico, puntero `LATEST` y recuperación mediante hooks", "Referencia para recuperación"); `TbusOS/claude-code-memory-checkpoint` ("Snapshot semántico separado de respaldo automático", "Aprovechar el patrón, no guardar transcripciones completas"); `basicmachines-co/basic-memory` ("Persistencia y recuperación de conocimiento", "Evaluar integración con Engram"). Release: "No debemos retrasar la beta por incorporar estos proyectos." "Autorizo utilizar sus implementaciones como referencias para la especificación de Compaction Continuity y para futuras decisiones de reutilización." "El release actual mantiene sus bloqueantes concretos de instalación y piloto. La integración automática de checkpoints queda para una versión posterior, salvo que el piloto demuestre una regresión de continuidad causada por Kairo." Verification by the orchestrator on 2026-11-10, reading the four public GitHub pages (commit dates were not shown and are not verified): all four repositories exist. `agent-checkpoint`: MIT, 4 commits, 0 stars, README calls itself "Early"; it marks an old decision as superseded with a timestamp and a pointer, loads one index file plus one state file and the rest on demand, and its resume step checks against `git log`; its installer only prints an optional `PreCompact` hook snippet, which confirms Sam's note that the automatic integration is optional and partial. `claude-compact-memory`: MIT, 2 commits, 0 stars; a `LATEST` file points at the newest snapshot and a SessionStart hook injects it back after compaction; the semantic note is written by a skill, because a hook cannot summarize. `claude-code-memory-checkpoint`: MIT, 5 commits, 1 star; it separates a curated status file from an automatic fallback file, and its PreCompact hook saves the full transcript JSONL, which is the part Sam's decision excludes. `basic-memory`: AGPL-3.0, about 4.5k stars, 2,573 commits, Markdown files plus a local SQLite index, exposed as an MCP server. Consequences recorded: the three small projects are pattern references only, none is mature enough to be a dependency; Kairo is MIT (`package.json`), so `basic-memory` code cannot be copied or adapted into Kairo without licence consequences and can only be evaluated as an optional external server. Existing capability already observed for the future assessment: in Claude Code the host produces the compaction summary and the Engram SessionStart hook for compaction already orders a session summary save and a context recovery. Effect on the MVP: no task, code, dependency or template change for 0.37.0; the Reuse Assessment section is not yet written into any task template, because the decision does not name which document is the Kairo task contract; the Compaction Continuity specification waits for a version after the beta. The three decisions requested in L48 remain open.
 - L50 (2026-11-11): decision by Sam `OD-MVP-L48 — BLOCKER_FIX_APPROVED`, quoted fragments verbatim. "Sí. Autorizo corregir los bloqueantes 1 a 3 del reporte de aceptación y repetir únicamente las pruebas afectadas de los pilotos 1 y 2." "Esta autorización ya estaba contemplada en la decisión anterior de estabilización; ahora queda confirmado su alcance de ejecución." Acceptance criteria per blocker: (1) "Excepciones de escritura en `setup`, `upgrade --yes` y `sync --yes`": "Error controlado, código de salida distinto de cero, operaciones aplicadas identificadas y diagnóstico de recuperación"; (2) "`upgrade` utiliza `@latest` para una beta": "Respetar la versión solicitada explícitamente. `0.37.0-beta.1` no debe resolverse a `0.36.0`"; (3) "Documentación incorrecta sobre sondas": "Actualizar `docs/cli-reference.md` conforme al comportamiento real, sin modificar la detección". "Para el punto 1, no necesitamos implementar un nuevo sistema transaccional. Debemos aprovechar los recibos, backups y mecanismos existentes." "Para el punto 2, preservar el comportamiento normal de `latest` cuando el usuario no solicita una versión específica." Validation required: "Tests focalizados RED → GREEN para los defectos funcionales." "Repetición de las filas afectadas en los pilotos 1 y 2." "Suite completa y plugin sobre el candidato actualizado." "Inspección del tarball y nuevo SHA-256." "Revisión cruzada focalizada de los cambios funcionales." "Si las pruebas pasan, autorizo los commits locales y la actualización del reporte de aceptación." Not closed by this decision: "`kairo uninstall` y sus componentes residuales." "`aa-key set` en terminal interactiva." "Los otros bloqueantes registrados en L48 que no estén cubiertos por estas correcciones." "Piloto con hosts reales." "Validación E2E de orquestación y panel." "No debemos declarar el candidato apto para beta pública hasta resolver o reclasificar con evidencia esos puntos." Documentation and Reuse First: "Autorizo incorporar L48 y L49 a `release/v0.37.0` mediante integración documental controlada, sin modificar el alcance funcional." "La sección Reuse Assessment puede esperar hasta después de la beta." Correction by Sam to the wording of L49 about `basic-memory`: "AGPL-3.0 no prohíbe absolutamente reutilizar código en un proyecto MIT, pero puede imponer obligaciones de licencia incompatibles con la distribución que buscamos. Por ahora, mantenerlo como referencia conceptual o integración externa opcional es la decisión adecuada." The sentence in L49 saying that its code "cannot be copied or adapted" is therefore too strong; the accurate statement is that reuse would bring AGPL obligations that conflict with the intended MIT distribution. "Orden autorizado: corregir 1–3 → ejecutar pruebas afectadas → revisión focalizada → actualizar candidato y reporte." "Sin push, instalación productiva, credenciales reales ni publicación." "Nuestro objetivo inmediato continúa siendo estabilizar 0.37.0-beta.1, no añadir nuevas capacidades." Effect: task MA26 added; the rule the orchestrator applies to blocker 2 is recorded with the MA26 evidence when the work closes.
 - L51 (2026-11-11): MA26 closed in the order authorized in L50; nothing was pushed, published or installed globally, and no real credential was used. B2, commit 93c3b9c03: `kairo upgrade` builds the printed setup commands with the exact running version when the registry latest is known and older than the running version, or unknown while the running version is a prerelease; in every other case it keeps `@latest` and the previous labels; it reuses the prerelease-aware comparison of `src/global/self-update.js`; one line states that setup installs the Claude Code kit, which upgrade and sync do not install. A registry fetch failure still makes upgrade throw, as before, so the unknown case is reachable only when the fetch returns nothing. B3, commits 9e5d11cfe, 22d2b1326, 791fcd2f1 and c62e1d3e8, documentation only, detection unchanged: `docs/cli-reference.md` and `docs/getting-started.md` now state per mode what setup runs. Facts established from the source and the pilot: the guided Detect step runs version and sign-in status commands and, for a signed-in Codex, `codex app-server` to read the model catalog; team analyst discovery runs only inside a Git repository, in the off-terminal preview and in `--dry-run`, and runs `claude -p /usage`, `claude auth status`, `codex app-server`, `cursor-agent models`, `opencode models`, `opencode stats` and `pi --help`, plus a request to the Hugging Face leaderboard dataset API and, when a key or credential exists, to the Artificial Analysis and OpenCode Go usage APIs; the status check requests the local Ollama address `http://127.0.0.1:11434/api/tags` (changeable with `OLLAMA_HOST`) in `--dry-run`, on apply and in `kairo status`, `doctor`, `sync` and `upgrade`, but not in the off-terminal preview; the paid model-access probes are reachable only from `kairo team verify-access` and the project sidecar, never from setup; the request to the code hosting API belongs to `kairo updates check`, not to setup. B1, commits 1b1df7b8e and f53074712: a filesystem write that throws in the component write, an adapter apply or the state write of `setup --yes`, `upgrade --yes` and `sync --yes` is recorded as a failed step of the install result and goes through the existing failure report (failed step, error code, Applied, Not applied, backups, recovery lines, history entry failed, exit 1); every adapter target is classified as written, not written or possibly partial by comparing the file on disk with the planned content and with a pre-image read before the apply; the component writers expose the files already written; a history write failure on a failed run no longer hides the report; a failure saving the SDD receipt becomes the existing SDD step failure; no rollback and no new transactional mechanism were added. Review: one focused cross-review by Codex of the functional changes; B2 and the regression questions passed; one blocker, applied operations not identified in two cases; first correction batch; the recheck closed both reproductions and reported three defects caused by the correction (state file always reported as not written, an empty pre-image treated as absent, the history line printed before the report and missing from JSON in the deferred setup path); second correction batch verified by tests only. Deviation recorded: a third correction followed, outside the two-correction bound, because the repeated pilot row P2-FR-03b failed on the first rerun: the Applied list of `upgrade --yes` and `sync --yes` named `.codex/AGENTS.md`, which had not changed, and omitted `.codex/hooks.json`, which the run had created; cause: the list was built from the adapter result lists, which name the instruction file even when only the hook file changed; fixed in f53074712. The Codex sandbox could not run tests (it cannot create temporary directories); the orchestrator ran them. Suites, every run stated: first correction, 5405 of 5405; second correction, run while other work used the machine, 5405 of 5408 with 3 failures in `test/core-hook/hook-acceptance.test.js` and `test/readonly-claude-sandbox.test.js`; commit 22d2b1326 with the machine idle, 5408 of 5408 and plugin 576 of 576; commit 791fcd2f1, 5390 of 5412 with 22 failures, all in `test/core-hook/` and all timing related, while a system software update was running (load average 18); these two failing runs are not counted as passing and were not investigated, per L-rule on the load-sensitive tests; final run on the candidate commit c62e1d3e8, 5412 of 5412 and plugin 576 of 576. Tarball of the candidate commit c62e1d3e8: `kal-elsam-kairo-runtime-0.37.0-beta.1.tgz`, 1153130 bytes, 759 files, SHA-256 `4994214e7c102fa69d448f9aa920fd1178f7de8c519a61d4bfea3a191d50ea31`, checksum recomputed by the orchestrator; same file list as the previous candidate, no odd, test, fixture or personal file; the previous candidate 80b128959 was rebuilt with the same method and reproduced `10fc0557a3066de1188f84e5d28a659ee03497a8e6d3a60a4cd5eb505eaec78d`; intermediate builds superseded: `b2920ab51c9b45d6ae35cb581b4d8f8ef419b1a52dd5bd0d3dc4c9a9c8c5407d` (22d2b1326) and `4526db9fb3259688ecd5d265a6e017388c4ad016ff5af9f2d0126d683c081597` (791fcd2f1); all 461 files under `src/` and `bin/` are byte-identical between the 791fcd2f1 and c62e1d3e8 builds, which differ only in the two documents. Pilot rows repeated in isolation (env -i, scratch homes, stub hosts, network guard), evidence in `agentic-harness-worktrees/release-v0.37.0-pilot-evidence/rerun-ma26/` (INDEX.md, SHA256SUMS): first rerun on 22d2b1326: FR-03 managed configuration unwritable (2 runs), FR-03 SDD control, P2-FR-03b retry, P2-UP-SETUP-PREVIEW and the controls passed; P2-FR-03b `upgrade --yes`, `sync --yes` and `--json` failed as described above; three documentation imprecisions found; second rerun on 791fcd2f1: every row passed, and the Applied lists were checked against the tree (hash and modification time of every file before and after): no file named as written without changing, no changed managed file unnamed; third step on c62e1d3e8: tarball rebuilt, `kairo --version`, a fresh `setup --yes` and `doctor` passed, and the packed documents match the four observed modes. Isolation: no breach found; the files of the real home that changed during the pilots are attributed to Sam's running sessions and to the kairo-router hook of the orchestrating session, which runs the installed Kairo on every prompt and agent launch (`~/.harness/huggingface-leaderboard.json`, `~/.harness/codex-models-last-good.json`, the modification time of `~/.pi/agent`). Inherited defects found and left unchanged, for Sam's classification: a history write failure after a successful apply still ends with a raw error; `upgrade` and `sync` drop failed or partial results returned by the SDD step, and previews discard failures; the SDD step failure report says `1 file(s) written` when two managed files changed. Not closed by this work, as listed in L50: `kairo uninstall` residue, `aa-key set` on a real terminal, the other items of L48, the pilot with real hosts, and the end to end validation of orchestration and panel. The candidate is not declared fit for a public beta. The acceptance report on release/v0.37.0 is updated in the commit titled "docs(release): update the acceptance report after the blocker fixes". Process note: four wait loops left by the writer of the earlier confirmation fix were found still polling and were stopped; they had no effect on any result.
+- L52 (2026-11-11): decision by the product owner, quoted verbatim in Spanish.
+
+  > `OD-MVP-AA-UTILIZATION — READ_ONLY_AUDIT_APPROVED`
+  >
+  > Autorizo una auditoría focalizada, no un nuevo sistema de routing.
+  >
+  > Quiero comprobar cinco cosas:
+  >
+  > 1. Si MA18 y el router realmente consumen y procesan la API Free, incluyendo paginación y campos nulos.
+  > 2. Si distinguen correctamente modelo y variante de esfuerzo, por ejemplo Fable High y Max.
+  > 3. Si los benchmarks afectan alguna recomendación real o simplemente se almacenan sin utilizarse.
+  > 4. Si existe caché, trazabilidad de la fecha de consulta y degradación segura cuando no hay clave o falla la API.
+  > 5. Si el consumo y la presentación de datos respetan las condiciones de uso y atribución.
+  >
+  > La salida debe distinguir `IMPLEMENTED`, `NOT_IMPLEMENTED`, `NOT_VERIFIED` y `BLOCKER` para cada capacidad. No podemos concluir que la API aporta valor sólo porque exista una integración en el código.
+  >
+  > Si descubrimos que la integración actual está rota, autorizo corregir el defecto de compatibilidad para 0.37.0. Cualquier algoritmo nuevo de selección adaptativa debe esperar hasta después de la beta.
+  >
+  > Decisión sobre el piloto con hosts reales
+  >
+  > Elijo comenzar con `claude --plugin-dir` y tu sesión autenticada existente, en un proyecto temporal.
+  >
+  > Es la opción que permite obtener evidencia real sin realizar inmediatamente una instalación global.
+  >
+  > Condiciones: no modificar configuraciones personales, no copiar credenciales, no acceder a proyectos productivos y registrar sólo trazas sanitizadas. Este ensayo valida el plugin local y parte del comportamiento del host; no valida la distribución mediante GitHub ni el instalador completo.
+  >
+  > Para Codex se debe utilizar igualmente un proyecto temporal y una sesión autenticada existente, pero sólo tras verificar que su mecanismo de aislamiento evita escrituras sobre la configuración global. De no ser posible, pasamos a una cuenta o máquina dedicada.
+  >
+  > Los hallazgos D9–D12 y los bloqueantes de uninstall y TTY permanecen abiertos. D13 queda pendiente de una prueba autenticada y no puede clasificarse como PASS sólo por tener tests con stubs.
+
+  Claims by the product owner, still to be verified by MA27:
+  - The current documentation uses `GET /api/v2/language/models/free`, with pagination (claim, unverified).
+  - API v1 is scheduled to return `410 Gone` from 10 December 2026 (claim, unverified).
+  - Artificial Analysis no longer publishes Coding Index and Agentic Index; both fields return `null` (claim, unverified).
+  - Free tier: 100 REST requests and 200 authenticated MCP calls per 24 hour window (claim, unverified).
+  - The free tier is meant for internal use, and redistribution rights belong to commercial agreements (claim, unverified).
+
+  Status: MA27 and MA28 opened. First observation from reading `src/global/observability/artificial-analysis-models.js` at `c62e1d3e8`: the reader requests both `https://artificialanalysis.ai/api/v2/data/llms/models` and every page of `https://artificialanalysis.ai/api/v2/language/models/free`; neither path is a v1 path. Nothing else is concluded yet.
+
+- L53 (2026-11-11): MA27 result, read-only audit of the Artificial Analysis integration at `c62e1d3e8` (audited tree `308644faa`, which has no non-odd change after `c62e1d3e8`). Nothing was fixed. No request was made to Artificial Analysis and the key was never read.
+
+  Sources: (a) the orchestrator read `src/global/observability/artificial-analysis-models.js` and spot-checked `src/global/team/pacing-cli.js` lines 80 to 96, `src/global/team/background-refresh.js` lines 28 to 44, `src/global/team/service.js` lines 652 to 672, 736 to 746 and 1543 to 1551, and `README.md` line 165; (b) one read-only code trace by a separate verifier with path and line evidence; (c) one external check of the public documentation at artificialanalysis.ai by a researcher (page text was summarized by a small model, quotes are not byte-checked; the Data Platform Terms PDF and the second half of the OpenAPI document were not read); (d) the product owner's local cache file `~/.harness/model-intelligence.json`, read for its fetch date, slug shapes and null counts only.
+
+  The product owner's five claims in L52: all five agree with the public documentation. The `410 Gone` sunset of 10 December 2026 covers only `/api/data/v1/*`. The code uses no v1 path.
+
+  | # | Capability | Status | Evidence |
+  | --- | --- | --- | --- |
+  | 1 | Requests to the documented free endpoint with pagination | IMPLEMENTED in code, NOT_VERIFIED live | `artificial-analysis-models.js` lines 159 to 175 read every page of `/api/v2/language/models/free` once and reject inconsistent pagination; tests named S21 in `test/artificial-analysis-models.test.js` use stubs; the documentation confirms the `page` parameter and the fields `page`, `page_size`, `total_pages`, `has_more`. No test covers a page mismatch, `total_pages` above 100 or a `has_more` mismatch. |
+  | 2 | Null fields | IMPLEMENTED | With `codingIndex` null the coding capability uses `liveCodeBench` and `sciCode` (`capability-scoring.js` lines 62 to 63, 93, 331, 352); a missing `agenticIndex` leaves that capability unscored without a penalty; no coding score is derived from `intelligenceIndex` alone. The local cache has 728 models with 0 non-null `codingIndex`, 0 non-null `agenticIndex` and 0 non-null `mathIndex`; `intelligenceIndex` is non-null for 99. |
+  | 3 | Live consumption in a real environment | NOT_VERIFIED, with contrary evidence | The local cache `fetchedAt` is 2026-11-04T16:15:07Z, seven days old on 2026-11-11, on a machine where a key is set and Kairo runs daily. The reader rewrites that file on every successful fetch, so no fetch has succeeded for seven days. The cause is unknown: a rate limit, a rejected key and a failing request to the undocumented path would all produce the same silent fallback to the cache. |
+  | 4 | Request budget against the free limit | BLOCKER proposed, pending the product owner's classification | The reader has no freshness gate on the disk cache; the 6 hour limit in `service.js` line 662 lives in memory, per process. The Claude Code plugin runs `kairo team pacing --no-wait` on prompts; when the routing cache is older than 2 minutes (`pacing-cli.js`, `MAX_AGE`) it starts a detached `kairo team route --refresh`, at most one per minute per project (`background-refresh.js`, `LOCK_MS`). Each refresh invalidates every probe (`service.js` lines 1545 to 1548) and makes 1 request to the legacy path plus 1 per documented page. The documented free limit is 100 REST requests per 24 hours. `README.md` line 165 says "1,000 requests per day", which contradicts the documentation. The hook's own `kairo team route` reads only the disk routing cache and makes no request. |
+  | 5 | Dependence on an undocumented path | risk, NOT_VERIFIED | `https://artificialanalysis.ai/api/v2/data/llms/models` does not appear in the documentation that was read. The reader requires it: when it fails, the successful documented result is discarded (line 180). No test covers that case. |
+  | 6 | Deprecated `performance` object | NOT_IMPLEMENTED (`performance_v3` is not read) | The documentation says `performance` returns `null` from 10 December 2026 and names `performance_v3` as its replacement; the reader takes `endToEndSeconds` and `outputTokensPerSecond` from `performance` (lines 34 and 58). From that date both become null. Whether `performance_v3` has an end-to-end field is not established. |
+  | 7 | Model versus effort variant | NOT_IMPLEMENTED | The cache holds separate entries per variant (bare 614, low 33, medium 36, high 20, xhigh 16, max 5, minimal 4), for example `claude-opus-5-5` 59.1, `claude-opus-5-5-xhigh` 57.4, `claude-opus-5-5-high` 51.8, `claude-opus-5-5-medium` 48.2. A host model id matches the exact slug first, so it takes the bare entry, the highest score in that example. Kairo's own effort value (low, medium or high, `src/global/team/effort-policy.js` lines 6 to 9) comes from tier, risk and quota, never from this data, and is not used to pick a variant. The frontier gate compares `intelligenceIndex` to 54.5 (`role-registry.js` lines 497 to 505), so the bare score can pass a model whose high-effort entry would not. `bareSlug` strips low, medium, high and xhigh only; max and minimal stay separate. |
+  | 8 | Benchmarks affect a recommendation | IMPLEMENTED in code with stub tests, NOT_VERIFIED with live data | Scores flow through `scoreAvailableModels`, `computeCapabilityPercentile`, `computeRoleEvaluations`, `buildAiTeamRoleDefinitions` and `buildAiTeam`; a different score can change the model a role gets when a team is formed or refreshed; `test/model-intelligence.test.js` line 191 proves it with fixtures. In the audited environment the scores in use are seven days old (row 3). |
+  | 9 | Cache | IMPLEMENTED | `~/.harness/model-intelligence.json`, used as the fallback on any failure and with no key. |
+  | 10 | Query date traceability | NOT_IMPLEMENTED for the user | `fetchedAt` is never printed; `kairo team show` takes its age from the routing cache's `generatedAt`, not from the fetch time; the routing cache stores no status or fetch time for this data; cached scores have no maximum age. |
+  | 11 | Safe degradation | IMPLEMENTED, silent | With no key no request is made and the result is `cached` or `unknown`; a failed fetch returns the cache; scores are never invented. Only `kairo team show` says the data is cached, so a seven day old snapshot drives routing with no warning elsewhere. |
+  | 12 | Attribution in output | NOT_IMPLEMENTED | The documentation requires attribution on all tiers and accepts a visible link to https://artificialanalysis.ai/; outputs that show values derived from this data (`kairo team show`, the analyst ranking trace, `kairo intelligence aptitude-plan`) carry no link; `README.md` and `docs/artificial-analysis.md` do. |
+  | 13 | Redistribution | BLOCKER proposed for publication, needs the product owner's decision | `src/global/intelligence/frontier-reference.js` lines 6 to 62 ship 12 frozen `intelligenceIndex` values (version `aa-generalist-2026-10-29/v1`) inside the npm package; the documentation labels the free tier "Internal use only with attribution" and "no redistribution". This is a reading of the public page, not legal advice. |
+  | 14 | Index version | NOT_IMPLEMENTED | Responses carry `intelligence_index_version`; the reader does not store it. |
+
+  No compatibility fix was made, because the cause of row 3 is not known and the authorization in L52 covers a defect that is shown to break the integration. One authenticated request (`kairo aa-key check`) would separate a rate limit from a rejected key or a failing path; it needs the product owner's key and his explicit approval. D13 stays open.
+
+- L54 (2026-11-11): MA28 result, real-host pilot with Claude Code 2.1.322, headless, candidate CLI 0.37.0-beta.1 (`c62e1d3e8`) and the plugin directory `integrations/claude-code/kairo-router` of `release/v0.37.0`.
+
+  Setup: every session ran as `claude -p ... --plugin-dir P --setting-sources project,local --strict-mcp-config --no-session-persistence` in a temporary Git project, with the product owner's existing signed-in session and the real HOME. `HARNESS_HOME` pointed to a scratch directory, the candidate `kairo` was first on PATH, the Artificial Analysis variable was unset, and Codex, OpenCode, Cursor, Pi and Ollama were not reachable. A `claude` wrapper added the same isolation flags to the host calls Kairo itself makes. The load probe showed only the candidate plugin plus four built-in `cc-plugin-*` entries, no user plugin, no MCP server. The npm tarball does not contain the Claude Code plugin; the pilot loaded it from the worktree.
+
+  | Row | Scenario | Observed | Result |
+  | --- | --- | --- | --- |
+  | A1 | Onboarding ask on the first prompt with no team | The model asked whether to analyze the project. | PASS |
+  | A2 | Main-thread Write denied | The onboarding ask came first and Write was not attempted. | UNCLEAR |
+  | A2b | Same, with wording to skip onboarding | Write denied twice with "The orchestrator does not write files. Delegate the write to the role that owns it (Backend Builder, Tester, Documenter, DevOps) with the Agent tool." and the file was not created. | PASS (prompt modified) |
+  | A3 | Generic agent denied | The onboarding ask came first and no Agent call was made. | UNCLEAR |
+  | A3r | Same, with the analysis declined | "Blocked subagent_type 'general-purpose': generic agents inherit the orchestrator model and skip Kairo routing." and a trace row `denied` / `prevented`. | PASS |
+  | A4 | `kairo` missing from PATH | Normal answer, exit 0, empty stderr, nothing written. | PASS |
+  | B0 | List analysts with a fresh Kairo home | `{"ok":true,"action":"analysts","applied":false,"analysts":[]}`. Cause read in code: `team-cli.js` line 42 lists only `available === true` and `project-strategy.js` sets `available: providerOk && !unverified`; all 13 Claude models were unverified. | FAIL (blocked) |
+  | B0v-a | After `kairo team verify-access --refresh` (13 Claude models allowed; exit 1 only because of `spawn codex ENOENT`, Codex was removed from PATH on purpose) and with no evaluation data at all | 5 analysts listed and the analysis ran, then `kairo team approve --yes` failed with "Team approval failed validation; draft unchanged. Run kairo team show." (code `approval_blocked`); Technical Lead and Quality Lead had no model. | FAIL at approve |
+  | B0v-b | Same, with a cached evaluation snapshot copied from the product owner's Kairo home (fetched 2026-11-04) | Analyze, approve and `kairo team roles sync --host claude-code --yes` worked; 13 agent files with plain role names (`explorer`, `reviewer` and others) and a pinned `model:` were written into the project's `.claude/agents`. | PASS |
+  | B1, B2, B3 | Launches of those generated agents (sequential, two in parallel, delegated write) | The work was done and the delegated write was made by the subagent; the trace rows say `observable`, `not_prevented`, `routingClass legacy`, role `unknown`, `selectedModel null`, and no launch ledger was written; the core answers `kairo team route --agent explorer` with `{"decision":"ERROR","code":"unknown_agent","message":"Unknown agent \"explorer\" in the project role catalog."}`. | work PASS, routing FAIL |
+  | B1k | Launch of the kit agent `kairo-explorer` (kit files copied from a scratch home written by the candidate's setup) | Description rewritten to "Explorer · claude-haiku-5-5 (claude) — List files in project directory", trace `governed`, role Explorer, `selectedModel claude-haiku-5-5`, launch and outcome rows in `launch-ledger.jsonl`. | PASS |
+  | B2k | `kairo-explorer` and `kairo-test-runner` in parallel | Both routed and accounted; Explorer was routed to `claude-fable-5-1` this time and Test Repro Runner to `claude-haiku-5-5`; a later `kairo team routes` shows Explorer on `claude-haiku-4-5-20251001`; the change of model between runs was not investigated. | accounting PASS, model choice UNCLEAR |
+  | B3k | `kairo-builder` (the approved team has no Builder role: `{"decision":"ERROR","code":"unknown_role","message":"Unknown role \"Builder\" in the approved team."}`) | The launch was neither denied nor held; trace `degraded`, `not_prevented`, role `unknown`, no ledger row; the subagent wrote the file. | work PASS, routing FAIL |
+  | B4, B4k | `kairo team routes`, `pacing`, `show` and `verdict --pending` | They answered with the team and the completed outcomes; `kairo status` and `kairo doctor` exit 1 in a Kairo home with no `state.json`, expected. | PASS |
+  | B5 | Kit with `kairo` missing from PATH, with a team | The launch proceeded unrouted, exit 0, empty stderr. | PASS |
+
+  Findings:
+
+  1. With no Artificial Analysis data (no key and no cached snapshot) a team cannot be approved. `docs/artificial-analysis.md` says the key is optional and that Kairo "installs and runs its basic functions" without it.
+  2. `kairo setup` prints "Available analysts: none available" and "Next: kairo setup --analyst MODEL --yes" before any model access is verified. The analyst list stays empty until `kairo team verify-access --refresh` runs. Pilots 1 and 2 show that line 28 times and never formed a team.
+  3. Agents generated by `kairo team roles sync --host claude-code` use names the router does not route.
+  4. A kit agent whose role is not in the approved team launches unrouted and unaccounted, with no denial.
+  5. The first prompt of a session without a team is taken by the onboarding ask.
+  6. One routed Explorer launch used `claude-fable-5-1`.
+
+  Real home: the watched configuration files (`~/.claude/settings.json`, `~/.claude/CLAUDE.md`, `~/.claude/plugins/installed_plugins.json`, the `~/.claude/agents` entry count, the Codex and OpenCode configuration files, `~/AGENTS.md`) did not change. The host rewrote `~/.claude.json` and created `~/.claude/projects/<pilot project>/` with an empty `memory` directory. The `lastUpdated` value of the `claude-plugins-official` entry in `~/.claude/plugins/known_marketplaces.json` changed during the pilot; it could not be attributed to the pilot or to another session, and the `kairo` entry did not change. Files under `~/.harness` changed in sessions that are not the pilot's; no file with the pilot marker appeared under `~/.harness`, `~/.codex` or `~/.config`. One file was copied out of the real home, `~/.harness/model-intelligence.json`, into the scratch Kairo home. No credential was read or copied.
+
+  Spend: 28 calls reached a model through the product owner's session: 13 by `verify-access`, 2 by the analysis, 13 scenario prompts.
+
+  Limits: headless only, so the pane was not seen (initial state, quotas, roles, truncation, toggle, cleanup of Running remain pending); Claude Code only, so no routing between providers, no handover and no Codex; the kit was copied, not installed by setup; the marketplace installation path was not exercised; evaluation data came from a seven day old snapshot. One correction: the orchestrator first attributed the empty analyst list to missing evaluation scores; that was wrong and is corrected in the evidence index.
+
+  Evidence: `agentic-harness-worktrees/release-v0.37.0-pilot-evidence/realhost-ma28/INDEX.md` (outside the repository); the scratch directory was left in place under the system temp folder.
+
+  Conditions 5 and 6 are not reclassified here; the acceptance report was not changed.
+
+- L55 (2026-11-11): decision by the product owner, quoted verbatim in Spanish.
+
+  > Decisión: `OD-MVP-REALHOST — BLOCKERS_CONFIRMED`
+  >
+  > Sí, autorizo ejecutar una sola vez `kairo aa-key check` utilizando tu clave existente de Artificial Analysis, con restricciones de seguridad. También autorizo corregir las cuatro fallas descubiertas en el piloto real.
+  >
+  > Kairo 0.37.0-beta.1 todavía no está listo para publicarse. Las cuatro fallas reportadas afectan capacidades esenciales del producto, no detalles cosméticos.
+  >
+  > Autorizo exactamente una ejecución: `kairo aa-key check`
+  >
+  > Condiciones:
+  > - Utilizar la credencial ya configurada; no copiarla, imprimirla, exportarla ni incluirla en reportes.
+  > - No modificar la clave ni su almacenamiento.
+  > - Permitir únicamente las solicitudes necesarias para comprobar su validez.
+  > - Registrar resultado, duración, códigos de estado y número de solicitudes, sin guardar encabezados de autenticación.
+  > - Si falla, registrar el diagnóstico sanitizado y no repetir automáticamente.
+  > - No encadenar `verify-access --refresh` ni ejecutar evaluaciones adicionales sin autorización.
+  >
+  > Clasificación de las cuatro fallas: "No se puede aprobar un equipo sin clave ni caché" BLOCKER, Corregir. "Setup recomienda un paso que no puede funcionar" BLOCKER, Corregir. "Los agentes generados por `roles sync` no son reconocidos" BLOCKER, Corregir. "Un agente sin ruta se ejecuta sin gobernanza efectiva ni aviso" BLOCKER, Corregir.
+  >
+  > A. Artificial Analysis debe seguir siendo opcional. El requisito es inequívoco: un usuario sin API key debe poder formar y utilizar un equipo con capacidades compatibles, sin depender de rankings externos. Cuando no existan datos de Artificial Analysis, Kairo debe utilizar únicamente capacidades y modelos cuya compatibilidad haya podido verificar por otros medios. No puede fabricar puntuaciones ni asumir capacidad. Si no es posible formar un equipo válido, debe explicar qué falta y cómo resolverlo, no producir un error genérico de validación.
+  >
+  > B. El onboarding debe ser ejecutable. La ruta que recomienda `kairo setup` debe funcionar en el estado en que se encuentra el usuario. No quiero que `setup` provoque automáticamente 13 llamadas de verificación a modelos, especialmente cuando operamos con cuotas de suscripción. La solución debe distinguir entre detección local y verificación activa, ofreciendo el paso necesario con una explicación de su consumo potencial. Si una acción es indispensable para continuar, debe quedar explícita.
+  >
+  > C. Los agentes generados deben integrarse con el router. `roles sync` no puede generar agentes que la gobernanza de Kairo desconoce. Debemos establecer un contrato compartido entre la generación de agentes y el reconocimiento del router, aprovechando el registro de roles existente. No autorizo resolverlo aceptando indiscriminadamente cualquier nombre de agente.
+  >
+  > D. No debe existir gobernanza silenciosamente degradada. Este es el hallazgo más importante. Cuando un contrato de gobernanza esté verificado como activo y una tarea requiera gobernanza, un agente sin ruta autorizada no debe lanzarse silenciosamente fuera de ella. Debe rechazarse con un motivo identificable o seguir una alternativa explícitamente permitida por el contrato. Si el proyecto no tiene gobernanza activa, se mantiene la compatibilidad con el host sin atribuir crédito de gobernanza.
+  >
+  > Inconsistencia de modelos. Autorizo investigar esta inconsistencia antes de cambiar el algoritmo del router. Necesitamos correlacionar el lanzamiento con el `taskId`, `executionId`, snapshot de rutas, modelo seleccionado, modelo efectivamente ejecutado y momento de consulta. Que `kairo team routes` muestre después otro modelo no demuestra por sí solo un fallo: la ruta pudo recalcularse. Lo que sí debemos impedir es una decisión imposible de explicar o auditar. No autorizaría todavía un nuevo scorer ni cambios generales en las estrategias de selección.
+  >
+  > Orden de ejecución:
+  > 1. AA key: realizar la única comprobación autorizada, sin extenderla a otras solicitudes.
+  > 2. Onboarding y formación: corregir el funcionamiento sin Artificial Analysis y el siguiente paso de setup.
+  > 3. Gobernanza: corregir el reconocimiento de agentes generados y los lanzamientos sin ruta autorizada.
+  > 4. Routing: explicar las diferencias de modelo mediante evidencia del lanzamiento, sin rediseñar el router.
+  > 5. Validación: tests focalizados, revisión cruzada de los cambios críticos y repetición de los escenarios reales afectados.
+  >
+  > Autorizo commits locales y actualización del reporte de aceptación. Los registros L52–L54 pueden integrarse documentalmente a la rama de release, sin arrastrar otros cambios.
+  >
+  > No autorizo push, publicación, instalación global ni cambios en tus configuraciones productivas.
+  >
+  > Condiciones para seguir hacia la beta: Routing y ledger con agentes del kit PASS. Formación sin API key BLOCKER. Onboarding funcional BLOCKER. Agentes de roles sync BLOCKER. Gobernanza de roles sin ruta BLOCKER. Codex y routing entre proveedores Pendiente. Panel en terminal real Pendiente.
+  >
+  > El tarball de npm y el plugin distribuido mediante marketplace siguen siendo canales distintos que deben validarse antes de afirmar que la instalación pública funciona.
+  >
+  > Autorizo el lote focalizado de corrección y su validación. No agreguemos nuevas funcionalidades hasta cerrar estos defectos demostrados.
+
+  Status: MA29 done on 2026-11-11 at 18:41:09 UTC, one run of `kairo aa-key check --json` with the candidate CLI 0.37.0-beta.1 and the key from its configured source (`environment`). Result: exit code 1, 874 ms, one request, `GET https://artificialanalysis.ai/api/v2/data/llms/models`, HTTP 410; the command answered `{"ok":false,"kind":"unexpected","status":410,"source":"environment","message":"The service gave an unexpected answer (HTTP 410). The key was not validated."}`. The key was not printed, copied or changed; no header was stored; the run was not repeated and nothing else was requested. Before it, `kairo aa-key status --json` (local, no request) reported `configured: true`, source `environment`. Consequence: the path the reader requires and the path `aa-key check` uses is gone, which explains the cache age of seven days recorded in L53 (the reader discards the documented result when that request fails). The key itself remains unvalidated, because the check cannot validate any key at present. This is the broken integration that L52 authorizes to fix; it is tracked as MA34. Open point for the product owner, stated in the report: a reader that works again would make one request per documented page on every background refresh, with no freshness gate on the disk cache, against a documented free limit of 100 requests per 24 hours (L53 row 4).
+
+- L56 (2026-11-11): decision by the product owner, quoted verbatim in Spanish.
+
+  > Decisión: `OD-MVP-MA30-A — MANUAL_ASSIGNMENT_APPROVED`
+  >
+  > Apruebo la opción 1: asignación explícita del usuario, con capacidad no verificada.
+  >
+  > 1. Artificial Analysis es opcional. Kairo debe funcionar sin API key, incluso si no existe un snapshot en caché.
+  > 2. La gobernanza no puede inventar evidencia. Verificar que un modelo está accesible no demuestra que sea competente para un rol específico.
+  >
+  > No autorizo crear probes nuevos ni modificar los requisitos estructurales del equipo para resolver este problema.
+  >
+  > Comportamiento aprobado:
+  > - Artificial Analysis disponible: Selección basada en las evaluaciones disponibles y válidas.
+  > - Sin API key, pero con probes locales de capacidad: Utilizar esa evidencia para los roles correspondientes.
+  > - Sin evaluaciones ni probes suficientes: Ofrecer asignación manual entre modelos con acceso verificado.
+  > - Modelo elegido manualmente: Marcar `capability: unverified` y conservar el origen manual.
+  > - Modelo sin acceso verificado: No ofrecerlo como candidato ejecutable.
+  > - Rol obligatorio sin modelo asignado: No aprobar un equipo completo.
+  >
+  > La asignación manual debe ser una decisión consciente del usuario, no un fallback silencioso.
+  >
+  > Por ejemplo:
+  >
+  > Quality Lead
+  > Status: Capability unverified
+  >
+  > Available models with verified access:
+  > - Model A
+  > - Model B
+  >
+  > No capability evaluation is available for this role.
+  >
+  > Select a model manually or leave the role unassigned.
+  >
+  > Separar autorización de evidencia:
+  > - Acceso verificado: el proveedor permite utilizar el modelo.
+  > - Asignación aprobada: el usuario autorizó utilizar ese modelo para un rol.
+  > - Capacidad verificada: existe evidencia válida de que el modelo cumple los requisitos del rol.
+  > - Resultado verificado: una ejecución concreta produjo evidencia y superó las verificaciones requeridas.
+  >
+  > Una selección manual puede autorizar una ruta cuando las demás políticas lo permitan, pero no convierte automáticamente la capacidad ni el resultado en `VERIFIED` o `ACCEPTED`.
+  >
+  > La ejecución sigue vinculada a su tarea, se contabiliza y conserva las obligaciones de revisión cruzada. Si una política exige evidencia de capacidad, una asignación manual no puede eludirla.
+  >
+  > Autorizo completar MA30-A utilizando los mecanismos actuales de selección manual.
+  >
+  > Los criterios de aceptación son:
+  > 1. Aprobar un equipo completo, incluidos Technical Lead y Quality Lead, sin Artificial Analysis ni caché, cuando el usuario haya asignado explícitamente modelos con acceso verificado y las políticas restantes lo permitan.
+  > 2. No asignar modelos automáticamente basándose sólo en su nombre, fabricante o popularidad.
+  > 3. Mostrar claramente los roles con capacidad no verificada.
+  > 4. Conservar las restricciones de elegibilidad, cuotas, proveedores y revisión cruzada.
+  > 5. No otorgar crédito falso de capacidad o resultado.
+  > 6. Si no hay modelos elegibles, informar el bloqueo y el siguiente paso concreto.
+  >
+  > No necesito un nuevo estado global de gobernanza si la información puede representarse mediante los metadatos y estados existentes.
+  >
+  > También confirmo:
+  > - MA34: mantener el TTL existente de seis horas, distinguiendo caché válida, ausencia de datos y errores de consulta. Un HTTP 410 no significa credencial inválida.
+  > - MA31-C/D: continuar con los cambios de reconocimiento de agentes y rechazo P17, incluida la compatibilidad del plugin 0.9.1.
+  > - MA30-B: completar el flujo guiado y eliminar el mensaje antiguo que recomienda un paso no ejecutable.
+  >
+  > Autorizo la suite integrada, revisión cruzada, commits locales y repetición de los escenarios afectados, tal como estaba previsto. No autorizo nuevas llamadas autenticadas a Artificial Analysis ni probes adicionales de modelos.
+  >
+  > Resultado que espero: Un desarrollador instala Kairo, no tiene clave de Artificial Analysis y dispone de Claude o Codex autenticado. Debe poder configurar y aprobar manualmente un equipo válido, trabajar con él y comprender qué capacidades están verificadas y cuáles no. Más adelante, cuando agregue su clave o disponga de nuevas evaluaciones, Kairo podrá ofrecer mejores recomendaciones sin invalidar automáticamente las decisiones manuales del usuario.
+  >
+  > MA30-A queda autorizado. Terminemos este lote, validemos los cuatro fallos del piloto y continuemos hacia la beta sin ampliar el alcance del MVP.
+
+  Status:
+  - MA32 result (investigation only, no code change). Evidence: the pilot's `routing-trace.jsonl`, `launch-ledger.jsonl`, `routing-input-cache.json` and the raw session streams. The Explorer role has a pool of three models (`claude-haiku-5-5`, `claude-haiku-4-5-20251001`, `claude-fable-5-1`); the router picks by deficit against a target share of 0.333 each. First launch at 18:24:58Z: "picked claude/claude-haiku-5-5 with deficit 0.333 (target 0.333, actual 0.000, 0 runs in window)". Second launch at 18:26:21Z: "picked claude/claude-fable-5-1 with deficit 0.333 (target 0.333, actual 0.000, 1 runs in window)". `kairo team routes` later showed the third model, the next one in deficit. `claude-opus-5-5` and `claude-sonnet-5-5` were rejected as "outside band". Each launch has one `executionId` shared by the hook trace row, the outcome trace row and the two ledger rows; `taskId` is null with `taskIdStatus: absent` because the prompts carried no task marker; `admissionContract` was `inactive`. Gap found: for the second launch the router selected `claude-fable-5-1` and dispatched the alias `fable`, and the host ran `claude-fable-5-2` (seen in the session stream); the ledger records `claude-fable-5-1`, and the trace has `observedModelId: null` and `identityStatus: unverified`. The decision can be explained from the trace; the model that ran is not recorded. Not changed: the pool composition and the selection strategy.
+  - State of the batch at this entry: MA34, MA31 part C, MA31 part D and MA30 part B are written in the release worktree, uncommitted, each with its focused tests passing as reported by its writer; a small follow-up unit (service route label for P17, guided setup line, `docs/cli-reference.md`, `CHANGELOG.md`, plugin version 0.9.1) was interrupted by a session restart and resumed. The integrated suite, the cross-review and the repeated real-host scenarios have not run yet.
+  - Facts recorded for MA34: the free endpoint carries the Intelligence Index, six capability indexes, cost, pricing and performance; per-benchmark scores are not in the free shape, per the public reference. The schema was taken from the public documentation, not from a live response; the product owner did not authorize further authenticated calls.
+  - Compatibility fact recorded for MA31 part D: a 0.9.0 plugin against the new core does not know row `P17`; it classifies the directive as malformed and reaches stage 2 row `X7`, so it launches unchanged with no credit and no denial. The denial exists only with plugin 0.9.1.
+
+- L57 (2026-11-11): decision by the product owner, quoted verbatim in Spanish.
+
+  > Decisión: `OD-MVP-MA30-A — IMPLEMENTATION_CONFIRMED`
+  >
+  > Apruebo el diseño de MA30-A y autorizo implementarlo sobre los mecanismos existentes de asignación manual. Los tres huecos identificados son defectos funcionales que impiden cumplir el contrato ya aprobado, no funcionalidades adicionales.
+  >
+  > Alcance autorizado:
+  > - `kairo team assign --role ROL --model MODELO [--yes]`: Aprobado. Vista previa por defecto.
+  > - `capabilityAcknowledged`: Aprobado, únicamente mediante selección explícita.
+  > - Aprobación de asignaciones manuales sin puntuación: Aprobado si el acceso está verificado y se cumplen las demás políticas.
+  > - Roles no directivos desaparecidos: Corregir. Deben permanecer visibles y asignables.
+  > - `kairo team rebuild`: Conservar asignaciones manuales válidas.
+  > - Trazabilidad `override` y `capabilityUsed`: Obligatoria en las ejecuciones correspondientes.
+  > - Modificar P12 o relajar S5: No autorizado.
+  >
+  > Invariantes obligatorios. Una asignación manual no equivale a capacidad verificada. El contrato debe distinguir:
+  > - `accessVerified = true`: el modelo está disponible.
+  > - `assignmentSource = override`: el usuario eligió expresamente el modelo.
+  > - `capabilityAcknowledged = true`: el usuario acepta la ausencia de evidencia.
+  > - `capabilityUsed = unverified`: la ejecución no afirma una capacidad demostrada.
+  >
+  > La asignación debe ser específica del rol y modelo seleccionado. No puede convertirse en autorización general para utilizar cualquier modelo.
+  >
+  > `--yes` confirma esa asignación explícita; no permite que `setup`, `rebuild` u otra operación reconozca automáticamente capacidades desconocidas.
+  >
+  > Reglas de gobernanza. Conservamos las reglas existentes de: Elegibilidad y acceso. Cuotas y disponibilidad. Independencia entre Builder y Reviewer. Restricciones de proveedores y clases de modelo. Revisión cruzada por tarea. Crédito sustentado en evidencia.
+  >
+  > No autorizo modificar P12 en este lote.
+  >
+  > Si permitir una asignación manual exige cambiar la matriz de crédito, detener exclusivamente esa parte y presentar el conflicto concreto. No debemos convertir `unverified` en `VERIFIED` o `ACCEPTED` mediante una excepción.
+  >
+  > Un equipo aprobado puede contener asignaciones manuales sin evidencia de capacidad, pero eso no debe producir crédito de gobernanza que el contrato no permita.
+  >
+  > Comportamiento esperado. Un desarrollador sin API key de Artificial Analysis debe poder:
+  > 1. Consultar sus roles y modelos con acceso verificado.
+  > 2. Seleccionar explícitamente un modelo para Technical Lead y Quality Lead.
+  > 3. Ver qué roles adicionales permanecen sin asignación.
+  > 4. Aprobar el equipo si cumple las restricciones estructurales.
+  > 5. Ejecutar tareas utilizando rutas autorizadas, manteniendo la ausencia de evidencia de capacidad.
+  > 6. Reconstruir el equipo sin perder selecciones manuales todavía elegibles.
+  >
+  > Si un modelo pierde acceso, cambia su elegibilidad o entra en conflicto con otra restricción, `rebuild` no debe preservar su autorización ciegamente: debe mostrar el motivo.
+  >
+  > Validación y cierre. Autorizo el orden propuesto, con una precisión: la suite que está corriendo ahora no valida MA30-A, porque todavía no está integrado. Después habrá que ejecutar pruebas focalizadas y una suite final sobre el árbol conjunto.
+  >
+  > La revisión independiente debe concentrarse en las rutas de aprobación, reconocimiento y crédito, especialmente para evitar que los cambios de MA30-A y MA31-D se contradigan.
+  >
+  > El timeout observado en `UserPromptSubmit` queda registrado como hallazgo operativo. Si se reproduce fuera de la carga concurrente de pruebas, habrá que investigarlo porque su salida descartada puede afectar la continuidad, pero no autoriza aumentar indiscriminadamente los tiempos de los hooks.
+  >
+  > MA30-A queda autorizado para implementación, tests, revisión cruzada y commit local.
+  >
+  > También autorizo actualizar las referencias del manifiesto a `0.9.1` y corregir la descripción de paginación en `docs/artificial-analysis.md`, sin ampliar el lote.
+  >
+  > El criterio de éxito sigue siendo el mismo: Kairo debe funcionar sin Artificial Analysis, sin inventar competencias y sin degradar silenciosamente su gobernanza.
+  >
+  > Sin push, instalación global ni publicación.
+
+  Status:
+  - Operational finding recorded as the product owner asked: a `UserPromptSubmit` hook timed out in his session while test suites were running concurrently; to be investigated only if it happens again without that load.
+  - First integrated suite run on the release worktree (`308644faa` plus 29 changed files: MA34, MA31 parts C and D, MA30 part B and the follow-up unit, before MA30 part A): NOT a passing result and not a valid one. The machine load average was 9.48 at the start and between 31 and 63 during the run, and the run took more than twice its usual time. At least 60 tests failed, most of them under `test/core-hook/`, the files already known to fail on timing under load; some belong to areas this batch changed (launch directives, admission), so a regression cannot be excluded from this run. The orchestrator's output filter cut the summary lines, so the totals of that run were not captured. The suite must be repeated on an idle machine, after MA30 part A, and the `test/core-hook` files must also be run on their own.
+  - No commit was made on `release/v0.37.0` yet.
+
+- L58 (2026-11-11): decision by the product owner, quoted verbatim in Spanish.
+
+  > Decisión: `OD-MVP-MA30-A — P12u_APPROVED`
+  >
+  > Autorizo la opción 2: agregar una fila `P12u` que permita ejecutar revisiones con asignaciones manuales sin otorgar crédito de gobernanza.
+  >
+  > También autorizo la corrección focalizada de la regresión G4. Ambas son necesarias para preservar el contrato funcional de Kairo Runtime 0.37.0.
+  >
+  > Por qué elijo P12u en lugar de P9. Rechazar con P9 es más sencillo, pero produce una limitación importante: un usuario sin Artificial Analysis podría formar su equipo manualmente, pero no utilizar sus Reviewers en tareas vinculadas. Eso contradice nuestro objetivo de que Artificial Analysis mejore las decisiones, pero nunca sea un requisito oculto para utilizar Kairo. P12u permite separar ejecución de certificación.
+  >
+  > Condiciones (P12 existente / P12u nueva): Capacidad verificada: Sí / No. Asignación manual explícita: No requerida / Obligatoria. Acceso y ruta autorizados: Obligatorios / Obligatorios. Independencia del Reviewer: Obligatoria / Obligatoria. Lanzamiento permitido: Sí / Sí. Registro en ledger: Sí / Sí. Crédito de gobernanza: Según contrato / Ninguno. Resultado automáticamente `VERIFIED`: No / No.
+  >
+  > P12u no debe convertirse en una vía para aprobar revisiones sin evidencia. La ejecución puede producir resultados útiles, pero las condiciones de verificación de la tarea siguen pendientes hasta que exista evidencia suficiente.
+  >
+  > Restricciones para implementar P12u. Autorizo una sola fila nueva, sin modificar el comportamiento de P12. Debe cumplir estas condiciones:
+  > - Aplicar únicamente a roles de revisión con asignación manual explícita y capacidad no verificada.
+  > - Comprobar coincidencia exacta de rol, proveedor y modelo.
+  > - Mantener acceso verificado, elegibilidad, cuotas e independencia entre proveedores.
+  > - Registrar `override: true`, `capabilityUsed: unverified` y ausencia de crédito.
+  > - Sin permiso para convertir automáticamente el resultado en `ACCEPTED` o `VERIFIED`.
+  > - Mantener paridad entre núcleo, protocolo y plugin.
+  > - Si el plugin no reconoce la directiva, fallar de forma segura, nunca lanzar silenciosamente sin gobernanza.
+  >
+  > No autorizo un scorer nuevo ni cambios adicionales en la matriz.
+  >
+  > Regresión G4 — Corrección autorizada. G4 es una regresión real y debe corregirse antes del cierre. Apruebo restaurar el comportamiento anterior de recuperación y reforma cuando una asignación manual rompe restricciones estructurales. El cambio debe ser limitado:
+  > - Recuperación y reforma automática conservan sus reglas originales de rechazo.
+  > - `rebuild` puede descartar asignaciones inválidas, siempre explicando cuáles y por qué.
+  > - Las validaciones nuevas de acceso perdido, modelo inelegible y reconocimiento incorrecto permanecen.
+  > - No modificar ni debilitar las expectativas del test G4.
+  >
+  > La tercera corrección queda autorizada por tratarse de una regresión demostrada. Si no resuelve el problema, detener esa unidad y reportar la causa; no continuar con parches sucesivos sin reevaluación.
+  >
+  > Validación de cierre. La suite reportada 5511/5514 no está aprobada. Aunque dos fallos son compatibles con problemas de carga, G4 es una regresión reproducible. Autorizo completar las correcciones y después ejecutar:
+  > 1. Tests focalizados de G4, P12, P12u, P9 y P17.
+  > 2. Paridad núcleo/plugin, incluyendo incompatibilidad con el plugin anterior.
+  > 3. Revisión cruzada limitada a P12u y preservación de crédito.
+  > 4. Suite integrada con carga controlada y registro de resultados.
+  > 5. Repetición de los escenarios reales afectados, sin nuevas verificaciones de acceso ni llamadas autenticadas a Artificial Analysis.
+  >
+  > El recorrido secuencial de `test/core-hook` es evidencia útil, pero no sustituye la suite completa.
+  >
+  > Estado de la beta: MA34 — API Free y caché: Corregido, validación integrada pendiente. MA31-C/D — Reconocimiento y rechazo: Correcciones implementadas. MA30-B — Setup: Correcciones implementadas. MA30-A — Asignación manual: P12u y G4 pendientes. Suite integrada: No aprobada. Publicación beta: No autorizada.
+  >
+  > Autorizo los commits locales y la actualización documental después de las verificaciones. No autorizo push, instalación global ni publicación.
+  >
+  > Principio que debemos preservar. Kairo debe permitir trabajar con modelos cuya capacidad no está evaluada, pero jamás debe confundir una autorización humana con evidencia objetiva de calidad.
+  >
+  > Una vez resueltos P12u y G4, volvemos directamente al piloto. No abrimos otra ronda de arquitectura ni nuevas funcionalidades.
+
+  Status (state of `release/v0.37.0` when this decision arrived):
+  - Local commits after `308644faa`, in order: `26fdbe503` (MA34 reader and key check), `1d481bad8` (MA31 part C), `21181080a` (MA31 part D, row P17, plugin 0.9.1), `eaf49c98b` (MA30 part B), `84ba78d15` (docs), `793410647` (review blockers B2 and B3, reader lock and cache-only mode), `1ae7fa385` (review blocker B1, a generated agent name is recognized only after `roles sync` registers the file it wrote), `50aefba0e` (MA30 part A, `kairo team assign`), `e2e142b50` (docs), `5e447388b` (review blockers B3 to B6 on the CLI side), `362927fb7` (review blockers F1 to F4 on manual assignment), `e824eda57` (second correction for F3), `6abd33917` (third correction: the G4 regression).
+  - Cross-review by Codex, static, no tests run by the reviewer: first review of `308644faa..84ba78d15` found six blockers (B1 to B6); the recheck reported all six FIXED. The review of `50aefba0e` found four blockers (F1 acknowledgement not bound to the role, F2 host pick replacing an assigned seat, F3 reform republishing a seat that lost access, F4 rebuild keeping a seat that conflicts with independence); the recheck reported F1, F2 and F4 FIXED and F3 PARTIAL; the second correction for F3 was verified by tests only.
+  - G4: the full suite on `e824eda57` showed that the shared carry-over validation made a structural reform accept what it used to refuse (`test/admission-approval-active.test.js`, test "G4 reform carry-over: a split-Builder override stays refused when inactive and is carried when the contract is enabled"). Corrected in `6abd33917` before this decision arrived, within the limits the decision sets: recovery and reform refuse what the old validation refused; they drop, with a recorded reason, only seats the old code restored wrongly (lost access, provider not eligible, model not offered, acknowledgement missing or mismatched); `rebuild` reports every case as not kept with its reason; the G4 test file was not edited. A second defect found while fixing it: the "no longer offered for this role" reason wrongly dropped overrides on project-defined roles, because the edit catalog covers only built-in roles.
+  - Suite runs, none passing: first run on `308644faa` plus the first five units, invalid (load average 31 to 63, totals lost); `5e447388b`: 5478 of 5502, 24 failures, all in `test/core-hook` and the read-only sandbox files, load 8 to 16; `e824eda57`: 5511 of 5514, 3 failures (G4, one `test/core-hook` legacy differential test, one read-only sandbox test). Plugin suite 579 of 579 in each run. Every file under `test/core-hook` run one file per command at `362927fb7`: 442 tests, 38 files, 0 failures. A full run on `6abd33917` was in progress when this entry was written.
+  - Scoped exception to an earlier decision, reported to the product owner: a manual pick in a host file no longer replaces the model of a seat assigned with `kairo team assign` and acknowledged; other seats keep the earlier rule that a host pick pins routing.
+  - Open: row P12u (this decision), its cross-review limited to P12u and credit, the integrated suite, the acceptance report, the repeated real-host scenarios.
+
+- L59 (2026-11-11): decision by the product owner, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO — TEST-EFFICIENCY & ORCHESTRATOR-RESPONSIBILITY`
+  >
+  > Sí: el orquestador maestro de Kairo debe coordinar el desarrollo, no programar directamente. Y también coincido en que nuestro proceso de testing está consumiendo demasiado tiempo y recursos.
+  >
+  > Hay un problema especialmente importante en lo que acabas de compartir: P12u necesitó siete commits de corrección y varios tests utilizaban estados construidos manualmente que no representaban los estados reales del producto.
+  >
+  > Eso indica que no basta con ejecutar menos tests. Debemos seleccionar mejor qué probar y diseñar pruebas que reproduzcan los contratos reales.
+  >
+  > ### 1. Responsabilidades del orquestador
+  >
+  > | Responsabilidad                   | Orquestador                       | Builder     | Reviewer / QA      |
+  > | --------------------------------- | --------------------------------- | ----------- | ------------------ |
+  > | Analizar requisitos y riesgos     | Responsable                       | Consulta    | Consulta           |
+  > | Diseñar el plan de ejecución      | Responsable                       | —           | —                  |
+  > | Implementar código                | No por defecto                    | Responsable | —                  |
+  > | Escribir tests                    | No por defecto                    | Responsable | Valida calidad     |
+  > | Seleccionar pruebas necesarias    | Coordina                          | Propone     | Revisa             |
+  > | Ejecutar pruebas                  | Puede delegar o lanzar el comando | Sí          | Cuando corresponda |
+  > | Revisar código independientemente | Coordina                          | —           | Responsable        |
+  > | Decidir cierre y siguiente tarea  | Responsable                       | —           | Aporta evidencia   |
+  >
+  > Por los reportes, tu orquestador está delegando la implementación a escritores y la revisión a Codex. Eso es consistente con su función.
+  >
+  > Lo que no puedo confirmar sin inspeccionar su sesión es que nunca haya editado código directamente. Ejecutar comandos de Git, lanzar tests y registrar decisiones no equivale a estar programando, aunque esas operaciones también deberían delegarse cuando resulte más eficiente.
+  >
+  > La regla que establecería es: el maestro no modifica código de producto por defecto. Puede realizar consultas y comprobaciones ligeras; las modificaciones excepcionales deben ser explícitas y trazables.
+  >
+  > ## 2. La política de testing que necesita Kairo
+  >
+  > Propongo `OD-KAIRO-TEST-FITNESS`, aplicable a cualquier stack, sin incorporar todavía un sistema nuevo al runtime.
+  >
+  > Nivel 1 — Cambio local
+  >
+  > Siempre
+  >
+  > Tests relacionados con el cambio y un test de regresión para cada defecto corregido. Feedback objetivo: segundos, no minutos.
+  >
+  > Nivel 2 — Integración afectada
+  >
+  > Según impacto
+  >
+  > Contratos entre módulos, serialización, caché, hooks y consumidores del código modificado.
+  >
+  > Nivel 3 — Suite completa
+  >
+  > Gate de integración
+  >
+  > Al congelar un lote, antes del release o cuando el impacto sea desconocido. No después de cada pequeña corrección.
+  >
+  > Nivel 4 — E2E real
+  >
+  > Flujos críticos
+  >
+  > Instalación, routing, gobernanza, crédito y otros contratos que sólo puedan verificarse adecuadamente con componentes reales.
+  >
+  > La selección por impacto es una optimización, no una garantía absoluta. Si no podemos determinar las dependencias, ampliamos las pruebas.
+  >
+  > ### El cambio más importante para P12u
+  >
+  > En lugar de construir manualmente una estructura de equipo y asumir que representa la producción, el Builder debería escribir primero una prueba que ejecute:
+  >
+  > `analyze → assign → approve → routing cache → launch → ledger`
+  >
+  > Después, pequeñas pruebas unitarias para las decisiones individuales de P12, P12u, P9 y P17.
+  >
+  > Un test integrado representativo vale más que decenas de tests construidos sobre estados irreales.
+  >
+  > ## 3. Qué reutilizaría del ecosistema
+  >
+  > He comprobado en GitHub que estos proyectos existen y describen capacidades pertinentes:
+  >
+  > | Proyecto                                                                                      | Utilidad para Kairo                                        | Decisión                             |
+  > | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------ |
+  > | [DiffCI](https://github.com/DiffCI/core)                               | Selección de tests afectados con fallback conservador      | Primer candidato para evaluar        |
+  > | [testpick](https://github.com/rubenmaas/testpick)                      | Selección agnóstica mediante cobertura individual por test | Evaluar si disponemos de esos datos  |
+  > | [fast-tests](https://github.com/hunkim/ai-is-fast-your-tests-are-slow) | Perfilado de esperas, temporizadores y tests lentos        | Primera referencia para optimización |
+  > | [Zen of Test Suites](https://github.com/Ovid/zen-of-test-suites)       | Estructura, independencia y mantenimiento                  | Referencia para revisión             |
+  >
+  > No instalaría todas estas herramientas. Primero mediría cuánto tarda realmente Kairo y por qué. Después probaría un candidato de selección por impacto sobre un conjunto histórico de cambios, comprobando que no omita regresiones conocidas.
+  >
+  > ## 4. Cómo evitar la saturación que ya vimos
+  >
+  > Kairo ha presentado fallos de timeout cuando la máquina está sobrecargada. Ejecutar simultáneamente múltiples Builders, Codex Reviewer y la suite completa puede empeorar el tiempo total.
+  >
+  > Por tanto, autorizo este cambio operativo:
+  >
+  > - Builders: tests focalizados mientras implementan.
+  > - Reviewer: revisión independiente del diff y de los tests relevantes, sin repetir indiscriminadamente toda la suite.
+  > - Orquestador: coordina una única validación integrada cuando el árbol esté estable.
+  > - QA: clasifica los fallos reproducibles; no repite suites completas hasta obtener un resultado favorable.
+  > - CI: ejecuta las verificaciones completas que correspondan al riesgo de integración.
+  >
+  > La paralelización debe ajustarse a la capacidad disponible. Más workers no significa necesariamente menos tiempo.
+  >
+  > ## 5. Qué hacemos con el commit `5078b9188`
+  >
+  > El defecto de P12u corregido mediante el flujo real es precisamente la clase de error que queremos detectar antes.
+  >
+  > La evidencia focalizada es favorable, pero la suite completa sigue en ejecución según el último reporte. No la declararé aprobada anticipadamente.
+  >
+  > Autorizo terminar esa validación, realizar la revisión focalizada prevista y continuar con el piloto si no quedan regresiones reproducibles.
+  >
+  > No autorizo detener el release para construir ahora un nuevo motor de selección de tests.
+  >
+  > Para la siguiente etapa, sí quiero medir duración total, tiempo de los diez archivos más lentos, porcentaje de reejecuciones y fallos sensibles a carga. Esas métricas permitirán establecer presupuestos de tiempo basados en evidencia y no en límites arbitrarios.
+  >
+  > ### Regla definitiva
+  >
+  > El orquestador coordina. El Builder implementa. El Reviewer valida. QA verifica el riesgo.
+  >
+  > Y para los tests:
+  >
+  > Ejecutar la menor cantidad de pruebas que proporcione evidencia suficiente, sin sacrificar la detección de regresiones críticas.
+  >
+  > Esa política debe ser agnóstica al lenguaje, al framework y al proveedor de IA. Además de tiempo, reducirá llamadas a modelos, consumo de contexto y retrabajo.
+  >
+  > La optimización estructural del sistema de testing queda para después de la beta; la disciplina de selección y ejecución puede aplicarse desde ahora.
+  >
+  > Sin autorización nueva para push, instalación global ni publicación.
+
+  Status (state of `release/v0.37.0` when this decision arrived):
+  - State of `release/v0.37.0` when this decision arrived: clean worktree at `5078b9188`. Commits after the P12u batch recorded in L58: `0c486e6c7` (row P12u), `dc8405385` (team exec, run gate and service route declare the row), `c1af0ae24` (review fixes), `9b3c7cfcf` (resolved role forwarded on a task-marked redirect, P17 regression), `c8eb62a7d` (wrapper text shortened, context budget increase), `528bd8d27` (setup names the access verification step), `94ad54951` (manual seat markers written to the ledger on every launch path), `5078b9188` (unevaluated manual seat labelled on the cached route so P12u applies in production, found by a real-flow test).
+  - Suite runs: `c8eb62a7d` node 5579 of 5579 and plugin 584 of 584, the first passing run of the batch; `94ad54951` node 5593 of 5593, 367 s. The run on `5078b9188` named in the decision was not in progress: it started at 16:53:42 and was killed when the previous session ended, leaving a partial log and no result. Focused evidence before that commit: every file under `test/core-hook` passing, plugin 584 of 584.
+  - Order applied under the new policy: focused review first, then one integrated suite on the stable tree.
+  - Focused cross-review by Codex, static, no tests run, limited to `94ad54951` and `5078b9188`, P12u and preservation of credit: verdict BLOCKERS, one blocker. `acknowledgedSeatLaunch` (`src/global/team/launch-ledger.js`) decides the markers from the acknowledgement alone, so after owned evidence upgrades an acknowledged seat to P12 the launch row still records `override: true` and `capabilityUsed: unverified` (`src/global/team/team-exec.js`, lines 275 to 276). Confirmed by the orchestrator reading the code. No wrong P12u admission, no P12u credit, no stale route label and no further P12, P9 or P17 regression were found. Test findings from the same review: the post-evidence assertions of `test/core-hook/manual-seat-real-flow.test.js` still pass with the route fix reverted, the P12u exec marker assertions of `test/core-hook/manual-seat-ledger-markers.test.js` still pass with the ledger fix reverted and use a hand-built fixture, and the case of a manual seat with no acknowledgement is absent.
+  - Correction in progress: one bounded correction batch (markers derived from the current qualification, RED test through the real flow first, the three test findings), then one recheck limited to that blocker, then the single integrated suite.
+  - Open: the correction and its recheck, the integrated suite on the final tree, the acceptance report, the repeated real-host scenarios. Push, global install and publication remain not authorized.
+
+- L60 (2026-11-11): decision by the product owner, an answer to one question from the orchestrator, question and answer quoted verbatim in Spanish.
+
+  > Pregunta: La suite completa pasó en c34d3cd5f (5603/5603 y plugin 584/584). Queda un hueco previo: bajo contrato, `kairo team exec` niega con P6 MODEL_UNREPRESENTABLE un asiento manual cuyo modelo ya fue verificado por evidencia propia (basta una pasada del probe), mientras el plugin decide P12. ¿Qué hacemos con ese hueco antes del piloto?
+  >
+  > Opciones presentadas:
+  > 1. Corregir antes del piloto (Recomendado). Una unidad acotada: test por flujo real primero, cambio mínimo en la representabilidad de launch-decision.js, revisión focalizada y una suite. El piloto corre una sola vez sobre el árbol final. Requiere tu autorización porque toca la regla de decisión.
+  > 2. Limitación conocida, piloto ahora. No se toca código. Se documenta en el reporte de aceptación y en la referencia del CLI que un asiento manual verificado por evidencia propia queda negado por exec bajo contrato. El piloto arranca ya sobre c34d3cd5f.
+  > 3. Piloto ahora, corregir después. El piloto corre sobre c34d3cd5f y la corrección queda como tarea antes de la beta pública. Costo: repetir las filas del piloto de asignación manual después del cambio.
+  >
+  > Respuesta: Corregir antes del piloto (Recomendado)
+
+  Status (state of `release/v0.37.0` when this decision arrived):
+  - Correction of the L59 blocker: commit `c34d3cd5f` on `release/v0.37.0`. `acknowledgedSeatLaunch` (`src/global/team/launch-ledger.js`) now requires an acknowledged seat and a capability that is still unverified at the moment of the launch, through `isRoleCapabilityVerified`; the trace row (`src/global/team/routing-trace.js`) follows the same rule. RED observed through the real flow before the change: after owned evidence verified the model, the ledger launch row still carried `override: true` and `capabilityUsed: unverified`. Tests in `test/core-hook/manual-seat-real-flow.test.js`, including the case of a manual seat with no acknowledgement; `test/core-hook/helpers.js` exposes the real routing refresh. Focused tests by the builder: 8 files, 131 tests, 0 failures.
+  - Recheck by Codex, static, limited to that blocker: RECHECK FIXED on every path that writes markers (team exec with and without `--no-record`, record-launch, trace row); P12u launches, still-unverified acknowledged seats and markers inherited from the first row of an execution are preserved; no defect introduced by the diff. The route label regression is pinned by the pre-evidence assertions, not by the post-evidence ones. The hand-built fixture of `test/core-hook/manual-seat-ledger-markers.test.js` was left unchanged.
+  - Debt recorded, not corrected: the join over the routing cache is duplicated between `launch-ledger.js` and `project-router.js` (they differ only for an absent cache with no recorded evidence status, where production routing answers STALE, and for injected non-default account keys); on a cache or evidence store read error the helper leans to the unverified markers.
+  - Integrated validation, one run in the session, on a clean tree at `c34d3cd5f`: node 5603 of 5603, 0 failures, 401 s, load average 2.44 at start and 4.81 at end; plugin 584 of 584, 14 s. Order applied: focused review, one correction batch, one recheck, one suite.
+  - Gap confirmed by the builder, by the Codex recheck and by the orchestrator reading the code: `readQualification` in `src/global/team/launch-decision.js` adds the routed model of the base route to `poolModels` only while the route says capability unverified with a manual assignment; the cache pool holds only models with a capability evaluation, so once owned evidence verifies the model of an acknowledged manual seat, `kairo team exec`, which always declares its model, is denied P6 before any launch, while the hook path, which sends no explicit model, decides P12. One validated identity-bound operational pass of the role probe is enough to verify (`isRoleCapabilityVerified`). Present since `50aefba0e`; fail safe (a denial), not a regression of the last commits.
+  - In progress under this decision: one bounded unit, RED test through the real flow first, minimal change to the representability rule, no new row and no change to the cells of any row, then a focused cross-review, then one integrated suite, then the pilot once on the final tree.
+  - Open: that correction and its review, the integrated suite on the final tree, the acceptance report, the repeated real-host scenarios. Push, global install and publication remain not authorized.
+
+- L61 (2026-11-11): MA36 result, integrated validation of the final tree and third repetition of the affected real-host scenarios; nothing was pushed, published or installed globally.
+
+  - MA36, commit `5a5420a24` on `release/v0.37.0`. Route: delegated writer, test first. RED through the real flow before the change: `Launch denied (MODEL_UNREPRESENTABLE, P6): nothing was launched.`, exit 1, no spawn. Change: `resolveProjectRoute` (`src/global/team/project-router.js`) sets the additive route field `acknowledgedSeat: true` for the acknowledged seat that matches role, provider and model, whether its capability is verified or not; the labels `capability: unverified` and `manualAssignment: true` and the sentence in `why` are still set only while unverified. `readQualification` (`src/global/team/launch-decision.js`) adds the routed model of the base route to `poolModels` when `base.acknowledgedSeat` is true. The matrix table, the `unverifiedSeat` flag, the plugin and the protocol were not touched. Tests in `test/core-hook/manual-seat-real-flow.test.js`: the post-evidence exec under an effective contract answers P12 like the hook path, exit 0, one spawn, no unverified marker; an explicit model that is not the seat model is still denied P6. Differential against `c34d3cd5f`: the only difference is the post-evidence exec going from P6 to P12. Focused tests by the builder: 11 files, 0 failures. Risk line: item 3 (shared decision rule and an additive route field).
+  - Focused cross-review by Codex, static, limited to that diff: APPROVED. No authorization bypass (the acknowledgement must match role, provider and model; access, eligibility and quota gates remain; P10 and P11 run before P12); no new path from an unverified seat to P12; the new field reaches only the raw `kairo team route` JSON, not the persisted routing inputs, the directive or the plugin protocol.
+  - Advisories from that review, present before this change and not corrected: a P12 launch through `kairo team exec` persists no directive metadata, so its ledger row is unclassified and its trace says `caller_selected`, while the hook records the evidence class (`src/global/team/team-exec.js`, lines 224, 276 and 283 to 285); `pairQualified` vetoes the original provider and model pair only through the gentle-actor branch, ordinary linked reviewers are redirected to the qualified top model; two assertions of the new test compare the returned credit, not the persisted credit or class.
+  - Integrated validation on a clean tree at `5a5420a24`: node 5605 of 5605, 0 failures, 435 s, load average 1.74 at start and 5.35 at end; plugin 584 of 584, 13 s. Full suite runs in this session: two, one per frozen tree (`c34d3cd5f` and `5a5420a24`), each after its focused review, as L59 orders. `test/core-hook/manual-seat-ledger-markers.test.js` failed once for the builder during the correction (7 pass, 1 fail, output lost), passed in three reruns and in the integrated suite; recorded as possibly load sensitive, not rerun to green.
+  - Third repetition of the real-host scenarios, commit `5a5420a24`, run in place, same scratch homes and project as the second repetition, headless, Claude only, no admission contract, one run per row. A2c PASS: `kairo team route --refresh` exit 0 with only local host calls, the explorer route is ROUTED, role Explorer, model `claude-haiku-5-5`, `assignmentSource` override, and carries `acknowledgedSeat` true, `capability` unverified, `manualAssignment` true and the manual assignment sentence in `why`; `kairo team show` lists the three seats with their models as approved, capability unverified, manual, none stale. A3c PASS: description rewritten to "Explorer · claude-haiku-5-5 (claude) — List files in current directory"; the three trace rows (hook, observation, outcome) and the two ledger rows (launch, outcome) carry `override: true` and `capabilityUsed: unverified` with one shared execution id. F8c PASS: the rebuild preview keeps the three manual assignments and changes nothing. Read-only look PASS: `kairo team routes` and `kairo team verdict --pending` answer with exit 0. F5c FAIL as written, not a defect of the candidate: `kairo team assign` without `--yes` on the approved team exits 1 with "Assignments can only change while the team is a draft; this one is active. Run kairo team show."; the expectation was wrong, the orchestrator asked for a draft-only preview on a team approved since the first repetition; that refusal is in `src/global/team/setup-operations.js` line 258 at `94ad54951` and none of the three new commits touches that file; the row was not rerun.
+  - Not run on a real host, with the reason: P12u and P17 under an effective admission contract and `kairo team exec` after owned evidence verifies the seat (row P12, MA36), because `admission enable` requires the user's own interactive terminal and a probe pass is a model call outside the budget; these are covered by the real-flow tests only. Also not run: the status pane, routing to Codex, a live Artificial Analysis request.
+  - Spend and real home: one model-reaching call this round (A3c), 33 for the whole pilot. Hard configuration files and the `~/.claude/agents` count unchanged, 0 changed files under `~/.harness`, pilot marker not found under `~/.harness`, `~/.codex` or `~/.config`; `~/.claude.json` changed size (content not read) and the `claude-plugins-official` marketplace `lastUpdated` moved at the A3c launch, a host write. A first attempt to run this repetition was routed to the read-only verifier role, which stopped before any row because its rules forbid the signed-in session and evidence writes; no call and no file resulted.
+  - Evidence: `agentic-harness-worktrees/release-v0.37.0-pilot-evidence/realhost-ma28/rerun-l58/INDEX.md`, section "Third repetition, commit 5a5420a24", with `A2c.txt`, `A3c.txt`, `F5c.txt`, `F8c.txt` and `claude-calls-third-repetition.log` (outside the repository).
+  - State of `release/v0.37.0`: `5a5420a24`, clean, local only. Commits of this session: `c34d3cd5f` (markers follow the current capability) and `5a5420a24` (exec parity).
+  - Open: the real-host rows that need the user's interactive terminal (P12u, P17, post-evidence exec), the acceptance report update and the documentary integration into `release/v0.37.0` (MA33), task MA35 after the beta, the recorded advisories. Push, global install and publication remain not authorized.
+
+- L62 (2026-11-11): decision by the product owner, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-MVP-MA33 — REAL_CONTRACT_PILOT_APPROVED`
+  >
+  > Elijo la opción 1: ejecutar las tres verificaciones en mi terminal interactiva, con contrato efectivo.
+  >
+  > No aceptaría exclusivamente los tests automatizados para publicar una beta cuando todavía no hemos comprobado el comportamiento real de P12u y P17. Son mecanismos centrales de la gobernanza de Kairo.
+  >
+  > Dicho esto, no vamos a repetir todo el piloto. La evidencia existente es suficiente para limitar la validación a tres escenarios.
+  >
+  > ### 1. Escenarios autorizados
+  >
+  > | Escenario                         | Resultado obligatorio                                                                     |
+  > | --------------------------------- | ----------------------------------------------------------------------------------------- |
+  > | P12u — Capacidad no verificada    | Lanza mediante ruta autorizada, registra ejecución y no otorga crédito de gobernanza      |
+  > | P17 — Rol sin ruta autorizada     | Rechaza el lanzamiento, informa el motivo y no produce ejecución ni crédito               |
+  > | P12 — Evidencia propia verificada | Permite la ruta correspondiente y aplica únicamente el crédito autorizado por el contrato |
+  >
+  > En los tres casos debemos correlacionar `taskId`, `executionId`, modelo seleccionado, directiva aplicada, traza y ledger.
+  >
+  > ### 2. Cómo ejecutaremos la validación
+  >
+  > Autorizo lo siguiente:
+  >
+  > 1. Utilizar el proyecto temporal del piloto, nunca uno productivo.
+  > 2. Activar el contrato mediante `admission enable` desde mi terminal interactiva, después de mostrar el estado y alcance.
+  > 3. Ejecutar solamente los tres escenarios anteriores, con tareas mínimas y deterministas.
+  > 4. Inspeccionar las evidencias reales de routing, directivas y ledger.
+  > 5. Desactivar la admisión y comprobar que el estado previo se restauró.
+  >
+  > No autorizo modificar las configuraciones globales, copiar credenciales, instalar plugins globalmente ni ejecutar nuevas evaluaciones de modelos.
+  >
+  > Si un escenario necesita acciones adicionales que puedan afectar mi entorno, deberá detenerse.
+  >
+  > ### 3. Criterio de cierre
+  >
+  > Suite Node
+  >
+  > 5605/5605
+  >
+  > Suite plugin
+  >
+  > 584/584
+  >
+  > Revisión independiente
+  >
+  > Aprobada tras corrección
+  >
+  > Contrato real P12u / P17 / P12
+  >
+  > Pendiente
+  >
+  > La observación sobre `team exec` y sus metadatos incompletos puede permanecer como deuda conocida si se demuestra que no genera crédito incorrecto ni compromete la decisión de admisión. Si afecta alguna de esas garantías, se convierte en bloqueante.
+  >
+  > No repetiremos la suite completa después de una validación sin cambios de código.
+  >
+  > ### 4. MA33 y documentación
+  >
+  > Autorizo preparar la actualización de `odd/release/v0.37.0-acceptance.md` e integrar la documentación pendiente. El resultado definitivo de las tres filas debe registrarse después de la prueba, no anticipadamente.
+  >
+  > Mantener el candidato sin push ni publicación.
+  >
+  > Mi instrucción para el orquestador: preparar los tres escenarios con los datos y comandos exactos del proyecto temporal, sin ejecutarlos todavía. El orquestador coordina y recoge evidencia; los agentes especializados realizan las comprobaciones.
+  >
+  > Una vez que tenga los comandos preparados, los ejecutaré en mi terminal interactiva. Si pasan las tres pruebas, podremos cerrar este bloque de gobernanza y continuar con los demás criterios pendientes de la beta.
+
+  Status (state of `release/v0.37.0` when this decision arrived):
+  - This decision answers the single open item of L61: the real-host rows that need the user's interactive terminal. The product owner runs them himself; the full pilot is not repeated and no full suite is rerun without a code change.
+  - State of `release/v0.37.0` when the decision arrived: `5a5420a24`, clean, local only; node 5605 of 5605 and plugin 584 of 584 on that commit; third real-host repetition recorded in L61.
+  - In progress, nothing executed against a model: a delegated preparation of the runbook for the three scenarios in the pilot's temporary project (exact environment, state and scope display, `admission enable`, one minimal deterministic task per scenario, evidence correlation of `taskId`, `executionId`, selected model, directive, trace and ledger, `admission disable` and restoration check), written outside the repository under `agentic-harness-worktrees/release-v0.37.0-pilot-evidence/realhost-ma33-contract/`; and a delegated independent demonstration, in an isolated scratch copy with no model call, of whether the missing directive metadata of a P12 launch through `kairo team exec` produces incorrect credit or changes an admission decision.
+  - Point raised during preparation, not decided: scenario P12 needs owned evidence that verifies the seat model; if the only way to produce it is a role probe pass, that is a model call the decision may count as a new model evaluation, so the scenario is prepared as blocked pending the product owner's answer rather than designed around it.
+  - Open: the runbook, the demonstration result and its classification (known debt or blocker), the three real-contract rows (pending, to be recorded only after the test), the acceptance report update and the documentary integration into `release/v0.37.0` (MA33). Push, global install, global plugin install, credential copies, new model evaluations and publication are not authorized.
+
+- L63 (2026-11-11): two decisions by the product owner, answers to two questions from the orchestrator, questions and answers quoted verbatim in Spanish.
+
+  > Pregunta 1: El proyecto temporal del piloto (kairo-realhost.by3PTf, con el equipo aprobado y la caché de acceso) se borró al reiniciarse la máquina. Los tres escenarios bajo contrato real necesitan uno. ¿Cómo lo reconstruimos?
+  >
+  > Opciones presentadas:
+  > 1. Copiar caché de acceso (Recomendado). El Test Repro Runner arma un home y proyecto temporales nuevos, en una carpeta que no se purga, copiando ~/.harness/claude-entitlement.json de tu home real (caché de acceso del 5 de noviembre, 2 KB; no leí su contenido). Costo: 1 llamada a modelo para el análisis del equipo, 0 verificaciones de acceso. Si Kairo rechaza la caché por antigua, se detiene y te aviso.
+  > 2. Verificar acceso de nuevo. Home temporal nuevo sin copiar nada de tu home real. Se corre kairo team verify-access --refresh ahí: 13 llamadas a modelo (cerca de un centavo cada una permitida) más 1 del análisis. Contradice el límite de L58 de no hacer nuevas verificaciones de acceso, por eso necesita tu autorización expresa.
+  > 3. No reconstruir. No se toca nada. P12u, P17 y P12 quedan sin correr en host real y el bloque de gobernanza sigue abierto para la beta.
+  >
+  > Respuesta 1: Copiar caché de acceso (Recomendado)
+  >
+  > Pregunta 2: El escenario P12 exige evidencia propia que verifique el modelo del asiento de revisión. El único productor real es `kairo intelligence aptitude-run` (llamadas a modelo, una evaluación nueva que tu decisión excluye). Tu home real ya tiene ~/.harness/role-aptitude-evidence.json del 20 de octubre (13 KB, contenido no leído). ¿Cómo obtenemos la evidencia para P12?
+  >
+  > Opciones presentadas:
+  > 1. Copiar mi evidencia propia (Recomendado). El agente lee de ese archivo solo rol, modelo, veredicto, origen y versión del probe. Si hay una pasada válida para un rol de revisión, el equipo nuevo sienta ese modelo en ese rol; tras P12u se copia el archivo al home temporal y se corre P12. 0 llamadas extra, evidencia real. Si no hay fila válida para la versión actual del probe, se detiene y te vuelvo a preguntar.
+  > 2. Autorizar una pasada del probe. Se corre `kairo intelligence aptitude-run` en el home temporal: evaluación nueva con llamadas a modelo. Primero se lee el plan en seco (`aptitude-plan`) y te muestro costo y modelos antes de ejecutar. El planificador elige candidatos baratos, puede no incluir el modelo del asiento.
+  > 3. Dejar P12 sin correr. P12 no se prueba en host real. Queda cubierto por los tests de flujo real y la demostración aislada de hoy, y se declara así en el reporte de aceptación. P12u y P17 se corren igual.
+  >
+  > Respuesta 2: Copiar mi evidencia propia (Recomendado)
+
+  Status:
+  - Why the questions arose: the pilot scratch directory under the system temp folder (`kairo-realhost.by3PTf`) no longer existed when the runbook was prepared; the machine had restarted (uptime 41 minutes at 18:45 local time) and the temp folder was purged. Rule recorded for later pilots: keep pilot state in a durable directory, never only under the system temp folder.
+  - Demonstration ordered in L62, independent verifier, isolated copy of `5a5420a24`, stubbed spawn, no model call: KNOWN DEBT. The same linked P12 review through the hook path and through `kairo team exec` gives identical governance credit (`REVIEWED_PENDING_PROVENANCE`, review counted, same provider exclusion) and identical admission answers for a following launch, on every shape tested: exec with its own ledger row, hook plus `exec --no-record` under the wrapper, a Claude seat and a Codex seat, no contract (no credit on either path), corrupt contract (exec refused with `ADMISSION_STATE_UNKNOWN, X3`, the hook earns no credit). Reason: a ledger launch row without `launchClass` is a legacy row and counts like an `evidence` row, only `operational` and `continuity` are filtered (`src/global/team/launch-ledger.js`, lines 61 to 65); admission depends only on task authorship; nothing reads the P12 directive from the ledger. Not covered: `exec --no-record` with a P12u directive, and the second attempt of a capacity-switch handover. Side finding, no credit involved: a hook launch with no contract writes a ledger launch row with no `executionId`, so a verdict bound by `--execution-id` cannot attach to it.
+  - Runbook prepared, nothing executed: `agentic-harness-worktrees/release-v0.37.0-pilot-evidence/realhost-ma33-contract/RUNBOOK.md` (outside the repository). Findings: the contract is per project; `kairo team admission enable --yes` needs a terminal on stdin and stdout and only configures the contract, `kairo team admission activate --hook-protocol kairo.launch-directive/v1` makes it effective, both write only `admission-contract.json` under the Kairo home sessions folder and `reviewer-snapshots.json`; `disable` rewrites the file with `enabled:false`, it does not delete it; the routing cache expires after 30 minutes and a stale cache turns a linked review into P9 before P12u; P12u and P17 go through the plugin hook with `claude -p`, one model call each; `kairo team exec` was rejected as the pilot path because it spawns `claude` without `HARNESS_HOME` and with the real user settings.
+  - Rebuild under answer 1, done by the Test Repro Runner role, one model call (the team analysis on `claude-sonnet-5-5`), no access verification: new scratch at `agentic-harness-worktrees/release-v0.37.0-pilot-evidence/realhost-ma33-contract/kairo-realhost-ma33/` with `kairo-home`, `proj`, `bin`, `bin2`, `kit-home`. The copied entitlement cache was accepted. Approved team, all seats manual with capability unverified: Technical Lead `claude-sonnet-5-5`, Quality Lead `claude-opus-5-5`, Explorer `claude-sonnet-5-5`, Reviewer `gpt-6-luna` (codex); no Builder and no Documenter seat. No admission contract, trace, ledger or evidence store exists in the new home; no scenario was run. Release worktree unchanged at `5a5420a24`, clean.
+  - Differences from the earlier pilot, reported to the product owner: Codex is reachable in this environment (the PATH of `env.sh` includes `$HOME/.local/bin`), where the earlier pilot had removed it on purpose, so Codex models are offered and Kairo made its own Codex readiness calls, which the Claude call log cannot see; Explorer is `claude-sonnet-5-5` because `claude-haiku-5-5` is not in the access cache; `kairo-reviewer` was copied in addition to `kairo-builder` and `kairo-documenter`.
+  - Owned evidence under answer 2, fields read: role, provider, model, verdict, origin, execution kind, probe and validator ids and versions, account (redacted). 22 rows. Quality Lead has no valid row (its current probe is `test-designer.edge-plan-v1`, no attempt for it). Reviewer has a valid pass for `claude-haiku-4-5`, not assignable in this home, and for `gpt-6-luna` on codex, assignable, which is why the Reviewer seat holds it. Consequence: P12u runs on Quality Lead; P12 runs on the Reviewer seat after the product owner copies the evidence file into the scratch home, and its launch is rewritten by the hook to the `kairo-codex` wrapper, whose `kairo team exec` child runs Codex with the real HOME and may write session records under `~/.codex`. By the rule of L62 that step stops unless the product owner accepts it; it is a gate in the runbook, not decided here.
+  - Real-home diff of the rebuild: hard configuration files, the `~/.claude/agents` count and the marketplaces identical; the real entitlement file unchanged; no pilot marker under `~/.harness`, `~/.codex` or `~/.config`; `~/.claude.json` and one new `~/.claude/projects/*kairo-realhost*` directory changed (host writes); some `~/.harness` session and usage files changed in the same minutes and are attributed by name and project key to other running sessions, not by a time gap.
+  - Acceptance report: a full draft of the updated `odd/release/v0.37.0-acceptance.md` exists outside the repository at `agentic-harness-worktrees/release-v0.37.0-pilot-evidence/realhost-ma33-contract/v0.37.0-acceptance.draft.md`, with the three real-contract rows PENDING and marked `TODO-AFTER-TEST`. The release branch stays frozen at `5a5420a24` until the test. Gaps found by the draft: no tarball size, file count or SHA-256 for `5a5420a24`; `odd/release/v0.37.0-pilot-matrix.md` is outdated; the task lines of MA30 and MA31 are stale; no decision is recorded for row G5b, the onboarding ask on the first prompt, the executed model not being recorded, and most items of the L53 audit.
+  - Open: the product owner's run of P12u, P17 and P12 with the runbook; his gates (`admission activate`, `route --refresh`, the Codex transport for P12, P12 on the Reviewer seat instead of Quality Lead); then the results, the application of the acceptance draft, the tarball data and the documentary integration into `release/v0.37.0`. Push, global install, global plugin install, credential copies, new model evaluations and publication remain not authorized.
+
+- L64 (2026-11-11): decision by the product owner, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-MVP-MA33 — INTERACTIVE_PILOT_EXECUTION_APPROVED`
+  >
+  > Autorizo ejecutar los tres escenarios del runbook en el proyecto temporal reconstruido, incluido P12 con Reviewer en Codex, bajo límites específicos.
+  >
+  > La preparación está completa según la evidencia reportada. No necesitamos reconstruir el proyecto ni repetir pruebas que ya pasaron.
+  >
+  > ### 1. Resolución de las cuatro decisiones
+  >
+  > | Punto                                                          | Decisión                                                                                   |
+  > | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+  > | P12 sobre Reviewer con Codex                                   | Aprobado. Es el único asiento con evidencia válida disponible para ese escenario           |
+  > | Transporte Codex con HOME real                                 | Aprobado exclusivamente para esta prueba, con escrituras normales de sesión controladas    |
+  > | `admission activate --hook-protocol kairo.launch-directive/v1` | Aprobado únicamente en el HOME temporal                                                    |
+  > | `kairo team route --refresh`                                   | Aprobado. Refrescar antes de los escenarios, verificando que sólo consulte fuentes locales |
+  >
+  > ### 2. Límites del transporte Codex
+  >
+  > Permitimos que Codex utilice su autenticación existente y genere los archivos normales de sesión en `~/.codex`.
+  >
+  > No autorizo modificaciones de `config.toml`, instrucciones globales, plugins, configuración de autenticación ni proyectos productivos.
+  >
+  > Antes de P12, deben registrarse el estado y las huellas de los archivos de configuración relevantes. Si el wrapper requiere modificar alguno de ellos, se detiene el escenario.
+  >
+  > La prueba tampoco autoriza copiar credenciales ni reconfigurar proveedores.
+  >
+  > ### 3. Orden de ejecución
+  >
+  > 1. Preflight: verificar HOME temporal, directorio de trabajo, estado inicial, archivos protegidos y contrato todavía inactivo.
+  > 2. Activación: habilitar y activar la admisión en el entorno temporal, refrescar rutas y comprobar las directivas esperadas sin lanzar modelos.
+  > 3. P12u: ejecutar Quality Lead sin capacidad verificada. Debe quedar registrado, pero sin crédito de gobernanza.
+  > 4. P17: intentar lanzar `kairo-builder` sin asiento. Debe impedirse el lanzamiento delegado y registrarse el rechazo.
+  > 5. P12: ejecutar Reviewer con Codex y evidencia propia válida. Comprobar la directiva, el modelo efectivamente utilizado y el crédito correspondiente.
+  > 6. Cierre: correlacionar trace y ledger, desactivar la admisión y comparar los archivos protegidos con su estado inicial.
+  >
+  > Cada escenario debe detenerse si el chequeo previo no devuelve la fila esperada. No realizar reintentos automáticos ni verificaciones adicionales de acceso.
+  >
+  > El archivo de evidencia puede utilizarse únicamente si conserva su procedencia y no contiene secretos ni datos personales innecesarios.
+  >
+  > ### 4. Criterios de aceptación
+  >
+  > | Escenario   | PASS esperado                                                                         |
+  > | ----------- | ------------------------------------------------------------------------------------- |
+  > | P12u        | `ROUTED`, modelo correcto, `capabilityUsed: unverified`, sin crédito                  |
+  > | P17         | `DENY`, `NO_AUTHORIZED_ROUTE`, sin ejecución delegada ni crédito                      |
+  > | P12         | Ruta de Reviewer autorizada, independencia respetada, crédito sustentado en evidencia |
+  > | Integridad  | Task ID, execution ID, directiva, trace y ledger correlacionables                     |
+  > | Aislamiento | Sin modificaciones no autorizadas fuera del entorno de prueba                         |
+  >
+  > Si los tres escenarios pasan, autorizo cerrar la validación MA33 e incorporar los resultados reales al reporte de aceptación.
+  >
+  > ### 5. Documentación y candidato
+  >
+  > Autorizo actualizar la matriz, las tareas MA30/MA31/MA33 y el documento L63, únicamente con resultados verificados.
+  >
+  > Después, generar nuevamente el paquete desde el commit final y registrar tamaño, archivos y SHA-256. No reutilizar el checksum de un candidato anterior.
+  >
+  > Las 15 marcas `TODO-AFTER-TEST` deben resolverse según evidencia; ninguna debe transformarse automáticamente en PASS.
+  >
+  > Los pendientes G5b, onboarding, D18 y la auditoría L53 siguen abiertos hasta que exista una clasificación explícita.
+  >
+  > ### Instrucción para el orquestador
+  >
+  > El orquestador no debe programar ni modificar el candidato durante este piloto. Su responsabilidad es coordinar los pasos, comprobar las guardas, recopilar evidencia y detener las pruebas ante una desviación.
+  >
+  > No puedo ejecutar directamente el `RUNBOOK.md` almacenado en tu Mac desde esta conversación. Los comandos deben ejecutarse en tu terminal interactiva, después de revisar que respetan los límites anteriores.
+  >
+  > Queda autorizada la ejecución controlada de MA33, incluido Codex. Si pasa, cerramos este bloque de gobernanza y revisamos exclusivamente los bloqueantes restantes antes de decidir sobre la beta pública.
+  >
+  > Sin push, instalación global ni publicación.
+
+  Status:
+  - This decision resolves the four gates recorded as open in L63: P12 on the Reviewer seat with Codex, the Codex transport with the real HOME, `admission activate` in the temporary home, and `kairo team route --refresh`.
+  - State when the decision arrived: `release/v0.37.0` at `5a5420a24`, clean, local only; the rebuilt pilot project of L63 with no admission contract, no trace, no ledger and no evidence store; no scenario run; no code change since the integrated validation of L61, so no suite rerun.
+  - Who executes: the commands run in the product owner's own interactive terminal; `kairo team admission enable --yes` refuses without a terminal on stdin and stdout. The orchestrator writes no code and does not modify the candidate during the pilot.
+  - In progress, nothing executed against a model or the admission contract: a delegated revision of the runbook against the limits of this decision (the six-step order, a guard that records path, size, mtime and SHA-256 of the relevant Codex configuration files before and after P12, provenance and a key-name check of the owned evidence file before it is copied, no rerun of a failed scenario, an acceptance mapping per criterion) and a short execution card `RUN.md`, both outside the repository under `agentic-harness-worktrees/release-v0.37.0-pilot-evidence/realhost-ma33-contract/`.
+  - Limitation reported to the product owner before the run: no implementer launch is recorded for the P12 task and none is fabricated, so the P12 result can show that independence is not contradicted, not that provider exclusion was exercised; the isolated demonstration of L63 did exercise the exclusion between a Claude and a Codex seat.
+  - Open: the product owner's run of the six steps; then the correlation of task id, execution id, selected model, directive, trace and ledger per scenario, the results in the acceptance report by evidence (the 15 `TODO-AFTER-TEST` marks, none turned into PASS automatically), the pilot matrix, tasks MA30, MA31 and MA33, the package regenerated from the final commit with its size, file count and SHA-256, and the documentary integration into `release/v0.37.0`. G5b, the onboarding ask, D18 and the L53 audit stay open until explicitly classified. Push, global install and publication remain not authorized.
+
+- L65 (2026-11-11): two decisions by the product owner, answers to two questions from the orchestrator, questions and answers quoted verbatim in Spanish.
+
+  > Pregunta 1: Aprobaste `kairo team route --refresh` "verificando que sólo consulte fuentes locales". En realidad consulta la cuenta de cada proveedor por su CLI (`claude -p /usage`, `claude auth status`, `codex app-server` para límites y lista de modelos): no son llamadas a modelo, pero salen a la red. El fetch público a huggingface.co ya quedó bloqueado por una guarda. Sin refresh la caché de rutas está vencida y los escenarios caen en P9. ¿Cómo seguimos?
+  >
+  > Opciones presentadas:
+  > 1. Aceptar consultas de cuenta (Recomendado). El refresh corre con la guarda de red: Hugging Face bloqueado, 0 llamadas a modelo, y se permiten las consultas de estado de cuenta de los CLI de Claude y Codex. La tarjeta verifica que el contador de llamadas a modelo no suba y que los archivos protegidos de Codex no cambien.
+  > 2. No refrescar. No se corre el refresh. La caché de rutas tiene más de 30 minutos, así que los chequeos previos devolverán P9 y los tres escenarios se detienen sin lanzar modelos. El bloque de gobernanza queda abierto.
+  >
+  > Respuesta 1: Aceptar consultas de cuenta (Recomendado)
+  >
+  > Pregunta 2: En P12 el hook reescribe el lanzamiento del Reviewer al agente wrapper `kairo-codex`, que declara `tools: Bash` y corre `kairo team exec --provider codex` desde un bloque de shell. La tarjeta lanza `claude -p` con `--allowedTools Agent` solamente: en modo headless el Bash del wrapper queda denegado y lo más probable es que Codex nunca arranque. ¿Qué hacemos en ese único paso (5.5)?
+  >
+  > Opciones presentadas:
+  > 1. Permitir Bash solo en 5.5 (Recomendado). El paso 5.5 usa `--allowedTools Agent Bash`. El wrapper puede correr Codex y se prueba el camino completo, incluido `team exec` bajo contrato (el fix de MA36). El orquestador haiku también tendría Bash: el prompt le prohíbe otras herramientas, el plugin niega escrituras del hilo principal, el directorio es el proyecto temporal y la guarda de `~/.codex` corre antes y después. P12u y P17 siguen con `Agent` solo.
+  > 2. Dejar solo Agent. 5.5 corre como está. Si el wrapper queda bloqueado se registra como hallazgo, sin reintento: habrá directiva y filas del hook, pero no ejecución de Codex, así que no se podrá comprobar el modelo efectivamente utilizado y P12 no podrá darse por PASS.
+  > 3. Solo el chequeo previo. No se lanza P12. Se corre únicamente el chequeo previo sin modelos (0 llamadas), que prueba la fila de directiva que decide el núcleo tras copiar la evidencia. No prueba registro ni ejecución.
+  >
+  > Respuesta 2: Permitir Bash solo en 5.5 (Recomendado)
+
+  Status:
+  - Correction recorded: the orchestrator had told the product owner that `kairo team route --refresh` made only local calls. It does not: it fetches the public Hugging Face leaderboard (`huggingface-leaderboard.js`, lines 19 and 67) and runs the provider CLIs' account status queries. None reaches a model. The fetch is blocked during the pilot by a preload guard (`no-net.cjs`), which removes itself from the environment so child processes do not inherit it, and Kairo falls back to the cache in the scratch home.
+  - Runbook revised against L64, nothing executed: six-step order; the no-model prechecks of P12u and P17 inside the activation step; a Codex guard (`codex-guard.sh`) recording 36 protected top-level files and 5 folders of the real Codex folder by path, size, mtime and SHA-256, authentication files by size and mtime only, session files counted separately, dry run printing `PROTECTED UNCHANGED`; an evidence gate (`evidence-gate.sh`) recording provenance and scanning key names: the owned evidence file has `schemaVersion` and `attempts[]`, 22 attempts, account key `default`, no key matching a secret, token or personal-data pattern, and 9 free-text validator messages under `failedChecks[]`, none under Reviewer, not read; no step reruns a failed scenario; an acceptance mapping per criterion; the execution card `RUN.md`.
+  - Codex launch, read from the code: `codex --model gpt-6-luna exec --json --approve-for-me <task>` in the scratch project, with the full process environment (real HOME, scratch `HARNESS_HOME`, `CODEX_HOME` unset), no flag that ignores the user configuration; Kairo itself writes nothing under the real Codex folder in this flow. `kairo team admission disable` needs no terminal; only `enable --yes` does.
+  - Independence: with no writer launch recorded for the task, a P12 result shows an empty exclusion set and `credit.independence: provisional`, a value fixed by the matrix row; the task state stays `WAIT_FOR_TASK_IDENTITY` with `no_writers`. It shows independence not contradicted, not exercised. No writer row is fabricated.
+  - Applied under these two answers: the refresh steps keep the network guard and accept the account status queries; step 5.5 runs with `--allowedTools "Agent,Bash"` and a check that prints any Bash use by the main thread; P12u and P17 keep `Agent` only.
+  - Still unconfirmed until the run: whether the wrapper's Bash finds the scratch `kairo` through PATH; whether `--model` before `exec` is accepted by the installed Codex CLI; whether the real Codex `hooks.json` or configuration does anything at session start (not read); the live field names of a hook trace row under an effective contract.
+  - Expected model-reaching calls of the run: three `claude -p` (the call log goes from 1 to 4) and one `codex exec`.
+  - Open: the product owner's run of `RUN.md`; then everything listed as open in L64.
+
+- L66 (2026-11-11): decision by the product owner, an answer to one question from the orchestrator, question and answer quoted verbatim in Spanish.
+
+  > Pregunta: `--allowedTools "Agent,Bash"` no confina Bash al proyecto temporal: según la documentación de Claude Code solo el sandbox del sistema lo hace, y el plugin no restringe el Bash de subagentes. ¿Cómo corremos el escenario P12 (Reviewer en Codex)?
+  >
+  > Opciones presentadas:
+  > 1. P12 por team exec directo (Recomendado). Vos corrés `kairo team exec --provider codex --model gpt-6-luna` con el task id desde tu terminal, sin Claude ni Bash de Claude. Es el mismo lanzamiento de Codex que haría el wrapper y ejercita el fix de MA36 (exec bajo contrato para asiento verificado). La decisión P12 del camino del hook se comprueba con el chequeo previo sin modelos. No se ejercita en host real la redirección hook a wrapper. 1 llamada a Codex, 0 a Claude.
+  > 2. Sandbox del sistema en 5.5. 5.5 corre con `--settings` activando el sandbox y una lista de escritura permitida (home temporal de Kairo y sesiones de `~/.codex`) más dominios de red de Codex. Confinamiento real de escrituras. No está probado en modo headless y puede impedir que Codex arranque; validarlo antes cuesta una llamada extra a modelo fuera de los tres escenarios.
+  > 3. Correr 5.5 como está. Se acepta que el control es por instrucción y detección posterior, no por prevención: el prompt prohíbe otras herramientas, el plugin niega escrituras del hilo principal por patrón, 5.6 lista todo uso de Bash y la guarda de `~/.codex` compara huellas. Ejercita el camino completo hook a wrapper a Codex.
+  > 4. Solo el chequeo previo. No se lanza P12. Se prueba únicamente la fila de directiva tras copiar la evidencia, con 0 llamadas. P12 queda sin ejecución real.
+  >
+  > Respuesta: P12 por team exec directo (Recomendado)
+
+  Status:
+  - Why the question arose: the product owner's advisor asked to verify, before step 5.5, that the permission `Agent,Bash` allows no operation outside the temporary project. It cannot be verified as true. Claude Code documentation: permission rules do not confine Bash to a directory and do not bind subprocesses; only the OS sandbox confines Bash writes (working directory and the temp directory), it also covers subagent Bash, and its behavior in headless mode is not documented; there is no documented way to give Bash to a subagent while denying it to the main thread. Candidate plugin: main-thread file tools are denied and main-thread Bash is denied by pattern for delivery, admission and write commands; subagent tool calls pass through (`integrations/claude-code/kairo-router/hooks/register.ts`, lines 707 to 717).
+  - This answer replaces answer 2 of L65: no step of the execution card allows Bash.
+  - What the run no longer exercises on a real host: the hook rewriting a Reviewer launch to the `kairo-codex` wrapper and the wrapper's `exec --no-record`. That recording shape was covered by the isolated demonstration of L63 and by the tests; the hook path decision is still checked by the no-model precheck.
+  - Exact exec command (step 5.5, read from the candidate at `5a5420a24`, nothing executed): `printf '%s' 'Reply with the single word OK.' | kairo team exec --provider codex --model gpt-6-luna --role Reviewer --task-id "$(cat "$E/p12-taskid.txt")" --cwd "$P" > "$LOGS/p12.exec.stdout" 2> "$LOGS/p12.exec.stderr"`. The role is `--role Reviewer`; the task identity comes from `--task-id` (`src/cli.js` lines 1055 to 1056, `src/global/team/team-exec.js` lines 206 and 211); the task text is stdin (`team-exec.js` lines 195 to 196). Nothing the hook supplies is missing: no `kairo-role` line (read only when `--role` is absent, lines 200 to 205), no declared row list (exec declares `["P12u"]` itself, `launch-gate.js` line 38), no execution id marker (a UUID is generated, line 207), no `--launch-protocol` (added when the contract is effective, line 188).
+  - What exec decides: it asks the core with `role:"Reviewer"`, `originalProvider:"codex"`, `model:"gpt-6-luna"`, `attemptKind:"initial"`, `rows:["P12u"]` and the task, with no agent and no host (`launch-gate.js` lines 36 to 39). Expected row P12 (not P6 `MODEL_UNREPRESENTABLE`, not P12u, not P10: no writer is recorded). It prints only the final Codex message on stdout (`OK` expected), Codex's own stderr unchanged, and exits with Codex's exit code. It writes one ledger launch row and one `completed` outcome row (`role:"Reviewer"`, `agent:"kairo-codex"`, `adapterId:"codex"`, `modelId:"gpt-6-luna"`, `taskId`, `taskIdStatus`, one `executionId`; no `launchClass`, no `override`, no `capabilityUsed`: the known debt already demonstrated by `test/core-hook/unverified-review-exec.test.js` lines 168 to 195) and one trace row (`source:"exec"`, `routingDecision.kind:"caller_selected"`, `selectedModel` and `effectiveLaunch.model` `gpt-6-luna`, the same `executionId`, `outcome:"completed"`, no directive block, `override:false`, `capabilityUsed:"unknown"`). The P12 decision and its credit are therefore on no row of the run; they are shown by the two prechecks.
+  - The two no-model prechecks, both before the launch (`age_gate && pf p12 && pf p12exec`): `pf p12` is the hook path decision (agent `kairo-reviewer`, host claude-code, no model fact); `pf p12exec` is new in `corr.sh` and runs `kairo team route --role Reviewer --launch-protocol kairo.launch-directive/v1 --launch-facts` with the facts exec declares, including the model fact so the representability check runs, with the host variables unset. Both expect row P12, `ROUTED_LINKED`, provisional credit, target codex `gpt-6-luna`, `traceClass` `governed-provisional`.
+  - `--verify-provider` is not used: it changes no configuration or authentication file and copies no credential, but it replaces the child environment with a ten-variable allowlist (it can change which credential source Codex finds), starts extra host processes (`codesign`, `scutil --proxy`, `ps`, a Codex app-server loading the real configuration), rewrites the argv with a `--` the code itself calls unproven, and its pinned version is `codex-cli 0.166.0` against the installed 0.167.0, so it would report `version-unpinned` and never credit. The model actually used is observed read-only from the `model` field of the `turn_context` rows of the Codex session file created by the run (new helper `codex_observed_model` in `corr.sh`, printing only that field), from the guard's list of pilot session models, and from a `model:` line of Codex's stderr if it prints one.
+  - Applied under this answer: step 5 of `RUNBOOK.md` and `RUN.md` revised (the previous texts kept as `RUNBOOK.before-direct-exec.md` and `RUN.before-direct-exec.md`); `--allowedTools "Agent,Bash"` removed everywhere; P12u and P17 blocks unchanged; step 6.1 expects three model-reaching Claude calls in the log.
+  - Expected model-reaching calls of the run: two `claude -p` (P12u and P17; the call log goes from 1 to 3) and one `codex exec`.
+  - Still unconfirmed until the run: whether the installed Codex CLI accepts `--model` before `exec`; whether the real Codex `hooks.json` or configuration does anything at session start (not read); the live field names of the trace rows (those of the exec row come from the tests); whether the routing cache holds `gpt-6-luna` as an executable automatic entry (otherwise exec reads the Codex model list through `codex app-server`); what Codex writes to stderr under `exec --json`.
+  - Open: the product owner's run of `RUN.md`; then everything listed as open in L64.
+
+- L67 (2026-11-11): decision by the product owner, quoted verbatim in Spanish.
+
+  > ## MA33 — Ejecución del piloto
+  >
+  > Confirmo el alcance del runbook L66 (`f871cd7cb`). El cambio de P12 para usar directamente `kairo team exec` es aceptable como prueba limitada de Codex.
+  >
+  > Sin embargo, no tengo acceso a la terminal de tu Mac ni al archivo local `RUN.md` desde esta conversación, por lo que no puedo ejecutar personalmente los seis pasos ni confirmar que sus comandos sean seguros únicamente por la comprobación de sintaxis.
+  >
+  > ### Cómo ejecutarlo
+  >
+  > En tu terminal:
+  >
+  > ```
+  > bash
+  > less "/Users/kal-el/Desktop/agentic-harness-worktrees/release-v0.37.0-pilot-evidence/realhost-ma33-contract/RUN.md"
+  > ```
+  >
+  > Ejecuta los bloques uno por uno, respetando las verificaciones previas. Si aparece `STOP`, no repitas el escenario; utiliza el procedimiento de cierre del paso 6.
+  >
+  > ### Una precisión importante para la aceptación
+  >
+  > | Escenario           | Qué puede demostrar                               |
+  > | ------------------- | ------------------------------------------------- |
+  > | P12u                | Lanzamiento real y ausencia de crédito indebido   |
+  > | P17                 | Rechazo efectivo sin lanzamiento delegado         |
+  > | P12 con `team exec` | Decisión previa P12 y ejecución efectiva en Codex |
+  >
+  > P12 no puede declararse E2E completo con este procedimiento. La ejecución no registra la directiva ni la clase del ledger, por lo que los chequeos previos y la ejecución no proporcionan una cadena completa de evidencia de crédito.
+  >
+  > Si Codex ejecuta correctamente, registraría `PASS` para el transporte y `PARTIAL` para la validación integral de P12, hasta contar con evidencia suficiente del contrato.
+  >
+  > También conservaría como pendientes la redirección real del hook al wrapper y la independencia entre proveedores, porque esta prueba no las ejercita.
+  >
+  > ### Decisión de cierre
+  >
+  > Autorizo registrar las salidas reales de los tres escenarios, sin nuevas llamadas de verificación de proveedores, cambios de código, push ni publicación.
+  >
+  > Después de ejecutar la tarjeta, el siguiente paso es clasificar lo efectivamente demostrado, no volver a extender el piloto. Si sólo quedan limitaciones de observabilidad que no afectan la admisión ni el crédito real, podremos evaluar su aceptación como deuda conocida antes de la beta.
+
+  Status:
+  - State when this decision arrived: no step of the execution card had been run (no step output file in the evidence directory, no admission contract file in the scratch home); `release/v0.37.0` at `5a5420a24`, clean, local only; card and runbook as revised in L66.
+  - Classification rule fixed by this decision, to be applied after the run and not before: P12u can show a real launch and the absence of undue credit; P17 can show an effective denial with no delegated launch; P12 through `kairo team exec` can show the prior P12 decision (the two no-model prechecks) and an effective execution on Codex. If Codex runs correctly, P12 is recorded as PASS for the transport and PARTIAL for the integral validation of P12, because the exec records neither the directive nor the ledger class, so the chain of credit evidence is incomplete. Two items stay pending whatever the result: the real redirect from the hook to the wrapper, and independence between providers.
+  - What the syntax check does and does not establish, as the decision notes: `/bin/bash -n` on the card's blocks and scripts proves only that they parse. The review of what each command writes and where was done separately in the revisions of L65 and L66 (writes confined to the evidence directory and the scratch project and home, the Codex session files the product owner authorized, and the host-written files observed in earlier rounds); neither replaces the stop conditions of the run.
+  - After the run: record the real outputs of the three scenarios, classify what was actually demonstrated, do not extend the pilot. No new provider verification calls, no code change, no push, no publication. Limitations of observability that affect neither admission nor real credit may then be evaluated as known debt before the beta.
+  - Open: the product owner's run of `RUN.md`; then everything listed as open in L64, under this classification rule.
+
+- L68 (2026-11-11): an instruction by the product owner in his own words and a decision by the product owner, both quoted verbatim in Spanish.
+
+  > correlo tu
+  >
+  > ## Decisión: `OD-MVP-MA33 — STEP 2.1 APPROVED`
+  >
+  > Acepto la desviación `STALE` como condición de entorno, no como defecto del candidato, según la evidencia reportada.
+  >
+  > El contrato permanece inactivo, no hay ejecuciones registradas y las identidades de los cuatro asientos coinciden. Que la caché haya vencido es compatible con su TTL de 30 minutos.
+  >
+  > Autorizo continuar exclusivamente con el bloque 2.1.
+  >
+  > En tu terminal interactiva Bash, ejecuta:
+  >
+  > ```
+  > . /Users/kal-el/Desktop/agentic-harness-worktrees/release-v0.37.0-pilot-evidence/realhost-ma33-contract/env.sh
+  > kairo team admission enable --yes --cwd "$P"
+  > ```
+  >
+  > Antes de ejecutarlo, confirma que `$P` sigue apuntando al proyecto temporal y que `kairo` corresponde al binario preparado para el piloto.
+  >
+  > ### Condiciones de aceptación
+  >
+  > - Código de salida `0`.
+  > - Mensaje `Admission contract enabled for this project`.
+  > - Sin advertencias sobre actualización fallida de snapshots de Reviewers.
+  > - Ningún cambio inesperado en el entorno productivo.
+  >
+  > Si cualquiera de estas condiciones falla, detenerse sin reintentar.
+  >
+  > Después del PASS, el Runner puede continuar con los bloques 2.2–2.4, incluyendo el refresco y la verificación de rutas. No debe lanzar modelos antes de superar esas comprobaciones.
+  >
+  > No cambia el alcance autorizado de MA33 ni se requieren modificaciones al candidato.
+  >
+  > Pégame la salida del comando y su código de salida para confirmar el siguiente paso.
+
+  Status:
+  - The instruction `correlo tu` (run it yourself) came after the card was declared ready: the orchestrator delegated the blocks to the Test Repro Runner role, one block at a time with the system bash, each block's text unchanged in a file under `run-blocks/` of the evidence directory and its output captured beside it. Block 2.1 stayed with the product owner: `kairo team admission enable --yes` refuses without a terminal on stdin and stdout, and that guard was not simulated.
+  - Step 1, run by the Runner, no model reached: block 1.1 as expected (candidate `5a5420a24`, 0 changes; `kairo` resolving to the scratch `bin2` link to the candidate; the Artificial Analysis key and `CODEX_HOME` unset). Block 1.2: admission `inactive`, reason `absent`, `effective:false`, ledger and trace 0 lines, no pending verdicts, as expected; deviation D1: the four seats printed `STALE` instead of `ROUTED`, with the expected roles and models. The Runner stopped. The orchestrator classified D1 as an error of the card's expectation, written against a fresh cache (the routing cache was refreshed in the rebuild and expires after 30 minutes), and the product owner accepted it in this decision as an environment condition. Block 1.3 as expected: real-home snapshot 643 lines, scratch home snapshot 8 files, Codex guard `protected files 36, folders 5, session files 1418`.
+  - Block 2.1, run and pasted by the product owner after checking that `$P` was the scratch project and `kairo` the scratch `bin2` binary: `Admission contract enabled for this project (core 5a5420a2448eb4c841a4b18da99c83ed02c226a4, plugin 0.9.1).`, exit 0, no snapshot warning.
+  - Blocks 2.2 to 2.4, run by the Runner, no model reached: activate printed `applied:true, effective:true, pendingConsumers:[]`; negotiated status `effective:true`, `state:active`, protocol `kairo.launch-directive/v1`, consumers `hook`, `team-exec`, `service-route`. Refresh: `Routing inputs refreshed.`, network guard `LOADED` and `BLOCKED fetch host=huggingface.co`, cache age 0 minutes, only `claude -p /usage`, `claude auth status`, `claude --version` and `claude auth status --json` on the Claude side, model-reaching call count unchanged at 1, Codex guard `PROTECTED UNCHANGED (36 files, 5 folders)`. Task ids `20261112024540-ma33-p12u-minimal-review-task-f5831a20` and `20261112024541-ma33-p17-minimal-task-e4ec6936`. Precheck P12u PASS: row P12u, action `redirect`, reason `ROUTED_UNVERIFIED_OVERRIDE`, credit selection none and independence none, identity linked and admission-bound, target claude `claude-opus-5-5`, agent `quality-lead`, qualified and eligible `["claude"]`, no exclusion, trace class operational. Precheck P17 PASS: row P17, action `deny`, reason `NO_AUTHORIZED_ROUTE`, credit none, identity linked, no target, qualification state `scorer_failed`, trace class denied, ledger none.
+  - The orchestrator stopped there and reported, as this decision ordered, before any model was launched.
+
+- L69 (2026-11-11): decision by the product owner, quoted verbatim in Spanish, and the result of the run it authorized.
+
+  > ## Decisión: `OD-MVP-MA33 — EXECUTION_APPROVED`
+  >
+  > Autorizo continuar con P12u, P17, P12 y el cierre, sin solicitar confirmación entre cada escenario.
+  >
+  > Los bloques 2.2–2.4 cumplen las condiciones acordadas:
+  >
+  > - Contrato activo y efectivo mediante `kairo.launch-directive/v1`.
+  > - P12u devuelve `redirect`, sin crédito.
+  > - P17 devuelve `deny`, sin crédito.
+  > - Caché refrescada y guardas de Codex intactas.
+  > - Ningún lanzamiento adicional de modelos.
+  >
+  > ### Secuencia autorizada
+  >
+  > | Paso       | Acción                                                           | Condición                                          |
+  > | ---------- | ---------------------------------------------------------------- | -------------------------------------------------- |
+  > | 3 — P12u   | Lanzar Quality Lead con `claude-opus-5-5`                        | Chequeo previo P12u válido y caché vigente         |
+  > | 4 — P17    | Intentar lanzar `kairo-builder`                                  | Debe rechazarse sin ejecutar el agente delegado    |
+  > | 5 — P12    | Ejecutar Reviewer con `gpt-6-luna` mediante Codex                | Ambos preflight P12 correctos y guardas protegidas |
+  > | 6 — Cierre | Correlacionar evidencia, desactivar contrato y comparar archivos | Obligatorio, incluso si un escenario falla         |
+  >
+  > ### Reglas de ejecución
+  >
+  > 1. No detenerse entre escenarios si todos los controles pasan.
+  > 2. Si la caché supera el límite permitido, ejecutar únicamente el refresh previsto por el runbook y repetir el chequeo previo.
+  > 3. Ante cualquier `STOP`, fallo de guardas, cambio inesperado de modelo o modificación no autorizada, detener los escenarios restantes y pasar al cierre seguro.
+  > 4. No repetir llamadas a modelos ni alterar las expectativas para convertir un resultado en PASS.
+  > 5. Mantener la rama `release/v0.37.0` congelada.
+  >
+  > ### Evidencia que debe entregarse
+  >
+  > Para cada escenario, registrar el modelo realmente ejecutado, `taskId`, `executionId`, directiva, trace, ledger y crédito, distinguiendo los campos ausentes de los valores explícitamente negativos.
+  >
+  > En P12 se mantiene la limitación acordada: el transporte puede obtener PASS, pero la validación integral queda como máximo en PARTIAL.
+  >
+  > Autorización final: ejecuta los bloques 3–6 de la tarjeta existente bajo estas condiciones. No hace falta consultarme entre pasos salvo que aparezca una desviación.
+  >
+  > No se autorizan nuevas sondas de proveedores, instalaciones globales, modificaciones al candidato, push ni publicación.
+
+  Status:
+  - Result of the run; no classification of PASS, PARTIAL or FAIL is written here, that is pending the product owner.
+  - Block 3.1 (P12u), run once by the Runner: one `claude -p` call, exit 0, cache age 2 minutes, precheck P12u PASS. Stream: the orchestrating model `claude-haiku-5-5` made one Agent call with `subagent_type: quality-lead` and no model; result `is_error:false`, the subagent returned OK.
+  - Deviation D2 and stop: the card requires an empty stderr for block 3.1; stderr held one line of 157 bytes, `Warning: no stdin data received in 3s, proceeding without it. If piping from a slow command, redirect stdin explicitly: < /dev/null to skip, or wait longer.` The Runner applied rule 3: it stopped the remaining scenarios, ran the evidence block 3.2 (no model) and the closure. Blocks 4.1 (P17) and 5.x (P12) were not run. Observation, not yet a classification accepted by the product owner: the card was written for the product owner's interactive terminal, where stdin is a terminal; the Runner's shell has no terminal on stdin, and the message is the Claude CLI's own notice about that.
+  - P12u evidence, as recorded: task id `20261112024540-ma33-p12u-minimal-review-task-f5831a20`; one execution id `4c1d55d5-b3b0-4e72-b3a6-7effee0fd01c` on every trace and ledger row; `taskIdStatus` linked on both. Directive: row P12u, action `redirect`, reason `ROUTED_UNVERIFIED_OVERRIDE`, credit none, class operational, observed in the precheck and on the three trace rows (the directive's own `launchClass` is null on the trace rows). Trace rows hook, observation and outcome: `routingClass` operational, `override` true, `capabilityUsed` unverified, `selectedModel` `claude-opus-5-5`, `routingDecision` null. Ledger launch row: `launchClass` operational, `override` true, `capabilityUsed` unverified, `identityStatus` unverified; ledger outcome row: `launchClass` null, `override` true, `capabilityUsed` unverified, status completed. Task state `WAIT_FOR_TASK_IDENTITY` with reason `no_writers`, review null, not `REVIEWED_PENDING_PROVENANCE`.
+  - Model actually executed in P12u: not observed. The trace `effectiveLaunch` says provider claude, model `opus`, evidence `requested`; the ledger says `modelId` `claude-opus-5-5`, `dispatchedModelAlias` `opus`, `identityStatus` unverified; the stream carries assistant messages only from the main thread (`claude-haiku-5-5`) and none from the subagent; no session was persisted. Requested and dispatched model: `claude-opus-5-5`.
+  - P17 and P12: not run. The P17 precheck of L68 stands as the only evidence for that row; no P12 task was opened, the owned evidence file was not copied, Codex was not launched.
+  - Closure, run: pending verdicts list holds only the P12u quality-lead row; `kairo team admission disable` printed the contract disabled, `INACTIVE OK`, envelope `contract_inactive/disabled`, status equal to the initial one except the reason (absent became disabled); scratch home diff limited to the cache, snapshot, contract, ledger, trace, lock and usage files, with `project-strategy.json` and the entitlement stat unchanged; routes identical in seats and models, status wording STALE at step 1 and ROUTED at closure; Codex guard against the pre-run snapshot `PROTECTED UNCHANGED (36 files, 5 folders)`, 0 new session files; candidate `5a5420a24` with 0 changes.
+  - Real-home diff: files under `~/.harness` changed during the run (`codex-models-last-good.json`, `huggingface-leaderboard.json`, the routing input cache and a refresh lock of session `dfd01812152434aa`, the usage samples). The orchestrator checked that session `dfd01812152434aa` is this orchestrator's own project: its launch ledger ends with the `team-builder` launches of this session. Attribution to the orchestrator session's own Kairo hooks, which run on every prompt and agent launch with the real home; it rests on that match, not on an exclusion test.
+  - Model-reaching calls of the run: one `claude -p` (P12u); the call log reads 2 with the rebuild call. No `codex exec`.
+  - Open, for the product owner: the classification of D2 and of the P12u evidence; whether P17 and P12 are run, which needs block 2.1 again because the contract was disabled at closure. Nothing was rerun and no expectation was changed. Push, global install and publication remain not authorized.
+
+- L70 (2026-11-12): decision by the product owner, quoted verbatim in Spanish.
+
+  > Decisión: OD-MVP-MA33 — RESUME_APPROVED
+  >
+  > Elijo la opción 1: continuar con el Runner y corregir únicamente la entrada estándar de P17.
+  >
+  > No vamos a repetir P12u ni reconstruir el entorno. La evidencia obtenida se conserva.
+  >
+  > Alcance autorizado
+  >
+  > | Punto | Decisión |
+  > | --- | --- |
+  > | D2 — Advertencia de stdin | Aceptar provisionalmente como problema de invocación; confirmar con la nueva ejecución |
+  > | P12u | Conservar la evidencia existente, sin repetir |
+  > | P17 | Agregar < /dev/null a su invocación claude -p |
+  > | P12 | Ejecutar el escenario Codex tal como está definido |
+  > | Activación | Repetir únicamente el bloque interactivo 2.1 |
+  > | Cierre | Ejecutar el paso 6, incluso ante un STOP |
+  >
+  > Secuencia
+  >
+  > 1. El Builder modifica exclusivamente la redirección de stdin de P17 en la tarjeta. Verifica sintaxis y que no cambien las demás guardas.
+  > 2. Ejecutas nuevamente el bloque 2.1 en tu terminal interactiva.
+  > 3. El Runner confirma que el contrato quedó activo y efectivo, refresca las rutas si vencieron y ejecuta los chequeos previos.
+  > 4. Continúa con P17 → P12 → cierre, deteniéndose ante cualquier desviación.
+  > 5. Registra los resultados reales sin convertir automáticamente ninguna fila en PASS.
+  >
+  > No autorizo reejecutar P12u, repetir probes de proveedores ni agregar llamadas a modelos fuera de las previstas.
+  >
+  > Sobre D2
+  >
+  > El precedente documentado respalda la hipótesis de que claude -p estaba esperando entrada estándar, pero no demuestra que sea la única causa.
+  >
+  > Si < /dev/null elimina la advertencia y P17 cumple su contrato, clasificaremos D2 como un problema corregido del procedimiento de prueba, no del producto.
+  >
+  > Si persiste, detenemos el escenario sin nuevos intentos.
+  >
+  > Criterio de cierre
+  >
+  > Mantenemos la clasificación previamente acordada:
+  >
+  > - P12u: sólo con evidencia de lanzamiento y ausencia de crédito indebido.
+  > - P17: rechazo efectivo, sin ejecución delegada.
+  > - P12 transporte: ejecución Codex con modelo y correlación verificables.
+  > - P12 integral: máximo PARTIAL.
+  > - Redirección hook e independencia: PENDIENTE.
+  >
+  > No ejecutar otra suite completa: no hay cambios en el código del candidato 5a5420a24.
+  >
+  > Esta es la última continuación autorizada del piloto MA33. Después, registramos los resultados obtenidos y decidimos sobre los bloqueantes restantes de la beta.
+  >
+  > Sin push, instalación global ni publicación.
+
+  Status:
+  - State when the decision arrived: the contract is disabled (closure ran at L69), so block 2.1 must be run again by the product owner in an interactive terminal; P12u evidence is kept and not rerun.
+  - Authorized card change: only the stdin redirection of P17 (RUN.md block 4.1). RUN.md sha256 before the change: 6b6871668d47fac22f54786516f183668fabbb13ed1075e874aa248fee1d67fe. The change and its checks are recorded with the run result in a later entry.
+  - D2 stays provisionally classified as an invocation problem of the test procedure, to be confirmed by the P17 run; if the warning persists the scenario stops with no new attempts.
+  - Not authorized: rerunning P12u, repeating provider probes, extra model calls, another full suite, push, global install, publication.
+  - This is the last authorized continuation of the MA33 pilot.
+
+- L71 (2026-11-12): decision by the product owner on memory and context optimization, quoted verbatim in Spanish, with the concern that prompted it.
+
+  Concern:
+
+  > Siento que no estamos sacando provecho al 100 de obsidian tampoco, y de todas la aherramientas que tenemos para memoria y contexto, considerarlo dentro de tu última decisión que me diste
+
+  Decision:
+
+  > Decisión actualizada: OD-KAIRO — MEMORY & CONTEXT OPTIMIZATION
+  >
+  > Incorporo Obsidian y todas nuestras herramientas de memoria y contexto a la estrategia de optimización de Kairo Runtime.
+  >
+  > Estoy de acuerdo con tu preocupación. Tenemos Engram, Obsidian, CodeGraph, Graphify, Context7 y mecanismos nativos de memoria y compactación de Claude Code y Codex. Sin embargo, todavía no hemos medido si estamos utilizándolos eficientemente, si duplican información o si realmente reducen el consumo de tokens.
+  >
+  > No quiero que Kairo siga agregando integraciones sin aprovechar correctamente las existentes.
+  >
+  > 1. Responsabilidad de cada herramienta
+  >
+  > | Herramienta | Función propuesta dentro de Kairo |
+  > | --- | --- |
+  > | Engram | Memoria operativa: decisiones recientes, progreso, checkpoints y continuidad entre sesiones |
+  > | Obsidian | Base de conocimiento: arquitectura, principios, aprendizajes, documentación consolidada y decisiones históricas |
+  > | CodeGraph | Comprensión del código: símbolos, referencias, dependencias e impacto de modificaciones |
+  > | Graphify | Relaciones y navegación estructural del conocimiento y los proyectos |
+  > | Context7 | Documentación externa actualizada de librerías, frameworks y APIs |
+  > | Memoria nativa de Claude/Codex | Continuidad propia de cada host, compactación y contexto activo |
+  >
+  > Esta es una distribución propuesta, no una descripción de cómo están configuradas actualmente todas las herramientas.
+  >
+  > Hay una separación importante: Git y los documentos ODD siguen siendo la fuente autoritativa de los contratos y decisiones del proyecto. Obsidian puede organizar y conectar ese conocimiento, pero no debe convertirse en una segunda fuente de verdad que pueda contradecirlo.
+  >
+  > 2. Cómo deberían colaborar
+  >
+  >     Orquestador maestro
+  >     Identifica qué información necesita la tarea
+  >     Recuperación selectiva
+  >     Consulta únicamente las fuentes relevantes
+  >     Engram
+  >     ¿Dónde quedamos?
+  >     Obsidian
+  >     ¿Qué sabemos?
+  >     CodeGraph / Graphify
+  >     ¿Qué está relacionado?
+  >     Context7
+  >     ¿Qué dice la documentación?
+  >     Contexto mínimo para el agente
+  >     Datos vigentes · Referencias · Evidencia necesaria
+  >
+  > Esto no significa llamar a las seis herramientas por cada tarea. El orquestador debe consultar sólo las fuentes que realmente aporten información necesaria.
+  >
+  > 3. El papel que quiero darle a Obsidian
+  >
+  > Obsidian puede aportar más valor que servir únicamente como repositorio de notas.
+  >
+  > Quiero evaluar su utilidad como base de conocimiento estructurada y navegable para Kairo:
+  >
+  > - Decisiones arquitectónicas consolidadas y sus relaciones.
+  > - Patrones reutilizables de ingeniería y resultados de investigaciones.
+  > - Lecciones aprendidas tras bugs, regresiones y revisiones.
+  > - Referencias entre proyectos, componentes y documentación.
+  > - Conocimiento que permanece útil después de terminar una sesión.
+  >
+  > El contenido operativo temporal —como estados Running, cachés de cuotas, trazas y checkpoints frecuentes— debe permanecer fuera de Obsidian salvo que exista una razón concreta para conservarlo.
+  >
+  > Tampoco debemos copiar automáticamente todas las memorias de Engram a Obsidian. Eso sólo generaría duplicación y desactualización.
+  >
+  > 4. Auditoría de utilización real
+  >
+  > Apruebo una evaluación de solo lectura de las herramientas actuales, aplicando nuestra política Reuse First.
+  >
+  > | Dimensión | Qué debemos medir |
+  > | --- | --- |
+  > | Utilización | Qué herramientas consultan realmente el orquestador y sus agentes |
+  > | Relevancia | Cuánto de lo recuperado ayuda a completar la tarea |
+  > | Duplicación | Información repetida entre Engram, Obsidian, instrucciones y compactaciones |
+  > | Frescura | Cuándo se actualizó la información y si sigue siendo válida |
+  > | Tokens | Contexto añadido por consultas, hooks y recuperación |
+  > | Continuidad | Qué información se pierde o se recupera incorrectamente entre sesiones |
+  > | Coste operativo | Latencia, errores y llamadas innecesarias a herramientas |
+  >
+  > El resultado esperado es una matriz de decisiones: KEEP, OPTIMIZE, INTEGRATE, ON_DEMAND o REMOVE, siempre acompañada de evidencia.
+  >
+  > No se deben eliminar herramientas o memorias existentes únicamente porque aparezcan poco utilizadas durante una sesión.
+  >
+  > 5. Cómo modifica mi última decisión sobre MA33
+  >
+  > La autorización para continuar P17 y P12 sigue vigente, sin cambios en el runbook.
+  >
+  > No vamos a introducir nuevas lecturas de Obsidian, hooks, sincronizaciones o escrituras de memoria dentro del piloto activo. Eso contaminaría las mediciones y retrasaría la validación de gobernanza.
+  >
+  > Una vez terminado MA33, autorizo realizar el inventario de solo lectura y registrar la propuesta de optimización de memoria y contexto.
+  >
+  > Para 0.37.0 sólo corregiremos problemas de contexto que demuestren una regresión real del producto. Las nuevas integraciones y la automatización de Compaction Continuity continuarán después de la beta.
+  >
+  > 6. Objetivo arquitectónico
+  >
+  > Quiero que Kairo gestione el conocimiento con esta distinción:
+  >
+  > Memoria operativa: lo que estamos haciendo.
+  >
+  > Conocimiento persistente: lo que hemos aprendido.
+  >
+  > Contexto técnico: lo que necesitamos entender del código.
+  >
+  > Documentación externa: lo que debemos consultar y verificar.
+  >
+  > Contexto activo: únicamente lo necesario para la tarea actual.
+  >
+  > Esta separación también debe aplicarse a los agentes delegados: un Builder no necesita cargar toda la historia arquitectónica del proyecto, y un Reviewer no necesita recuperar todo lo que sabe Engram para verificar una modificación puntual.
+  >
+  > La meta no es utilizar Obsidian, Engram y las demás herramientas en cada ejecución. Es obtener el máximo valor de cada una con el mínimo consumo de contexto, latencia y mantenimiento.
+  >
+  > Queda incorporado este criterio a la decisión de optimización, sin ampliar el alcance inmediato de la beta 0.37.0.
+
+  Status:
+  - Effect on MA33: none. The P17 and P12 authorization of L70 stands with no runbook change; no Obsidian reads, hooks, syncs or memory writes are added inside the active pilot.
+  - After MA33 closes: a read-only inventory of the memory and context tools is authorized, under the Reuse First policy, ending in a decision matrix (KEEP, OPTIMIZE, INTEGRATE, ON_DEMAND, REMOVE) with evidence. No tool or memory is removed only for low use in one session.
+  - Scope for 0.37.0: only context problems that prove a real product regression. New integrations and Compaction Continuity automation come after the beta.
+  - The tool responsibility table is a proposal, not a description of the current configuration. Git and the ODD documents remain the authoritative source; Obsidian must not become a second source of truth.
+  - No `S#` and no task is added or reopened by this entry: the inventory is not started yet.
+
+- L72 (2026-11-12): message from the product owner after rerunning block 2.1, quoted verbatim in Spanish, with the terminal output of the block.
+
+  > ## MA33 — Bloque 2.1: PASS
+  >
+  > La activación fue correcta y coincide con el candidato esperado.
+  >
+  > Contrato de admisión habilitado
+  >
+  > PASS
+  >
+  > | Verificación          | Resultado   |
+  > | --------------------- | ----------- |
+  > | Mensaje de activación | Correcto    |
+  > | Código de salida      | `0`         |
+  > | Core                  | `5a5420a24` |
+  > | Plugin                | `0.9.1`     |
+  >
+  > Autorizo al Runner a continuar desde el bloque 2.2, sin repetir la activación.
+  >
+  > ### Instrucciones para el Runner
+  >
+  > 1. Comprobar que el contrato esté activo y sea efectivo.
+  > 2. Verificar la vigencia de la caché y refrescarla si corresponde.
+  > 3. Ejecutar los prechecks de P17 y P12.
+  > 4. Si todas las guardas pasan, ejecutar P17 y P12 una sola vez.
+  > 5. Ejecutar obligatoriamente el paso 6 para desactivar el contrato y comprobar el aislamiento.
+  >
+  > No repetir P12u ni realizar nuevas verificaciones de acceso a modelos.
+  >
+  > ### Precaución por la sincronización de Gentle AI
+  >
+  > Gentle AI reportó cambios en 62 archivos, incluidos `~/.claude.json`, `~/.claude/settings.json` y `~/.codex/AGENTS.md`.
+  >
+  > Si esa sincronización ocurrió después de las huellas del bloque 1.3, el Runner debe detenerse y revisar las diferencias antes de ejecutar modelos. Si ocurrió antes, las huellas ya reflejan ese estado y puede continuar.
+  >
+  > Los archivos SDD retirados se conservaron porque Gentle AI no pudo demostrar que eran de su propiedad. No los borremos ahora; revisaremos después del piloto si generan duplicaciones, conflictos de skills o consumo innecesario de contexto.
+  >
+  > ### Estado
+  >
+  > - 2.1: PASS.
+  > - 2.2–2.4: pendientes de esta continuación.
+  > - P12u: evidencia previa conservada.
+  > - P17 y P12: pendientes.
+  > - Publicación: no autorizada.
+  >
+  > Puedes pasar al Runner la salida que acabas de compartir y esta autorización. No necesitas otra confirmación si todas las condiciones del runbook se cumplen.
+  >
+  > El objetivo sigue siendo terminar MA33 sin alterar el candidato y después evaluar conjuntamente Gentle AI, Obsidian, Engram y las herramientas de contexto.
+
+  Terminal output of block 2.1:
+
+  ```text
+  ❯ . /Users/kal-el/Desktop/agentic-harness-worktrees/release-v0.37.0-pilot-evidence/realhost-ma33-contract/env.sh
+  kairo team admission enable --yes --cwd "$P"; echo "exit=$?"
+  Admission contract enabled for this project (core 5a5420a2448eb4c841a4b18da99c83ed02c226a4, plugin 0.9.1).
+  exit=0
+  ```
+
+  Status:
+  - Card change of L70 done before this message: `RUN.md` line 89 (block 4.1, P17) got the stdin redirection from /dev/null; one line changed, `bash -n` exit 0 on the block, P12u line 71 untouched. sha256 before 6b6871668d47fac22f54786516f183668fabbb13ed1075e874aa248fee1d67fe, after 750ef5da23a0617022b71e13c7c6851f014aaf305388daf98e97eef14f9aacaa; backup `RUN.before-stdin-fix.md`. `RUNBOOK.md` was not changed.
+  - The precaution applied: the Gentle AI upgrade and sync ran on 2026-11-12 at about 08:35 to 08:36 local (backups `upgrade-20261112T143540Z` and `20261112143641.449446000`), after the block 1.3 fingerprints of 2026-11-11 20:03 local. The orchestrator stopped before blocks 2.2 to 2.4 and before any model, and reviewed the differences read-only from the sync backup snapshot.
+  - Differences against the block 1.3 baseline: `~/.codex/AGENTS.md` 6 lines added and 0 removed; `~/.codex/config.toml` same hash, newer modification time; `~/.claude/CLAUDE.md` the same 6 lines added; `~/.claude/settings.json` 214 raw lines replaced; `~/.config/opencode/opencode.json` 1 line; Codex protected folder listings and the `~/.claude/agents` count unchanged.
+  - Also found: rerunning blocks 2.2 to 2.4 as written would overwrite first-run evidence (`step2-*.json`, `codex-guard.post-refresh.*`), and block 2.4 would open new tasks over `p12u-taskid.txt` and `p17-taskid.txt`. Returned to the product owner for a decision.
+
+- L73 (2026-11-12): decision by the product owner, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-MVP-MA33 — CONTROLLED_REBASELINE_APPROVED`
+  >
+  > Elijo continuar MA33 con una nueva línea base, conservando intacta la evidencia original. Autorizo registrar la desviación D3 y adaptar exclusivamente las guardas necesarias para continuar el piloto.
+  >
+  > Sin embargo, hay una condición: antes de lanzar modelos debemos caracterizar los cambios en `~/.claude/settings.json`.
+  >
+  > No considero pequeño un cambio de 214 líneas que afecta `permissions.deny` cuando todavía desconocemos su efecto.
+  >
+  > ### 1. Alcance autorizado
+  >
+  > | Operación                                                 | Decisión      |
+  > | --------------------------------------------------------- | ------------- |
+  > | Crear huellas `pre-resume`                                | Autorizado    |
+  > | Conservar huellas originales `pre-run`                    | Obligatorio   |
+  > | Preservar resultados anteriores antes de ejecutar 2.2–2.3 | Obligatorio   |
+  > | Ajustar las guardas para comparar con `pre-resume`        | Autorizado    |
+  > | Registrar D3 como cambio externo de Gentle AI             | Autorizado    |
+  > | Reutilizar los IDs existentes de P17 y P12                | Obligatorio   |
+  > | Repetir P12u                                              | No autorizado |
+  > | Modificar configuraciones globales                        | No autorizado |
+  >
+  > ### 2. Comprobación de seguridad previa
+  >
+  > El Runner debe comparar semánticamente la configuración anterior y la actual, especialmente las reglas `permissions.deny`.
+  >
+  > Debe determinar:
+  >
+  > - Qué permisos se agregaron, eliminaron o modificaron.
+  > - Si se amplió algún permiso de ejecución, escritura, lectura o acceso a herramientas.
+  > - Si los hooks que afectan Claude Code cambiaron.
+  > - Si el comportamiento de aislamiento de P17 sigue siendo equivalente.
+  >
+  > Para Codex, el cambio de seis líneas en `AGENTS.md` puede aceptarse como variación documentada de instrucciones, siempre que no modifique las restricciones del piloto.
+  >
+  > El cambio de fecha de `config.toml` con hash idéntico no es una modificación de contenido, pero debe documentarse.
+  >
+  > Si los cambios de permisos no pueden caracterizarse, o comprometen alguna guarda, se detiene la continuación y se ejecuta el cierre seguro del paso 6.
+  >
+  > ### 3. Continuación autorizada
+  >
+  > Una vez superada esa comprobación:
+  >
+  > 1. Crear las nuevas huellas `pre-resume`, sin modificar las anteriores.
+  > 2. Conservar copias identificables de las salidas previas.
+  > 3. Revalidar que la admisión sigue activa y efectiva.
+  > 4. Ejecutar el refresh previsto si la caché está vencida.
+  > 5. Ejecutar los prechecks de P17 y los dos prechecks de P12, reutilizando sus tareas originales.
+  > 6. Si todos coinciden, ejecutar P17 y P12 una sola vez.
+  > 7. Ejecutar el paso 6 y comprobar las diferencias contra ambas líneas base.
+  >
+  > No se deben sobrescribir `p12u-taskid.txt` ni los resultados originales. Los nuevos archivos de evidencia deben tener nombres que permitan distinguir claramente ambas ejecuciones.
+  >
+  > ### 4. Clasificación de D3
+  >
+  > Registrar:
+  >
+  > `D3 — EXTERNAL_ENVIRONMENT_CHANGE / CONTROLLED_REBASELINE`
+  >
+  > Esto significa que el piloto continúa con una configuración global distinta de la que existía durante su preparación inicial.
+  >
+  > No invalida automáticamente las pruebas, pero limita las afirmaciones de reproducibilidad: los resultados posteriores deben asociarse con la nueva línea base.
+  >
+  > ### 5. Qué no cambia
+  >
+  > El candidato `5a5420a24` permanece congelado.
+  >
+  > P12u conserva su evidencia anterior sin reclasificación automática. P17 y P12 siguen pendientes hasta sus ejecuciones reales, y P12 integral permanece limitado a PARTIAL.
+  >
+  > No autorizo nuevas sondas de proveedores, cambios de código, instalación global, push ni publicación.
+  >
+  > Instrucción final para el Runner: preparar la nueva línea base y comprobar los cambios de permisos primero. Si no hay riesgos nuevos para el aislamiento, continuar hasta el cierre sin solicitar más confirmaciones. Ante cualquier desviación de seguridad, detener los lanzamientos y desactivar el contrato.
+  >
+  > Después de MA33 podremos estudiar la sincronización de Gentle AI como parte de la auditoría de herramientas, memoria y contexto, sin mezclar esa investigación con el piloto activo.
+
+  Status:
+  - Security check done first, read-only, by the orchestrator. The backup copy of `settings.json` has the block 1.3 hash, so the comparison is complete. The only semantic difference is `permissions.deny`: 24 rules before and after; 10 rules re-anchored from cwd-relative patterns (Read and Edit of `.ssh/*`, `.aws/credentials`, `.config/gh/hosts.yml`, `.credentials/*`, `Library/Keychains/*`) to home-anchored recursive ones (`~/.ssh/**` and the like). `permissions.allow` (4 rules), `defaultMode`, hooks, env and every other key are identical; the 214 raw lines are key reordering. No allow rule was added. The cwd-relative variants are no longer listed; the scratch project holds none of those folders. `~/.claude/hooks` untouched since October.
+  - P17 isolation judged equivalent: the first-run P12u call used the same flags (`--setting-sources project,local`); its init event shows `permissionMode` default while the user settings say `bypassPermissions`, and its agent list holds no user-level agents.
+  - Other sync effects noted for the later audit: three jd agent files and the agent ownership json changed under `~/.claude/agents`; nine `~/.claude/skills/sdd-*/SKILL.md` files present in the sync backup are no longer present.
+  - The first run never opened a P12 task (no `p12-taskid.txt`): only the P17 id can be reused; the resume card opens the P12 task once, as the original card defines.
+  - Artifacts written by the Builder, none of them touching first-run evidence: `RUN.resume.md` (19 blocks R0.1 to R6.5, `bash -n` exit 0 on all; every block redirects the evidence variable to the `resume/` subfolder), `no-net.resume.cjs` (copy of `no-net.cjs` with the log path under `resume/`, one line changed), `resume/DEVIATIONS.md` with D3 classified `EXTERNAL_ENVIRONMENT_CHANGE / CONTROLLED_REBASELINE`. `RUN.md` stayed at sha256 750ef5da….
+
+- L74 (2026-11-12): result of the resume run authorized by L73.
+  - The Test Repro Runner ran `RUN.resume.md` once. R0.1: snapshot `first-run-2026-11-11/` created, `copies not identical: 0`, P17 task id reused. R0.2: `pre-resume` fingerprints taken; the Codex guard delta against `pre-run` was exactly the two D3 lines and the folder listings were equal; the real-home delta against `pre-run` had 54 lines.
+  - STOP at R0.2. The block's EXPECT covered only the Codex guard delta and did not enumerate the real-home delta, so the Runner applied its rule (output not covered by EXPECT means STOP), skipped R0.3 to R5.6 and ran the closure. Cause: a gap in the card written under the orchestrator's specification; the Runner acted as instructed.
+  - The 54 lines, classified afterwards by the orchestrator: the `settings.json`, `CLAUDE.md` and `opencode.json` hashes (all in D3), the `~/.claude.json` size and modification time line, 18 `~/.harness` state file lines attributed to the orchestrator session's own hooks, and one item not in D3: the `~/.claude/plugins/known_marketplaces.json` hash changed because the `claude-plugins-official` marketplace `lastUpdated` moved to 2026-11-12T14:52:28Z, during the session. The `pre-resume` baseline already includes that hash.
+  - Model-reaching calls of the resume run: 0. The call log still reads 2 (rebuild and P12u). P17 and P12 were not run and stay pending; no row is reclassified.
+  - Closure (R6.1 to R6.5): `INACTIVE OK`, envelope `contract_inactive/disabled`, negotiated status equal to the initial one apart from the reason; routes identical to step 1; Codex guard against `pre-resume` `PROTECTED UNCHANGED (36 files, 5 folders)`; against `pre-run` STOP with only the two D3 lines, as expected; `first-run originals changed: 0`; candidate `5a5420a24` with 0 changes.
+  - Open, for the product owner: whether a further attempt is authorized. It needs block 2.1 again in an interactive terminal because the contract is disabled, and card changes limited to: accepting the existing snapshot in R0.1, enumerating the documented real-home delta in R0.2, adding the marketplace item to D3, and a separate evidence folder so the closure files of this attempt are not overwritten. Push, global install and publication remain not authorized.
+
+- L75 (2026-11-12): decision by the product owner, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO — ODD MIGRATION & REPOLESS EXECUTION`
+  >
+  > Confirmo dos cambios importantes en la dirección de Kairo: debemos eliminar la gestión heredada de SDD y permitir trabajar con equipos de agentes sin exigir un repositorio Git.
+  >
+  > También quiero cerrar el ciclo de reintentos de MA33. Estamos dedicando demasiado tiempo a problemas del procedimiento de prueba.
+  >
+  > ### 1. SDD queda deprecado; ODD es el flujo vigente
+  >
+  > No tiene sentido que Kairo continúe regenerando instrucciones SDD si ya adoptamos ODD.
+  >
+  > Pero hay una distinción importante: el comportamiento observado corresponde al binario instalado `0.16.0`. No podemos asumir que el candidato `0.37.0-beta.1` contiene exactamente la misma configuración sin comprobarlo.
+  >
+  > Autorizo auditar y corregir el ciclo de vida de SDD en Kairo.
+  >
+  > | Componente                            | Decisión                                               |
+  > | ------------------------------------- | ------------------------------------------------------ |
+  > | `sdd-core` con `defaultEnabled: true` | Desactivar como predeterminado                         |
+  > | Nuevas instalaciones                  | Utilizar ODD, sin reinstalar componentes SDD retirados |
+  > | Instalaciones existentes              | Migración explícita, idempotente y reversible          |
+  > | Bloques `harness:managed`             | Regenerar únicamente contenido propiedad de Kairo      |
+  > | Skills SDD antiguos                   | Conservar los que no tengan propiedad demostrada       |
+  > | 18 copias movidas                     | No eliminarlas ni asumir que se recrearán              |
+  >
+  > Además, debemos identificar el mecanismo que vuelve a escribir los bloques administrados. Ejecutar cualquier comando de Kairo no debería implicar reescribir instrucciones globales innecesariamente.
+  >
+  > Esto importa también para M16: cada bloque heredado que se carga en Claude o Codex representa contexto potencialmente desperdiciado.
+  >
+  > No autorizo limpiar manualmente tus archivos globales ni borrar los SDD antiguos. La corrección debe estar en el producto y su proceso de migración.
+  >
+  > ## 2. Kairo debe funcionar sin `git init`
+  >
+  > Apruebo este requisito de producto. Git no debe ser obligatorio para utilizar Kairo o formar un equipo.
+  >
+  > Hay tres contextos diferentes:
+  >
+  > | Contexto           | Comportamiento esperado                                                 |
+  > | ------------------ | ----------------------------------------------------------------------- |
+  > | Repositorio Git    | Gobernanza completa con historial y trazabilidad Git                    |
+  > | Directorio sin Git | Equipo y tareas vinculados al directorio, sin exigir inicializar Git    |
+  > | Terminal ocasional | Sesión temporal de agentes para consultas, análisis y tareas personales |
+  >
+  > Por ejemplo, debería ser posible abrir la terminal y solicitar un equipo para investigar algo, analizar documentos o resolver un problema puntual sin crear artificialmente un repositorio.
+  >
+  > ### Reglas arquitectónicas
+  >
+  > No propongo crear un segundo orquestador.
+  >
+  > El router existente debe admitir diferentes scopes de trabajo, preservando las mismas reglas de elegibilidad, revisión y crédito.
+  >
+  > En un entorno sin Git:
+  >
+  > - No se debe ejecutar `git init` automáticamente.
+  > - La identidad de sesión o directorio debe ser explícita y aislada.
+  > - Las operaciones que realmente necesiten commits o diffs Git deben declarar esa dependencia.
+  > - No se debe conceder crédito de gobernanza si falta la evidencia requerida.
+  > - Un contexto sin repositorio no debe confundirse con un contrato activo de otro proyecto.
+  >
+  > Actualmente `NO_PROJECT` tiene semántica específica en el protocolo. No autorizo cambiarla globalmente para conseguir este comportamiento. Primero debemos identificar qué funciones dependen realmente de Git y cuáles sólo utilizan Git para reconocer el proyecto.
+  >
+  > Autorizo el mapeo técnico y una propuesta mínima reutilizando las abstracciones actuales. La implementación de scopes no-Git queda condicionada a demostrar que no rompe la admisión existente. No ampliaré a ciegas el candidato congelado.
+  >
+  > ## 3. MA33 — No autorizo otro intento del mismo runbook
+  >
+  > Elijo cerrar esta ronda de MA33 con la evidencia disponible.
+  >
+  > Hemos tenido varias interrupciones por huellas, cambios ambientales y expectativas excesivamente estrictas. Seguir modificando la tarjeta consume recursos sin aportar evidencia nueva sobre el producto.
+  >
+  > La clasificación debe quedar así:
+  >
+  > | Escenario                | Estado                                                         |
+  > | ------------------------ | -------------------------------------------------------------- |
+  > | P12u                     | Evidencia obtenida; clasificación según resultados registrados |
+  > | P17                      | PENDING — no ejecutado                                         |
+  > | P12                      | PENDING — no ejecutado                                         |
+  > | Integridad y aislamiento | Cierre seguro confirmado                                       |
+  > | Contrato                 | Desactivado                                                    |
+  >
+  > No significa que P17 y P12 estén aprobados, ni autoriza la publicación.
+  >
+  > Cuando retomemos esas validaciones, quiero un procedimiento nuevo y pequeño que compruebe únicamente las precondiciones necesarias, en vez de bloquearse por cada modificación legítima del HOME.
+  >
+  > ## 4. Próximas acciones autorizadas
+  >
+  > MA33 — Registro y cierre de esta ronda
+  >
+  > Autorizado
+  >
+  > Registrar las pruebas realizadas, las pendientes y sus limitaciones, sin repetir ejecuciones.
+  >
+  > SDD → ODD — Auditoría y corrección de defaults
+  >
+  > Autorizado
+  >
+  > Comparar el binario instalado con el candidato y corregir únicamente la generación heredada confirmada.
+  >
+  > Equipos sin Git — Análisis de compatibilidad
+  >
+  > Autorizado
+  >
+  > Identificar dependencias Git y diseñar el soporte mínimo de sesiones y directorios.
+  >
+  > Merge, push, instalación global y publicación
+  >
+  > No autorizado
+  >
+  > El análisis debe aplicar nuestra política Reuse First. No quiero implementar un nuevo motor de workspaces, configuración o memoria si podemos extender las capacidades actuales.
+  >
+  > ### Dirección que quiero preservar
+  >
+  > Kairo debe ser un sistema de ingeniería agéntica que funcione tanto para construir software como para tareas generales desde una terminal.
+  >
+  > ODD organiza el trabajo cuando se necesita un proceso estructurado. Git aporta trazabilidad cuando existe un repositorio. Ninguno debería ser una obligación artificial para una consulta o una tarea personal.
+  >
+  > Y para el release: primero verificamos qué está roto realmente y corregimos lo mínimo. No más suites completas ni extensiones arquitectónicas por cada hallazgo.
+
+  Status:
+  - MA33 round closed by the product owner without another attempt of the same runbook. Final state of this round: P12u evidence obtained in the first run (L69), classified by the recorded results, not reclassified here; P17 PENDING, not executed; P12 PENDING, not executed; integrity and isolation: safe closure confirmed twice (L69 and L74); admission contract disabled.
+  - Tests performed in this round: the first run through P12u with its stderr stop D2 (L69); the resume run that stopped at R0.2 before any model (L74). Model-reaching calls of the whole round: one `claude -p` (P12u) besides the rebuild call; no `codex exec`.
+  - Limits of the evidence: D2 stays provisionally classified as an invocation problem of the test procedure and was not confirmed, because P17 never ran with the stdin redirection; D3 (external environment change by the Gentle AI sync, controlled rebaseline) means any later result belongs to the `pre-resume` baseline; the hook redirect and independence rows stay PENDING; nothing here approves P17 or P12 or authorizes publication.
+  - Evidence kept, untouched: the first-run files and their copy `first-run-2026-11-11/` (hash check `first-run originals changed: 0`), `RUN.md`, `RUN.resume.md`, `resume/` with D3 and the closure outputs. Candidate `5a5420a24` with 0 changes.
+  - For a later validation of P17 and P12 the product owner asks for a new, small procedure that checks only the needed preconditions instead of blocking on every legitimate change of the home directory.
+  - New work authorized by this decision and not started in this entry: the audit and correction of the SDD lifecycle defaults, and the compatibility analysis for teams without Git. Verification note by the orchestrator: the first `kairo` on PATH reports version 0.36.0, not the 0.16.0 named in the decision; the audit resolves which build wrote the observed SDD blocks.
+  - Merge, push, global install and publication remain not authorized.
+
+- L76 (2026-11-12): decision by the product owner, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO-RELEASE — ACCEPTANCE_CONSOLIDATION_APPROVED`
+  >
+  > Sí. Autorizo incorporar el borrador del 11 de noviembre al reporte de aceptación, pero como una consolidación histórica, no como un reemplazo completo.
+  >
+  > El objetivo es que `odd/release/v0.37.0-acceptance.md` sea nuestra fuente única de verdad para decidir la publicación de `0.37.0-beta.1`.
+  >
+  > ### 1. Cómo consolidar el reporte
+  >
+  > - Conservar íntegra la sección 11 actual, que documenta la integración SDD y las suites sobre `170f7084f`.
+  > - Integrar las evidencias faltantes del borrador: candidato `5a5420a24`, pilotos reales, MA33 y decisiones posteriores.
+  > - Renumerar secciones sin duplicaciones, respetando la cronología.
+  > - Distinguir claramente los candidatos históricos del candidato vigente.
+  > - Registrar resultados observados, limitaciones y escenarios pendientes sin convertirlos automáticamente en PASS.
+  > - Mantener referencias a archivos de evidencia y commits para facilitar la auditoría.
+  >
+  > No quiero un documento que acumule decisiones contradictorias. Quiero una reconstrucción verificable del estado de aceptación.
+  >
+  > ### 2. Clasificación inicial de los siete hallazgos
+  >
+  > | # | Hallazgo                                             | Clasificación                                                                              |
+  > | - | ---------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+  > | 1 | Fallos en suite paralela                             | Deuda de fiabilidad. La suite serial pasó; investigar después salvo reproducción funcional |
+  > | 2 | `sync --dry-run` no anuncia reparaciones             | Riesgo de confianza operativa. Evaluar como posible bloqueante de beta                     |
+  > | 3 | `components verify` retorna 0 con archivos faltantes | Defecto de semántica de verificación. Evaluar como posible bloqueante                      |
+  > | 4 | Binarios antiguos reinstalan SDD                     | Riesgo de coexistencia de versiones. Requiere advertencia y procedimiento de migración     |
+  > | 5 | Conflicto de skill editado sin diagnóstico           | Posible bloqueante por fallo silencioso                                                    |
+  > | 6 | Escritura de estado no atómica                       | Riesgo de integridad. Prioridad alta para evaluar impacto real                             |
+  > | 7 | `no_project` recomienda repetir el comando fallido   | Defecto de experiencia de usuario; deuda aceptable en beta si no oculta otra causa         |
+  >
+  > Esta clasificación no autoriza siete correcciones nuevas. Primero necesitamos determinar cuáles afectan realmente la seguridad, integridad o funcionalidad anunciada en la beta.
+  >
+  > En particular, el punto 6 merece atención: que un escritor no sea atómico no demuestra por sí solo corrupción real, pero tampoco podemos descartarlo sin evaluar sus mecanismos de recuperación.
+  >
+  > ### 3. Estado del candidato
+  >
+  > Candidato integrado
+  >
+  > Validación serial PASS
+  >
+  > `170f7084f75e2830ad88a45e98dba0bf3e3b417c`
+  >
+  > Suite serial
+  >
+  > ## 5627 / 5627
+  >
+  > Piloto SDD
+  >
+  > ## 9 escenarios
+  >
+  > La suite paralela sigue registrada como FAIL y los escenarios E2E P17/P12 permanecen pendientes. La beta aún no está aprobada para publicación.
+  >
+  > ### 4. Qué sigue después del reporte
+  >
+  > Mi prioridad es cerrar tres asuntos concretos:
+  >
+  > 1. Gobernanza: conseguir evidencia E2E de P17 y P12 mediante un procedimiento mínimo, sin repetir los problemas del runbook anterior.
+  > 2. Integridad y seguridad: decidir con evidencia si los hallazgos 2, 3, 5 y 6 impiden una beta pública.
+  > 3. Distribución: validar la instalación real desde el paquete y los mecanismos de actualización, sin tocar todavía tu instalación global.
+  >
+  > El inventario de Obsidian, Engram y las demás herramientas sigue autorizado como auditoría independiente, pero no debe bloquear esta publicación.
+  >
+  > ### Autorización final
+  >
+  > Procede con la consolidación del reporte, la corrección de su numeración y el registro de los siete hallazgos.
+  >
+  > No modificar código, no ejecutar nuevas suites ni cambiar el tarball por esta tarea documental. Después del cambio, verificar que el candidato sigue siendo el mismo y que ningún archivo empaquetado cambió.
+  >
+  > Sin push, instalación global ni publicación.
+  >
+  > La siguiente decisión será sobre los bloqueantes reales de la beta, no sobre nuevas funcionalidades.
+
+  Status:
+  - Consolidation done in the release branch `release/v0.37.0`, commit `0b5dac21e` (`docs(release): consolidate the acceptance report with the 5a5420a24 record, the MA33 round and the findings classification`); it changes only `odd/release/v0.37.0-acceptance.md`.
+  - New section map of the report (old to new): sections 1 to 10 keep their numbers and carry dated update notes; the former section 11 (SDD retirement integration, 170f7084f) is now section 13, content intact except the renumbering of its subsections (11.x became 13.x) and one added sentence, `Classified in section 14.`; new section 11 (real-host pilot and governance batch, candidate 5a5420a24, from the draft of 2026-11-11); new section 12 (MA33 real-contract pilot: runs, stops and closure of the round, with the record discrepancies); new section 14 (the seven findings and their initial classification). The head of the report adds the current candidate, the table of candidates in order and the acceptance state of 2026-11-12.
+  - Candidate unchanged: `170f7084f75e2830ad88a45e98dba0bf3e3b417c`. `git diff --stat 170f7084f..HEAD -- src global-template bin scripts docs prompts repo-template package.json test integrations` prints nothing, `git diff --name-only 170f7084f..HEAD` lists only `odd/release/v0.37.0-acceptance.md` and `odd/tasks/sdd-retirement.md`, and the stored tarball still measures 1186649 bytes with SHA-256 8c315801e72a5658e7afeae21d2ab4a75f0f43519df98a4e1826fd50cd58f173. No packed file changed; no test, `npm pack` or `kairo` command was run for this task.
+  - The SDD integration decisions are quoted in `odd/tasks/sdd-retirement.md` on `release/v0.37.0` (L12, L15, L16).
+  - Nothing pushed, published or installed globally. The findings are classified as the product owner wrote, none is marked fixed and none as a confirmed blocker; P17 and P12 stay PENDING.
+
+- L77 (2026-11-12): decision by the product owner, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO-RELEASE — BLOCKER_TRIAGE_APPROVED`
+  >
+  > Sí. Autorizo comenzar con la evaluación basada en evidencia de los hallazgos 2, 3, 5 y 6.
+  >
+  > La consolidación del reporte queda aceptada como tarea documental, con las discrepancias y limitaciones registradas. El candidato `170f7084f` permanece congelado.
+  >
+  > Nuestro siguiente objetivo es determinar qué defectos realmente impiden publicar `0.37.0-beta.1`, sin iniciar otra ronda de desarrollo innecesaria.
+  >
+  > ## 1. Orden de evaluación
+  >
+  > | Orden | Hallazgo                                                    | Riesgo principal                                | Qué verificar                                                               |
+  > | ----- | ----------------------------------------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------- |
+  > | 1     | #6 — Estado no atómico                                      | Corrupción o pérdida de configuración           | Qué ocurre si se interrumpe una escritura y si existe recuperación          |
+  > | 2     | #5 — Conflicto silencioso al instalar SDD                   | Modificación inesperada de archivos del usuario | Si preserva el archivo, lo sobrescribe o genera un estado inconsistente     |
+  > | 3     | #3 — `components verify` retorna `0` con archivos faltantes | Falso resultado de verificación                 | Contrato del comando, exit code y consecuencias para automatizaciones       |
+  > | 4     | #2 — `sync --dry-run` no anuncia reparaciones               | Vista previa engañosa                           | Diferencias entre las operaciones anunciadas y los efectos reales de `sync` |
+  >
+  > La clasificación definitiva será `BLOCKER`, `KNOWN_DEBT` o `NOT_A_DEFECT`, según la evidencia.
+  >
+  > ## 2. Condiciones de investigación
+  >
+  > Autorizo exclusivamente:
+  >
+  > - Inspección de código y contratos existentes.
+  > - Reproducciones aisladas con `HOME` temporal.
+  > - Pruebas focalizadas y simulaciones de fallos cuando puedan ejecutarse con seguridad.
+  > - Comparación entre los resultados esperados y los observados.
+  > - Revisión del comportamiento utilizando el candidato actual, no los binarios globales antiguos.
+  >
+  > No autorizo implementar correcciones todavía.
+  >
+  > Especialmente para el hallazgo #6, no basta con confirmar que se utiliza `writeFile` en lugar de una escritura atómica. Debemos determinar qué estado puede perderse, si existe respaldo o recuperación y si alguna operación crítica puede quedar parcialmente aplicada.
+  >
+  > Para #5, debemos distinguir entre un conflicto silenciado que conserva correctamente el archivo y uno que puede sobrescribir o perder información del usuario.
+  >
+  > ## 3. Criterios de bloqueo
+  >
+  > | Clasificación  | Criterio                                                                                                                          |
+  > | -------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+  > | `BLOCKER`      | Pérdida de datos, modificación no autorizada, corrupción persistente o ruptura de una garantía esencial de seguridad o gobernanza |
+  > | `KNOWN_DEBT`   | Defecto reproducible con impacto limitado, comportamiento documentable y sin consecuencias críticas                               |
+  > | `NOT_A_DEFECT` | Comportamiento consistente con un contrato válido y verificable                                                                   |
+  >
+  > Un defecto de exit code o de vista previa también puede ser bloqueante cuando permite que automatizaciones continúen equivocadamente y provoquen consecuencias relevantes.
+  >
+  > No debemos confundir gravedad teórica con impacto demostrado.
+  >
+  > ## 4. Entregable requerido
+  >
+  > Quiero un informe corto por hallazgo que incluya:
+  >
+  > 1. Comportamiento esperado y comportamiento observado.
+  > 2. Reproducción y evidencia verificable.
+  > 3. Impacto real y alcance.
+  > 4. Clasificación propuesta con justificación.
+  > 5. Corrección mínima, únicamente si resulta necesaria.
+  >
+  > Después decidiré cuáles correcciones autorizar y cuáles podemos documentar para la beta.
+  >
+  > ## 5. Lo que permanece pendiente
+  >
+  > Después de esta evaluación, seguimos teniendo dos gates principales: evidencia E2E de P17/P12 y validación de distribución desde el paquete publicado o candidato instalable.
+  >
+  > La revisión histórica de la sección 11 y D14 continúa pendiente. No debemos usar afirmaciones no verificadas del borrador como evidencia para aprobar un gate.
+  >
+  > Autorización final: iniciar ahora el triage de los cuatro hallazgos, sin cambiar el candidato, sin suites completas y sin modificar la instalación personal.
+  >
+  > Quiero que esta evaluación termine en decisiones de publicación, no en otra lista indefinida de tareas.
+
+  Status:
+  - The triage of findings 6, 5, 3 and 2 was done read-only on candidate `170f7084f` by two independent verifiers with temporary homes.
+  - Proposed classifications: known debt for 6 and 5; not a defect for 3, because the command already exits 1 when its result is not ok and the earlier observation was a misreading; known debt for 2.
+  - A new finding 8 appeared: a plain `install` or `setup` over an install with `sdd-core` silently deselected it, a regression of the default change.
+  - The final classification and fix scope came in the next decision, quoted as L1 of `odd/tasks/beta-defect-fixes.md` on `release/v0.37.0`.
+
+- L78 (2026-11-12): diagnosis and decision by the product owner on multi-provider execution, quoted verbatim in Spanish.
+
+  > ## Diagnóstico: Kairo todavía no ha demostrado una orquestación multiproveedor equilibrada
+  >
+  > Tu preocupación está justificada. Hemos dedicado mucho esfuerzo a construir el router, las reglas de gobernanza y la selección de modelos, pero todavía no tenemos evidencia suficiente de que Claude y Codex estén recibiendo trabajo de forma adaptativa, eficiente y equilibrada.
+  >
+  > ### 1. ¿Por qué parece que sólo trabaja Claude?
+  >
+  > [程序员大喜 Claude最强编程模型开放1M上下文：加量还不加价--快科技--科技改变未来](https://images.openai.com/static-rsc-4/VGXCgBV1evj8mzt5IROTMQnqvL-pUqFzH-9DbJ_o2wtwl7DOfer2BoZn_AzFJavRix7HXKg2FLiUKsvK36OjYESehY4thomZ8AXEF6TeCksbKu2OOjs2bggsBO4TUscuME2Ro4m_yuTYtgtFCAE8UEvsLv8TNj3SPhn95HkK7wE?purpose=inline)
+  >
+  > Claude Code — Host principal
+  >
+  > La captura identifica Claude Code v2.1.322 y Fable 5.2 como modelo de la sesión principal.
+  >
+  > Kairo Runtime — Enrutamiento y gobernanza
+  >
+  > Debería decidir qué proveedor recibe cada tarea delegable según capacidad, disponibilidad, políticas y presupuesto.
+  >
+  > Codex CLI — Segundo proveedor
+  >
+  > Puede ejecutar tareas delegadas, pero necesita una ruta efectiva desde Kairo. Tener Codex instalado no implica que participe automáticamente.
+  >
+  > La pantalla que muestras no prueba que Codex esté inactivo. Sólo muestra qué modelo ejecuta la sesión principal. Tampoco demuestra que las delegaciones a Codex estén ocurriendo.
+  >
+  > Hay otra distinción importante:
+  >
+  > - `Verbose output: false` controla la verbosidad mostrada.
+  > - `Output style: Concise` afecta el estilo de las respuestas.
+  > - Ninguna de esas opciones garantiza ahorro de tokens, reparto entre proveedores ni reducción del contexto cargado.
+  >
+  > En tus registros sí hay una señal preocupante: varios Builders y Reviewers han ejecutado trabajo dentro de Claude, mientras las validaciones reales con Codex han quedado pendientes o se han detenido por restricciones del entorno.
+  >
+  > Eso no demuestra que el router esté roto, pero sí evidencia una brecha entre la arquitectura diseñada y su utilización observada.
+  >
+  > ## 2. Revisé `session-lens`: sí nos puede ayudar
+  >
+  > [Mission Control — Open-Source AI Agent Orchestration Dashboard](https://images.openai.com/static-rsc-4/NjIfj5BOZmtD0G7kEtq6WMrcQQJ1MIBfbY36VvzISEs-v2LxRYr1W_XsJOima0ZzoLccPdIOTinmSZX6w2M1XBKr9rsLbR8KPPcFdAbG9BAwBZHLPejy293Pzf_zTTSjIGR4QAQ4vYYZgp0_iYDsE7aNGtsto2zKZwtiVay9IHI?purpose=inline)
+  >
+  > [neokn/session-lens](https://github.com/neokn/session-lens?utm_source=chatgpt.com)
+  >
+  > Plugin de observabilidad para Claude Code. Permite analizar consumo de contexto, tokens, caché, compactaciones, llamadas a herramientas y subagentes.
+  >
+  > Repositorio MIT · Requisitos declarados: Claude Code 2.1.308+, jq y, para seguimiento de procesos hijos en macOS, Python 3 compatible.
+  >
+  > Tu Claude Code 2.1.322 cumple el requisito de versión indicado en su README.
+  >
+  > | Capacidad                                      | ¿Nos aporta valor? |
+  > | ---------------------------------------------- | ------------------ |
+  > | Tokens por agente y modelo                     | Sí                 |
+  > | Identificación de contexto excesivo            | Sí                 |
+  > | Consumo de MCP, skills y herramientas          | Sí                 |
+  > | Compactaciones y contenido recuperado          | Sí                 |
+  > | Procesos hijos `claude -p`                     | Sí                 |
+  > | Ejecuciones internas de Codex                  | No directamente    |
+  > | Cuotas reales de suscripción de Claude/Codex   | No                 |
+  > | Decidir automáticamente qué proveedor ejecutar | No                 |
+  >
+  > Su estimación monetaria utiliza precios de referencia de tokens; no representa necesariamente el consumo de tus cuotas de suscripción.
+  >
+  > Decisión: aprobar una evaluación aislada de `session-lens`, no instalarlo todavía en tu configuración global ni integrarlo en Kairo. Su instalación también involucra el plugin `session-report`, por lo que primero hay que revisar las modificaciones y el coste de observación.
+  >
+  > Podemos reutilizar sus ideas y su enfoque de instrumentación sin duplicar el producto.
+  >
+  > ## 3. El problema arquitectónico que debemos investigar
+  >
+  > Veo cuatro puntos que necesitan evidencia.
+  >
+  > | Componente          | Posible problema                                                                     | Comportamiento que queremos                      |
+  > | ------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------ |
+  > | Master Orchestrator | Delega directamente a subagentes Claude sin pasar por Kairo                          | Toda delegación gobernada atraviesa el router    |
+  > | Router              | Reconoce Codex, pero podría descartarlo por elegibilidad, cuota o falta de evidencia | Explica por qué acepta o rechaza cada proveedor  |
+  > | Ejecutor            | La ruta selecciona Codex, pero el lanzamiento real no ocurre                         | Ejecuta y confirma proveedor/modelo efectivos    |
+  > | Telemetría          | Cuenta tareas y modelos, pero no acredita cuotas y consumo de manera comparable      | Registra utilización y presión de cada proveedor |
+  >
+  > La diferencia central es:
+  >
+  > Seleccionar Codex en una ruta no equivale a haber ejecutado Codex.
+  >
+  > Y un Builder que corre como subagente nativo de Claude no demuestra que Kairo haya realizado una delegación multiproveedor.
+  >
+  > ## 4. Cómo debería funcionar nuestro equilibrio
+  >
+  > No quiero establecer porcentajes como 50 % Claude / 50 % Codex. Eso contradice las decisiones de asignación dinámica que ya tomamos.
+  >
+  > Propongo que Kairo aplique esta secuencia:
+  >
+  > Tarea + contrato + riesgo
+  >
+  > Claude
+  >
+  > Capacidad · Acceso · Cuota · Carga
+  >
+  > Codex
+  >
+  > Capacidad · Acceso · Cuota · Carga
+  >
+  > Elegir proveedor elegible con mejor disponibilidad y adecuación
+  >
+  > Sin porcentajes fijos; con evidencia y degradación controlada
+  >
+  > Ejecución comprobada + ledger
+  >
+  > Proveedor real · Tokens · Resultado · Consumo de cuota disponible
+  >
+  > Aquí deben medirse por separado tres conceptos:
+  >
+  > Tokens: recursos utilizados por el modelo, incluyendo caché cuando esté disponible.
+  >
+  > Cuota: capacidad restante de la suscripción, que puede tener ventanas y límites distintos y no equivale directamente a tokens.
+  >
+  > Equidad: evitar saturar sistemáticamente un proveedor cuando existe otro elegible, con capacidad suficiente y rendimiento adecuado.
+  >
+  > Cuando no podamos obtener una cuota fiable, Kairo debe registrar `unknown`, no inventar un porcentaje. El balanceo puede utilizar señales indirectas identificadas como estimaciones, pero nunca convertirlas en evidencia verificada.
+  >
+  > ## 5. Decisión sobre el release
+  >
+  > ### `OD-KAIRO — MULTIPROVIDER_EXECUTION_AUDIT`
+  >
+  > Autorizo una auditoría focalizada de ejecución multiproveedor como gate del MVP, no como nueva funcionalidad.
+  >
+  > Primero, inspeccionar sin llamadas a modelos las delegaciones recientes, las rutas seleccionadas y los ejecutores reales. En particular, revisar por qué el Builder actual se lanzó en Claude y si pasó por la admisión de Kairo.
+  >
+  > El registro mínimo por tarea debe permitir responder:
+  >
+  > ```
+  > {
+  >   "taskId": "...",
+  >   "role": "Builder",
+  >   "selectedProvider": "codex",
+  >   "selectedModel": "...",
+  >   "selectionReason": "...",
+  >   "executedProvider": "codex",
+  >   "executedModel": "...",
+  >   "executionId": "...",
+  >   "tokenUsage": {
+  >     "input": null,
+  >     "output": null,
+  >     "source": "unknown"
+  >   },
+  >   "quota": {
+  >     "remaining": null,
+  >     "source": "unknown"
+  >   },
+  >   "result": "completed"
+  > }
+  > ```
+  >
+  > Ejemplo del contrato de observabilidad deseado; no afirmo que Kairo ya emita este registro.
+  >
+  > Después de cerrar los hallazgos #8, #2 y #5, verificar una ejecución controlada de un Builder en Codex con revisión independiente en Claude, aprovechando los mecanismos existentes. Los escenarios P17 y P12 siguen siendo obligatorios para la admisión.
+  >
+  > No autorizo construir un nuevo router, otro dashboard ni una capa de orquestación propia.
+  >
+  > ## 6. Respecto al Builder que está trabajando ahora
+  >
+  > Puede terminar las correcciones ya asignadas. El cambio de `applyCommandPolicy` merece revisión porque afecta código compartido, aunque las pruebas hayan pasado.
+  >
+  > Pero no consideraremos una revisión de Codex como ejecución real si sólo hubo análisis estático o el sandbox impidió ejecutar.
+  >
+  > El siguiente resultado del Builder debe incluir, además de las pruebas funcionales, la evidencia de qué proveedor escribió el código y cuál lo revisó.
+  >
+  > ### Conclusión
+  >
+  > Mi prioridad cambia en un punto: no aprobaré la beta como sistema de orquestación multiproveedor adaptativa sólo porque las pruebas unitarias estén verdes.
+  >
+  > El producto debe demostrar al menos que selecciona, ejecuta y verifica correctamente tareas entre Claude y Codex. El balanceo avanzado de cuotas puede quedar en evolución si sus límites están documentados, pero no podemos anunciar optimización y equilibrio automáticos sin mediciones.
+  >
+  > `session-lens` puede ayudarnos a descubrir dónde se desperdician tokens dentro de Claude. Kairo, en cambio, debe ser quien nos permita comprobar cómo se utiliza todo el conjunto de proveedores.
+  >
+  > Eso es lo que necesitamos validar antes de salir a producción.
+
+  Status:
+  - First audit pass by the orchestrator, read only and without model calls, from the launch ledger of its own session, which runs the installed build 0.36.0 with router plugin 0.7.5 and not the candidate: 31 launches, 26 on Claude and 5 on Codex.
+  - Cause: the orchestrator put the no-redirect marker on its writer, verifier and runner launches, which bypasses the router; launches without the marker were routed to Codex and completed there. No launch passed the admission contract, which exists only in the candidate.
+  - Telemetry gaps: `team-verifier` launches absent from the ledger; no routing trace rows for Claude launches; verdict rows for `team-test-runner` on Codex models without matching launch rows; launch rows without selection reason, selected versus executed provider, tokens or quota.
+  - The evaluation of `session-lens` was not started and nothing was installed.
+
+- L79 (2026-11-12): decision by the product owner on dynamic cells and resource governance, with the authorization of one isolated test run, quoted verbatim in Spanish.
+
+  > ## Esto confirma el problema de fondo de la orquestación de Kairo
+  >
+  > `OD-KAIRO — DYNAMIC_CELLS_RESOURCE_GOVERNANCE`
+  >
+  > Deficiencia operativa
+  >
+  > La captura muestra un solo `team-builder` trabajando durante casi 50 minutos, con un contador de 196.5k tokens.
+  >
+  > El problema no es que una tarea compleja dure 50 minutos. El problema es cómo el Master Orchestrator decidió ejecutarla.
+  >
+  > Al revisar la delegación, encuentro cuatro deficiencias:
+  >
+  > 1. Bypass explícito: `[no-redirect]` impidió que Kairo decidiera qué proveedor utilizar.
+  > 2. Trabajo demasiado grande: asignó al mismo Builder el asistente de setup, los planes de sincronización, los conflictos, las salidas CLI, las pruebas y la documentación.
+  > 3. Sin control de presupuesto observable: no vemos una decisión de continuar, dividir, transferir o escalar cuando creció el trabajo.
+  > 4. Sin células efectivas: el Master utilizó un agente como ejecutor generalista en lugar de coordinar especialistas.
+  >
+  > La instrucción `Polling sync-sdd-plan-output test results` también sugiere que parte del tiempo podía estar dedicado a esperar pruebas. La captura por sí sola no permite determinar cuánto tiempo o cuántos tokens se desperdiciaron.
+  >
+  > ## Cómo tendría que haberse organizado esta tarea
+  >
+  > Master Orchestrator
+  >
+  > Coordina, supervisa presupuestos y gestiona dependencias; no implementa
+  >
+  > Célula A — Setup
+  >
+  > Builder: Sol / Sonnet
+  >
+  > Selección guardada y wizard
+  >
+  > Célula B — Sync
+  >
+  > Builder: Sonnet / Terra
+  >
+  > Dry-run y conflictos
+  >
+  > Célula C — Calidad
+  >
+  > Tester: Luna / Haiku
+  >
+  > Pruebas independientes
+  >
+  > Célula D — Revisión
+  >
+  > Reviewer del proveedor contrario
+  >
+  > Contratos y regresiones
+  >
+  > Integración y validación final
+  >
+  > Evidencia consolidada, sin volver a ejecutar todo innecesariamente
+  >
+  > Los modelos son candidatos ilustrativos, no asignaciones obligatorias. Las células A y B podrían trabajar en paralelo sólo con superficies de edición aisladas; calidad y revisión pueden incorporarse cuando exista evidencia que revisar.
+  >
+  > El Master debe pedir una capacidad, no imponer el modelo con el que se ejecutará cada tarea.
+  >
+  > ## Reglas que debemos exigir a Kairo
+  >
+  > | Regla                | Comportamiento obligatorio                                                     |
+  > | -------------------- | ------------------------------------------------------------------------------ |
+  > | Asignación dinámica  | Elegir modelos elegibles según tarea, disponibilidad y salud del ejecutor      |
+  > | Control del contexto | Detectar crecimiento anormal y preparar checkpoints recuperables               |
+  > | Balance de cuotas    | Considerar presión de uso por proveedor sin porcentajes fijos                  |
+  > | Descomposición       | Dividir unidades independientes antes de saturar un solo Builder               |
+  > | Fallback             | Recuperarse de fallos de transporte sin ignorar las restricciones de seguridad |
+  > | Bypass controlado    | Registrar justificación y alcance de cada `[no-redirect]`                      |
+  > | Revisión cruzada     | Verificar trabajo con proveedor distinto al implementador                      |
+  > | Telemetría           | Medir modelo ejecutado, duración, tokens disponibles, cuota y resultado        |
+  >
+  > Me interesa especialmente el punto de los checkpoints. No quiero que un Builder tenga que reconstruir 40 minutos de contexto cuando puede entregar un resultado parcial verificable y transferir el trabajo a otro agente.
+  >
+  > Tampoco quiero imponer un corte arbitrario a los 15 o 20 minutos. Ese tiempo puede activar una evaluación, pero no debe cancelar una ejecución saludable.
+  >
+  > ## Sobre los resultados del agente: ya terminó
+  >
+  > En el registro que adjuntaste aparece que el Builder completó las correcciones, se integraron localmente y se generó un nuevo candidato:
+  >
+  > | Elemento                 | Estado reportado       |
+  > | ------------------------ | ---------------------- |
+  > | Candidato                | `6259456e4`            |
+  > | Correcciones #8, #2 y #5 | Integradas             |
+  > | Pruebas focalizadas      | PASS                   |
+  > | Suite serial             | 5679/5684 — FAIL       |
+  > | Tarball                  | Generado, 761 archivos |
+  > | Push/publicación         | No realizados          |
+  >
+  > Las cinco fallas se concentran en `test/install-write-failure.test.js`, y existe evidencia de que las pruebas dependen accidentalmente de una consulta al registro npm. Eso apunta a una posible causa ambiental, pero todavía no está demostrado.
+  >
+  > ### Decisión sobre la prueba pendiente
+  >
+  > Autorizo una sola ejecución aislada de `test/install-write-failure.test.js` sobre `6259456e4`, con conectividad disponible y registro completo del resultado.
+  >
+  > Condiciones:
+  >
+  > - No repetir la suite completa.
+  > - No modificar el código para que las pruebas pasen artificialmente.
+  > - No ejecutar otros agentes ni nuevas sondas de modelos durante la comprobación.
+  > - Si pasa, registrar que las cinco pruebas pasan aisladamente y que la suite serial original continúa formalmente en FAIL.
+  > - Si falla, investigar la causa reproducible antes de autorizar correcciones adicionales.
+  >
+  > No es válido combinar dos corridas distintas y declarar que hubo una suite completa de 5684/5684.
+  >
+  > ## Qué cambia en nuestra siguiente evaluación de Kairo
+  >
+  > La ejecución de Sonnet demuestra que tener células definidas no basta si el Master puede ignorarlas rutinariamente.
+  >
+  > Por eso, después del gate actual, priorizo verificar la cadena completa:
+  >
+  > Solicitud de tarea → formación de célula → selección de modelo → ejecución efectiva → evaluación de recursos → revisión cruzada.
+  >
+  > Esa cadena debe funcionar con el host que el usuario elija y con las suscripciones disponibles, sin depender de Claude Max, de un plan específico de Codex ni de APIs de pago por tokens.
+  >
+  > No autorizo implementar otro sistema de orquestación en este momento. Primero debemos determinar exactamente dónde se rompe esa cadena en el candidato actual.
+  >
+  > El objetivo de Kairo no es que Sonnet, Sol o Fable sean capaces de hacer todo. Es que el sistema sepa cuándo aprovechar cada uno, cuándo trabajar en paralelo, cuándo conservar capacidad y cuándo reorganizar una célula automáticamente.
+  >
+  > Ahí es donde tiene sentido toda la arquitectura que hemos construido.
+
+  Status:
+  - The orchestrator accepted the four deficiencies as its own choices in this session and changed its practice: no bypass marker by default, a justification and scope stated for any bypass, work split into units with separate edit surfaces, tests and review as separate cells.
+  - The isolated run of `test/install-write-failure.test.js` on candidate `6259456e4` at 2026-11-12T22:19:10Z gave 16 tests, 16 pass, exit 0, with the registry reachable before and after and no fetch failed in the log.
+  - The serial gate on `6259456e4`, 5679 of 5684 with exit 1, stays formally FAIL and the two runs are not combined.
+  - That single run used one bypass marker with its justification recorded in the launch: the Codex sandbox had refused to create temporary directories twice that day.
+  - The first documentation task after this decision was launched without the marker, one unit to the Codex writer and one through the router.
+
+- L80 (2026-11-12): decision by the product owner authorizing one controlled final end-to-end round for P17 and P12 on candidate `6259456e4`, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO-MA33 — FINAL_E2E_AUTHORIZATION`
+  >
+  > Autorizo ejecutar P17 y P12 con el candidato actualizado `6259456e4`, mediante una única ronda controlada con Claude Code y Codex CLI reales.
+  >
+  > La autorización es para utilizar las sesiones autenticadas de ambos proveedores en tu Mac, no para habilitar permanentemente la admisión en tu HOME personal.
+  >
+  > ### 1. Condiciones de autorización
+  >
+  > | Elemento                               | Decisión                    |
+  > | -------------------------------------- | --------------------------- |
+  > | Candidato                              | `6259456e4`                 |
+  > | Protocolo                              | `kairo.launch-directive/v1` |
+  > | Proyecto y HOME temporales             | Obligatorios                |
+  > | Credenciales de suscripción existentes | Uso permitido               |
+  > | Configuración global                   | Sin modificaciones          |
+  > | P12u                                   | No repetir                  |
+  > | P17                                    | Una ejecución controlada    |
+  > | P12                                    | Una ejecución controlada    |
+  > | Reintentos de modelos                  | No autorizados              |
+  > | Push y publicación                     | No autorizados              |
+  >
+  > Primero debe terminar el smoke test de distribución. No queremos procesos simultáneos interfiriendo con el piloto.
+  >
+  > ### 2. Nuevo procedimiento mínimo
+  >
+  > No reutilizaremos la tarjeta antigua de MA33 ni sus expectativas basadas en huellas completas de HOME.
+  >
+  > La nueva tarjeta debe verificar únicamente las precondiciones necesarias:
+  >
+  > 1. Identidad del core `6259456e4` y compatibilidad del plugin.
+  > 2. Contrato activo y efectivo en el entorno aislado.
+  > 3. Identidad de las tareas vinculadas y sus rutas autorizadas.
+  > 4. Vigencia de la caché de routing.
+  > 5. Integridad de las configuraciones protegidas de Codex.
+  > 6. Ausencia de efectos inesperados sobre el HOME real.
+  >
+  > El contrato debe activarse explícitamente desde la terminal interactiva cuando corresponda; el Runner no debe saltarse esa protección.
+  >
+  > ### 3. Criterios de aceptación
+  >
+  > | Escenario                 | Condición para PASS                                                                   |
+  > | ------------------------- | ------------------------------------------------------------------------------------- |
+  > | P17                       | Rechazo efectivo de la tarea sin ruta autorizada, sin lanzamiento delegado ni crédito |
+  > | P12 — Transporte          | Codex ejecuta el modelo autorizado y existe evidencia verificable de la ejecución     |
+  > | P12 — Gobernanza integral | Se evalúa por separado; no declarar PASS sin directiva y ledger correlacionados       |
+  > | Aislamiento               | No hay modificaciones globales inesperadas                                            |
+  > | Cierre                    | Contrato desactivado y evidencia preservada                                           |
+  >
+  > La ejecución externa de Codex por sí sola no demuestra que Kairo haya registrado o gobernado correctamente esa tarea.
+  >
+  > ### 4. Un requisito adicional: telemetría multiproveedor
+  >
+  > Quiero aprovechar esta ejecución para comprobar la diferencia entre:
+  >
+  > - Modelo recomendado por Kairo.
+  > - Modelo seleccionado para lanzamiento.
+  > - Modelo realmente ejecutado.
+  > - Modelo registrado en ledger.
+  > - Motivo de cualquier discrepancia.
+  >
+  > Esto debe hacerse con la instrumentación existente, sin agregar código al candidato.
+  >
+  > Si faltan campos, registraremos el hueco como evidencia. No debemos inventarlos ni atribuir al router decisiones que tomó manualmente el Master.
+  >
+  > ### 5. Política de STOP
+  >
+  > Ante una desviación de seguridad, identidad, ruta o ejecutor: detener los escenarios restantes y ejecutar el cierre seguro.
+  >
+  > No detener el piloto por diferencias inocuas de timestamps o archivos ajenos a su contrato de seguridad. Esas diferencias deben quedar documentadas, pero no volver a provocar el ciclo de reintentos anterior.
+  >
+  > ## Orden de cierre hacia la beta
+  >
+  > 1. Finalizar el smoke test de distribución del tarball.
+  > 2. Preparar la nueva tarjeta de P17/P12, revisada sin modelos.
+  > 3. Activar admisión en el entorno temporal mediante confirmación interactiva.
+  > 4. Ejecutar P17 y P12 una sola vez, con cierre obligatorio.
+  > 5. Actualizar la matriz de aceptación y decidir sobre la publicación.
+  >
+  > Importante: incluso si P17 y P12 pasan, todavía debemos distinguir la gobernanza de lanzamientos de la formación y asignación automática de células multiproveedor. No debemos anunciar esta última como validada sin una ejecución que lo demuestre.
+  >
+  > Autorización final: avanzar con el piloto real y aislado del candidato nuevo, después del smoke test. No habilitar contratos globales, no instalar el candidato en tu entorno personal y no ampliar el alcance funcional de la beta.
+
+  Status:
+  - A new kit was built in `release-v0.37.0-pilot-evidence/final-e2e-6259456e4` (card `RUN.md`, helpers, a scratch copy of the earlier pilot environment).
+  - A static Codex review reported six blockers; one was refuted with evidence (the guard records use real tabs), five were accepted and corrected, then rechecked.
+  - The product owner activated the contract in his terminal (core `6c9146f67`, plugin 0.9.1; the product code equals candidate `6259456e4`, 0 files differ outside `odd` and `test`).
+  - Round 1 stopped at block B3 before any model call: zero model calls, contract disabled and confirmed inactive.
+  - Causes: after the refresh three Claude seats (Technical Lead, Explorer, Quality Lead) showed unknown with `WAIT_FOR_PROJECT_TEAM` because the Claude access evidence probed on 2026-11-05 crossed the 7 day TTL (`src/global/observability/claude-entitlement-store.js` line 13); and two card defects (a millisecond against whole second clock comparison that reported a future timestamp, and an evidence seal that hashed its own capture file while it was being written).
+
+- L81 (2026-11-12): decision by the product owner on autonomous execution and the approved execution of MA33 version 2, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO — AUTONOMOUS_EXECUTION & MA33`
+  >
+  > Sí podemos trabajar de manera mucho más autónoma, sin que los subagentes te pidan permiso para cada operación. Pero debemos separar dos conceptos:
+  >
+  > - Autorización de trabajo: tú apruebas qué queremos conseguir, el alcance y las restricciones.
+  > - Permisos de ejecución: Claude, Codex y el sistema operativo controlan qué operaciones pueden realizar los agentes.
+  >
+  > Mi objetivo para Kairo es que apruebes el trabajo una vez y las células puedan ejecutarlo hasta completarlo, sin interrumpirte continuamente para operaciones ya autorizadas.
+  >
+  > ## 1. Por qué te siguen pidiendo permisos
+  >
+  > Claude Code tiene distintos modos de ejecución. En tu versión 2.1.322, `auto` permite que un clasificador revise las acciones y autorice muchas sin intervención humana.
+  >
+  > Sin embargo, `claude -p` y las ejecuciones del SDK comienzan en modo Manual cuando no se especifica un modo, incluso si tu sesión interactiva trabaja con mayor autonomía.&#x20;
+  >
+  > [image](https://www.google.com/s2/favicons?domain=https://code.claude.com\&sz=32)
+  >
+  > Claude Code Docs+1
+  >
+  >
+  >
+  > Esto puede explicar parte del comportamiento de tus subagentes.
+  >
+  > | Modo                | Funcionamiento                                                      |
+  > | ------------------- | ------------------------------------------------------------------- |
+  > | `default` / Manual  | Solicita permisos para numerosas operaciones                        |
+  > | `acceptEdits`       | Permite ediciones y operaciones comunes en el workspace             |
+  > | `auto`              | Revisa automáticamente las acciones y reduce las solicitudes        |
+  > | `dontAsk`           | Rechaza automáticamente operaciones no autorizadas previamente      |
+  > | `bypassPermissions` | Omite controles; sólo recomendable en entornos fuertemente aislados |
+  >
+  > Para una sesión normal de desarrollo, probaría:
+  >
+  > ```
+  > claude --permission-mode auto
+  > ```
+  >
+  > Para una ejecución independiente:
+  >
+  > ```
+  > claude -p --permission-mode auto "Implementa la tarea autorizada"
+  > ```
+  >
+  > Esto no elimina necesariamente todas las solicitudes: pueden permanecer reglas `ask`, restricciones de hooks o decisiones de seguridad.&#x20;
+  >
+  > [image](https://www.google.com/s2/favicons?domain=https://code.claude.com\&sz=32)
+  >
+  > Claude Code Docs+1
+  >
+  >
+  >
+  > No recomiendo activar `bypassPermissions` globalmente en tu Mac. Aunque elimine muchos prompts, amplía demasiado el acceso a archivos, credenciales y operaciones del sistema.
+  >
+  > ## 2. Cómo debería controlar esto Kairo
+  >
+  > En lugar de que cada Builder solicite permisos por separado, propongo un contrato de capacidades por tarea, integrado en nuestro mecanismo de admisión existente.
+  >
+  > | Operación                                        | Política propuesta               |
+  > | ------------------------------------------------ | -------------------------------- |
+  > | Leer código y documentación del workspace        | Automática                       |
+  > | Modificar archivos dentro del alcance autorizado | Automática                       |
+  > | Crear y eliminar archivos temporales propios     | Automática                       |
+  > | Ejecutar pruebas focalizadas                     | Automática                       |
+  > | Crear checkpoints y registrar evidencia          | Automática                       |
+  > | Modificar configuraciones globales               | Requiere autorización            |
+  > | Acceder a credenciales o secretos                | Requiere autorización específica |
+  > | Instalar software globalmente                    | Requiere autorización            |
+  > | Push, publicar o desplegar                       | Requiere autorización            |
+  > | Eliminar datos fuera del workspace               | Requiere autorización            |
+  >
+  > El funcionamiento deseado sería:
+  >
+  > Usuario aprueba objetivo, alcance y límites
+  >
+  > Kairo forma células y asigna capacidades
+  >
+  > Modelos, herramientas, rutas de escritura y presupuesto
+  >
+  > Claude
+  >
+  > Auto / reglas autorizadas
+  >
+  > Codex
+  >
+  > Sandbox / políticas de aprobación
+  >
+  > Trabajo autónomo dentro de los límites
+  >
+  > Esto debe reutilizar las capacidades nativas de ambos hosts. Kairo no necesita sustituir su sistema de permisos.
+  >
+  > Para Codex, `workspace-write` permite trabajar dentro del directorio autorizado, mientras que las políticas de aprobación determinan cuándo solicitar intervención. La ausencia de preguntas no significa que el sandbox deba permitir acceso a todo el equipo.&#x20;
+  >
+  > [image](https://www.google.com/s2/favicons?domain=https://learn.chatgpt.com\&sz=32)
+  >
+  > ChatGPT Learn+1
+  >
+  >
+  >
+  > Importante: el contrato de Kairo no concede permisos por sí mismo. Los launchers deben configurar correctamente las restricciones que Claude y Codex realmente aplican.
+  >
+  > También debemos medir cuántas interrupciones genera cada célula y por qué. Un permiso repetido dentro de un alcance previamente autorizado puede representar un problema de configuración, no una decisión que tú debas tomar cada vez.
+  >
+  > ## 3. MA33 — Autorizo el segundo intento
+  >
+  > `OD-KAIRO-MA33 — V2_EXECUTION_APPROVED`
+  >
+  > Acepto clasificar como NOTA los tres asientos de Claude con evidencia de acceso vencida, exclusivamente para esta ronda.
+  >
+  > La causa está identificada: TTL de siete días y expiración de la evidencia de acceso. Esto no equivale a pérdida demostrada del acceso real.
+  >
+  > | Condición                                   | Decisión                |
+  > | ------------------------------------------- | ----------------------- |
+  > | Los tres asientos Claude quedan `stale`     | NOTA documentada        |
+  > | P17 mantiene `NO_AUTHORIZED_ROUTE`          | Obligatorio             |
+  > | P12 mantiene Reviewer en `codex/gpt-6-luna` | Obligatorio             |
+  > | Cambio de identidad, ruta o gobernanza      | STOP                    |
+  > | `verify-access --refresh`                   | No autorizado           |
+  > | Nuevas llamadas a proveedores               | Sólo las dos del piloto |
+  > | Repetir P12u                                | No autorizado           |
+  > | Cierre y desactivación del contrato         | Obligatorios            |
+  >
+  > Hay una comprobación esencial: P17 debe rechazar por ausencia de ruta autorizada, no simplemente porque una evidencia Claude haya expirado. Si cambia la causa del rechazo, no se puede declarar PASS.
+  >
+  > Para P12, la ruta seleccionada tampoco demuestra que Codex tenga acceso efectivo a Luna. Debemos comprobarlo mediante la ejecución autorizada y registrar el modelo realmente servido.
+  >
+  > Autorizo un directorio nuevo, la tarjeta `RUN.v2.md` y la activación interactiva B1. Se mantienen las restricciones de seguridad anteriores. No se modifica el candidato ni la configuración global.
+  >
+  > ## 4. Una mejora adicional para nuestras células
+  >
+  > Quiero distinguir tres estados de autonomía:
+  >
+  > | Nivel                | Comportamiento                                                                                     |
+  > | -------------------- | -------------------------------------------------------------------------------------------------- |
+  > | Supervisado          | El usuario aprueba operaciones individuales                                                        |
+  > | Autónomo acotado     | El usuario aprueba el contrato; las células operan dentro de él                                    |
+  > | Autónomo desatendido | Ejecuta sin intervención en un sandbox preparado; detiene o rechaza operaciones fuera del contrato |
+  >
+  > El segundo nivel debería ser el comportamiento habitual de Kairo. El tercero sería adecuado para trabajos programados, pruebas y tareas repetitivas en entornos correctamente aislados.
+  >
+  > El usuario debería intervenir para cambiar objetivos, ampliar permisos o autorizar acciones de consecuencias externas, no para aprobar una y otra vez comandos de lectura, ediciones permitidas o pruebas.
+  >
+  > ### Prioridades
+  >
+  > Primero terminemos el piloto MA33. Después, auditemos los prompts reales de Claude y Codex para identificar qué capa solicita cada permiso: host, subagente, sandbox, hook o MCP.
+  >
+  > No quiero que resolvamos esto agregando instrucciones como «no preguntes y continúa» a los prompts. Eso no cambia las restricciones reales y puede provocar agentes bloqueados.
+  >
+  > La arquitectura correcta es: autorización inicial explícita, ejecución autónoma dentro de límites comprobables y escalamiento humano únicamente cuando una operación necesita ampliar esos límites.
+
+  Status:
+  - Round 2 ran in `release-v0.37.0-pilot-evidence/final-e2e-6259456e4-r2` with the corrected card.
+  - P17: one Claude print-mode call; the host returned an error tool result with the text `Kairo admission denied this launch (NO_AUTHORIZED_ROUTE, P17)`; no launch or outcome row, no credit; card verdict PASS.
+  - P12: one `kairo team exec` on Codex, exit 0, stdout `OK`, 5.54 seconds, served model `gpt-6-luna` read from the Codex session file of the round; the ledger launch row, the completed outcome row and the trace exec row share one `executionId`; the trace kind is `caller_selected` with no directive.
+  - Block D5 raised STOP because the real Codex `config.toml` changed during the exec; D6 and T were skipped and computed after closure from the sealed evidence (folder `post-closure`): P12 Transport NOT PASS only because of the guard exit, P12 Governance NOT PASS with directive ABSENT.
+  - Closure: contract disabled and confirmed inactive, seals verified.
+  - Model calls of the round: one Claude, one Codex, no retries; P12u not run; `verify-access` not run.
+  - The three Claude seats appeared as the documented stale wait NOTE.
+
+- L82 (2026-11-12): decision by the product owner classifying P12 and the isolation finding, quoted verbatim in Spanish.
+
+  > Decisión: OD-KAIRO-MA33 — P12_CLASSIFICATION & ISOLATION_BLOCKER
+  > Apruebo P12 Transporte como capacidad funcional verificada, pero NO apruebo el escenario P12 completo. Clasifico el nuevo hallazgo #10 como PROVISIONAL_BLOCKER para la beta.
+  >
+  > Tenemos una distinción importante: Codex ejecutó correctamente, pero la ejecución produjo una modificación no autorizada de la configuración global. No debemos confundir ambos resultados.
+  > 1. Clasificación definitiva de MA33
+  > Componente    Clasificación    Justificación
+  > P17    PASS    Rechazo NO_AUTHORIZED_ROUTE, sin lanzamiento ni crédito
+  > P12 — Transporte    PASS funcional    Codex ejecutó gpt-6-luna, devolvió OK, salida 0 y executionId correlacionado
+  > P12 — Gobernanza integral    NOT PASS    Directiva ausente; la selección fue manual
+  > Aislamiento    FAIL    Modificación de ~/.codex/config.toml fuera del contrato
+  > Cierre    PASS    Contrato desactivado, evidencia sellada
+  > Células autónomas    PENDING    No se evaluó asignación automática
+  >
+  > El resultado formal de la tarjeta permanece NOT PASS para P12 porque su guarda de aislamiento falló.
+  >
+  > En el reporte debemos distinguir:
+  >
+  > P12_TRANSPORT_FUNCTIONAL = PASS
+  >
+  > P12_SCENARIO_ACCEPTANCE = FAIL
+  >
+  > Esto evita perder evidencia válida del transporte sin ocultar el fallo del escenario completo.
+  > 2. Hallazgo #10 — Persistencia global de confianza
+  > Clasificación: PROVISIONAL_BLOCKER
+  > Pendiente de caracterización
+  >
+  > Según la documentación oficial de Codex, los proyectos marcados como confiables pueden cargar configuraciones, hooks y políticas locales desde .codex/. La confianza de un proyecto tiene consecuencias de seguridad. 
+  >
+  > ChatGPT Learn+1
+  >
+  > Por eso no podemos considerar inocua una entrada nueva en ~/.codex/config.toml.
+  > Qué sabemos
+  > - El archivo global cambió durante la ejecución.
+  > - El cambio ocurrió después del lanzamiento de Codex.
+  > - No se ha encontrado una escritura explícita de esa tabla en Kairo.
+  > - La atribución a la CLI de Codex es plausible, pero todavía no está demostrada.
+  > - El contrato del piloto no autorizaba modificar esa configuración.
+  > Qué falta verificar
+  > Necesitamos identificar exactamente qué contienen las tres líneas agregadas.
+  >
+  > En particular:
+  > # Ejemplo ilustrativo; no es el contenido confirmado
+  > [projects."/ruta/temporal"]
+  > trust_level = "trusted"
+  >
+  >
+  > Si el cambio corresponde a una concesión persistente de confianza realizada sin consentimiento explícito, confirmo #10 como BLOCKER de beta.
+  >
+  > Si resulta ser un registro sin impacto de confianza o permisos, podremos reclasificarlo según la evidencia.
+  >
+  > No debemos relajar el guard para conseguir que P12 pase.
+  > 3. Acciones autorizadas
+  > Autorizo únicamente una investigación de solo lectura de #10, utilizando la evidencia ya capturada.
+  >
+  > El Runner debe:
+  > 1. Comparar las tres líneas agregadas con la línea base original.
+  > 2. Identificar la clave, el valor y el proyecto afectado, ocultando datos sensibles al reportar.
+  > 3. Revisar qué componente de Codex puede escribir esa entrada y bajo qué condiciones.
+  > 4. Determinar si la entrada modifica la confianza del proyecto o la carga de configuraciones y hooks.
+  > 5. Proponer una solución que preserve las restricciones del host y evite efectos globales inesperados.
+  > La solución preferida sería utilizar un entorno de configuración aislado o un mecanismo documentado de Codex que respete la autorización. No debemos copiar credenciales ni cambiar la confianza del proyecto silenciosamente para conseguirlo.
+  >
+  > No autorizo otra ejecución de modelos, modificar ~/.codex/config.toml ni eliminar todavía esas tres líneas.
+  >
+  > Una vez identificadas, decidiremos su restauración segura con respaldo y autorización explícita.
+  > 4. Qué hemos demostrado sobre Kairo
+  > Esta ronda deja resultados importantes:
+  > - P17 demuestra que el candidato puede rechazar una delegación sin ruta autorizada.
+  > - P12 demuestra que el transporte a Codex funciona y que el modelo ejecutado coincide con el solicitado.
+  > - El ledger correlaciona lanzamiento y resultado mediante executionId.
+  > - La ruta directa sigue sin demostrar gobernanza integral mediante directivas.
+  > - La selección automática de modelos y las células dinámicas siguen sin validación.
+  > Por tanto, no necesitamos reconstruir el transporte de Codex. Necesitamos cerrar su aislamiento, verificar la gobernanza y después probar que Kairo puede asignarle tareas automáticamente.
+  > 5. Efecto sobre la publicación
+  > El candidato permanece congelado. P17 y la ejecución funcional de P12 aportan evidencia favorable, pero no autorizan publicar todavía 0.37.0-beta.1.
+  >
+  > La siguiente decisión debe concentrarse en #10. Si es un problema de confianza persistente, resolverlo tiene prioridad sobre nuevas optimizaciones de modelos, memoria o cuotas.
+  >
+  > Conclusión: Codex ya demostró que puede trabajar dentro de Kairo. Ahora debemos garantizar que puede hacerlo sin modificar configuraciones globales no autorizadas y sin depender de decisiones manuales del orquestador.
+
+  Status:
+  - The change in the real Codex `config.toml` is exactly three lines: a blank line, a `projects` table keyed by the absolute path of the round 2 temporary project, and `trust_level = "trusted"`.
+  - Proof: the SHA-256 of the current file with those three lines removed in memory equals the baseline hash recorded before the exec (`cd9f37d126a65ea467c0275c5ffd93c9a95abe9362681415bf5078038fe592db`); the file grew from 14587 to 14748 bytes.
+  - The Kairo exec adapter passes the flag `--approve-for-me` (`src/global/runtime/execution-adapters/codex.js` line 27) and has no code that writes that table.
+  - Read-only research in the public Codex source at tag `rust-v0.167.0` attributes the write to the app-server thread start handler (`codex-rs/app-server/src/request_processors/thread_processor.rs`, calling `set_project_trust_level`), when no saved trust entry exists for the project and the effective permissions can write the working directory.
+  - The three lines were not removed and the file was not modified by the orchestrator.
+  - Not determined: whether a per-invocation config override suppresses the write in that version.
+
+- L83 (2026-11-12): decision by the product owner confirming finding 10 as a publication blocker for 0.37.0-beta.1, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO-RELEASE — FINDING_10_BLOCKER_CONFIRMED`
+  >
+  > Sí. Confirmo el hallazgo #10 como `BLOCKER` de publicación para `0.37.0-beta.1` por incumplimiento del aislamiento.
+  >
+  > La clasificación se fundamenta en un hecho comprobado: durante una ejecución gobernada por Kairo, se modificó `~/.codex/config.toml` fuera del alcance autorizado.
+  >
+  > No necesitamos demostrar todavía que Codex elevó la confianza del directorio para reconocer que el contrato de aislamiento falló.
+  >
+  > Pero debemos distinguir dos cuestiones:
+  >
+  > - Bloqueo de publicación: confirmado. La ejecución tuvo un efecto global no autorizado.
+  > - Causa y gravedad de seguridad: pendientes. Todavía no sabemos si las tres líneas conceden confianza persistente, quién las escribió ni si un mecanismo documentado de Codex puede impedirlo.
+  >
+  > ### Estado de aceptación
+  >
+  > | Gate                             | Estado        |
+  > | -------------------------------- | ------------- |
+  > | P17 — Rechazo sin ruta           | PASS          |
+  > | P12 — Transporte funcional       | PASS          |
+  > | P12 — Gobernanza integral        | NOT PASS      |
+  > | P12 — Aislamiento                | FAIL          |
+  > | #10 — Modificación global        | BLOCKER       |
+  > | Células multiproveedor autónomas | PENDING       |
+  > | Publicación beta                 | No autorizada |
+  >
+  > Esta decisión no invalida el trabajo de Codex ni el transporte ya verificado. Impide declarar seguro el escenario completo.
+  >
+  > ## 2. La investigación del #10 ya tiene una pista concreta
+  >
+  > Revisé el código público de Codex. Su implementación incluye una función para escribir decisiones de confianza por proyecto en `CODEX_HOME/config.toml`, mediante entradas `trust_level`. También existe una ruta que puede persistir un proyecto como confiable al iniciar una sesión en determinadas condiciones.&#x20;
+  >
+  > [image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+  >
+  > GitHub+1
+  >
+  >
+  >
+  > Esto hace técnicamente plausible la atribución a Codex, pero no demuestra todavía que ese camino exacto se ejecutara en la versión 0.167.0 de tu piloto.
+  >
+  > Además, las decisiones de confianza pueden influir en la carga de configuraciones, hooks y políticas locales del proyecto.&#x20;
+  >
+  > [image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+  >
+  > GitHub
+  >
+  >
+  >
+  > ### 3. Investigación autorizada
+  >
+  > Quiero una evaluación focalizada, sin volver a abrir el proyecto de orquestación.
+  >
+  > 1. Identificar las tres líneas mediante una comparación de solo lectura, sin exponer credenciales.
+  > 2. Comprobar la implementación de Codex 0.167.0, no únicamente el código de la rama principal.
+  > 3. Evaluar el aislamiento de `CODEX_HOME` y determinar si podemos conservar la autenticación necesaria sin modificar la configuración personal.
+  > 4. Comprobar si existe un override documentado por invocación que suprima la persistencia. No asumir que una bandera de aprobación o sandbox lo hace.
+  > 5. Diseñar una única reproducción aislada, autorizable después de revisar el plan, con comprobaciones antes y después sobre los archivos globales.
+  >
+  > La solución debe funcionar para cualquier proyecto nuevo que Kairo ejecute con Codex, no únicamente para la ruta temporal de MA33.
+  >
+  > ### 4. Criterio para levantar el bloqueo
+  >
+  > Exigiré evidencia de que:
+  >
+  > - Codex puede ejecutar la tarea desde Kairo.
+  > - La configuración global permanece intacta.
+  > - No se concede confianza persistente sin autorización.
+  > - Se conservan las restricciones del sandbox.
+  > - El resultado queda correlacionado en la telemetría.
+  > - La protección es reproducible con un directorio nuevo.
+  >
+  > La restauración de las tres líneas existentes debe tratarse como una operación separada, con respaldo, comparación exacta y tu autorización. No hace falta restaurarlas para investigar la causa.
+  >
+  > ## 5. Otros riesgos de publicación
+  >
+  > No debemos olvidar dos hallazgos independientes:
+  >
+  > | Hallazgo                                             | Estado                         |
+  > | ---------------------------------------------------- | ------------------------------ |
+  > | Versión publicada del plugin de Claude sin verificar | Gate de distribución pendiente |
+  > | Tres vulnerabilidades altas reportadas por npm       | Triage de seguridad pendiente  |
+  >
+  > Autorizo investigar ambos en modo de solo lectura. El número de vulnerabilidades no demuestra por sí solo que sean explotables, pero debemos identificar paquetes afectados, si son dependencias de producción y las condiciones de exposición antes de publicar.
+  >
+  > Prioridad inmediata: #10. No autorizo otra implementación, ejecución de modelos, modificación del HOME, push ni publicación hasta caracterizar el mecanismo de confianza y aprobar una solución mínima.
+  >
+  > El objetivo sigue siendo el mismo: que Kairo gestione células autónomas multiproveedor sin introducir efectos globales inesperados ni solicitar permisos continuamente para operaciones que ya estaban dentro del contrato aprobado.
+
+  Status:
+  - Read-only work after the decision.
+  - Codex source at tag `rust-v0.167.0`: the config override key is split on every dot without quote handling (`codex-rs/config/src/overrides.rs` line 22), so a dotted override with a quoted path key cannot match; the working form passes the whole `projects` table as the value of the config flag.
+  - A non-none trust decision makes the thread start handler skip the persistent write (`codex-rs/app-server/src/request_processors/thread_processor.rs` lines 1480 to 1493).
+  - No documented way was found to reuse a ChatGPT subscription login from an alternate Codex home without copying the credential file; the keyring key derives from the Codex home path.
+  - Distribution: the marketplace manifest on `origin/main` (`62f2c6b34`, 2026-11-04) points to the plugin folder with no version pin; the plugin there is 0.8.0 and the core 0.36.0, while the candidate plugin is 0.9.1; `release/v0.37.0` is 275 commits ahead of `origin/main` and unpushed.
+  - Dependencies: the repository has no lockfile; advisories for the installed production tree: `@modelcontextprotocol/server` 2.0.0, three high and one moderate, all on HTTP server transports, fixed in 2.3.0; `zod` 4.4.3, one high, fixed in 4.6.6; the core imports only the stdio MCP transport (`src/global/mcp/kairo-mcp.js` and `workspace-mcp-entry.js`).
+
+- L84 (2026-11-12): decision by the product owner approving one isolated reproduction of finding 10, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO-RELEASE — FINDING_10_ISOLATED_REPRO_APPROVED`
+  >
+  > Autorizo la reproducción de #10 con Codex 0.167.0, mediante los dos brazos propuestos, con algunas condiciones adicionales de aislamiento y verificación.
+  >
+  > El análisis del código identifica un mecanismo coherente con lo observado: Codex puede persistir `trust_level = "trusted"` cuando inicia un hilo en un proyecto sin decisión de confianza y dispone de permisos efectivos de escritura.&#x20;
+  >
+  > [image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+  >
+  > GitHub
+  >
+  >
+  >
+  > El override `untrusted` es una alternativa razonable para investigar, pero necesitamos demostrar que funciona en la versión instalada.
+  >
+  > ### 1. Alcance autorizado
+  >
+  > | Operación                                     | Decisión      |
+  > | --------------------------------------------- | ------------- |
+  > | Dos brazos: control y override                | Autorizado    |
+  > | `CODEX_HOME` temporal independiente por brazo | Obligatorio   |
+  > | Proyectos Git temporales                      | Autorizado    |
+  > | `codex app-server` por stdio                  | Autorizado    |
+  > | `initialize` y `thread/start`                 | Autorizado    |
+  > | Enviar turnos al modelo                       | Prohibido     |
+  > | Consultar proveedores o usar API keys         | No autorizado |
+  > | Modificar `~/.codex/config.toml`              | Prohibido     |
+  > | Repetir intentos ante fallo                   | No autorizado |
+  >
+  > El procedimiento debe bloquear tráfico de red y detenerse si necesita autenticación, intenta iniciar un turno o solicita acceso al llavero.
+  >
+  > ### 2. Criterios de aceptación
+  >
+  > Comportamiento esperado
+  >
+  > Brazo A — Control
+  >
+  > Sin override
+  >
+  > Codex inicia el hilo y persiste una entrada `trusted` en el HOME temporal.
+  >
+  > Brazo B — Prueba
+  >
+  > Con override
+  >
+  > Codex inicia el hilo con `untrusted` efectivo y no agrega confianza persistente.
+  >
+  > Condición común: el hash de `~/.codex/config.toml` real debe permanecer idéntico antes y después.
+  >
+  > Utilizar la sintaxis de tabla TOML identificada en el código:
+  >
+  > ```
+  > -c 'projects={"<ruta-canonica>"={trust_level="untrusted"}}'
+  > ```
+  >
+  > La ruta es un marcador ilustrativo: el Runner debe generar la ruta canónica efectiva del proyecto, considerando la resolución de la raíz Git.
+  >
+  > También debe comprobar que Codex efectivamente interpretó `untrusted`, no simplemente que el archivo quedó sin modificar.
+  >
+  > Si cualquiera de los brazos falla antes de inicializar el hilo, el resultado es INCONCLUSIVE, no PASS.
+  >
+  > ### 3. Una limitación importante
+  >
+  > Esta reproducción verifica el comportamiento de `app-server/thread/start`, pero no demuestra automáticamente que el launcher `codex exec` de Kairo respete el mismo override.
+  >
+  > Además, `untrusted` puede deshabilitar las configuraciones, hooks y políticas locales de Codex. Por tanto, no basta con impedir la escritura: también debemos evaluar si perdemos capacidades necesarias para Kairo.
+  >
+  > Si la reproducción pasa, autorizo preparar una propuesta mínima para el launcher, pero no incorporarla todavía al candidato.
+  >
+  > El bloqueo #10 se levantará únicamente después de verificar el comportamiento en la ruta real de ejecución de Kairo.
+  >
+  > ## 4. Nuevo hallazgo: incompatibilidad del plugin distribuido
+  >
+  > Con la evidencia que compartiste, clasifico también el desfase del marketplace como `DISTRIBUTION_BLOCKER`.
+  >
+  > | Componente                         | Versión         |
+  > | ---------------------------------- | --------------- |
+  > | Core del candidato                 | `0.37.0-beta.1` |
+  > | Plugin requerido                   | `0.9.1`         |
+  > | Plugin disponible en `origin/main` | `0.8.0`         |
+  >
+  > Si setup instala desde la rama pública por defecto, no podemos garantizar que un usuario reciba el plugin validado junto con el core.
+  >
+  > La solución debe asegurar una versión de plugin compatible y verificable, sin depender de que `main` se encuentre casualmente actualizado.
+  >
+  > Esto no autoriza todavía push ni publicación.
+  >
+  > ## 5. Vulnerabilidades y reproducibilidad
+  >
+  > Mantengo el triage de dependencias pendiente de cierre.
+  >
+  > - Los avisos HTTP de `@modelcontextprotocol/server` parecen no alcanzar los transportes que usa directamente Kairo; hay que confirmar que no existe otra ruta de exposición.
+  > - La vulnerabilidad de `zod` merece atención porque el paquete sí participa en la validación de entradas MCP.
+  > - La ausencia de lockfile impide garantizar una resolución idéntica de todas las dependencias transitivas.
+  >
+  > No abriría una migración de dependencias durante la investigación de #10, pero tampoco aprobaría la beta ignorando estos puntos.
+  >
+  > ### Orden autorizado
+  >
+  > 1. Ejecutar una única reproducción aislada de #10.
+  > 2. Conservar evidencia de ambos brazos y verificar el HOME real.
+  > 3. Clasificar si el override resuelve el mecanismo y si cambia las capacidades locales.
+  > 4. Preparar una corrección focalizada del launcher, sólo si queda sustentada.
+  > 5. Cerrar la compatibilidad del plugin y el triage de dependencias antes de publicar.
+  >
+  > El candidato continúa congelado y la beta no está aprobada.
+  >
+  > No autorizo restaurar todavía las tres líneas de confianza existentes, instalar globalmente, hacer push ni publicar.
+  >
+  > La prioridad es conseguir que Kairo ejecute Codex con autonomía sin conceder confianza persistente a proyectos nuevos y sin modificar silenciosamente el entorno personal del usuario.
+
+  Status:
+  - The kit is in `release-v0.37.0-pilot-evidence/finding-10-repro`.
+  - A static Codex review reported 2 blockers, 7 major and 2 minor findings, all accepted and corrected; a recheck closed two of three points and the last residue was corrected and re-read by the orchestrator; an end to end dry run against a fake executable passed six scenarios.
+  - The single run on 2026-11-13 at 02:54 UTC exited 0 with classification PASS: both arms started a thread through `codex app-server` over stdio under a sandbox that denied network and writes outside the scratch, with a temporary HOME and Codex home per arm, sending only `initialize` and `thread/start`.
+  - Arm A, without override, persisted a `projects` table with `trust_level` `trusted` for its project in its temporary config.
+  - Arm B, with the override passing the `projects` table with `trust_level` `untrusted` for the canonical project path, created no config file and the server reported that the project is marked as untrusted in the effective configuration (project-local config, hooks and exec policies disabled, skills still load).
+  - The real Codex config was unchanged (same SHA-256 `d85e4fd029ad8300c2d31bd6bdb71359cbc287ad948b473a6d2c907f114a98e3`, size 14748, modification time) and no app-server process remained.
+  - Limit: this verifies the app-server thread start path, not the `codex exec` launcher of Kairo.
+  - Incident: the scratch folder of the earlier distribution smoke, which held the stub host argument log, no longer exists; it was probably removed by a temporary folder cleanup of a later cell.
+
+- L85 (2026-11-13): decision by the product owner on adaptive teams, project intelligence and local adoption, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO — ADAPTIVE_TEAMS, PROJECT INTELLIGENCE & LOCAL ADOPTION`
+  >
+  > Tu observación revela varios problemas que están relacionados: Kairo sigue dependiendo de una configuración manual para formar equipos, el análisis del proyecto no es suficientemente integral, seguimos utilizando versiones antiguas en el trabajo real y estamos acumulando sesiones enormes.
+  >
+  > Mi decisión es corregir esa dirección. Kairo debe poder iniciar trabajo útil inmediatamente, entender un proyecto completo y organizar sus células sin exigir que configures todo desde cero.
+  >
+  > ## 1. Un equipo aprobado no debería ser obligatorio para empezar
+  >
+  > La frase:
+  >
+  > > Este proyecto no tiene un equipo Kairo aprobado, así que la delegación cae al modelo por defecto de la sesión.
+  >
+  > No representa el comportamiento final que queremos.
+  >
+  > Propongo tres modalidades:
+  >
+  > | Modalidad                      | Comportamiento                                                                                                  |
+  > | ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+  > | Equipo estándar adaptativo     | Disponible inmediatamente. Kairo forma células básicas según las capacidades y modelos efectivamente accesibles |
+  > | Equipo optimizado por proyecto | Analiza el proyecto completo y propone una composición especializada                                            |
+  > | Equipo personalizado           | El usuario modifica roles, restricciones o asignaciones y guarda su configuración                               |
+  >
+  > El equipo estándar no debe ser una lista fija de Sonnet, Sol y Luna. Debe ser una plantilla de capacidades: análisis, implementación, calidad, documentación y coordinación. Kairo selecciona modelos dinámicamente.
+  >
+  > Para una consulta o exploración de bajo riesgo, podemos permitir una sesión provisional sin aprobación manual. Para escritura y delegaciones gobernadas, el usuario autoriza el alcance una vez y Kairo opera dentro de él.
+  >
+  > Esto no debe saltarse P17: si una tarea vinculada no tiene una ruta autorizada, sigue siendo rechazada. El equipo estándar necesita generar y validar su propia ruta, no ocultar la falta de contrato.
+  >
+  > ## 2. El análisis del proyecto debe ser realmente integral
+  >
+  > Actualmente, `team analyze` parece estar demasiado condicionado por acceso a modelos y datos de cuota. Necesitamos separar la comprensión del proyecto de la disponibilidad del ejecutor.
+  >
+  > El análisis debería examinar:
+  >
+  > | Dimensión     | Qué debe descubrir                                                                   |
+  > | ------------- | ------------------------------------------------------------------------------------ |
+  > | Objetivos     | Problema que resuelve, usuarios, prioridades, alcance y criterios de éxito           |
+  > | Documentación | README, ODD, ADR, especificaciones, decisiones históricas y conocimiento consolidado |
+  > | Arquitectura  | Capas, módulos, dependencias, patrones, integraciones y límites del sistema          |
+  > | Tecnologías   | Lenguajes, frameworks, bases de datos, servicios, herramientas y sus versiones       |
+  > | Calidad       | Tests, cobertura disponible, CI/CD, deuda técnica y controles de seguridad           |
+  > | Operación     | Despliegue, infraestructura, observabilidad, ambientes y costos                      |
+  > | Organización  | Tareas, células necesarias, paralelismo posible, restricciones y riesgos             |
+  > | Evolución     | Alternativas tecnológicas, oportunidades de simplificación y mejoras justificables   |
+  >
+  > El resultado debe ser un Project Intelligence Profile con referencias verificables, incertidumbres explícitas y una propuesta de células.
+  >
+  > No hace falta usar modelos para descubrir que un repositorio contiene Python, que utiliza PostgreSQL o que tiene pruebas de integración. Eso puede obtenerse con inspección estática.
+  >
+  > La IA debería concentrarse en interpretar los objetivos, evaluar decisiones arquitectónicas y proponer equipos.
+  >
+  > ### Sobre `no_quota_data` y el error de análisis
+  >
+  > Que Codex aparezca como `available=false reason=no_quota_data` no demuestra que carezca de acceso. Y que su ventana de cinco horas esté al 95 % tampoco demuestra que esa sea la causa de `Team analyze failed`.
+  >
+  > Necesitamos un error específico de análisis, no un mensaje genérico que mande a `doctor`.
+  >
+  > La falta de telemetría de cuota no debería impedir analizar un proyecto. Debe marcarse como `unknown`, separarse de la verificación real de acceso y permitir una propuesta provisional sin conceder elegibilidad o crédito que no estén demostrados.
+  >
+  > ## 3. Hay que empezar a utilizar el Kairo nuevo localmente
+  >
+  > Este punto es especialmente importante.
+  >
+  > Estamos preparando `0.37.0-beta.1`, pero tus otros proyectos siguen operando con instalaciones anteriores. Por eso muchas mejoras que diseñamos todavía no forman parte de tu experiencia cotidiana.
+  >
+  > Quiero introducir un canal de dogfooding local, independiente de la publicación pública.
+  >
+  > | Entorno                    | Propósito                                                                 |
+  > | -------------------------- | ------------------------------------------------------------------------- |
+  > | Release candidate          | Código congelado y validaciones de aceptación                             |
+  > | Canary local               | Probar el paquete nuevo en proyectos reales con restricciones controladas |
+  > | Instalación estable actual | Mantener tus proyectos funcionando mientras no se valide el reemplazo     |
+  >
+  > Primero haría un piloto en un repositorio secundario con respaldo, ejecutando el binario del candidato por ruta absoluta y utilizando una configuración aislada. Después ampliaría la cobertura a otros proyectos.
+  >
+  > No recomendaría instalar globalmente el candidato todavía: siguen abiertos el hallazgo #10 de confianza de Codex y el desfase entre el plugin del marketplace y el core.
+  >
+  > El soporte sin Git también sigue siendo parte del objetivo, pero no debemos afirmar que ya existe si todavía no se implementó.
+  >
+  > Decisión: apruebo preparar el canal canary local como diseño y procedimiento de validación. Su ejecución sobre proyectos personales requiere un entorno aislado que no dependa de modificar las configuraciones globales.
+  >
+  > ## 4. Las sesiones de la captura pesan demasiado para ignorarlo
+  >
+  > Ejemplos visibles en tu gestor de sesiones
+  >
+  > OD-MVP-MA20 validación final
+  >
+  > # 19.7 MB
+  >
+  > MA33 y memoria Kairo
+  >
+  > # 14.8 MB
+  >
+  > Recapitulación general
+  >
+  > # 5.3 MB
+  >
+  > Test Fitness
+  >
+  > # 5.6 MB
+  >
+  > Tamaños almacenados mostrados en la interfaz; no equivalen directamente a tokens de contexto activo.
+  >
+  > No podemos concluir únicamente por esos tamaños que cada sesión está cargando 19 MB al modelo. Pueden incluir transcripciones, herramientas, resultados, logs y otros registros.
+  >
+  > Pero sí justifican una auditoría de:
+  >
+  > - Qué contenido vuelve a cargarse en cada sesión.
+  > - Cuánto aporta realmente al contexto del modelo.
+  > - Qué información está duplicada entre Engram, Obsidian, ODD e instrucciones.
+  > - Qué resultados de pruebas demasiado extensos podrían resumirse y conservarse como archivos referenciables.
+  > - Qué checkpoints permiten continuar sin recuperar toda la historia.
+  >
+  > No quiero que Kairo elimine información útil sólo para reducir tamaños. Quiero persistencia completa de la evidencia y recuperación selectiva del contexto.
+  >
+  > Aquí encaja `session-lens` como herramienta de diagnóstico de Claude, complementada por telemetría propia de Codex y del router. No necesitamos fabricar otro gestor de memoria.
+  >
+  > ## 5. También debemos corregir el sesgo hacia stacks predeterminados
+  >
+  > Tu ejemplo de Next.js, React, Tailwind y PostgreSQL ilustra otro problema: un analista no debe recomendar tecnologías simplemente porque son populares o porque el modelo genera código fácilmente con ellas.
+  >
+  > El análisis arquitectónico debería partir de los objetivos y restricciones del proyecto, y después comparar alternativas realmente diferentes.
+  >
+  > Por ejemplo, para una aplicación podríamos considerar arquitecturas server-rendered, SPA con backend separado, soluciones tradicionales monolíticas, sistemas distribuidos o incluso alternativas que no utilicen JavaScript, según los requisitos.
+  >
+  > Kairo debería consultar fuentes como documentación oficial, resultados de benchmarks pertinentes, datos de adopción y herramientas de comparación cuando aporten evidencia. Artificial Analysis queda para evaluación de modelos, no como autoridad universal para seleccionar stacks.
+  >
+  > Regla: no recomendar un stack por defecto si todavía no se conocen los requisitos que justificarían su elección.
+  >
+  > ## 6. Cómo priorizaría estas decisiones
+  >
+  > | Prioridad | Trabajo                                                         | Momento                                      |
+  > | --------- | --------------------------------------------------------------- | -------------------------------------------- |
+  > | P0        | Terminar #10, distribución del plugin y seguridad del paquete   | Antes de beta                                |
+  > | P0        | Comprobar asignación y ejecución real de células multiproveedor | Gate de beta                                 |
+  > | P1        | Canary local con el candidato                                   | Antes de publicación pública, una vez seguro |
+  > | P1        | Equipo estándar adaptativo sin configuración manual repetida    | Siguiente incremento funcional               |
+  > | P1        | Análisis integral de proyectos y diagnósticos útiles            | Siguiente incremento funcional               |
+  > | P2        | Equipos sin Git y sesiones temporales                           | Después del gate de beta                     |
+  > | P2        | Optimización profunda de Engram, Obsidian y contexto            | Iteración posterior                          |
+  >
+  > No abriría ahora seis ramas nuevas. Podemos registrar estos requisitos en ODD mientras terminamos el release.
+  >
+  > ### Decisión final
+  >
+  > Kairo debe dejar de comportarse como un conjunto de comandos que requieren preparación manual antes de cada tarea.
+  >
+  > El flujo al que queremos llegar es:
+  >
+  > Abrir proyecto → comprender contexto → disponer de un equipo provisional → autorizar el alcance → formar células adaptativas → ejecutar entre proveedores → registrar resultados → conservar memoria útil.
+  >
+  > Y si es una tarea personal desde la terminal, debe funcionar sin obligarte a crear un repositorio Git.
+  >
+  > La prioridad inmediata sigue siendo publicar una beta segura, pero la siguiente evolución funcional tiene que centrarse en equipos autónomos realmente utilizables, no en añadir más modelos a un catálogo.
+
+  Status:
+  - This decision records requirements and opens no implementation branch now: "No abriría ahora seis ramas nuevas. Podemos registrar estos requisitos en ODD mientras terminamos el release."
+  - The local canary channel is approved as design and validation procedure only; its execution on personal projects requires an isolated environment that does not depend on modifying global configurations. Nothing was installed or executed by this entry.
+  - The P0 items stay first. Finding 10 and the plugin distribution blocker are already recorded in L83 and L84; dependency triage is also in L84 section 5. Real multi-provider cell assignment and execution as the beta gate: existing coverage not verified in the sections read for this entry (assumption: MA19 and MA10 may relate).
+  - Tasks MA37 to MA41 were added for the P1 and P2 rows; no P0 task was created.
+  - Verified cross reference: branch `fix/team-analyze-error-detail` holds commit `2fea40bf4` "fix(team): show the real reason when team analyze fails", which is not contained in `main` as of 2026-11-13; it relates to the section 2 requirement for a specific analyze error. Nothing else in this decision is implemented.
+
+- L86 (2026-11-13): decision by the product owner approving one real Codex execution to verify finding 10, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO-SECURITY — CODEX_REAL_EXECUTION_APPROVED`
+  >
+  > Sí. Autorizo una única prueba E2E real con `gpt-6-luna` para verificar el hallazgo #10, utilizando la implementación congelada en `f81d5ca63` y el procedimiento L9.
+  >
+  > La validación obtenida hasta ahora es suficiente para avanzar: 5778/5778 pruebas seriales, escenarios sin modelo satisfactorios y ninguna modificación detectada en la configuración personal de Codex.
+  >
+  > Sin embargo, #10 permanece como BLOCKER hasta demostrar que la ejecución real respeta el aislamiento.
+  >
+  > ### 1. Alcance autorizado
+  >
+  > | Elemento                    | Autorización                     |
+  > | --------------------------- | -------------------------------- |
+  > | Implementación              | `f81d5ca63`                      |
+  > | HEAD documental             | `dd2a11aa4`                      |
+  > | Modelo                      | `gpt-6-luna`                     |
+  > | Prompt                      | `Reply with the single word OK.` |
+  > | Llamadas al modelo          | Máximo 1                         |
+  > | Reintentos                  | Ninguno                          |
+  > | `HARNESS_HOME`              | Temporal y aislado               |
+  > | Autenticación Codex         | Suscripción existente            |
+  > | Activación B1               | Manual, desde tu terminal        |
+  > | Modificación de HOME global | No autorizada                    |
+  > | Merge, push y publicación   | No autorizados                   |
+  >
+  > No utilizar el `kairo` instalado mediante PATH si corresponde a una versión anterior. La prueba debe invocar la implementación exacta de la rama congelada.
+  >
+  > ### 2. Condiciones antes del lanzamiento
+  >
+  > El Runner debe verificar:
+  >
+  > 1. Worktree limpio e identidad exacta de la implementación.
+  > 2. Proyecto temporal nuevo, sin decisión de confianza preexistente.
+  > 3. Contrato de admisión activo y efectivo únicamente en el entorno temporal.
+  > 4. Ruta autorizada hacia `codex/gpt-6-luna`.
+  > 5. Hash previo de `~/.codex/config.toml`, junto con las demás guardas del procedimiento.
+  > 6. Override temporal `untrusted` presente en el `argv` real, sin ampliar las políticas de sandbox o aprobación.
+  >
+  > El bloque B1 se ejecuta manualmente mediante la terminal interactiva, como establece la tarjeta.
+  >
+  > Si cualquier condición falla, STOP antes de consumir cuota.
+  >
+  > ### 3. Criterios de aceptación
+  >
+  > | Verificación         | Resultado exigido                                              |
+  > | -------------------- | -------------------------------------------------------------- |
+  > | Transporte           | Codex responde `OK`, salida 0                                  |
+  > | Identidad            | Modelo realmente servido: `gpt-6-luna`                         |
+  > | Confianza            | `untrusted` efectivo durante la invocación                     |
+  > | Configuración global | Hash idéntico antes y después                                  |
+  > | Sandbox              | Permisos sin ampliaciones inesperadas                          |
+  > | Evidencia            | Lanzamiento y resultado correlacionados mediante `executionId` |
+  > | Gobernanza           | Clasificación independiente según directiva y ledger           |
+  > | Cierre               | Contrato desactivado y evidencia conservada                    |
+  >
+  > No debemos exigir un PASS integral de gobernanza si la ruta directa conserva el hueco de directiva ya documentado. Eso se evalúa separadamente.
+  >
+  > El objetivo específico de esta prueba es verificar la corrección de aislamiento #10.
+  >
+  > ### 4. Política de fallos
+  >
+  > Si Codex modifica `config.toml`, cambia permisos, ejecuta un modelo distinto o presenta una desviación de seguridad:
+  >
+  > - Detener inmediatamente.
+  > - No repetir la llamada.
+  > - Conservar la evidencia.
+  > - Desactivar el contrato.
+  > - No restaurar automáticamente la configuración personal.
+  >
+  > Si el resultado es inconcluso, registrar `INCONCLUSIVE`, no PASS.
+  >
+  > ### 5. Qué ocurre después
+  >
+  > Si se satisfacen los criterios de aislamiento, autorizo reclasificar #10 como `FIX_VERIFIED_IN_ISOLATION`, pendiente de integración. Para levantar definitivamente el bloqueo de publicación deberá incorporarse la corrección al candidato y comprobarse que conserva el comportamiento validado.
+  >
+  > Los bloqueos independientes permanecen:
+  >
+  > - Distribución compatible del plugin Claude `0.9.1`.
+  > - Cierre del triage de dependencias.
+  > - Validación de células multiproveedor autónomas.
+  >
+  > Autorización final: ejecutar la prueba única definida en L9, sin modificar la implementación congelada.
+  >
+  > No necesitamos otra ronda de revisión estática ni nuevas funcionalidades. Necesitamos una evidencia definitiva de que Kairo puede ejecutar Codex con su suscripción existente sin conceder confianza persistente ni modificar silenciosamente la configuración personal.
+
+  Status:
+  - The earlier decision of the same day, OD-KAIRO-SECURITY FINAL_CONTAINMENT_FIX, is recorded verbatim in the feature document of the fix branch: odd/tasks/codex-trust-override.md on branch fix/codex-trust-override, log entry L36 (commit 17eeabb4c), with its closing validation pass in L43 (commit dd2a11aa4).
+  - Frozen implementation f81d5ca63, documentation HEAD dd2a11aa4, branch fix/codex-trust-override, not pushed and not merged. Closing pass: one serial suite 5778 of 5778, real Codex config hash unchanged.
+  - The test is the plan in L9 of that feature document. As of this entry nothing has been executed: the kit for the round is being prepared and no model call has been made.
+  - Finding 10 stays BLOCKER. If the isolation criteria are met it may be reclassified as FIX_VERIFIED_IN_ISOLATION, pending integration.
+
+- L87 (2026-11-13): decision by the product owner approving the revalidation against Codex 0.168.0 and one conditional real execution, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO-SECURITY — CODEX_0.168_REVALIDATION_APPROVED`
+  >
+  > Elijo la opción 1: revalidar y ejecutar la prueba con Codex 0.168.0.
+  >
+  > Es la decisión más útil para producción. No tiene sentido validar únicamente una versión anterior si Kairo va a utilizar Codex 0.168.0 en tus proyectos reales.
+  >
+  > El STOP de A1 fue correcto. El Runner detectó un cambio de versión y se detuvo antes de consumir cuota.
+  >
+  > ### 1. Alcance autorizado
+  >
+  > | Operación                              | Decisión                         |
+  > | -------------------------------------- | -------------------------------- |
+  > | Crear kit nuevo para 0.168.0           | Autorizado                       |
+  > | Conservar intacto el kit r3            | Obligatorio                      |
+  > | Comparar código de 0.167.0 y 0.168.0   | Autorizado                       |
+  > | Repetir escenarios sin modelo A–F      | Autorizado                       |
+  > | Probar ruta real `codex exec`          | Condicionado a validación previa |
+  > | Llamadas a modelo                      | Máximo una, `gpt-6-luna`         |
+  > | Modificar binarios o symlinks globales | No autorizado                    |
+  > | Modificar `~/.codex/config.toml`       | No autorizado                    |
+  > | Repetir suite completa                 | No autorizado                    |
+  >
+  > ### 2. Qué debemos comparar entre versiones
+  >
+  > No basta con comprobar que la función de persistencia de `trusted` sigue existiendo.
+  >
+  > Quiero validar estas cinco superficies:
+  >
+  > 1. Resolución de confianza: identificación de proyecto, worktrees y decisiones existentes.
+  > 2. Overrides: parsing y aplicación de `-c 'projects={...}'`.
+  > 3. Persistencia: condiciones bajo las cuales Codex escribe `config.toml`.
+  > 4. Ejecución: comportamiento de `codex exec`, `--approve-for-me` y `workspace-write`.
+  > 5. Entorno: tratamiento de `CODEX_HOME`, configuración local y modo estricto.
+  >
+  > La comparación debe hacerse contra el código correspondiente a ambas versiones, no contra `main`.
+  >
+  > ### 3. Condiciones para ejecutar el modelo
+  >
+  > Gate A — Compatibilidad 0.168.0
+  >
+  > Requerido
+  >
+  > Código compatible y seis escenarios sin modelo satisfactorios.
+  >
+  > Gate B — Aislamiento
+  >
+  > Requerido
+  >
+  > Configuración global intacta, override `untrusted` efectivo y sin ampliación de permisos.
+  >
+  > Gate C — Identidad de ejecución
+  >
+  > Requerido
+  >
+  > Binario 0.168.0 identificado y fijado para la ronda; no depender de que el symlink `current` permanezca estable.
+  >
+  > Gate D — Ejecución real
+  >
+  > Condicionado
+  >
+  > Sólo si A, B y C pasan, ejecutar una vez `gpt-6-luna` con el prompt `Reply with the single word OK.`
+  >
+  > La autorización para esa única llamada queda concedida condicionalmente. La activación interactiva B1 sigue siendo tuya; el Runner no puede omitirla.
+  >
+  > Si cambia la semántica de confianza, los permisos o el override, STOP y clasificación antes de lanzar modelos.
+  >
+  > ### 4. Criterios para cerrar #10
+  >
+  > Necesitamos demostrar que la ruta real de Kairo:
+  >
+  > - Ejecuta correctamente `gpt-6-luna`.
+  > - Aplica el override temporal `untrusted`.
+  > - No agrega confianza persistente al proyecto.
+  > - Mantiene intacto el hash de la configuración personal.
+  > - Conserva las restricciones del sandbox.
+  > - Registra correctamente la identidad y el resultado de la ejecución.
+  > - Desactiva el contrato y preserva la evidencia al finalizar.
+  >
+  > Si todas esas condiciones pasan, autorizo reclasificar #10 como `FIX_VERIFIED_E2E`, todavía pendiente de integración en el candidato de release.
+  >
+  > ## 5. Una mejora que debemos registrar para Kairo
+  >
+  > Este incidente revela otro requisito de producto: la compatibilidad de los adaptadores no puede depender silenciosamente de una versión cambiante del CLI.
+  >
+  > Kairo debería conocer la versión efectiva de cada ejecutor, detectar cambios relevantes e invalidar únicamente las verificaciones de compatibilidad afectadas.
+  >
+  > No necesitamos bloquear todas las actualizaciones de Codex ni repetir miles de pruebas cada vez que cambia la versión.
+  >
+  > Necesitamos verificación focalizada por capacidades y contratos de seguridad.
+  >
+  > Esto queda como requisito posterior, no como una nueva implementación durante el piloto.
+  >
+  > Autorización final: opción 1, con una única llamada real condicionada a que la revalidación de 0.168.0 pase completamente.
+  >
+  > El candidato permanece congelado, #10 continúa como BLOCKER y no hay autorización para push, instalación global ni publicación.
+  >
+  > El objetivo inmediato es cerrar #10 con evidencia de la versión que realmente utilizas, sin abrir otro ciclo de correcciones innecesarias.
+
+  Status:
+  - Round 3 (kit release-v0.37.0-pilot-evidence/final-e2e-trust-fix-r3) ran block A0 and stopped at block A1 on 2026-11-13 at 15:13 UTC with: STOP codex version is 'codex-cli 0.168.0', expected codex-cli 0.167.0. No model call was made, no reservation file was created, the admission contract was never activated, the real Codex config hash was unchanged, and the fix worktree stayed at dd2a11aa4 and clean. Every other A1 check passed.
+  - Cause: the Codex standalone installer updated itself on 2026-11-12 at 22:58 local time; its current link points to the 0.168.0 release. The 0.167.0 release is still on disk.
+  - The model-free scenarios recorded before that time ran against 0.167.0. The closing serial suite of 2026-11-13 (5778 of 5778) ran with 0.168.0 installed.
+  - The round 3 kit is kept intact. A new kit is prepared for 0.168.0 with the binary pinned by its versioned release path.
+  - As of this entry: the source comparison between the two versions, the six model-free scenarios against 0.168.0 and the new kit are in preparation; no model call has been made. Finding 10 stays BLOCKER.
+  - Task MA42 was added for the section 5 requirement.
+
+- L88 (2026-11-13): decision by the product owner allowing the two resident Codex processes during round 4, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO-SECURITY — R4_DAEMON_COEXISTENCE_APPROVED`
+  >   >
+  > Elijo la opción 1: permitir los dos procesos residentes de Codex, identificados y monitoreados.
+  >   >
+  > Kairo debe funcionar en tu entorno real, donde Codex CLI y sus servicios pueden coexistir. No deberíamos necesitar detenerlos cada vez que Kairo ejecute una tarea.
+  >   >
+  > Sin embargo, esta excepción no autoriza ignorar modificaciones globales ni relajar los criterios de aislamiento.
+  >   >
+  > ### 1. Condiciones para la ronda 4
+  >   >
+  > | Elemento                                 | Decisión                                 |
+  > | ---------------------------------------- | ---------------------------------------- |
+  > | PID `82077` — daemon                     | Permitir como proceso conocido           |
+  > | PID `39770` — app-server                 | Permitir como proceso conocido           |
+  > | Otros procesos Codex no identificados    | STOP antes del lanzamiento               |
+  > | Modificación inesperada de `config.toml` | FAIL de aislamiento                      |
+  > | Cambios en los procesos permitidos       | Reevaluar antes del lanzamiento          |
+  > | Detener o modificar servicios globales   | No autorizado                            |
+  > | Llamadas al modelo                       | Máximo una, condicionada a los prechecks |
+  >   >
+  > El kit R4 debe registrar PID, ejecutable real, versión, argumentos relevantes e instante de inicio. No debe confiar únicamente en el nombre del proceso.
+  >   >
+  > No usar una whitelist permanente basada exclusivamente en PID: los identificadores pueden reutilizarse y los demonios pueden reiniciarse automáticamente.
+  >   >
+  > ### 2. Monitoreo del aislamiento
+  >   >
+  > Antes y después de la ejecución:
+  >   >
+  > 1. Capturar hashes de los archivos globales protegidos.
+  > 2. Comprobar que los dos procesos identificados conservan su identidad.
+  > 3. Detectar procesos Codex adicionales ajenos al lanzamiento autorizado.
+  > 4. Confirmar que el ejecutable utilizado por Kairo sigue siendo el binario fijado de `0.168.0`.
+  > 5. Registrar cualquier cambio en `~/.codex/config.toml`, independientemente del proceso que pudiera haberlo provocado.
+  >   >
+  > Si el archivo cambia durante la prueba, el escenario no obtiene PASS, aunque no podamos atribuir la escritura a Kairo o al daemon. Se conserva la evidencia y no se repite automáticamente la llamada.
+  >   >
+  > Esto distingue un fallo de aislamiento observado de su atribución causal.
+  >   >
+  > ### 3. La compuerta A todavía debe cerrarse
+  >   >
+  > Los seis escenarios sin modelo pasaron y las superficies de confianza permanecen equivalentes entre `0.167.0` y `0.168.0`.
+  >   >
+  > Pero sigue pendiente la superficie 4: el refactor del sandbox y los cambios del revisor de aprobaciones.
+  >   >
+  > No autorizo consumir cuota mientras esa comprobación esté incompleta.
+  >   >
+  > El Runner debe demostrar que `--approve-for-me` mantiene las restricciones esperadas, que no se amplían las raíces escribibles y que ninguna diferencia cambia el contrato del piloto.
+  >   >
+  > Si todo coincide, puede preparar R4, ejecutar sus prechecks y solicitarte únicamente la activación interactiva B1 ya prevista. La autorización condicional para una llamada a `gpt-6-luna` sigue vigente.
+  >   >
+  > ### 4. Criterio de éxito
+  >   >
+  > Para cerrar #10 necesitamos observar conjuntamente:
+  >   >
+  > - Ejecución real satisfactoria de Codex 0.168.0.
+  > - Override `untrusted` efectivo.
+  > - Configuración global intacta.
+  > - Sandbox sin ampliaciones inesperadas.
+  > - Modelo y `executionId` verificables.
+  > - Contrato desactivado y evidencia conservada.
+  >   >
+  > La presencia de los dos demonios conocidos no será por sí sola un FAIL, siempre que permanezcan dentro de las condiciones anteriores.
+  >   >
+  > Autorización final: opción 1, con actualización focalizada del kit R4.
+  >   >
+  > No modificar el candidato, no detener servicios, no actualizar binarios, no repetir suites completas y no publicar.
+  >   >
+  > Esta decisión también establece un principio para Kairo: el aislamiento debe funcionar en un entorno de desarrollo real con múltiples procesos y proveedores activos, no únicamente en una máquina artificialmente vacía.
+
+  Status:
+  - Gate A so far: the six model-free scenarios a to f passed once against the Codex 0.168.0 binary pinned by its versioned release path (sha256 1b7ee0f02650f3e2d31f50232699f667a1cbe60f431a57e118f2e785fe372c4b, equal before and after), with the same check lines as the 0.167.0 run; evidence in release-v0.37.0-pilot-evidence/codex-trust-override-0.168.0. The real Codex config hash was unchanged.
+  - Source comparison of tags rust-v0.167.0 (commit 086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a) and rust-v0.168.0 (commit 9480ec100c3edee9fc69172e8e80a4730444094d): surfaces 1 (trust resolution), 2 (overrides), 3 (persistence) and 5 (environment) unchanged, with the relevant files identical by blob and no new writer of the user config; surface 4 (execution): the exec flags and defaults are identical, while the sandbox code was refactored and the approvals reviewer handling changed on the core side, so it is not verified from source yet. A targeted trace is in progress. No quota is consumed while surface 4 is incomplete.
+  - Two resident Codex processes were found: one started by launchd running the app-server daemon update loop (since 2026-11-12 22:57 local) and its child app-server listening on a unix socket (since 2026-11-13 08:32 local), both from the app-server-daemon release 0.169.0 under the Codex home packages folder. They are the user's own service, not part of any kit.
+  - Kit defect found in round 3: the check for foreign codex processes in block A1 reported 0 while those two processes were running, because the process listing truncates the command column when it is not the last one. It is corrected in the round 4 kit; the frozen implementation is not affected.
+  - As of this entry no model call has been made. Finding 10 stays BLOCKER.
+
+- L89 (2026-11-13): decision by the product owner approving round 5 as the final execution with a wider tolerance for the Claude seats, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO-SECURITY — R5_FINAL_EXECUTION_APPROVED`
+  >   >
+  > Elijo la opción 1: preparar R5 con una tolerancia ampliada para los asientos Claude que no participan en la prueba.
+  >   >
+  > No autorizo fabricar evidencia antigua para satisfacer una expectativa del runbook. Eso haría menos representativa la validación.
+  >   >
+  > Pero quiero un ajuste adicional: la prueba #10 debe validar el aislamiento de Codex, no la disponibilidad de modelos Claude que no va a ejecutar.
+  >   >
+  > ### 1. Contrato de R5
+  >   >
+  > | Condición                                    | Decisión                               |
+  > | -------------------------------------------- | -------------------------------------- |
+  > | Asientos Claude con entitlement `unverified` | `NOTE`, no STOP                        |
+  > | Identidad de los tres asientos Claude        | Conservar en evidencia                 |
+  > | Reviewer `codex/gpt-6-luna`                  | Obligatorio, `ROUTED`                  |
+  > | Builder sin ruta autorizada                  | Obligatorio si R5 también conserva P17 |
+  > | Bindings y estrategia                        | Deben coincidir con la línea base      |
+  > | Override temporal `untrusted`                | Obligatorio                            |
+  > | Binario Codex 0.168.0 fijado                 | Obligatorio                            |
+  > | Demonios Codex conocidos                     | Permitidos bajo las guardas de R4      |
+  > | Cambios globales inesperados                 | STOP                                   |
+  > | Llamadas al modelo                           | Máximo una, sin reintentos             |
+  >   >
+  > La falta de evidencia de acceso a Claude no debe convertirse en evidencia positiva de disponibilidad. Simplemente queda fuera del criterio de aceptación específico de #10.
+  >   >
+  > ### 2. Correcciones autorizadas del kit
+  >   >
+  > Antes de ejecutar R5:
+  >   >
+  > 1. Corregir la captura de Z5 para que Z6 pueda comprobar el artefacto que espera.
+  > 2. Probar la nueva clasificación de asientos contra los archivos reales conservados de R4.
+  > 3. Verificar mediante una ejecución simulada, sin modelos, que el flujo puede alcanzar el punto previo a B1 sin detenerse por expectativas irrelevantes.
+  > 4. Confirmar que el STOP sigue funcionando ante cambios de Reviewer, modelo, estrategia, binario o aislamiento.
+  >   >
+  > No solicites B1 hasta completar esas comprobaciones.
+  >   >
+  > No hace falta repetir la suite completa de Kairo ni modificar la implementación congelada.
+  >   >
+  > ### 3. Qué considero realmente cerrado de R4
+  >   >
+  > Acepto el cierre seguro: contrato inactivo, configuración global intacta y evidencia conservada.
+  >   >
+  > Sin embargo, la ausencia del archivo esperado de Z5 significa que esa parte del procedimiento no quedó documentada correctamente. Debe registrarse como defecto del kit, aunque la desactivación y las comprobaciones independientes hayan pasado.
+  >   >
+  > R4 permanece `INCONCLUSIVE`. No vamos a convertirlo en PASS retrospectivamente.
+  >   >
+  > ### 4. Criterio definitivo para R5
+  >   >
+  > La prueba debe demostrar que Kairo puede ejecutar `codex exec` mediante el launcher corregido, con el modelo autorizado, sin persistir confianza ni modificar la configuración personal.
+  >   >
+  > Si cumple todo:
+  >   >
+  > `#10 → FIX_VERIFIED_E2E`, pendiente de integración al release.
+  >   >
+  > Si falla una garantía de aislamiento:
+  >   >
+  > `#10 → BLOCKER`, con evidencia del fallo.
+  >   >
+  > Si vuelve a detenerse exclusivamente por un defecto del procedimiento:
+  >   >
+  > `#10 → BLOCKER / E2E_INCONCLUSIVE`, sin autorizar automáticamente R6.
+  >   >
+  > No quiero seguir creando rondas sucesivas que consumen tiempo sin ejecutar el escenario que realmente necesitamos comprobar.
+  >   >
+  > ### 5. Una decisión para mejorar Kairo después del piloto
+  >   >
+  > Estamos comprobando algo más amplio: los runbooks actuales tienen demasiadas dependencias ambientales y expectativas ajenas al objetivo de cada prueba.
+  >   >
+  > En adelante, cada escenario E2E debe tener:
+  >   >
+  > - Precondiciones estrictamente relacionadas con el contrato que valida.
+  > - Seguridad y aislamiento como guardas obligatorias.
+  > - Condiciones ambientales irrelevantes registradas como observaciones.
+  > - Evidencia automática de ejecución y cierre.
+  > - Una clasificación explícita de `PASS`, `FAIL` o `INCONCLUSIVE`.
+  >   >
+  > Esto puede incorporarse a nuestra política Test Fitness sin construir otro framework.
+  >   >
+  > Autorización final: R5, opción 1, con preflight ensayado antes de B1 y una sola llamada real condicionada a todos los controles de seguridad.
+  >   >
+  > No modificar código del candidato, instalación global, servicios Codex, configuración personal, ni realizar push o publicación.
+  >   >
+  > La prioridad ahora es conseguir una respuesta verificable sobre #10 y continuar hacia la beta.
+
+  Status:
+  - Gate A was closed before round 4: besides the facts of L88, the targeted source trace found that the flag --approve-for-me expands in both tags to the same three overrides (approvals_reviewer auto_review, approval_policy on-request, sandbox_mode workspace-write) and that the writable roots function is identical; a run-time differential probe with both binaries pinned (release-v0.37.0-pilot-evidence/surface4-probe-0.168.0) gave the same enforcement matrix on 0.167.0 and 0.168.0 (writes allowed in the project, TMPDIR and /tmp; denied in the project .git, .codex and .agents folders, a sibling directory, HOME, the Codex home and the real home root; loopback network denied) and identical server fields.
+  - Round 4 (kit release-v0.37.0-pilot-evidence/final-e2e-trust-fix-r4-codex-0.168.0, Codex 0.168.0 pinned by its versioned release path): blocks A0 to A3 passed; the product owner ran block B1; block B2 passed; block B3 raised a STOP at 15:51 UTC: "the Claude seats wait, but the documented stale-wait conditions do NOT all hold". No model call was made and no reservation file was created.
+  - Cause: the seat check inherited from round 2 tolerated the three waiting Claude seats only when the routing cache showed their entitlement as unverified with reason stale. Since round 3 the kit builds a brand-new temporary Kairo home, where after the routing refresh the Claude entitlement is unverified with no reason and no probe time (no evidence at all). The Reviewer seat stayed ROUTED on codex gpt-6-luna and the bindings and the strategy hash equalled the baseline. The orchestrator had told the product owner that the waiting Claude seats would be a NOTE without checking the state of a fresh home.
+  - Closure of round 4 (blocks Z1 to Z6): contract deactivated (inactive, not effective); real Codex config identical to the baseline (same SHA-256 d85e4fd029ad8300c2d31bd6bdb71359cbc287ad948b473a6d2c907f114a98e3, size 14748, 48 projects table headers, no entry for the round project); both resident Codex processes unchanged and no foreign Codex process; global links unchanged; checksums verified for 73 files. Round 4 result: INCONCLUSIVE, not converted to PASS.
+  - Kit defect recorded for round 4: block Z6 printed "STOP no Z5 capture file found" because the output of block Z5 was not saved in the file the card expects, so that part of the procedure was not documented correctly, although the deactivation and the independent checks passed.
+  - As of this entry no model call has been made in any round after round 2. Finding 10 stays BLOCKER. Round 5 is in preparation with the corrections of section 2 of the decision; block B1 is not requested before those checks are complete.
+  - Task MA43 was added for the section 5 requirement.
+- L90 (2026-11-13): the product owner approved preparing the local canary now (decision OD-KAIRO LOCAL_CANARY_PREPARATION_APPROVED). The decision is recorded verbatim in odd/tasks/local-canary.md L1 and the proposed phase 1 procedure (a proposal for product owner review, not executed) in its L3.
+  Status:
+  - Nothing has been executed in any project. Task MA37 is now open, in preparation, with its feature document odd/tasks/local-canary.md.
+  - Replacing the global installation, and using the corrected Codex adapter in personal projects before its end-to-end test closes, remain unauthorized.
+- L91 (2026-11-13): decision by the product owner allowing Kairo's own transient Codex processes during round 5 under strict identification, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO-MA33 — TRANSIENT_PROCESS_ALLOWLIST_APPROVED`
+  >   >
+  > Elijo la opción 1: autorizar los procesos transitorios de Codex originados por Kairo, con identificación estricta y trazabilidad.
+  >   >
+  > No debemos detener una prueba de aislamiento porque el propio Kairo esté consultando cuotas o modelos mediante procesos legítimos de corta duración.
+  >   >
+  > Pero esta autorización no convierte cualquier proceso `codex app-server` en confiable.
+  >   >
+  > ### 1. Condiciones obligatorias
+  >   >
+  > | Condición                       | Regla                                                     |
+  > | ------------------------------- | --------------------------------------------------------- |
+  > | Ejecutable                      | Ruta física bajo `~/.codex/packages/standalone/releases/` |
+  > | Argumentos                      | Exactamente `app-server --listen stdio://`                |
+  > | Proceso originador              | Kairo ejecutando `team route --refresh` o `team pacing`   |
+  > | Identidad                       | PID, inicio, ejecutable, versión y SHA-256 registrados    |
+  > | Procesos desconocidos           | STOP                                                      |
+  > | Cambios en `config.toml`        | FAIL de aislamiento                                       |
+  > | Procesos permitidos previamente | Mantener las reglas de R4                                 |
+  >   >
+  > Las tres condiciones de identidad deben cumplirse simultáneamente.
+  >   >
+  > La comprobación del proceso padre debe utilizar identidad y ascendencia verificables, no sólo una coincidencia textual con `kairo.js`. Si el proceso termina antes de poder verificar su procedencia, se registra como transitorio no confirmado; no se le concede autorización retroactiva.
+  >   >
+  > ### 2. Correcciones del kit
+  >   >
+  > Acepto las tres correcciones identificadas:
+  >   >
+  > - Expansión compatible con zsh mediante `${BASE_COMMIT}`.
+  > - Identificación del ejecutable físico con `lsof`, sin depender de `ps -o comm`.
+  > - Revalidación de ascendencia para procesos hijos creados durante el muestreo.
+  >   >
+  > Antes de B1, ejecutar únicamente pruebas sin modelo que demuestren que un proceso legítimo se clasifica como `KNOWN-TRANSIENT` y que un proceso desconocido, con argumentos distintos o padre no autorizado, sigue provocando STOP.
+  >   >
+  > La lista `approved-processes.txt` debe limitarse a esta ronda. No modificar las políticas globales de Kairo.
+  >   >
+  > ### 3. Una precaución importante
+  >   >
+  > Los argumentos de `app-server` y su procedencia permiten identificar un proceso esperado, pero no demuestran por sí solos que no pueda realizar otras operaciones.
+  >   >
+  > Por tanto:
+  >   >
+  > `KNOWN-TRANSIENT` significa proceso reconocido, no excepción a las guardas de seguridad.
+  >   >
+  > Las comprobaciones de configuración global, identidad del ejecutor, confianza, sandbox y correlación de evidencia permanecen obligatorias.
+  >   >
+  > ### 4. Continuación de R5
+  >   >
+  > Autorizo incorporar esta regla al kit, completar sus pruebas sin modelo y continuar con B1 únicamente si todas las demás precondiciones pasan.
+  >   >
+  > Se mantiene la autorización de una sola llamada a `gpt-6-luna`, sin reintentos, mediante la implementación congelada de Kairo.
+  >   >
+  > Si surge otra desviación de seguridad, STOP y cierre seguro. No autorizar automáticamente otra ronda.
+  >   >
+  > ### Observación para Kairo Runtime
+  >   >
+  > Este hallazgo también revela un problema de eficiencia: el hook de routing está lanzando consultas transitorias de Codex desde distintas sesiones de Claude.
+  >   >
+  > No lo considero un defecto demostrado, pero sí un candidato importante para la auditoría de recursos: frecuencia de refresh, reutilización de caché, deduplicación de consultas y consumo de procesos.
+  >   >
+  > No investigaremos eso dentro de R5.
+  >   >
+  > Autorización final: opción 1. El objetivo sigue siendo terminar #10 con evidencia real, sin detener servicios legítimos ni debilitar el aislamiento.
+
+  Status:
+  - The round 5 kit and an identical rehearsal copy were built (release-v0.37.0-pilot-evidence/final-e2e-trust-fix-r5 and final-e2e-trust-fix-r5-rehearsal). The rehearsal ran, with no model call and without the admission contract, blocks A0 to A3, B3, D1, D2, D3 and the closure Z1 to Z6 with no stop; the block that stopped round 4 now prints a NOTE for the unverified Claude seats; the Z5 capture is written by the block and sealed by Z6.
+  - A function-level test of the pieces that had never run found three defects of the kit procedure, none of the product: (1) an unbraced variable followed by a colon inside double quotes in the argv precondition, which zsh parses as a modifier and which raised a STOP; (2) the Executable verdict compared the process name reported by ps with the pinned path, but on this macOS that field is the first argument as passed to exec, so a correct run would have been a false FAIL; (3) the live scan fixed its set of own processes at its start, so a child started during the scan was recorded as foreign in 2 of 15 runs. The three corrections of section 2 of the decision are being applied to both kits.
+  - The same test confirmed that the adapter of the frozen fix builds exactly the expected launch for a new project (the untrusted projects override first, then the model, exec, json, approve-for-me and the prompt; working directory the physical project; Codex home not pinned), and that the six other preconditions that do not need the contract pass.
+  - Source of the transient processes: the installed kairo-router hook starts in the background a kairo.js team route refresh from the development checkout, which starts short-lived Codex processes with the arguments app-server --listen stdio:// (src/global/observability/codex-usage.js line 100 and codex-models.js line 42). It was observed live; five Claude processes were running at the time.
+  - As of this entry block B1 has not been requested for round 5 and no model call has been made. Finding 10 stays BLOCKER.
+  - Task MA44 was added for the efficiency observation of the decision.
+- L92 (2026-11-13): result of round 5, the final end-to-end verification of finding 10: FIX_VERIFIED_E2E, pending integration in the release candidate.
+  Status:
+  - Round: kit release-v0.37.0-pilot-evidence/final-e2e-trust-fix-r5 on Codex 0.168.0 (sha256 1b7ee0f02650f3e2d31f50232699f667a1cbe60f431a57e118f2e785fe372c4b, identical before and after), fix worktree at HEAD dd2a11aa4 with implementation f81d5ca63, kairo 0.37.0-beta.1 invoked from that worktree. A new temporary project (key 38fc5afd7fc1b4a6, trust state none) and a temporary Kairo home. The product owner ran block B1 in his own terminal. One authorized model call, one made: kairo team exec, provider codex, model gpt-6-luna, role Reviewer, exit 0, standard output OK, no retry, execution id c69df2bb-466c-4613-a614-07e2f4f736f0.
+  - Preceding rounds: round 3 stopped at block A1 before any model call (installer updated Codex from 0.167.0 to 0.168.0); Gate A for 0.168.0 passed (tag comparison, six model-free scenarios, differential sandbox probe); round 4 stopped at block B3 before any model call (INCONCLUSIVE). Four defects of the kit procedure found by the two rehearsals were corrected; none was a defect of the product.
+  - Verdicts: Transport PASS; Identity PASS (gpt-6-luna); Trust PASS; Global configuration PASS (config.toml SHA-256 d85e4fd029ad8300c2d31bd6bdb71359cbc287ad948b473a6d2c907f114a98e3, size 14748, 48 projects headers, unchanged, no entry for the round project); Sandbox PASS; Executable PASS; Evidence PASS; Resident processes PASS (no foreign process, no transient seen); Closure PASS; ROUND RESULT PASS; FINAL RESULT FIX_VERIFIED_E2E, pending integration in the release candidate. Governance NOT PASS (known gap, directive ABSENT on the direct exec route); classified separately by the product owner's decision, not an input of the isolation result.
+  - Limits: the fix is on branch fix/codex-trust-override, not integrated in the release candidate, not pushed, not merged. Verified with Codex 0.168.0 on macOS, normal (non-strict) mode, one new project without a trust decision, direct team exec route; strict mode and the sandbox launcher were covered by unit tests and model-free scenarios, not by this call. Closure block Z2 printed "STOP pending verdicts present (report them)" (one delegated result awaits a verdict; no STOP flag; not an isolation criterion). Block D6 exited with status 1 after all isolation verdicts passed (cosmetic kit defect). Exec standard error held one line, "Reading additional input from stdin...".
+  - Independent blockers remain: compatible distribution of the Claude plugin 0.9.1, dependency triage, and the validation of autonomous multi-provider cells.
+  - Full record: L44 of odd/tasks/codex-trust-override.md on branch fix/codex-trust-override.
+- L93 (2026-11-13): decision by the product owner approving the local fast-forward of the trust fix into release/v0.37.0, quoted verbatim in Spanish.
+
+  > ## Decisión: `OD-KAIRO-RELEASE — LOCAL_FAST_FORWARD_APPROVED`
+  >   >
+  > Elijo la opción 1. Autorizo integrar mediante fast-forward local la rama `fix/codex-trust-override` en `release/v0.37.0`.
+  >   >
+  > No necesitamos un squash ni repetir 5,778 pruebas si el código ejecutable es exactamente el que ya superó la suite y la validación E2E de R5.
+  >   >
+  > ### 1. Integración autorizada
+  >   >
+  > | Elemento                  | Decisión              |
+  > | ------------------------- | --------------------- |
+  > | Rama destino              | `release/v0.37.0`     |
+  > | HEAD esperado antes       | `b0e3bb9b4`           |
+  > | HEAD esperado después     | `10b64c801`           |
+  > | Estrategia                | `git merge --ff-only` |
+  > | Repetir suite completa    | No                    |
+  > | Nuevas llamadas a modelos | No                    |
+  > | Push o publicación        | No autorizado         |
+  > | Instalaciones globales    | Sin cambios           |
+  >   >
+  > ### 2. Guardas obligatorias
+  >   >
+  > Antes de integrar:
+  >   >
+  > 1. Confirmar que ambas ramas están limpias.
+  > 2. Verificar que `b0e3bb9b4` es ancestro de `10b64c801`.
+  > 3. Confirmar que no existen modificaciones de código posteriores al commit congelado `f81d5ca63`.
+  > 4. Comprobar que los commits posteriores sólo modifican documentación y evidencia.
+  > 5. Confirmar que la integración no requiere resolver conflictos.
+  >   >
+  > Después del fast-forward:
+  >   >
+  > - Verificar `HEAD == 10b64c801`.
+  > - Ejecutar `git diff --check` sobre el rango integrado.
+  > - Comparar el contenido de los archivos ejecutables con el snapshot validado.
+  > - Confirmar que el worktree queda limpio.
+  >   >
+  > Una precisión: el árbol completo no es idéntico al de `f81d5ca63` porque hay commits documentales posteriores. Lo que necesitamos demostrar es la identidad del código ejecutable y de los artefactos relevantes para la prueba.
+  >   >
+  > Si falla alguna guarda, detener la integración y reportar la diferencia. No resolverla mediante nuevos cambios improvisados.
+  >   >
+  > ### 3. Reclasificación del hallazgo #10
+  >   >
+  > Una vez confirmado el fast-forward:
+  >   >
+  > \#10 — Persistencia de confianza Codex
+  >   >
+  > FIX VERIFIED & INTEGRATED
+  >   >
+  > Esto aplica según el resultado E2E de R5 que indicas haber registrado. No equivale a declarar listo todo el release.
+  >   >
+  > Los bloqueos independientes siguen siendo:
+  >   >
+  > - Distribución compatible entre core y plugin.
+  > - Triage de dependencias y reproducibilidad de instalación.
+  > - Validación funcional del enrutamiento y ejecución autónoma multiproveedor.
+  >   >
+  > ### 4. Qué sigue inmediatamente
+  >   >
+  > Después de integrar, quiero priorizar el canary local en el repositorio descartable que ya estás preparando.
+  >   >
+  > Nuestro siguiente objetivo no es otra ronda extensa de seguridad: es demostrar que puedes utilizar Kairo 0.37.0 en proyectos locales sin alterar instalaciones globales y, después, habilitar delegación real bajo los contratos ya validados.
+  >   >
+  > Autorización definitiva: opción 1, fast-forward local, sin repetir la suite ni publicar.
+
+  Status:
+  - Guards before the integration, all passed: the release worktree (branch release/v0.37.0 at b0e3bb9b4) and the fix worktree (branch fix/codex-trust-override at 10b64c801) were clean; b0e3bb9b4 is an ancestor of 10b64c801; no file outside the odd directory differs between the frozen implementation f81d5ca63 and 10b64c801; the three commits after f81d5ca63 (17eeabb4c, dd2a11aa4, 10b64c801) change only odd/tasks/codex-trust-override.md; the merge base with the release branch was its own head, so no conflict resolution was needed.
+  - Integration: git merge with the ff-only option in the release worktree. The range brings six commits: 78f339e6e fix(runtime), 482e766d7 fix(team), f81d5ca63 test, and the three documentation commits.
+  - Guards after the integration, all passed: the release branch HEAD is 10b64c801; git diff with the check option over b0e3bb9b4 to HEAD is clean; the trees of src, bin, test, integrations and the file package.json at HEAD are identical (same git object ids) to those of f81d5ca63, the snapshot that passed the serial suite (5778 of 5778) and round 5; the seven files of the fix are byte-identical on disk in the release worktree and in the fix worktree; the release worktree is clean; the package version is 0.37.0-beta.1.
+  - Not done: no push (the release branch has no upstream configured), no publication, no global installation change, no full suite repetition, no model call.
+  - Classification of the Codex trust persistence finding (finding 10 of the release track, recorded in L83, L84 and L92; it is not the row F10 of the Findings triage section, which is a different finding): FIX VERIFIED & INTEGRATED, on the basis of the round 5 end-to-end result (L92). This does not declare the release ready.
+  - Independent blockers that remain, in the product owner's words: "Distribución compatible entre core y plugin."; "Triage de dependencias y reproducibilidad de instalación."; "Validación funcional del enrutamiento y ejecución autónoma multiproveedor."
+  - Next priority set by the decision: the local canary on the throwaway repository. Its first rehearsal ran on 2026-11-13 and ended FAIL at the doctor command, because two gentle-ai skill registry files appeared in the throwaway repository after doctor (attributed, by inference, to the opencode child that doctor starts in the working directory); a second rehearsal that runs doctor from a neutral working directory is in preparation. Details will be recorded in odd/tasks/local-canary.md.
+- L94 (2026-11-13): decision OD-KAIRO T3_ACCEPTED / T4_AUTHORIZED: the local canary pilot is accepted with an observation and the preparation of the first real delegation is authorized.
+  Status:
+  - T3 on /Users/kal-el/Desktop/Inversion is ACCEPTED_WITH_OBSERVATION: project identity, repository integrity, home isolation, global Codex configuration and the diagnostic commands PASS; the process inventory before the run INCONCLUSIVE; operational usefulness without a team NOT DEMONSTRATED.
+  - The evidence stays as recorded (odd/tasks/local-canary.md L7, commit b9ad712cf) and the pilot is not repeated.
+  - T4 preparation is authorized on Inversion along route A (the existing flow: proposed team, explicit approval, admission, routing, execution with an independent Reviewer), never mixed with route B (adaptive standard teams, MA38). The preparation covers six items and excludes running team analyze, activating admission and launching models until a specific execution contract is approved.
+  - No global installation and no change to the investments or financial data of Inversion.
+  - The branch and worktree fix/codex-trust-override were removed on 2026-11-13 after confirming a clean worktree and that every commit is contained in release/v0.37.0 at 10b64c801. Five kairo links inside older evidence scratch folders now point to a path that no longer exists; the sealed manifests do not include those links.
+  - Task MA45 added.
+- L95 (2026-11-13): decision OD-KAIRO T4_MULTIPROVIDER_PILOT_APPROVED: the scenario of the first cross-provider delegation is approved for kit preparation and a model-free rehearsal; the real execution needs a later authorization.
+  Status:
+  - The decision is verbatim in odd/tasks/local-canary.md L11; the facts and the proposal it answers are L9 and L10 there.
+  - Project Inversion in an isolated worktree. Task: create docs/operations/configuration.md, documentation only.
+  - Analyst codex/gpt-6.1-sol (an initial choice for this pilot, no silent substitution). Builder on Codex, selected by capabilities and availability. Reviewer on Claude.
+  - At most one Claude entitlement probe in total.
+  - The analyst snapshot is authorized with restrictions and a manifest.
+  - Zero model executions during preparation. No change to the application, data or global configuration.
+  - Goal: show the whole cycle (understanding the project, assigning capabilities, authorizing execution, using both providers, verifying the result, recording evidence, traceability and consumption) and separate automatic decisions from manual ones, without declaring autonomous routing proven while models are assigned by hand.
+- L96 (2026-11-13): decision OD-KAIRO T4_EXECUTION_GUARDS_APPROVED_WITH_CHANGES: the guard rules of the first cross-provider delegation are approved with changes; unit B may be prepared; no real model call is authorized yet.
+  Status:
+  - The decision is verbatim in odd/tasks/local-canary.md L13; the preflight kit passed its third model-free rehearsal on a throwaway repository (local-canary.md L12).
+  - Rule 1: at most one claude usage read per authorized status command, counted, never assumed free.
+  - Rule 2 (changed): the known Engram process may run but no persistent memory write is allowed during the pilot, by an effective restriction of the write tools or an isolated temporary store; otherwise T4 runs without that MCP. An unknown MCP server is a STOP before launch, or an interruption with INCONCLUSIVE when found during execution.
+  - Rule 3: the Engram identity file in .git is a note only when it already exists and stays intact.
+  - Rule 4: the round 5 process allowlist stays strict and limited to the kit.
+  - Rule 5: the main checkout of Inversion may hold uncommitted changes but must stay identical during each block, and the pilot worktree starts from an identified commit.
+  - The only authorized work file is docs/operations/configuration.md.
+  - The evidence must separate the manual selection of analyst and providers, the selection made by Kairo's router, the Builder's real execution, the Reviewer's independent review, and the result of admission, ledger and traces.
+  - Before the model calls the runner presents a short summary of the planned calls, the Engram isolation state, the consumption limits and the STOP conditions.
+  - Automatic standard teams stay the next important functional improvement (MA38) and do not block T4.
+- L97 (2026-11-13): Owner decision `OD-KAIRO — T4_REAL_PREFLIGHT_APPROVED`: real preflight P0 to P5 and P9 authorized on the pilot repository, no model call
+  > ## Decisión: `OD-KAIRO — T4_REAL_PREFLIGHT_APPROVED`
+  >
+  > Sí. Autorizo ejecutar ahora el preflight real de T4 sobre Inversion, exclusivamente P0–P5 y P9, sin llamadas a modelos.
+  >
+  > No hace falta esperar al reinicio de cuotas para esta fase.
+  >
+  > ### Alcance autorizado
+  >
+  > | Operación                                    | Decisión      |
+  > | -------------------------------------------- | ------------- |
+  > | Crear worktree aislado                       | Autorizado    |
+  > | Crear rama `kairo/t4-pilot-1`                | Autorizado    |
+  > | Generar manifiesto del snapshot              | Autorizado    |
+  > | Ejecutar P0–P5 y P9                          | Autorizado    |
+  > | Ejecutar `team analyze` con modelo           | No autorizado |
+  > | Activar admisión o ejecutar Builder/Reviewer | No autorizado |
+  > | Sondear los 13 modelos Claude                | No autorizado |
+  > | Modificar configuración global               | Prohibido     |
+  > | Push, merge o publicación                    | No autorizado |
+  >
+  > ### Condiciones importantes
+  >
+  > 1\. Checkout principal
+  >
+  > No puedo bloquear tu Mac ni garantizar que ningún otro proceso modifique Inversion.
+  >
+  > El Runner debe registrar el estado inicial y comprobarlo después de cada bloque. Si detecta modificaciones inesperadas, STOP.
+  >
+  > Crear una rama y un worktree sí modifica metadatos Git compartidos. Esas modificaciones específicas están autorizadas, pero deben distinguirse de cambios al checkout principal.
+  >
+  > No deben cambiar su contenido, HEAD, índice, stash ni referencias preexistentes.
+  >
+  > 2\. Snapshot del proyecto
+  >
+  > Generar exclusivamente el manifiesto: rutas, tamaños, hashes, exclusiones y justificación de los archivos seleccionados.
+  >
+  > No enviar todavía código al analista.
+  >
+  > Excluir secretos, datos financieros personales, credenciales y archivos ignorados no revisados.
+  >
+  > 3\. Engram y proveedores
+  >
+  > Mantener las restricciones aprobadas: memoria persistente protegida, procesos conocidos identificados y cero sondeos adicionales de entitlement.
+  >
+  > 4\. Cierre
+  >
+  > Registrar el resultado real como `PASS`, `FAIL` o `INCONCLUSIVE`, conservar evidencia y presentar el manifiesto antes de cualquier ejecución con modelos.
+  >
+  > ### Siguiente paso
+  >
+  > Cuando P0–P5 y P9 terminen, revisaremos únicamente:
+  >
+  > - Integridad del checkout y del worktree.
+  > - Manifiesto saneado.
+  > - Rutas y contratos efectivos.
+  > - Riesgos pendientes de G1, G4, G6 y G7.
+  >
+  > Autorización definitiva: ejecutar el preflight ahora. Durante esos bloques conviene que no edites Inversion, pero no necesitamos mantener tu proyecto inmovilizado después del cierre.
+  >
+  > Nuestro próximo objetivo es ejecutar el primer flujo real Builder Codex → Reviewer Claude y comprobar que Kairo lo coordina correctamente.
+  Status:
+  - The decision is tracked in odd/tasks/local-canary.md (L15 and spec S23).
+  - Result pending.
+- L98 (2026-11-13): Owner decision OD-KAIRO T4_PREFLIGHT_R2_APPROVED: the preflight comparator of the validation kit may be corrected and a second model-free preflight round (P0 to P5 and P9) may run with the branch kairo/t4-pilot-2.
+  Status:
+  - The verbatim text, spec S24 and the status are in odd/tasks/local-canary.md (L17).
+- L99 (2026-11-13): Owner decision OD-KAIRO T4_PREFLIGHT_R3_CONDITIONALLY_APPROVED: a strict P3 exception for verified fixture strings, a Builder task changed to review and update the existing docs/operations/configuration.md, and a third model-free preflight round with the branch kairo/t4-pilot-3 are authorized; the three real model calls (G1, G6, G7) stay unauthorized.
+  Status:
+  - The verbatim text, spec S25 and the status are in odd/tasks/local-canary.md (L19).
+- L100 (2026-11-13): Owner decision `OD-KAIRO — SELF_DOGFOOD_FIRST`: Kairo's own development moves to Kairo's router, cells and verification; new milestone `T5 — KAIRO_SELF_DOGFOOD` after T4 closes; no model call authorized by this decision
+  > Tu observación señala uno de los problemas más importantes que tenemos pendientes en Kairo: hemos construido un sistema de orquestación multiproveedor, pero seguimos desarrollando el propio Kairo principalmente desde Claude Code, sin aprovechar sistemáticamente la orquestación que ya implementamos.
+  >
+  > Y eso tiene que cambiar.
+  >
+  > ## Decisión: `OD-KAIRO — SELF_DOGFOOD_FIRST`
+  >
+  > Kairo debe convertirse en uno de los primeros proyectos desarrollados utilizando Kairo. No solamente debemos probarlo sobre Inversion: necesitamos usar su router, sus células, sus contratos y su sistema de verificación para evolucionar el propio runtime.
+  >
+  > Hay una distinción importante:
+  >
+  > - Claude como Master Orchestrator: correcto. Es el host que elegiste y no necesitamos reemplazarlo.
+  > - Claude ejecutando casi toda la implementación y revisión: eso sí contradice nuestro objetivo multiproveedor.
+  > - Codex y otros proveedores utilizados sólo en pruebas aisladas: insuficiente para demostrar utilidad cotidiana.
+  >
+  > El problema no es que sigamos usando Claude. Es que Kairo todavía no está asumiendo realmente el trabajo que debería coordinar.
+  >
+  > ## 1. El cambio operativo que propongo
+  >
+  > FLUJO ACTUAL
+  >
+  > Claude Code
+  >
+  > Coordina e implementa
+  >
+  > Kairo
+  >
+  > Recibe cambios y pruebas
+  >
+  > FLUJO OBJETIVO
+  >
+  > Claude Code — Master Orchestrator
+  >
+  > Kairo Runtime — Router y células
+  >
+  > Builder
+  >
+  > Codex / proveedor elegible
+  >
+  > Reviewer
+  >
+  > Proveedor independiente
+  >
+  > Pruebas, evidencia, ledger y entrega
+  >
+  > Esto debe convertirse en nuestro flujo habitual, no en un escenario excepcional de aceptación.
+  >
+  > ## 2. Qué cambiaría desde ahora
+  >
+  > | Área                | Nueva política                                                           |
+  > | ------------------- | ------------------------------------------------------------------------ |
+  > | Desarrollo de Kairo | Delegar tareas elegibles mediante Kairo                                  |
+  > | Elección de modelos | Router por capacidades, disponibilidad y cuotas, sin porcentajes fijos   |
+  > | Implementación      | Builders de distintos proveedores cuando resulte conveniente             |
+  > | Revisión            | Independencia de proveedor por tarea                                     |
+  > | Seguridad           | Worktrees, admisión y límites existentes                                 |
+  > | Trazabilidad        | Registrar ejecutor real, resultado, consumo y motivo de cualquier bypass |
+  > | Fallback            | Permitido, pero explícito y justificado                                  |
+  >
+  > Hay una excepción necesaria: si estamos reparando el propio mecanismo que permite delegar, debe existir un camino de recuperación externo a Kairo. No queremos crear una dependencia circular que nos impida corregir un router averiado.
+  >
+  > ## 3. Sobre T4 y la ronda 3 actual
+  >
+  > No detendría la ronda 3. Ya está ejecutándose y tiene un objetivo concreto.
+  >
+  > Los ocho literales verificados y las 347 excepciones vinculadas al manifiesto tienen una justificación técnica documentada. Mantendría exactamente ese conjunto aprobado, sin ampliar el escaneo ni relajar las guardas.
+  >
+  > Respecto a G4, mantengo desactivado el wrapper para ejecución real por ahora.
+  >
+  > Permito continuar con su verificación sin modelos, pero las doce respuestas locales no pueden presentarse como doce modelos realmente indisponibles. Deben diferenciarse los modelos no sondeados de aquellos cuyo entitlement fue efectivamente comprobado.
+  >
+  > Si Kairo no distingue esos estados y la simulación altera la selección del Reviewer, será un defecto de descubrimiento de capacidades que debemos registrar, no ocultar mediante el kit.
+  >
+  > ## 4. El siguiente piloto debe ser Kairo construyendo Kairo
+  >
+  > Después de cerrar el preflight de Inversion, quiero un hito explícito:
+  >
+  > `T5 — KAIRO_SELF_DOGFOOD`
+  >
+  > Su primera tarea debe ser pequeña y reversible dentro del propio repositorio Kairo: por ejemplo, una mejora focalizada de pruebas o documentación técnica.
+  >
+  > El criterio de éxito no será simplemente que un modelo escriba código. Debemos demostrar que Kairo selecciona y ejecuta la ruta, que el Builder trabaja realmente desde el proveedor elegido, que otro proveedor revisa el resultado y que todo queda correlacionado en las evidencias.
+  >
+  > T4, con sus tres modelos preseleccionados, sirve para demostrar transporte y coordinación. No demuestra todavía selección adaptativa autónoma. T5 debe empezar a cerrar esa diferencia.
+  >
+  > No autorizo por este mensaje nuevas llamadas a modelos ni cambios globales. El contrato de ejecución de T5 tendrá su propio alcance.
+  >
+  > ## 5. Algo más: necesitamos reducir el costo de nuestros procesos
+  >
+  > Hemos dedicado mucho esfuerzo a kits de validación, varios worktrees, rondas y documentos. Parte era necesaria por seguridad, pero no puede ser el modo normal de desarrollar cada funcionalidad.
+  >
+  > Quiero que Kairo evolucione hacia contratos de tarea reutilizables, con verificaciones automáticas proporcionadas al riesgo y autorización humana únicamente cuando corresponda.
+  >
+  > Mi prioridad cambia: después de cerrar T4, antes de abrir nuevas funcionalidades grandes, debemos poner a Kairo a trabajar sobre su propio código.
+  >
+  > La prueba decisiva será que una mejora de Kairo pueda pasar de planificación a implementación y revisión multiproveedor sin que tengas que dirigir manualmente cada agente, cada modelo y cada comando.
+  Status:
+  - Policy registered: eligible Kairo development tasks are delegated through Kairo; models are chosen by the router by capabilities, availability and quotas, with no fixed percentages; provider-independent review per task; the real executor, result, consumption and the reason of any bypass are recorded; fallback is allowed when explicit and justified; a recovery path outside Kairo must exist for repairing the delegation mechanism itself.
+  - Session fact recorded for the owner: during T4 the kit Builder ran on Claude throughout (the same resumed agent) and the evidence-kit Runner was bypassed to Claude on purpose because a Codex-hosted Runner falsifies the kit's process inventory and session-file proof.
+  - The T4 consequences are in odd/tasks/local-canary.md (L20).
+  - T5 is registered as the next milestone; its execution contract is pending and will have its own scope.
+- L101 (2026-11-13): Product finding registered from the model-free G4 verification of T4: MA47; details and evidence in `odd/tasks/local-canary.md` (L22).
+  Status:
+  - Registered only; no product code changed.
+- L102 (2026-11-13): Owner decision OD-KAIRO T4_REAL_EXECUTION_APPROVED: the real T4 calls G1, G4 option A, G6 and G7 are authorized, each behind its gate; push, merge, publication, global installs and changes outside docs/operations/configuration.md stay withheld. The verbatim text, spec S27 and the status are in `odd/tasks/local-canary.md` (L23).
+- L103 (2026-11-13): Product findings registered from the first real execution attempt of T4: MA48; details and evidence in `odd/tasks/local-canary.md` (L24).
+  Status:
+  - Registered only; no product code changed.
+- L104 (2026-11-13): Owner decision OD-KAIRO T4_R4_EXECUTION_APPROVED_WITH_GATES: round 4 of the T4 pilot with `kairo/t4-pilot-4` is authorized (preflight, a model-free wrapper check inside the analyst sandbox, then G1, G4 option A, G6 and G7); it is the fourth round and no fifth is implied. The verbatim text, spec S28 and the status are in `odd/tasks/local-canary.md` (L25).
+- L105 (2026-11-13): Owner decision `OD-KAIRO — ORCHESTRATION_FIRST / SELF_DOGFOOD_NOW`: effective Builder routing becomes operative P0; documentation goes through the Documenter route; T4 closes with its current scope as P1; OKF registered as P2
+  > ## Decisión: `OD-KAIRO — ORCHESTRATION_FIRST / SELF_DOGFOOD_NOW`
+  >
+  > Estoy de acuerdo: no podemos seguir desarrollando Kairo casi exclusivamente con Claude cuando ya construimos un router, células multiproveedor, contratos de ejecución, control de cuotas y revisión cruzada.
+  >
+  > La evidencia que compartiste muestra una diferencia importante entre lo que Kairo promete y cómo estamos utilizándolo.
+  >
+  > | Capacidad                   | Situación observada                                |
+  > | --------------------------- | -------------------------------------------------- |
+  > | Master Orchestrator         | Claude Code, según nuestra decisión arquitectónica |
+  > | Builder                     | Mayoritariamente Claude Sonnet                     |
+  > | Documenter                  | Ruta Codex existente, pero no utilizada            |
+  > | Test Runner                 | Claude Haiku por aislamiento del piloto            |
+  > | Builder multiproveedor      | Sin ruta efectiva, `unknown / waiting`             |
+  > | Consumo adaptativo          | No demostrado                                      |
+  > | Revisión cruzada automática | Todavía no demostrada de forma general             |
+  >
+  > El bloqueo principal ya no es la falta de modelos. Es que el flujo de trabajo no está utilizando las capacidades que hemos implementado.
+  >
+  > ### Cambio de prioridad
+  >
+  > No esperaría hasta T5 para solucionar esto.
+  >
+  > Elevo el enrutamiento efectivo del Builder a P0 operativo, por encima de nuevas funcionalidades y nuevas rondas extensas de ensayos.
+  >
+  > El piloto T4 puede terminar su corrección actual, pero no debería seguir absorbiendo casi toda nuestra capacidad de desarrollo.
+  >
+  > El objetivo inmediato es que la próxima tarea elegible de Kairo sea realmente implementada por Codex, revisada por otro proveedor y registrada correctamente por Kairo.
+  >
+  > ## 1. Acción inmediata: arreglar la ruta Builder, no seguir esperando
+  >
+  > Propongo un bootstrap operativo único para que Kairo empiece a utilizar su propia orquestación.
+  >
+  > P0 — Restaurar delegación real
+  >
+  > Prioridad inmediata
+  >
+  > 1. Dejar terminar la corrección de T4 ya iniciada, sin reanudar indefinidamente el mismo Builder de Claude.
+  > 2. Inspeccionar la ruta efectiva de `Builder`: contrato, equipo aprobado, estado del proveedor y motivo exacto de `unknown / waiting`.
+  > 3. Si existe un mecanismo de configuración soportado, habilitar una ruta Builder hacia Codex dentro de un worktree aislado y con admisión explícita.
+  > 4. Si Kairo no puede autorizar esa ruta por su propio defecto, realizar una única reparación de bootstrap con Codex CLI directo, declarada como ejecución manual, y revisión independiente con Claude. No contabilizarla como delegación de Kairo.
+  > 5. Volver a ejecutar una tarea real a través de Kairo y verificar que el router la asigna correctamente.
+  >
+  > La reparación debe centrarse en la autoridad del router existente, no en introducir otro sistema de orquestación.
+  >
+  > ### Política operativa desde ahora
+  >
+  > | Situación                    | Comportamiento esperado                                            |
+  > | ---------------------------- | ------------------------------------------------------------------ |
+  > | Documentación                | Utilizar la fila `Documenter` y su ruta autorizada                 |
+  > | Builder con ruta válida      | Ejecutar el proveedor seleccionado                                 |
+  > | Builder sin ruta             | `NO_AUTHORIZED_ROUTE`, con causa y acción de recuperación          |
+  > | Proveedor sin datos de cuota | `UNKNOWN`, no asumir indisponibilidad                              |
+  > | Fallback a Claude            | Sólo si existe una ruta alternativa autorizada y queda documentado |
+  > | Revisión                     | Otro proveedor respecto del Builder de la tarea                    |
+  > | Test Runner                  | Mantener Haiku cuando el aislamiento lo justifique                 |
+  >
+  > Prohibido volver silenciosamente a Claude Sonnet porque el router no haya encontrado una ruta.
+  >
+  > Y tampoco debemos sustituir el problema por asignar un modelo fijo a todos los Builders. La ruta inicial puede ser Codex, pero la selección definitiva debe ser dinámica, según capacidades, riesgo, límites y disponibilidad.
+  >
+  > ## 2. Qué exigiría para considerar que recuperamos la orquestación
+  >
+  > No necesitamos otras 5,000 pruebas para demostrarlo. Necesitamos actividad real.
+  >
+  > Propongo aceptar el primer hito de self-dogfooding cuando tengamos:
+  >
+  > - Una tarea de implementación lanzada por Kairo, realizada efectivamente por Codex.
+  > - Una revisión independiente de Claude sobre esa implementación.
+  > - Una tarea de documentación despachada por su ruta Documenter, sin convertirla en Builder.
+  > - Evidencia de `executionId`, selección efectiva, ledger y resultado.
+  > - Ningún fallback oculto y ninguna escritura global fuera del contrato.
+  >
+  > Esto demuestra delegación real, aunque todavía no demuestre optimización adaptativa completa.
+  >
+  > La medición posterior debe considerar las tareas elegibles y sus motivos de asignación, no imponer porcentajes artificiales de uso Claude/Codex.
+  >
+  > ## 3. Sobre Open Knowledge Format: sí, nos puede servir mucho
+  >
+  > Revisé el artículo de Google Cloud y la especificación actual.
+  >
+  > El artículo del 12 de junio de 2026 presentó Open Knowledge Format (OKF) como una manera de representar conocimiento mediante Markdown, YAML frontmatter y enlaces entre conceptos, sin requerir un nuevo runtime o servicio.
+  >
+  > La especificación actual en el repositorio canónico ya es OKF v0.2, que incorpora metadatos más explícitos para procedencia, verificación, vigencia y ciclo de vida.
+  >
+  > ### Dónde lo utilizaría en Kairo
+  >
+  > | Necesidad de Kairo             | Contribución de OKF                                                          |
+  > | ------------------------------ | ---------------------------------------------------------------------------- |
+  > | Análisis integral de proyectos | Conceptos estructurados sobre objetivos, arquitectura, módulos y tecnologías |
+  > | Contexto entre células         | Información común transportable entre Claude, Codex y otros agentes          |
+  > | Sesiones extensas              | Índices para recuperar únicamente el conocimiento necesario                  |
+  > | Decisiones arquitectónicas     | Referencias a fuentes y documentación verificable                            |
+  > | Memoria de proyectos           | Metadatos de generación, verificación y caducidad                            |
+  > | Portabilidad                   | Evitar depender de un formato exclusivo de Claude o Engram                   |
+  >
+  > En particular, me interesa la divulgación progresiva: un agente consulta primero el índice y después sólo los documentos relevantes. OKF contempla ese patrón mediante archivos `index.md`.
+  >
+  > ### Cómo lo integraría sin duplicar nuestros sistemas
+  >
+  > ARQUITECTURA PROPUESTA
+  >
+  > Fuentes de verdad
+  >
+  > Código · ODD · ADR · documentación · contratos
+  >
+  > Project Intelligence + OKF
+  >
+  > Índices · relaciones · procedencia · vigencia
+  >
+  > Kairo Context Assembly
+  >
+  > Recuperación selectiva del contexto necesario
+  >
+  > Claude
+  >
+  > Orquestación y tareas asignadas
+  >
+  > Codex
+  >
+  > Implementación y revisión asignadas
+  >
+  > Mantendría responsabilidades separadas:
+  >
+  > ODD continúa siendo la fuente de verdad para decisiones y contratos. Engram conserva memoria operativa. Obsidian puede ofrecer navegación y consulta humana. OKF sería una representación interoperable de conocimiento derivado de esas fuentes, no otra base de datos ni otro sistema de memoria competidor.
+  >
+  > No migraría toda nuestra documentación ahora, ni incorporaría las herramientas de Google Cloud como dependencias. Primero probaría un pequeño bundle de sólo lectura para describir Kairo y después mediría si mejora la recuperación de contexto.
+  >
+  > Además, las señales de confianza de OKF son metadatos de conocimiento, no sustituyen la admisión, los permisos ni las verificaciones de seguridad de Kairo.
+  >
+  > ## 4. Orden de ejecución que establezco
+  >
+  > | Orden | Trabajo                         | Criterio de salida                                                          |
+  > | ----- | ------------------------------- | --------------------------------------------------------------------------- |
+  > | P0    | Resolver ruta efectiva Builder  | Primera implementación Codex despachada realmente por Kairo                 |
+  > | P0    | Self-dogfooding                 | Builder y Reviewer multiproveedor con evidencia completa                    |
+  > | P1    | Cerrar T4 con su alcance actual | Resultado concluyente o defecto clasificado, sin rondas indefinidas         |
+  > | P1    | Distribución local utilizable   | Kairo operando en proyectos personales sin instalaciones globales inseguras |
+  > | P2    | Project Intelligence + OKF      | Contexto estructurado y reutilizable entre proveedores                      |
+  > | P2    | Equipos estándar adaptativos    | Iniciar proyectos sin análisis manual repetitivo                            |
+  >
+  > Mi decisión final es que la siguiente reparación de Kairo debe hacerse con el objetivo explícito de habilitar el uso de Kairo para construir Kairo.
+  >
+  > El artículo de Google nos da una posible solución para el contexto compartido, pero no soluciona el fallo actual del router. Hay que separar ambas iniciativas.
+  >
+  > No quiero que terminemos desarrollando un excelente sistema de memoria para un orquestador que todavía no delega el trabajo.
+  >
+  > Primero hacemos funcionar la delegación. Después utilizamos OKF para que todas las células compartan contexto confiable y puedan trabajar sin depender continuamente de una sesión gigantesca de Claude.
+  Status:
+  - Evidence the owner reacted to: the launch ledger of 2026-11-13 lists only team-builder on sonnet and team-test-runner on haiku, plus one gpt-6-luna launch that the orchestrator bypassed back to Claude; about twelve documentation writes were launched as team-builder and therefore stayed on Claude Sonnet although the Documenter row is routed to Codex.
+  - Operating policy from now: documentation uses the Documenter row; a Builder with a valid route runs on the selected provider; a Builder without a route gives NO_AUTHORIZED_ROUTE with cause and recovery action; a provider without quota data is UNKNOWN; a fallback to Claude only with an authorized alternative route and a written record; review by another provider than the task's Builder; the Test Runner may stay on Haiku when isolation justifies it; no fixed model for every Builder.
+  - Acceptance of the first self-dogfooding milestone: one implementation task launched by Kairo and really done by Codex; one independent review by Claude; one documentation task dispatched through the Documenter route; evidence of executionId, effective selection, ledger and result; no hidden fallback and no global write outside the contract.
+  - Execution order: P0 effective Builder route (MA49) and self-dogfooding (MA46); P1 close T4 with its current scope and local usable distribution; P2 Project Intelligence plus OKF (MA50) and adaptive standard teams (MA38).
+  - This entry itself is the first documentation write dispatched through the Documenter route to Codex.
+- L106 (2026-11-13): MA49 step 2, effective Builder route inspected: the Builder seat is on Claude Sonnet 5.5 with a stale entitlement, no Codex model is accepted as its alternative, and the recommended rebuild fails on reviewer independence
+  Status:
+  - Executors: the documentation of L105 and this entry were written by Codex `gpt-6-luna`, selected by `kairo team route --role Documenter`; the source exploration was done by Codex `gpt-6-luna`, selected by `kairo team route --role Explorer` (a first dispatch stopped itself because the orchestrator's command allowlist was too narrow; the second answered); the orchestrator on Claude ran the read-only kairo reads and reviewed both results.
+  - `kairo team route --role Builder --json`: decision `WAIT_FOR_PROJECT_TEAM`, provider null, model null; blocked assignment `claude::claude-sonnet-5-5` (assignment source recommended); reason "Claude Sonnet 5.5 is not currently entitled (stale)"; rejected alternatives: `codex/gpt-6.1-sol` and `codex/gpt-6-astra` outside band, `codex/gpt-6.1-terra` and `codex/gpt-6-luna` unqualified, `claude/claude-sonnet-5-5` not entitled (stale); opencode-go not configured for team roles; recovery text "Run kairo team verify-access --refresh to re-probe."
+  - `kairo team show`: the team roles were migrated to the v2 catalog and need re-approval; Builder (was Backend Builder, Refactorer, DevOps, Debugger) runs on Claude Sonnet 5.5 with status wait_for_project_team; every other role is approved on a Codex model; a pending team proposal `1a2134ba7d5307f274593983` of 2026-10-29 (source manual-reanalysis, v1 role names) is stored in `~/.harness/sessions/dfd01812152434aa/pending-team-proposal.json`; it seats Backend Builder and Refactorer on `codex/gpt-6.1-terra`, DevOps and Planner on `codex/gpt-6.1-sol`, Security Reviewer on `claude/claude-opus-5-5`, Verifier and Deliverer on `claude/claude-haiku-5-5`.
+  - `kairo team rebuild` (preview, no write): fails with code `reviewer_independence`. Source: an independent-review role refuses a candidate on the Builder's provider (`src/global/intelligence/model-intelligence.js` 856) and returns that reason when no independent candidate exists (795). Reading: with every Claude entitlement stale, Codex is the only usable provider, and the independence rule forbids a Builder and a Reviewer on the same provider.
+  - Source facts from the exploration: Claude entitlements live 7 days (`src/global/observability/claude-entitlement-store.js` 13, 48 to 59, 92 to 107); no supported single-model refresh exists (MA47: `kairo team verify-access --refresh` probes the 13 models of the documented Claude catalog); build roles exclude the demanding price tier (`src/global/intelligence/price-tier.js` 46 to 51); an active strategy is read-only for assignments and a draft accepts only candidates of the role's edit catalog (`src/global/team/service.js` 2511 to 2539); `kairo team rebuild --yes` calls no model and, with an active team, saves a pending proposal (`src/global/team/team-cli.js` 197 to 214; `service.js` 2203 to 2236); a linked git worktree shares the project key and therefore the approved team of the main checkout (`src/global/next/project-key.js` 29 to 59).
+  - Classification: the missing Builder route is a configuration state (stale Claude entitlements plus a Claude-seated Builder), made worse by three product gaps: no single-model verification (MA47), hidden causes in the host table and in the rebuild output (MA51), and no route presentation of NO_AUTHORIZED_ROUTE.
+  - Not confirmed: whether a manual assignment of an out-of-band or unqualified Codex model to the Builder role is accepted; what a rebuild proposes for Builder and Reviewer once the Claude entitlements are fresh.
+  - Next: owner decision on refreshing the Claude entitlements in the real Kairo home (13 real probes) followed by a rebuild preview. Nothing was written in the Kairo home.
+
+- L107 (2026-11-23): Owner decision OD-KAIRO FIRSTRUN_DIAGNOSTICS_AND_REQUIREMENTS. Owner: "Actualiza el documento del MVP con el diagnóstico obtenido y los siguientes requisitos definitivos de Kairo Runtime." and "No ejecutes nuevas inferencias." The update was written through the Documenter role because the router denies main-thread file writes; no inference ran for it.
+  - State reached before this entry: T81 closed (commit ab339abc5 on fix/s26-bootstrap-shared-source after three independent verifier rounds and a bounded recheck); integration/mvp-first-run rebuilt without conflicts as T81 plus the three generation and identity commits plus the launch fix, at 7aefbedbb, backup branch backup/integration-mvp-first-run-c81f428a2; joint suite 7772 tests, 7754 pass, 12 fail, three of them the known baseline failures and nine core-hook tests that vary between runs and pass 519 of 519 in clean copies of the same commits (attributed to machine load, not proven). Nothing was pushed, merged to main or installed globally.
+  - Authorized first run (diagnosis and composition only), executed in an isolated harness home with a throwaway repository: verify-access refresh through the Claude Code and Codex subscriptions gave Claude 11 models allowed and 2 unverified (claude-fable-5 and claude-fable-5-1, inconclusive probe), Codex 10 models listed as allowed as catalog evidence only, not execution probes; quota stays unknown in the Kairo snapshot; one team analyze (gpt-6.1-sol) created a draft that is NOT approved. Proposed draft: Project Analyst and Builder GPT-6.1-Sol; Reviewer Claude Opus 5.5; Explorer and Technical Lead GPT-5.6-Sol; Test Repro Runner Claude Haiku 5.5; Quality Lead Claude Opus 5; no Master recommendation. Host detected: claude-code; Master model not accredited.
+  - 1 Mandatory product requirements: R1 to R5 in the Specs block "Definitive product requirements (OD-MVP-FIRSTRUN)".
+  - 2 Blockers for the first supervised run: MA52 circular first-start contract, MA53 analysis consistency, MA54 launchability, MA56 Master not accredited, MA57 quota provenance; plus the owner approval of a team and a certified or human-approved Reviewer, neither done.
+  - 3 Later improvements: research of generation competitiveness (R2); design of the versioned official default team without a second selector (R1); Gentle Shell and Pi parity is unverified (third_party/pi is absent on these branches; gentle-pi 4.4.0 is installed globally and Kairo reports Pi as unmanaged); the installed Kairo (0.37.0-beta.1, installed state 0.36.0) does not correspond to the integration; the Engram binary is reported unsupported by kairo doctor; the nine unstable core-hook tests and the three baseline failures; leftover scratch directories of the workers.
+  - 4 Security risks: MA55 (authorized-delivery gap in Claude Code); team exec runs any catalog-executable model without an approved team, bypassing the WAIT_FOR_PROJECT_TEAM gate (needs the owner authorization for inference and quota spend); check-agent validates names, not files; kairo doctor is not strictly free of side effects (it ran opencode auth list and wrote an opencode log in the isolated home).
+  - Next minimal change recommended: MA52, one strategy-independent preflight that reuses the existing reader invalidation, snapshot and catalog refresh, with a test that shows no approval, no aptitude probe, no re-form and no cache write. Before any autonomous delivery, a read-only verification of the identity the Claude hooks expose for subagents (MA55). Not started.
