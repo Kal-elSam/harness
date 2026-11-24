@@ -3512,7 +3512,7 @@ Closed list (MA1-MA18 plus MA1b; MA19 added by OD-MVP-ORCHESTRATION; MA20 to MA2
   > Clasificación: PROVISIONAL_BLOCKER
   > Pendiente de caracterización
   >
-  > Según la documentación oficial de Codex, los proyectos marcados como confiables pueden cargar configuraciones, hooks y políticas locales desde .codex/. La confianza de un proyecto tiene consecuencias de seguridad. 
+  > Según la documentación oficial de Codex, los proyectos marcados como confiables pueden cargar configuraciones, hooks y políticas locales desde .codex/. La confianza de un proyecto tiene consecuencias de seguridad.
   >
   > ChatGPT Learn+1
   >
