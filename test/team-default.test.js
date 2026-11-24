@@ -105,10 +105,22 @@ function serviceFor(home, claude, calls = []) {
   });
 }
 
-async function preset(home, { claude = [], codex = [], cwd, userHome = home, ...world } = {}) {
+/**
+ * An independent Terminal-Bench row for every fixture model that also has an AA row: the Builder and the Test Runner need terminal
+ * execution evidence next to the AA indices, since a seat is recommended only when every required capability is covered.
+ */
+function terminalBenchFor({ claude, codex, aaModels }) {
+  const slugs = new Set((aaModels ?? []).map((row) => row.slug));
+  const scores = [...claude.map((modelId) => ({ adapterId: 'claude', modelId })), ...codex.map((modelId) => ({ adapterId: 'codex', modelId }))]
+    .filter((row) => slugs.has(row.modelId)).map((row) => ({ ...row, value: 60, agent: 'fixture agent', effort: 'max' }));
+  return scores.length ? [{ source: 'tbench-leaderboard', url: 'https://www.tbench.ai/', retrieved: '2026-11-16', benchmark: 'terminal-bench', benchmarkVersion: '4.1', caveat: 'fixture', scores }] : [];
+}
+
+async function preset(home, { claude = [], codex = [], cwd, userHome = home, terminalBench = true, ...world } = {}) {
   await seedWorld(home, { claude, codex, ...world });
   const calls = [];
-  const result = await buildDefaultPreset({ service: serviceFor(home, claude, calls), homeDir: home, now: () => NOW, cwd, env: {}, userHome });
+  const result = await buildDefaultPreset({ service: serviceFor(home, claude, calls), homeDir: home, now: () => NOW, cwd, env: {}, userHome,
+    officialSnapshots: [], independentSnapshots: terminalBench ? terminalBenchFor({ claude, codex, aaModels: world.aaModels }) : [] });
   assert.deepEqual(calls, [], 'no project root was resolved');
   return result;
 }
@@ -411,7 +423,7 @@ test('access reasons are structured: denied, expired and unverified are told apa
   assert.equal(none.unavailable.length, 3);
   for (const entry of none.unavailable) assert.equal(entry.reason, 'provider_not_operational');
   // Usable access, but no candidate clears the role and the standard list names none of these models.
-  const unfit = await preset(await scratch(t), { claude: [], codex: ['gpt-zz'], aaModels: [aa('gpt-zz', 1)] });
+  const unfit = await preset(await scratch(t), { claude: [], codex: ['gpt-zz'], aaModels: [aa('gpt-zz', 1)], terminalBench: false });
   assert.equal(unfit.recommended.length, 0);
   for (const entry of unfit.unavailable) assert.ok(['no_candidate', 'provider_not_operational'].includes(entry.reason), entry.reason);
 });

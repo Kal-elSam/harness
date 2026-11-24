@@ -1,0 +1,55 @@
+[
+ {
+  "source": "artificial-analysis",
+  "model_permaslug": "anthropic/claude-fx-full-20261001",
+  "display_name": "anthropic/claude-fx-full-20261001",
+  "intelligence_index": 70.0,
+  "coding_index": 72.0,
+  "agentic_index": 61.0
+ },
+ {
+  "source": "artificial-analysis",
+  "model_permaslug": "openai/gpt-fx-b-20261002",
+  "display_name": "openai/gpt-fx-b-20261002",
+  "intelligence_index": 55.0,
+  "coding_index": 60.0,
+  "agentic_index": 50.0
+ },
+ {
+  "source": "artificial-analysis",
+  "model_permaslug": "anthropic/claude-fx-light-20261003",
+  "display_name": "anthropic/claude-fx-light-20261003",
+  "intelligence_index": 40.0,
+  "coding_index": null,
+  "agentic_index": null
+ },
+ {
+  "source": "design-arena",
+  "model_permaslug": "anthropic/claude-fx-light-20261003",
+  "display_name": "anthropic/claude-fx-light-20261003",
+  "arena": "models",
+  "category": "codecategories",
+  "elo": 1400,
+  "win_rate": 61.5
+ },
+ {
+  "source": "openrouter",
+  "model_permaslug": "anthropic/claude-fx-full-20261001",
+  "display_name": "anthropic/claude-fx-full-20261001",
+  "benchmark_type": "gpqa_diamond",
+  "accuracy": 0.8,
+  "accuracy_stddev": null,
+  "total_tasks": 198,
+  "last_run_timestamp": "2026-10-14T15:00:03.588Z"
+ },
+ {
+  "source": "openrouter",
+  "model_permaslug": "anthropic/claude-fx-full-20261001",
+  "display_name": "anthropic/claude-fx-full-20261001",
+  "benchmark_type": "tau_bench_verified_airline",
+  "accuracy": 0.7,
+  "accuracy_stddev": null,
+  "total_tasks": 50,
+  "last_run_timestamp": "2026-10-14T15:00:03.588Z"
+ }
+]

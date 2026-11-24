@@ -10,7 +10,9 @@
 // usage sample or directory). It has no refresh option; fresh provider evidence comes from `kairo team preflight --refresh`.
 //
 // Recommendation, eligibility, launchability and authorization stay distinct:
-//   recommended   seats backed by capability evidence
+//   recommended   seats backed by qualifying capability evidence (default-evidence.js policy: independent, role-relevant, de-duplicated
+//                 by underlying benchmark; official snapshots, Design Arena and price are never sole evidence). Recommended is a
+//                 statement about evidence only: it never sets, implies or widens launch permission.
 //   provisional   seats the standard list or an unmeasured capability filled; never routable
 //   unavailable   roles with no eligible candidate, each with a structured reason
 //   access/quota  the persisted observations behind them, each with source, observedAt, age and validity
@@ -25,7 +27,10 @@ import { generatedAgentName, loadProjectRoleCatalog } from '../intelligence/role
 import { shippedStandardTeam } from '../intelligence/standard-team.js';
 import { readArtificialAnalysisModels } from '../observability/artificial-analysis-models.js';
 import { ENTITLEMENT } from '../observability/claude-model-entitlement.js';
-import { bootstrapRouteArgs, buildDefaultTeamBootstrap, findLocalProjectRoot } from './default-team-bootstrap.js';
+import { bootstrapRoleCapabilities, bootstrapRouteArgs, buildDefaultTeamBootstrap, findLocalProjectRoot } from './default-team-bootstrap.js';
+import {
+  INSUFFICIENT_EVIDENCE, buildDefaultEvidenceRegistry, countQualifyingCandidates, createEvidencePolicy, readOpenRouterCacheOnly, summarizeEvidence
+} from './default-evidence.js';
 import { evaluateAgentLaunch, readUserAgentNames } from './claude-hooks.js';
 import { PREFLIGHT_PROVIDERS, VALIDITY } from './preflight.js';
 import { accessExclusionReason } from './project-router.js';
@@ -46,12 +51,14 @@ const UNAVAILABLE_DETAIL = Object.freeze({
   no_candidate: 'no accessible candidate clears this role'
 });
 const PROVISIONAL_SOURCE = Object.freeze({
-  standard_list_without_aptitude: 'standard_list', capability_unscored: 'unmeasured_capability', below_role_floor: 'below_role_floor'
+  standard_list_without_aptitude: 'standard_list', capability_unscored: 'unmeasured_capability', below_role_floor: 'below_role_floor',
+  [INSUFFICIENT_EVIDENCE]: 'insufficient_evidence'
 });
 const PROVISIONAL_REASON = Object.freeze({
   standard_list_without_aptitude: 'seated from the standard team list, which ranks by price position: provisional and not backed by capability evidence',
   capability_unscored: 'the capability of this model is not measured (no capability evidence): provisional',
-  below_role_floor: 'the best candidate misses the absolute capability floor of this role: provisional'
+  below_role_floor: 'the best candidate misses the absolute capability floor of this role: provisional',
+  [INSUFFICIENT_EVIDENCE]: 'the selector seated this model but its evidence does not qualify (independent, role-relevant, de-duplicated by benchmark): provisional'
 });
 
 let manifest = null;
@@ -69,7 +76,7 @@ function quotaRow(provider) {
   const exhausted = quota.exhausted === true || windows.some((window) => window.validity === VALIDITY.FRESH && !(window.remainingPercent > 0));
   return {
     providerId: provider.providerId, source: quota.source ?? null, observedAt: quota.observedAt ?? null, ageSeconds: quota.ageSeconds ?? null,
-    validity: quota.validity ?? VALIDITY.UNKNOWN,
+    ttlMs: quota.ttlMs ?? null, expiresAt: quota.expiresAt ?? null, validity: quota.validity ?? VALIDITY.UNKNOWN,
     // Availability is claimed only from fresh, non-empty evidence that shows no exhaustion.
     available: quota.available === true && quota.validity === VALIDITY.FRESH && !exhausted,
     exhausted, windows
@@ -80,7 +87,7 @@ function accessRow(provider) {
   const access = provider.access ?? { models: [] };
   const models = (access.models ?? []).map((model) => ({
     modelId: model.modelId, status: model.status, source: model.source ?? null, observedAt: model.observedAt ?? null,
-    ageSeconds: model.ageSeconds ?? null, validity: model.validity ?? VALIDITY.UNKNOWN,
+    ageSeconds: model.ageSeconds ?? null, ttlMs: model.ttlMs ?? null, expiresAt: model.expiresAt ?? null, validity: model.validity ?? VALIDITY.UNKNOWN,
     available: model.available === true && model.status === 'allowed' && model.validity === VALIDITY.FRESH, reason: model.reason ?? null
   }));
   return { providerId: provider.providerId, operational: PREFLIGHT_PROVIDERS.includes(provider.providerId) && models.length > 0,
@@ -116,7 +123,8 @@ function unavailableSeat(role, access, quotas) {
  * The preset from one preflight result (local mode), the cached capability snapshot and the discovered native agents.
  * Pure: it reads nothing and writes nothing. `preflight.providers` outside the operational profile are dropped here.
  */
-export function composeDefaultPreset({ preflight, aaModels = [], capability = null, userAgents = new Set(), cwd = null, standardTeam = shippedStandardTeam() }) {
+export function composeDefaultPreset({ preflight, aaModels = [], capability = null, openRouter = null, officialSnapshots, independentSnapshots,
+  userAgents = new Set(), cwd = null, standardTeam = shippedStandardTeam() }) {
   const nowMs = Date.parse(preflight.observedAt);
   const providers = preflight.providers.filter((provider) => PREFLIGHT_PROVIDERS.includes(provider.providerId));
   const access = providers.map(accessRow);
@@ -146,11 +154,19 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     .map((candidate) => ({ adapterId: candidate.adapterId, modelId: candidate.modelId, displayName: candidate.rawDisplayName, candidateKey: candidate.candidateKey,
       accessMode: candidate.accessMode, lifecycle: candidate.lifecycle, entitlement: candidate.entitlement, entitlementReason: candidate.entitlementReason, warnings: ['capability_unverified'] }));
   const roleCatalog = loadProjectRoleCatalog({ projectRoot: null });
-  const args = bootstrapRouteArgs({ role: 'Builder', intelligence: { scoredAll, unscoredModels, eligibility, modelEntitlement: entitlement, providerCapacity, registry: null },
+  // The full capability registry, cache-only: AA, OpenRouter (rows read by the caller), official and independent snapshots. The selector ranks on it
+  // exactly as `team` does; the evidence policy reads the same rows to decide recommended versus provisional.
+  const registry = buildDefaultEvidenceRegistry({ catalogs, aaModels, aaFetchedAt: capability?.fetchedAt ?? null, openRouter,
+    ...(officialSnapshots ? { officialSnapshots } : {}), ...(independentSnapshots ? { independentSnapshots } : {}) });
+  const evidencePolicy = createEvidencePolicy({ registry });
+  const args = bootstrapRouteArgs({ role: 'Builder', intelligence: { scoredAll, unscoredModels, eligibility, modelEntitlement: entitlement, providerCapacity, registry },
     teamProviders: [...PREFLIGHT_PROVIDERS], roleCatalog });
+  const routableModel = (model) => accessExclusionReason(model, args.eligibility, args.modelEntitlement) ?? true;
   const built = buildDefaultTeamBootstrap({ models: args.models, eligibility: args.eligibility, registry: args.registry, providerCapacity: args.providerCapacity,
-    teamProviders: args.teamProviders, roleCatalog: args.roleCatalog, standardTeam,
-    routable: (model) => accessExclusionReason(model, args.eligibility, args.modelEntitlement) ?? true });
+    teamProviders: args.teamProviders, roleCatalog: args.roleCatalog, standardTeam, evidencePolicy, routable: routableModel });
+  const roleCapabilities = bootstrapRoleCapabilities(roleCatalog);
+  const evidenceSummary = summarizeEvidence({ snapshotModels: aaModels, registry, roles: countQualifyingCandidates({
+    roles: built.roles, capabilitiesOf: (role) => roleCapabilities[role], candidates: args.models.filter((model) => routableModel(model) === true), policy: evidencePolicy }) });
 
   const displayName = (provider, modelId) => args.models.find((model) => model.adapterId === provider && model.modelId === modelId)?.displayName ?? null;
   const accessOf = (provider, modelId) => rowOf(access, provider)?.models.find((model) => model.modelId === modelId);
@@ -158,12 +174,13 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     const model = accessOf(seat.provider, seat.modelId);
     // Routable needs every condition at once; it never implies launchable or authorized.
     const routable = Boolean(model?.available && rowOf(access, seat.provider)?.operational && rowOf(quota, seat.provider)?.available);
-    return { role: seat.role, provider: seat.provider, modelId: seat.modelId, displayName: displayName(seat.provider, seat.modelId), source: 'evidence', routable, reason: seat.reason ?? null };
+    return { role: seat.role, provider: seat.provider, modelId: seat.modelId, displayName: displayName(seat.provider, seat.modelId), source: 'evidence', routable, reason: seat.reason ?? null,
+      confidence: seat.evidence?.confidence ?? null, evidence: seat.evidence ?? null };
   });
   const provisional = built.withheld.map((held) => ({
     role: held.role, provider: held.provider, modelId: held.modelId, displayName: displayName(held.provider, held.modelId),
     source: PROVISIONAL_SOURCE[held.reason] ?? 'unmeasured_capability', reason: PROVISIONAL_REASON[held.reason] ?? held.reason, withheldCode: held.reason,
-    ...(held.standard ? { standardListVersion: held.standard.version } : {}), routable: false }));
+    ...(held.standard ? { standardListVersion: held.standard.version } : {}), ...(held.evidence ? { evidence: held.evidence } : {}), routable: false }));
   const seated = new Set([...recommended, ...provisional].map((seat) => seat.role));
   const unavailable = built.roles.filter((role) => !seated.has(role)).map((role) => unavailableSeat(role, access, quota));
 
@@ -178,11 +195,34 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     schema: DEFAULT_PRESET_SCHEMA, action: 'default', ok: preflight.errors.length === 0, scope: 'account',
     presetVersion: `${manifestNow.kairoVersion}+${manifestNow.standardTeamVersion}`, kairoVersion: manifestNow.kairoVersion,
     standardTeamVersion: standardTeam?.version ?? manifestNow.standardTeamVersion, observedAt: new Date(nowMs).toISOString(),
-    cwd, capabilityEvidence: capability,
+    cwd, capabilityEvidence: { ...(capability ?? {}), ...evidenceSummary },
     recommended, provisional, unavailable, access, quota, launchability,
     authorization: { granted: false, source: 'none', governedLaunchPermitted: false, reason: AUTHORIZATION_REASON },
     errors: preflight.errors
   };
+}
+
+/**
+ * Opt-in evaluation, never applied by the preset: which already installed native agent could run each seat. The preset itself keeps the
+ * strict registered-agent rule (`kairo-<role>` agents written by `team roles sync`). An existing agent is launchable here only when its
+ * file is installed AND the real launch policy (evaluateAgentLaunch) accepts the name. `modelPinned: false` always: these agent files
+ * choose their own model, so a launchable mapping says nothing about the seat's recommended model.
+ */
+export const NATIVE_AGENT_FOR_SEAT = Object.freeze({
+  Builder: Object.freeze({ claude: 'team-builder', codex: 'team-builder-codex' }),
+  'Test Repro Runner': Object.freeze({ claude: 'team-test-runner' }),
+  Reviewer: Object.freeze({ codex: 'team-reviewer-codex' })
+});
+
+export function mapSeatsToNativeAgents({ seats, userAgents = new Set(), roleCatalog }) {
+  return seats.map((seat) => {
+    const base = { role: seat.role, provider: seat.provider, modelPinned: false };
+    const agent = NATIVE_AGENT_FOR_SEAT[seat.role]?.[seat.provider] ?? null;
+    if (!agent) return { ...base, agent: null, launchable: false, reason: `no existing native agent is mapped for ${seat.role} on ${seat.provider}` };
+    if (!userAgents.has(agent)) return { ...base, agent, launchable: false, reason: `the native agent file '${agent}' is not installed under ~/.claude/agents` };
+    const verdict = evaluateAgentLaunch(agent, roleCatalog, userAgents);
+    return { ...base, agent, launchable: verdict.allowed === true, reason: verdict.allowed === true ? null : verdict.reason };
+  });
 }
 
 /** Informational only: whether a Git root exists at or above `cwd`, by filesystem reads alone (no process). Never required. */
@@ -200,41 +240,83 @@ async function readCapabilitySnapshot({ homeDir, env }) {
  * Reads the persisted evidence and composes the preset. `service` is the account-scope conversation service the preflight CLI
  * builds; only its local-mode `preflight` is called. `cwd` is informational.
  */
-export async function buildDefaultPreset({ service, homeDir, cwd, env = process.env, userHome, readModelIntelligence = readCapabilitySnapshot } = {}) {
+export async function buildDefaultPreset({ service, homeDir, cwd, env = process.env, userHome, readModelIntelligence = readCapabilitySnapshot,
+  readOpenRouter = readOpenRouterCacheOnly, officialSnapshots, independentSnapshots } = {}) {
   const preflight = await service.preflight({});
   const snapshot = await readModelIntelligence({ homeDir, env });
+  const openRouter = await readOpenRouter({ homeDir, env });
   const userAgents = await readUserAgentNames([join(userHome ?? homedir(), '.claude', 'agents')]);
   const models = Array.isArray(snapshot?.models) ? snapshot.models : [];
   return composeDefaultPreset({
-    preflight, aaModels: models, userAgents, cwd: await describeCwd(cwd),
-    capability: { source: 'model-intelligence snapshot (cache only)', fetchedAt: snapshot?.fetchedAt ?? null, models: models.length }
+    preflight, aaModels: models, userAgents, cwd: await describeCwd(cwd), openRouter, officialSnapshots, independentSnapshots,
+    capability: { source: 'model-intelligence snapshot (cache only)', fetchedAt: snapshot?.fetchedAt ?? null, models: models.length,
+      openRouter: { source: 'openrouter benchmarks snapshot (cache only)', status: openRouter?.status ?? 'unknown', fetchedAt: openRouter?.fetchedAt ?? null, rows: openRouter?.rows?.length ?? 0 } }
   });
 }
 
 const seatLine = (seat) => `  ${seat.role}: ${seat.provider}/${seat.modelId}${seat.displayName ? ` (${seat.displayName})` : ''}`;
 
+/** A TTL for reading: days from two days up (7d), then hours (24h), then minutes (30m). */
+export function ttlText(ttlMs) {
+  if (!Number.isFinite(ttlMs)) return 'none';
+  if (ttlMs >= 172_800_000) return `${Math.round(ttlMs / 86_400_000)}d`;
+  if (ttlMs >= 3_600_000) return `${Math.round(ttlMs / 3_600_000)}h`;
+  return `${Math.round(ttlMs / 60_000)}m`;
+}
+const expiryText = (row) => `TTL ${ttlText(row.ttlMs)}, expires ${row.expiresAt ?? 'unknown'}`;
+const sourceText = (source) => `${source.source} [${source.verified ? 'verified' : 'unverified'}; ${source.capability}; group ${source.independentGroup}]`;
+
+/** The evidence a seat rests on, one line: counted sources with verified flag, role relevance and group, and the declared confidence. */
+function evidenceLine(seat) {
+  const evidence = seat.evidence;
+  if (!evidence) return null;
+  const counted = evidence.sources.filter((source) => source.counted).map(sourceText);
+  const ignored = evidence.sources.filter((source) => source.relevantToRole && !source.counted).map(sourceText);
+  return `    evidence check: ${evidence.tier === 'recommended' ? 'qualifies' : 'does not qualify'}; confidence ${evidence.confidence ?? 'none'}; ${evidence.independentGroups} independent group(s); `
+    + `counted ${counted.length ? counted.join(', ') : 'none'}${ignored.length ? `; not counted ${ignored.join(', ')}` : ''}; ${evidence.reason}`;
+}
+
+function headerLines(result) {
+  const evidence = result.capabilityEvidence ?? {};
+  const usable = evidence.usableSnapshotRows ?? {};
+  const lines = [
+    `Capability snapshot: ${evidence.snapshotRows ?? 0} rows${evidence.fetchedAt ? ` (snapshot ${evidence.fetchedAt})` : ' (no snapshot)'}; a row count is not capability evidence.`,
+    `Usable snapshot values (rows with a number): intelligence ${usable.intelligence ?? 0}, coding ${usable.coding ?? 0}, agentic ${usable.agentic ?? 0}.`,
+    `Evidence registry (cache only; AA, OpenRouter ${evidence.openRouter?.status ?? 'unknown'} ${evidence.openRouter?.rows ?? 0} rows, official and independent snapshots): `
+      + `${evidence.registry?.evidenceRows ?? 0} evidence rows over ${evidence.registry?.identities ?? 0} model identities.`
+  ];
+  for (const [role, row] of Object.entries(evidence.roles ?? {})) {
+    lines.push(`Role threshold ${role}: ${row.meetingThreshold}/${row.candidates} candidates have qualifying independent evidence for every required capability (${row.required.join(', ') || 'none'}).`);
+  }
+  return lines;
+}
+
 export function formatDefaultPreset(result) {
   const lines = [
     `Kairo official default team ${result.presetVersion} (account scope; persisted evidence only: no process, no network, nothing written)`,
     `Observed ${result.observedAt}. Git root: ${result.cwd?.gitRoot ?? 'none (not required)'}.`,
-    `Capability evidence: ${result.capabilityEvidence?.models ?? 0} models${result.capabilityEvidence?.fetchedAt ? ` (snapshot ${result.capabilityEvidence.fetchedAt})` : ' (no snapshot)'}.`,
+    ...headerLines(result),
     '',
-    `recommended (backed by capability evidence): ${result.recommended.length}`
+    `recommended (qualifying capability evidence; says nothing about launch permission): ${result.recommended.length}`
   ];
-  for (const seat of result.recommended) lines.push(`${seatLine(seat)}; routable ${seat.routable ? 'yes' : 'no'}`);
-  lines.push('', `provisional (standard list or unmeasured capability; never routable): ${result.provisional.length}`);
-  for (const seat of result.provisional) lines.push(`${seatLine(seat)}; ${seat.source}${seat.standardListVersion ? ` ${seat.standardListVersion}` : ''}: ${seat.reason}`);
+  for (const seat of result.recommended) { lines.push(`${seatLine(seat)}; routable ${seat.routable ? 'yes' : 'no'}; confidence ${seat.confidence ?? 'none'}`); const line = evidenceLine(seat); if (line) lines.push(line); }
+  lines.push('', `provisional (standard list, unmeasured or insufficient evidence; never routable): ${result.provisional.length}`);
+  for (const seat of result.provisional) {
+    lines.push(`${seatLine(seat)}; ${seat.source}${seat.standardListVersion ? ` ${seat.standardListVersion}` : ''}: ${seat.reason}`);
+    const line = seat.source === 'standard_list' ? null : evidenceLine(seat);
+    if (line) lines.push(line);
+  }
   lines.push('', `unavailable (no eligible candidate): ${result.unavailable.length}`);
   for (const seat of result.unavailable) lines.push(`  ${seat.role}: ${seat.reason}: ${seat.detail}`);
-  lines.push('', 'access (persisted observations):');
+  lines.push('', 'access (persisted observations; a cached entitlement or model list within its TTL is not a confirmed account identity):');
   for (const provider of result.access) {
-    lines.push(`  ${provider.providerId}: ${provider.operational ? 'operational' : 'not operational'}; source ${provider.source}; ${provider.models.filter((model) => model.available).length}/${provider.models.length} available`);
-    for (const model of provider.models) lines.push(`    ${model.modelId}: ${model.status}${model.available ? '' : ' (not available)'}; ${model.validity}; observed ${model.observedAt ?? 'never'} (age ${ageText(model.ageSeconds)})`);
+    lines.push(`  ${provider.providerId}: ${provider.operational ? 'operational' : 'not operational'}; source ${provider.source}; identityChecked ${provider.identityChecked}${provider.identityChecked ? '' : ' (identity not verified)'}; ${provider.models.filter((model) => model.available).length}/${provider.models.length} available`);
+    for (const model of provider.models) lines.push(`    ${model.modelId}: ${model.status}${model.available ? '' : ' (not available)'}; ${model.validity}${model.validity === VALIDITY.FRESH ? ` within ${ttlText(model.ttlMs)} TTL` : ''}; observed ${model.observedAt ?? 'never'} (age ${ageText(model.ageSeconds)}); ${expiryText(model)}`);
   }
   lines.push('', 'quota (available only on fresh evidence):');
   for (const provider of result.quota) {
-    lines.push(`  ${provider.providerId}: ${provider.available ? 'available' : 'not available'} (${provider.validity}${provider.exhausted ? ', exhausted' : ''}); source ${provider.source}; observed ${provider.observedAt ?? 'never'} (age ${ageText(provider.ageSeconds)})`);
-    for (const window of provider.windows) lines.push(`    ${window.kind}: ${window.remainingPercent}% remaining; resets ${window.resetsAtIso ?? 'unknown'}; ${window.validity}`);
+    lines.push(`  ${provider.providerId}: ${provider.available ? 'available' : 'not available'} (${provider.validity}${provider.exhausted ? ', exhausted' : ''}); source ${provider.source}; observed ${provider.observedAt ?? 'never'} (age ${ageText(provider.ageSeconds)}); ${expiryText(provider)}`);
+    for (const window of provider.windows) lines.push(`    ${window.kind}: ${window.remainingPercent}% remaining; resets ${window.resetsAtIso ?? 'unknown'}; ${window.validity}; ${expiryText(window)}`);
   }
   lines.push('', 'launchability (native launch agent per seat):');
   for (const row of result.launchability) lines.push(`  ${row.role}: ${row.agent}: ${row.launchable ? 'launchable' : `unlaunchable: ${row.reason}`}`);

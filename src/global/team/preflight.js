@@ -15,6 +15,7 @@ import { paceQuotaWindows } from '../intelligence/quota-pacing.js';
 import { QUOTA_CACHE_MAX_AGE_MS } from './quota-snapshot.js';
 import { ACCESS_ALLOWED_TTL_MS } from '../catalog/ttl.js';
 import { CLAUDE_AUTH_ERRORS } from '../runtime/execution-adapters/claude.js';
+import { DEFAULT_ENTITLEMENT_TTL_MS } from '../observability/claude-entitlement-store.js';
 
 export const PREFLIGHT_SCHEMA = 'kairo.team-preflight/v1';
 /** The MVP operational profile: only these providers are ever touched. */
@@ -48,8 +49,13 @@ export function evidenceError(provider, error) {
 const toIso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 const ageSeconds = (observedMs, nowMs) => (Number.isFinite(observedMs) ? Math.max(0, Math.floor((nowMs - observedMs) / 1000)) : null);
 
-function observation({ source, observedMs, nowMs, validity }) {
-  return { source, observedAt: toIso(observedMs), ageSeconds: ageSeconds(observedMs, nowMs), validity };
+// `ttlMs` is the real window the validity rule above uses (never a second copy); `expiresAt` is observedAt + ttlMs, or the
+// earlier `capMs` (a quota window's own reset). Both are null when no window applies, so a reader never infers one.
+function observation({ source, observedMs, nowMs, validity, ttlMs = null, capMs = null }) {
+  const ttlEnd = Number.isFinite(observedMs) && Number.isFinite(ttlMs) ? observedMs + ttlMs : null;
+  const ends = [ttlEnd, Number.isFinite(capMs) ? capMs : null].filter(Number.isFinite);
+  return { source, observedAt: toIso(observedMs), ageSeconds: ageSeconds(observedMs, nowMs), validity,
+    ttlMs: Number.isFinite(ttlMs) ? ttlMs : null, expiresAt: ends.length ? toIso(Math.min(...ends)) : null };
 }
 
 /** Aggregate validity of a set of windows: fresh only when every window is fresh. */
@@ -63,8 +69,11 @@ function quotaSection({ windows, source, exhausted = false }) {
   const observed = windows.map((window) => Date.parse(window.observedAt)).filter(Number.isFinite);
   const observedMs = observed.length ? Math.max(...observed) : null;
   const validity = aggregate(windows);
+  const expiries = windows.map((window) => Date.parse(window.expiresAt)).filter(Number.isFinite);
+  const ttls = windows.map((window) => window.ttlMs).filter(Number.isFinite);
   return {
     source, observedAt: toIso(observedMs), ageSeconds: windows.length ? Math.min(...windows.map((window) => window.ageSeconds)) : null, validity,
+    ttlMs: ttls.length ? Math.min(...ttls) : null, expiresAt: expiries.length ? toIso(Math.min(...expiries)) : null,
     // Availability is claimed only from fresh, non-empty evidence.
     available: !exhausted && windows.length > 0 && windows.every((window) => window.available),
     ...(exhausted ? { exhausted: true } : {}),
@@ -88,7 +97,7 @@ export function quotaFromUsage({ usage, source, nowMs }) {
   const windows = usage?.status === 'unknown' || !usage ? [] : paceQuotaWindows(usage, nowMs).map((window) => {
     const validity = window.resetsAtIso ? VALIDITY.FRESH : rawResetState(window.resetsAt, nowMs);
     return { kind: window.kind, remainingPercent: window.remainingPercent, resetsAtIso: window.resetsAtIso,
-      ...observation({ source, observedMs, nowMs, validity }),
+      ...observation({ source, observedMs, nowMs, validity, capMs: Date.parse(window.resetsAtIso) }),
       available: validity === VALIDITY.FRESH && window.remainingPercent > 0 };
   });
   return quotaSection({ windows, source: usage?.source ?? source, exhausted: usage?.status === 'exhausted' || usage?.ordinaryUsageAllowed === false });
@@ -108,7 +117,7 @@ export function quotaFromSamples({ samples, source, nowMs }) {
     // An expired sample is already not available, so it does not assert a current denial.
     if (sample.exhausted === true && validity === VALIDITY.FRESH) exhausted = true;
     return { kind: name, remainingPercent: sample.remainingPercent, resetsAtIso: toIso(sample.resetsAt),
-      ...observation({ source, observedMs: sample.timestamp, nowMs, validity }),
+      ...observation({ source, observedMs: sample.timestamp, nowMs, validity, ttlMs: QUOTA_CACHE_MAX_AGE_MS, capMs: sample.resetsAt }),
       available: validity === VALIDITY.FRESH && sample.remainingPercent > 0 };
   });
   return quotaSection({ windows, source, exhausted });
@@ -116,9 +125,10 @@ export function quotaFromSamples({ samples, source, nowMs }) {
 
 /**
  * Claude access from the resolved entitlement view. `evidenceOf` is the service's accessEvidenceState, so
- * verify-access and the preflight name the same evidence states.
+ * verify-access and the preflight name the same evidence states. `ttlMs` is the entitlement TTL the resolver really
+ * applied (a service override included); it defaults to the shipped one and is what `ttlMs` and `expiresAt` report.
  */
-export function claudeAccess({ catalogIds, resolved, evidenceOf, source, identityChecked, nowMs }) {
+export function claudeAccess({ catalogIds, resolved, evidenceOf, source, identityChecked, nowMs, ttlMs = DEFAULT_ENTITLEMENT_TTL_MS }) {
   const models = catalogIds.map((modelId) => {
     const entry = resolved?.[modelId];
     const evidence = evidenceOf(entry);
@@ -126,7 +136,7 @@ export function claudeAccess({ catalogIds, resolved, evidenceOf, source, identit
     const decided = status === 'allowed' || status === 'denied';
     const validity = decided ? VALIDITY.FRESH : evidence === 'expired' ? VALIDITY.EXPIRED : VALIDITY.UNKNOWN;
     return { modelId, status, evidence,
-      ...observation({ source, observedMs: entry?.probedAt ? Date.parse(entry.probedAt) : null, nowMs, validity }),
+      ...observation({ source, observedMs: entry?.probedAt ? Date.parse(entry.probedAt) : null, nowMs, validity, ttlMs }),
       available: status === 'allowed' && validity === VALIDITY.FRESH,
       reason: entry?.reason ?? null };
   });
@@ -139,7 +149,7 @@ export function codexAccess({ models, source, observedMs, maxAgeMs, identityChec
   const validity = !Number.isFinite(observedMs) ? VALIDITY.UNKNOWN
     : observedMs > nowMs || nowMs - observedMs > maxAgeMs ? VALIDITY.EXPIRED : VALIDITY.FRESH;
   return { source, identityChecked, models: valid.map((model) => ({ modelId: model.id, status: 'allowed', evidence: 'catalog',
-    ...observation({ source, observedMs, nowMs, validity }),
+    ...observation({ source, observedMs, nowMs, validity, ttlMs: maxAgeMs }),
     available: validity === VALIDITY.FRESH,
     reason: 'Offered by account model/list (catalog evidence, not an execution probe)' })) };
 }

@@ -1763,7 +1763,7 @@ export function createConversationService(deps = {}) {
           codex = codexAccess({ models: saved.models, source: codexSource, observedMs: saved.savedAt, maxAgeMs: CODEX_CATALOG_FALLBACK_MAX_AGE_MS, nowMs });
         } else if (saved) found.codex.push(evidenceError('codex', new Error('codex models last-good holds no valid model evidence')));
         rows = { claude: { quota: quota.claude, access: claudeAccess({ catalogIds, resolved, evidenceOf: accessEvidenceState,
-          source: 'claude entitlement cache', identityChecked: false, nowMs }) }, codex: { quota: quota.codex, access: codex } };
+          source: 'claude entitlement cache', identityChecked: false, nowMs, ttlMs: entitlementOptions.ttlMs }) }, codex: { quota: quota.codex, access: codex } };
         const view = await readClaudeCatalog({ homeDir, nowMs, deps: { readModels: readClaudeModelsImpl } });
         catalog = catalogSection({ view, nowMs });
       } else {
@@ -1809,7 +1809,7 @@ export function createConversationService(deps = {}) {
         rows = {
           claude: { quota: quotaFromUsage({ usage: claudeUsage.value, source: 'claude -p "/usage"', nowMs }),
             access: claudeAccess({ catalogIds, resolved, evidenceOf: accessEvidenceState,
-              source: 'claude entitlement cache', identityChecked: Boolean(auth), nowMs }) },
+              source: 'claude entitlement cache', identityChecked: Boolean(auth), nowMs, ttlMs: entitlementOptions.ttlMs }) },
           codex: { quota: quotaFromUsage({ usage: codexUsage.value, source: 'codex app-server account/rateLimits/read', nowMs }), access: codexAccessRow }
         };
         const outcome = await refreshCatalog(resolved);

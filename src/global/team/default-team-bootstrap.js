@@ -105,6 +105,11 @@ export function bootstrapRoles(roleCatalog = null) {
     .flatMap(role => roleIdsOnRead(role)).filter((role, index, all) => currentRegistry()[role]?.defaultTeam === true && all.indexOf(role) === index));
 }
 
+/** The capability requirements of each seated role, read from the same registry the selector ranks with. */
+export function bootstrapRoleCapabilities(roleCatalog = null) {
+  return withRoleCatalog(roleCatalog, () => Object.fromEntries(bootstrapRoles().map(role => [role, currentRegistry()[role].capabilities])));
+}
+
 /**
  * Seats the minimal roles with the shared selector (same ranking, aptitude floor and hard two-roles-per-model cap as any team).
  * `routable(model)` is the router's own access predicate (automatic, eligible provider, verified entitlement). It answers `true`, or the
@@ -112,9 +117,12 @@ export function bootstrapRoles(roleCatalog = null) {
  * capability evidence is unscored, never reaches a seat. A seat the selector could only fill below the role's absolute floor is withheld. A credit-billing family needs explicit owner consent and is
  * excluded and reported instead. `standardTeam` (default `null`: no list is consulted, exactly as before) is an optional validated standard team list; a seat it
  * fills is never executable: it is returned in `withheld` with reason `standard_list_without_aptitude` and a `standard` marker (list version).
+ * `evidencePolicy` (default `null`: no policy, exactly as before) is an optional pure verdict on the evidence behind a seat the selector filled;
+ * it never changes the selector's ranking. A seat whose verdict tier is not `recommended` is withheld with reason `insufficient_evidence`; the
+ * verdict (sources, confidence) is carried on the seat, recommended or withheld, as `evidence`.
  * @returns {{ strategy: object|null, team: object[], excluded: object[], withheld: object[], unlisted: object[], blocked: {code: string, remedy: string}|null, roles: string[] }}
  */
-export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true, standardTeam = null } = {}) {
+export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true, standardTeam = null, evidencePolicy = null } = {}) {
   return withRoleCatalog(roleCatalog, () => {
     const roles = bootstrapRoles();
     const excluded = [];
@@ -131,15 +139,19 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
       ? buildAiTeam(candidates, eligibility, registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity, standardTeam, ...(teamProviders ? { teamProviders } : {}) })
       : [];
     const seated = roles.map(role => built.find(entry => entry.role === role)).filter(entry => entry?.primary?.available);
+    const verdicts = new Map(evidencePolicy ? seated.map(entry => [entry.role, evidencePolicy({
+      role: entry.role, capabilities: capabilities[entry.role], adapterId: entry.primary.adapterId, modelId: entry.primary.modelId, candidates })]) : []);
     // A seat the selector could only fill without demonstrated aptitude is withheld, decided by structured state only (never by reason text):
     // a standard-list marker, an unscored capability, or a `fallback` decision (the selector's own record of a missed role floor).
     const withheldReason = entry => entry.standard ? "standard_list_without_aptitude" : entry.primary?.evidenceStatus === "unscored" ? "capability_unscored"
-      : entry.decisionEvidence?.decisionType === "fallback" ? "below_role_floor" : null;
+      : entry.decisionEvidence?.decisionType === "fallback" ? "below_role_floor"
+      : verdicts.get(entry.role) && verdicts.get(entry.role).tier !== "recommended" ? "insufficient_evidence" : null;
     const withheld = seated.filter(entry => withheldReason(entry))
       .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, reason: withheldReason(entry),
-        ...(entry.standard ? { standard: entry.standard } : {}) }));
+        ...(entry.standard ? { standard: entry.standard } : {}), ...(verdicts.has(entry.role) ? { evidence: verdicts.get(entry.role) } : {}) }));
     const team = seated.filter(entry => !withheld.some(held => held.role === entry.role))
-      .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, model: entry.primary, executable: true, reason: entry.reason ?? null }));
+      .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, model: entry.primary, executable: true, reason: entry.reason ?? null,
+        ...(verdicts.has(entry.role) ? { evidence: verdicts.get(entry.role) } : {}) }));
     const builder = team.find(seat => currentRegistry()[seat.role]?.builder === true);
     const builderBelowFloor = withheld.some(held => currentRegistry()[held.role]?.builder === true);
     const blocked = builder ? null : { code: BOOTSTRAP_NO_BUILDER, remedy: builderBelowFloor ? BOOTSTRAP_BELOW_FLOOR_REMEDY : BOOTSTRAP_NO_BUILDER_REMEDY };

@@ -632,7 +632,8 @@ evidence that `team preflight` reads, so it is not a second selector. Only the
 `claude` and `codex` providers appear; OpenCode Go, OpenCode, Cursor and every
 benchmark fetch stay out. It reads persisted evidence only (usage samples, the
 Claude entitlement cache, the Codex model last-good file, the catalog snapshot and
-the cached model-intelligence snapshot): it starts no process, makes no network
+the cached model-intelligence snapshot and the cached OpenRouter benchmark snapshot,
+read through its cache-only branch): it starts no process, makes no network
 call and writes nothing, not even the harness home. There is no `--refresh` option
 (`team default --refresh` is refused): refresh provider evidence with `team preflight
 --refresh`. `--cwd` is accepted and informational (the text and JSON report
@@ -641,23 +642,35 @@ whether a Git root exists at or above it, by filesystem reads alone).
 The output keeps seven sections strictly apart, in the text and in the JSON:
 `recommended`, `provisional`, `unavailable`, `access`, `quota`, `launchability` and `authorization`.
 
-- `recommended`: seats backed by capability evidence. Each carries `routable`,
-  which is `true` only when the model access is fresh and allowed, the provider is
-  operational (Claude Code or Codex CLI), the provider quota is available by fresh
-  evidence and the seat is recommended. It never implies launchable or authorized.
+- `recommended`: seats backed by qualifying capability evidence (the evidence policy
+  below). Each carries `confidence` (`high`, `medium` or `low`), `evidence` (`tier`,
+  `confidence`, `independentGroups`, `reason`, per-capability `capabilities` and
+  `sources`, each `{source, verified, relevantToRole, independentGroup, capability,
+  origin, counted}`) and `routable`, which is `true` only when the model access is
+  fresh and allowed, the provider is operational (Claude Code or Codex CLI), the
+  provider quota is available by fresh evidence and the seat is recommended. It
+  never implies launchable or authorized, and no seat carries a launch permission.
 - `provisional`: seats the versioned standard list (price position, not capability
-  evidence) or an unmeasured capability filled. Each names its `source`
-  (`standard_list`, `unmeasured_capability` or `below_role_floor`), the reason and,
-  for the list, `standardListVersion`. A provisional seat is never `routable`.
+  evidence), an unmeasured capability or insufficient evidence filled. Each names its
+  `source` (`standard_list`, `unmeasured_capability`, `below_role_floor` or
+  `insufficient_evidence`), the reason and, for the list, `standardListVersion`; a
+  seat the selector filled whose evidence does not qualify carries that `evidence`
+  verdict. A provisional seat is never `routable`.
 - `unavailable`: roles with no eligible candidate and a structured `reason`:
   `quota_exhausted`, `access_denied`, `access_expired`, `access_unverified`,
   `provider_not_operational` or `no_candidate`, with the `causes` per provider and
   model.
 - `access` and `quota`: per provider (and per model for access) the status,
-  `source`, `observedAt`, `ageSeconds` and `validity`, with the preflight validity
-  rules. Quota is `available` only when fresh evidence establishes it; unknown,
-  expired and exhausted quota (including the account-level denial persisted by the
-  last usage read) is never available.
+  `source`, `observedAt`, `ageSeconds`, `ttlMs`, `expiresAt` (`observedAt` plus the
+  TTL the validity rule really uses: 7 days by default for the Claude entitlement cache,
+  24 hours for the Codex model last-good list, 30 minutes for a persisted quota sample,
+  which also ends at its window reset; `ttlMs` is the effective value, a service-level Claude TTL override included) and `validity`, with the preflight validity
+  rules. Access carries `identityChecked`: `false` for cached entitlement and model
+  list evidence, which is printed as "identity not verified" and means the evidence
+  is within its TTL, never that the account identity was confirmed. Quota is
+  `available` only when fresh evidence establishes it; unknown, expired and
+  exhausted quota (including the account-level denial persisted by the last usage
+  read) is never available.
 - `launchability`: the native launch agent of each seat (`kairo-` plus the role
   slug), evaluated with the same rule as `team check-agent` and the real agent
   discovery (`~/.claude/agents`). An agent that is not registered is unlaunchable,
@@ -666,9 +679,37 @@ The output keeps seven sections strictly apart, in the text and in the JSON:
   `governedLaunchPermitted: false`. The preset grants no operational permission;
   governed launches require a Git project with an approved team and admission.
 
+Evidence policy. A seat the selector filled is `recommended` only when every required
+capability of its role has qualifying evidence; the selector's own ranking is not
+changed. Qualifying means an independent, role-relevant, traceable benchmark (for
+example Terminal-Bench from the independent leaderboard, or an AA coding or agentic
+index). When OpenRouter is the only source of a capability, that capability needs at
+least two independent benchmark groups (declared confidence at most `medium`); one
+relayed metric per capability never suffices, and corroboration may come from another
+independent source. Kairo's own run evidence counts only with confirmed identity,
+traceability, reproducibility and adequate coverage (then `high`); by source name alone
+it counts for nothing, and the registry carries no such accreditation, so own evidence
+read from it is never counted today. Never sufficient alone: an official vendor snapshot
+(`verified: false`, vendor-reported), Design Arena as the only coding evidence, a price
+position or the standard list. Sources that replicate one benchmark count once (the same
+Terminal-Bench from a vendor table, the leaderboard and AA; AA's coding index and its
+OpenRouter relay), by `independentGroup`, the benchmark family of the shared
+`BENCHMARK_IDENTITIES` table. Confidence is the weakest capability: `low` for one
+unverified benchmark, `medium` for a verified independent leaderboard or an OpenRouter-only
+capability with two groups, `high` for accredited own evidence or two distinct benchmarks of
+one capability from a direct source. Insufficient corroboration keeps the seat
+`provisional`; nothing is promoted to improve a count.
+
+The header counts are kept apart: `capabilityEvidence.models` (unchanged: the number of
+rows of the AA snapshot) and its alias `snapshotRows` (a row count is not evidence),
+`usableSnapshotRows` (rows with a number, per `intelligence`, `coding` and `agentic`),
+`registry` (`evidenceRows` over `identities` after ingesting the cache-only sources) and
+`roles` (per role, how many candidates meet its evidence threshold). `source`,
+`fetchedAt` and `models` keep their previous meaning; every other key is additive.
+
 `--json` prints `{schema: "kairo.default-team-preset/v1", presetVersion,
-kairoVersion, standardTeamVersion, observedAt, recommended, provisional,
-unavailable, access, quota, launchability, authorization, ...}`. `presetVersion` is
+kairoVersion, standardTeamVersion, observedAt, capabilityEvidence, recommended,
+provisional, unavailable, access, quota, launchability, authorization, ...}`. `presetVersion` is
 built from `src/global/team/default-preset.manifest.json` (`kairoVersion` and
 `standardTeamVersion`); a test fails when the manifest differs from the package
 version or the standard list version, so a release updates it deliberately. Exit
