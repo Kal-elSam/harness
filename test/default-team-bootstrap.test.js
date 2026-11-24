@@ -925,3 +925,30 @@ test("B5 plain role route outside Git keeps the bootstrap-specific error bytes",
   assert.equal(out.stderr, "");
   assert.equal(JSON.parse(out.stdout).code, "not_a_git_repository");
 });
+
+// R1: the official default team preset turns the shipped standard list on through one additive optional parameter.
+import { buildDefaultTeamBootstrap } from "../src/global/team/default-team-bootstrap.js";
+import { shippedStandardTeam } from "../src/global/intelligence/standard-team.js";
+
+test("R1 the standardTeam parameter defaults to null: every S26 caller keeps the exact behavior, an explicit list only adds marked provisional seats", () => {
+  const list = shippedStandardTeam();
+  const unscored = ["codex", "claude"].map(adapterId => {
+    const listed = list.roles.Builder.find(entry => entry.adapterId === adapterId);
+    return { adapterId, modelId: listed.modelId, displayName: listed.modelId, accessMode: "automatic", evidenceStatus: "unscored", intelligenceIndex: null };
+  });
+  const inputs = { models: unscored, eligibility: { codex: { ok: true }, claude: { ok: true } },
+    modelEntitlement: { claude: { [unscored[1].modelId]: { status: "allowed", probedAt: new Date().toISOString() } } }, teamProviders: ["codex", "claude"] };
+  const withModel = { ...inputs, routable: model => accessExclusionReason(model, inputs.eligibility, inputs.modelEntitlement) ?? true };
+  const omitted = buildDefaultTeamBootstrap(withModel);
+  const explicitNull = buildDefaultTeamBootstrap({ ...withModel, standardTeam: null });
+  assert.deepEqual(omitted, explicitNull, "omitting the parameter is the same as null");
+  assert.deepEqual(omitted.team, [], "a catalog name is never a seat by default");
+  assert.deepEqual(omitted.withheld, [], "the default withholds nothing: no list is consulted");
+  const listed = buildDefaultTeamBootstrap({ ...withModel, standardTeam: list });
+  assert.deepEqual(listed.team, [], "a list never certifies aptitude: no executable seat");
+  assert.ok(listed.withheld.length > 0, "the list seats provisional roles");
+  for (const held of listed.withheld.filter(row => row.reason === "standard_list_without_aptitude")) {
+    assert.equal(held.standard.version, list.version, `${held.role} is marked with the list version`);
+  }
+  assert.ok(listed.withheld.some(row => row.reason === "standard_list_without_aptitude"));
+});

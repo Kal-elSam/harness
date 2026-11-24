@@ -84,3 +84,14 @@ test("the CLI reference documents team preflight, its modes, its provenance fiel
   assert.match(doc, /provider_unresponsive/);
   assert.match(doc, /Exit code, as `team verify-access`/);
 });
+
+test("the CLI reference documents team default: account scope, separated sections, no permission and no refresh option", () => {
+  const doc = readFileSync(resolve("docs/cli-reference.md"), "utf8");
+  assert.match(doc, /kairo team default \[--json\] \[--cwd PATH\]/);
+  assert.match(doc, /### Official default team/);
+  assert.match(doc, /needs no Git repository, no `team analyze`, no approved team and no inference/);
+  assert.match(doc, /`recommended`, `provisional`, `unavailable`, `access`, `quota`, `launchability` and `authorization`/);
+  assert.match(doc, /always `granted: false`/);
+  assert.match(doc, /no `--refresh` option/);
+  assert.match(doc, /default-preset\.manifest\.json/);
+});

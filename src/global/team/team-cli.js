@@ -444,6 +444,30 @@ async function runPreflightCli(options, deps) {
   }
 }
 
+/**
+ * `kairo team default [--json] [--cwd PATH]`: the official default team, an account-scope recommendation (R1). It needs no git repository,
+ * no approved team, no analysis and no inference, reads persisted evidence only (no process, no network, no write) and has no refresh option.
+ * `--cwd` is accepted and informational. Exit code as `team preflight`: 1 only when an evidence reader reported an error or the command failed.
+ */
+async function runDefaultPresetCli(options, deps) {
+  const log = deps.log ?? console.log;
+  try {
+    const homeDir = deps.homeDir ?? resolveHomeDir();
+    const env = deps.env ?? process.env;
+    const service = deps.getService ? await deps.getService() : await buildPreflightService(homeDir, env);
+    const { buildDefaultPreset, formatDefaultPreset } = await import('./default-preset.js');
+    const result = await buildDefaultPreset({ service, homeDir, cwd: options.cwd, env, userHome: deps.userHome });
+    log(options.json ? JSON.stringify(result) : formatDefaultPreset(result));
+    if (!result.ok) process.exitCode = 1;
+    return result;
+  } catch (error) {
+    const result = { ok: false, action: 'default', error: error.message };
+    log(options.json ? JSON.stringify(result) : `Default team failed: ${error.message}`);
+    process.exitCode = 1;
+    return result;
+  }
+}
+
 /** The service the preflight runs on: no routing host is resolved (accountScope), the routing-input cache writer is a no-op as a second guard; no other store is replaced. */
 async function buildPreflightService(homeDir, env) {
   const { createConversationService } = await import('./service.js');
@@ -627,6 +651,7 @@ export async function runTeamCli(options, deps = {}) {
   }
   if (options.teamAction === 'verify-access') return runVerifyAccessCli(options, deps);
   if (options.teamAction === 'preflight') return runPreflightCli(options, deps);
+  if (options.teamAction === 'default') return runDefaultPresetCli(options, deps);
   if (options.teamAction === 'providers') return (await import('./providers-cli.js')).runTeamProvidersCli(options, deps);
   if (options.teamAction === 'catalog') return (await import('../catalog/catalog-cli.js')).runTeamCatalogCli(options, deps);
   if (options.teamAction === 'running') return (await import('./running-cli.js')).runTeamRunningCli(options, deps);

@@ -110,10 +110,11 @@ export function bootstrapRoles(roleCatalog = null) {
  * `routable(model)` is the router's own access predicate (automatic, eligible provider, verified entitlement). It answers `true`, or the
  * reason the candidate cannot be routed (a string; any other falsy answer is the generic access reason): a candidate that fails it, or whose
  * capability evidence is unscored, never reaches a seat. A seat the selector could only fill below the role's absolute floor is withheld. A credit-billing family needs explicit owner consent and is
- * excluded and reported instead.
+ * excluded and reported instead. `standardTeam` (default `null`: no list is consulted, exactly as before) is an optional validated standard team list; a seat it
+ * fills is never executable: it is returned in `withheld` with reason `standard_list_without_aptitude` and a `standard` marker (list version).
  * @returns {{ strategy: object|null, team: object[], excluded: object[], withheld: object[], unlisted: object[], blocked: {code: string, remedy: string}|null, roles: string[] }}
  */
-export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true } = {}) {
+export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true, standardTeam = null } = {}) {
   return withRoleCatalog(roleCatalog, () => {
     const roles = bootstrapRoles();
     const excluded = [];
@@ -124,9 +125,10 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
       return true;
     });
     const capabilities = Object.fromEntries(roles.map(role => [role, currentRegistry()[role].capabilities]));
-    // `standardTeam: null` turns the shipped standard list off: a catalog name is never a provisional seat, whatever the list says.
+    // `standardTeam: null` (the default) turns the shipped standard list off: a catalog name is never a provisional seat, whatever the list says.
+    // The account-scope default preset passes a list so that its seats can be shown as provisional; a seat the list fills is always withheld below.
     const built = candidates.length
-      ? buildAiTeam(candidates, eligibility, registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity, standardTeam: null, ...(teamProviders ? { teamProviders } : {}) })
+      ? buildAiTeam(candidates, eligibility, registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity, standardTeam, ...(teamProviders ? { teamProviders } : {}) })
       : [];
     const seated = roles.map(role => built.find(entry => entry.role === role)).filter(entry => entry?.primary?.available);
     // A seat the selector could only fill without demonstrated aptitude is withheld, decided by structured state only (never by reason text):
@@ -134,7 +136,8 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
     const withheldReason = entry => entry.standard ? "standard_list_without_aptitude" : entry.primary?.evidenceStatus === "unscored" ? "capability_unscored"
       : entry.decisionEvidence?.decisionType === "fallback" ? "below_role_floor" : null;
     const withheld = seated.filter(entry => withheldReason(entry))
-      .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, reason: withheldReason(entry) }));
+      .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, reason: withheldReason(entry),
+        ...(entry.standard ? { standard: entry.standard } : {}) }));
     const team = seated.filter(entry => !withheld.some(held => held.role === entry.role))
       .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, model: entry.primary, executable: true, reason: entry.reason ?? null }));
     const builder = team.find(seat => currentRegistry()[seat.role]?.builder === true);
