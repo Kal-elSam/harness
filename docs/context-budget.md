@@ -13,7 +13,7 @@ Kairo puts several kinds of text into an agent host session. This budget measure
 | `kit-agent-description:<name>` | `renderKitAgent` over every entry of `KIT_AGENTS` in `src/global/hosts/claude-kit.js` | The `description:` value of each native Kairo agent (the six core agents and every catalog role), including its quotes. |
 | `kit-agent-file:<name>` | same | The full native agent definition file. |
 | `router-plan-table`, `router-plan-table-blocked`, `router-plan-sentence`, `router-plan-reminder`, `router-pacing-line`, `router-pacing-line-degraded`, `router-pending-verdict`, `router-stale-load-warning` | `hooks/register.ts` in `integrations/claude-code/kairo-router` | Per-prompt router output for fixed inputs, one figure per piece: nine ROUTED roles; one waiting Builder row with a 135 character blocked-route reason, drawn as the per-prompt context draws it (60 character reason cut; the pane's longer cut is not counted); the sentence after the table; the reminder used when there is no table and no onboarding ask; claude and codex with 5h and week windows; the same line when claude's 5h window has no reset time, codex has no data and no writer is selected; two waiting results; versions `0.2.1` loaded and `0.3.1` installed. |
-| `router-onboarding-ask:<state>` | `asks` in `src/global/team/onboarding.js` | One figure per state (`not_git`, `no_team`, `suggested`, `stale`). The router injects the ask verbatim in place of the reminder, on the first prompt of a session only. |
+| `router-onboarding-ask:<state>` | `asks` in `src/global/team/onboarding.js` | One figure per ask (`not_git`, `no_team`, `default_team`, `default_team_no_git`, `suggested`, `stale`). The router injects the ask verbatim in place of the reminder, on the first prompt of a session only. |
 | `router-codegraph-addition` | `filterCodegraphContext` in `src/global/team/claude-hooks.js` | The stdout of `kairo team prompt-context`, which the router injects when it starts with `CodeGraph`. Fixed input: a 300-character title and five symbol lines cut to 220 characters, close to the filter's cap. |
 
 Agent figures are reported twice on purpose: the description is loaded into every session that lists agents, the file only when the agent runs.
@@ -110,6 +110,8 @@ The four `kairo-researcher` and `kairo-change-verifier` kit entries were measure
 | `router-onboarding-ask:no_team` | 452 | 452 |
 | `router-onboarding-ask:suggested` | 308 | 308 |
 | `router-onboarding-ask:stale` | 395 | 395 |
+| `router-onboarding-ask:default_team` | 388 | 388 |
+| `router-onboarding-ask:default_team_no_git` | 465 | 465 |
 | `router-codegraph-addition` | 1464 | 1464 |
 | `router-plan-table` | 524 | 524 |
 | `router-plan-table-blocked` | 255 | 255 |
@@ -135,7 +137,7 @@ The budget record is `test/fixtures/context-budget.json`.
 2. Budget record, for every entry (router ones included): `baselineBytes` is a positive integer and `input` says what was measured. `budgetBytes` must equal `baselineBytes`, or the entry must carry an `increases` list that explains each step. A budget below the baseline fails. A budget above the baseline with no such list fails, whatever other text the entry holds.
 3. Mandatory content: each component must still contain the text routing, admission, review and continuity rely on (contract pointers including the handoff rules, the `kairo team route` and `kairo team exec` commands, the ROUTED requirement, the instruction to pass the delegated task through unchanged and to forward errors and the fallback block unchanged, the quota fallback block, the role-to-model rows, the pacing line with the next writer, the verdict command, the consent wording of each onboarding ask). Each marker names why it is required, so a budget cannot be met by deleting it. Markers labeled "identification" (names, headings, markers) only identify a component; they are not routing controls.
 4. Per-prompt additions: the structural test above.
-5. Exports: the exported helpers and constants keep their previous output byte-for-byte (`WRAPPER_COMMANDS`, the wrapper frontmatter, the four onboarding asks by SHA-256, the router sentences).
+5. Exports: the exported helpers and constants keep their previous output byte-for-byte (`WRAPPER_COMMANDS`, the wrapper frontmatter, the onboarding asks by SHA-256, the router sentences).
 
 ## Run
 

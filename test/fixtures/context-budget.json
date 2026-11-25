@@ -598,6 +598,22 @@
       "measuredAtCommit": "202f5a1ca5101efd707dff809e30fc09978e2830",
       "input": "asks.stale in src/global/team/onboarding.js, injected verbatim by the router in place of the plan reminder."
     },
+    "router-onboarding-ask:default_team": {
+      "baselineBytes": 388,
+      "baselineChars": 388,
+      "budgetBytes": 388,
+      "measuredAt": "2026-11-24",
+      "measuredAtCommit": "ddeaa9642677e2d28e4c8f19e7386291ef69f02b",
+      "input": "asks.default_team in src/global/team/onboarding.js, injected verbatim by the router in place of the plan reminder."
+    },
+    "router-onboarding-ask:default_team_no_git": {
+      "baselineBytes": 465,
+      "baselineChars": 465,
+      "budgetBytes": 465,
+      "measuredAt": "2026-11-24",
+      "measuredAtCommit": "ddeaa9642677e2d28e4c8f19e7386291ef69f02b",
+      "input": "asks.default_team_no_git in src/global/team/onboarding.js, injected verbatim by the router in place of the plan reminder."
+    },
     "router-codegraph-addition": {
       "baselineBytes": 1464,
       "baselineChars": 1464,

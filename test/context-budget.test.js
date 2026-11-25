@@ -171,6 +171,12 @@ test("each component still carries the content routing, admission, review and co
   required("router-onboarding-ask:no_team", [...consent, ...analyze]);
   required("router-onboarding-ask:suggested", [...consent, ["kairo team show", "shows the proposed team"], ["kairo team approve --yes", "approval command after the user agrees"]]);
   required("router-onboarding-ask:stale", [...consent, ...analyze]);
+  // The default team asks carry no consent gate: they inform, never ask first and never start analysis.
+  const defaultTeam = [["An official Kairo default team is available.", "names the default team as available"], ["not yet approved for governed delegation", "the default team is never presented as approved"],
+    ["You can continue working inline.", "no work is blocked"], ["Governed delegation requires the applicable team admission and execution permissions.", "a recommendation is not an operational permission"],
+    ["Project-specific team analysis is optional", "analysis is offered, never required"], ["If the user declines analysis, continue without asking again during this session.", "declining must not block work or repeat"]];
+  required("router-onboarding-ask:default_team", defaultTeam);
+  required("router-onboarding-ask:default_team_no_git", [...defaultTeam, ["git init", "analysis needs Git"], ["Do not initialize Git without consent.", "no Git init without consent"]]);
 });
 
 test("exported constants keep their previous output byte-identical", () => {
@@ -179,12 +185,14 @@ test("exported constants keep their previous output byte-identical", () => {
   assert.ok(content.startsWith("---\nname: kairo-codex\ndescription: Runs the delegated task on codex models through Kairo.\nmodel: haiku\ntools: Bash\n---\n\nYou are a transport wrapper for codex, not the task's implementation agent.\n"));
   assert.ok(content.endsWith("\n## Context tools\nUse CodeGraph, Engram and Graphify before broad file reads.\nPrefer RTK-filtered output and read only the needed line ranges.\n\n<!-- kairo-role: v1 host=claude-code role=kairo-codex -->\n"));
   assert.deepEqual(WRAPPER_COMMANDS, { codex: ["codex"], opencode: ["opencode"], "opencode-go": ["opencode"], "opencode-zen": ["opencode"], cursor: ["cursor-agent"], gemini: ["gemini"] });
-  // sha256 of each onboarding ask as it was before `asks` was exported.
+  // sha256 of each onboarding ask: the first four as they were before `asks` was exported, the two default team asks as added with the default_team state.
   const sha = (text) => createHash("sha256").update(text).digest("hex");
   assert.deepEqual(Object.fromEntries(Object.entries(asks).map(([state, ask]) => [state, sha(ask)])), {
     not_git: "b06326e3447369fb608e11705e307c70b3a2e54f84434c7e7f802eef04969ec8",
     no_team: "1cdcb1d3aba96d91a1300967d19d14b9f08f8e2a7edeedfdd14f4ead34c94326",
     suggested: "43be369f0fb69f2d71acc5f5b1d045b6f815c744668f454a3eb70274b6f4f7e3",
-    stale: "9ad3976336b0260c2285524263885860c27d3caf40e049e52b87e90006d697dd"
+    stale: "9ad3976336b0260c2285524263885860c27d3caf40e049e52b87e90006d697dd",
+    default_team: "0da2a266600acbbe3913de9c176f2fbcbc7f9fc95f6d9badab91d21bf4f777b4",
+    default_team_no_git: "67a5ba8ab815ac6c19dc5e12a7288607eb66cc85e0e0183a9ed71e73df69eca7"
   });
 });

@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tree } from './team-route-fixture.test.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
+import { harnessHomePaths } from '../src/global/paths.js';
 
 const asks = {
   not_git: ['Git repository', 'git init'],
@@ -24,10 +25,15 @@ for (const state of ['not_git', 'no_team', 'suggested', 'stale', 'active']) {
     if (state !== 'not_git') execFileSync('git', ['init', '-q', cwd]);
     if (['suggested', 'stale', 'active'].includes(state)) {
       await writeProjectStrategy(home, cwd, { status: state, projectTeam: [] });
+    } else {
+      // These two states are the ones a readable default team replaces (default_team, tested in team-onboarding-default.test.js):
+      // an invalid persisted Codex evidence file makes the default team read report an error, so the previous state and text stay.
+      await mkdir(dirname(harnessHomePaths(home).codexModelsLastGoodPath), { recursive: true });
+      await writeFile(harnessHomePaths(home).codexModelsLastGoodPath, '{not json');
     }
     const before = await tree(home);
     const result = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'team', 'onboarding', '--json', '--cwd', cwd], {
-      encoding: 'utf8', env: { ...process.env, HARNESS_HOME: home, GIT_CEILING_DIRECTORIES: home },
+      encoding: 'utf8', env: { ...process.env, HOME: home, HARNESS_HOME: home, CODEX_HOME: join(home, 'codex'), GIT_CEILING_DIRECTORIES: home },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr, '');

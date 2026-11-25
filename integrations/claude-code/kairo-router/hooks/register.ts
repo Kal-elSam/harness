@@ -808,7 +808,7 @@ export const register: Register = (on, options = {}) => {
         ], { timeoutMs: 2000 }))
         if (!ran.timedOut && ran.exitCode === 0) {
           const onboarding = JSON.parse(ran.stdout)
-          if (onboarding?.ok === true && ['not_git', 'no_team', 'suggested', 'stale'].includes(onboarding.state)
+          if (onboarding?.ok === true && ['not_git', 'no_team', 'default_team', 'suggested', 'stale'].includes(onboarding.state)
             && typeof onboarding.ask === 'string' && onboarding.ask.trim()) onboardingAsk = onboarding.ask
         }
       } catch { /* Onboarding advice must never block the prompt. */ }

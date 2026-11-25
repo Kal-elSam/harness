@@ -50,6 +50,7 @@ const team = () => routesOf([
 const NO_TEAM_ROUTES = { status: 'none', rows: [], fingerprint: 'fp-none', orchestrator: { role: 'Master Orchestrator', model: 'session model', permission: 'read-only' }, escalation: { used: 0, cap: 10, remaining: 10 } }
 const NO_TEAM_ASK = 'This project has no approved Kairo team, so delegation falls back to the session default model. Before any other work, ask the user one question whether to analyze the project now.'
 const NOT_GIT_ASK = 'Kairo team analysis needs a Git repository. Before any other work, ask the user one question whether to run git init so Kairo can analyze this project.'
+const DEFAULT_TEAM_ASK = 'An official Kairo default team is available. This team provides model and role recommendations but is not yet approved for governed delegation. You can continue working inline.'
 
 type Reply = unknown | 'fail' | 'missing' | 'timeout' | 'throw' | 'not-json'
 type Sources = { pacing?: Reply, routes?: Reply, verdict?: Reply, onboarding?: Reply, 'prompt-context'?: Reply }
@@ -611,6 +612,21 @@ test('final 1d. not a repository: routes exits 1, which is the same evidence as 
   await $.prompt.submit({ text: 'first' })
   const ui = await $.ui.mount(pane)
   expect(planRowsOf(await rowsOf(ui))).toEqual([UNAVAILABLE])
+  await ui.unmount()
+})
+
+test('g2. new project with the official default team: the default_team ask on the first prompt only, the pane still says Plan not configured', async ($, on) => {
+  // The default team is not an approved plan: routes still answers status none, so the pane shows no team and no plan.
+  const w = world(on, { pacing: pacingOf({ quotaObservedAt: null }), routes: NO_TEAM_ROUTES, verdict: [], onboarding: { ok: true, state: 'default_team', ask: DEFAULT_TEAM_ASK, defaultTeam: { ok: true, recommendedSeats: 2, provisionalSeats: 0, launchableSeats: 1, provisionalOnly: false, authorized: false, git: true } } })
+  await start($)
+  await $.prompt.submit({ text: 'first' })
+  const ui = await $.ui.mount(pane)
+  expect(planRowsOf(await rowsOf(ui))).toEqual([`Plan not configured (check: kairo team onboarding --json)`])
+  expect(w.prompts[0].context[0]).toBe(DEFAULT_TEAM_ASK)
+  await $.prompt.submit({ text: 'second' })
+  expect(w.prompts[1].context[0]).toBe(PLAN_REMINDER)
+  expect(w.prompts[1].context).not.toContain(DEFAULT_TEAM_ASK)
+  expect(w.calls.filter(c => c.command === 'onboarding')).toHaveLength(1)
   await ui.unmount()
 })
 

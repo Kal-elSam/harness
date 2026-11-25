@@ -1937,7 +1937,7 @@ test('explicit alias model on a Claude agent is unchanged', async ($, on) => {
   expect(w.calls[0].model).toBe('sonnet')
 })
 
-for (const state of ['not_git', 'no_team', 'suggested', 'stale']) test(`onboarding ${state} asks only on the first prompt and resets at session start`, async ($, on) => {
+for (const state of ['not_git', 'no_team', 'default_team', 'suggested', 'stale']) test(`onboarding ${state} asks only on the first prompt and resets at session start`, async ($, on) => {
   const ask = `Ask the user about ${state} before other work.`
   const w = hookWorld(on, { onboarding: () => ok({ ok: true, state, ask }), verdict: () => ok([]), pacing: () => ok(null) })
   await $.session.start({ cwd: '/tmp/project' })

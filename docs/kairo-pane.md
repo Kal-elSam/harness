@@ -29,7 +29,7 @@ Rows appear top to bottom in this order.
 - `waiting: No information`: the role waits and the source gave neither a valid time nor a reason.
 - `not assigned`: the row has no usable model and no usable provider. A model or a provider alone is shown alone.
 - `stale`, `error`, `not_routed`, `admission_unavailable`, `manual_handoff`, `no_provider_available`: states Kairo reports for a role that cannot be routed now.
-- `Plan not configured (check: kairo team onboarding --json)`: `kairo team routes` answered with status `none` and no rows, so no team or plan is configured for this project. The command reads the team state (`no_team`, `suggested` or `stale`) without changing anything. It appears in the pane only, never in the prompt.
+- `Plan not configured (check: kairo team onboarding --json)`: `kairo team routes` answered with status `none` and no rows, so no team or plan is configured for this project. The command reads the team state (`no_team`, `default_team`, `suggested` or `stale`) without changing anything; `default_team` means Kairo's official default team has at least one seat but is not approved, so the pane still shows no plan. It appears in the pane only, never in the prompt.
 - `No eligible routes`: a last row under the table when every role in the plan is not routed (waiting, blocked, stale, error and the like). Each role above it keeps the reason Kairo gave. The table sent to the model does not carry this row.
 - `Routing information unavailable`: `kairo team routes` failed, timed out, printed something that is not valid, or answered in a way that is neither a plan nor "no team". The pane states no cause and prints no command. A directory that is not a Git repository ends here too: `kairo team routes` exits with an error there, which looks the same as any failure. Before the first prompt of a session the pane also shows this row, because nothing has been read yet.
 - `Quota: unavailable`, `Verdicts: unavailable`: that source did not answer on the last prompt.
@@ -53,7 +53,7 @@ To see every pending verdict, run `kairo team verdict --pending` (add `--json` f
 
 ## When Kairo is missing, disabled or has no data
 
-The pane keeps working: every source that fails shows its `unavailable` row, and the prompt goes through unchanged. A project without an approved team shows `Plan not configured`; the first prompt of the session then carries Kairo's onboarding question. A failing routes command shows `Routing information unavailable`.
+The pane keeps working: every source that fails shows its `unavailable` row, and the prompt goes through unchanged. A project without an approved team shows `Plan not configured`; the first prompt of the session then carries Kairo's onboarding question (for a project without a strategy but with a seated official default team it only informs that the team is not yet approved, and the prompt is not interrupted). A failing routes command shows `Routing information unavailable`.
 
 ## What the pane does not know
 

@@ -6,9 +6,26 @@ Moved from the npm README. Day-to-day commands: `kairo status`, `kairo setup`, `
 
 `kairo team onboarding [--json] [--cwd DIR]` reads the project's team status
 without running analysis or changing files. JSON contains `ok: true`, `state`
-(`not_git`, `no_team`, `suggested`, `stale`, or `active`) and a one-paragraph
-`ask` for the assistant to inject; `ask` is `null` for an active team.
-A non-Git directory returns `not_git` successfully, not an error.
+(`not_git`, `no_team`, `default_team`, `suggested`, `stale`, or `active`) and a
+one-paragraph `ask` for the assistant to inject; `ask` is `null` for an active
+team. A non-Git directory returns `not_git` successfully, not an error.
+
+With no project strategy, onboarding reads the official default team once, the
+same read-only path as `kairo team default` (account scope, persisted evidence
+only: no provider process, no network, nothing written, no Git required). When
+that read succeeds and the team has at least one recommended or provisional
+seat, the state is `default_team` (also for a project without Git). JSON then
+carries an optional `defaultTeam` object (`ok`, `recommendedSeats`,
+`provisionalSeats`, `launchableSeats`, `provisionalOnly`, `authorized: false`,
+`git`). The default team is a recommendation, not an operational permission: it
+is never stored as a project strategy, the ask says it is not yet approved for
+governed delegation, work continues inline, and project analysis is optional and
+is not requested again after the user declines. A readable preset with no
+recommended or provisional seat keeps `no_team` or `not_git` with its previous
+text; `defaultTeam` then shows the zero seats. When the read fails the state
+also stays `no_team` or `not_git`, and `defaultTeam` carries `ok: false` and an
+`error`. A project with a `suggested`, `active` or `stale` strategy never reads
+the default team.
 
 The Claude Code router injects this advice on the first prompt when no routing
 plan is available: ask before analyzing, reviewing a draft, refreshing a stale
