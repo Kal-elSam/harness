@@ -22,7 +22,9 @@ test('sample store appends both normalized windows and isolates providers', asyn
   assert.ok((await readFile(usageSamplesPath(home, 'codex'), 'utf8')).startsWith(first));
   const rows = await readUsageSamples(home, 'codex', { now: () => now + 1000 });
   assert.equal(rows.length, 4);
-  assert.deepEqual(rows[0], { provider: 'codex', window: '5h', remainingPercent: 18, resetsAt: now + HOUR, timestamp: now });
+  // The legacy fields are unchanged; provenance fields are additive (see test/quota-observations.test.js).
+  assert.deepEqual(rows[0], { provider: 'codex', window: '5h', remainingPercent: 18, resetsAt: now + HOUR, timestamp: now,
+    source: 'codex-app-server', kind: 'observed', observedAt: now, validUntil: now + 30 * 60000, account: { identity: 'unknown' } });
   assert.deepEqual(await readUsageSamples(home, 'claude', { now: () => now }), []);
 });
 
@@ -162,7 +164,9 @@ test('an account-level denial is stored additively and old rows are unchanged', 
   assert.ok(blocked.every(row => row.exhausted === true));
   const rows = await readUsageSamples(home, 'codex', { now: () => now + 3000 });
   assert.equal(rows.length, 6);
-  assert.deepEqual(rows[0], { provider: 'codex', window: '5h', remainingPercent: 18, resetsAt: now + HOUR, timestamp: now });
+  // The legacy fields are unchanged; provenance fields are additive (see test/quota-observations.test.js).
+  assert.deepEqual(rows[0], { provider: 'codex', window: '5h', remainingPercent: 18, resetsAt: now + HOUR, timestamp: now,
+    source: 'codex-app-server', kind: 'observed', observedAt: now, validUntil: now + 30 * 60000, account: { identity: 'unknown' } });
   assert.equal(rows.filter(row => row.exhausted === true).length, 4);
   // Compaction keeps earlier lines byte for byte.
   const before = (await readFile(usageSamplesPath(home, 'codex'), 'utf8')).split('\n').slice(0, 2).join('\n');

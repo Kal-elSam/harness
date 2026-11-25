@@ -1,6 +1,7 @@
 // Pure task affordability: quota observations are account-wide, never model prices.
 import { currentRegistry } from './role-registry.js';
 import { capacityUntil, weeklyCostPerBurst } from './window-capacity.js';
+import { isAttributableSample } from '../observability/usage-samples.js';
 
 const BURST = 5 * 3600000;
 const time = value => typeof value === 'number' ? value : Date.parse(value);
@@ -10,12 +11,18 @@ const median = values => {
   return sorted.length % 2 ? sorted[i] : (sorted[i - 1] + sorted[i]) / 2;
 };
 
+// Audit: admit() reads capacity.quotaWindows from the routing-input cache (service probe, 30 minute TTL, fails
+// closed on unknown), never from usage samples. Samples feed only this estimate, pacing and the exhaustion reset
+// lookup. A global quota change must not be attributed automatically to an agent, so only attributable samples
+// (legacy rows and registered attributable sources) take part here; a statusline sample reflects the whole
+// interactive session and is observation only. Pacing and the reset lookup keep reading every observed row.
 /** Estimate one role's five-hour percentage points per provider. Three isolated
  * observations are required. Launch-only rows use their enclosing adjacent
  * sample pair; completed runs use samples bracketing their start and end.
  * Concurrent/ambiguous work and reset crossings never establish cheap history.
  */
-export function estimateTaskCost({ role, ledger = [], samples = [] }) {
+export function estimateTaskCost({ role, ledger = [], samples: observed = [] }) {
+  const samples = observed.filter(isAttributableSample);
   const tier = currentRegistry()[role]?.tier;
   const defaultCost = { fiveHourPercent: ({ light: 10, standard: 30, demanding: 40 })[tier] ?? 40,
     withoutHistory: true, observations: 0, weeklyPercentPerBurst: null };

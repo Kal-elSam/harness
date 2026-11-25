@@ -94,7 +94,8 @@ export async function readCodexUsage({
   spawn = defaultSpawn,
   cwd = process.cwd(),
   env,
-  timeoutMs = DEFAULT_TIMEOUT_MS
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  now = Date.now
 } = {}) {
   let child;
   try {
@@ -139,7 +140,9 @@ export async function readCodexUsage({
         return;
       }
       if (message.id === rateRequestId) {
-        finish(normalizeCodexRateLimits(message.result) ?? unknown("codex returned unusable rate limits"));
+        // observedAt: when this fetch was answered (epoch ms); lets stored rows keep the original observation time.
+        const limits = normalizeCodexRateLimits(message.result);
+        finish(limits ? { ...limits, observedAt: now() } : unknown("codex returned unusable rate limits"));
       }
     }
 

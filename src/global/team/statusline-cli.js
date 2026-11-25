@@ -6,11 +6,14 @@ import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readCachedUsage } from '../host/workspace-cache.js';
 import { readRoutingInputCache, ROUTING_INPUT_CACHE_SCHEMA } from './routing-input-cache.js';
 import { paceQuotaWindows } from '../intelligence/quota-pacing.js';
+import { appendObservedWindows } from '../observability/usage-samples.js';
 
 const FALLBACK = 'Kairo';
 const USAGE_MAX_AGE_MS = 2 * 60_000;
 const STDIN_TIMEOUT_MS = 200;
 const REFRESH_TIMEOUT_MS = 200;
+const PERSIST_TIMEOUT_MS = 150;
+const PERSIST_LOCK_ATTEMPTS = 5; // about 100 ms of lock waiting at most
 
 const percent = value => Number.isFinite(value) ? `${Math.round(Math.min(100, Math.max(0, value)))}%` : null;
 const remaining = used => Number.isFinite(used) ? 100 - used : null;
@@ -119,6 +122,39 @@ export async function buildStatuslineLine(input, deps = {}) {
   return parts.filter(Boolean).join(' · ');
 }
 
+// Claude Code reports resets_at as epoch seconds; accept milliseconds too (a value below 1e12 is seconds).
+function resetEpochMs(value, now) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+  const ms = value < 1e12 ? value * 1000 : value;
+  return ms > now ? ms : null; // a missing or already passed reset proves nothing
+}
+
+/**
+ * Persist the Claude rate limits this render observed, with source 'claude-statusline'. Fails open and bounded:
+ * never throws, never reads a provider, writes only when a home directory resolves, and gives up after a short
+ * wait. Resolves with the rows written ([] when nothing was written).
+ */
+export async function persistClaudeRateLimits(input, deps = {}) {
+  try {
+    const home = deps.homeDir ?? (deps.resolveHome ?? resolveHomeDir)();
+    if (!isText(home)) return [];
+    const now = deps.now ?? Date.now;
+    const at = now();
+    const limits = input?.rate_limits;
+    const windows = [['5h', limits?.five_hour], ['weekly', limits?.seven_day]].flatMap(([window, value]) => {
+      const used = value?.used_percentage;
+      const resetsAt = resetEpochMs(value?.resets_at, at);
+      if (typeof used !== 'number' || !Number.isFinite(used) || resetsAt === null) return [];
+      return [{ window, remainingPercent: Math.min(100, Math.max(0, 100 - used)), resetsAt, observedAt: at }];
+    });
+    if (!windows.length) return [];
+    const record = deps.recordObservedWindows ?? appendObservedWindows;
+    return await withTimeout(Promise.resolve().then(() => record(home, 'claude', windows, {
+      now, fsOps: deps.fsOps, accountIdentifier: deps.accountIdentifier, source: 'claude-statusline', maxLockAttempts: PERSIST_LOCK_ATTEMPTS,
+    })), deps.persistTimeoutMs ?? PERSIST_TIMEOUT_MS, []);
+  } catch { return []; /* fail open: persistence never changes the status line */ }
+}
+
 /** Entry point for `kairo statusline`. Always resolves with the printed line and never throws. */
 export async function runStatuslineCli(options = {}, deps = {}) {
   const log = deps.log ?? console.log;
@@ -130,5 +166,6 @@ export async function runStatuslineCli(options = {}, deps = {}) {
   try { line = (await buildStatuslineLine(input, { ...deps, cwd: options.cwd })) || FALLBACK; }
   catch { line = modelPart(input) ?? FALLBACK; }
   log(line);
+  await persistClaudeRateLimits(input, deps); // after the line is printed, so output is never delayed by the store
   return line;
 }

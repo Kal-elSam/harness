@@ -656,7 +656,7 @@ directory. The Codex `model/list` read follows `nextCursor` to the last page (a 
 cursor or a failed page leaves the catalog `unknown`, never partial), and each model row
 in `codex-models-last-good.json` additionally keeps `upgrade`, `supportedReasoningEfforts`,
 `defaultReasoningEffort` and `contextWindow` when Codex returns them; readers of the file
-ignore fields they do not know. It never writes a strategy or the routing-input cache, never re-forms a
+ignore fields they do not know. Usage sample rows also carry a source from a closed list (`codex-app-server`, `claude-statusline`; rows without one are `legacy`, rows of other providers `unregistered`), a kind (`observed`; `attributed` and `estimated` never count as availability), the original observation time, a validity limit and an account identity (`verified` with a fingerprint, else `unknown`). Only `observed` rows from a registered source prove availability: `latestObservedWindows` reports each window as `observed` (the lowest percent across accounts, with its shared-budget scope), `exhausted`, `stale` or `unknown`. Statusline samples are observation only: task cost estimates ignore them, so a session-wide quota change is never attributed to an agent. It never writes a strategy or the routing-input cache, never re-forms a
 team and does not require a git repository or an approved team. It does not run the
 paid per-model Claude entitlement probe: that stays behind `team verify-access
 --refresh`, so Claude access shows the cached entitlement evidence (checked against
@@ -3020,6 +3020,7 @@ model (effort) · Context N% · Claude 5h N% · week N% · Codex 5h N% · week N
 - The running segment appears only while delegated work runs (the data of `kairo team running`). It shows at most two items, then `+N more`.
 - Codex quota caches are fresh for two minutes. Older data still shows its last known percentages with their age, for example `Codex 5h 65% (4m ago)` or `(3h ago)`, and triggers a background refresh that replaces it with real data on a later render. A window whose reset time already passed shows `reset` instead of its old percentage, for example `Codex 5h reset · week 72% (1h ago)`, and also triggers the refresh. `Codex quota unavailable (missing or stale)` appears only when no Codex data has ever been cached.
 - The command never probes a provider or refreshes caches, finishes well under 300 ms, and omits other facts it cannot read. Malformed input prints `Kairo` and exits 0.
+- After printing, it records the Claude `rate_limits` windows (only those with a future `resets_at`) in the usage samples with source `claude-statusline`, the original observation time, a validity limit of 30 minutes or the reset, and an unknown account. It skips an unchanged percent under 60 seconds old, never throws, and gives up after a short bounded wait, so the line is unchanged when the store is unwritable.
 - Set it in Claude Code settings: `"statusLine": {"type": "command", "command": "kairo statusline"}`.
 
 ## Continue in a fresh session
