@@ -359,12 +359,40 @@ test('shared budget: a verified account plus unknown rows is provider-shared and
 test('only the latest row per account counts, and a newer reading of the same account replaces its older one', async t => {
   const home = await fixture(t);
   await seedRaw(home, 'codex', [
-    row('5h', { remainingPercent: 10, account: verified('aaa'), observedAt: now - 9 * MIN, timestamp: now - 9 * MIN }),
+    // F10: an older reading of a PREVIOUS window instance (different resetsAt) never lowers the current one.
+    row('5h', { remainingPercent: 10, account: verified('aaa'), observedAt: now - 9 * MIN, timestamp: now - 9 * MIN, resetsAt: now + HOUR }),
     row('5h', { remainingPercent: 65, account: verified('aaa') }),
   ]);
   const five = byWindow(await latestObservedWindows(home, 'codex', { now: () => now }))['5h'];
   assert.equal(five.remainingPercent, 65);
   assert.deepEqual(five.budget, { scope: 'account', budgetKey: 'codex:aaa', accounts: 1 });
+});
+
+test('F10 one bucket takes the MINIMUM over the live rows of the latest window instance: two unknown accounts keep 10 after 10 then 100', async t => {
+  const home = await fixture(t);
+  await seedRaw(home, 'codex', [
+    row('5h', { remainingPercent: 10, observedAt: now - 5 * MIN, timestamp: now - 5 * MIN }),
+    row('5h', { remainingPercent: 100, observedAt: now - MIN, timestamp: now - MIN }),
+    row('weekly', { remainingPercent: 70 }),
+  ]);
+  const states = byWindow(await latestObservedWindows(home, 'codex', { now: () => now }));
+  assert.equal(states['5h'].state, 'observed');
+  assert.equal(states['5h'].remainingPercent, 10);
+  assert.equal(states['5h'].observedAt, now - MIN, 'the evidence timestamp is still the latest row');
+  assert.deepEqual(states['5h'].budget, { scope: 'provider-shared', budgetKey: 'codex', accounts: 1 });
+});
+
+test('F10 a verified account keeps its lowest live reading of the window instance, and a row past its validity does not count', async t => {
+  const home = await fixture(t);
+  await seedRaw(home, 'codex', [
+    row('5h', { remainingPercent: 40, account: verified('aaa'), observedAt: now - 20 * MIN, timestamp: now - 20 * MIN, validUntil: now - 10 * MIN }),
+    row('5h', { remainingPercent: 55, account: verified('aaa'), observedAt: now - 8 * MIN, timestamp: now - 8 * MIN }),
+    row('5h', { remainingPercent: 52, account: verified('aaa'), observedAt: now - 2 * MIN, timestamp: now - 2 * MIN }),
+    row('weekly', { remainingPercent: 70, account: verified('aaa') }),
+  ]);
+  const five = byWindow(await latestObservedWindows(home, 'codex', { now: () => now }))['5h'];
+  assert.equal(five.remainingPercent, 52, 'monotonic within an instance: the live minimum equals the latest');
+  assert.equal(five.budget.budgetKey, 'codex:aaa');
 });
 
 test('exactly four states; exhausted from any account in scope beats observed from another', async t => {

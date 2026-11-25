@@ -321,14 +321,28 @@ async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = 
 }
 
 /**
+ * Fence: true ownership of the ledger lock is the owner token in the lock directory. A writer whose callback outlived the stale-lock
+ * window may have been displaced by another process; it must not write on a view that the new owner has already moved past.
+ */
+async function assertLockOwned(lock, token) {
+  const owner = await readFile(join(lock, 'owner'), 'utf8').catch(() => null);
+  if (owner !== token) throw Object.assign(new Error('Launch ledger lock was lost during the transaction; nothing was written.'), { code: 'lock_lost' });
+}
+
+/**
  * One locked read-decide-append transaction over any JSONL ledger, on the same lock as appendLedgerRecord (no second locking
  * implementation). `fn(rows)` receives every parsed row (unparsable lines are skipped) while the lock is held and returns
  * `{ append: [rows], result, retain }`:
- *   - `append` is written in ONE write call followed by fsync; a torn tail left by a crash is closed first. If the write or the
- *     fsync fails the file is truncated back to its pre-transaction size (best effort), so a failed transaction leaves no row behind.
- *     A callback that throws appends nothing.
+ *   - `append` is written in ONE write call followed by fsync; a torn tail left by a crash is closed first. If the write fails, writes
+ *     fewer bytes than asked (`short_write`) or the fsync fails, the file is truncated back to its pre-transaction size (best effort), so a
+ *     failed transaction leaves no row behind. A callback that throws appends nothing.
  *   - `retain(row)` (optional) drops the rows it rejects, and every unparsable line, through an atomic rewrite before the append.
+ * Fencing: after `fn` returns and before ANY write (also before a retain rewrite, and before handing back a result) the lock directory must
+ * still carry this transaction's owner token; if another process took the lock over (a callback slower than the stale-lock window), the
+ * transaction throws `lock_lost` and writes nothing. The check narrows the displacement window to the gap between the check and the write;
+ * it is not a kernel lock, so callbacks must stay far shorter than the stale window (30 s) and do their slow I/O outside the transaction.
  * `now` clocks the LOCK only (stale-lock judgment against file mtimes); keep it the real clock, never a logical test clock.
+ * `fn` also receives `{ fence }`, the same ownership check, for a callback that must do its own file operations under the lock.
  * `fsOps.open` is an internal fault-injection seam. Returns `result`.
  */
 export async function withLedgerTransaction(path, fn, { now = Date.now, onStaleLock, fsOps = {} } = {}) {
@@ -340,7 +354,8 @@ export async function withLedgerTransaction(path, fn, { now = Date.now, onStaleL
     let text = await readText(path);
     const entries = text.split('\n').filter(Boolean).map(line => ({ line, row: parseLine(line) }));
     const isRow = entry => entry.row !== null && typeof entry.row === 'object';
-    const { append = [], result, retain } = (await fn(entries.filter(isRow).map(entry => entry.row))) ?? {};
+    const { append = [], result, retain } = (await fn(entries.filter(isRow).map(entry => entry.row), { fence: () => assertLockOwned(lock, token) })) ?? {};
+    await assertLockOwned(lock, token);
     if (typeof retain === 'function') {
       const kept = entries.filter(entry => isRow(entry) && retain(entry.row));
       if (kept.length !== entries.length) {
@@ -353,8 +368,13 @@ export async function withLedgerTransaction(path, fn, { now = Date.now, onStaleL
     const size = (await stat(path).catch(() => null))?.size ?? 0;
     const handle = await openFile(path, 'a');
     try {
-      try { await handle.write(payload); await handle.sync(); }
-      catch (error) {
+      try {
+        const written = await handle.write(payload);
+        if (written?.bytesWritten !== Buffer.byteLength(payload)) {
+          throw Object.assign(new Error(`Short write to the ledger (${written?.bytesWritten ?? 'unknown'} of ${Buffer.byteLength(payload)} bytes); rolled back.`), { code: 'short_write' });
+        }
+        await handle.sync();
+      } catch (error) {
         try { await handle.truncate(size); } catch { /* rollback is best effort; a torn or surplus tail is ignored by every reader */ }
         throw error;
       }

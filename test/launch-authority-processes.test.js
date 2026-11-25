@@ -12,7 +12,8 @@ import { consumeGrant, issueGrant, readAuthorityState } from '../src/global/team
 const WORKER = join(dirname(fileURLToPath(import.meta.url)), 'helpers', 'launch-authority-worker.js');
 const MIN = 60000;
 const HOUR = 3600000;
-const NOW = Date.parse('2026-10-22T12:00:00Z');
+// Real time: the lock clock is always real, and the logical clock is realistic too (the workers do not receive a fake one).
+const NOW = Date.now();
 
 async function tmp(t, prefix) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -47,11 +48,11 @@ test('1 (processes) eight processes of two projects compete for one budget: exac
   const home = await tmp(t, 'kairo-authority-home-'), a = await tmp(t, 'kairo-authority-a-'), b = await tmp(t, 'kairo-authority-b-');
   await observe(home);
   const results = await Promise.all(Array.from({ length: 8 }, (_, i) =>
-    run({ op: 'issue', homeDir: home, now: NOW, binding: bind(i % 2 ? a : b, { taskId: `task-${i}` }) })));
+    run({ op: 'issue', homeDir: home, binding: bind(i % 2 ? a : b, { taskId: `task-${i}` }) })));
   assert.equal(results.filter(r => r.ok).length, 3, JSON.stringify(results));
   assert.ok(results.filter(r => !r.ok).every(r => r.code === 'admit_rejected'), JSON.stringify(results));
-  const state = await readAuthorityState({ homeDir: home, now: NOW });
-  const reserved = state.grants.filter(g => g.holds).reduce((sum, g) => sum + g.reservation.fiveHourPercent, 0);
+  const state = await readAuthorityState({ homeDir: home, now: Date.now() });
+  const reserved = state.grants.reduce((sum, g) => sum + g.held.fiveHourPercent, 0);
   assert.equal(reserved, 90);
   assert.ok(reserved <= 100);
   assert.equal(state.invalidRows, 0);
@@ -61,42 +62,63 @@ test('2 (processes) many small grants of one project across processes fill the b
   const home = await tmp(t, 'kairo-authority-home-'), ws = await tmp(t, 'kairo-authority-ws-');
   await observe(home);
   const results = await Promise.all(Array.from({ length: 12 }, (_, i) =>
-    run({ op: 'issue', homeDir: home, now: NOW, binding: bind(ws, { role: 'Explorer', taskId: `task-${i}` }) })));
+    run({ op: 'issue', homeDir: home, binding: bind(ws, { role: 'Explorer', taskId: `task-${i}` }) })));
   assert.equal(results.filter(r => r.ok).length, 10, JSON.stringify(results));
-  const state = await readAuthorityState({ homeDir: home, now: NOW });
-  assert.equal(state.grants.filter(g => g.holds).reduce((sum, g) => sum + g.reservation.fiveHourPercent, 0), 100);
+  const state = await readAuthorityState({ homeDir: home, now: Date.now() });
+  assert.equal(state.grants.reduce((sum, g) => sum + g.held.fiveHourPercent, 0), 100);
 });
 
 test('3 (processes) six processes consume the SAME grant: exactly one wins', async t => {
   const home = await tmp(t, 'kairo-authority-home-'), ws = await tmp(t, 'kairo-authority-ws-');
   await observe(home);
-  const { grantId } = await issueGrant({ homeDir: home, binding: bind(ws), now: NOW });
+  const { grantId } = await issueGrant({ homeDir: home, binding: bind(ws) });
   const results = await Promise.all(Array.from({ length: 6 }, (_, i) =>
-    run({ op: 'consume', homeDir: home, now: NOW + MIN, grantId, request: bind(ws), executionId: `exec-0000000${i}` })));
+    run({ op: 'consume', homeDir: home, grantId, request: bind(ws), executionId: `exec-0000000${i}` })));
   assert.equal(results.filter(r => r.ok).length, 1, JSON.stringify(results));
   assert.ok(results.filter(r => !r.ok).every(r => r.code === 'grant_consumed'), JSON.stringify(results));
-  const [grant] = (await readAuthorityState({ homeDir: home, now: NOW + MIN })).grants;
+  const [grant] = (await readAuthorityState({ homeDir: home, now: Date.now() })).grants;
   assert.equal(grant.state, 'consumed');
 });
 
-test('5 (processes) concurrent reconcile of an interrupted consume releases the reservation exactly once', async t => {
+test('5 (processes) concurrent reconcile of an interrupted consume releases the reservation exactly once, with a slow lookup outside the lock', async t => {
   const home = await tmp(t, 'kairo-authority-home-'), ws = await tmp(t, 'kairo-authority-ws-');
   await observe(home);
-  const { grantId } = await issueGrant({ homeDir: home, binding: bind(ws), now: NOW });
-  const { activeUntil } = await consumeGrant({ homeDir: home, grantId, request: bind(ws), now: NOW + MIN });
-  const results = await Promise.all(Array.from({ length: 5 }, () => run({ op: 'reconcile', homeDir: home, now: activeUntil + MIN, launch: false })));
+  const { grantId } = await issueGrant({ homeDir: home, binding: bind(ws) });
+  const { activeUntil } = await consumeGrant({ homeDir: home, grantId, request: bind(ws) });
+  const late = activeUntil + MIN;
+  const results = await Promise.all(Array.from({ length: 5 }, (_, i) => run({ op: 'reconcile', homeDir: home, now: late, launch: false, delayMs: i * 150 })));
   assert.ok(results.every(r => r.ok), JSON.stringify(results));
-  const { grants } = await readAuthorityState({ homeDir: home, now: activeUntil + MIN });
+  assert.equal(results.reduce((sum, r) => sum + r.released, 0), 1, 'released exactly once across five processes');
+  const { grants } = await readAuthorityState({ homeDir: home, now: late });
   assert.equal(grants[0].state, 'released');
   assert.equal(grants[0].releaseReason, 'no-launch');
 });
 
-test('7 (processes) settle from many processes closes the reservation exactly once', async t => {
+test('4 (processes) a slow launch-row lookup in one process never blocks the others, and a grant settled meanwhile is not released', async t => {
   const home = await tmp(t, 'kairo-authority-home-'), ws = await tmp(t, 'kairo-authority-ws-');
   await observe(home);
-  const { grantId } = await issueGrant({ homeDir: home, binding: bind(ws), now: NOW });
-  await consumeGrant({ homeDir: home, grantId, request: bind(ws), now: NOW + MIN });
-  const results = await Promise.all(Array.from({ length: 5 }, () => run({ op: 'settle', homeDir: home, now: NOW + 5 * MIN, grantId, outcome: { status: 'completed' } })));
+  const { grantId } = await issueGrant({ homeDir: home, binding: bind(ws) });
+  const { activeUntil } = await consumeGrant({ homeDir: home, grantId, request: bind(ws) });
+  const late = activeUntil + MIN;
+  await appendObservedWindows(home, 'codex', [{ window: '5h', remainingPercent: 100, resetsAt: NOW + 2 * HOUR }, { window: 'weekly', remainingPercent: 100, resetsAt: NOW + 100 * HOUR }],
+    { now: () => late, source: 'codex-app-server' });
+  const slow = run({ op: 'reconcile', homeDir: home, now: late, launch: false, delayMs: 2500 });
+  await new Promise(resolve => setTimeout(resolve, 400)); // the slow process is now waiting on its lookup, holding no lock
+  const issued = await run({ op: 'issue', homeDir: home, now: late, binding: bind(ws, { taskId: 'meanwhile' }) });
+  const settledResult = await run({ op: 'settle', homeDir: home, now: late, grantId, outcome: { status: 'completed' } });
+  assert.ok(issued.ok && settledResult.ok, JSON.stringify([issued, settledResult]));
+  const slowResult = await slow;
+  assert.ok(issued.finishedAt < slowResult.finishedAt && settledResult.finishedAt < slowResult.finishedAt, 'the others finished while the lookup was still pending');
+  assert.equal(slowResult.released, 0);
+  assert.equal((await readAuthorityState({ homeDir: home, now: late })).grants.find(g => g.grantId === grantId).state, 'settled');
+});
+
+test('7 (processes) settle from many processes closes the run exactly once', async t => {
+  const home = await tmp(t, 'kairo-authority-home-'), ws = await tmp(t, 'kairo-authority-ws-');
+  await observe(home);
+  const { grantId } = await issueGrant({ homeDir: home, binding: bind(ws) });
+  await consumeGrant({ homeDir: home, grantId, request: bind(ws) });
+  const results = await Promise.all(Array.from({ length: 5 }, () => run({ op: 'settle', homeDir: home, grantId, outcome: { status: 'completed' } })));
   assert.ok(results.every(r => r.ok), JSON.stringify(results));
   assert.equal(results.filter(r => !r.replayed).length, 1);
 });

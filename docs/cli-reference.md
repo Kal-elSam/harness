@@ -1915,7 +1915,9 @@ lock and fsync append through `withLedgerTransaction`, and each grant row carrie
 reservation, so issuing a grant and reserving its budget is one atomic row. Rows are
 sealed with an HMAC key at `~/.harness/authority.key` (mode 0600), which blocks forged
 or edited rows but not hostile code running as the same user; no command exposes the
-core yet.
+core yet. A lost key or an unverifiable row stops every mutation (`key_lost`,
+`ledger_unauthenticated`) until `recoverAuthority` archives the old files and freezes
+issuing for the longest run plus a grant lifetime.
 
 Both cached routing and service routing combine these launches with run-store
 work for the selected role, without deduplication. Routing applies its existing

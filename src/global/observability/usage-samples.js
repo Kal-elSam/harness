@@ -103,7 +103,13 @@ function windowState(window, provider, rows, at) {
     const key = accountBucket(row), best = latestBy.get(key);
     if (!best || row.observedAt >= best.observedAt) latestBy.set(key, row);
   }
-  const latest = [...latestBy.values()];
+  // Within one bucket the remainder is the MINIMUM over every live trusted row of the latest window instance (same resetsAt): remaining
+  // only falls inside one instance, so for a verified account this equals the latest row, while several indistinguishable accounts in the
+  // 'unknown' bucket keep the lowest reading instead of whichever account happened to report last.
+  const latest = [...latestBy].map(([bucket, best]) => {
+    const instance = trusted.filter(row => accountBucket(row) === bucket && row.resetsAt === best.resetsAt && row.validUntil > at);
+    return instance.length && best.validUntil > at ? { ...best, remainingPercent: Math.min(...instance.map(row => row.remainingPercent)) } : best;
+  });
   const live = latest.filter(row => row.resetsAt > at && row.validUntil > at);
   const scoped = live.length ? live : latest;
   const verifiedOnly = scoped.length === 1 && accountBucket(scoped[0]) !== 'unknown';

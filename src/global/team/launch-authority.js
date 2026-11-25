@@ -8,18 +8,48 @@
 //   issued -> revoked
 //   consumed -> orphaned (derived: no settle and past activeUntil) -> released ('no-launch', when no launch row ever existed) or settled
 //
+// NOT AN AUTHORIZATION GATE YET (F9): this core proves "this exact binding was granted budget and was consumed once". It does not decide
+// whether the binding is currently ALLOWED (approved strategy, official team, permissions). Slice B must supply that current-authorization
+// check at consume time before any caller may rely on a consumed grant to launch.
+//
+// Slice B launch protocol requirements (the core cannot enforce them):
+//   1. consume -> launch: immediately before spawning, re-read that the grant is STILL consumed and not released (reconcile may release a
+//      grant whose launch row it could not see yet; a launch after that release would run without a reservation).
+//   2. Write the project-ledger launch row with the consume's executionId, so reconcile's hasLaunchRow(executionId) can tell "died before
+//      launching" from "running".
+//   3. Refresh the trusted quota observation before settle where possible; the post-settle hold below only bounds the residual gap.
+//
+// Per-window holds (F1). A reservation reserves the five-hour part (fiveHourPercent) and the weekly part (fiveHourPercent/100 times the
+// weekly conversion, exactly as admit() converts it). Each part stops at ITS OWN window reset, so work still running after the five-hour
+// reset keeps holding the weekly budget. admit() takes one fiveHourPercent per reservation, so the holds are expressed by subtracting the
+// held points from the trusted windows' remainingPercent and calling admit with NO reservedCosts (see admitAgainstHolds). With one window
+// that is arithmetically identical to admit's own reservedCosts handling (a differential test pins it); thresholds stay admit's.
+//
+// Active holds never drop because of an observation (F2/F3). An observation taken after consume proves nothing about spend that has not
+// happened yet, and a five-hour observation says nothing about the weekly charge. A consumed (or orphaned) grant holds its full parts until
+// settle, release or the part's window reset.
+//
+// Post-settle hold (F2/F3). After settle the spend may not be visible in the observations yet, so a settled grant keeps holding until the
+// first of: its window resets; maxPostSettleHoldMs (default 30 minutes) passes after settle; or a trusted observation of the SAME window
+// instance (same resetsAt) taken at least settleLagMs after the settle shows a remainder strictly below the consume-time baseline recorded
+// for THAT window, in which case the held part shrinks by the proven drop (never below zero; the total drop is allocated once across the
+// settled grants of a budget, never claimed twice). A clean bracketed observedDelta on the settle row proves its five-hour part too. A
+// higher or equal observation proves nothing and keeps the hold until the cap or the reset. maxPostSettleHoldMs is the explicit bound on
+// the residual uncertainty: it is a decision for Sam, not a measured value. When uncertainty remains the core refuses more, never less.
+//
 // Integrity: every row carries an HMAC-SHA256 over its canonical JSON, keyed by a random per-home key (<home>/.harness/authority.key, mode
 // 0600, exclusive create). This blocks forged flags, edited rows and rows copied from another home; it does NOT stop hostile code running
-// as the same user, which can read the key. A row that fails verification is ignored by the fold and recorded as ONE violation row
-// (per distinct row digest) on the next write.
+// as the same user, which can read the key. Fail closed (F5): when the ledger holds authority rows and the key is missing or unusable, or
+// any authority row fails verification, every MUTATING operation refuses (key_lost / ledger_unauthenticated) and writes nothing; reads still
+// work and report the condition. recoverAuthority is the explicit way out (archive, fresh key, freeze).
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { link, mkdir, open, readFile, realpath, unlink } from 'node:fs/promises';
+import { link, mkdir, open, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { harnessHomePaths } from '../paths.js';
-import { canonicalizeProjectPath, projectKeyForPath } from '../next/project-key.js';
+import { projectKeyForPath } from '../next/project-key.js';
 import { admit, estimateTaskCost } from '../intelligence/task-admission.js';
 import { latestObservedWindows, readUsageSamples } from '../observability/usage-samples.js';
-import { accountLedgerPath, withLedgerTransaction } from './launch-ledger.js';
+import { accountLedgerPath, readLaunchLedger, withLedgerTransaction } from './launch-ledger.js';
 import { validExecutionId } from './task-identity.js';
 
 export { accountLedgerPath };
@@ -28,14 +58,19 @@ const MIN = 60000;
 export const DEFAULT_GRANT_TTL_MS = 5 * MIN;
 /** How long a consumed grant may run before it is treated as orphaned (still holding its reservation until reconciled). */
 export const DEFAULT_MAX_RUN_MS = 35 * MIN;
-/** An observation must post-date a consume by this much before it is assumed to already contain that execution's spend. */
+/** An observation must post-date a settle by this much before it can prove that the settled spend is reflected. */
 export const DEFAULT_SETTLE_LAG_MS = 60000;
+/** The explicit residual-uncertainty bound: a settled reservation stops being held at most this long after settle. */
+export const DEFAULT_MAX_POST_SETTLE_HOLD_MS = 30 * MIN;
+/** Per-call bound for the injected launch-row lookup; a timeout or a throw means "unknown", which never releases anything. */
+export const DEFAULT_LOOKUP_TIMEOUT_MS = 5000;
 const RETENTION_MS = 8 * 86400000;
 const SCHEMA = 'kairo.launch-authority/v1';
-const KINDS = ['grant', 'consume', 'revoke', 'release', 'settle', 'violation'];
+const KINDS = ['grant', 'consume', 'revoke', 'release', 'settle', 'violation', 'freeze'];
 const OUTCOME_STATUSES = ['completed', 'failed', 'exhausted'];
 const TEXT_FIELDS = ['role', 'agent', 'provider', 'model', 'taskId', 'scope', 'strategyFingerprint'];
 const BINDING_FIELDS = ['role', 'agent', 'provider', 'model', 'effort', 'taskId', 'scope', 'permissions', 'workspace', 'strategyFingerprint'];
+const LIMIT = { text: 200, effort: 80, permission: 80, requestId: 120 };
 
 /** Typed refusal. `code` is stable and machine-readable; extra fields (fields, reason, waitUntil) are bounded diagnostics. */
 export class AuthorityError extends Error {
@@ -47,13 +82,15 @@ export class AuthorityError extends Error {
   }
 }
 
+// A number or a function; sampled INSIDE the locked transaction (F8) so the recorded time is the time the decision was made under the lock.
 const clock = now => {
   const value = typeof now === 'function' ? now() : now ?? Date.now();
   if (!Number.isFinite(value)) throw new AuthorityError('clock_invalid', 'A finite time is required.');
   return value;
 };
-const text = value => typeof value === 'string' && value.length > 0;
+const text = value => typeof value === 'string' && value.trim().length > 0;
 const bounded = (value, length = 200) => typeof value === 'string' ? value.slice(0, length) : null;
+const round = value => Math.round(value * 1e9) / 1e9;
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Integrity: canonical JSON, key, seal, verify.
@@ -68,23 +105,32 @@ function canonical(value) {
 
 export const authorityKeyPath = homeDir => join(harnessHomePaths(homeDir).root, 'authority.key');
 
-async function loadKey(homeDir) {
-  const path = authorityKeyPath(homeDir);
-  const read = async () => { try { return await readFile(path, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return null; throw error; } };
-  let content = await read();
-  if (content === null) {
-    await mkdir(dirname(path), { recursive: true });
-    // Publish with link(): the key appears fully written with its final mode or not at all, and the first creator wins.
-    const temp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-    const handle = await open(temp, 'wx', 0o600);
-    try { await handle.writeFile(randomBytes(32).toString('hex')); await handle.sync(); } finally { await handle.close(); }
-    try { await link(temp, path); }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
-    finally { await unlink(temp).catch(() => {}); }
-    content = await read();
-  }
-  if (!/^[0-9a-f]{64}$/.test(content ?? '')) throw new AuthorityError('key_unusable', 'The authority key is missing or malformed; no grant can be trusted.');
-  return Buffer.from(content, 'hex');
+/** Read-only key lookup: `problem` is null, 'missing' or 'unusable' (malformed or unreadable). Never creates anything. */
+async function readKey(homeDir) {
+  try {
+    const content = await readFile(authorityKeyPath(homeDir), 'utf8');
+    return /^[0-9a-f]{64}$/.test(content) ? { key: Buffer.from(content, 'hex'), problem: null } : { key: null, problem: 'unusable' };
+  } catch (error) { return { key: null, problem: error.code === 'ENOENT' ? 'missing' : 'unusable' }; }
+}
+
+/** A fully written 0600 key file under a temporary name, ready to be published with link() or rename(). */
+async function stageKey(path) {
+  await mkdir(dirname(path), { recursive: true });
+  const temp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`, material = randomBytes(32);
+  const handle = await open(temp, 'wx', 0o600);
+  try { await handle.writeFile(material.toString('hex')); await handle.sync(); } finally { await handle.close(); }
+  return { temp, key: material };
+}
+
+/** First use only: the first creator wins (link fails with EEXIST for the others); the key then appears complete with its final mode. */
+async function createKey(homeDir) {
+  const path = authorityKeyPath(homeDir), staged = await stageKey(path);
+  try { await link(staged.temp, path); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  finally { await unlink(staged.temp).catch(() => {}); }
+  const { key } = await readKey(homeDir);
+  if (!key) throw new AuthorityError('key_unusable', 'The authority key could not be created or read.');
+  return key;
 }
 
 const macOf = (body, key) => createHmac('sha256', key).update(canonical(body)).digest('hex');
@@ -94,7 +140,6 @@ function verifyRow(row, key) {
   const { mac, ...body } = row;
   return timingSafeEqual(Buffer.from(macOf(body, key), 'hex'), Buffer.from(mac, 'hex'));
 }
-const digestOf = row => createHash('sha256').update(canonical(row)).digest('hex').slice(0, 32);
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The fold.
@@ -108,11 +153,11 @@ function validGrant(row) {
 }
 
 function foldRows(rows, key) {
-  const grants = new Map(), violations = [], invalid = [];
+  const grants = new Map(), violations = [], freezes = [], invalid = [];
   for (const row of rows) {
-    if (!KINDS.includes(row.source)) continue; // not an authority row: ignored without noise
     if (!verifyRow(row, key)) { invalid.push(row); continue; }
     if (row.source === 'violation') { violations.push(row); continue; }
+    if (row.source === 'freeze') { if (Number.isFinite(row.freezeUntil)) freezes.push(row); continue; }
     const entry = grants.get(row.grantId);
     if (row.source === 'grant') {
       if (!entry && validGrant(row)) grants.set(row.grantId, { grant: row, consume: null, settle: null, release: null, revoke: null });
@@ -130,7 +175,7 @@ function foldRows(rows, key) {
       if (entry.consume && !isClosed(entry)) entry.settle = row;
     }
   }
-  return { grants, violations, invalid };
+  return { grants, violations, freezes, invalid };
 }
 
 function deriveState(entry, at) {
@@ -141,36 +186,79 @@ function deriveState(entry, at) {
   return at >= entry.grant.expiresAt ? 'expired' : 'issued';
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Holds: what each live reservation takes from each window.
+
 // Two budgets overlap when they are the same key, or when one is the provider-shared key (the account behind it is unknown, so it may be
 // the other one). Reservations of other providers never overlap. Conservative on purpose: it can only refuse more, never over-commit.
 const budgetsOverlap = (a, b, provider) => a === b || a === provider || b === provider;
 
+/** The weekly points a reservation holds: the same conversion admit() applies (an unknown conversion charges the burst points 1:1). */
+const weeklyPoints = r => round(r.fiveHourPercent / 100 * (Number.isFinite(r.weeklyPercentPerBurst) && r.weeklyPercentPerBurst > 0 ? r.weeklyPercentPerBurst : 100));
+
+const WINDOW_PARTS = [['five', 'fiveHour', 'fiveHourResetsAt'], ['weekly', 'weekly', 'weeklyResetsAt']];
+
 /**
- * Does this grant's reservation reduce what may be committed at `at`?
- * - Only issued (unexpired), consumed or orphaned grants hold. Expired, revoked, released and settled ones do not. A grant whose TTL passed
- *   while it is consumed and active still holds (invariant 8): expiry never releases a possibly running execution.
- * - A reservation is void once the earlier of its two windows has reset (D8): the budget it was carved from no longer exists.
- * - Reconciliation (invariant 9): a CONSUMED or orphaned grant stops being subtracted once a trusted observation of the same five-hour
- *   window instance was taken at least `settleLagMs` after its consume. That observation already contains the grant's spend, so subtracting
- *   the reservation as well would count it twice. An ISSUED grant has spent nothing yet and is always subtracted.
+ * `{ grantId, five, weekly }` for every grant that holds anything at `at` on the budget (excluding `excludeGrantId`). `windows` is
+ * `{ five, weekly }` of trusted OBSERVED windows (either may be absent). See the header for the rules; in short: issued, consumed and
+ * orphaned grants hold both parts until each part's window resets; a settled grant holds until the cap, the reset or a proven drop.
  */
-function holdsBudget(entry, at, { five, settleLagMs }) {
-  const state = deriveState(entry, at);
-  if (state !== 'issued' && state !== 'consumed' && state !== 'orphaned') return false;
-  const r = entry.grant.reservation;
-  if (!(at < Math.min(r.fiveHourResetsAt, r.weeklyResetsAt))) return false;
-  if (state !== 'issued' && five && five.observedAt >= entry.consume.consumedAt + settleLagMs && five.resetsAt === r.fiveHourResetsAt) return false;
-  return true;
+function computeHolds({ grants, provider, budgetKey, at, windows = {}, settleLagMs, maxPostSettleHoldMs, excludeGrantId }) {
+  const relevant = [...grants.values()].filter(entry => entry.grant.grantId !== excludeGrantId && entry.grant.reservation.provider === provider
+    && budgetsOverlap(entry.grant.reservation.budgetKey, budgetKey, provider));
+  const holding = entry => entry.settle && at < entry.settle.settledAt + maxPostSettleHoldMs;
+  const claims = new Map();
+  for (const [part, baselineKey, resetKey] of WINDOW_PARTS) {
+    const observed = windows[part];
+    if (!observed) continue;
+    const candidates = [];
+    for (const entry of relevant.filter(holding)) {
+      const baseline = entry.consume.baseline?.[baselineKey], r = entry.grant.reservation;
+      if (!baseline || !Number.isFinite(baseline.remainingPercent) || baseline.resetsAt !== r[resetKey]) continue;
+      if (observed.resetsAt !== r[resetKey] || observed.observedAt < entry.settle.settledAt + settleLagMs) continue;
+      const drop = baseline.remainingPercent - observed.remainingPercent;
+      if (drop > 0) candidates.push({ entry, drop });
+    }
+    // The observed drop is one physical quantity: it is shared out once across the settled grants (earliest consume first), never claimed by each.
+    let pool = Math.max(0, ...candidates.map(candidate => candidate.drop));
+    for (const { entry, drop } of candidates.sort((a, b) => a.entry.consume.consumedAt - b.entry.consume.consumedAt)) {
+      const claim = Math.min(drop, pool);
+      pool -= claim;
+      claims.set(entry.grant.grantId, { ...claims.get(entry.grant.grantId), [part]: claim });
+    }
+  }
+  const holds = [];
+  for (const entry of relevant) {
+    const r = entry.grant.reservation, state = deriveState(entry, at);
+    const alive = { five: at < r.fiveHourResetsAt, weekly: at < r.weeklyResetsAt };
+    let five = 0, weekly = 0;
+    if (state === 'issued' || state === 'consumed' || state === 'orphaned') {
+      five = alive.five ? r.fiveHourPercent : 0;
+      weekly = alive.weekly ? weeklyPoints(r) : 0;
+    } else if (state === 'settled' && holding(entry)) {
+      const claim = claims.get(entry.grant.grantId) ?? {};
+      const bracket = Number.isFinite(entry.settle.observedDelta?.deltaPercent) ? entry.settle.observedDelta.deltaPercent : 0;
+      five = alive.five ? Math.max(0, round(r.fiveHourPercent - Math.max(claim.five ?? 0, bracket))) : 0;
+      weekly = alive.weekly ? Math.max(0, round(weeklyPoints(r) - (claim.weekly ?? 0))) : 0;
+    }
+    if (five > 0 || weekly > 0) holds.push({ grantId: entry.grant.grantId, five, weekly });
+  }
+  return holds;
 }
 
-function reservedCostsFor({ grants, provider, budgetKey, at, five, settleLagMs, excludeGrantId }) {
-  const costs = [];
-  for (const entry of grants.values()) {
-    const r = entry.grant.reservation;
-    if (entry.grant.grantId === excludeGrantId || r.provider !== provider || !budgetsOverlap(r.budgetKey, budgetKey, provider)) continue;
-    if (holdsBudget(entry, at, { five, settleLagMs })) costs.push({ fiveHourPercent: r.fiveHourPercent, weeklyPercentPerBurst: r.weeklyPercentPerBurst });
-  }
-  return costs;
+const totalHeld = holds => ({ five: round(holds.reduce((sum, hold) => sum + hold.five, 0)), weekly: round(holds.reduce((sum, hold) => sum + hold.weekly, 0)) });
+
+/**
+ * admit() with per-window holds: the held points are taken off each trusted window's remainingPercent and admit runs with an empty
+ * reservedCosts. For one reservation this is the same decision admit makes with reservedCosts (weekly < weeklyCost, fiveHour < burstCost and
+ * spendAvailable < cost are the same inequalities once the holds are subtracted; refills are always 0 inside admit's horizon); with no
+ * reservation it is admit unchanged. Only waitUntil can differ (it no longer sees the reserved points in burstCost).
+ */
+export function admitAgainstHolds({ candidate, cost, quotaWindows, held, now }) {
+  const take = (window, points) => ({ ...window, remainingPercent: Math.max(0, round(window.remainingPercent - points)) });
+  const adjusted = quotaWindows.map(window => /week/i.test(window.kind ?? window.window) ? take(window, held.weekly)
+    : /5h|session/i.test(window.kind ?? window.window) ? take(window, held.five) : window);
+  return admit({ candidate, cost, capacity: { quotaWindows: adjusted }, now, reservedCosts: [] });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -194,24 +282,54 @@ async function trustedWindows(homeDir, provider, at) {
 }
 
 const evidenceOf = w => ({ observedAt: w.observedAt, validUntil: w.validUntil, resetsAt: w.resetsAt, source: w.source, kind: w.kind, remainingPercent: w.remainingPercent });
+const baselineOf = w => ({ remainingPercent: w.remainingPercent, resetsAt: w.resetsAt, observedAt: w.observedAt });
 
+/** The real path, or null: there is no lexical fallback, an unresolvable workspace binds to nothing (F13). */
 async function resolveWorkspace(workspace) {
-  if (!text(workspace)) return null;
+  if (typeof workspace !== 'string' || !workspace.trim()) return null;
   try { return await realpath(resolve(workspace)); } catch { return null; }
 }
 
-/** Normalizes a binding or a consume request to its comparable form. `missing` lists the unusable fields; nothing is guessed. */
+/**
+ * Strict binding for ISSUE. Nothing is truncated or repaired: a missing field is `missing`, an over-long or malformed one is `invalid`
+ * (F13). The workspace must resolve through realpath.
+ */
 async function normalizeBinding(binding) {
-  const missing = [], value = {};
-  for (const field of TEXT_FIELDS) { if (text(binding?.[field])) value[field] = binding[field].slice(0, 200); else missing.push(field); }
-  if (value.provider && !/^[a-z][a-z0-9-]*$/.test(value.provider)) missing.push('provider');
-  value.effort = text(binding?.effort) ? binding.effort.slice(0, 80) : null;
-  const permissions = Array.isArray(binding?.permissions) ? [...new Set(binding.permissions)] : [];
-  if (permissions.length && permissions.every(text)) value.permissions = permissions.map(item => item.slice(0, 80)).sort(); else missing.push('permissions');
-  const real = await resolveWorkspace(binding?.workspace);
-  if (real) { value.workspace = real; value.workspaceKey = projectKeyForPath(real); }
-  else missing.push('workspace');
-  return { value, missing: [...new Set(missing)] };
+  const missing = [], invalid = [], value = {};
+  for (const field of TEXT_FIELDS) {
+    const raw = binding?.[field];
+    if (raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim())) missing.push(field);
+    else if (typeof raw !== 'string' || raw.length > LIMIT.text) invalid.push(field);
+    else value[field] = raw;
+  }
+  if (typeof value.provider === 'string' && !/^[a-z][a-z0-9-]*$/.test(value.provider)) invalid.push('provider');
+  const effort = binding?.effort;
+  if (effort === undefined || effort === null || effort === '') value.effort = null;
+  else if (typeof effort !== 'string' || effort.length > LIMIT.effort) invalid.push('effort');
+  else value.effort = effort;
+  const permissions = binding?.permissions;
+  if (permissions === undefined || permissions === null || (Array.isArray(permissions) && !permissions.length)) missing.push('permissions');
+  else if (!Array.isArray(permissions) || !permissions.every(item => text(item) && item.length <= LIMIT.permission)) invalid.push('permissions');
+  else value.permissions = [...new Set(permissions)].sort();
+  if (binding?.workspace === undefined || binding?.workspace === null || binding?.workspace === '') missing.push('workspace');
+  else if (typeof binding.workspace !== 'string') invalid.push('workspace');
+  else {
+    const real = await resolveWorkspace(binding.workspace);
+    if (real) { value.workspace = real; value.workspaceKey = projectKeyForPath(real); } else missing.push('workspace');
+  }
+  return { value, missing: [...new Set(missing)], invalid: [...new Set(invalid)] };
+}
+
+/** The comparable form of a consume request: raw values, never repaired. An unusable field becomes null and so mismatches the grant. */
+async function comparableRequest(request) {
+  const out = {};
+  for (const field of TEXT_FIELDS) out[field] = typeof request?.[field] === 'string' ? request[field] : null;
+  out.effort = typeof request?.effort === 'string' && request.effort ? request.effort : null;
+  out.permissions = Array.isArray(request?.permissions) && request.permissions.every(item => typeof item === 'string') ? [...new Set(request.permissions)].sort() : null;
+  const real = await resolveWorkspace(request?.workspace);
+  out.workspace = real;
+  out.workspaceKey = real ? projectKeyForPath(real) : null;
+  return out;
 }
 
 function bindingMismatches(grant, request) {
@@ -224,43 +342,57 @@ function bindingMismatches(grant, request) {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Transaction wrapper.
 
-function integrityViolations(folded, row) {
-  const known = new Set(folded.violations.filter(v => v.code === 'mac_invalid').map(v => v.rowDigest));
-  const out = [];
-  for (const bad of folded.invalid) {
-    const digest = digestOf(bad);
-    if (known.has(digest) || out.some(v => v.rowDigest === digest)) continue;
-    out.push(row('violation', { code: 'mac_invalid', rowDigest: digest, rowSource: bounded(bad.source, 20), grantId: bounded(bad.grantId, 80) }));
-    if (out.length >= 20) break;
-  }
-  return out;
-}
-
-/** Closed grants and unused expired grants past retention disappear with all their rows; so do old violations and unparsable lines. */
+/**
+ * Closed grants and unused expired grants past retention disappear with all their rows, and so do old violations, old freezes and
+ * unparsable lines. An OPEN consumed grant is pruned only once nothing of it can still be held (its run allowance and both windows ended
+ * before the cutoff); until then it stays and is reported by reconcile as overdue instead.
+ */
 function retainPolicy(folded, at) {
   const cutoff = at - RETENTION_MS, doomed = new Set();
   for (const [id, entry] of folded.grants) {
-    const end = entry.settle?.settledAt ?? entry.release?.releasedAt ?? entry.revoke?.revokedAt ?? (entry.consume ? null : entry.grant.expiresAt);
+    const r = entry.grant.reservation;
+    const end = entry.settle?.settledAt ?? entry.release?.releasedAt ?? entry.revoke?.revokedAt
+      ?? (entry.consume ? Math.max(entry.consume.activeUntil, r.fiveHourResetsAt, r.weeklyResetsAt) : entry.grant.expiresAt);
     if (Number.isFinite(end) && end < cutoff) doomed.add(id);
   }
-  return row => !KINDS.includes(row.source) || !(doomed.has(row.grantId) || (row.source === 'violation' && Date.parse(row.at) < cutoff));
+  return row => !KINDS.includes(row.source) || !(doomed.has(row.grantId) || (row.source === 'violation' && Date.parse(row.at) < cutoff)
+    || (row.source === 'freeze' && row.freezeUntil < cutoff));
 }
 
 /**
- * Runs `body(ctx)` inside ONE locked ledger transaction. `ctx` has the fold (grants, violations, invalid), `seal(row)` and `row(source, fields)`.
- * body returns `{ append: [rows], result }`; rows without a MAC are sealed here. A refusal is `result.refuse`, thrown AFTER the commit, so a
- * refusal can still record its violation row. `observe` makes it read-only (no integrity rows).
+ * Runs `body(ctx)` inside ONE locked ledger transaction. `ctx` has the fold (grants, violations, freezes), `at` (the clock sampled once the
+ * lock is held), `seal(row)` and `row(source, fields)`. body returns `{ append: [rows], result }`; rows without a MAC are sealed here. A
+ * refusal is `result.refuse`, thrown AFTER the commit, so a refusal can still record its violation row. `observe` makes it read-only.
+ * A mutating transaction refuses to start on an unauthenticated history (F5): key_lost, ledger_unauthenticated or key_unusable.
  */
-async function transact(homeDir, { at, prune = false, observe = false, ledgerDeps }, body) {
-  const key = await loadKey(homeDir);
-  const row = (source, fields) => ({ schema: SCHEMA, source, at: new Date(at).toISOString(), ...fields });
+async function transact(homeDir, { now, prune = false, observe = false, ledgerDeps }, body) {
+  let keyState = await readKey(homeDir);
   let result;
   try {
     result = await withLedgerTransaction(accountLedgerPath(homeDir), async rows => {
-      const folded = foldRows(rows, key);
-      const out = await body({ ...folded, seal: r => sealRow(r, key), row });
-      const append = [...(out.append ?? []), ...(observe ? [] : integrityViolations(folded, row))].map(r => r.mac ? r : sealRow(r, key));
-      return { append, result: out.result, retain: prune ? retainPolicy(folded, at) : undefined };
+      const at = clock(now);
+      const authorityRows = rows.filter(row => KINDS.includes(row.source));
+      if (!keyState.key) keyState = await readKey(homeDir); // another process may have created it since the first look
+      let key = keyState.key, condition = 'ok';
+      if (!key) {
+        if (authorityRows.length) {
+          condition = 'key_lost';
+          if (!observe) throw new AuthorityError('key_lost', 'The ledger holds authority rows but the authority key is missing or unusable; nothing can be authorized until recoverAuthority.');
+        } else if (!observe) {
+          if (keyState.problem === 'unusable') throw new AuthorityError('key_unusable', 'The authority key is unusable; use recoverAuthority.');
+          key = await createKey(homeDir);
+        }
+      }
+      const folded = key ? foldRows(authorityRows, key) : { grants: new Map(), violations: [], freezes: [], invalid: authorityRows };
+      if (key && folded.invalid.length) {
+        condition = 'ledger_unauthenticated';
+        if (!observe) throw new AuthorityError('ledger_unauthenticated', `${folded.invalid.length} authority row(s) failed verification; nothing can be authorized until recoverAuthority.`, { invalidRows: folded.invalid.length });
+      }
+      const sealKey = key;
+      const row = (source, fields) => ({ schema: SCHEMA, source, at: new Date(at).toISOString(), ...fields });
+      const out = await body({ ...folded, at, condition, row, seal: r => sealRow(r, sealKey) });
+      const append = (out.append ?? []).map(r => r.mac ? r : sealRow(r, sealKey));
+      return { append, result: out.result, retain: prune && key ? retainPolicy(folded, at) : undefined };
     }, ledgerDeps);
   } catch (error) {
     if (!error.code && /busy/i.test(error.message)) throw new AuthorityError('ledger_busy', 'The authority ledger is busy; nothing was granted.');
@@ -276,64 +408,87 @@ const violation = (ctx, code, grantId, extra = {}) => ctx.row('violation', { cod
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Operations.
 
-async function costFor(homeDir, binding, at, estimate) {
-  if (estimate) return estimate;
-  const samples = await readUsageSamples(homeDir, binding.provider, { now: () => at });
-  const { byProvider, defaultCost } = estimateTaskCost({ role: binding.role, samples });
-  return byProvider[binding.provider] ?? defaultCost;
+/**
+ * The cost is derived HERE and only here (F6): estimateTaskCost over the real project-ledger history of the role plus the provider's
+ * samples, falling back to the default-tier cost (10, 30, 40) when there is no history. Callers cannot supply it.
+ */
+async function derivedCost(homeDir, bound, at, history, seams) {
+  if (seams?.estimate) return seams.estimate;
+  const samples = await readUsageSamples(homeDir, bound.provider, { now: () => at });
+  const { byProvider, defaultCost } = estimateTaskCost({ role: bound.role, ledger: history, samples });
+  return byProvider[bound.provider] ?? defaultCost;
+}
+
+async function projectHistory(homeDir, bound) {
+  try { return await readLaunchLedger(homeDir, bound.workspace, bound.role); } catch { return []; }
 }
 
 /**
- * Issue a grant and reserve its quota in ONE transaction. Refuses (typed AuthorityError, nothing written) when the binding is incomplete,
- * when any window is not trusted-observed (quota_unknown | quota_stale | quota_exhausted), or when admit() rejects against the reservations
- * of every other live grant on the same budget (admit_rejected, with `waitUntil`). Thresholds are admit/estimateTaskCost's, untouched.
+ * Issue a grant and reserve its quota in ONE transaction. Refuses (typed AuthorityError, nothing written) when the binding is incomplete or
+ * malformed, the authority is frozen after a recovery, any window is not trusted-observed (quota_unknown | quota_stale | quota_exhausted),
+ * or admit() rejects against the per-window holds of every other live grant on the same budget (admit_rejected, with `waitUntil`).
+ * `requestId` makes a retry idempotent: the same id and binding returns the existing grant and writes nothing; the same id with another
+ * binding is refused (request_id_conflict). `internalTestSeams` is for tests only; production callers never pass it.
  */
-export async function issueGrant({ homeDir, binding, now, ttlMs = DEFAULT_GRANT_TTL_MS, estimate, settleLagMs = DEFAULT_SETTLE_LAG_MS, ledgerDeps }) {
-  const at = clock(now);
-  const { value: bound, missing } = await normalizeBinding(binding);
+export async function issueGrant({ homeDir, binding, now, ttlMs = DEFAULT_GRANT_TTL_MS, requestId, settleLagMs = DEFAULT_SETTLE_LAG_MS,
+  maxPostSettleHoldMs = DEFAULT_MAX_POST_SETTLE_HOLD_MS, ledgerDeps, internalTestSeams }) {
+  const { value: bound, missing, invalid } = await normalizeBinding(binding);
+  if (invalid.length) throw new AuthorityError('binding_invalid', `Grant binding is malformed or too long: ${invalid.join(', ')}.`, { fields: invalid });
   if (missing.length) throw new AuthorityError('binding_incomplete', `Grant binding is incomplete: ${missing.join(', ')}.`, { fields: missing });
   if (!Number.isInteger(ttlMs) || ttlMs <= 0) throw new AuthorityError('ttl_invalid', 'ttlMs must be a positive integer.');
-  return transact(homeDir, { at, prune: true, ledgerDeps }, async ctx => {
+  if (requestId !== undefined && (typeof requestId !== 'string' || !requestId || requestId.length > LIMIT.requestId)) throw new AuthorityError('request_id_invalid', 'requestId must be a non-empty string of at most 120 characters.');
+  const history = await projectHistory(homeDir, bound);
+  return transact(homeDir, { now, prune: true, ledgerDeps }, async ctx => {
+    const { at } = ctx;
+    const summary = grant => ({ grantId: grant.grantId, grant, reservation: grant.reservation, expiresAt: grant.expiresAt });
+    if (requestId !== undefined) {
+      const existing = [...ctx.grants.values()].find(entry => entry.grant.requestId === requestId);
+      if (existing) {
+        if (bindingMismatches(existing.grant, bound).length) return refuse('request_id_conflict', 'The requestId was already used with a different binding.');
+        return { result: { value: { ...summary(existing.grant), replayed: true } } };
+      }
+    }
+    const frozenUntil = Math.max(0, ...ctx.freezes.map(freeze => freeze.freezeUntil));
+    if (at < frozenUntil) return refuse('authority_frozen', 'Issuing is frozen after an authority recovery until any lost running grant must have ended.', { waitUntil: frozenUntil });
     const windows = await trustedWindows(homeDir, bound.provider, at);
     if (windows.refusal) return refuse(windows.refusal.code, windows.refusal.message, windows.refusal);
-    const cost = await costFor(homeDir, bound, at, estimate);
-    const reservedCosts = reservedCostsFor({ grants: ctx.grants, provider: bound.provider, budgetKey: windows.budget.budgetKey, at, five: windows.five, settleLagMs });
-    const decision = admit({ candidate: { adapterId: bound.provider }, cost, capacity: { quotaWindows: windows.quotaWindows }, now: at, reservedCosts });
+    const cost = await derivedCost(homeDir, bound, at, history, internalTestSeams);
+    const held = totalHeld(computeHolds({ grants: ctx.grants, provider: bound.provider, budgetKey: windows.budget.budgetKey, at,
+      windows: { five: windows.five, weekly: windows.weekly }, settleLagMs, maxPostSettleHoldMs }));
+    const decision = admitAgainstHolds({ candidate: { adapterId: bound.provider }, cost, quotaWindows: windows.quotaWindows, held, now: at });
     if (!decision.admitted) return refuse('admit_rejected', decision.reason, { waitUntil: decision.waitUntil ?? null, reason: decision.reason });
     const grant = ctx.seal(ctx.row('grant', {
-      grantId: randomUUID(), issuedAt: at, expiresAt: at + ttlMs, ...bound,
+      grantId: randomUUID(), issuedAt: at, expiresAt: at + ttlMs, ...bound, ...(requestId !== undefined ? { requestId } : {}),
       reservation: { provider: bound.provider, budgetKey: windows.budget.budgetKey, budgetScope: windows.budget.scope,
         fiveHourPercent: cost.fiveHourPercent, weeklyPercentPerBurst: Number.isFinite(cost.weeklyPercentPerBurst) ? cost.weeklyPercentPerBurst : null,
         fiveHourResetsAt: windows.five.resetsAt, weeklyResetsAt: windows.weekly.resetsAt, observedAt: windows.five.observedAt,
         costBasis: cost.withoutHistory === false ? 'history' : 'default-tier', observations: Number.isInteger(cost.observations) ? cost.observations : 0 },
       evidence: { fiveHour: evidenceOf(windows.five), weekly: evidenceOf(windows.weekly) },
     }));
-    return { append: [grant], result: { value: { grantId: grant.grantId, grant, reservation: grant.reservation, expiresAt: grant.expiresAt } } };
+    return { append: [grant], result: { value: summary(grant) } };
   });
 }
 
 /**
- * Consume a grant exactly once. Re-verifies everything at the moment of use: MAC, state, every binding field against the request, and the
- * budget against FRESH trusted windows with the reservations of all OTHER grants. A refusal that proves misuse (binding mismatch, double
- * consume, untrusted quota) appends a violation row; a refusal for lack of capacity does not. A refused consume leaves the grant issued
- * and its reservation intact. `request` carries the same fields as the grant binding; the workspace is compared by real path and key.
+ * Consume a grant exactly once. Re-verifies everything at the moment of use, under the lock: state, every binding field against the
+ * request, and the budget against FRESH trusted windows with the holds of all OTHER grants on the grant's STORED budget. A refusal that
+ * proves misuse (binding mismatch, double consume, untrusted quota, a changed account) appends a violation row; a refusal for lack of
+ * capacity does not. A refused consume leaves the grant issued and its reservation intact. The consume row records the quota baseline of
+ * both windows, which the post-settle hold later compares against.
  */
-export async function consumeGrant({ homeDir, grantId, request, now, executionId, maxRunMs = DEFAULT_MAX_RUN_MS, settleLagMs = DEFAULT_SETTLE_LAG_MS, ledgerDeps }) {
-  const at = clock(now);
+export async function consumeGrant({ homeDir, grantId, request, now, executionId, maxRunMs = DEFAULT_MAX_RUN_MS, settleLagMs = DEFAULT_SETTLE_LAG_MS,
+  maxPostSettleHoldMs = DEFAULT_MAX_POST_SETTLE_HOLD_MS, ledgerDeps }) {
   if (executionId !== undefined && !validExecutionId(executionId)) throw new AuthorityError('execution_id_invalid', 'Invalid execution id.');
   if (!Number.isInteger(maxRunMs) || maxRunMs <= 0) throw new AuthorityError('max_run_invalid', 'maxRunMs must be a positive integer.');
-  const requested = (await normalizeBinding(request)).value;
-  const requestedWorkspace = requested.workspace ?? (text(request?.workspace) ? canonicalizeProjectPath(request.workspace) : null);
-  if (!requested.workspace) { requested.workspace = requestedWorkspace; requested.workspaceKey = requestedWorkspace ? projectKeyForPath(requestedWorkspace) : null; }
-  return transact(homeDir, { at, ledgerDeps }, async ctx => {
+  const requested = await comparableRequest(request);
+  return transact(homeDir, { now, ledgerDeps }, async ctx => {
+    const { at } = ctx;
     const entry = ctx.grants.get(grantId);
-    if (!entry) {
-      if (ctx.invalid.some(bad => bad.grantId === grantId)) return refuse('mac_invalid', 'The grant row failed integrity verification.');
-      return refuse('grant_not_found', 'No such grant.');
-    }
+    if (!entry) return refuse('grant_not_found', 'No such grant.');
     if (entry.consume) return { append: [violation(ctx, 'double_consume', grantId, { executionId: bounded(entry.consume.executionId, 64) })], ...refuse('grant_consumed', 'The grant was already consumed.') };
     if (entry.revoke) return refuse('grant_revoked', 'The grant was revoked.');
     if (entry.release) return refuse('grant_released', 'The grant was released.');
+    if (at < entry.grant.issuedAt) return refuse('clock_regression', 'The clock is before the grant was issued.');
     if (at >= entry.grant.expiresAt) return refuse('grant_expired', 'The grant expired before use.');
     const fields = bindingMismatches(entry.grant, requested);
     if (fields.length) return { append: [violation(ctx, 'binding_mismatch', grantId, { fields: fields.slice(0, 12) })], ...refuse('binding_mismatch', `The request does not match the grant binding: ${fields.join(', ')}.`, { fields }) };
@@ -342,11 +497,15 @@ export async function consumeGrant({ homeDir, grantId, request, now, executionId
     const r = entry.grant.reservation;
     const windows = await trustedWindows(homeDir, r.provider, at);
     if (windows.refusal) return { append: [violation(ctx, windows.refusal.code, grantId)], ...refuse(windows.refusal.code, windows.refusal.message, windows.refusal) };
-    const reservedCosts = reservedCostsFor({ grants: ctx.grants, provider: r.provider, budgetKey: windows.budget.budgetKey, at, five: windows.five, settleLagMs, excludeGrantId: grantId });
-    const decision = admit({ candidate: { adapterId: r.provider }, cost: { fiveHourPercent: r.fiveHourPercent, weeklyPercentPerBurst: r.weeklyPercentPerBurst },
-      capacity: { quotaWindows: windows.quotaWindows }, now: at, reservedCosts });
+    // The grant stays on the budget it was issued against; a different account behind the quota now is never migrated to silently.
+    if (windows.budget.budgetKey !== r.budgetKey) return { append: [violation(ctx, 'account_changed', grantId)], ...refuse('account_changed', 'The trusted quota now belongs to a different budget than the one this grant reserved.') };
+    const held = totalHeld(computeHolds({ grants: ctx.grants, provider: r.provider, budgetKey: r.budgetKey, at,
+      windows: { five: windows.five, weekly: windows.weekly }, settleLagMs, maxPostSettleHoldMs, excludeGrantId: grantId }));
+    const decision = admitAgainstHolds({ candidate: { adapterId: r.provider }, cost: { fiveHourPercent: r.fiveHourPercent, weeklyPercentPerBurst: r.weeklyPercentPerBurst },
+      quotaWindows: windows.quotaWindows, held, now: at });
     if (!decision.admitted) return refuse('admit_rejected', decision.reason, { waitUntil: decision.waitUntil ?? null, reason: decision.reason });
-    const consume = ctx.seal(ctx.row('consume', { grantId, grantMac: entry.grant.mac, executionId: id, consumedAt: at, activeUntil: at + maxRunMs }));
+    const consume = ctx.seal(ctx.row('consume', { grantId, grantMac: entry.grant.mac, executionId: id, consumedAt: at, activeUntil: at + maxRunMs,
+      baseline: { fiveHour: baselineOf(windows.five), weekly: baselineOf(windows.weekly) } }));
     return { append: [consume], result: { value: { grantId, executionId: id, consumedAt: at, activeUntil: at + maxRunMs, grant: entry.grant } } };
   });
 }
@@ -358,14 +517,15 @@ function normalizeOutcome(outcome) {
     ...(Number.isInteger(outcome.exitCode) ? { exitCode: outcome.exitCode } : {}) };
 }
 
-const validReading = reading => reading && typeof reading === 'object' && Number.isFinite(reading.remainingPercent) && reading.remainingPercent >= 0 && reading.remainingPercent <= 100
-  && Number.isFinite(reading.observedAt) && Number.isFinite(reading.resetsAt) && typeof reading.remainingPercent === 'number';
+const validReading = reading => reading && typeof reading === 'object' && typeof reading.remainingPercent === 'number' && Number.isFinite(reading.remainingPercent)
+  && reading.remainingPercent >= 0 && reading.remainingPercent <= 100 && Number.isFinite(reading.observedAt) && Number.isFinite(reading.resetsAt);
 
 /**
  * 'bracketed' means exactly this and no more: the caller supplied two readings of the SAME five-hour window instance that enclose the
  * consume (before <= consumedAt < after <= settle time), the quota only went down, and no other Kairo grant on this budget was active in
  * [before, after]. It does NOT exclude usage by anything outside Kairo, so it is an audit record, never an automatic attribution: nothing in
- * this module feeds it into cost estimates (invariant 10). Every other case is attribution 'none' with no delta.
+ * this module feeds it into cost estimates (invariant 10). The only use of the delta is to shrink the post-settle HOLD of this grant's own
+ * five-hour part. Every other case is attribution 'none' with no delta.
  */
 function attributionFor(entry, observed, ctx, at) {
   const none = { attribution: 'none' };
@@ -384,13 +544,13 @@ function attributionFor(entry, observed, ctx, at) {
 }
 
 /**
- * Close the reservation of a consumed grant exactly once. A repeated or concurrent settle returns the first result and appends nothing.
- * The outcome is stored as given (bounded fields); see attributionFor for the only case that records an observed delta.
+ * Close the active run of a consumed grant exactly once. A repeated or concurrent settle returns the first result and appends nothing.
+ * The reservation does not vanish at settle: it moves to the post-settle hold described in the header.
  */
 export async function settleGrant({ homeDir, grantId, outcome, observed, now, ledgerDeps }) {
-  const at = clock(now);
   const normalized = normalizeOutcome(outcome);
-  return transact(homeDir, { at, ledgerDeps }, async ctx => {
+  return transact(homeDir, { now, ledgerDeps }, async ctx => {
+    const { at } = ctx;
     const entry = ctx.grants.get(grantId);
     if (!entry) return refuse('grant_not_found', 'No such grant.');
     if (entry.settle) return { result: { value: { grantId, replayed: true, settle: entry.settle } } };
@@ -403,61 +563,123 @@ export async function settleGrant({ homeDir, grantId, outcome, observed, now, le
 
 /** Revoke an issued (unconsumed) grant and release its reservation. A consumed grant is refused: it settles or reconciles instead. Idempotent. */
 export async function revokeGrant({ homeDir, grantId, reason, now, ledgerDeps }) {
-  const at = clock(now);
-  return transact(homeDir, { at, ledgerDeps }, async ctx => {
+  return transact(homeDir, { now, ledgerDeps }, async ctx => {
     const entry = ctx.grants.get(grantId);
     if (!entry) return refuse('grant_not_found', 'No such grant.');
     if (entry.revoke) return { result: { value: { grantId, replayed: true, revoke: entry.revoke } } };
     if (entry.consume) return refuse('grant_consumed', 'A consumed grant cannot be revoked; settle or reconcile it.');
     if (entry.release) return { result: { value: { grantId, replayed: true, release: entry.release } } };
-    const revoke = ctx.seal(ctx.row('revoke', { grantId, revokedAt: at, reason: bounded(reason) ?? 'revoked' }));
+    const revoke = ctx.seal(ctx.row('revoke', { grantId, revokedAt: ctx.at, reason: bounded(reason) ?? 'revoked' }));
     return { append: [revoke], result: { value: { grantId, replayed: false, revoke } } };
   });
 }
 
+/** The injected lookup with a bound: true, false, or null (unknown: a throw, a timeout or any other answer). Only false can ever release. */
+async function lookup(fn, executionId, timeoutMs) {
+  let timer;
+  try {
+    const answer = await Promise.race([Promise.resolve().then(() => fn(executionId)), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('lookup timeout')), timeoutMs); })]);
+    return answer === true ? true : answer === false ? false : null;
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+
 /**
- * Idempotent compensation, safe to run any number of times and concurrently (each run is one locked transaction over the fold):
- *  - an issued grant past expiresAt gets a release row 'expired' (its reservation already stopped counting when it expired);
- *  - a consumed grant with no settle and past activeUntil is orphaned. `hasLaunchRow(executionId)` is asked: false means the process died
- *    between consume and launch, so it is released as 'no-launch'; true (or an unknown answer, a throw, or no function at all) leaves it
- *    orphaned and still holding its reservation until it settles or its window resets. A grant TTL alone never releases an active execution.
+ * Idempotent compensation, safe to run any number of times and concurrently:
+ *  1. a read-only fold lists the orphan candidates (consumed, no settle, past activeUntil);
+ *  2. `hasLaunchRow(executionId)` is awaited for each OUTSIDE any lock, each call bounded by `lookupTimeoutMs`; a throw or a timeout is unknown;
+ *  3. ONE transaction re-folds and releases an issued grant past expiresAt ('expired'), and releases a candidate ('no-launch') only if it is
+ *     still orphaned with the very same consume row AND the lookup said false.
+ * True or unknown (or no function at all) leaves an orphan holding its reservation until it settles or its windows reset. A grant TTL alone
+ * never releases an active execution. Slice B must make a launch impossible after a release (header, protocol point 1).
  */
-export async function reconcile({ homeDir, now, hasLaunchRow, ledgerDeps }) {
-  const at = clock(now);
-  return transact(homeDir, { at, prune: true, ledgerDeps }, async ctx => {
-    const append = [], released = [], orphaned = [];
+export async function reconcile({ homeDir, now, hasLaunchRow, lookupTimeoutMs = DEFAULT_LOOKUP_TIMEOUT_MS, ledgerDeps }) {
+  const lookups = new Map();
+  if (typeof hasLaunchRow === 'function') {
+    const candidates = await transact(homeDir, { now, observe: true }, async ctx => ({ result: { value: [...ctx.grants.values()]
+      .filter(entry => deriveState(entry, ctx.at) === 'orphaned').map(entry => ({ grantId: entry.grant.grantId, executionId: entry.consume.executionId, consumeMac: entry.consume.mac })) } }));
+    for (const candidate of candidates) lookups.set(candidate.grantId, { consumeMac: candidate.consumeMac, launched: await lookup(hasLaunchRow, candidate.executionId, lookupTimeoutMs) });
+  }
+  return transact(homeDir, { now, prune: true, ledgerDeps }, async ctx => {
+    const { at } = ctx;
+    const append = [], released = [], orphaned = [], overdue = [];
     const release = (grantId, reason) => { append.push(ctx.seal(ctx.row('release', { grantId, releasedAt: at, reason }))); released.push({ grantId, reason }); };
     for (const [grantId, entry] of ctx.grants) {
       const state = deriveState(entry, at);
       if (state === 'expired') release(grantId, 'expired');
       else if (state === 'orphaned') {
-        let launched = null;
-        if (typeof hasLaunchRow === 'function') { try { launched = await hasLaunchRow(entry.consume.executionId); } catch { launched = null; } }
-        if (launched === false) release(grantId, 'no-launch'); else orphaned.push(grantId);
+        const found = lookups.get(grantId);
+        if (found && found.consumeMac === entry.consume.mac && found.launched === false) release(grantId, 'no-launch');
+        else {
+          orphaned.push(grantId);
+          if (at >= entry.consume.activeUntil + RETENTION_MS) overdue.push(grantId);
+        }
       }
     }
-    return { append, result: { value: { released, orphaned } } };
+    return { append, result: { value: { released, orphaned, overdue } } };
   });
 }
 
 /** Release unused expired grants only; consumed grants are never touched. */
 export const releaseExpired = ({ homeDir, now, ledgerDeps }) => reconcile({ homeDir, now, ledgerDeps });
 
-/** Read-only view of the fold at `now` for diagnostics and tests: no row is written, even for invalid rows. */
-export async function readAuthorityState({ homeDir, now, settleLagMs = DEFAULT_SETTLE_LAG_MS }) {
-  const at = clock(now);
-  return transact(homeDir, { at, observe: true }, async ctx => {
-    const five = new Map();
+/**
+ * The explicit recovery from a lost key or an unauthenticated ledger (F5). Requires `confirm: true`. Under the ledger lock it archives the
+ * old ledger (and key) next to the originals as `.lost-<timestamp>-<id>` files, publishes a fresh key and a fresh ledger that starts with a
+ * FREEZE row, so issueGrant refuses until `now + DEFAULT_MAX_RUN_MS + DEFAULT_GRANT_TTL_MS` (the longest a lost consumed grant could still
+ * be running). The swap order is crash-safe: every intermediate state is one the fail-closed checks refuse, and recovery can be repeated.
+ */
+export async function recoverAuthority({ homeDir, confirm, now, ledgerDeps }) {
+  if (confirm !== true) throw new AuthorityError('confirmation_required', 'recoverAuthority archives the ledger and key; pass confirm: true.');
+  const ledger = accountLedgerPath(homeDir), keyPath = authorityKeyPath(homeDir);
+  const exists = async path => Boolean(await stat(path).catch(() => null));
+  try {
+    return await withLedgerTransaction(ledger, async (_rows, tx) => {
+      const at = clock(now);
+      const stamp = `${new Date(at).toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
+      const staged = await stageKey(keyPath);
+      const freezeUntil = at + DEFAULT_MAX_RUN_MS + DEFAULT_GRANT_TTL_MS;
+      const freeze = sealRow({ schema: SCHEMA, source: 'freeze', at: new Date(at).toISOString(), recoveredAt: at, freezeUntil, reason: 'recovery' }, staged.key);
+      const fresh = `${ledger}.recovering.${stamp}`;
+      const handle = await open(fresh, 'wx', 0o600);
+      try { await handle.writeFile(JSON.stringify(freeze) + '\n'); await handle.sync(); } finally { await handle.close(); }
+      await tx.fence();
+      const archivedLedger = await exists(ledger) ? `${ledger}.lost-${stamp}` : null;
+      const archivedKey = await exists(keyPath) ? `${keyPath}.lost-${stamp}` : null;
+      if (archivedLedger) await link(ledger, archivedLedger);
+      if (archivedKey) await link(keyPath, archivedKey);
+      await rename(fresh, ledger);
+      await rename(staged.temp, keyPath);
+      return { result: { archivedLedger, archivedKey, freezeUntil } };
+    }, ledgerDeps);
+  } catch (error) {
+    if (!error.code && /busy/i.test(error.message)) throw new AuthorityError('ledger_busy', 'The authority ledger is busy; nothing was recovered.');
+    throw error;
+  }
+}
+
+/** Read-only view of the fold at `now` for diagnostics and tests: no row is written. `condition` reports ok | key_lost | ledger_unauthenticated. */
+export async function readAuthorityState({ homeDir, now, settleLagMs = DEFAULT_SETTLE_LAG_MS, maxPostSettleHoldMs = DEFAULT_MAX_POST_SETTLE_HOLD_MS }) {
+  return transact(homeDir, { now, observe: true }, async ctx => {
+    const { at } = ctx;
+    const observed = new Map();
     for (const provider of new Set([...ctx.grants.values()].map(entry => entry.grant.reservation.provider))) {
-      const window = (await latestObservedWindows(homeDir, provider, { now: () => at })).find(w => w.window === '5h');
-      if (window?.state === 'observed') five.set(provider, window);
+      const windows = await latestObservedWindows(homeDir, provider, { now: () => at });
+      observed.set(provider, Object.fromEntries([['five', '5h'], ['weekly', 'weekly']].flatMap(([part, name]) => {
+        const window = windows.find(w => w.window === name);
+        return window?.state === 'observed' ? [[part, window]] : [];
+      })));
     }
-    const grants = [...ctx.grants.values()].map(entry => ({
-      grantId: entry.grant.grantId, state: deriveState(entry, at), holds: holdsBudget(entry, at, { five: five.get(entry.grant.reservation.provider), settleLagMs }),
-      ...Object.fromEntries([...BINDING_FIELDS, 'workspaceKey', 'issuedAt', 'expiresAt', 'reservation'].map(field => [field, entry.grant[field]])),
-      executionId: entry.consume?.executionId ?? null, consumedAt: entry.consume?.consumedAt ?? null, activeUntil: entry.consume?.activeUntil ?? null,
-      releaseReason: entry.release?.reason ?? null, revokeReason: entry.revoke?.reason ?? null, settle: entry.settle ?? null,
-    }));
-    return { result: { value: { grants, violations: ctx.violations, invalidRows: ctx.invalid.length } } };
+    const holdsFor = new Map();
+    const grants = [...ctx.grants.values()].map(entry => {
+      const r = entry.grant.reservation, id = `${r.provider}|${r.budgetKey}`;
+      if (!holdsFor.has(id)) holdsFor.set(id, computeHolds({ grants: ctx.grants, provider: r.provider, budgetKey: r.budgetKey, at, windows: observed.get(r.provider), settleLagMs, maxPostSettleHoldMs }));
+      const held = holdsFor.get(id).find(hold => hold.grantId === entry.grant.grantId);
+      return { grantId: entry.grant.grantId, state: deriveState(entry, at), holds: Boolean(held), held: { fiveHourPercent: held?.five ?? 0, weeklyPercent: held?.weekly ?? 0 },
+        ...Object.fromEntries([...BINDING_FIELDS, 'workspaceKey', 'issuedAt', 'expiresAt', 'reservation', 'requestId'].map(field => [field, entry.grant[field]])),
+        executionId: entry.consume?.executionId ?? null, consumedAt: entry.consume?.consumedAt ?? null, activeUntil: entry.consume?.activeUntil ?? null,
+        releaseReason: entry.release?.reason ?? null, revokeReason: entry.revoke?.reason ?? null, settle: entry.settle ?? null, baseline: entry.consume?.baseline ?? null };
+    });
+    return { result: { value: { grants, violations: ctx.violations, invalidRows: ctx.invalid.length, condition: ctx.condition,
+      freezeUntil: Math.max(0, ...ctx.freezes.map(freeze => freeze.freezeUntil)) } } };
   });
 }
