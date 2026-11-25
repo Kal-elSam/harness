@@ -30,6 +30,14 @@ export function launchLedgerPath(homeDir, projectRoot) {
   return join(harnessHomePaths(homeDir).sessionsDir, projectKeyForPath(projectRoot), 'launch-ledger.jsonl');
 }
 
+/**
+ * The single account-scope authority ledger (launch grants and quota reservations): one file for the whole Kairo home, never per project,
+ * because a reservation belongs to the account budget. Same module, same lock, same fsync discipline as the project ledgers.
+ */
+export function accountLedgerPath(homeDir) {
+  return join(harnessHomePaths(homeDir).sessionsDir, '_account', 'authority-ledger.jsonl');
+}
+
 async function readText(path) {
   try { return await readFile(path, 'utf8'); }
   catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
@@ -307,6 +315,51 @@ async function appendLedgerRecord(homeDir, projectRoot, record, source, { now = 
     try { await handle.write((text && !text.endsWith('\n') ? '\n' : '') + JSON.stringify(row) + '\n'); await handle.sync(); }
     finally { await handle.close(); }
     return row;
+  } finally {
+    await releaseLedgerLock(lock, token);
+  }
+}
+
+/**
+ * One locked read-decide-append transaction over any JSONL ledger, on the same lock as appendLedgerRecord (no second locking
+ * implementation). `fn(rows)` receives every parsed row (unparsable lines are skipped) while the lock is held and returns
+ * `{ append: [rows], result, retain }`:
+ *   - `append` is written in ONE write call followed by fsync; a torn tail left by a crash is closed first. If the write or the
+ *     fsync fails the file is truncated back to its pre-transaction size (best effort), so a failed transaction leaves no row behind.
+ *     A callback that throws appends nothing.
+ *   - `retain(row)` (optional) drops the rows it rejects, and every unparsable line, through an atomic rewrite before the append.
+ * `now` clocks the LOCK only (stale-lock judgment against file mtimes); keep it the real clock, never a logical test clock.
+ * `fsOps.open` is an internal fault-injection seam. Returns `result`.
+ */
+export async function withLedgerTransaction(path, fn, { now = Date.now, onStaleLock, fsOps = {} } = {}) {
+  const openFile = fsOps.open ?? open;
+  const lock = path + '.lock';
+  await mkdir(dirname(path), { recursive: true });
+  const token = await acquireLedgerLock(lock, now, onStaleLock);
+  try {
+    let text = await readText(path);
+    const entries = text.split('\n').filter(Boolean).map(line => ({ line, row: parseLine(line) }));
+    const isRow = entry => entry.row !== null && typeof entry.row === 'object';
+    const { append = [], result, retain } = (await fn(entries.filter(isRow).map(entry => entry.row))) ?? {};
+    if (typeof retain === 'function') {
+      const kept = entries.filter(entry => isRow(entry) && retain(entry.row));
+      if (kept.length !== entries.length) {
+        text = kept.length ? kept.map(entry => entry.line).join('\n') + '\n' : '';
+        await writeAtomicText(path, text);
+      }
+    }
+    if (!append.length) return result;
+    const payload = (text && !text.endsWith('\n') ? '\n' : '') + append.map(row => JSON.stringify(row)).join('\n') + '\n';
+    const size = (await stat(path).catch(() => null))?.size ?? 0;
+    const handle = await openFile(path, 'a');
+    try {
+      try { await handle.write(payload); await handle.sync(); }
+      catch (error) {
+        try { await handle.truncate(size); } catch { /* rollback is best effort; a torn or surplus tail is ignored by every reader */ }
+        throw error;
+      }
+    } finally { await handle.close(); }
+    return result;
   } finally {
     await releaseLedgerLock(lock, token);
   }

@@ -1908,6 +1908,15 @@ times out rather than overwriting another writer; a
 `launch-ledger.jsonl.lock` directory older than 30 seconds can only belong to a
 crashed writer, so it is removed and the append retried.
 
+Launch grants and their quota reservations live in ONE account-scope instance of the
+same ledger module, `~/.harness/sessions/_account/authority-ledger.jsonl`, because a
+reservation belongs to the provider account and not to a project. It reuses the same
+lock and fsync append through `withLedgerTransaction`, and each grant row carries its
+reservation, so issuing a grant and reserving its budget is one atomic row. Rows are
+sealed with an HMAC key at `~/.harness/authority.key` (mode 0600), which blocks forged
+or edited rows but not hostile code running as the same user; no command exposes the
+core yet.
+
 Both cached routing and service routing combine these launches with run-store
 work for the selected role, without deduplication. Routing applies its existing
 distribution window and never prunes or writes the launch ledger.
