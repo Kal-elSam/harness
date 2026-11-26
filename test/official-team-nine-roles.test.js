@@ -46,10 +46,12 @@ test('kairo team default --json returns exactly the nine roles, each seated or u
       assert.ok(typeof seat.reason === 'string' && seat.reason, `${seat.role} says why it is unavailable`);
     }
   }
-  // The tier of each seat is the section the existing evidence rules put it in: nothing is promoted by the nine-role view.
+  // The physical tier of each seat is the section the existing evidence rules put it in: nothing is promoted by the nine-role view.
+  // L8: the seat tier itself is the qualification of its seated configuration, so it is recommended only when both levels qualify.
   for (const seat of out.seats) {
     const listed = ['recommended', 'provisional', 'unavailable'].filter((section) => out[section].some((entry) => entry.role === seat.role));
-    assert.deepEqual(listed, [seat.tier], `${seat.role} is in exactly its own section`);
+    assert.deepEqual(listed, [seat.available ? seat.physicalTier : 'unavailable'], `${seat.role} is in exactly its own section`);
+    if (seat.available) assert.equal(seat.tier, seat.physicalTier === 'recommended' && seat.configuration.tier === 'qualified' ? 'recommended' : 'provisional', seat.role);
   }
   assert.deepEqual(out.launchability.map((row) => row.role).sort(), [...NINE].sort());
 });

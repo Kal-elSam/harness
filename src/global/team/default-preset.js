@@ -33,14 +33,16 @@ import { readLmarenaLeaderboard } from '../intelligence/lmarena-models.js';
 import { GENERATION_GATE, publishedLifecycleIndex, withPublishedLifecycle } from '../intelligence/generation-competitiveness.js';
 import { readAnthropicDocs } from '../catalog/adapters/anthropic-docs.js';
 import { readStoredCodexCatalog } from '../catalog/model-details.js';
-import { scoreAvailableModels } from '../intelligence/model-intelligence.js';
+import { aliasEquivalenceOf, scoreAvailableModels } from '../intelligence/model-intelligence.js';
+import { aliasEquivalenceFromPublished } from '../intelligence/aa-identity.js';
+import { allowedEfforts, chooseEffort } from './effort-policy.js';
 import { generatedAgentName, loadProjectRoleCatalog } from '../intelligence/role-catalog.js';
 import { shippedStandardTeam } from '../intelligence/standard-team.js';
 import { AA_FIELD_MEASURES, artificialAnalysisProvenance, readArtificialAnalysisModels } from '../observability/artificial-analysis-models.js';
 import { ENTITLEMENT } from '../observability/claude-model-entitlement.js';
 import { bootstrapRoleCapabilities, bootstrapRouteArgs, buildDefaultTeamBootstrap, findLocalProjectRoot } from './default-team-bootstrap.js';
 import {
-  INSUFFICIENT_EVIDENCE, buildDefaultEvidenceRegistry, countQualifyingCandidates, createEvidencePolicy, describeEvidenceRow, readOpenRouterCacheOnly, summarizeEvidence
+  INSUFFICIENT_EVIDENCE, buildDefaultEvidenceRegistry, classifyRoleEvidence, countQualifyingCandidates, createEvidencePolicy, describeEvidenceRow, readOpenRouterCacheOnly, summarizeEvidence
 } from './default-evidence.js';
 import { evaluateAgentLaunch, readUserAgentNames } from './claude-hooks.js';
 import { LAUNCH_REASON, NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents, nativeAgentCoverage, readInstalledAgents, resolveSeatLaunch } from './native-agent-map.js';
@@ -158,7 +160,7 @@ function summarizeLaunch(recommended, provisional) {
  * provisional, never promoted here), or `available: false` with the unavailable reason. Each row names the native agent of its seated
  * provider, or `no_native_agent` (`no_seat` when the role has no seat), and the static coverage of both providers (nativeAgentCoverage).
  */
-function officialSeats(roles, recommended, provisional, unavailable, { candidates = [], roleView = () => ({}) } = {}) {
+function officialSeats(roles, recommended, provisional, unavailable, { candidates = [], roleView = () => ({}), configurationOf = () => null } = {}) {
   const coverage = new Map(nativeAgentCoverage({ roles }).map((row) => [row.role, row.providers]));
   return roles.map((role) => {
     const providers = coverage.get(role);
@@ -174,11 +176,24 @@ function officialSeats(roles, recommended, provisional, unavailable, { candidate
     const native = providers?.[held.provider] ?? { nativeAgent: null, reasonCode: LAUNCH_REASON.NO_NATIVE_AGENT, reason: `${LAUNCH_REASON.NO_NATIVE_AGENT}: no existing native agent maps to ${role} on ${held.provider}` };
     const candidate = candidates.find((row) => row.provider === held.provider && row.modelId === held.modelId) ?? null;
     const measured = (candidate?.configurations ?? []).filter((row) => row.label === 'measured').map((row) => row.configurationKey);
-    return { role, available: true, tier: recommended.includes(held) ? 'recommended' : 'provisional', provider: held.provider, modelId: held.modelId,
-      displayName: held.displayName, reason: held.reason ?? null, routable: held.routable, confidence: held.confidence ?? held.evidence?.confidence ?? null,
-      // Slice 11: the selector ranks the physical model with every signal attached to it; the seat names the configurations those signals
-      // measured. The effort-unspecified key is the seat's configuration; an effort no signal measured stays `unmeasured` on the candidate.
-      configurationKey: configurationKey({ adapterId: held.provider, modelId: held.modelId }), measuredConfigurations: measured,
+    // L8, two levels. Physical: the shared selector's orientative ranking of the physical model with every attached signal (its tier is the
+    // section the existing evidence rules put the seat in). Configuration: the seated adapter::model::effort, with the effort the route would
+    // use; the seat qualifies only on that configuration's own evidence, never on a signal measured at another effort.
+    const physicalTier = recommended.includes(held) ? 'recommended' : 'provisional';
+    const configuration = configurationOf(role, held.provider, held.modelId)
+      ?? { configurationKey: configurationKey({ adapterId: held.provider, modelId: held.modelId }), effort: null, effortSource: null, effortReason: null, evidence: null, tier: 'provisional' };
+    const tier = physicalTier === 'recommended' && configuration.tier === 'qualified' ? 'recommended' : 'provisional';
+    const provisionalReason = tier === 'recommended' ? null : physicalTier === 'provisional'
+      ? { level: 'physical', code: held.withheldCode ?? held.source ?? 'provisional', reason: held.reason ?? null }
+      : { level: 'configuration', code: 'configuration_evidence_insufficient',
+        reason: `the physical model ranks for ${role}, but configuration ${configuration.configurationKey} has no qualifying evidence of its own for `
+          + `${configuration.evidence?.missingCapabilities?.join(', ') || 'the required capabilities'}; signals measured at another effort, or with the effort unspecified, are never transferred` };
+    return { role, available: true, tier, physicalTier, provider: held.provider, modelId: held.modelId,
+      displayName: held.displayName, reason: held.reason ?? null, routable: tier === 'recommended' && held.routable === true, confidence: held.confidence ?? held.evidence?.confidence ?? null,
+      physicalRanking: { tier: physicalTier, basis: 'shared selector ranking of the physical model with every attached signal (orientative)', evidenceTier: held.evidence?.tier ?? null,
+        confidence: held.confidence ?? held.evidence?.confidence ?? null },
+      // Slice 11: the configurations whose signals the physical ranking used stay listed; the seat's own configuration is `configuration`.
+      physicalKey: `${held.provider}::${held.modelId}`, configurationKey: configuration.configurationKey, configuration, provisionalReason, measuredConfigurations: measured,
       dimensions: candidate?.dimensions ?? null, labels: candidate?.labels ?? [], ...view,
       contextMinimum: view.contextMinimum ? { ...view.contextMinimum, gate: contextWindowGate({ minimum: view.contextMinimum.minimum, contextWindow: candidate?.contextWindow?.value ?? null }) } : null,
       evidence: held.evidence ?? null, nativeAgent: { agent: native.nativeAgent, reasonCode: native.reasonCode, reason: native.reason },
@@ -266,6 +281,23 @@ function candidateConfigurations({ adapterId, modelId, efforts, rows, lmarena })
     }),
     signalsOutsideListedEfforts: outside
   };
+}
+
+/**
+ * The evidence of one seated configuration (L8): the same evidence policy as the physical tier (classifyRoleEvidence: independent,
+ * role-relevant, de-duplicated by benchmark), read on the rows measured at exactly this configuration. A row measured at another effort,
+ * or with the effort unspecified when an effort is named, is never counted (no transfer between efforts); a row whose variant is not an
+ * effort is never counted.
+ * @param {{adapterId: string, modelId: string, effort?: string|null, capabilities: object, rows?: object[]}} input
+ * @returns {{configurationKey: string, effort: string|null, status: 'qualified'|'insufficient', signals: number, measuredCapabilities: string[], missingCapabilities: string[], confidence: string|null, reason: string}}
+ */
+export function seatConfigurationEvidence({ adapterId, modelId, effort = null, capabilities, rows = [] }) {
+  const own = (rows ?? []).filter((row) => { const placed = effortOfRow(row); return !placed.outside && (placed.effort ?? null) === (effort ?? null); });
+  const verdict = classifyRoleEvidence({ capabilities, rows: own });
+  const recommended = verdict.tier === 'recommended';
+  return { configurationKey: configurationKey({ adapterId, modelId, effort }), effort: effort ?? null, status: recommended ? 'qualified' : 'insufficient', signals: own.length,
+    measuredCapabilities: Object.entries(verdict.capabilities).filter(([, slot]) => slot.covered).map(([capability]) => capability),
+    missingCapabilities: [...verdict.missing], confidence: verdict.confidence ?? null, reason: verdict.reason };
 }
 
 /** The candidate rows of the preset: every discovered model with its four dimensions, configurations, context window and labels. */
@@ -375,7 +407,12 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   // formation then keeps Reviewer independence in force instead of letting the only provider with evidence review itself.
   // Account-level inputs for the shared formation. Eligibility is false only for evidence that rules a provider out
   // (exhausted account, no model evidence); unknown or expired quota keeps seats formable but never routable.
-  const catalogs = access.filter((row) => row.operational).map((row) => ({ adapterId: row.providerId, models: row.models.map((model) => ({ id: model.modelId })) }));
+  // L8: the Anthropic published identities (alias to dated snapshot) ride on the Claude catalog, so scoring and the evidence registry read the
+  // same alias map; with no stored published pages both fall back to the documented Claude list relation (marked fallback).
+  const publishedAliases = aliasEquivalenceFromPublished(publishedModels?.anthropic);
+  const catalogs = access.filter((row) => row.operational).map((row) => ({ adapterId: row.providerId, models: row.models.map((model) => ({ id: model.modelId })),
+    ...(row.providerId === 'claude' && publishedAliases ? { aliasEquivalence: publishedAliases } : {}) }));
+  const aliasEquivalence = publishedAliases ?? aliasEquivalenceOf(catalogs);
   const eligibility = Object.fromEntries(access.map((row) => {
     const exhausted = rowOf(quota, row.providerId).exhausted;
     return [row.providerId, !row.operational ? { ok: false, cause: 'access_unknown', reason: `${row.providerId} has no persisted model evidence` }
@@ -457,7 +494,19 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     return { roleEvidence: roleEvidenceOf(roleCapabilities[role], registry, candidates), aptitude: aptitudeOf(role),
       contextMinimum: minimum ? { minimum } : null };
   });
-  const seats = officialSeats(built.roles, recommended, provisional, unavailable, { candidates, roleView });
+  // L8: the seated configuration of each seat, with the effort the route would use (chooseEffort over the model's declared list, else the
+  // provider fallback, under the same quota rule), judged on its own evidence.
+  const configurationOf = (role, provider, modelId) => withRoleCatalog(roleCatalog, () => {
+    const listed = declared.index.get(`${provider}::${modelId}`)?.efforts ?? [];
+    const supportedEfforts = listed.length ? listed : null;
+    const picked = chooseEffort({ role, tier: currentRegistry()[role]?.tier, provider, supportedEfforts, quotaRemainingPercent: providerCapacity[provider]?.quotaRemainingPercent });
+    const evidence = seatConfigurationEvidence({ adapterId: provider, modelId, effort: picked?.effort ?? null, capabilities: roleCapabilities[role],
+      rows: registry.getEvidence(`${provider}:${modelId}`) ?? [] });
+    const { configurationKey: key, effort, ...rest } = evidence;
+    return { configurationKey: key, effort, effortSource: picked ? allowedEfforts({ provider, supportedEfforts }).source : null, effortReason: picked?.reason ?? null,
+      evidence: rest, tier: evidence.status === 'qualified' ? 'qualified' : 'provisional' };
+  });
+  const seats = officialSeats(built.roles, recommended, provisional, unavailable, { candidates, roleView, configurationOf });
   const reviewIndependence = withRoleCatalog(roleCatalog, () => reviewIndependenceOf(seats, built.roles));
 
   const manifestNow = readDefaultPresetManifest();
@@ -468,7 +517,7 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     // C7: the Artificial Analysis provenance (what each field measures, per-field coverage; a free-tier field such as codingIndex is
     // reported not provided, never imputed) and LMArena's own signal, shown with no numeric weight (D2).
     cwd, capabilityEvidence: { ...(capability ?? {}), ...evidenceSummary, artificialAnalysis: (({ coverage, notProvided, attribution }) => ({ attribution, coverage, notProvided }))(artificialAnalysisProvenance(aaModels)),
-      lmarena: { weight: null, matchedRows: arena.length } },
+      lmarena: { weight: null, matchedRows: arena.length }, aliasEquivalence: aliasEquivalence ?? null },
     seats, reviewIndependence, candidates, recommended, provisional, unavailable, excluded: built.excluded, access, quota, launchability, launchSummary,
     authorization: { granted: false, source: 'none', governedLaunchPermitted: false, reason: AUTHORIZATION_REASON },
     errors: preflight.errors
@@ -594,7 +643,14 @@ export function formatDefaultPreset(result) {
       lines.push(seat.available ? `  ${seat.role}: ${seat.tier}: ${seat.provider}/${seat.modelId}; ${native}` : `  ${seat.role}: unavailable: ${seat.reason}; ${native}`);
       const labels = [seat.roleEvidence?.status === 'evidence_insufficient' ? `evidence_insufficient (${seat.roleEvidence.unmeasuredCapabilities.join(', ')})` : null,
         seat.aptitude?.label ?? null, ...(seat.labels ?? [])].filter(Boolean);
-      if (seat.available) lines.push(`    configuration ${seat.configurationKey}; measured ${seat.measuredConfigurations?.join(', ') || 'none'}; eligible ${seat.dimensions?.eligible?.status ?? 'unknown'}${labels.length ? `; ${labels.join('; ')}` : ''}`);
+      if (seat.available) {
+        const configuration = seat.configuration ?? {};
+        const effortText = configuration.effort ? `effort ${configuration.effort}, ${configuration.effortSource === 'model' ? 'model list' : 'provider fallback list'}` : 'effort unspecified';
+        const missing = configuration.evidence?.missingCapabilities ?? [];
+        lines.push(`    physical ranking ${seat.physicalTier}; configuration ${seat.configurationKey} (${effortText}): evidence ${configuration.evidence?.status ?? 'unknown'}`
+          + `${missing.length ? ` (missing ${missing.join(', ')})` : ''}${seat.provisionalReason ? `; provisional: ${seat.provisionalReason.code} (${seat.provisionalReason.level} level)` : ''}`);
+        lines.push(`    signals ranked from ${seat.measuredConfigurations?.join(', ') || 'none'}; eligible ${seat.dimensions?.eligible?.status ?? 'unknown'}${labels.length ? `; ${labels.join('; ')}` : ''}`);
+      }
       else if (labels.length) lines.push(`    ${labels.join('; ')}`);
     }
     if (result.reviewIndependence) {
@@ -602,9 +658,9 @@ export function formatDefaultPreset(result) {
     }
     lines.push('');
   }
-  lines.push(`recommended (qualifying capability evidence; says nothing about launch permission): ${result.recommended.length}`);
+  lines.push(`recommended by the physical model ranking (orientative: qualifying capability evidence of the model; each seat's qualification is per configuration, above; says nothing about launch permission): ${result.recommended.length}`);
   for (const seat of result.recommended) { lines.push(`${seatLine(seat)}; routable ${seat.routable ? 'yes' : 'no'}; confidence ${seat.confidence ?? 'none'}`); const line = evidenceLine(seat); if (line) lines.push(line); if (seat.launch) lines.push(launchLine(seat)); }
-  lines.push('', `provisional (standard list, unmeasured or insufficient evidence; never routable): ${result.provisional.length}`);
+  lines.push('', `provisional by the physical model ranking (standard list, unmeasured or insufficient evidence; never routable): ${result.provisional.length}`);
   for (const seat of result.provisional) {
     lines.push(`${seatLine(seat)}; ${seat.source}${seat.standardListVersion ? ` ${seat.standardListVersion}` : ''}: ${seat.reason}`);
     const line = seat.source === 'standard_list' ? null : evidenceLine(seat);

@@ -8,7 +8,8 @@ import { isModelCompatibleWithRole, modelRoleCompatibility, currentRegistry, wit
 // A model with no confident match gets no score, never a guessed one —
 // same fail-closed rule as everywhere else in Kairo's routing.
 
-import { AA_CATALOG_IDENTITIES, EXTERNAL_NAME_SOURCES, aliasDivertedName, resolveExternalModelName } from "./aa-identity.js";
+import { AA_CATALOG_IDENTITIES, EXTERNAL_NAME_SOURCES, aliasEquivalenceFromDocumented, equivalentModelIds, resolveExternalModelName } from "./aa-identity.js";
+import { readClaudeModels } from "../observability/claude-models.js";
 
 import { standardCandidates, standardSeatMarker, standardSeatReason, noStandardCandidateReason, resolveStandardTeamOption, STANDARD_FALLBACK_CAUSES } from "./standard-team.js";
 import { BUILDER_FIT_MARGIN, TEAM_PROVIDERS, roleTier, roleFitScore, primaryCapabilities, isLightRole, nearEquivalenceBandFor, demandCandidates, floorMissReason, incompleteEvidencePenalty, incompleteEvidenceReason, estimateMissingSignal, medianOf, meetsRoleContextMinimum, roleDemandFloor, roleWorkVolume, roleTradeoffWeights, ASSESSMENT_CAPABILITY_RULES, tradeoffReason, withProjectReason } from "./role-demand.js";
@@ -74,30 +75,63 @@ function normalizeId(id) {
   return String(id ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 }
 
+let documentedEquivalence;
+/** The documented Claude list relation (alias to dated snapshot), the fallback when no published alias map is handed in. */
+function documentedAliasEquivalence() {
+  if (documentedEquivalence === undefined) {
+    try { documentedEquivalence = aliasEquivalenceFromDocumented(readClaudeModels().models); } catch { documentedEquivalence = null; }
+  }
+  return documentedEquivalence;
+}
+const isAliasEquivalence = (value) => Boolean(value && typeof value === "object" && Array.isArray(value.pairs) && typeof value.source === "string");
+
+/**
+ * The alias map the provider catalogs carry (`aliasEquivalence` on a catalog: the Anthropic published identities, passed by the
+ * caller), or the documented Claude list relation (marked `fallback`) when none carries one.
+ */
+export function aliasEquivalenceOf(providerCatalogs) {
+  return (providerCatalogs ?? []).map((catalog) => catalog?.aliasEquivalence).find(isAliasEquivalence) ?? documentedAliasEquivalence();
+}
+
 /**
  * Finds the Artificial Analysis entry for a real provider model id through the slice 7 alias resolver (resolveExternalModelName,
  * the same table `team catalog` shows): a row attaches only when its published slug resolves to this model id with no effort, so
  * the score measures the effort-unspecified configuration `adapterId::modelId` and nothing else. A slug naming an effort
  * ("gpt-6-luna-high") measured another configuration and never scores this one; a permuted or unmatched slug is rejected,
  * never guessed. Among several resolving rows the exact normalized slug wins, then the first one.
- * One documented exception (aliasDivertedName): a slug the alias table sends to a dated release still scores the undated id it names
- * by the ordinary name rule, so the S28 automatic candidate (the undated alias) keeps its evidence. It is an open conflict between the
- * T7 alias table and S28, recorded in odd/tasks/official-team-readiness.md (L7), not a guess.
+ * Alias equivalence (L8): an undated alias and the dated snapshot it points to are the same physical model, so a slug that resolves to
+ * the snapshot also scores the alias. The relation comes from `aliasEquivalence` (the Anthropic published identities), or, when none
+ * is given, from the documented Claude list (fallback).
  * @param {string} modelId
  * @param {Array<{slug: string, rawSlug?: string}>} aaModels
  * @param {Iterable<string>} [catalogIds] the catalog ids in use (default: this id only), so an ambiguous name stays rejected
+ * @param {{pairs: Array<{alias: string, snapshot: string}>}|null} [aliasEquivalence] the alias map (default: the documented fallback)
  */
-export function matchArtificialAnalysisScore(modelId, aaModels, catalogIds = [modelId]) {
+export function matchArtificialAnalysisScore(modelId, aaModels, catalogIds = [modelId], aliasEquivalence = null) {
+  return matchWithEquivalence(modelId, aaModels, catalogIds, aliasEquivalence)?.row ?? null;
+}
+
+/** The matched row and, when it attached through the alias map, the equivalence used (`{alias, snapshot, source, fallback}`). */
+function matchWithEquivalence(modelId, aaModels, catalogIds = [modelId], aliasEquivalence = null) {
   if (!normalizeId(modelId)) return null;
-  const ids = [...new Set([modelId, ...catalogIds])];
+  const equivalence = isAliasEquivalence(aliasEquivalence) ? aliasEquivalence : documentedAliasEquivalence();
+  const same = new Set([modelId, ...equivalentModelIds(modelId, equivalence)]);
+  const ids = [...new Set([...same, ...catalogIds])];
   const source = EXTERNAL_NAME_SOURCES.ARTIFICIAL_ANALYSIS;
+  const resolvedTo = new Map();
   const resolving = (aaModels ?? []).filter((model) => {
-    const name = model?.rawSlug ?? model?.slug;
-    const resolved = resolveExternalModelName({ source, name, catalogIds: ids });
-    return (resolved.matched && resolved.modelId === modelId && resolved.effort === null) || aliasDivertedName({ source, name, modelId });
+    const resolved = resolveExternalModelName({ source, name: model?.rawSlug ?? model?.slug, catalogIds: ids });
+    if (!resolved.matched || resolved.effort !== null || !same.has(resolved.modelId)) return false;
+    resolvedTo.set(model, resolved.modelId);
+    return true;
   });
-  const normalized = normalizeId(AA_CATALOG_IDENTITIES[modelId] ?? modelId);
-  return resolving.find((model) => normalizeId(model.rawSlug ?? model.slug) === normalized) ?? resolving[0] ?? null;
+  const identity = [...same].map((id) => AA_CATALOG_IDENTITIES[id]).find(Boolean) ?? modelId;
+  const row = resolving.find((model) => normalizeId(model.rawSlug ?? model.slug) === normalizeId(identity)) ?? resolving[0] ?? null;
+  if (!row) return null;
+  const via = resolvedTo.get(row);
+  if (via === modelId) return { row, equivalence: null };
+  const pair = equivalence.pairs.find((entry) => (entry.alias === modelId && entry.snapshot === via) || (entry.snapshot === modelId && entry.alias === via));
+  return { row, equivalence: { alias: pair.alias, snapshot: pair.snapshot, source: equivalence.source, fallback: equivalence.fallback === true } };
 }
 
 /** Every catalog id of the provider catalogs, the resolver's view of the catalogs in use. */
@@ -115,10 +149,12 @@ const catalogIdsOf = (providerCatalogs) => (providerCatalogs ?? []).flatMap(({ m
 export function scoreAvailableModels(providerCatalogs, aaModels) {
   const results = [];
   const catalogIds = catalogIdsOf(providerCatalogs);
+  const aliasEquivalence = aliasEquivalenceOf(providerCatalogs);
   for (const { adapterId, models } of providerCatalogs) {
     for (const model of models ?? []) {
-      const score = matchArtificialAnalysisScore(model.id, aaModels, catalogIds);
-      if (!score) continue;
+      const matched = matchWithEquivalence(model.id, aaModels, catalogIds, aliasEquivalence);
+      if (!matched) continue;
+      const score = matched.row;
       results.push({
         adapterId, modelId: model.id, displayName: model.displayName ?? null,
         slug: score.slug, name: score.name,
@@ -138,7 +174,9 @@ export function scoreAvailableModels(providerCatalogs, aaModels) {
         mmluPro: score.mmluPro ?? null, liveCodeBench: score.liveCodeBench ?? null, ifBench: score.ifBench ?? null,
         terminalBenchHard: score.terminalBenchHard ?? null, terminalBenchV2: score.terminalBenchV2 ?? null,
         terminalBenchV4: score.terminalBenchV4 ?? null,
-        tau2: score.tau2 ?? null, tauBanking: score.tauBanking ?? null
+        tau2: score.tau2 ?? null, tauBanking: score.tauBanking ?? null,
+        // L8: the row reached this id through the alias map (same physical model); absent when the slug names this id itself.
+        ...(matched.equivalence ? { aliasEquivalence: matched.equivalence } : {})
       });
     }
   }
@@ -160,11 +198,12 @@ export function scoreAvailableModels(providerCatalogs, aaModels) {
  */
 export function summarizeCatalogCoverage(providerCatalogs, aaModels) {
   const catalogIds = catalogIdsOf(providerCatalogs);
+  const aliasEquivalence = aliasEquivalenceOf(providerCatalogs);
   return providerCatalogs.map(({ adapterId, catalogStatus, models, error = null }) => {
     const list = models ?? [];
     const matched = list.filter((entry) => {
       const id = typeof entry === "string" ? entry : entry.id;
-      return matchArtificialAnalysisScore(id, aaModels, catalogIds) != null;
+      return matchArtificialAnalysisScore(id, aaModels, catalogIds, aliasEquivalence) != null;
     });
     return {
       adapterId, catalogStatus, totalModels: list.length, matchedModels: matched.length,
@@ -837,6 +876,9 @@ const policyPressure = (role, pressure) => isPolicyBuilder(role) ? 0 : pressure;
 const policyVolumes = (role, volumes) => isPolicyBuilder(role) ? { ...volumes, [role]: BUILDER_POLICY_VOLUME } : volumes;
 const isIndependentReview = role => currentRegistry()[role]?.independentReview === true;
 
+// Owner decision (official-team-readiness L8): the Reviewer is the review seat independence is stated on.
+const REVIEWER_ROLE = "Reviewer";
+
 function orderRolesForAssignment(rolePools, balancing = false) {
   const demanding = role => currentRegistry()[role]?.tier === "demanding" ? 0 : isBuilder(role) ? 1 : 2;
   const ordered = [...rolePools].sort((a, b) => (balancing ? demanding(a.role) - demanding(b.role) : 0) || a.pool.length - b.pool.length);
@@ -848,7 +890,25 @@ function orderRolesForAssignment(rolePools, balancing = false) {
       ordered.splice(builderIndex, 0, review);
     }
   }
-  return ordered.map((r) => r.role);
+  return reviewerFirstAmongEqualCriticality(ordered).map((r) => r.role);
+}
+
+/**
+ * Owner decision (official-team-readiness L8): a deterministic ordering rule, not a weight. Among the independent-review roles of
+ * the same contextual criticality as the Reviewer (compositionCriticality, unchanged), the Reviewer claims its seat first: it moves
+ * to the earliest position any of them holds, and the others keep their existing relative order. Roles of another criticality,
+ * the model cap, Builder-before-review ordering and provider independence are untouched.
+ */
+function reviewerFirstAmongEqualCriticality(ordered) {
+  const reviewer = ordered.find(entry => entry.role === REVIEWER_ROLE);
+  if (!reviewer || !isIndependentReview(REVIEWER_ROLE)) return ordered;
+  const criticality = compositionCriticality(ordered.map(entry => entry.role), role => ordered.find(entry => entry.role === role)?.floor);
+  const peers = ordered.filter(entry => entry !== reviewer && isIndependentReview(entry.role) && criticality.get(entry.role) === criticality.get(REVIEWER_ROLE));
+  const first = peers.length ? ordered.indexOf(peers[0]) : -1;
+  if (first < 0 || first > ordered.indexOf(reviewer)) return ordered;
+  const rest = ordered.filter(entry => entry !== reviewer);
+  rest.splice(rest.indexOf(peers[0]), 0, reviewer);
+  return rest;
 }
 
 /**

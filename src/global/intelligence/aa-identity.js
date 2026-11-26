@@ -10,7 +10,7 @@ export const AA_CATALOG_IDENTITIES = Object.freeze({
 // carries (a trailing word or a parenthesized one) is kept, never discarded. An
 // unmatched, ambiguous or unrecognized name is a rejected record with a reason,
 // never a guessed id. This module stays dependency-free (model-intelligence.js
-// imports it).
+// imports it): every relation it needs, such as the alias equivalence below, is passed in as data.
 export const EXTERNAL_NAME_SOURCES = Object.freeze({ ARTIFICIAL_ANALYSIS: "artificial-analysis", LMARENA: "lmarena" });
 
 export const EXTERNAL_NAME_REJECTION = Object.freeze({
@@ -65,17 +65,53 @@ function splitEffort(name) {
   return { base, effort };
 }
 
+// Alias equivalence (official-team-readiness L8): an undated Claude alias and the dated snapshot it points to are the same physical
+// model. The relation is data handed in by the caller, never imported here: the Anthropic published identities (the overview's alias
+// column, read by the T2 adapter) first; with no published data, the documented Claude list relation, marked `fallback`.
+export const ALIAS_EQUIVALENCE_SOURCE = Object.freeze({ PUBLISHED: "anthropic-docs", DOCUMENTED: "documented-claude-models" });
+
+const CLAUDE_MODEL_ID = /^claude-[a-z0-9-]+$/;
+const DATED_SUFFIX = /^(claude-[a-z0-9-]+)-(\d{8})$/;
+const isClaudeId = (value) => typeof value === "string" && CLAUDE_MODEL_ID.test(value);
+const byAlias = (a, b) => a.alias.localeCompare(b.alias) || a.snapshot.localeCompare(b.snapshot);
+
 /**
- * Whether `name`, read by the ordinary name rule alone, names `modelId` exactly (no effort), while the source's alias table sends
- * that name to another catalog id. Today the only case is the AA Haiku 4.5 slug: the alias names the dated release, and the S28
- * automatic candidate is its undated id. The scoring match keeps that undated id scored (S28) and reports it as an alias conflict;
- * resolveExternalModelName itself is unchanged.
+ * The published alias map from the Anthropic published pages result (`readAnthropicDocs`: `{entries: [{id, alias}], fetchedAt}`):
+ * one pair per entry whose alias differs from its id. Null when the result has no entries (no published data).
+ * @returns {{source: string, fallback: false, fetchedAt: string|null, pairs: Array<{alias: string, snapshot: string}>}|null}
  */
-export function aliasDivertedName({ source, name, modelId } = {}) {
-  const aliases = externalAliasTable(source);
-  if (!aliases || typeof name !== "string" || !name.trim() || typeof modelId !== "string" || !modelId) return false;
-  const key = nameKey(name);
-  return key === nameKey(modelId) && Object.keys(aliases).some((alias) => nameKey(alias) === key && aliases[alias] !== modelId);
+export function aliasEquivalenceFromPublished(published) {
+  const entries = Array.isArray(published?.entries) ? published.entries : [];
+  if (!entries.length) return null;
+  const pairs = entries.filter((entry) => isClaudeId(entry?.id) && isClaudeId(entry?.alias) && entry.alias !== entry.id)
+    .map((entry) => ({ alias: entry.alias, snapshot: entry.id })).sort(byAlias);
+  return { source: ALIAS_EQUIVALENCE_SOURCE.PUBLISHED, fallback: false, fetchedAt: typeof published.fetchedAt === "string" ? published.fetchedAt : null, pairs };
+}
+
+/**
+ * The fallback alias map from the documented Claude list (`readClaudeModels().models`): a dated id (`<base>-YYYYMMDD`) whose undated
+ * base is listed with the same display name is that base's snapshot. Null when the list relates no pair.
+ * @returns {{source: string, fallback: true, fetchedAt: null, pairs: Array<{alias: string, snapshot: string}>}|null}
+ */
+export function aliasEquivalenceFromDocumented(models) {
+  const list = (Array.isArray(models) ? models : []).filter((entry) => isClaudeId(entry?.id));
+  const nameOf = new Map(list.map((entry) => [entry.id, entry.displayName ?? null]));
+  const pairs = [];
+  for (const entry of list) {
+    const base = entry.id.match(DATED_SUFFIX)?.[1];
+    if (base && nameOf.has(base) && nameOf.get(base) != null && nameOf.get(base) === entry.displayName) pairs.push({ alias: base, snapshot: entry.id });
+  }
+  return pairs.length ? { source: ALIAS_EQUIVALENCE_SOURCE.DOCUMENTED, fallback: true, fetchedAt: null, pairs: pairs.sort(byAlias) } : null;
+}
+
+/** The ids the alias map makes the same physical model as `modelId` (itself excluded). */
+export function equivalentModelIds(modelId, equivalence) {
+  const out = new Set();
+  for (const pair of Array.isArray(equivalence?.pairs) ? equivalence.pairs : []) {
+    if (pair?.alias === modelId && isClaudeId(pair.snapshot)) out.add(pair.snapshot);
+    if (pair?.snapshot === modelId && isClaudeId(pair.alias)) out.add(pair.alias);
+  }
+  return [...out];
 }
 
 /**

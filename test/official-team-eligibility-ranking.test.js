@@ -220,10 +220,13 @@ test('carry-over: the scoring match never attaches an AA row the T7 resolver rej
     assert.equal(matchArtificialAnalysisScore('gpt-6-luna', [row]), null, `${row.slug} never scores the effort-unspecified model`);
   }
   // Permuted and effort rows never score: only the Haiku rows attach. The alias table names the dated Haiku release; the undated
-  // S28 automatic candidate keeps the row through the one documented alias conflict (aliasDivertedName), recorded as open in L7.
+  // S28 automatic candidate keeps the row because it is the same physical model as that snapshot (L8 alias equivalence; these
+  // catalogs carry no published map, so the documented list relation is used and marked fallback).
   const scored = scoreAvailableModels(catalogs, [permuted, effortRow, haiku]);
   assert.deepEqual(scored.map((row) => row.modelId).sort(), ['claude-haiku-4-5', 'claude-haiku-4-5-20251001']);
   for (const row of scored) assert.equal(row.slug, 'claude-4-5-haiku');
+  assert.deepEqual(scored.find((row) => row.modelId === 'claude-haiku-4-5').aliasEquivalence,
+    { alias: 'claude-haiku-4-5', snapshot: 'claude-haiku-4-5-20251001', source: 'documented-claude-models', fallback: true });
   assert.deepEqual(resolveExternalModelName({ source: EXTERNAL_NAME_SOURCES.ARTIFICIAL_ANALYSIS, name: 'claude-4-5-haiku', catalogIds: ['claude-haiku-4-5', 'claude-haiku-4-5-20251001'] }).modelId,
     'claude-haiku-4-5-20251001', 'the resolver itself is unchanged');
 });
@@ -239,9 +242,13 @@ test('carry-over: a catalog id ending in an effort word still matches its own AA
 // ---------- Reviewer independence is never declared without an independent Reviewer ----------
 
 test('review independence is satisfied only with a Reviewer seated on a provider other than the Builder\'s', async (t) => {
+  // L8: with one model per provider the Reviewer is now seated first among the equal-criticality review roles (owner tie-break), so the
+  // unseated case needs a world with no independent provider at all.
+  const single = await runDefault(t, { claude: ['claude-haiku-8-1'], codex: [], aaModels: [aa('claude-haiku-8-1', 80)] });
+  assert.equal(single.reviewIndependence.satisfied, false);
+  assert.equal(single.reviewIndependence.reasonCode, 'reviewer_unseated');
   const small = await runDefault(t, { claude: ['claude-haiku-8-1'], codex: ['gpt-c1'], aaModels: [aa('claude-haiku-8-1', 80), aa('gpt-c1', 60)] });
-  assert.equal(small.reviewIndependence.satisfied, false);
-  assert.equal(small.reviewIndependence.reasonCode, 'reviewer_unseated');
+  assert.equal(small.reviewIndependence.satisfied, true);
   const full = await runDefault(t, WORLD);
   const builder = full.seats.find((seat) => seat.role === 'Builder');
   const reviewer = full.seats.find((seat) => seat.role === 'Reviewer');

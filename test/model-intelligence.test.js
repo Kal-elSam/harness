@@ -40,7 +40,7 @@ test("matchArtificialAnalysisScore finds an exact normalized match", () => {
   assert.equal(score.slug, "gpt-6-astra");
 });
 
-test("matchArtificialAnalysisScore matches ids whose words are ordered differently, via sorted tokens", () => {
+test("matchArtificialAnalysisScore matches the undated alias through its dated snapshot's AA row (alias equivalence, documented fallback)", () => {
   const score = matchArtificialAnalysisScore("claude-haiku-4-5", AA_MODELS);
   assert.equal(score.slug, "claude-4-5-haiku");
 });

@@ -750,8 +750,10 @@ no model: every seat comes from the shared formation over the account evidence, 
 at most two roles per physical model (an effort level is not another model) and every
 independent review role on a provider other than the Builder's. `seats` lists the
 nine roles in registry order, one row each: `available`, `tier` (`recommended`,
-`provisional` or `unavailable`, the section the existing evidence rules put the role
-in; nine rows never mean nine qualified candidates), `provider` and `modelId` (`null`
+`provisional` or `unavailable`: the qualification of the seated configuration, see
+"Two-level evaluation" below; nine rows never mean nine qualified candidates),
+`physicalTier` (the section the existing evidence rules put the role in: the physical
+model ranking), `provider` and `modelId` (`null`
 when unavailable), `reason` (the unavailable reason and detail when unavailable),
 `nativeAgent` (`{agent, reasonCode, reason}` for the seated provider: the mapped native
 agent, `no_native_agent`, or `no_seat` when the role has no seat) and
@@ -787,16 +789,51 @@ of the role, else `measured`), `aptitude` (`label: "no_owned_aptitude"` for a ro
 without an aptitude probe; `aptitude_not_evaluated` when a probe exists, since this
 command reads no aptitude evidence and runs no probe) and `contextMinimum` (`null`
 unless the role declares `contextWindowMin`; no shipped role does). A seated row adds
-`configurationKey` (the effort-unspecified key: the selector ranks the physical model
-with every signal attached to it and keeps the existing weights), `measuredConfigurations`,
+`measuredConfigurations` (the configurations whose signals the physical ranking used),
 `dimensions` and `labels` of its candidate. A role that declares a context minimum never
-takes a model whose declared window is below it or unknown. `reviewIndependence` says
-whether independent review is satisfied: only with a Reviewer seated on a provider other
-than the Builder's (`reasonCode` `reviewer_unseated`, `builder_unseated` or
-`reviewer_on_builder_provider` otherwise); a Security Reviewer or Quality Lead never
-stands in for the Reviewer. `capabilityEvidence.artificialAnalysis` reports the AA
-per-field coverage (`notProvided` lists a field no row carries, such as the free-tier
-coding index) and `capabilityEvidence.lmarena` its `weight: null`.
+takes a model whose declared window is below it or unknown.
+
+Two-level evaluation (owner decision L8). The physical model keeps the orientative
+ranking: the shared selector ranks it with every signal attached to it, with the existing
+weights and eligibility thresholds (`physicalTier`, `physicalRanking` with `tier`,
+`basis`, `evidenceTier` and `confidence`; the `recommended` and `provisional` sections
+are this level). Each seated row also names its seated configuration: `physicalKey`
+(`adapter::model`), `configurationKey` (`adapter::model::effort`, with the effort the
+route would use: the same effort rule as `team route`, over the model's declared list
+or the provider fallback list) and `configuration` (`configurationKey`, `effort`,
+`effortSource` `model` or `provider_fallback`, `effortReason`, `evidence` and `tier`
+`qualified` or `provisional`). `configuration.evidence` applies the same evidence policy
+as the physical tier to the rows measured at exactly that configuration (`status`
+`qualified` or `insufficient`, `signals`, `measuredCapabilities`, `missingCapabilities`,
+`confidence`, `reason`): a signal measured at another effort, or with the effort
+unspecified, is never transferred. The seat `tier` is `recommended` only when both levels
+qualify; otherwise it is `provisional`, `routable` is `false` and `provisionalReason`
+says why (`level` `physical` with the existing code, or `level` `configuration` with
+`code` `configuration_evidence_insufficient`). Text output prints both levels per seat
+("physical ranking ...; configuration ... (effort ..., model list|provider fallback
+list): evidence ...; provisional: ..."). Today the free Artificial Analysis rows measure
+the effort-unspecified configuration and Terminal-Bench measures the effort it was run
+at, so a seat whose route effort no signal measured stays provisional; obtaining
+per-effort evidence needs inference and is deferred.
+
+`reviewIndependence` says whether independent review is satisfied: only with a Reviewer
+seated on a provider other than the Builder's (`reasonCode` `reviewer_unseated`,
+`builder_unseated` or `reviewer_on_builder_provider` otherwise); a Security Reviewer or
+Quality Lead never stands in for the Reviewer. Among the independent-review roles of
+equal contextual criticality (Reviewer, Security Reviewer and Quality Lead today), the
+shared formation seats the Reviewer first (owner decision L8, an ordering rule, not a
+weight); the other two keep their existing order, and the two-roles-per-model limit,
+provider independence and the F6 composition rules (`docs/intelligence.md`) still apply.
+So with one model per provider the Reviewer takes the independent model; when a role
+the cap leaves unseated is a required review role, that role is reported, never hidden.
+`capabilityEvidence.artificialAnalysis` reports the AA per-field coverage (`notProvided`
+lists a field no row carries, such as the free-tier coding index),
+`capabilityEvidence.lmarena` its `weight: null` and `capabilityEvidence.aliasEquivalence`
+the alias map used to attach Artificial Analysis rows (`source` `anthropic-docs` from the
+stored published pages, or `documented-claude-models` with `fallback: true` when no
+published pages are stored; `pairs` of `{alias, snapshot}`): an undated Claude alias and
+the dated snapshot it points to are the same physical model, so the snapshot's row also
+scores the alias, and that scored row names the `aliasEquivalence` it used.
 
 Generation gate (slice 10): ordinary selection excludes superseded configurations.
 The published lifecycle comes first (an Anthropic `deprecated` or `retired` state in

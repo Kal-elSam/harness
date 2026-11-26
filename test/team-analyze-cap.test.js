@@ -201,7 +201,9 @@ test('hard cap: an incomplete independent-review seat throws with the restrictio
   }));
   await assert.rejects(analyze({ demandAssessment, catalog: pinnedCatalog(.88), modelRows }), error => {
     assert.equal(error.code, 'reviewer_independence');
-    assert.match(error.message, /^Reviewer needs a different provider than/, 'the existing prefix is kept');
+    // L8 (owner decision): among review roles of equal criticality the Reviewer is seated first, so the review role the cap leaves
+    // incomplete is the Security Reviewer; the analysis still fails loudly (a required security review is never dropped silently).
+    assert.match(error.message, /^Security Reviewer needs a different provider than every Builder/, 'the existing prefix is kept for the incomplete review role');
     assert.match(error.message, /Strict model cap \(2\)/);
     assert.match(error.message, /Discarded candidates: .*codex::gpt-6-astra \(model cap \(2 of 2 roles used\)\)/);
     assert.match(error.restriction, /Strict model cap \(2\)/);

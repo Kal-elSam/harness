@@ -8,7 +8,7 @@
 // metadata) means adding another `ingest*` function here, never changing
 // the registry itself.
 
-import { matchArtificialAnalysisScore } from "./model-intelligence.js";
+import { aliasEquivalenceOf, matchArtificialAnalysisScore } from "./model-intelligence.js";
 import { classifyEffortVariant, effortVariantTag, variantBaseSlug, VARIANT_CLASS_ORDER } from "./benchmark-effort-variant.js";
 import { AA_FIELD_MEASURES } from "../observability/artificial-analysis-models.js";
 import { LMARENA_ATTRIBUTION, LMARENA_MEASURES } from "./lmarena-models.js";
@@ -127,10 +127,12 @@ function variantSiblings(match, aaModels, metric) {
  */
 export function ingestArtificialAnalysisEvidence(registry, providerCatalogs, aaModels, { fetchedAt = new Date().toISOString() } = {}) {
   const catalogIds = [...catalogOwners(providerCatalogs).keys()];
+  // L8: the same alias map as the scoring (carried by the catalogs, else the documented fallback), so evidence and score agree.
+  const aliasEquivalence = aliasEquivalenceOf(providerCatalogs);
   for (const { adapterId, models } of providerCatalogs) {
     for (const entry of models ?? []) {
       const model = typeof entry === "string" ? { id: entry, displayName: entry } : entry;
-      const match = matchArtificialAnalysisScore(model.id, aaModels, catalogIds);
+      const match = matchArtificialAnalysisScore(model.id, aaModels, catalogIds, aliasEquivalence);
       if (!match) continue;
       const id = registry.registerIdentity(adapterId, model.id, model.displayName ?? null);
       for (const metric of AA_METRICS) {
