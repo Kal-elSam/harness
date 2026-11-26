@@ -1,0 +1,269 @@
+// Official Team Readiness G4 (T14): the versioned approval of the official default team (D-OD1).
+//
+// The approval covers a policy and an authorized adaptation scope, never a frozen snapshot of the composition. Two identities:
+//   Approval Fingerprint     the policy, the roles, the constraints and the approved scope (stored in the record)
+//   Composition Fingerprint  the models and configurations seated at one moment (recomputed on every read)
+// A composition change inside the approved scope (quota, effort within the authorized list, a pre-authorized alternative, a benchmark
+// update alone) keeps the approval valid; a material change outside it (a model outside the authorized set, a new provider, a changed
+// role responsibility, safety constraint or composition policy) makes it stale.
+//
+// The approved scope records the seven dimensions of S14 point 4:
+//   policy        the composition policy version and the per-role ranking policy (tier, metric weights) the shared selector uses
+//   providers     the providers of every authorized physical model
+//   models        the authorized physical models (`adapter::model`): every seated model plus every admitted alternative of every role
+//   roles         the nine official roles and their responsibilities (cell, class, permission, review and builder flags, capabilities,
+//                 allowed actions, responsibility, dependencies)
+//   efforts       per role and authorized model, the effort levels it may run at (the model's own declared list, else the provider fallback)
+//   alternatives  per role, the physical models it may be seated on (its seat and its admitted alternatives at approval time)
+//   constraints   independence, billing, permissions (none granted) and limits (two roles per physical model)
+//
+// Approval grants nothing operational: no launch, write or delivery permission, no project strategy. The confirmation is bound to the
+// previewed fingerprint: `--yes` requires `--fingerprint FP` and writes only when FP equals the scope recomputed at confirmation.
+import { createHash } from 'node:crypto';
+import { mkdir, readFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { harnessHomePaths } from '../paths.js';
+import { writeAtomicJson } from '../runtime/write-atomic-json.js';
+import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
+import { HARD_MODEL_ROLE_CAP } from '../intelligence/model-intelligence.js';
+import { allowedEfforts } from './effort-policy.js';
+
+export const OFFICIAL_TEAM_APPROVAL_SCHEMA = 'kairo.official-team-approval/v1';
+/** The composition policy the approval covers. Bump it only for a material change of the composition rules (D-OD1: needs re-approval). */
+export const OFFICIAL_COMPOSITION_POLICY_VERSION = 'kairo.official-composition-policy/v1';
+// The shared selector's own hard cap (roles per physical model) is recorded, never a copy: a change of it is a material composition-policy
+// change (D-OD1) and also changes the approved limits, so an existing approval goes stale.
+
+export const APPROVAL_STATE = Object.freeze({ NONE: 'none', VALID: 'valid', STALE: 'stale', INVALID: 'invalid' });
+/** The D-OD1 events that make an approval stale, in report order. */
+export const STALE_EVENTS = Object.freeze(['composition_policy_changed', 'safety_constraint_changed', 'role_responsibility_changed', 'new_provider',
+  'model_outside_authorized_set', 'effort_outside_authorized_limits']);
+export const APPROVAL_GRANTS = Object.freeze({ launch: false, write: false, delivery: false, projectStrategy: false });
+
+function stableStringify(value) {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().filter((key) => value[key] !== undefined).map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+const digest = (value) => `sha256:${createHash('sha256').update(stableStringify(value)).digest('hex')}`;
+
+/** The Approval Fingerprint of an approved scope. */
+export function approvalFingerprintOf(scope) {
+  return digest({ schema: OFFICIAL_TEAM_APPROVAL_SCHEMA, scope });
+}
+
+/** The Composition Fingerprint: the seated configuration of every official role (null when unseated), at one moment. */
+export function compositionFingerprintOf(preset) {
+  return digest((preset?.seats ?? []).map((seat) => [seat.role, seat.available ? seat.configurationKey ?? null : null]));
+}
+
+/** What a role is responsible for, from the role registry. A change here is a change of the role's responsibilities. */
+function responsibilitiesOf(role) {
+  const entry = ROLE_REGISTRY[role];
+  if (!entry) return { known: false };
+  const profile = entry.profile ?? {};
+  return {
+    cell: entry.cell ?? null, class: entry.class ?? null, permission: entry.permission ?? null,
+    independentReview: entry.independentReview === true, builder: entry.builder === true,
+    capabilities: entry.capabilities ?? null, allowedActionIds: [...(profile.allowedActionIds ?? [])].sort(),
+    responsibility: profile.responsibility ?? null, dependencies: profile.dependencies ?? null
+  };
+}
+
+/** The composition policy: its version and the per-role ranking policy of the shared selector (tier and metric weights). */
+function policyOf(roles) {
+  return {
+    version: OFFICIAL_COMPOSITION_POLICY_VERSION,
+    modelRoleCap: HARD_MODEL_ROLE_CAP,
+    selector: 'shared buildAiTeam ranking with the existing weights; superseded generations excluded unless justified_legacy; alternatives admitted by the shared composition check',
+    roleRanking: Object.fromEntries(roles.map((role) => [role, { tier: ROLE_REGISTRY[role]?.tier ?? null, metricWeights: ROLE_REGISTRY[role]?.metricWeights ?? null }]))
+  };
+}
+
+/** The safety constraints the approval is given under. */
+function constraintsOf() {
+  return {
+    independence: { reviewer: 'the Reviewer is seated on a provider other than every Builder provider', builderProviderUnity: true },
+    billing: { mode: 'subscriptions only', gate: 'a model the billing policy does not admit is never seated or offered' },
+    permissions: { ...APPROVAL_GRANTS },
+    limits: { modelRoleCap: HARD_MODEL_ROLE_CAP, effortsCreatePhysicalIdentities: false }
+  };
+}
+
+const physicalKeyOf = (provider, modelId) => `${provider}::${modelId}`;
+
+/** The levels one authorized model may run at: its own declared list, else the provider fallback. */
+function effortsFor(preset, provider, modelId) {
+  const candidate = (preset.candidates ?? []).find((row) => row.provider === provider && row.modelId === modelId);
+  const listed = candidate?.efforts?.listed ?? [];
+  return allowedEfforts({ provider, supportedEfforts: listed.length ? listed : null }).levels;
+}
+
+// A substitution the composer blocks only because of the rest of the composition (the cap, Builder provider unity, reviewer independence),
+// the class restriction (relative to the candidates available at that moment) or a temporary quota state is still a model the role is
+// eligible for: the composer enforces those rules again on every read, so a later reshuffle onto it (for example after a quota change)
+// stays inside the approved scope. A model blocked by the role's own quality floor or an evidence gap is not authorized for the role.
+const CONTEXT_BLOCK_CAUSES = new Set(['model_cap', 'builder_provider_unity', 'reviewer_independence', 'class_restriction', 'quota_exhausted']);
+
+/**
+ * The approved scope of the official team as composed now (the preview). The Master advisory is not part of it (it never seats a role).
+ * Authorized alternatives of a role: its seated model, every admitted alternative, and every substitution blocked only by the composition
+ * context or quota (CONTEXT_BLOCK_CAUSES).
+ */
+export function approvalScopeOf(preset) {
+  const seats = preset?.seats ?? [];
+  const roles = seats.map((seat) => seat.role);
+  const alternatives = {};
+  const efforts = {};
+  for (const seat of seats) {
+    const authorized = seat.available ? [{ provider: seat.provider, modelId: seat.modelId }, ...(seat.alternatives ?? []),
+      ...(seat.blockedSubstitutions ?? []).filter((row) => CONTEXT_BLOCK_CAUSES.has(row.cause))] : [];
+    const keys = [...new Set(authorized.map((row) => physicalKeyOf(row.provider, row.modelId)))].sort();
+    alternatives[seat.role] = keys;
+    efforts[seat.role] = Object.fromEntries(authorized.map((row) => [physicalKeyOf(row.provider, row.modelId), effortsFor(preset, row.provider, row.modelId)])
+      .sort(([a], [b]) => a.localeCompare(b)));
+  }
+  const models = [...new Set(Object.values(alternatives).flat())].sort();
+  const providers = [...new Set(models.map((key) => key.split('::')[0]))].sort();
+  return {
+    policy: policyOf(roles), providers, models,
+    roles: roles.map((role) => ({ role, responsibilities: responsibilitiesOf(role) })),
+    efforts, alternatives, constraints: constraintsOf()
+  };
+}
+
+/** The official seat of `role` in a composed preset, for information only (never a launch target), or null. */
+export function officialSeatOf(preset, role) {
+  const held = preset?.seats?.find((row) => row.role === role) ?? null;
+  return held ? { role: held.role, available: held.available === true, tier: held.tier ?? null, provider: held.provider ?? null, modelId: held.modelId ?? null,
+    physicalKey: held.available ? held.physicalKey ?? `${held.provider}::${held.modelId}` : null, configurationKey: held.configurationKey ?? null,
+    effort: held.configuration?.effort ?? null, ...(held.available ? {} : { reasonCode: held.reasonCode ?? null }) } : null;
+}
+
+/** The approval record path (account scope, under the harness home). */
+export function officialTeamApprovalPath(homeDir) {
+  return harnessHomePaths(homeDir).officialTeamApprovalPath;
+}
+
+/** The stored record: `{ state: 'none' }`, `{ state: 'invalid', reason }` or `{ state: 'present', record }`. Never throws. */
+export async function readOfficialTeamApproval(homeDir) {
+  let text;
+  try { text = await readFile(officialTeamApprovalPath(homeDir), 'utf8'); } catch (error) {
+    return error?.code === 'ENOENT' ? { state: APPROVAL_STATE.NONE } : { state: APPROVAL_STATE.INVALID, reason: 'unreadable' };
+  }
+  let record;
+  try { record = JSON.parse(text); } catch { return { state: APPROVAL_STATE.INVALID, reason: 'malformed' }; }
+  if (record?.schema !== OFFICIAL_TEAM_APPROVAL_SCHEMA || !Number.isSafeInteger(record.version) || record.version < 1
+    || !record.scope || typeof record.scope !== 'object' || typeof record.approvalFingerprint !== 'string') return { state: APPROVAL_STATE.INVALID, reason: 'malformed' };
+  // The stored fingerprint must identify the stored scope: a record edited after approval is never trusted.
+  if (approvalFingerprintOf(record.scope) !== record.approvalFingerprint) return { state: APPROVAL_STATE.INVALID, reason: 'fingerprint_mismatch' };
+  return { state: 'present', record };
+}
+
+/**
+ * The approval state against the composition read now (D-OD1). Only the seated configurations are checked against the approved scope:
+ * quota, efforts within the authorized list, a pre-authorized alternative and benchmark updates never make it stale by themselves.
+ */
+export function evaluateOfficialApproval(stored, preset) {
+  const compositionFingerprint = compositionFingerprintOf(preset);
+  if (!stored || stored.state === APPROVAL_STATE.NONE) return { state: APPROVAL_STATE.NONE, compositionFingerprint };
+  if (stored.state === APPROVAL_STATE.INVALID) return { state: APPROVAL_STATE.INVALID, reason: stored.reason, compositionFingerprint };
+  const { record } = stored;
+  const approved = record.scope;
+  const current = approvalScopeOf(preset);
+  const events = [];
+  if (stableStringify(approved.policy) !== stableStringify(current.policy)) {
+    events.push({ event: 'composition_policy_changed', detail: `approved under ${approved.policy?.version ?? 'unknown'}, current ${current.policy.version}` });
+  }
+  if (stableStringify(approved.constraints) !== stableStringify(current.constraints)) {
+    events.push({ event: 'safety_constraint_changed', detail: 'the independence, billing, permission or limit constraints differ from the approved ones' });
+  }
+  const approvedRoles = new Map((approved.roles ?? []).map((row) => [row.role, row.responsibilities]));
+  const currentRoles = new Map(current.roles.map((row) => [row.role, row.responsibilities]));
+  for (const role of [...new Set([...approvedRoles.keys(), ...currentRoles.keys()])]) {
+    if (stableStringify(approvedRoles.get(role) ?? null) !== stableStringify(currentRoles.get(role) ?? null)) {
+      events.push({ event: 'role_responsibility_changed', role, detail: !approvedRoles.has(role) ? 'role added' : !currentRoles.has(role) ? 'role removed' : 'responsibilities differ' });
+    }
+  }
+  const providers = new Set(approved.providers ?? []);
+  for (const seat of (preset?.seats ?? []).filter((row) => row.available)) {
+    const physicalKey = physicalKeyOf(seat.provider, seat.modelId);
+    if (!providers.has(seat.provider)) {
+      events.push({ event: 'new_provider', role: seat.role, provider: seat.provider, physicalKey, detail: `${seat.provider} is not an approved provider` });
+      continue;
+    }
+    if (!(approved.alternatives?.[seat.role] ?? []).includes(physicalKey)) {
+      events.push({ event: 'model_outside_authorized_set', role: seat.role, physicalKey,
+        detail: `${physicalKey} is not in the authorized set of ${seat.role} (${(approved.alternatives?.[seat.role] ?? []).join(', ') || 'none'})` });
+      continue;
+    }
+    const effort = seat.configuration?.effort ?? null;
+    const levels = approved.efforts?.[seat.role]?.[physicalKey] ?? [];
+    if (effort && !levels.includes(effort)) {
+      events.push({ event: 'effort_outside_authorized_limits', role: seat.role, physicalKey, effort, detail: `${effort} is outside the authorized efforts ${levels.join(', ') || 'none'}` });
+    }
+  }
+  events.sort((a, b) => STALE_EVENTS.indexOf(a.event) - STALE_EVENTS.indexOf(b.event));
+  return {
+    state: events.length ? APPROVAL_STATE.STALE : APPROVAL_STATE.VALID, version: record.version, approvedAt: record.approvedAt ?? null,
+    approvalFingerprint: record.approvalFingerprint, policyVersion: approved.policy?.version ?? null, presetVersion: record.presetVersion ?? null,
+    compositionFingerprint, compositionFingerprintAtApproval: record.compositionFingerprint ?? null,
+    compositionChanged: compositionFingerprint !== record.compositionFingerprint, staleEvents: events, grants: { ...APPROVAL_GRANTS }
+  };
+}
+
+/** Writes the next version of the one approval record, atomically. The caller has already checked the previewed fingerprint. */
+export async function writeOfficialTeamApproval(homeDir, { scope, approvalFingerprint, compositionFingerprint, presetVersion, now = Date.now }) {
+  if (approvalFingerprintOf(scope) !== approvalFingerprint) throw new Error('The approval fingerprint does not identify the approved scope.');
+  const previous = await readOfficialTeamApproval(homeDir);
+  const version = previous.state === 'present' ? previous.record.version + 1 : 1;
+  const record = { schema: OFFICIAL_TEAM_APPROVAL_SCHEMA, version, approvedAt: new Date(now()).toISOString(), presetVersion: presetVersion ?? null,
+    approvalFingerprint, compositionFingerprint, scope, grants: { ...APPROVAL_GRANTS } };
+  const path = officialTeamApprovalPath(homeDir);
+  await mkdir(dirname(path), { recursive: true });
+  await writeAtomicJson(path, record);
+  return record;
+}
+
+/**
+ * The official team as composed now plus its approval state, read-only: the same buildDefaultPreset `kairo team default` runs (persisted
+ * evidence only, no process, no network, no write). `deps.officialTeam` (tests only) supplies the service, fixture evidence and user home.
+ * Never throws: a composition failure is `{ preset: null, approval: { state, ... }, error }`.
+ */
+export async function readOfficialTeamState({ homeDir, env = process.env, now, activeHost = null }, deps = {}) {
+  const stored = await readOfficialTeamApproval(homeDir);
+  try {
+    const { buildDefaultPreset } = await import('./default-preset.js');
+    const options = deps.officialTeam ?? {};
+    const service = options.getService ? await options.getService() : await accountService(homeDir, options.env ?? env, now);
+    const preset = await buildDefaultPreset({ service, homeDir, env: options.env ?? env, userHome: options.userHome, activeHost, ...(options.evidence ?? {}) });
+    return { preset, approval: evaluateOfficialApproval(stored, preset) };
+  } catch (error) {
+    const approval = stored.state === APPROVAL_STATE.NONE ? { state: APPROVAL_STATE.NONE }
+      : stored.state === APPROVAL_STATE.INVALID ? { state: APPROVAL_STATE.INVALID, reason: stored.reason }
+        : { state: 'unverifiable', version: stored.record.version, approvalFingerprint: stored.record.approvalFingerprint, reason: 'the official team could not be composed to check the approval' };
+    return { preset: null, approval, error: error?.message ?? String(error) };
+  }
+}
+
+/** The account-scope service `kairo team default` composes on (no routing host, no cache write). */
+async function accountService(homeDir, env, now) {
+  const { createConversationService } = await import('./service.js');
+  return createConversationService({ homeDir, env, accountScope: true, recoverRuns: async () => {}, writeRoutingInputCache: async () => {}, ...(now ? { now } : {}) });
+}
+
+/** The approval state in one line, for text output. */
+export function approvalLine(approval) {
+  if (!approval) return null;
+  if (approval.state === APPROVAL_STATE.NONE) return 'approval: none (preview it with kairo team default approve; approving grants no launch, write or delivery permission)';
+  if (approval.state === APPROVAL_STATE.INVALID) return `approval: invalid (${approval.reason}): the stored record is not trusted; approve again with kairo team default approve`;
+  if (approval.state === APPROVAL_STATE.VALID) {
+    return `approval: valid (version ${approval.version}, ${approval.approvalFingerprint}); composition ${approval.compositionFingerprint}${approval.compositionChanged ? ' (changed inside the approved scope)' : ''}; grants no launch, write or delivery permission`;
+  }
+  if (approval.state === APPROVAL_STATE.STALE) {
+    return `approval: stale (${[...new Set(approval.staleEvents.map((event) => event.event))].join(', ')}): version ${approval.version} no longer covers the composition; preview and approve again with kairo team default approve`;
+  }
+  return `approval: ${approval.state}${approval.reason ? ` (${approval.reason})` : ''}`;
+}

@@ -20,7 +20,9 @@ import { resolveProjectRoot } from '../architect/architect-store.js';
 import { resolveTeamProviders } from '../profile.js';
 import { createCapabilityRegistry } from '../intelligence/model-capability-registry.js';
 import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
-import { resolveProjectRoute, PROJECT_ROUTE_DECISION } from './project-router.js';
+import { resolveProjectRoute, PROJECT_ROUTE_DECISION, officialTeamRoute } from './project-router.js';
+import { readTeamSelection, TEAM_SELECTION } from './team-selection.js';
+import { readOfficialTeamState } from './official-team-approval.js';
 import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 import { readBootstrapAuthors, bootstrapRouteArgs, findLocalProjectRoot, specificGitError } from './default-team-bootstrap.js';
 import { DEFAULT_ENTITLEMENT_TTL_MS } from '../observability/claude-entitlement-store.js';
@@ -251,6 +253,11 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     };
     role = resolvedRole;
   }
+  // G5 (T15): a selection of the official default team (per project, else global) governs instead of the project team. Its seats are
+  // reported but never launchable (unapproved, stale or, even when approved, not authorized by the Execution Gate), and no other team
+  // stands in. Without a selection record, or with `project` selected, nothing below changes.
+  const selection = await (deps.readTeamSelection ?? readTeamSelection)({ homeDir, projectRoot });
+  if (selection && selection.team !== TEAM_SELECTION.PROJECT) return officialSelectionRoute({ role, selection, homeDir, host }, deps);
   // Per-task admission (S98) applies only to a linked task, an independentReview role and an active contract: the
   // project file enabled AND this caller declaring --admission-contract 1. In every other case none of this runs
   // and the route is exactly today's. Any provider that wrote for the task can only be excluded, never credited.
@@ -426,6 +433,21 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     ...(names ? { targetAgent: hostTargetAgent(names.byRole.get(role)?.get(route.provider), host, { homeDir, projectRoot }), targetModel: route.model?.modelId ?? null } : {}) };
 }
 
+/**
+ * The non-launchable answer while the official team is selected (G5). The approval state and the official seat come from the same
+ * read-only composition `kairo team default` runs (persisted evidence only); `deps.officialTeamState` (one read for many roles) or
+ * `deps.officialTeam` (tests: service, fixture evidence) may supply it. An unreadable selection never composes anything.
+ */
+async function officialSelectionRoute({ role, selection, homeDir, host }, deps) {
+  if (!selection.team) return { ...officialTeamRoute({ role, selection }), ...(host.id ? { host } : {}) };
+  const state = deps.officialTeamState ?? await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now, activeHost: host.id ? host : null }, deps);
+  const held = state.preset?.seats?.find((row) => row.role === role) ?? null;
+  const seat = held ? { role: held.role, available: held.available === true, tier: held.tier ?? null, provider: held.provider ?? null, modelId: held.modelId ?? null,
+    physicalKey: held.available ? held.physicalKey ?? `${held.provider}::${held.modelId}` : null, configurationKey: held.configurationKey ?? null,
+    effort: held.configuration?.effort ?? null, ...(held.available ? {} : { reasonCode: held.reasonCode ?? null }) } : null;
+  return { ...officialTeamRoute({ role, selection, approval: state.approval, seat }), ...(host.id ? { host } : {}) };
+}
+
 /** The effort list a source declares for the routed model, or null (no source lists one, or it cannot be read). Reads stored files only. */
 async function routedModelEfforts({ homeDir, provider, model }, deps = {}) {
   if (typeof model !== 'string' || !model) return null;
@@ -451,6 +473,11 @@ export async function readTeamRoutes({ cwd, homeDir = resolveHomeDir() }, deps =
   const manualPicks = await (deps.readManualPicks ?? readManualPicks)({ homeDir, catalog: loadProjectRoleCatalog({ projectRoot }) });
   const snapshot = { projectRoot, strategy, cache, teamProviders, records, launches, manualPicks };
   const roles = [...new Set(strategy.projectTeam.filter(entry => entry.model).map(entry => entry.role))];
+  // G5: with the official team selected, its composition and approval are read once for every role (each route stays non-launchable).
+  const selection = await (deps.readTeamSelection ?? readTeamSelection)({ homeDir, projectRoot });
+  if (selection?.team === TEAM_SELECTION.DEFAULT && !deps.officialTeamState) {
+    deps = { ...deps, officialTeamState: await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now }, deps) };
+  }
   const routes = [];
   for (const role of roles) {
     // Read-only team routes are core-owned: the project file alone decides, like exec and the service routes.

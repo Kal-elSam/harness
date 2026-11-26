@@ -98,7 +98,11 @@ export function harnessHomePaths(homeDir) {
     cursorAccessPath: join(root, "cursor-access.json"),
     huggingfaceLeaderboardPath: join(root, "huggingface-leaderboard.json"),
     codexModelsLastGoodPath: join(root, "codex-models-last-good.json"),
-    catalogDir: join(root, "catalog")
+    catalogDir: join(root, "catalog"),
+    // Official Team Readiness G4 (T14): the account-scoped approval record of the official team. G5 (T15): team selection records,
+    // one global file and one file per project. Neither grants any launch, write or delivery permission.
+    officialTeamApprovalPath: join(root, "official-team-approval.json"),
+    teamSelectionDir: join(root, "team-selection")
   };
 }
 

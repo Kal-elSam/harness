@@ -1657,7 +1657,7 @@ function providerCapExcessTrace(result, role, held) {
 }
 
 // Hard limit of roles per model (L126). The scaled cap may be lower, never higher.
-const HARD_MODEL_ROLE_CAP = 2;
+export const HARD_MODEL_ROLE_CAP = 2;
 
 // T38 (S23 composition): when the greedy pass leaves seats incomplete under the hard cap, a bounded deterministic search over whole
 // compositions decides which seats stay incomplete. Objective, in lexicographic order: (a) coverage of the roles the task needs,

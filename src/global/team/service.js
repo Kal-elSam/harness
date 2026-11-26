@@ -81,7 +81,9 @@ import { buildProjectProposal } from "./project-proposal.js";
 import { acquireProjectAnalysisLock } from "./project-analysis-lock.js";
 import { readAvailabilityRecovery, writeAvailabilityRecovery } from "./availability-recovery-store.js";
 import { approveRecoveryProposal, carryOverOverrides, decideStructuralReform, recoveryProposalId, rejectRecoveryProposal, runStructuralReform, runTeamRecovery, structuralSnapshot } from "./team-recovery.js";
-import { resolveProjectRoute } from "./project-router.js";
+import { resolveProjectRoute, officialTeamRoute } from "./project-router.js";
+import { readTeamSelection, TEAM_SELECTION } from "./team-selection.js";
+import { readOfficialTeamState, officialSeatOf } from "./official-team-approval.js";
 import { readOpenRouterBenchmarks } from "../observability/openrouter-benchmarks.js";
 import { readArtificialAnalysisModels } from "../observability/artificial-analysis-models.js";
 import { readHuggingFaceLeaderboard } from "../observability/huggingface-leaderboard.js";
@@ -3091,6 +3093,15 @@ export function createConversationService(deps = {}) {
           : candidate.provider === (context.originalProvider ?? candidate.provider) && (!context.model || candidateModel === context.model);
         if (!candidate.provider || !matches) return wait("WAIT_FOR_AVAILABLE_PROVIDER", `The service candidate (${candidate.provider ?? "none"}/${candidateModel ?? "none"}) differs from the directive (${answer.action} ${answer.target ? `${answer.target.provider}/${answer.target.model}` : (context.originalProvider ?? "original")}).`);
         return { ...candidate, launchDirective: answer };
+      }
+      // G5 (T15): the selected team governs. With the official default team selected (per project, else global) this route never resolves
+      // the project team: it answers the same non-launchable OFFICIAL_TEAM_BLOCKED as team route (not approved, stale, or approved but not
+      // authorized by the Execution Gate). An unreadable selection fails closed. `project` or no record leaves the route below unchanged.
+      const selection = await (deps.readTeamSelection ?? readTeamSelection)({ homeDir, projectRoot });
+      if (selection && selection.team !== TEAM_SELECTION.PROJECT) {
+        if (!selection.team) return officialTeamRoute({ role, selection });
+        const official = await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now, activeHost: context.activeHost ?? null }, { officialTeam: deps.officialTeam });
+        return officialTeamRoute({ role, selection, approval: official.approval, seat: officialSeatOf(official.preset, role) });
       }
       const strategy = await readProjectStrategyImpl(homeDir, projectRoot);
       const snap = await this.snapshot({ cwd: projectRoot });

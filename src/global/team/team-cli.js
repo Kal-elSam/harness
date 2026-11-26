@@ -16,6 +16,7 @@ import { explainTeamDecision } from './team-decision.js';
 import { formatProposalEvidence } from './project-proposal.js';
 import { formatPreflight } from './preflight.js';
 import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
+import { approvalLine } from './official-team-approval.js';
 
 const statusOf = strategy => ({ suggested: 'draft', active: 'approved' }[strategy?.status] ?? strategy?.status ?? 'none');
 const rowsOf = strategy => [
@@ -483,15 +484,159 @@ async function runDefaultPresetCli(options, deps) {
     }
     // `deps.defaultPresetEvidence` (tests only) replaces the shipped official and independent snapshots with fixtures.
     const result = await buildDefaultPreset({ service, homeDir, cwd: options.cwd, env, userHome: deps.userHome, activeHost, ...(deps.defaultPresetEvidence ?? {}) });
-    log(options.json ? JSON.stringify(result) : formatDefaultPreset(result));
+    const approvals = await import('./official-team-approval.js');
+    if (options.defaultAction === 'approve') return await runDefaultApproveCli({ options, deps, homeDir, preset: result, approvals, log });
+    // G4 (T14): the approval state against this composition (read-only): none, valid or stale with the events, or invalid.
+    result.approval = approvals.evaluateOfficialApproval(await approvals.readOfficialTeamApproval(homeDir), result);
+    log(options.json ? JSON.stringify(result) : [formatDefaultPreset(result), approvals.approvalLine(result.approval)].join('\n'));
     if (!result.ok) process.exitCode = 1;
     return result;
   } catch (error) {
-    const result = { ok: false, action: 'default', error: error.message };
-    log(options.json ? JSON.stringify(result) : `Default team failed: ${error.message}`);
+    const result = { ok: false, action: options.defaultAction === 'approve' ? 'default approve' : 'default', error: error.message };
+    log(options.json ? JSON.stringify(result) : `Default team ${options.defaultAction === 'approve' ? 'approval ' : ''}failed: ${error.message}`);
     process.exitCode = 1;
     return result;
   }
+}
+
+/**
+ * `kairo team default approve [--yes --fingerprint FP] [--json]` (G4, T14). Without --yes: the approved scope (policy, providers, models,
+ * roles, efforts, alternatives, constraints) and its Approval Fingerprint, nothing written. With --yes: the confirmation must carry the
+ * previewed fingerprint, and it is accepted only when the scope recomputed now has that same fingerprint; otherwise it is refused and the
+ * preview must be shown again. One account-scoped record is written (next version). No Git, no project strategy, no launch, write or
+ * delivery permission; never automatic.
+ */
+async function runDefaultApproveCli({ options, deps, homeDir, preset, approvals, log }) {
+  const scope = approvals.approvalScopeOf(preset);
+  const approvalFingerprint = approvals.approvalFingerprintOf(scope);
+  const compositionFingerprint = approvals.compositionFingerprintOf(preset);
+  const current = approvals.evaluateOfficialApproval(await approvals.readOfficialTeamApproval(homeDir), preset);
+  const refuse = (code, error) => {
+    const result = { ok: false, action: 'default approve', applied: false, code, error };
+    log(options.json ? JSON.stringify(result) : error);
+    process.exitCode = 1;
+    return result;
+  };
+  const next = `kairo team default approve --yes --fingerprint ${approvalFingerprint}`;
+  if (options.yes !== true) {
+    const result = { ok: true, action: 'default approve', applied: false, presetVersion: preset.presetVersion, approvalFingerprint, compositionFingerprint, scope,
+      currentApproval: current, grants: { ...approvals.APPROVAL_GRANTS }, next,
+      ...(typeof options.fingerprint === 'string' ? { fingerprintMatches: options.fingerprint === approvalFingerprint } : {}) };
+    log(options.json ? JSON.stringify(result) : formatApprovalPreview(result));
+    return result;
+  }
+  if (typeof options.fingerprint !== 'string' || !options.fingerprint) {
+    return refuse('fingerprint_required', 'Approval needs the fingerprint shown in the preview. Run kairo team default approve, review the scope, then kairo team default approve --yes --fingerprint FP. Nothing was written.');
+  }
+  if (options.fingerprint !== approvalFingerprint) {
+    return refuse('approval_fingerprint_mismatch', 'The approved scope is not the one previewed with that fingerprint (it changed since the preview, or the fingerprint is wrong). Run kairo team default approve to preview the current scope, then approve it again. Nothing was written.');
+  }
+  if (!preset.ok) return refuse('evidence_error', 'An evidence reader reported an error, so the scope cannot be approved. Run kairo team default to see it. Nothing was written.');
+  if (!(preset.seats ?? []).some((seat) => seat.available)) return refuse('nothing_to_approve', 'No official role has a seat, so there is no scope to approve. Nothing was written.');
+  const record = await approvals.writeOfficialTeamApproval(homeDir, { scope, approvalFingerprint, compositionFingerprint, presetVersion: preset.presetVersion, now: deps.now ?? Date.now });
+  const result = { ok: true, action: 'default approve', applied: true, version: record.version, approvedAt: record.approvedAt, approvalFingerprint, compositionFingerprint,
+    presetVersion: preset.presetVersion, grants: record.grants,
+    note: 'Approval grants no launch, write or delivery permission and creates no project strategy; execution stays with the Execution Gate. Select the team with kairo team use default [--global].' };
+  log(options.json ? JSON.stringify(result) : `Official default team approved: version ${record.version}, ${approvalFingerprint}.\n${result.note}`);
+  return result;
+}
+
+/** The approval preview, one section per approved dimension. */
+function formatApprovalPreview(result) {
+  const { scope } = result;
+  const lines = [`Approve the official default team ${result.presetVersion} (account scope; approving grants no launch, write or delivery permission):`,
+    `policy: ${scope.policy.version}; ${scope.policy.selector}`,
+    `providers: ${scope.providers.join(', ') || 'none'}`,
+    `models: ${scope.models.join(', ') || 'none'}`,
+    `roles: ${scope.roles.map((row) => `${row.role} (${row.responsibilities.cell ?? 'no cell'}, ${row.responsibilities.permission ?? 'no permission'})`).join(', ')}`,
+    'efforts:', ...Object.entries(scope.efforts).map(([role, models]) => `  ${role}: ${Object.entries(models).map(([key, levels]) => `${key} [${levels.join(', ')}]`).join('; ') || 'none (unseated)'}`),
+    'alternatives:', ...Object.entries(scope.alternatives).map(([role, keys]) => `  ${role}: ${keys.join(', ') || 'none (unseated)'}`),
+    `constraints: reviewer independence (${scope.constraints.independence.reviewer}); billing ${scope.constraints.billing.mode}; at most ${scope.constraints.limits.modelRoleCap} roles per physical model; permissions granted: none`,
+    `Approval Fingerprint: ${result.approvalFingerprint}`,
+    `Composition Fingerprint (now): ${result.compositionFingerprint}`,
+    `Current approval: ${result.currentApproval.state}`,
+    `Preview only. Run ${result.next}`];
+  return lines.join('\n');
+}
+
+/**
+ * `kairo team use default [--global] | project [--global] [--cwd PATH] [--json]` (G5, T15, R6). Writes one selection record (global, or
+ * for this project) and nothing else: no approval, no strategy write, no analysis. Selecting is not approving and grants no execution.
+ */
+async function runTeamUseCli(options, deps) {
+  const log = deps.log ?? console.log;
+  try {
+    const target = options.useTarget;
+    if (target !== 'default' && target !== 'project') throw Object.assign(new Error('Use kairo team use default [--global], kairo team use project [--global].'), { code: 'usage_error' });
+    const homeDir = deps.homeDir ?? resolveHomeDir();
+    const scope = options.global === true ? 'global' : 'project';
+    const projectRoot = scope === 'project' ? await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd) : null;
+    const { writeTeamSelection, readTeamSelection, publicSelection } = await import('./team-selection.js');
+    await writeTeamSelection({ homeDir, scope, team: target, projectRoot, now: deps.now ?? Date.now });
+    const inEffect = projectRoot ? await readTeamSelection({ homeDir, projectRoot }) : null;
+    const result = { ok: true, action: 'use', team: target, scope, ...(projectRoot ? { projectRoot, inEffect: publicSelection(inEffect) } : {}),
+      analysisRun: false, execution: { authorized: false, reasonCode: 'official_team_execution_not_authorized' } };
+    if (target === 'default') {
+      const { readOfficialTeamState } = await import('./official-team-approval.js');
+      const state = await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now }, { officialTeam: officialTeamDeps(deps) });
+      result.approval = state.approval;
+    } else if (projectRoot) {
+      const strategy = await readProjectStrategy(homeDir, projectRoot);
+      result.strategyStatus = strategy ? statusOf(strategy) : 'none';
+    }
+    log(options.json ? JSON.stringify(result) : formatUse(result));
+    return result;
+  } catch (error) {
+    const result = { ok: false, action: 'use', code: error.code ?? 'use_failed', error: error.message };
+    log(options.json ? JSON.stringify(result) : error.message);
+    process.exitCode = 1;
+    return result;
+  }
+}
+
+/** The service and fixture evidence the official team is composed on (the CLI's own deps; tests inject fixtures). */
+function officialTeamDeps(deps) {
+  return { ...(deps.getService ? { getService: deps.getService } : {}), ...(deps.defaultPresetEvidence ? { evidence: deps.defaultPresetEvidence } : {}),
+    ...(deps.userHome ? { userHome: deps.userHome } : {}), ...(deps.env ? { env: deps.env } : {}) };
+}
+
+/** The official team in effect for `team show` (read-only composition, as `team default`): approval state and seats, never launchable. */
+async function officialTeamView({ homeDir, deps, options, selection }) {
+  if (!selection.team) return { approval: { state: 'unknown', reason: 'the team selection record cannot be read' }, seats: [], launchable: false,
+    execution: { authorized: false, reasonCode: 'team_selection_unreadable' } };
+  const { readOfficialTeamState } = await import('./official-team-approval.js');
+  let activeHost = null;
+  try { activeHost = resolveActiveHost({ host: options.roleHost, env: deps.env ?? process.env }); } catch { activeHost = null; }
+  const state = await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now, activeHost: activeHost?.id ? activeHost : null }, { officialTeam: officialTeamDeps(deps) });
+  return { presetVersion: state.preset?.presetVersion ?? null, approval: state.approval,
+    seats: (state.preset?.seats ?? []).map((seat) => ({ role: seat.role, available: seat.available === true, tier: seat.tier ?? null, provider: seat.provider ?? null,
+      modelId: seat.modelId ?? null, configurationKey: seat.available ? seat.configurationKey ?? null : null, launchable: false })),
+    launchable: false, execution: { authorized: false, reasonCode: 'official_team_execution_not_authorized' }, ...(state.error ? { error: state.error } : {}) };
+}
+
+/** The `team show` lines naming the team in effect. */
+function officialTeamLines(selection, official, hasProjectTeam) {
+  const where = selection.scope === 'global' ? 'selected globally' : 'selected for this project';
+  if (selection.team === 'project') return [`Team in effect: project team (${where}).`];
+  if (!selection.team) return ['Team in effect: unknown (the team selection record cannot be read); nothing is routed and no other team stands in. Run kairo team use default or kairo team use project.'];
+  return [`Team in effect: official default team (${where}); selecting is not approving.`,
+    approvalLine(official.approval) ?? `approval: ${official.approval?.state}`,
+    'execution: not authorized; official-team seats are not launchable while the Execution Gate is incomplete; no other team stands in.',
+    ...official.seats.map((seat) => seat.available ? `  ${seat.role}: ${seat.tier}: ${seat.configurationKey}; not launchable` : `  ${seat.role}: unavailable`),
+    ...(hasProjectTeam ? ['Project team preserved, not in effect (return with kairo team use project):'] : [])];
+}
+
+function formatUse(result) {
+  const where = result.scope === 'global' ? 'globally (every project without its own selection)' : `for this project (${result.projectRoot})`;
+  if (result.team === 'project') {
+    return `Selected the project team ${where}. The project strategy is unchanged and no analysis ran (strategy: ${result.strategyStatus ?? 'per project'}).`;
+  }
+  const approval = result.approval?.state ?? 'none';
+  return [`Selected the official default team ${where}. Selecting is not approving.`,
+    approval === 'valid'
+      ? 'Approval: valid. Execution is still not authorized: official-team seats are not launchable while the Execution Gate is incomplete.'
+      : `Approval: ${approval}. Governed delegation is blocked (no other team stands in) until the official team is approved with kairo team default approve; even then it is not launchable while the Execution Gate is incomplete.`,
+    'Return to the specialized project team with kairo team use project.'].join('\n');
 }
 
 /** The service the preflight runs on: no routing host is resolved (accountScope), the routing-input cache writer is a no-op as a second guard; no other store is replaced. */
@@ -678,6 +823,7 @@ export async function runTeamCli(options, deps = {}) {
   if (options.teamAction === 'verify-access') return runVerifyAccessCli(options, deps);
   if (options.teamAction === 'preflight') return runPreflightCli(options, deps);
   if (options.teamAction === 'default') return runDefaultPresetCli(options, deps);
+  if (options.teamAction === 'use') return runTeamUseCli(options, deps);
   if (options.teamAction === 'providers') return (await import('./providers-cli.js')).runTeamProvidersCli(options, deps);
   if (options.teamAction === 'catalog') return (await import('../catalog/catalog-cli.js')).runTeamCatalogCli(options, deps);
   if (options.teamAction === 'running') return (await import('./running-cli.js')).runTeamRunningCli(options, deps);
@@ -707,6 +853,21 @@ export async function runTeamCli(options, deps = {}) {
     const homeDir = deps.homeDir ?? resolveHomeDir();
     const readStrategy = () => readProjectStrategy(homeDir, cwd);
     let strategy = await readStrategy();
+    // G5 (T15): `team show` names the team in effect. Only an existing selection record adds anything: without one the output is unchanged.
+    let teamSelection = null;
+    let officialTeam = null;
+    if (action === 'show') {
+      const { readTeamSelection, publicSelection } = await import('./team-selection.js');
+      teamSelection = await readTeamSelection({ homeDir, projectRoot: cwd });
+      if (teamSelection && teamSelection.team !== 'project') officialTeam = await officialTeamView({ homeDir, deps, options, selection: teamSelection });
+      teamSelection = publicSelection(teamSelection);
+      // The official team in effect needs no project strategy: show it alone.
+      if (!strategy && officialTeam) {
+        const result = { ok: true, action, strategyStatus: 'none', teamSelection, officialTeam, team: [] };
+        log(options.json ? JSON.stringify(result) : officialTeamLines(teamSelection, officialTeam, false).join('\n'));
+        return result;
+      }
+    }
     if (!['analyze', 'analysts'].includes(action) && !strategy) throw new ConversationOperationError('no_strategy');
     const reanalysis = action === 'analyze' && strategy?.status === 'active';
     if (action === 'approve') {
@@ -774,7 +935,8 @@ export async function runTeamCli(options, deps = {}) {
       const { pending: proposal } = strategy.status === 'active' ? await readPendingProposal(deps, homeDir, cwd) : { pending: null };
       result = { ok: true, action, strategyStatus: statusOf(strategy), team, suggestedMasterOrchestrator, ...(host.id ? { host } : {}),
         ...(proposal ? { pendingProposal: { proposalId: proposal.proposalId, source: proposal.source } } : {}),
-        reform: { latest: reformLog.entries.at(-1) ?? null, entries: reformLog.entries, announced: !pendingReform } };
+        reform: { latest: reformLog.entries.at(-1) ?? null, entries: reformLog.entries, announced: !pendingReform },
+        ...(teamSelection ? { teamSelection } : {}), ...(officialTeam ? { officialTeam } : {}) };
       if (pendingReform && options.json !== true) reformLine = [reformNoticeLine(pendingReform), ...(pendingReform.manualAssignments?.dropped ?? []).map(m => `Manual assignment not kept: ${m.role}, ${m.model}: ${m.reason}. The seat goes back to what formation produces.`)].join('\n');
       assignment = await assignmentGuidance({ deps, homeDir, cwd, strategy, options });
       if (assignment) result.unassigned = assignment.rows;
@@ -891,7 +1053,8 @@ export async function runTeamCli(options, deps = {}) {
       const manualNote = result.team.filter(row => row.capability === 'unverified').map(row => `${row.role}: capability unverified for ${row.model}. You assigned it manually; no capability evaluation exists for this role and it gives no capability credit.`).join('\n');
       const assignNote = options.json ? '' : assignmentLines(assignment, strategy);
       const { formatMasterSection } = await import('./default-preset.js');
-      human = [reformLine, reapprovalLine, header, ...formatMasterSection(result.suggestedMasterOrchestrator), table(result.team), blockedNote, gapNote, standardNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
+      const selectionLines = teamSelection ? officialTeamLines(teamSelection, officialTeam, true) : [];
+      human = [reformLine, reapprovalLine, ...selectionLines, header, ...formatMasterSection(result.suggestedMasterOrchestrator), table(result.team), blockedNote, gapNote, standardNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
     }
     else if (!result.applied && action === 'analyze') {
       const goal = options.goal ? `Goal: ${options.goal}` : 'No project goal given. Add --goal "TEXT" or .kairo/goal.md.';

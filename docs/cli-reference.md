@@ -1004,6 +1004,124 @@ built from `src/global/team/default-preset.manifest.json` (`kairoVersion` and
 version or the standard list version, so a release updates it deliberately. Exit
 code `0`, or `1` when an evidence reader reported an error or the command failed.
 
+`team default` also reports the approval of the official team (below) against this
+composition: `approval` is `{state: "none", compositionFingerprint}`, `{state:
+"valid", version, approvedAt, approvalFingerprint, policyVersion, presetVersion,
+compositionFingerprint, compositionFingerprintAtApproval, compositionChanged,
+staleEvents: [], grants}`, the same with `state: "stale"` and the `staleEvents` that
+left the approved scope, or `{state: "invalid", reason}` for a record that cannot be
+trusted. The text output ends with one `approval:` line. The approval never changes
+`authorization`, which stays `granted: false`.
+
+### Official team approval
+
+```sh
+kairo team default approve [--json] [--host H]
+kairo team default approve --yes --fingerprint FP [--json] [--host H]
+```
+
+A versioned, account-scope approval of the official default team (G4). It approves a
+policy and an authorized adaptation scope, never a frozen snapshot of the composition,
+and it grants nothing operational: no launch, write or delivery permission and no
+project strategy. It needs no Git repository. It is never automatic.
+
+Without `--yes` it previews the approved scope and writes nothing. The scope has seven
+dimensions:
+
+- `policy`: the composition policy version (`kairo.official-composition-policy/v1`), the
+  selector cap (`modelRoleCap`), the shared selector rules and, per role, its ranking tier
+  and metric weights.
+- `providers`: the providers of the authorized models.
+- `models`: the authorized physical models (`adapter::model`).
+- `roles`: the nine official roles with their responsibilities (cell, class, permission,
+  independent review and builder flags, capabilities, allowed actions, responsibility and
+  dependencies).
+- `efforts`: per role and authorized model, the effort levels it may run at (the
+  model's own declared list, else the provider fallback list).
+- `alternatives`: per role, the physical models it may be seated on: its seat, every
+  admitted alternative, and every substitution the composer blocks only because of the
+  rest of the composition or a temporary state (`model_cap`, `builder_provider_unity`,
+  `reviewer_independence`, `class_restriction`, `quota_exhausted`). A model below the
+  role's quality floor or with an evidence gap is not authorized for the role.
+- `constraints`: reviewer independence and Builder provider unity, billing
+  (subscriptions only), permissions (none granted) and limits (the shared selector's
+  `HARD_MODEL_ROLE_CAP` roles per physical model, today 2; an effort is not another
+  physical model). The cap is also recorded in `policy.modelRoleCap`, so a change of
+  the selector cap is a material composition-policy change and makes an approval stale.
+
+The preview prints the Approval Fingerprint (`sha256:...`, it identifies the policy, the
+roles, the constraints and the approved scope), the Composition Fingerprint (the seated
+configuration of every role, now) and the exact confirmation command. The Master section
+is not part of the scope: it recommends the host session and never seats a role.
+
+The confirmation is bound to the previewed fingerprint: `--yes` requires `--fingerprint
+FP`, the scope is recomputed and the record is written only when its fingerprint equals
+`FP`. `--yes` without `--fingerprint` is refused (`fingerprint_required`); a different
+fingerprint, including a scope that changed between the preview and the confirmation,
+is refused (`approval_fingerprint_mismatch`) and the preview must be shown again. An
+evidence reader error (`evidence_error`) or a team with no seated role
+(`nothing_to_approve`) is refused too. Every refusal writes nothing and exits `1`.
+
+The record is one file, `<harness home>/.harness/official-team-approval.json`
+(`kairo.official-team-approval/v1`), written atomically: `version` (1, then one more on
+each approval), `approvedAt`, `presetVersion`, `approvalFingerprint`,
+`compositionFingerprint` (at approval), `scope` and `grants` (all `false`). A record
+whose stored fingerprint does not identify its stored scope is `invalid`.
+
+On every read (`team default`, `team show`, `team use`, `team route`) the composition is
+recomputed and checked against the approved scope (owner decision D-OD1). These keep
+the approval `valid` and only change the Composition Fingerprint
+(`compositionChanged: true`): a temporary quota change, an effort change within the
+authorized list, a substitution by an authorized alternative of the role, and a
+benchmark update alone. These make it `stale`, each listed in `staleEvents`
+(`event`, `role`, `physicalKey`, `detail` as they apply): `composition_policy_changed`,
+`safety_constraint_changed`, `role_responsibility_changed` (a role added, removed or
+with other responsibilities), `new_provider` (a seat on a provider that is not
+approved), `model_outside_authorized_set` (a seat on a model that is not an authorized
+alternative of its role) and `effort_outside_authorized_limits`.
+
+### Team selection
+
+```sh
+kairo team use default [--global] [--cwd PATH] [--json]
+kairo team use project [--global] [--cwd PATH] [--json]
+```
+
+Chooses which team governs (G5, R6): the official default team or the project's own
+(specialized) team. Each command writes one selection record and nothing else: one
+global record (`--global`, no Git needed) and one per project
+(`<harness home>/.harness/team-selection/`, `kairo.team-selection/v1`). The project
+record wins over the global one; with neither, the project team governs exactly as
+before. `use project` returns to the specialized team: the project strategy is never
+rewritten and no analysis runs (`analysisRun: false`); `use project --global` sets the
+global selection back to the project teams.
+
+Selecting is not approving, and neither grants execution. While the official team is
+selected, `team route` (and the routes of `team routes` and `team show --host`) answers
+`decision: "OFFICIAL_TEAM_BLOCKED"` with `provider`, `model` and `agentName` null and
+never falls back to the project team or any other team. `reasonCode` is
+`official_team_not_approved`, `official_team_approval_stale`,
+`official_team_approval_invalid`, `official_team_approval_unverifiable` or, for a valid
+approval, `official_team_execution_not_authorized` (the Execution Gate does not
+authorize official-team launches in this phase). The answer carries `teamSelection`
+(`team`, `scope`) and `officialTeam` (`approval`, the official `seat` of the role with
+its configuration, `launchable: false`, `execution.authorized: false`). An unreadable
+selection record fails closed with `team_selection_unreadable`. The negotiated launch
+directive scores through the same route, so it qualifies no candidate (`qualification`
+`scorer_failed`, no credit, never a redirect to the project team): a linked independent
+review is denied (row P9), any other linked launch is denied (row P17,
+`NO_AUTHORIZED_ROUTE`, since `OFFICIAL_TEAM_BLOCKED` is a no-route reason), and an
+unlinked launch keeps its continuity row P15 (`keep`, no credit), as for any role without
+a route. The service route of governed delegation (`routeProjectExecution`, used when
+negotiation is not required) reads the same selection and answers the same
+`OFFICIAL_TEAM_BLOCKED`, never resolving the project team.
+
+`team show` names the team in effect when a selection record exists: JSON
+`teamSelection` and, for the official team, `officialTeam` (`approval`, `seats`, each
+`launchable: false`, `execution`); the text starts with a `Team in effect:` line. With
+the official team in effect it works without a project strategy too. Without a
+selection record its output is unchanged.
+
 ### Common model catalog
 
 ```bash
@@ -1204,8 +1322,9 @@ contract state.
 
 Launch governance for unrouted agents: with an effective admission contract and a launch linked to a
 task, a launch whose agent or role has no authorized route in the approved team is denied with row `P17` and
-reason `NO_AUTHORIZED_ROUTE`. The denial text names the agent and `kairo team show`; nothing is launched and no
-credit is given. On the service route the same denial returns `WAIT_FOR_PROJECT_TEAM`, because waiting for a
+reason `NO_AUTHORIZED_ROUTE`. The same holds while the official default team is selected (`kairo team use
+default`): its route answers `OFFICIAL_TEAM_BLOCKED`, which is a no-route reason. The denial text names the agent and
+`kairo team show`; nothing is launched and no credit is given. On the service route the same denial returns `WAIT_FOR_PROJECT_TEAM`, because waiting for a
 provider does not resolve it. Without an active contract the launch goes on unchanged with no governance
 credit, and the session shows one notice per agent name.
 

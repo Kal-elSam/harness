@@ -27,8 +27,9 @@ export const DECLARABLE_ROWS = Object.freeze(['P12u']);
 export const ATTEMPT_KINDS = Object.freeze(['initial', 'handover', 'fallback', 'retry']);
 const MAX_MARKER_WINDOW_MS = 5 * 3600000;
 const CAPACITY_FAILURES = new Set(['capacity', 'rate_limit', 'quota', 'exhausted']);
-// The qualification failures that mean "no authorized route": the agent is not in the project role catalog, or its role has no entry with a model in the approved team.
-const NO_ROUTE_REASONS = new Set(['unknown_agent', 'unknown_role']);
+// The qualification failures that mean "no authorized route": the agent is not in the project role catalog, or its role has no entry with a model in the approved team,
+// or (G5, T15) the official default team is selected: its seats are never launchable in this phase and no other team stands in, so a linked launch is denied (P17).
+const NO_ROUTE_REASONS = new Set(['unknown_agent', 'unknown_role', 'OFFICIAL_TEAM_BLOCKED']);
 
 /** The closed reason list. */
 export const REASON_CODES = Object.freeze(['CONTRACT_INACTIVE', 'ENVELOPE_NO_DIRECTIVE', 'WAIT_FOR_AVAILABLE_PROVIDER', 'GENTLE_NAME_CLAIM',
