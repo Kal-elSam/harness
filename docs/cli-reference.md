@@ -954,7 +954,18 @@ Master section of `team show` and `team default`.
 - `unavailable`: roles with no eligible candidate and a structured `reason`:
   `quota_exhausted`, `access_denied`, `access_expired`, `access_unverified`,
   `provider_not_operational` or `no_candidate`, with the `causes` per provider and
-  model.
+  model. When model access is usable, the reason is the shared selector's own cause
+  for the role (`explainUnseatedRoles`), so three cases stay apart: no candidate is
+  available (`billing_blocked`, `generation_superseded`, `access_unverified`,
+  `role_class` or `context_minimum`: the gate that removed most of the role's
+  candidates), evidence is missing (`unmeasured` when no available candidate measures
+  any required capability, `evidence_insufficient` when some is measured but none forms
+  a comparable evaluation; both add `unmeasuredCapabilities`), or independence cannot be
+  satisfied (`reviewer_independence`: no provider other than the Builder's has a
+  qualifying candidate; adds `builderProviders`, and the `detail` names the other
+  providers' candidates below the floor or their access state). `model_cap` names a role
+  the two-roles cap left empty; `no_candidate` remains only when the selector gives no
+  other cause.
 - `access` and `quota`: per provider (and per model for access) the status,
   `source`, `observedAt`, `ageSeconds`, `ttlMs`, `expiresAt` (`observedAt` plus the
   TTL the validity rule really uses: 7 days by default for the Claude entitlement cache,

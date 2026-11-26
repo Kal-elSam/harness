@@ -432,10 +432,15 @@ test('access reasons are structured: denied, expired and unverified are told apa
   const none = await preset(await scratch(t), {});
   assert.equal(none.unavailable.length, OFFICIAL_SEAT_ROLES.length);
   for (const entry of none.unavailable) assert.equal(entry.reason, 'provider_not_operational');
-  // Usable access, but no candidate clears the role and the standard list names none of these models.
+  // Usable access, but no candidate clears the role and the standard list names none of these models. Unit A (S15): each unseated role
+  // names its real cause instead of the former catch-all `no_candidate`: gpt-zz holds Explorer and Builder (two roles, the cap); the review
+  // seats cannot be independent of the codex Builder (claude has no model evidence); nothing measures the Deliverer's capabilities.
   const unfit = await preset(await scratch(t), { claude: [], codex: ['gpt-zz'], aaModels: [aa('gpt-zz', 1)], terminalBench: false });
   assert.equal(unfit.recommended.length, 0);
-  for (const entry of unfit.unavailable) assert.ok(['no_candidate', 'provider_not_operational'].includes(entry.reason), entry.reason);
+  assert.deepEqual(unfit.unavailable.map((entry) => [entry.role, entry.reason]), [['Reviewer', 'reviewer_independence'], ['Security Reviewer', 'reviewer_independence'],
+    ['Documenter', 'model_cap'], ['Deliverer', 'unmeasured'], ['Technical Lead', 'model_cap'], ['Quality Lead', 'reviewer_independence'], ['Test Repro Runner', 'model_cap']]);
+  assert.match(seat(unfit.unavailable, 'Reviewer').detail, /no provider other than the Builder's \(codex\) has a qualifying candidate: no evidence candidate is on another provider \(claude: provider_not_operational\)/);
+  assert.deepEqual(seat(unfit.unavailable, 'Deliverer').unmeasuredCapabilities, ['terminalExecution', 'instructionFollowing', 'responseTime']);
 });
 
 // ---------- versioned linkage ----------

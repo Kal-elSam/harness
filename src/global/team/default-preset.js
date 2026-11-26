@@ -35,7 +35,7 @@ import { readLmarenaLeaderboard } from '../intelligence/lmarena-models.js';
 import { GENERATION_GATE, publishedLifecycleIndex, withPublishedLifecycle } from '../intelligence/generation-competitiveness.js';
 import { readAnthropicDocs } from '../catalog/adapters/anthropic-docs.js';
 import { readStoredCodexCatalog } from '../catalog/model-details.js';
-import { aliasEquivalenceOf, buildAiTeam, scoreAvailableModels } from '../intelligence/model-intelligence.js';
+import { aliasEquivalenceOf, buildAiTeam, explainUnseatedRoles, scoreAvailableModels } from '../intelligence/model-intelligence.js';
 import { hostRunsSessionOn } from '../hosts/active-host.js';
 import { aliasEquivalenceFromPublished } from '../intelligence/aa-identity.js';
 import { allowedEfforts, chooseEffort } from './effort-policy.js';
@@ -69,6 +69,55 @@ const UNAVAILABLE_DETAIL = Object.freeze({
   provider_not_operational: 'no candidate provider has any persisted model evidence: it is not operational',
   no_candidate: 'no accessible candidate clears this role'
 });
+
+/**
+ * Unit A (S15): the real cause of an unseated role when access is usable, from the shared selector's own verdict (explainUnseatedRoles)
+ * and the gates applied before it. Three causes are kept apart: no candidate is available (`billing_blocked`, `generation_superseded`,
+ * `access_unverified`, `role_class`, `context_minimum`: the gate that removed most of the role's candidates), evidence is missing
+ * (`unmeasured`, `evidence_insufficient`), or independence cannot be satisfied (`reviewer_independence`). `model_cap` names a role the
+ * two-roles cap left empty; `no_candidate` remains only when the selector gives no other cause.
+ */
+const GATE_ORDER = ['generation_superseded', 'billing_blocked', 'access_unverified', 'role_class', 'context_minimum'];
+const GATE_DETAIL = Object.freeze({
+  generation_superseded: 'every candidate of this role is a superseded generation excluded from ordinary selection',
+  billing_blocked: 'every candidate of this role is blocked by the billing gate',
+  access_unverified: 'model access is not verified for any remaining candidate of this role',
+  role_class: 'no remaining candidate belongs to the class this role admits',
+  context_minimum: 'no remaining candidate meets the context minimum of this role'
+});
+function explainedUnavailable(row, cause, { role, billing, superseded, accessExcluded }) {
+  if (row.reason !== 'no_candidate') return row;
+  const extra = [...billing, ...superseded, ...accessExcluded];
+  if (!cause || cause.code === 'no_candidate_available') {
+    const gates = cause?.gates ?? {};
+    const counts = {
+      generation_superseded: new Set([...superseded.map((entry) => `${entry.provider}::${entry.modelId}`), ...(gates.generation ?? [])]).size,
+      billing_blocked: billing.length, access_unverified: accessExcluded.length + (gates.access?.length ?? 0),
+      role_class: gates.roleClass?.length ?? 0, context_minimum: gates.contextMinimum?.length ?? 0
+    };
+    const code = GATE_ORDER.filter((gate) => counts[gate] > 0).sort((a, b) => counts[b] - counts[a] || GATE_ORDER.indexOf(a) - GATE_ORDER.indexOf(b))[0];
+    if (!code) return row;
+    return { ...row, reason: code, detail: `${GATE_DETAIL[code]} (no candidate available)`, causes: [...row.causes, ...extra] };
+  }
+  if (cause.code === 'unmeasured' || cause.code === 'evidence_insufficient') {
+    const missing = cause.unmeasuredCapabilities.length ? cause.unmeasuredCapabilities : cause.requiredCapabilities;
+    const detail = cause.code === 'unmeasured'
+      ? `no available candidate measures ${missing.join(', ')} (required by ${role}): evidence is missing, not access or independence`
+      : `no available candidate forms a comparable evaluation of ${cause.requiredCapabilities.join(', ')} (required by ${role})${cause.unmeasuredCapabilities.length ? `; unmeasured: ${cause.unmeasuredCapabilities.join(', ')}` : ''}: evidence is insufficient, not access or independence`;
+    return { ...row, reason: cause.code, detail, unmeasuredCapabilities: [...cause.unmeasuredCapabilities], causes: [...row.causes, ...extra] };
+  }
+  if (cause.code === 'reviewer_independence') {
+    const others = cause.otherProviderCandidates ?? [];
+    // The access state of the other providers, when it is why none of them holds an evidence candidate.
+    const otherAccess = [...new Set(row.causes.filter((entry) => !cause.builderProviders.includes(entry.provider)).map((entry) => `${entry.provider}: ${entry.code}`))];
+    return { ...row, reason: 'reviewer_independence', builderProviders: [...cause.builderProviders],
+      detail: `no provider other than the Builder's (${cause.builderProviders.join(', ') || 'none seated'}) has a qualifying candidate`
+        + (others.length ? `: ${others.join(', ')} miss the role floor` : `: no evidence candidate is on another provider${otherAccess.length ? ` (${otherAccess.join('; ')})` : ''}`),
+      causes: [...row.causes, ...extra] };
+  }
+  if (cause.code === 'model_cap') return { ...row, reason: 'model_cap', detail: 'every qualifying candidate already holds the two roles its physical model allows', causes: [...row.causes, ...extra] };
+  return { ...row, detail: cause.reason ?? row.detail, causes: [...row.causes, ...extra] };
+}
 const PROVISIONAL_SOURCE = Object.freeze({
   standard_list_without_aptitude: 'standard_list', capability_unscored: 'unmeasured_capability', below_role_floor: 'below_role_floor',
   [INSUFFICIENT_EVIDENCE]: 'insufficient_evidence'
@@ -711,9 +760,21 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   const seated = new Set([...recommended, ...provisional].map((seat) => seat.role));
   const generationCauses = (role) => built.excluded.filter((entry) => entry.gate === GENERATION_GATE && entry.roles.includes(role))
     .map((entry) => ({ code: entry.reason, provider: entry.provider, modelId: entry.modelId }));
+  // Unit A (S15): the shared selector's own cause for each unseated role, from the same inputs as the bootstrap's call (one more run of the
+  // same selector; nothing is composed here).
+  const selectorCauses = withRoleCatalog(roleCatalog, () => {
+    const reaching = args.models.filter((model) => !catalogRowBillingGate(model) && routableModel(model) === true);
+    const capabilities = Object.fromEntries(built.roles.map((role) => [role, currentRegistry()[role].capabilities]));
+    return reaching.length ? explainUnseatedRoles(reaching, args.eligibility, args.registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity: args.providerCapacity,
+      standardTeam, ...(args.teamProviders ? { teamProviders: args.teamProviders } : {}), ...(Array.isArray(generationInventory) ? { generationInventory } : {}) }) : {};
+  });
+  const billingCauses = built.excluded.filter((entry) => entry.reason === 'billing_blocked').map((entry) => ({ code: 'billing_blocked', provider: entry.provider, modelId: entry.modelId }));
+  const accessExcluded = built.excluded.filter((entry) => entry.reason !== 'billing_blocked' && entry.gate !== GENERATION_GATE)
+    .map((entry) => ({ code: 'access_unverified', provider: entry.provider, modelId: entry.modelId, detail: entry.reason }));
   const unavailable = built.roles.filter((role) => !seated.has(role)).map((role) => {
     const row = unavailableSeat(role, access, quota);
     const superseded = generationCauses(role);
+    if (row.reason === 'no_candidate') return explainedUnavailable(row, selectorCauses[role], { role, billing: billingCauses, superseded, accessExcluded });
     return superseded.length ? { ...row, causes: [...row.causes, ...superseded] } : row;
   });
 

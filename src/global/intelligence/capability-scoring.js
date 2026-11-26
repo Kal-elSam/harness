@@ -472,19 +472,34 @@ function median(values) {
  * @returns {Map<string, {percentile: number, benchmarkCount: number, verifiedCount: number}>}
  */
 export function computeCapabilityPercentile(registry, models, capability) {
+  return capabilityPercentileDetail(registry, models, capability).scores;
+}
+
+/**
+ * Unit A (S15): computeCapabilityPercentile plus where each model's percentile came from (`sources`, keyed by modelKey):
+ * `{ basis: "components", metrics: [benchmarkId, ...] }` for the component benchmarks (canonical or supplementary) that gave the model a
+ * percentile, `{ basis: "composite", metrics: [compositeMetric] }` when the capability fell back to its composite index (only when no
+ * component benchmark formed a cohort anywhere in `models`), or `{ basis: "not_comparable", metrics: [compositeMetric], comparedOn:
+ * [benchmarkId, ...] }` for a model that holds only the composite while the pool compares on component benchmarks: the composite is
+ * set aside, never placed on the component scale (GPQA and the Intelligence Index are not one scale). Priors are adjustments, not
+ * sources, and are never listed. `models` is the evaluation universe: the caller decides which candidates it holds.
+ */
+function capabilityPercentileDetail(registry, models, capability) {
   const identities = scoringBenchmarkIdentities(capability);
   const preferred = preferredFamilyBenchmarks(registry, models, identities);
-  const perModel = new Map(models.map((m) => [modelKey(m), { percentiles: [], benchmarkCount: 0, verifiedCount: 0 }]));
+  const perModel = new Map(models.map((m) => [modelKey(m), { percentiles: [], benchmarkCount: 0, verifiedCount: 0, metrics: [], composite: null }]));
   let anyComponentCohort = false;
+  const cohortIds = [];
 
   for (const identity of identities) {
     const percentiles = percentileForBenchmark(registry, models, identity);
     if (!percentiles.size) continue;
-    if (!identity.supplementary) anyComponentCohort = true;
+    if (!identity.supplementary) { anyComponentCohort = true; cohortIds.push(identity.benchmarkId); }
     for (const [key, { value, verified, weight }] of percentiles) {
       if (!isPreferredFamilyBenchmark(preferred, key, identity)) continue;
       const bucket = perModel.get(key);
       bucket.percentiles.push({ value, weight });
+      bucket.metrics.push(identity.benchmarkId);
       if (!identity.prior && !identity.supplementary) {
         bucket.benchmarkCount += 1;
         if (verified) bucket.verifiedCount += 1;
@@ -492,8 +507,9 @@ export function computeCapabilityPercentile(registry, models, capability) {
     }
   }
 
-  if (!anyComponentCohort && COMPOSITE_FALLBACKS[capability]) {
-    const fallbackIdentity = { metricAliases: [{ metric: COMPOSITE_FALLBACKS[capability], scale: "hundred" }] };
+  const compositeMetric = COMPOSITE_FALLBACKS[capability] ?? null;
+  const fallbackIdentity = compositeMetric ? { metricAliases: [{ metric: compositeMetric, scale: "hundred" }] } : null;
+  if (!anyComponentCohort && fallbackIdentity) {
     const percentiles = percentileForBenchmark(registry, models, fallbackIdentity);
     for (const [key, { value, verified, weight }] of percentiles) {
       const bucket = perModel.get(key);
@@ -502,8 +518,22 @@ export function computeCapabilityPercentile(registry, models, capability) {
       // Own supplementary evidence suppresses the composite even without a cohort.
       if (identities.some(identity => identity.supplementary && bestAcrossAliases(registry, id, identity))) continue;
       bucket.percentiles.push({ value, weight });
+      bucket.composite = compositeMetric;
       bucket.benchmarkCount += 1;
       if (verified) bucket.verifiedCount += 1;
+    }
+  }
+
+  const sources = new Map();
+  for (const model of models) {
+    const bucket = perModel.get(modelKey(model));
+    if (bucket.composite) sources.set(modelKey(model), { basis: "composite", metrics: [bucket.composite] });
+    else if (bucket.metrics.length) sources.set(modelKey(model), { basis: "components", metrics: [...new Set(bucket.metrics)] });
+    else if (anyComponentCohort && fallbackIdentity) {
+      const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
+      if (bestAcrossAliases(registry, id, fallbackIdentity, true)) {
+        sources.set(modelKey(model), { basis: "not_comparable", metrics: [compositeMetric], comparedOn: [...new Set(cohortIds)] });
+      }
     }
   }
 
@@ -524,7 +554,7 @@ export function computeCapabilityPercentile(registry, models, capability) {
       verifiedCount: bucket.verifiedCount
     });
   }
-  return result;
+  return { scores: result, sources };
 }
 
 /**
@@ -672,6 +702,8 @@ export function renormalizedWeights(capabilities, weights) {
  * @property {boolean} isProvisional - true whenever provisionalCapabilities is non-empty.
  * @property {Array<{capability: string, reason: "variant_unmatched", variant: string, comparedVariant: string}>} [variantUnmatched] - present only when a relevant capability is unmeasured-for-comparison because the model was measured on another effort variant than the pool compares on.
  * @property {Record<string, number>|null} weights - S33 applied weights (sum 1) over the capabilities this model has evidence for; null when scored by the legacy median.
+ * @property {Record<string, {basis: "components"|"composite", metrics: string[]}>} signalSources - Unit A (S15): per scored capability, the metric(s) its percentile came from (component benchmark ids, or the composite index).
+ * @property {Array<{capability: string, reason: "metric_not_comparable", metric: string, comparedOn: string[]}>} [metricNotComparable] - present only when a relevant capability is unscored because the model holds only its composite index while the pool compares on component benchmarks.
  */
 
 /**
@@ -708,7 +740,7 @@ function confidenceFor(coverage, benchmarkCount, verifiedCount, isProvisional = 
  */
 export function computeRoleEvaluations(registry, models, role, relevantCapabilities, roleWeights = null) {
   const perCapability = relevantCapabilities.map((capability) => ({
-    capability, scores: computeCapabilityPercentile(registry, models, capability)
+    capability, ...capabilityPercentileDetail(registry, models, capability)
   }));
 
   // Additive trace: a model measured only on an effort variant the pool does not compare on (see variantUnmatchedFor).
@@ -753,6 +785,12 @@ export function computeRoleEvaluations(registry, models, role, relevantCapabilit
     }
     const isProvisional = provisionalCapabilities.length > 0;
     const variantUnmatched = unmatched.map((byModel) => byModel.get(key)).filter((trace) => trace && capabilities[trace.capability] == null);
+    // Unit A (S15): the metric each scored capability came from, and the capabilities whose only evidence (a composite index) is not
+    // comparable with the component benchmarks the pool compares on.
+    const signalSources = Object.fromEntries(perCapability.filter(({ capability }) => capabilities[capability] != null)
+      .map(({ capability, sources }) => [capability, sources.get(key)]));
+    const metricNotComparable = perCapability.filter(({ capability, sources }) => capabilities[capability] == null && sources.get(key)?.basis === "not_comparable")
+      .map(({ capability, sources }) => ({ capability, reason: "metric_not_comparable", metric: sources.get(key).metrics[0], comparedOn: sources.get(key).comparedOn }));
 
     const coverage = scoredCapabilities.length / relevantCapabilities.length;
     const weights = roleWeights ? renormalizedWeights(scoredCapabilities, roleWeights) : null;
@@ -764,8 +802,9 @@ export function computeRoleEvaluations(registry, models, role, relevantCapabilit
       confidence: confidenceFor(coverage, benchmarkCount, verifiedCount, isProvisional),
       benchmarkCount,
       capabilities,
-      benchmarkCountsByCapability, benchmarkCoverage, provisionalCapabilities, isProvisional,
-      ...(variantUnmatched.length ? { variantUnmatched } : {})
+      benchmarkCountsByCapability, benchmarkCoverage, provisionalCapabilities, isProvisional, signalSources,
+      ...(variantUnmatched.length ? { variantUnmatched } : {}),
+      ...(metricNotComparable.length ? { metricNotComparable } : {})
     });
   }
   return evaluations;
