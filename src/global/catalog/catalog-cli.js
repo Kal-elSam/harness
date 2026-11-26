@@ -6,9 +6,13 @@
 // touched (no snapshot, history, team, strategy or approval file; no probe).
 // With --refresh it is the explicit refresh of the published sources (Anthropic
 // docs, Artificial Analysis free, LMArena; service.refreshPublishedSources): the
-// only network of this command. It then records the catalog snapshot through the
-// shared catalog refresh step and prints the report. It never spawns claude or
-// codex, never probes entitlement or aptitude, and never edits a team or strategy.
+// only network of this command. It also refreshes the Codex account model list
+// through `codex app-server` (JSON-RPC initialize and model/list only, into the
+// same last-good store the preflight writes; a failed read keeps the last good
+// list). It then records the catalog snapshot through the shared catalog refresh
+// step and prints the report. It never spawns claude, never runs codex exec, never
+// reads usage, rate limits or auth, never probes entitlement or aptitude, and never
+// edits a team or strategy.
 import { resolveHomeDir } from "../paths.js";
 import { acknowledgePendingReevaluation, readPendingReevaluation } from "./notice.js";
 import { CATALOG_PROVIDERS, formatCatalogReport, readCatalogReport } from "./report.js";
@@ -90,6 +94,7 @@ export function formatPublishedRefresh(refresh) {
   const docs = refresh.anthropicDocs ?? {};
   const aa = refresh.artificialAnalysis ?? {};
   const arena = refresh.lmarena ?? {};
+  const codex = refresh.codexModels ?? {};
   const catalog = refresh.catalog ?? {};
   const note = (value) => (value ? ` (${value})` : "");
   return [
@@ -97,6 +102,7 @@ export function formatPublishedRefresh(refresh) {
     `  Anthropic docs: ${docs.status ?? "unknown"}, ${docs.entries ?? 0} models${note(docs.reason)}`,
     `  Artificial Analysis: ${aa.status ?? "unknown"}${aa.fetchedAt ? ` from ${aa.fetchedAt}` : ""}${note(aa.error)}`,
     `  LMArena: ${arena.status ?? "unknown"}, ${arena.rows ?? 0} rows${note(arena.error)}`,
+    `  Codex model/list: ${codex.status ?? "unknown"}, ${codex.models ?? 0} models${note(codex.error)}`,
     `  Catalog snapshot: ${catalog.state ?? "unknown"}${catalog.reason ? ` (${catalog.reason})` : catalog.changed ? " (changed; see the pending re-evaluation)" : ""}`
   ];
 }

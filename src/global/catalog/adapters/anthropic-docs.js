@@ -1,8 +1,11 @@
 // Anthropic published-model source for the Claude catalog (slice 5).
 //
-// Reads two public documentation pages, located through the `llms.txt` page index
-// (no key, no inference):
-//   models overview      id, alias, context window, max output, effort levels, default effort
+// Reads two public documentation pages, located through the `llms.txt` page index by
+// their page identity (link title, else path shape; never a fixed path), following a
+// same-origin redirect only (no key, no inference):
+//   models overview      id, alias, context window, max output, default effort, and effort
+//                        levels only when the page has that row (the live page of
+//                        2026-11-26 has none: no effort list is declared, never invented)
 //   model deprecations   lifecycle state (active | legacy | deprecated | retired),
 //                        retirement date, recommended replacement
 //
@@ -21,8 +24,6 @@ import { catalogProviderPaths } from "../store.js";
 export const PUBLISHED_SOURCE = "anthropic-docs";
 export const PUBLISHED_SCHEMA = "kairo.anthropic-docs/v1";
 export const LLMS_INDEX_URL = "https://platform.claude.com/llms.txt";
-export const OVERVIEW_PATH = "/docs/en/about-claude/models/overview.md";
-export const DEPRECATIONS_PATH = "/docs/en/about-claude/model-deprecations.md";
 
 export const PUBLISHED_REASON = Object.freeze({
   LAYOUT_CHANGED: "published_layout_changed",
@@ -37,6 +38,7 @@ const EFFORT_WORDS = new Set(["none", "minimal", "low", "medium", "high", "xhigh
 const CLAUDE_ID = /^claude-[a-z0-9-]+$/;
 const MAX_PAGE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 8000;
+const MAX_REDIRECTS = 3;
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
 /** Cell text without markdown decoration: links keep their text, code ticks, emphasis and html tags are dropped. */
@@ -139,9 +141,14 @@ function effortList(raw) {
 
 const effortWord = (raw) => { const word = cleanCell(raw).toLowerCase().split(/\s+/)[0]; return EFFORT_WORDS.has(word) ? word : null; };
 
-/** "January 15, 2027" or "2027-01-15" -> "2027-01-15"; anything else (N/A, TBD) -> null. */
+/**
+ * "January 15, 2027" or "2027-01-15" -> "2027-01-15"; anything else (N/A, TBD) -> null. A floor such as
+ * "Not sooner than November 9, 2027" (the live status table's value for active models) is a commitment, not a
+ * retirement date, so it reads null.
+ */
 export function publishedDate(raw) {
   const text = cleanCell(raw).toLowerCase();
+  if (/^not sooner than\b/.test(text)) return null;
   const iso = text.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
   if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
   const named = text.match(/\b([a-z]+)\s+(\d{1,2}),?\s+(\d{4})\b/);
@@ -238,18 +245,36 @@ export function parseAnthropicDocs({ overview, deprecations } = {}) {
   return { status: "parsed", entries, lifecycle: [...lifecycle.values()].sort((a, b) => a.id.localeCompare(b.id)), reason: null };
 }
 
-/** Page URLs from the `llms.txt` index, restricted to the index's own origin. */
+// Page identity in the index: the link title first, then the path shape. The pages move (the overview went from
+// /docs/en/about-claude/models/overview.md to /docs/en/models/overview.md), so no fixed path is required. The path shape
+// needs `models/overview.md` right after the language or a section, so a per-model page (`models/opus-5-5/overview.md`)
+// or another overview (`release-notes/system-prompts/overview.md`) never matches.
+const PAGE_IDENTITY = Object.freeze({
+  overview: { title: "models overview", path: /^\/docs\/[a-z]{2}(?:-[a-z]{2})?\/(?:[a-z-]+\/)?models\/overview\.md$/ },
+  deprecations: { title: "model deprecations", path: /^\/docs\/[a-z]{2}(?:-[a-z]{2})?\/(?:[a-z-]+\/)?model-deprecations\.md$/ }
+});
+
+/**
+ * Page URLs from the `llms.txt` index, restricted to the index's own origin. A page is found by its link title
+ * ("Models overview", "Model deprecations"), else by its path shape when exactly one distinct URL has it; two different
+ * untitled matches are ambiguous and give null (the caller reports the page as unindexed).
+ */
 export function parseLlmsIndex(text, indexUrl = LLMS_INDEX_URL) {
   const origin = new URL(indexUrl).origin;
-  const found = { overview: null, deprecations: null };
-  for (const match of String(text ?? "").matchAll(/https?:\/\/[^\s)\]>"']+/g)) {
+  const byTitle = { overview: null, deprecations: null };
+  const byPath = { overview: new Set(), deprecations: new Set() };
+  for (const match of String(text ?? "").matchAll(/(?:\[([^\]]*)\]\()?(https?:\/\/[^\s)\]>"']+)/g)) {
     let url;
-    try { url = new URL(match[0]); } catch { continue; }
+    try { url = new URL(match[2]); } catch { continue; }
     if (url.origin !== origin) continue;
-    if (url.pathname === OVERVIEW_PATH) found.overview ??= url.href;
-    if (url.pathname === DEPRECATIONS_PATH) found.deprecations ??= url.href;
+    const title = cleanCell(match[1] ?? "").toLowerCase();
+    for (const [page, identity] of Object.entries(PAGE_IDENTITY)) {
+      if (title === identity.title) byTitle[page] ??= url.href;
+      if (identity.path.test(url.pathname)) byPath[page].add(url.href);
+    }
   }
-  return found;
+  const pick = (page) => byTitle[page] ?? (byPath[page].size === 1 ? [...byPath[page]][0] : null);
+  return { overview: pick("overview"), deprecations: pick("deprecations") };
 }
 
 export function publishedDocsPath(homeDir) {
@@ -309,8 +334,21 @@ export async function readAnthropicDocs({ homeDir, refresh = false, fetchImpl, n
   const fetcher = fetchImpl ?? ((url, init) => { assertNetworkAllowed(url); return globalThis.fetch(url, init); });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const origin = new URL(LLMS_INDEX_URL).origin;
+  // Redirects are followed here, not by the transport: only to the index's own origin, at most MAX_REDIRECTS hops.
   const get = async (url) => {
-    const response = await fetcher(url, { signal: controller.signal, headers: { accept: "text/markdown, text/plain" } });
+    let target = url;
+    let response;
+    for (let hop = 0; ; hop++) {
+      response = await fetcher(target, { signal: controller.signal, redirect: "manual", headers: { accept: "text/markdown, text/plain" } });
+      const status = response?.status;
+      if (!(status >= 300 && status < 400)) break;
+      const location = response?.headers?.get?.("location");
+      if (!location || hop >= MAX_REDIRECTS) throw new Error(`redirect ${status} not followed`);
+      const next = new URL(location, target);
+      if (next.origin !== origin) throw new Error("redirect to another origin refused");
+      target = next.href;
+    }
     if (!response?.ok) throw new Error(`status ${response?.status}`);
     const text = await response.text();
     if (typeof text !== "string" || Buffer.byteLength(text) > MAX_PAGE_BYTES) throw new Error("page too large");

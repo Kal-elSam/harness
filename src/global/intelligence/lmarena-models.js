@@ -9,8 +9,12 @@
 // after a failed refresh no request is made for FAILED_ATTEMPT_PAUSE_MS. Fails closed: a failure keeps the last good
 // snapshot (marked "cached", with its age) or reads "unknown"; it never fabricates a row.
 //
-// Assumptions, not re-sampled for this reader: the split is "latest", and the row columns are model_name, organization,
-// rating, rating_lower, rating_upper, vote_count, rank, category and leaderboard_publish_date. A missing column reads null.
+// Row columns: model_name, organization, rank, category and leaderboard_publish_date, plus one score schema per row. The
+// live refresh of 2026-11-26 (official-team-readiness L11) showed two: webdev and text publish rating, rating_lower,
+// rating_upper and vote_count; agent_capability publishes index_score, index_score_lower, index_score_upper and
+// session_count. Both are read: the score lands in `rating`/`ratingLower`/`ratingUpper` and the count in `voteCount` (the
+// shape every consumer reads), and each row names the columns it came from in `scoreField` and `countField` (provenance).
+// A row with neither score is dropped; a missing column reads null. The split "latest" is an assumption, not re-sampled.
 
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -45,7 +49,7 @@ export const LMARENA_CONFIGS = Object.freeze([
 
 /** What each signal measures, stated per source (provenance record). Arena ratings are in-the-wild preference. */
 export const LMARENA_MEASURES = Object.freeze({
-  agent_capability: "LMArena agent capability rating: in-the-wild pairwise preference of agent configurations from user sessions; not a fixed-task score",
+  agent_capability: "LMArena agent capability score as published (index_score with session_count, or rating with vote_count): in-the-wild pairwise preference of agent configurations from user sessions; not a fixed-task score",
   webdev: "LMArena WebDev rating: in-the-wild pairwise preference on web development requests; not a fixed-task score",
   "text:coding": "LMArena text arena rating in the coding category: in-the-wild pairwise preference on coding prompts; not a fixed-task score"
 });
@@ -62,17 +66,33 @@ function pageUrl({ config, category }, offset, length) {
 const finite = value => (typeof value === "number" && Number.isFinite(value) ? value : null);
 const text = value => (typeof value === "string" && value.length > 0 ? value : null);
 
+// The score schemas a row may use, first match wins: the column names of the score, its bounds and its count.
+const SCORE_SCHEMAS = Object.freeze([
+  Object.freeze({ score: "rating", lower: "rating_lower", upper: "rating_upper", count: "vote_count" }),
+  Object.freeze({ score: "index_score", lower: "index_score_lower", upper: "index_score_upper", count: "session_count" })
+]);
+
 function normalizeRow(raw, entry) {
   const row = raw?.row;
   const modelName = text(row?.model_name);
-  if (!modelName || finite(row.rating) == null) return null;
+  const schema = modelName ? SCORE_SCHEMAS.find(candidate => finite(row[candidate.score]) != null) : null;
+  if (!schema) return null;
   // The category filter is also applied here, so a server that ignores `where` still yields only the asked category.
   if (entry.category && row.category !== entry.category) return null;
+  const count = finite(row[schema.count]);
   return {
     signal: entry.signal, config: entry.config, category: text(row.category), modelName, organization: text(row.organization),
-    rating: row.rating, ratingLower: finite(row.rating_lower), ratingUpper: finite(row.rating_upper), voteCount: finite(row.vote_count),
+    rating: row[schema.score], ratingLower: finite(row[schema.lower]), ratingUpper: finite(row[schema.upper]), voteCount: count,
+    scoreField: schema.score, countField: count == null ? null : schema.count,
     rank: finite(row.rank), publishDate: text(row.leaderboard_publish_date)
   };
+}
+
+/** How many rows use each value of `field` (scoreField or countField); rows without one are not counted. */
+function tally(rows, field) {
+  const out = {};
+  for (const row of rows) if (typeof row?.[field] === "string") out[row[field]] = (out[row[field]] ?? 0) + 1;
+  return out;
 }
 
 function ageLabel(fetchedAtIso) {
@@ -108,11 +128,14 @@ async function writeCache(homeDir, doc, deps) {
   await (deps.writeAtomicJson ?? writeAtomicJson)(path, doc);
 }
 
-/** Provenance of a snapshot: authority, no numeric weight (D2), what each signal measures, and rows per signal. */
+/** Provenance of a snapshot: authority, no numeric weight (D2), what each signal measures, and rows and score/count columns per signal. */
 export function lmarenaProvenance(rows) {
   const list = Array.isArray(rows) ? rows : [];
   return { source: LMARENA_SOURCE, authority: "external", weight: null, attribution: LMARENA_ATTRIBUTION, measures: LMARENA_MEASURES,
-    coverage: Object.fromEntries(LMARENA_CONFIGS.map(({ signal }) => [signal, { rows: list.filter(row => row.signal === signal).length }])) };
+    coverage: Object.fromEntries(LMARENA_CONFIGS.map(({ signal }) => {
+      const of = list.filter(row => row.signal === signal);
+      return [signal, { rows: of.length, scoreFields: tally(of, "scoreField"), countFields: tally(of, "countField") }];
+    })) };
 }
 
 function outcome(status, snapshot, error) {

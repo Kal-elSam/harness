@@ -23,10 +23,12 @@ const PRELOAD = resolve('test/helpers/fixture-fetch-preload.mjs');
 const FIXTURES = resolve('test/fixtures');
 const AA_TEST_KEY = 'aa_test_0123456789abcdef';
 const OFFICIAL_ROLES = ['Technical Lead', 'Explorer', 'Builder', 'Documenter', 'Quality Lead', 'Test Repro Runner', 'Reviewer', 'Security Reviewer', 'Deliverer'];
+// The Anthropic pages in their live layout of 2026-11-26 (trimmed): the index lists the overview at /docs/en/models/overview.md,
+// and the overview has a "Default effort" row and no "Effort levels" row.
 const DOCS = {
-  'https://platform.claude.com/llms.txt': 'catalog/anthropic-docs/llms.txt',
-  'https://platform.claude.com/docs/en/about-claude/models/overview.md': 'catalog/anthropic-docs/overview.md',
-  'https://platform.claude.com/docs/en/about-claude/model-deprecations.md': 'catalog/anthropic-docs/model-deprecations.md'
+  'https://platform.claude.com/llms.txt': 'catalog/anthropic-docs/llms-live.txt',
+  'https://platform.claude.com/docs/en/models/overview.md': 'catalog/anthropic-docs/overview-live.md',
+  'https://platform.claude.com/docs/en/about-claude/model-deprecations.md': 'catalog/anthropic-docs/model-deprecations-live.md'
 };
 const ROUTES = [
   ...Object.entries(DOCS).map(([prefix, file]) => ({ prefix, type: 'text', file: join(FIXTURES, file) })),
@@ -111,7 +113,7 @@ async function writeProjectRoutingCache(w, seed) {
 
 // ---------- C1 Descubrimiento actualizado ----------
 
-test('C1: a fixture docs page and a two-page model/list fixture each add an unseen id; team catalog --json lists both with source, efforts and context', async (t) => {
+test('C1: one team catalog --refresh reads the live-layout docs and a two-page model/list; team catalog --json lists both unseen ids with source, efforts and context', async (t) => {
   const pages = [
     { data: [{ id: 'gpt-c1', displayName: 'GPT C1', isDefault: true, hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }], defaultReasoningEffort: 'medium' }], nextCursor: 'page-2' },
     { cursor: 'page-2', data: [{ id: 'gpt-7-nova', displayName: 'GPT-7 Nova', isDefault: false, hidden: false, supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh'], defaultReasoningEffort: 'high', contextWindow: 600000 }] }
@@ -122,20 +124,24 @@ test('C1: a fixture docs page and a two-page model/list fixture each add an unse
   assert.equal(modelsOf(before.providerModels?.claude).some((row) => row.id === 'claude-fable-5-2'), false, 'the docs id is unseen before the refresh');
   assert.equal(modelsOf(before.providerModels?.codex).some((row) => row.id === 'gpt-7-nova'), false, 'the second-page id is unseen before the refresh');
 
-  // The Codex account list is refreshed by team preflight --refresh (codex app-server model/list, following nextCursor).
-  w.run(['team', 'preflight', '--refresh', '--json']);
-  const listCalls = (await w.calls()).filter((call) => call.kind === 'rpc' && call.method === 'model/list');
-  assert.deepEqual(listCalls.map((call) => call.params.cursor ?? null), [null, 'page-2'], 'both pages were requested');
-  // The published sources are refreshed by team catalog --refresh (fixture fetch only).
+  // One command refreshes both: the published sources (fixture fetch only) and the Codex account list (codex app-server
+  // model/list, following nextCursor).
   const refreshed = w.run(['team', 'catalog', '--refresh', '--json'], { env: { ARTIFICIAL_ANALYSIS_API_KEY: AA_TEST_KEY } });
   assert.equal(refreshed.status, 0, refreshed.stderr + refreshed.stdout);
   assert.deepEqual([...new Set((await w.fetches()).map((entry) => entry.outcome))], [200], 'every fetch is a fixture route');
+  const listCalls = (await w.calls()).filter((call) => call.kind === 'rpc' && call.method === 'model/list');
+  assert.deepEqual(listCalls.map((call) => call.params.cursor ?? null), [null, 'page-2'], 'both pages were requested');
+  assert.equal(refreshed.json.publishedRefresh.anthropicDocs.status, 'live');
+  assert.equal(refreshed.json.publishedRefresh.codexModels.status, 'measured');
 
   const out = w.run(['team', 'catalog', '--json']).json;
   const fable = modelsOf(out.providerModels.claude).find((row) => row.id === 'claude-fable-5-2');
   assert.ok(fable, 'the unseen docs id is listed');
   assert.deepEqual(fable.sources, ['anthropic-docs']);
-  assert.deepEqual(fable.efforts, ['low', 'medium', 'high', 'max']);
+  // The live overview publishes a default effort and no effort levels: no effort list is declared, none is invented.
+  assert.equal(fable.defaultEffort, 'high');
+  assert.equal(fable.efforts, null);
+  assert.equal(fable.effortSource, 'provider_fallback');
   assert.equal(fable.contextWindow, 1000000);
   const nova = modelsOf(out.providerModels.codex).find((row) => row.id === 'gpt-7-nova');
   assert.ok(nova, 'the unseen second-page id is listed');
@@ -304,12 +310,16 @@ test('C7: each candidate shows its four dimensions and per-signal sources; seats
   assert.equal(out.capabilityEvidence.lmarena.weight, null);
 });
 
-test('C7: per-candidate per-source provenance (measures, fetchedAt, coverage) and per-candidate confidence', { todo: 'T16 finding: team default --json candidates carry signals with source and metric but no per-source measures, fetchedAt or coverage, and no confidence; measures appear only on costSignal, coverage and fetchedAt only at capabilityEvidence level, confidence only on seats and alternatives' }, async (t) => {
+// A shipped vendor snapshot records only its publication date (dateBasis vendor_published with asOf), never a fetch time it does not have.
+test('C7: per-candidate per-source provenance (measures, fetchedAt, coverage) and per-candidate confidence', async (t) => {
   const out = (await cliWorld(t, freeTierWorld())).run(['team', 'default', '--json']).json;
   for (const candidate of out.candidates) {
     assert.ok('confidence' in candidate, `${candidate.physicalKey}: confidence`);
     for (const configuration of candidate.configurations) {
-      for (const signal of configuration.signals) assert.ok(signal.measures && signal.fetchedAt && signal.coverage, `${candidate.physicalKey} ${signal.metric}: provenance`);
+      for (const signal of configuration.signals) {
+        const dated = signal.fetchedAt || (signal.dateBasis === 'vendor_published' && signal.asOf);
+        assert.ok(signal.measures && dated && signal.coverage, `${candidate.physicalKey} ${signal.metric}: provenance`);
+      }
     }
   }
 });
@@ -406,21 +416,34 @@ test('C10: team default --json and team show --json, cache-only and after the ex
   const refused = w.run(['team', 'default', '--refresh', '--json']);
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr + refused.stdout, /has no --refresh option/);
-  // The explicit refresh of the published sources, then the query again.
+  // The explicit refresh (published sources and the Codex model/list), then the query again.
   const refreshed = w.run(['team', 'catalog', '--refresh', '--json'], { env: { ARTIFICIAL_ANALYSIS_API_KEY: AA_TEST_KEY } });
   assert.equal(refreshed.status, 0, refreshed.stderr);
+  const afterRefresh = await w.calls();
+  assert.deepEqual(afterRefresh.filter((call) => call.kind === 'invocation').map((call) => [call.bin, ...call.argv]), [['codex', 'app-server', '--listen', 'stdio://']],
+    'the refresh starts only codex app-server');
+  assert.deepEqual([...new Set(afterRefresh.filter((call) => call.kind === 'rpc').map((call) => call.method))].sort(), ['initialize', 'model/list']);
   for (const args of QUERY) assert.equal(w.run([...args, '--cwd', w.cwd], { env: { CODEX_THREAD_ID: 'x' } }).status, 0);
-  assert.deepEqual(await w.calls(), [], 'refresh and query: no provider process at all');
+  assert.deepEqual(await w.calls(), afterRefresh, 'the query after the refresh starts no provider process');
   const fetched = await w.fetches();
   assert.ok(fetched.length > 0 && fetched.every((entry) => entry.outcome === 200), JSON.stringify(fetched));
   assert.ok(fetched.every((entry) => ROUTES.some((route) => entry.url.startsWith(route.prefix))), 'only fixture fetches');
 });
 
-test('C10: the Codex catalog refresh (team preflight --refresh) runs only codex app-server model/list', { todo: 'T16 finding: team preflight --refresh, the only command that refreshes the Codex model/list, also runs claude -p "/usage", claude auth status and codex app-server account/rateLimits/read' }, async (t) => {
-  const w = await cliWorld(t, world(), { codexPages: [{ data: CODEX.map((row) => ({ ...row, isDefault: row.id === 'gpt-c1', hidden: false })) }] });
-  w.run(['team', 'preflight', '--refresh', '--json']);
+test('C10: the Codex catalog refresh (team catalog --refresh) runs only codex app-server model/list; no Claude process', async (t) => {
+  const pages = [{ data: [...CODEX, { id: 'gpt-c4', displayName: 'GPT C4' }].map((row) => ({ ...row, isDefault: row.id === 'gpt-c1', hidden: false })) }];
+  const w = await cliWorld(t, world(), { codexPages: pages });
+  const refreshed = w.run(['team', 'catalog', '--refresh', '--json'], { env: { ARTIFICIAL_ANALYSIS_API_KEY: AA_TEST_KEY } });
+  assert.equal(refreshed.status, 0, refreshed.stderr + refreshed.stdout);
   const calls = await w.calls();
   assert.deepEqual(calls.filter(isInferenceCall), [], JSON.stringify(calls));
   assert.deepEqual(calls.filter((call) => call.bin === 'claude'), [], 'no Claude process');
+  assert.deepEqual(calls.filter((call) => call.kind === 'invocation').map((call) => [call.bin, call.argv[0]]), [['codex', 'app-server']], 'one codex app-server, nothing else');
   assert.deepEqual([...new Set(calls.filter((call) => call.kind === 'rpc').map((call) => call.method))].sort(), ['initialize', 'model/list']);
+  // The refreshed list reached the catalog: the new id is listed with its source.
+  const out = w.run(['team', 'catalog', '--json']).json;
+  assert.deepEqual(modelsOf(out.providerModels.codex).find((row) => row.id === 'gpt-c4')?.sources, ['codex app-server model/list']);
+  // The preflight is unchanged: team preflight --refresh still reads usage, auth and rate limits (its own documented scope).
+  w.run(['team', 'preflight', '--refresh', '--json']);
+  assert.ok((await w.calls()).some((call) => call.bin === 'claude'), 'team preflight --refresh keeps its account probes');
 });

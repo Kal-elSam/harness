@@ -4,7 +4,7 @@
 // with those models, unmatched names kept with their reason.
 //
 // Read-only: no fetch, no spawn, no write. The stores are written only by explicit refreshes: the Codex model/list
-// last-good file (team preflight --refresh, team route --refresh), the Anthropic published pages, Artificial Analysis and
+// last-good file (team catalog --refresh, model/list only; team preflight --refresh; team route --refresh), the Anthropic published pages, Artificial Analysis and
 // LMArena (team catalog --refresh), the catalog snapshot (all of them).
 import { readFile } from "node:fs/promises";
 import { harnessHomePaths } from "../paths.js";
@@ -18,7 +18,7 @@ import { associateArtificialAnalysisRows, associateLmarenaRows } from "../intell
 
 export const CODEX_LIST_SOURCE = "codex app-server model/list";
 export const CODEX_CATALOG_SOURCE = `${CODEX_LIST_SOURCE} (last good)`;
-const NO_CODEX_LIST = "no stored Codex model list; run kairo team preflight --refresh";
+const NO_CODEX_LIST = "no stored Codex model list; run kairo team catalog --refresh";
 
 const EFFORT = /^[a-z][a-z0-9_-]{0,31}$/;
 const effortList = (value) => {

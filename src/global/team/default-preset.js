@@ -28,7 +28,9 @@ import { classifyEffortVariant } from '../intelligence/benchmark-effort-variant.
 import { roleContextMinimum } from '../intelligence/role-demand.js';
 import { ROLE_REGISTRY, currentRegistry, withRoleCatalog } from '../intelligence/role-registry.js';
 import { probeForRole } from '../intelligence/role-aptitude-probes.js';
-import { associateLmarenaRows } from '../intelligence/model-capability-registry-sources.js';
+import { associateLmarenaRows, evidenceSourceRecord, LMARENA_SOURCE_ID, measuresOf } from '../intelligence/model-capability-registry-sources.js';
+import { INDEPENDENT_BENCHMARK_SNAPSHOTS } from '../intelligence/independent-benchmark-snapshots.js';
+import { OFFICIAL_BENCHMARK_SNAPSHOTS } from '../intelligence/official-benchmark-snapshots.js';
 import { readLmarenaLeaderboard } from '../intelligence/lmarena-models.js';
 import { GENERATION_GATE, publishedLifecycleIndex, withPublishedLifecycle } from '../intelligence/generation-competitiveness.js';
 import { readAnthropicDocs } from '../catalog/adapters/anthropic-docs.js';
@@ -161,7 +163,8 @@ function summarizeLaunch(recommended, provisional) {
  * provisional, never promoted here), or `available: false` with the unavailable reason. Each row names the native agent of its seated
  * provider, or `no_native_agent` (`no_seat` when the role has no seat), and the static coverage of both providers (nativeAgentCoverage).
  */
-function officialSeats(roles, recommended, provisional, unavailable, { candidates = [], roleView = () => ({}), configurationOf = () => null, alternativesOf = () => ({ alternatives: [], blockedSubstitutions: [] }) } = {}) {
+function officialSeats(roles, recommended, provisional, unavailable, { candidates = [], roleView = () => ({}), configurationOf = () => null, alternativesOf = () => ({ alternatives: [], blockedSubstitutions: [] }),
+  provenanceOf = () => [] } = {}) {
   const coverage = new Map(nativeAgentCoverage({ roles }).map((row) => [row.role, row.providers]));
   return roles.map((role) => {
     const providers = coverage.get(role);
@@ -199,7 +202,8 @@ function officialSeats(roles, recommended, provisional, unavailable, { candidate
       physicalKey: `${held.provider}::${held.modelId}`, configurationKey: configuration.configurationKey, configuration, provisionalReason, measuredConfigurations: measured,
       dimensions: candidate?.dimensions ?? null, labels: candidate?.labels ?? [], ...view,
       contextMinimum: view.contextMinimum ? { ...view.contextMinimum, gate: contextWindowGate({ minimum: view.contextMinimum.minimum, contextWindow: candidate?.contextWindow?.value ?? null }) } : null,
-      evidence: held.evidence ?? null, nativeAgent: { agent: native.nativeAgent, reasonCode: native.reasonCode, reason: native.reason },
+      evidence: held.evidence ?? null, provenance: provenanceOf(role, held.provider, held.modelId, view.roleEvidence?.required ?? []),
+      nativeAgent: { agent: native.nativeAgent, reasonCode: native.reasonCode, reason: native.reason },
       nativeAgentCoverage: providers, launch: held.launch, alternatives, blockedSubstitutions, authorized: false };
   });
 }
@@ -251,13 +255,94 @@ function effortOfRow(row) {
   return { effort: null };
 }
 
+// ---------- C7: per-source provenance and confidence (read view, no weight) ----------
+
+/** The measurement text of one signal: the source's declaration (measuresOf), or a label saying none is declared (never invented). */
+const describedMeasure = (source, metric) => measuresOf(source, metric) ?? `not described: ${source} declares no measurement text for ${metric}`;
+
+/**
+ * When each source was obtained (C7). `fetched`: Kairo fetched the source at `fetchedAt` (Artificial Analysis, OpenRouter, LMArena
+ * caches). `retrieved`: a shipped independent snapshot records the date its curator retrieved it. `vendor_published`: a shipped vendor
+ * snapshot records only the vendor's publication date, so `fetchedAt` is null and `asOf` names that date. `unknown` otherwise. `asOf`
+ * is the date the row itself carries, kept apart from the fetch date.
+ */
+function sourceDating({ capability = null, openRouter = null, lmarenaFetchedAt = null, officialSnapshots = OFFICIAL_BENCHMARK_SNAPSHOTS,
+  independentSnapshots = INDEPENDENT_BENCHMARK_SNAPSHOTS } = {}) {
+  const retrieved = new Map();
+  for (const snapshot of independentSnapshots ?? []) {
+    if (snapshot?.source && typeof snapshot.retrieved === 'string' && !(retrieved.get(snapshot.source) > snapshot.retrieved)) retrieved.set(snapshot.source, snapshot.retrieved);
+  }
+  const vendor = new Set((officialSnapshots ?? []).map((snapshot) => snapshot?.source).filter(Boolean));
+  const fetched = (at) => (at ? { fetchedAt: at, dateBasis: 'fetched' } : { fetchedAt: null, dateBasis: 'unknown' });
+  return (source, rowDate = null) => {
+    const id = evidenceSourceRecord(source)?.id ?? source;
+    const asOf = typeof rowDate === 'string' && rowDate ? { asOf: rowDate } : {};
+    if (id === 'artificial-analysis-free') return fetched(capability?.fetchedAt ?? null);
+    if (id === 'openrouter-benchmarks') return fetched(openRouter?.fetchedAt ?? null);
+    if (id === LMARENA_SOURCE_ID) return fetched(lmarenaFetchedAt);
+    if (retrieved.has(source)) return { fetchedAt: retrieved.get(source), dateBasis: 'retrieved', ...asOf };
+    if (vendor.has(source)) return { fetchedAt: null, dateBasis: 'vendor_published', ...asOf };
+    return { fetchedAt: null, dateBasis: 'unknown', ...asOf };
+  };
+}
+
+const UNRATED_NO_CAPABILITY = 'the source measures no capability a role uses, so the evidence policy gives it no confidence';
+const LMARENA_UNRATED = 'LMArena is shown with no weight (D2): no capability-scoring alias reads it, so the evidence policy gives it no confidence';
+
+/**
+ * The confidence of a set of rows for some capabilities: the existing evidence policy (classifyRoleEvidence) read on those rows alone,
+ * one level per capability it covers. No new formula: a source the policy covers nothing for is `unrated`, with the policy's reason.
+ */
+function policyConfidence(rows, capabilities, unratedReason = UNRATED_NO_CAPABILITY) {
+  if (!rows.length || !capabilities.length) return { status: 'unrated', byCapability: {}, reason: unratedReason };
+  const verdict = classifyRoleEvidence({ capabilities, rows });
+  const byCapability = Object.fromEntries(Object.entries(verdict.capabilities).filter(([, slot]) => slot.covered).map(([capability, slot]) => [capability, slot.confidence]));
+  return Object.keys(byCapability).length
+    ? { status: 'rated', byCapability, basis: 'evidence policy (classifyRoleEvidence) on these rows alone' }
+    : { status: 'unrated', byCapability: {}, reason: verdict.reason };
+}
+
+const measuredCapabilities = (rows) => [...new Set(rows.map((row) => describeEvidenceRow(row)?.capability).filter(Boolean))].sort();
+
+/**
+ * Per evidence source of one model (C7): what it measures (per metric it supplied), when it was obtained, the configurations its rows
+ * measured (exact provenance per configuration, L8), the capabilities it covers and its confidence. With `required` (a seat), coverage
+ * is read against the role's required capabilities and the confidence is the policy on the source's rows for that role.
+ */
+function sourceProvenance({ adapterId, modelId, rows, lmarena = [], dating, required = null }) {
+  const bySource = new Map();
+  for (const row of rows) bySource.set(row.source, [...(bySource.get(row.source) ?? []), row]);
+  const entries = [...bySource].map(([source, own]) => {
+    const record = evidenceSourceRecord(source);
+    const measures = Object.fromEntries([...new Set(own.map((row) => row.metric))].map((metric) => [metric, describedMeasure(source, metric)]));
+    const dates = own.map((row) => row.date).filter((date) => typeof date === 'string' && date).sort();
+    const placed = own.map(effortOfRow);
+    const configurations = [...new Set(placed.filter((entry) => !entry.outside).map((entry) => configurationKey({ adapterId, modelId, effort: entry.effort })))];
+    const variantsNotAnEffort = [...new Set(placed.map((entry) => entry.outside).filter(Boolean))];
+    const measured = measuredCapabilities(own);
+    const coverage = required
+      ? { required: [...required], covered: required.filter((capability) => measured.includes(capability)), missing: required.filter((capability) => !measured.includes(capability)) }
+      : { capabilities: measured };
+    return { source, authority: record?.authority ?? null, measures, ...dating(source, dates.at(-1) ?? null), configurations,
+      ...(variantsNotAnEffort.length ? { variantsNotAnEffort } : {}), coverage, confidence: policyConfidence(own, required ?? measured) };
+  });
+  if (lmarena.length) {
+    entries.push({ source: LMARENA_SOURCE_ID, authority: evidenceSourceRecord(LMARENA_SOURCE_ID)?.authority ?? null, weight: null,
+      measures: Object.fromEntries([...new Set(lmarena.map((row) => `lmarena:${row.signal}`))].map((metric) => [metric, describedMeasure(LMARENA_SOURCE_ID, metric)])),
+      ...dating(LMARENA_SOURCE_ID), configurations: [...new Set(lmarena.map((row) => row.configurationKey))],
+      coverage: required ? { required: [...required], covered: [], missing: [...required] } : { capabilities: [] },
+      confidence: { status: 'unrated', byCapability: {}, reason: LMARENA_UNRATED } });
+  }
+  return entries;
+}
+
 /**
  * One candidate's configurations (slice 11): the effort-unspecified configuration plus one per listed effort, none unlisted. A signal
  * attaches only to the configuration it measured; a configuration no signal measured is `unmeasured` (never interpolated). Signals
  * of an effort the model does not list stay visible in `signalsOutsideListedEfforts`. The cost signal is the configuration's own AA
  * API list price: information only, never a subscription consumption.
  */
-function candidateConfigurations({ adapterId, modelId, efforts, rows, lmarena }) {
+function candidateConfigurations({ adapterId, modelId, efforts, rows, lmarena, dating = sourceDating() }) {
   const listed = efforts.length ? modelConfigurations({ adapterId, modelId, supportedEfforts: efforts }) : [];
   const keys = [configurationKey({ adapterId, modelId }), ...listed.map((row) => row.configurationKey)];
   const byKey = new Map(keys.map((key) => [key, []]));
@@ -268,11 +353,17 @@ function candidateConfigurations({ adapterId, modelId, efforts, rows, lmarena })
     if (byKey.has(key)) byKey.get(key).push({ ...signal, effort });
     else outside.push({ ...signal, effort, reason: 'effort_not_listed' });
   };
+  // C7: each signal keeps its own provenance (what it measures, when its source was fetched, the capability it covers).
+  const provenanceOf = (source, metric, capability, date) => ({ measures: describedMeasure(source, metric), ...dating(source, date), coverage: capability ? [capability] : [] });
   for (const row of rows) {
     const { effort, outside: reason } = effortOfRow(row);
-    place({ source: row.source, metric: row.metric, value: row.value, capability: describeEvidenceRow(row)?.capability ?? null }, effort, reason ?? null);
+    const capability = describeEvidenceRow(row)?.capability ?? null;
+    place({ source: row.source, metric: row.metric, value: row.value, capability, ...provenanceOf(row.source, row.metric, capability, row.date ?? null) }, effort, reason ?? null);
   }
-  for (const row of lmarena) place({ source: 'lmarena', metric: `lmarena:${row.signal}`, value: row.rating, capability: null, weight: null }, row.effort ?? null);
+  for (const row of lmarena) {
+    place({ source: LMARENA_SOURCE_ID, metric: `lmarena:${row.signal}`, value: row.rating, capability: null, weight: null,
+      ...provenanceOf(LMARENA_SOURCE_ID, `lmarena:${row.signal}`, null, null) }, row.effort ?? null);
+  }
   const priceOf = (signals, metric) => signals.find((signal) => signal.source === 'artificial-analysis-free' && signal.metric === metric)?.value ?? null;
   return {
     configurations: keys.map((key) => {
@@ -304,7 +395,7 @@ export function seatConfigurationEvidence({ adapterId, modelId, effort = null, c
 }
 
 /** The candidate rows of the preset: every discovered model with its four dimensions, configurations, context window and labels. */
-function buildCandidates({ access, quota, declared, registry, models, excluded, lmarena }) {
+function buildCandidates({ access, quota, declared, registry, models, excluded, lmarena, dating = sourceDating() }) {
   const rows = [];
   for (const provider of access) {
     const quotaRow = quota.find((row) => row.providerId === provider.providerId);
@@ -332,7 +423,9 @@ function buildCandidates({ access, quota, declared, registry, models, excluded, 
       const evidenceRows = registry.getEvidence(`${provider.providerId}:${model.modelId}`) ?? [];
       const arena = (lmarena ?? []).filter((entry) => entry.adapterId === provider.providerId && entry.modelId === model.modelId);
       const { configurations, signalsOutsideListedEfforts } = candidateConfigurations({ adapterId: provider.providerId, modelId: model.modelId,
-        efforts: known?.efforts ?? [], rows: evidenceRows, lmarena: arena });
+        efforts: known?.efforts ?? [], rows: evidenceRows, lmarena: arena, dating });
+      // C7: per-source provenance and the candidate's own confidence (the evidence policy on every row, per capability measured).
+      const provenance = sourceProvenance({ adapterId: provider.providerId, modelId: model.modelId, rows: evidenceRows, lmarena: arena, dating });
       const aaRows = evidenceRows.filter((entry) => entry.source === 'artificial-analysis-free');
       const labels = [...new Set([
         ...(configurations.some((entry) => entry.label === 'unmeasured') ? ['unmeasured'] : []),
@@ -345,7 +438,7 @@ function buildCandidates({ access, quota, declared, registry, models, excluded, 
         dimensions: candidateDimensions({ published, discovered: { state: true, sources: [provider.source].filter(Boolean) }, entitled, gates }),
         efforts: { listed: known?.efforts ?? [], defaultEffort: known?.defaultEffort ?? null, source: known?.efforts?.length ? known.source : null },
         contextWindow: { value: known?.contextWindow ?? null, source: known?.contextWindow ? known.source : null, label: known?.contextWindow ? 'declared' : 'unmeasured' },
-        configurations, signalsOutsideListedEfforts, labels
+        configurations, signalsOutsideListedEfforts, labels, provenance, confidence: policyConfidence(evidenceRows, measuredCapabilities(evidenceRows))
       });
     }
   }
@@ -532,7 +625,7 @@ function seatAlternatives({ role, held, evidencePolicy, capabilities, configurat
  */
 export function composeDefaultPreset({ preflight, aaModels = [], capability = null, openRouter = null, officialSnapshots, independentSnapshots,
   userAgents = new Set(), installedAgents = new Map(), cwd = null, standardTeam = shippedStandardTeam(), publishedLifecycle = null, publishedModels = null, lmarenaRows = [],
-  activeHost = null }) {
+  lmarenaFetchedAt = null, activeHost = null }) {
   const nowMs = Date.parse(preflight.observedAt);
   const providers = preflight.providers.filter((provider) => PREFLIGHT_PROVIDERS.includes(provider.providerId));
   const access = providers.map(accessRow);
@@ -626,7 +719,9 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   });
   const launchSummary = summarizeLaunch(recommended, provisional);
   const arena = associateLmarenaRows(lmarenaRows ?? [], catalogs).matched;
-  const candidates = buildCandidates({ access, quota, declared, registry, models: args.models, excluded: built.excluded, lmarena: arena });
+  // C7: one dating rule for every source (the same snapshots the registry ingested; undefined means the shipped defaults there too).
+  const dating = sourceDating({ capability, openRouter, lmarenaFetchedAt, ...(officialSnapshots ? { officialSnapshots } : {}), ...(independentSnapshots ? { independentSnapshots } : {}) });
+  const candidates = buildCandidates({ access, quota, declared, registry, models: args.models, excluded: built.excluded, lmarena: arena, dating });
   const roleView = (role) => withRoleCatalog(roleCatalog, () => {
     const minimum = roleContextMinimum(role);
     return { roleEvidence: roleEvidenceOf(roleCapabilities[role], registry, candidates), aptitude: aptitudeOf(role),
@@ -646,7 +741,11 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   });
   const alternativesOf = (role, held) => withRoleCatalog(roleCatalog, () => seatAlternatives({ role, held: { ...held, substitutions: substitutionsOf.get(role) },
     evidencePolicy, capabilities: roleCapabilities[role], configurationOf, models: args.models }));
-  const seats = officialSeats(built.roles, recommended, provisional, unavailable, { candidates, roleView, configurationOf, alternativesOf });
+  // C7: the seat's per-source provenance, coverage read against the role's required capabilities (every row of the physical model, each
+  // source naming the configurations it measured; the seat's own configuration evidence stays in `configuration`).
+  const provenanceOf = (role, provider, modelId, required) => sourceProvenance({ adapterId: provider, modelId, rows: registry.getEvidence(`${provider}:${modelId}`) ?? [],
+    lmarena: arena.filter((entry) => entry.adapterId === provider && entry.modelId === modelId), dating, required });
+  const seats = officialSeats(built.roles, recommended, provisional, unavailable, { candidates, roleView, configurationOf, alternativesOf, provenanceOf });
   // G3 (T13): the Master section, the same function `team show` renders, over this preset's routable candidates.
   const suggestedMasterOrchestrator = masterOrchestratorSection({ pool: args.models.filter((model) => routableModel(model) === true), eligibility: args.eligibility,
     registry: args.registry, providerCapacity: args.providerCapacity, generationInventory, activeHost, publishedModels });
@@ -700,7 +799,10 @@ export async function readPublishedModels({ homeDir } = {}) {
 
 /** The stored LMArena leaderboard, no refresh: never a fetch (readLmarenaLeaderboard without `refresh`). Unreadable gives no rows. */
 async function readLmarenaCacheOnly({ homeDir }) {
-  try { return (await readLmarenaLeaderboard({ homeDir }))?.rows ?? []; } catch { return []; }
+  try {
+    const stored = await readLmarenaLeaderboard({ homeDir });
+    return { rows: stored?.rows ?? [], fetchedAt: stored?.fetchedAt ?? null };
+  } catch { return { rows: [], fetchedAt: null }; }
 }
 
 /**
@@ -718,10 +820,13 @@ export async function buildDefaultPreset({ service, homeDir, cwd, env = process.
   const models = Array.isArray(snapshot?.models) ? snapshot.models : [];
   const publishedModels = await readPublishedModels({ homeDir });
   const publishedLifecycle = publishedLifecycleIndex(publishedModels);
-  const lmarenaRows = await readLmarena({ homeDir });
+  // An injected reader may return the rows alone (no fetch date) or `{ rows, fetchedAt }` like the cache reader.
+  const lmarena = await readLmarena({ homeDir });
+  const lmarenaRows = Array.isArray(lmarena) ? lmarena : lmarena?.rows ?? [];
+  const lmarenaFetchedAt = Array.isArray(lmarena) ? null : lmarena?.fetchedAt ?? null;
   return composeDefaultPreset({
     preflight, aaModels: models, userAgents, installedAgents, cwd: await describeCwd(cwd), openRouter, officialSnapshots, independentSnapshots, publishedLifecycle,
-    publishedModels, lmarenaRows, activeHost,
+    publishedModels, lmarenaRows, lmarenaFetchedAt, activeHost,
     capability: { source: 'model-intelligence snapshot (cache only)', fetchedAt: snapshot?.fetchedAt ?? null, models: models.length,
       openRouter: { source: 'openrouter benchmarks snapshot (cache only)', status: openRouter?.status ?? 'unknown', fetchedAt: openRouter?.fetchedAt ?? null, rows: openRouter?.rows?.length ?? 0 } }
   });

@@ -1,22 +1,24 @@
 {
+  "status": 200,
+  "intelligence_index_version": 5,
   "data": [
     {
+      "id": "00000000-0000-4000-8000-000000000001",
       "slug": "claude-sonnet-5-5-medium",
       "name": "Claude Sonnet 5.5 (Medium)",
       "release_date": "2026-09-30",
-      "intelligence_index_version": 5,
-      "model_creator": { "slug": "anthropic" },
+      "model_creator": { "id": "00000000-0000-4000-8000-0000000000a1", "name": "Anthropic" },
       "evaluations": {
         "artificial_analysis_intelligence_index": 61.2,
         "artificial_analysis_coding_index": null,
         "artificial_analysis_math_index": null,
         "artificial_analysis_agentic_index": null,
-        "finance_and_accounting": 48.1,
-        "strategy_and_ops": 52.3,
-        "legal": 44.7,
-        "healthcare_and_medical": 50.9,
-        "engineering": 57.4,
-        "economics": 46.2
+        "artificial_analysis_finance_and_accounting_index": 48.1,
+        "artificial_analysis_strategy_and_ops_index": 52.3,
+        "artificial_analysis_legal_index": 44.7,
+        "artificial_analysis_healthcare_and_medical_index": 50.9,
+        "artificial_analysis_engineering_index": 57.4,
+        "artificial_analysis_economics_index": 46.2
       },
       "pricing": {
         "price_1m_input_tokens": 3,
@@ -27,25 +29,25 @@
       "performance": {
         "median_output_tokens_per_second": 80,
         "median_time_to_first_token_seconds": 1.4,
-        "median_time_to_first_answer_token": 9.8,
+        "median_time_to_first_answer_token_seconds": 9.8,
         "median_end_to_end_response_time_seconds": 22.5
       }
     },
     {
+      "id": "00000000-0000-4000-8000-000000000002",
       "slug": "gpt-6-1-sol-xhigh",
       "name": "GPT-6.1 Sol (xhigh)",
       "release_date": "2026-10-14",
-      "intelligence_index_version": 5,
-      "model_creator": { "slug": "openai" },
+      "model_creator": { "id": "00000000-0000-4000-8000-0000000000b2", "name": "OpenAI" },
       "evaluations": {
         "artificial_analysis_intelligence_index": 66.8,
         "artificial_analysis_coding_index": null,
-        "finance_and_accounting": 55.0,
-        "strategy_and_ops": 58.6,
-        "legal": 49.9,
-        "healthcare_and_medical": 53.1,
-        "engineering": 63.0,
-        "economics": 51.4
+        "artificial_analysis_finance_and_accounting_index": 55.0,
+        "artificial_analysis_strategy_and_ops_index": 58.6,
+        "artificial_analysis_legal_index": 49.9,
+        "artificial_analysis_healthcare_and_medical_index": 53.1,
+        "artificial_analysis_engineering_index": 63.0,
+        "artificial_analysis_economics_index": 51.4
       },
       "pricing": {
         "price_1m_input_tokens": 1.25,

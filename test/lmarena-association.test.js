@@ -17,9 +17,11 @@ const catalogs = [
 async function arenaRows() {
   const data = JSON.parse(await readFile(new URL("./fixtures/evidence/lmarena-datasets-server.json", import.meta.url), "utf8"));
   const signals = { agent_capability: "agent_capability", webdev: "webdev", text: "text:coding" };
+  // The fixture keeps the live schemas: agent_capability publishes index_score and session_count, the others rating and vote_count.
   return Object.entries(data).flatMap(([config, doc]) => doc.rows.map(({ row }) => row)
     .filter(row => config !== "text" || row.category === "coding")
-    .map(row => ({ signal: signals[config], config, modelName: row.model_name, rating: row.rating, voteCount: row.vote_count ?? null })));
+    .map(row => ({ signal: signals[config], config, modelName: row.model_name, rating: row.rating ?? row.index_score,
+      voteCount: row.vote_count ?? row.session_count ?? null })));
 }
 
 test("T7: the LMArena resolver is resolveExternalModelName over the catalogs in use; the effort a name carries is kept", async () => {

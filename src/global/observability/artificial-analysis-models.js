@@ -33,19 +33,24 @@ const DEFAULT_TIMEOUT_MS = 8000;
 export const LOCK_STALE_MS = 60_000;
 const LOCK_CLOCK_SKEW_MS = 5000;
 
-// The free fields the parent design (model-intelligence-design L2, D4) saw arrive on the free tier, by row field. The
-// exact upstream key names were not re-sampled for this reader: each field lists the placements it accepts, first finite
-// value wins, so a key correction after a live refresh changes this table only. A field none of them carries stays null.
+// The free fields the parent design (model-intelligence-design L2, D4) saw arrive on the free tier, by row field. Each
+// field lists the placements it accepts, first usable value wins; the first placement is the live key of the 2026-11-26
+// refresh (official-team-readiness L11: evaluations.artificial_analysis_<domain>_index,
+// median_time_to_first_answer_token_seconds), the others are the earlier tolerant alternates. A field none of them carries
+// stays null. intelligence_index_version is also read from the payload top level (pageField), where the live free
+// endpoint puts it; a row-level value wins.
 const DOMAIN_INDEX_KEYS = Object.freeze({
   financeAndAccounting: "finance_and_accounting", strategyAndOps: "strategy_and_ops", legal: "legal",
   healthcareAndMedical: "healthcare_and_medical", engineering: "engineering", economics: "economics"
 });
-const domainPaths = key => [["evaluations", key], ["evaluations", `${key}_index`], ["evaluations", "domain_indices", key], ["domain_indices", key]];
+const domainPaths = key => [["evaluations", `artificial_analysis_${key}_index`], ["evaluations", key], ["evaluations", `${key}_index`],
+  ["evaluations", "domain_indices", key], ["domain_indices", key]];
 export const AA_FREE_FIELD_PATHS = Object.freeze({
   releaseDate: [["release_date"]],
   intelligenceIndexVersion: [["intelligence_index_version"], ["evaluations", "intelligence_index_version"]],
   ttftSeconds: [["performance", "median_time_to_first_token_seconds"], ["median_time_to_first_token_seconds"]],
-  timeToFirstAnswerTokenSeconds: [["performance", "median_time_to_first_answer_token"], ["median_time_to_first_answer_token"]],
+  timeToFirstAnswerTokenSeconds: [["performance", "median_time_to_first_answer_token_seconds"], ["median_time_to_first_answer_token_seconds"],
+    ["performance", "median_time_to_first_answer_token"], ["median_time_to_first_answer_token"]],
   priceCacheHitPerMTok: [["pricing", "price_1m_cache_hit_tokens"], ["pricing", "price_1m_cached_input_tokens"]],
   priceCacheWritePerMTok: [["pricing", "price_1m_cache_write_tokens"]],
   ...Object.fromEntries(Object.entries(DOMAIN_INDEX_KEYS).map(([field, key]) => [field, domainPaths(key)]))
@@ -60,10 +65,21 @@ const isText = value => typeof value === "string" && value.length > 0;
 const isFiniteNumber = value => typeof value === "number" && Number.isFinite(value);
 const isVersion = value => isFiniteNumber(value) || isText(value);
 
-function freeFields(entry) {
+// Payload-level fields of the page a row came with (rows are the raw payload objects): row -> { intelligenceIndexVersion }.
+// Never carried from one page to another.
+function pageFieldsOf(payload) {
+  const version = payload?.intelligence_index_version;
+  return { intelligenceIndexVersion: isVersion(version) ? version : null };
+}
+
+// The live free payload's model_creator carries id and name but no slug. `creator` stays the published slug or null (never
+// derived from the name); `creatorName` keeps the published name as it is, so the creator stays visible without a guess.
+const creatorNameOf = creator => (typeof creator?.name === "string" && creator.name.trim() ? creator.name.trim().slice(0, 120) : null);
+
+function freeFields(entry, page) {
   return {
     releaseDate: firstOf(entry, "releaseDate", isText),
-    intelligenceIndexVersion: firstOf(entry, "intelligenceIndexVersion", isVersion),
+    intelligenceIndexVersion: firstOf(entry, "intelligenceIndexVersion", isVersion) ?? page?.intelligenceIndexVersion ?? null,
     domainIndices: Object.fromEntries(Object.keys(DOMAIN_INDEX_KEYS).map(field => [field, firstOf(entry, field, isFiniteNumber)])),
     ttftSeconds: finiteCost(firstOf(entry, "ttftSeconds", isFiniteNumber)),
     timeToFirstAnswerTokenSeconds: finiteCost(firstOf(entry, "timeToFirstAnswerTokenSeconds", isFiniteNumber)),
@@ -73,7 +89,7 @@ function freeFields(entry) {
   };
 }
 
-function normalizeModel(entry) {
+function normalizeModel(entry, pageOf = null) {
   const evaluations = entry.evaluations ?? {};
   return {
     slug: entry.slug,
@@ -82,6 +98,7 @@ function normalizeModel(entry) {
     rawSlug: entry.slug,
     name: entry.name,
     creator: entry.model_creator?.slug ?? null,
+    creatorName: creatorNameOf(entry.model_creator),
     intelligenceIndex: evaluations.artificial_analysis_intelligence_index ?? null,
     codingIndex: evaluations.artificial_analysis_coding_index ?? null,
     mathIndex: evaluations.artificial_analysis_math_index ?? null,
@@ -117,7 +134,7 @@ function normalizeModel(entry) {
     outputTokensPerSecond: finiteCost(entry.performance?.median_output_tokens_per_second)
       ?? finiteCost(entry.performance_v3?.mean_output_tokens_per_second)
       ?? null,
-    ...freeFields(entry)
+    ...freeFields(entry, pageOf?.get(entry) ?? null)
   };
 }
 
@@ -248,7 +265,7 @@ const bareSlug = slug => String(slug ?? "").replace(/-(?:low|medium|high|xhigh)$
 // Kairo cannot set effort: prefer bare, then medium, then lower median cost.
 // Unknown costs sort last; lexical slug breaks equal-cost ties independently
 // of response/page order. This is a representative measurement, not a blend.
-function mergeDocumented(models, entries) {
+function mergeDocumented(models, entries, pageOf = null) {
   const groups = new Map();
   for (const entry of entries) {
     if (typeof entry.slug !== "string" || !entry.slug) continue;
@@ -267,7 +284,7 @@ function mergeDocumented(models, entries) {
     const selected = ordered.find(entry => entry.slug === bare)
       ?? ordered.find(entry => entry.slug === bare + "-medium")
       ?? (priced.length ? priced[Math.floor((priced.length - 1) / 2)] : ordered[0]);
-    const normalized = normalizeModel(selected);
+    const normalized = normalizeModel(selected, pageOf);
     const legacy = bySlug.get(bare);
     bySlug.set(bare, {
       ...(legacy ?? { ...normalized, slug: bare }),
@@ -328,10 +345,13 @@ async function readSnapshot({
     if (!Array.isArray(payload?.data)) throw new Error("invalid artificial analysis data");
     return payload;
   };
+  const pageOf = new WeakMap();
   const documented = async () => {
     const entries = [];
     for (let page = 1; ; page++) {
       const payload = await request(page === 1 ? DOCUMENTED_URL : `${DOCUMENTED_URL}?page=${page}`);
+      const fields = pageFieldsOf(payload);
+      for (const row of payload.data) if (row && typeof row === "object") pageOf.set(row, fields);
       entries.push(...payload.data);
       const pagination = payload.pagination;
       if (!pagination) {
@@ -349,7 +369,7 @@ async function readSnapshot({
     // Each documented page once per refresh. No retries: preserve the free tier's
     // limited daily request budget.
     const entries = await documented();
-    const models = redact(mergeDocumented(entries.map(normalizeModel), entries), apiKey);
+    const models = redact(mergeDocumented(entries.map(entry => normalizeModel(entry, pageOf)), entries, pageOf), apiKey);
     const fetchedAt = new Date().toISOString();
     await writeCache(homeDir, { fetchedAt, models }, deps).catch(() => {});
     return { status: "live", source: SOURCE, fetchedAt, age: "<1h", models, error: null };

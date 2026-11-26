@@ -800,6 +800,31 @@ without a declared window); `labels` add `unmeasured`, `context_window_unmeasure
 `coding_index_not_provided` and `no_artificial_analysis_row`. LMArena ratings appear as
 signals with `weight: null` (D2).
 
+Evidence, confidence and limitations (C7). Every signal of a configuration carries its
+own provenance: `measures` (the source's declared measurement text for that metric, or
+`not described: ...` when the source declares none; never invented), `fetchedAt`,
+`dateBasis`, `asOf` when the row carries its own date, and `coverage` (the capability the
+signal measures, `[]` when none). `dateBasis` says what `fetchedAt` means: `fetched`
+(Kairo fetched the source at `fetchedAt`: the Artificial Analysis, OpenRouter and LMArena
+caches), `retrieved` (a shipped independent snapshot records the date its curator
+retrieved it) or `vendor_published` (a shipped vendor snapshot records only the vendor's
+publication date, so `fetchedAt` is `null` and `asOf` names that date); `unknown`
+otherwise. Each candidate adds `provenance`, one row per evidence source of the model:
+`source`, `authority`, `measures` (per metric the source supplied), `fetchedAt`,
+`dateBasis`, `asOf`, `configurations` (the configuration keys its rows measured, with
+`variantsNotAnEffort` when a row names a variant that is not an effort), `coverage`
+(`{capabilities}`, the capabilities the source measures) and `confidence`; and
+`confidence`, the candidate's own confidence over all of its rows. Each seated `seats`
+row adds `provenance` with the same per-source rows, read against the role:
+`coverage` is `{required, covered, missing}` (the role's required capabilities, those the
+source measures and those it does not) and `configurations` lists the configurations each
+source measured (the seat's own configuration evidence stays in `configuration`).
+Confidence comes from the existing evidence policy (the same policy as the physical tier)
+read on each source's rows alone, with no new formula: `{status: "rated", byCapability,
+basis}` with one level per capability it covers, or `{status: "unrated", byCapability: {},
+reason}` when the policy rates nothing (a source that measures no capability a role uses,
+or LMArena, which stays at `weight: null`).
+
 Each `seats` row adds `roleEvidence` (`status: "evidence_insufficient"` with the
 `unmeasuredCapabilities` when no signal of any candidate measures a required capability
 of the role, else `measured`), `aptitude` (`label: "no_owned_aptitude"` for a role
@@ -1138,13 +1163,19 @@ re-evaluation notice. The approved team and the routing inputs are never modifie
 discovered model is never promoted, and a failed catalog refresh never fails or alters
 the routing refresh (the result then carries `catalogRefresh` with `state: "failed"` and a
 reason code). The documented source also takes the Anthropic published model pages
-(models overview and model deprecations, located through the `llms.txt` page index) once
+(models overview and model deprecations, located through the `llms.txt` page index by their
+page identity: the link title "Models overview" / "Model deprecations", else the path shape
+`.../models/overview.md` / `.../model-deprecations.md` when exactly one URL has it; only the
+index's own origin, and a redirect is followed only to that origin) once
 an explicit published refresh has stored them in `~/.harness/catalog/claude/published-docs.json`;
 that refresh is the only step that fetches them and `team catalog --refresh` runs it, so
 `team route --refresh`, `team preflight --refresh` and `team catalog` without `--refresh`
 read the stored file only. Published ids become documented entries (listed, not launchable without access
-evidence); the snapshot keeps their context window, max output, effort levels, default
-effort, lifecycle state (`active`, `legacy`, `deprecated`, `retired`), retirement date and
+evidence); the snapshot keeps their context window, max output, effort levels (only when the
+overview has an effort-levels row; the live page of 2026-11-26 has only "Default effort", so
+no effort list is declared), default effort, lifecycle state (`active`, `legacy`,
+`deprecated`, `retired`), retirement date (a "Not sooner than ..." floor is not a date and
+reads `null`) and
 replacement as entry `capabilities` (figures as decimal strings). A static-list id that only
 the deprecations page names gets its lifecycle, never a new entry. A page whose tables lost
 the expected labels adds nothing (reason `published_layout_changed`) and the static list
@@ -1186,7 +1217,7 @@ codes such as `alias_requested`, `account_unbound`, `identity_unconfirmed`,
 `--json` also emits `providerModels` and `externalEvidence`, read from stored evidence
 only. `providerModels.claude` lists every documented or observed Claude model and
 `providerModels.codex` (`status`, `source`, `savedAt`, `models`; `status: "unavailable"` with
-a `reason` when no Codex model list is stored: run `team preflight --refresh`) lists the
+a `reason` when no Codex model list is stored: run `team catalog --refresh` or `team preflight --refresh`) lists the
 Codex models of the stored account catalog (`model/list`). Each model carries `provider`,
 `id`, `displayName`, `sources` (the evidence sources that list it, for example
 `anthropic-docs`, `documented`, `codex app-server model/list`), `efforts` (the model's own
@@ -1209,14 +1240,33 @@ counts and the unmatched names.
 network of this command: it fetches the Anthropic published pages and LMArena
 (`lmarena-ai/leaderboard-dataset`, CC BY 4.0) and reads Artificial Analysis free through
 its refreshing reader (its key, 6-hour freshness and 1-hour failure pause apply; each
-source keeps its own cache), then records the catalog snapshot through the same catalog
-step `team route --refresh` uses, and prints the report. `--json` adds `publishedRefresh`
-(`anthropicDocs` with `status`, `fetchedAt`, `entries`, `reason`; `artificialAnalysis` and
-`lmarena` with `status`, `fetchedAt`, a count and `error`; `catalog` with the catalog step's
-`state`). A source that fails is reported with its status and the others still run. It
-needs no project, never spawns `claude` or `codex`, never probes entitlement or aptitude,
-and never edits a team, strategy or approval. `--refresh` and `--ack` cannot be combined
-(exit 1).
+source keeps its own cache). It also refreshes the Codex account model list: it starts
+`codex app-server` and sends only the JSON-RPC `initialize` and `model/list` requests
+(following `nextCursor`), and stores the list in the same last-good store `team preflight
+--refresh` writes; a failed read keeps the last good list (at most a day old), reported as
+`cached`. Then it records the catalog snapshot through the same catalog step `team route
+--refresh` uses, and prints the report. `--json` adds `publishedRefresh` (`anthropicDocs`
+with `status`, `fetchedAt`, `entries`, `reason`; `artificialAnalysis` and `lmarena` with
+`status`, `fetchedAt`, a count and `error`; `codexModels` with `status` (`measured`,
+`cached`, `unknown`), `source`, `models` (a count), `cachedAt` and `error`; `catalog` with the
+catalog step's `state`); text output adds a `Codex model/list:` line. A source that fails is
+reported with its status and the others still run. It needs no project, never spawns
+`claude`, never runs `codex exec`, never reads usage, rate limits or auth (those stay in
+`team preflight --refresh`, which is unchanged), never probes entitlement or aptitude, and
+never edits a team, strategy or approval. `--refresh` and `--ack` cannot be combined (exit
+1).
+
+The readers keep the published fields as the sources name them in their live shape of
+2026-11-26. Artificial Analysis free: the domain indices come from
+`evaluations.artificial_analysis_<domain>_index` (earlier placements are still read),
+`intelligence_index_version` from the payload top level (a row-level value wins), the time
+to first answer token from `median_time_to_first_answer_token_seconds`, and a
+`model_creator` without `slug` keeps `creator: null` and its published name in
+`creatorName` (no creator is derived). LMArena: the `agent_capability` config publishes
+`index_score`, `index_score_lower`, `index_score_upper` and `session_count`; `webdev` and
+`text` publish `rating`, `rating_lower`, `rating_upper` and `vote_count`. Both are read into
+the same row fields, each row names the columns it came from (`scoreField`, `countField`),
+and `provenance.coverage` counts them per signal; LMArena still carries no numeric weight.
 
 `team catalog --ack` acknowledges the pending re-evaluation notice by its digest: it
 appends one ack line to the change log (`changes.jsonl`, append-only) and removes the

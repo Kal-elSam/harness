@@ -2,7 +2,7 @@
 // the published sources (Anthropic docs, Artificial Analysis free, LMArena) and records the catalog snapshot through the
 // existing catalog refresh; `kairo team catalog --json` shows, per Claude and Codex model, its sources, efforts, default
 // effort, context window and lifecycle, and the external evidence names with their association (unmatched ones kept).
-// Offline: scratch home, fixture fetch, injected readers; no claude or codex process.
+// Offline: scratch home, fixture fetch, injected readers (the Codex model/list reader included); no claude or codex process.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -48,9 +48,16 @@ async function scratch(t) {
   return home;
 }
 
-/** A real account-scope service whose only network is the recorded fixture fetch; AA is an injected reader that stores its rows. */
-async function refreshWorld(t) {
+/**
+ * A real account-scope service whose only network is the recorded fixture fetch; AA is an injected reader that stores its rows.
+ * The Codex model/list reader is injected (`codexList`: its answer; default: the account rows of a model/list read) and every
+ * account probe the preflight uses (Codex and Claude usage, Claude auth) is a recording stub that must stay unused.
+ */
+async function refreshWorld(t, { codexList = { status: 'measured', source: 'codex app-server model/list', models: CODEX_ROWS, error: null } } = {}) {
   const home = await scratch(t);
+  const codexCalls = [];
+  const probes = [];
+  const probe = name => async () => { probes.push(name); throw new Error(`${name} must not run on a catalog refresh`); };
   const docs = docsFetch();
   const arena = await lmarenaFetch();
   const urls = [];
@@ -66,8 +73,10 @@ async function refreshWorld(t) {
       const doc = { fetchedAt: new Date().toISOString(), models: AA_ROWS };
       await writeFile(harnessHomePaths(home).modelIntelligencePath, JSON.stringify(doc));
       return { status: 'live', fetchedAt: doc.fetchedAt, models: AA_ROWS, error: null };
-    } });
-  return { home, urls, aaCalls, deps: { homeDir: home, getService: async () => service } };
+    },
+    readCodexModels: async (args) => { codexCalls.push(args); return codexList; },
+    readCodexUsage: probe('readCodexUsage'), readClaudeUsage: probe('readClaudeUsage'), verifyClaudeSubscriptionAuth: probe('verifyClaudeSubscriptionAuth') });
+  return { home, urls, aaCalls, codexCalls, probes, deps: { homeDir: home, getService: async () => service } };
 }
 
 const catalogJson = async (options, deps) => {
@@ -110,6 +119,34 @@ test('C1: team catalog --refresh fetches the published sources once and records 
   assert.ok(out.models.some(m => m.id === 'claude-haiku-5-5'));
 });
 
+test('C10: team catalog --refresh refreshes the Codex model/list (reader only) into the last-good store; no usage, auth or Claude probe', async t => {
+  const fresh = [{ id: 'gpt-7-nova', displayName: 'GPT-7 Nova', isDefault: true, hidden: false, supportedReasoningEfforts: ['low', 'medium', 'high'], contextWindow: 600000 }];
+  const w = await refreshWorld(t, { codexList: { status: 'measured', source: 'codex app-server model/list', models: fresh, error: null } });
+  const { out } = await catalogJson({ refresh: true }, w.deps);
+  assert.equal(w.codexCalls.length, 1, 'model/list was read once');
+  assert.deepEqual(w.probes, [], 'no usage, auth or entitlement probe ran');
+  assert.deepEqual(out.publishedRefresh.codexModels, { status: 'measured', source: 'codex app-server model/list', models: 1, cachedAt: null, error: null });
+  const saved = JSON.parse(await readFile(harnessHomePaths(w.home).codexModelsLastGoodPath, 'utf8'));
+  assert.deepEqual(saved.models, fresh, 'the last-good store holds the fresh list');
+  const nova = out.providerModels.codex.models.find(m => m.id === 'gpt-7-nova');
+  assert.deepEqual([nova.sources, nova.efforts, nova.contextWindow], [['codex app-server model/list'], ['low', 'medium', 'high'], 600000]);
+});
+
+test('C10: a failed Codex model/list read on team catalog --refresh keeps the last good list and reports it as cached', async t => {
+  const w = await refreshWorld(t, { codexList: { status: 'unknown', source: 'codex app-server model/list', models: [], error: 'codex app-server timeout' } });
+  const { out } = await catalogJson({ refresh: true }, w.deps);
+  assert.equal(out.publishedRefresh.codexModels.status, 'cached');
+  assert.equal(out.publishedRefresh.codexModels.error, 'codex app-server timeout');
+  assert.equal(out.publishedRefresh.codexModels.models, CODEX_ROWS.length);
+  assert.deepEqual(JSON.parse(await readFile(harnessHomePaths(w.home).codexModelsLastGoodPath, 'utf8')).models, CODEX_ROWS, 'the last good list is untouched');
+  assert.deepEqual(out.providerModels.codex.models.map(m => m.id), CODEX_ROWS.map(row => row.id));
+  assert.deepEqual(w.probes, []);
+  // The text report names the Codex step.
+  const lines = [];
+  await runTeamCatalogCli({ refresh: true }, { ...w.deps, log: line => lines.push(line) });
+  assert.match(lines.join('\n'), /Codex model\/list: cached, 3 models \(codex app-server timeout\)/);
+});
+
 test('C1, C3: team catalog --json shows sources, efforts, default effort, context window and lifecycle per Claude model', async t => {
   const w = await refreshWorld(t);
   await catalogJson({ refresh: true }, w.deps);
@@ -146,7 +183,7 @@ test('C3: without a stored Codex catalog the Codex section says so instead of in
   t.after(() => rm(home, { recursive: true, force: true }));
   const { out } = await catalogJson({}, { homeDir: home });
   assert.deepEqual(out.providerModels.codex, { status: 'unavailable', source: 'codex app-server model/list (last good)', savedAt: null, models: [],
-    reason: 'no stored Codex model list; run kairo team preflight --refresh' });
+    reason: 'no stored Codex model list; run kairo team catalog --refresh' });
   assert.ok(out.providerModels.claude.length > 0, 'the documented Claude list is still shown');
   assert.ok(out.providerModels.claude.every(m => m.effortSource === 'provider_fallback' && m.efforts === null), 'no published efforts were stored');
 });

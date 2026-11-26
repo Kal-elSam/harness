@@ -74,6 +74,50 @@ test("T4: a refresh reads agent_capability, webdev and only the coding category 
   assert.equal(stored.attribution.license, "CC-BY-4.0");
 });
 
+// Live-data corrections (L11): the live agent_capability config publishes index_score, index_score_lower, index_score_upper and
+// session_count instead of rating and vote_count; webdev and text keep rating and vote_count.
+test("live shape: agent_capability rows with index_score and session_count are kept, each row naming the measure it uses", async (t) => {
+  const homeDir = await scratchHome(t);
+  const server = await fakeDatasetsServer();
+  const result = await readLmarenaLeaderboard({ homeDir, refresh: true, fetchImpl: server.fetchImpl });
+  assert.equal(result.status, "live", result.error);
+  const agent = result.rows.filter(row => row.signal === "agent_capability");
+  assert.equal(agent.length, 3, "no agent_capability row is dropped");
+  assert.deepEqual(agent.map(row => [row.modelName, row.rating, row.voteCount, row.scoreField, row.countField]), [
+    ["Claude Opus 5.5 (Max)", 1412.3, 5321, "index_score", "session_count"],
+    ["GPT-6.1 Sol (Medium)", 1398.7, 4875, "index_score", "session_count"],
+    ["open-model-x", 1301.0, 2100, "index_score", "session_count"]
+  ]);
+  assert.deepEqual([agent[0].ratingLower, agent[0].ratingUpper], [1401.2, 1423.9]);
+  for (const row of result.rows.filter(entry => entry.signal !== "agent_capability")) {
+    assert.deepEqual([row.scoreField, row.countField], ["rating", "vote_count"], row.modelName);
+  }
+  // Provenance names the measures per signal, and LMArena keeps no numeric weight (D2).
+  assert.deepEqual(result.provenance.coverage.agent_capability, { rows: 3, scoreFields: { index_score: 3 }, countFields: { session_count: 3 } });
+  assert.deepEqual(result.provenance.coverage.webdev, { rows: 2, scoreFields: { rating: 2 }, countFields: { vote_count: 2 } });
+  assert.match(result.provenance.measures.agent_capability, /index_score/);
+  assert.equal(result.provenance.weight, null);
+});
+
+test("live shape: a row with rating and vote_count in agent_capability still reads; a row with neither score is dropped", async (t) => {
+  const homeDir = await scratchHome(t);
+  const rows = [
+    { row: { model_name: "old-schema", rating: 1200, vote_count: 10, category: "overall" } },
+    { row: { model_name: "no-score", session_count: 10, category: "overall" } },
+    { row: { model_name: "score-no-count", index_score: 50, category: "overall" } }
+  ];
+  const fetchImpl = async (url) => {
+    const config = new URL(url).searchParams.get("config");
+    const payload = config === "agent_capability" ? { rows, num_rows_total: rows.length } : { rows: [], num_rows_total: 0 };
+    return { ok: true, status: 200, json: async () => payload };
+  };
+  const result = await readLmarenaLeaderboard({ homeDir, refresh: true, fetchImpl });
+  assert.deepEqual(result.rows.map(row => [row.modelName, row.rating, row.voteCount, row.scoreField, row.countField]), [
+    ["old-schema", 1200, 10, "rating", "vote_count"],
+    ["score-no-count", 50, null, "index_score", null]
+  ]);
+});
+
 test("T4: the same cache freshness and failure pause as Artificial Analysis", async (t) => {
   assert.equal(LMARENA_SNAPSHOT_FRESH_MS, SNAPSHOT_FRESH_MS);
   assert.equal(LMARENA_FAILED_ATTEMPT_PAUSE_MS, FAILED_ATTEMPT_PAUSE_MS);

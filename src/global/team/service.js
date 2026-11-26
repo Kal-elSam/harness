@@ -1851,9 +1851,12 @@ export function createConversationService(deps = {}) {
      * `kairo team catalog --refresh`: the explicit refresh of the published model sources, the only path that reads them
      * from the network. The Anthropic published pages and LMArena are fetched (each reader keeps its own cache, freshness
      * and failure pause), Artificial Analysis free is read through its refreshing reader (its key, freshness and failure
-     * gates apply), and the catalog snapshot is recorded through the shared catalog step with the stored pages. Account
-     * scope: no project, no team, no strategy, no routing cache. Never spawns claude or codex, never probes entitlement
-     * or aptitude, never approves anything. A source that fails is reported with its status; the others still run.
+     * gates apply), and the catalog snapshot is recorded through the shared catalog step with the stored pages. The Codex
+     * account model list is refreshed too, through the same model/list reader and last-good store the preflight uses
+     * (`codex app-server`, JSON-RPC `initialize` and `model/list` only; a failed read keeps the last good list, marked
+     * cached). Account scope: no project, no team, no strategy, no routing cache. Never spawns claude, never runs codex
+     * exec, never reads usage, rate limits or auth, never probes entitlement or aptitude, never approves anything. A source
+     * that fails is reported with its status; the others still run.
      */
     async refreshPublishedSources() {
       const fetchImpl = deps.fetchImpl;
@@ -1863,6 +1866,14 @@ export function createConversationService(deps = {}) {
       readArtificialAnalysisModelsCached.invalidate();
       const aa = await settle(() => readArtificialAnalysisModelsImpl({ homeDir, ...withFetch, ...(deps.env ? { env: deps.env } : {}) }));
       const arena = await settle(() => (deps.readLmarenaLeaderboard ?? readLmarenaLeaderboard)({ homeDir, refresh: true, ...withFetch }));
+      // The Codex model/list refresh: model/list only (readCodexModels), never the usage or auth readers of the preflight.
+      let codexModels = { status: 'skipped', source: 'codex app-server model/list', models: [], error: 'model intelligence probes are disabled' };
+      if (enableProviderProbes) {
+        readCodexModelsCached.invalidate();
+        // The last-good writer does not create the harness home (see preflight): the refresh may create its own store.
+        await mkdir(dirname(harnessHomePaths(homeDir).codexModelsLastGoodPath), { recursive: true }).catch(() => {});
+        codexModels = await settle(() => readCodexModelsCached('global', {}));
+      }
       // The catalog step needs the Claude access map, resolved from the stored entitlement cache exactly as the preflight does.
       const nowMs = now();
       const catalogIds = (readClaudeModelsImpl().models ?? []).map(model => model.id).filter(Boolean);
@@ -1878,6 +1889,8 @@ export function createConversationService(deps = {}) {
           error: aa?.error ?? null },
         lmarena: { status: arena?.status ?? 'unknown', fetchedAt: arena?.fetchedAt ?? null, rows: Array.isArray(arena?.rows) ? arena.rows.length : 0,
           error: arena?.error ?? null },
+        codexModels: { status: codexModels?.status ?? 'unknown', source: codexModels?.source ?? 'codex app-server model/list',
+          models: Array.isArray(codexModels?.models) ? codexModels.models.length : 0, cachedAt: codexModels?.cachedAt ?? null, error: codexModels?.error ?? null },
         catalog: catalog ?? { state: 'complete', changed: false }
       };
     },

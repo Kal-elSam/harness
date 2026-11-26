@@ -17,6 +17,18 @@ import { EXTERNAL_NAME_SOURCES, resolveExternalModelName } from "./aa-identity.j
 const AA_SOURCE_ID = "artificial-analysis-free";
 export const LMARENA_SOURCE_ID = "lmarena";
 
+// C7: the per-benchmark fields the AA reader keeps (AA_METRICS below) that AA_FIELD_MEASURES does not describe. Each names the
+// benchmark Artificial Analysis reports under that field, on its own 0-1 scale (AA_METRIC_SCALE). A declaration only: no weight.
+// Kept apart from the AA record's `measures`, which stays the reader's own provenance table (AA_FIELD_MEASURES); measuresOf reads
+// it only for a metric that table does not describe.
+const aaBenchmark = (benchmark) => Object.freeze({ kind: "benchmark", measures: `${benchmark} score as Artificial Analysis reports it (0-1 fraction)` });
+const AA_BENCHMARK_MEASURES = Object.freeze({
+  gpqa: aaBenchmark("GPQA Diamond"), hle: aaBenchmark("Humanity's Last Exam"), sciCode: aaBenchmark("SciCode"), mmluPro: aaBenchmark("MMLU-Pro"),
+  liveCodeBench: aaBenchmark("LiveCodeBench"), ifBench: aaBenchmark("IFBench (instruction following)"), terminalBenchHard: aaBenchmark("Terminal-Bench Hard"),
+  terminalBenchV2: aaBenchmark("Terminal-Bench 2"), terminalBenchV4: aaBenchmark("Terminal-Bench 4"), tau2: aaBenchmark("tau2-bench"),
+  tauBanking: aaBenchmark("tau-bench banking")
+});
+
 // Every evidence source Kairo reads, with its authority and what it measures (provenance record, model-intelligence-design
 // Evidence 1). A declaration only: it adds no weight and changes no ranking. `ingest` names the function that feeds the
 // registry; the source ids are the `source` values those functions write. Terminal-Bench and the vendor snapshots keep
@@ -47,6 +59,27 @@ export const EVIDENCE_SOURCES = Object.freeze([
   Object.freeze({ id: "kairo-telemetry", authority: "operational", ingest: "ingestKairoTelemetryEvidence (kairo-telemetry-source.js)",
     measures: Object.freeze({ "*": "observed success, duration, total tokens and cost of real Kairo runs (operational, not a benchmark)" }) })
 ]);
+
+/** The EVIDENCE_SOURCES record of one evidence row `source` (an OpenRouter relay is `openrouter-benchmarks:<origin>`), or null. */
+export function evidenceSourceRecord(source) {
+  const id = String(source ?? "");
+  return EVIDENCE_SOURCES.find((entry) => entry.id === id || id.startsWith(`${entry.id}:`)) ?? null;
+}
+
+/**
+ * What one metric of one source measures, from the declarations above (C7): the metric's own text, the source's `*` text, or
+ * null when the source declares nothing for it (never invented). An AA domain index row (`domainIndex:<field>`) reads its field;
+ * an LMArena metric (`lmarena:<signal>`) reads its signal.
+ */
+export function measuresOf(source, metric) {
+  const record = evidenceSourceRecord(source);
+  if (!record) return null;
+  const name = String(metric ?? "");
+  const key = name.startsWith("domainIndex:") ? name.slice("domainIndex:".length) : name.startsWith("lmarena:") ? name.slice("lmarena:".length) : name;
+  const declared = record.measures?.[key] ?? (record.id === AA_SOURCE_ID ? AA_BENCHMARK_MEASURES[key] : null) ?? record.measures?.["*"] ?? null;
+  const text = typeof declared === "string" ? declared : declared?.measures ?? null;
+  return typeof text === "string" && text ? text : null;
+}
 
 // One evidence entry per real, non-null field AA reports — never a
 // fabricated zero for a metric AA doesn't have for that model. The
