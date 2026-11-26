@@ -5,7 +5,7 @@
 //   Composition Fingerprint  the models and configurations seated at one moment (recomputed on every read)
 // A composition change inside the approved scope (quota, effort within the authorized list, a pre-authorized alternative, a benchmark
 // update alone) keeps the approval valid; a material change outside it (a model outside the authorized set, a new provider, a changed
-// role responsibility, safety constraint or composition policy) makes it stale.
+// role responsibility, safety constraint or composition policy, or a changed declared limit of an authorized model) makes it stale.
 //
 // The approved scope records the seven dimensions of S14 point 4:
 //   policy        the composition policy version and the per-role ranking policy (tier, metric weights) the shared selector uses
@@ -39,7 +39,7 @@ export const OFFICIAL_COMPOSITION_POLICY_VERSION = 'kairo.official-composition-p
 export const APPROVAL_STATE = Object.freeze({ NONE: 'none', VALID: 'valid', STALE: 'stale', INVALID: 'invalid' });
 /** The D-OD1 events that make an approval stale, in report order. */
 export const STALE_EVENTS = Object.freeze(['composition_policy_changed', 'safety_constraint_changed', 'role_responsibility_changed', 'new_provider',
-  'model_outside_authorized_set', 'effort_outside_authorized_limits']);
+  'model_outside_authorized_set', 'effort_outside_authorized_limits', 'declared_limits_changed']);
 export const APPROVAL_GRANTS = Object.freeze({ launch: false, write: false, delivery: false, projectStrategy: false });
 
 function stableStringify(value) {
@@ -179,9 +179,43 @@ export async function readOfficialTeamApproval(homeDir) {
   return { state: 'present', record };
 }
 
+const listOf = (efforts) => (efforts?.length ? efforts.join(', ') : 'none');
+const windowOf = (value) => (value ?? 'undeclared');
+
 /**
- * The approval state against the composition read now (D-OD1). Only the seated configurations are checked against the approved scope:
- * quota, efforts within the authorized list, a pre-authorized alternative and benchmark updates never make it stale by themselves.
+ * The `declared_limits_changed` events: an authorized model whose provider sources now declare other limits (effort list or context
+ * window) than at approval. Only models the composition still lists as candidates are compared: a model no longer offered declares
+ * nothing now, and a seat on it is already checked by the seat rules. A record approved before the `declared` dimension has nothing to
+ * compare and raises none.
+ */
+function declaredLimitEvents(approvedDeclared, preset) {
+  if (!approvedDeclared || typeof approvedDeclared !== 'object') return [];
+  const events = [];
+  for (const physicalKey of Object.keys(approvedDeclared).sort()) {
+    const [provider, ...rest] = physicalKey.split('::');
+    const modelId = rest.join('::');
+    if (!candidateOf(preset ?? {}, provider, modelId)) continue;
+    const approvedLimits = approvedDeclared[physicalKey] ?? {};
+    const current = declaredLimitsFor(preset, provider, modelId);
+    const changes = {};
+    const details = [];
+    if (stableStringify(approvedLimits.efforts ?? []) !== stableStringify(current.efforts)) {
+      changes.efforts = { approved: [...(approvedLimits.efforts ?? [])], current: current.efforts };
+      details.push(`declared efforts ${listOf(approvedLimits.efforts)} changed to ${listOf(current.efforts)}`);
+    }
+    if ((approvedLimits.contextWindow ?? null) !== current.contextWindow) {
+      changes.contextWindow = { approved: approvedLimits.contextWindow ?? null, current: current.contextWindow };
+      details.push(`declared context window ${windowOf(approvedLimits.contextWindow)} changed to ${windowOf(current.contextWindow)}`);
+    }
+    if (details.length) events.push({ event: 'declared_limits_changed', physicalKey, changes, detail: `${physicalKey}: ${details.join('; ')}` });
+  }
+  return events;
+}
+
+/**
+ * The approval state against the composition read now (D-OD1). The seated configurations are checked against the approved scope and the
+ * declared limits of every authorized model against the approved ones: quota, efforts within the authorized list, a pre-authorized
+ * alternative and benchmark updates never make it stale by themselves; a changed declared effort list or context window does.
  */
 export function evaluateOfficialApproval(stored, preset) {
   const compositionFingerprint = compositionFingerprintOf(preset);
@@ -222,6 +256,7 @@ export function evaluateOfficialApproval(stored, preset) {
       events.push({ event: 'effort_outside_authorized_limits', role: seat.role, physicalKey, effort, detail: `${effort} is outside the authorized efforts ${levels.join(', ') || 'none'}` });
     }
   }
+  events.push(...declaredLimitEvents(approved.declared, preset));
   events.sort((a, b) => STALE_EVENTS.indexOf(a.event) - STALE_EVENTS.indexOf(b.event));
   return {
     state: events.length ? APPROVAL_STATE.STALE : APPROVAL_STATE.VALID, version: record.version, approvedAt: record.approvedAt ?? null,

@@ -1069,7 +1069,8 @@ dimensions, plus the declared limits behind the authorized efforts:
 - `declared`: per authorized model, the limits its provider sources declare: `efforts`
   (the declared list, empty when none is declared) and `contextWindow` (null when
   undeclared). A published undated alias declares what its dated snapshot declares. A
-  change of a declared limit changes the Approval Fingerprint; an effort chosen within the
+  change of a declared limit changes the Approval Fingerprint and makes an existing
+  approval stale (`declared_limits_changed`, below); an effort chosen within the
   authorized levels needs no new approval. The text preview prints it as `declared limits:`.
 - `alternatives`: per role, the physical models it may be seated on: its seat, every
   admitted alternative, and every substitution the composer blocks only because of the
@@ -1111,7 +1112,15 @@ benchmark update alone. These make it `stale`, each listed in `staleEvents`
 `safety_constraint_changed`, `role_responsibility_changed` (a role added, removed or
 with other responsibilities), `new_provider` (a seat on a provider that is not
 approved), `model_outside_authorized_set` (a seat on a model that is not an authorized
-alternative of its role) and `effort_outside_authorized_limits`.
+alternative of its role), `effort_outside_authorized_limits` and
+`declared_limits_changed` (an authorized model, still offered, whose provider sources
+now declare another effort list or context window than at approval; the event carries
+`physicalKey`, `changes` with `efforts` and/or `contextWindow` as `{approved, current}`,
+and a `detail` such as `claude::claude-sonnet-8-3: declared efforts high, max changed to
+high`). A record approved before the `declared` dimension existed raises no
+`declared_limits_changed`. `team default` and `team show` (official team in effect) list
+the stale events in `approval.staleEvents` and name them on the `approval: stale (...)`
+line.
 
 ### Team selection
 
