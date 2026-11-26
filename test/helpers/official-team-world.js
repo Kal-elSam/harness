@@ -27,45 +27,46 @@ export const aa = (slug, score, { price = [1, 1], ...extra } = {}) => ({
   gpqa: score / 62.5, hle: score / 62.5, priceInputPerMTok: price[0], priceOutputPerMTok: price[1], ...extra
 });
 
-const codexUsage = () => ({
+const codexUsage = (now) => ({
   status: 'measured', source: 'codex app-server account/rateLimits/read', ordinaryUsageAllowed: true,
   windows: [
-    { name: '5h', usedPercent: 57, remainingPercent: 43, windowDurationMins: 300, resetsAt: (NOW + 2 * HOUR) / 1000, resetsAtIso: iso(NOW + 2 * HOUR) },
-    { name: 'weekly', usedPercent: 12, remainingPercent: 88, windowDurationMins: 10080, resetsAt: (NOW + 3 * 24 * HOUR) / 1000, resetsAtIso: iso(NOW + 3 * 24 * HOUR) }
+    { name: '5h', usedPercent: 57, remainingPercent: 43, windowDurationMins: 300, resetsAt: (now + 2 * HOUR) / 1000, resetsAtIso: iso(now + 2 * HOUR) },
+    { name: 'weekly', usedPercent: 12, remainingPercent: 88, windowDurationMins: 10080, resetsAt: (now + 3 * 24 * HOUR) / 1000, resetsAtIso: iso(now + 3 * 24 * HOUR) }
   ]
 });
-const claudeUsage = () => ({
+const claudeUsage = (now) => ({
   status: 'measured', source: 'claude -p "/usage" (local_command, zero-cost)',
   windows: [
-    { label: 'Current session', usedPercent: 10, remainingPercent: 90, resetsAt: iso(NOW + 3 * HOUR) },
-    { label: 'Current week (all models)', usedPercent: 8, remainingPercent: 92, resetsAt: iso(NOW + 4 * 24 * HOUR) }
+    { label: 'Current session', usedPercent: 10, remainingPercent: 90, resetsAt: iso(now + 3 * HOUR) },
+    { label: 'Current week (all models)', usedPercent: 8, remainingPercent: 92, resetsAt: iso(now + 4 * 24 * HOUR) }
   ]
 });
 
 /**
  * Seeds the world. `codex` entries are ids or full model/list rows (for example `{ id, upgrade }`); `published` is the stored
- * Anthropic pages document (`{ entries, lifecycle }`), written only when given.
+ * Anthropic pages document (`{ entries, lifecycle }`), written only when given. `now` dates every record (default: the fixed NOW); a
+ * spawned CLI runs on the real clock, so its world is seeded with `Date.now()`.
  */
-export async function seedWorld(home, { claude = [], codex = [], aaModels = null, published = null } = {}) {
+export async function seedWorld(home, { claude = [], codex = [], aaModels = null, published = null } = {}, { now = NOW } = {}) {
   const paths = harnessHomePaths(home);
   await mkdir(paths.root, { recursive: true });
   if (claude.length) {
-    await writeClaudeEntitlementCache(home, { fetchedAt: iso(NOW - HOUR), subscriptionType: 'pro',
-      models: Object.fromEntries(claude.map((id) => [id, { status: 'allowed', probedAt: iso(NOW - HOUR) }])) });
+    await writeClaudeEntitlementCache(home, { fetchedAt: iso(now - HOUR), subscriptionType: 'pro',
+      models: Object.fromEntries(claude.map((id) => [id, { status: 'allowed', probedAt: iso(now - HOUR) }])) });
   }
   if (codex.length) {
-    await writeFile(paths.codexModelsLastGoodPath, JSON.stringify({ savedAt: NOW - 3 * HOUR,
+    await writeFile(paths.codexModelsLastGoodPath, JSON.stringify({ savedAt: now - 3 * HOUR,
       models: codex.map((row) => (typeof row === 'string' ? { id: row } : row)) }));
   }
-  if (aaModels) await writeFile(paths.modelIntelligencePath, JSON.stringify({ fetchedAt: iso(NOW - HOUR), models: aaModels }));
+  if (aaModels) await writeFile(paths.modelIntelligencePath, JSON.stringify({ fetchedAt: iso(now - HOUR), models: aaModels }));
   if (published) {
     const path = publishedDocsPath(home);
     await mkdir(join(path, '..'), { recursive: true });
-    await writeFile(path, JSON.stringify({ schema: PUBLISHED_SCHEMA, fetchedAt: iso(NOW - HOUR), ...published }));
+    await writeFile(path, JSON.stringify({ schema: PUBLISHED_SCHEMA, fetchedAt: iso(now - HOUR), ...published }));
   }
-  const at = NOW - 5 * 60_000;
-  await appendUsageSamples(home, 'codex', codexUsage(), { now: () => at });
-  await appendUsageSamples(home, 'claude', claudeUsage(), { now: () => at });
+  const at = now - 5 * 60_000;
+  await appendUsageSamples(home, 'codex', codexUsage(now), { now: () => at });
+  await appendUsageSamples(home, 'claude', claudeUsage(now), { now: () => at });
 }
 
 /** An independent Terminal-Bench row for every model with an AA row (the Builder and the Test Repro Runner need terminal evidence). */
