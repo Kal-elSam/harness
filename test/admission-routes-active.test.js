@@ -265,10 +265,12 @@ test('G4 team exec switches providers after a capacity failure for a split team 
         queueMicrotask(() => { child.stdout.end(limited ? '' : 'done\n'); child.stderr.end(limited ? 'rate limit exceeded\n' : ''); child.emit('close', limited ? 1 : 0, null); }); return child; } });
     return { code, spawned, errors: errors.join('') };
   };
+  // Governed first run, step 1: without a contract this is the legacy path, and a split Builder team has no ROUTED route (WAIT_FOR_PROJECT_TEAM),
+  // so the role launch is refused before any spawn: no first launch, so no switch either.
   const inactive = await attempt(null);
-  assert.deepEqual(inactive.spawned, ['codex'], inactive.errors);
+  assert.deepEqual(inactive.spawned, [], inactive.errors);
   assert.notEqual(inactive.code, 0);
-  assert.match(inactive.errors, /No in-band alternative is available/);
+  assert.match(inactive.errors, /Launch refused \(role "Builder" has no ROUTED route: WAIT_FOR_PROJECT_TEAM\)/);
   // S121: an effective activation makes exec negotiate V1, so the replacement is the directive's decision (a new handover decision), not the legacy
   // split-team route. For this split team the core's scorer names no replacement and exec fails closed with the original provider error (finding T4-F4).
   const enabled = await attempt(CONTRACT);

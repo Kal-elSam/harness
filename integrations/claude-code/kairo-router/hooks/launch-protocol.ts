@@ -313,8 +313,8 @@ const denyWords: Record<string, string> = {
   MODEL_UNREPRESENTABLE: 'the requested model cannot be mapped to a qualified candidate',
   ELIGIBILITY_FAILURE: 'eligibility could not be evaluated',
 }
-/** NO_AUTHORIZED_ROUTE (P17): the task requires governance and the agent has no route in the approved team (or the official default team is selected: never executable in this phase). It names the agent and the command that resolves it. */
-const noAuthorizedRoute = (agent: unknown) => `${typeof agent === 'string' && agent ? `agent "${agent}"` : 'this agent'} has no authorized route in the approved team (unknown agent, or a role without a route, or the official default team selected, which is not executable yet); run \`kairo team show\` to see the team in effect and each role's route`
+/** NO_AUTHORIZED_ROUTE (P17): the task requires governance and the agent has no route in the approved team (or no team is approved, or the official default team is selected: never executable in this phase). It names the agent and the command that resolves it. */
+const noAuthorizedRoute = (agent: unknown) => `${typeof agent === 'string' && agent ? `agent "${agent}"` : 'this agent'} has no authorized route in the approved team (unknown agent, or a role without a route, or no approved team, or the official default team selected, which is not executable yet); run \`kairo team show\` to see the team in effect and each role's route`
 
 /**
  * The only function that changes a launch from a directive, for every attempt kind. deny denies; keep returns the input

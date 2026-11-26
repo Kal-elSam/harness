@@ -1403,7 +1403,9 @@ contract state.
 Launch governance for unrouted agents: with an effective admission contract and a launch linked to a
 task, a launch whose agent or role has no authorized route in the approved team is denied with row `P17` and
 reason `NO_AUTHORIZED_ROUTE`. The same holds while the official default team is selected (`kairo team use
-default`): its route answers `OFFICIAL_TEAM_BLOCKED`, which is a no-route reason. The denial text names the agent and
+default`): its route answers `OFFICIAL_TEAM_BLOCKED`, which is a no-route reason, and while the project has no
+approved team at all (`no_approved_team`). The gentle-ai review and judgment actors (`review-*`, `jd-*`) without a
+linked task keep their continuity row (`P4`). The denial text names the agent and
 `kairo team show`; nothing is launched and no credit is given. On the service route the same denial returns `WAIT_FOR_PROJECT_TEAM`, because waiting for a
 provider does not resolve it. Without an active contract the launch goes on unchanged with no governance
 credit, and the session shows one notice per agent name.
@@ -2030,6 +2032,15 @@ dollar signs and angle brackets in the task are passed unchanged. Stdout and
 stderr stream unchanged; Kairo exits with the child's exit code. No retry or
 model substitution occurs. A signal exit uses `128 + signal number`.
 
+Role launches need a route: without a negotiated launch protocol (no effective admission contract), a launch
+with `--role R` (or a `kairo-role:` line in the task) runs only when `kairo team route --role R` answers `ROUTED`
+and `--provider P --model M` is that routed target or the role's approved seat. Otherwise it exits `1` before
+any ledger write or spawn with `Launch refused (role "R" has no ROUTED route: <code>): ...` (for example
+`no_approved_team`, `unknown_role`, or a non-`ROUTED` decision such as `STALE`) or `Launch refused (role "R" is
+routed to P1/M1, approved seat P2/M2, not P/M): ...`, and names `kairo team route --role "R"` as the remedy. A
+capacity switch is not checked again: its model comes from a `ROUTED` answer. A launch without a role is
+unchanged. With an effective contract the launch directive decides instead (see Launch governance for unrouted agents).
+
 Subscription-only credentials: pay-per-token and billing-route variables (for example
 `OPENAI_API_KEY`, `CODEX_API_KEY`, `ANTHROPIC_API_KEY`, base URLs, Bedrock and Vertex switches)
 are removed from the child environment, so a paid fallback is impossible. Before the ledger
@@ -2524,9 +2535,11 @@ kind). The child no longer receives the caller's whole environment: only the
 baseline variables and `CLAUDE_CONFIG_DIR`, with no API key, no token and no
 subscription token. The exit code and the output of `claude plugin test` pass
 through unchanged; `--print-env` also prints the safe record (names only) to
-stderr. `test/provider-env-router-plugin.test.js` checks it with a fake `claude`. No
-real `claude plugin test` was run to prove it needs no login; if it ever does,
-change the kind in the script on purpose.
+stderr. `test/provider-env-router-plugin.test.js` checks it with a fake `claude`.
+On 2026-11-26, one real run in an isolated scratch home with the version-kind
+environment needed no login and no network, and passed only allowlisted variable
+names. On `feat/governed-first-run`, that run found that `register.ts` does not load
+under the mod compiler (`$.session` used as a value).
 
 ### Pi minion template (portable policy)
 

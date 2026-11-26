@@ -82,6 +82,8 @@ test('team exec records caller selection and survives trace failure', async () =
     const home = mkdtempSync(join(tmpdir(), 'trace-exec-')); const output = [], errors = [], rows = [];
     const code = await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'Builder' }, {
       homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']), stdout: { write: x => output.push(String(x)) }, stderr: { write: x => errors.push(String(x)) }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ readCatalogs: async () => [],
+      // Governed first run, step 1: a legacy role launch needs a ROUTED seat; the launched provider and model are the role's routed seat here.
+      readTeamRoute: async args => ({ decision: 'ROUTED', role: args.role, provider: 'codex', model: { modelId: 'gpt-test' } }),
       appendRoutingTrace: async (...args) => { if (fail) throw new Error('trace unavailable'); const { appendRoutingTrace } = await import('../src/global/team/routing-trace.js'); rows.push(await appendRoutingTrace(...args)); },
       spawn: () => { const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough(); queueMicrotask(() => { child.stdout.end('answer\n'); child.stderr.end(); child.emit('close', 0, null); }); return child; },
     });
@@ -127,6 +129,8 @@ test('team exec traces the switched capacity fallback against the previous model
     homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']), stdout: { write() {} }, stderr: { write() {} },
     isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ appendLaunchRecord: async () => {}, appendOutcomeRecord: async () => {},
     nextExecRoute: async () => ({ provider: 'claude', model: { modelId: 'claude-sonnet-1-6' } }),
+    // Governed first run, step 1: a legacy role launch needs a ROUTED seat; the first launch is the role's routed seat here.
+    readTeamRoute: async args => ({ decision: 'ROUTED', role: args.role, provider: 'codex', model: { modelId: 'first' } }),
     appendRoutingTrace: async (...args) => rows.push(await appendRoutingTrace(...args)),
     spawn: () => {
       const child = new EventEmitter(), first = launches++ === 0;

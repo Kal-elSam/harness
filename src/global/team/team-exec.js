@@ -205,6 +205,30 @@ async function nextExecRoute({ homeDir, projectRoot, role, provider, model, env,
 }
 
 /**
+ * Legacy (non-negotiated) role launch: the shared route must answer ROUTED for the role, and the requested provider and model must be its
+ * routed target or the role's approved seat (the quota-aware route may pick another qualified model than the seat; both are the approved
+ * team's own answer). Reads only (strategy, routing cache, history); throws the refusal with its reason and remedy, never chooses a model.
+ */
+async function requireRoutedSeat({ role, provider, model, homeDir, projectRoot, env, taskId, readRoute, readStrategy }) {
+  const remedy = `Run kairo team route --role "${role}" to see the routed seat (approve a project team or refresh routing inputs first when it has none).`;
+  let route;
+  try {
+    const host = resolveActiveHost({ env });
+    route = await readRoute({ role, cwd: projectRoot, homeDir, activeHost: host.id ? host : undefined, admissionContract: 1, ...(taskId ? { taskId } : {}) });
+  } catch (error) {
+    throw new Error(`Launch refused (role "${role}" has no ROUTED route: ${error?.code ?? 'route_failed'}): ${String(error?.message ?? error)} Nothing was launched. ${remedy}`);
+  }
+  if (route?.decision !== 'ROUTED' || !route.provider || !route.model?.modelId) {
+    throw new Error(`Launch refused (role "${role}" has no ROUTED route: ${route?.decision ?? 'no_route'}): ${route?.why ?? 'no seat'} Nothing was launched. ${remedy}`);
+  }
+  if (route.provider === provider && route.model.modelId === model) return;
+  const seat = (await readStrategy(homeDir, projectRoot))?.projectTeam?.find(entry => entry.role === (route.role ?? role) && entry.model)?.model;
+  if (seat?.adapterId === provider && seat.modelId === model) return;
+  const seated = seat?.adapterId && seat.modelId ? `, approved seat ${seat.adapterId}/${seat.modelId}` : '';
+  throw new Error(`Launch refused (role "${role}" is routed to ${route.provider}/${route.model.modelId}${seated}, not ${provider}/${model}): nothing was launched. Launch the routed model or the approved seat. ${remedy}`);
+}
+
+/**
  * kairo.launch-directive/v1 for exec (reached only when options.launchProtocol is set): the same decideLaunch the route
  * command uses, over the facts exec declares. Returns { kind, ... } and applies nothing itself.
  *   legacy   - an explicit contract_inactive envelope: the caller keeps its legacy admission
@@ -315,13 +339,15 @@ export async function runTeamExecCli(options, deps = {}) {
         // MA2: degraded X7 continuity (corrupt contract, unmarked): no admission, no credit, and no legacy gate (which would call it inactive).
         if (decided.kind === 'degraded') { degraded = decided; governed = true; return; }
       }
-      if (!options.role || taskIdentity.taskIdStatus !== 'linked') return;
-      const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: taskIdentity.taskId, role: options.role, provider: options.provider, declared: true });
-      if (gate.contract.state === 'invalid' && !reportedInvalid) {
-        reportedInvalid = true;
-        stderr.write(`Admission contract configuration is invalid (${gate.contract.reason}); admission is inactive and earns no credit through this route.\n`);
+      if (!options.role) return;
+      if (taskIdentity.taskIdStatus === 'linked') {
+        const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: taskIdentity.taskId, role: options.role, provider: options.provider, declared: true });
+        if (gate.contract.state === 'invalid' && !reportedInvalid) {
+          reportedInvalid = true;
+          stderr.write(`Admission contract configuration is invalid (${gate.contract.reason}); admission is inactive and earns no credit through this route.\n`);
+        }
+        if (gate.applicable && gate.decision === ADMISSION_DECISIONS.WAIT) throw new Error(`Admission refused (WAIT_FOR_INDEPENDENT_REVIEW): ${gate.reason}`);
       }
-      if (gate.applicable && gate.decision === ADMISSION_DECISIONS.WAIT) throw new Error(`Admission refused (WAIT_FOR_INDEPENDENT_REVIEW): ${gate.reason}`);
     };
     let switchedFrom = null, switchReason = null, verifiedCodex = null;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -339,6 +365,12 @@ export async function runTeamExecCli(options, deps = {}) {
         const verdict = checkEffort({ provider: options.provider, modelId: options.model, effort: options.effort, supportedEfforts });
         if (!verdict.allowed) throw new Error(`Launch refused (${verdict.reason}): ${verdict.detail}. Nothing was launched.`);
       }
+      // Governed first run, step 1 (L3 decision 1, option 3): on the legacy path (no directive admitted this launch) a role launch runs only on
+      // the role's routed target or approved seat (the same readTeamRoute call nextExecRoute makes). After the billing and effort refusals, which
+      // keep their own reasons, and before the Codex session probe, the ledger write and the spawn. A capacity handover is not checked again:
+      // nextExecRoute chose it from a ROUTED answer.
+      if (attempt === 0 && !governed && options.role) await requireRoutedSeat({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
+        env: deps.env ?? process.env, taskId: taskIdentity.taskId ?? undefined, readRoute: deps.readTeamRoute ?? readTeamRoute, readStrategy: deps.readProjectStrategy ?? readProjectStrategy });
       // Codex must hold a ChatGPT subscription session; the check runs before the ledger write and the spawn.
       // deps.requireSubscriptionSession === false is an in-process test opt-out only; the CLI passes no deps, so production always checks.
       const session = options.provider === 'codex' && deps.requireSubscriptionSession !== false

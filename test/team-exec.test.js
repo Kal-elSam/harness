@@ -8,8 +8,16 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fixture } from './team-route-fixture.test.js';
 import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
+import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 
 const prompt = 'Keep `code`, $HOME and <tag> intact.\n';
+// Governed first run, step 1: a legacy (non-negotiated) role launch needs a ROUTED route on its own provider and model
+// (test/exec-route-gate-repro.test.js pins that gate). These tests are about argv, output, ledger and admission, not routing, so
+// every legacy route read answers that the launched provider and model are the role's routed seat. A negotiated read
+// (launchProtocol set) still reaches the real core, and a test that injects its own readTeamRoute keeps it.
+const seatedAs = options => async (args, deps) => args.launchProtocol !== undefined ? readTeamRoute(args, deps)
+  : { decision: 'ROUTED', role: args.role, provider: options.provider, model: { modelId: options.model } };
+const seatedExec = async (options, deps = {}) => (await import('../src/global/team/team-exec.js')).runTeamExecCli(options, { readTeamRoute: seatedAs(options), ...deps });
 async function setup(t, result = {}) {
   const home = await mkdtemp(join(tmpdir(), 'team-exec-'));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -40,7 +48,7 @@ for (const [provider, model, command] of [
   ['opencode-go', 'opencode-go/test', 'opencode'], ['pi', 'test', 'pi'],
   ['gemini', 'gemini-test', 'gemini'],
 ]) test(`exec ${provider} uses adapter argv and per-launch model without a shell`, async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t);
   const code = await runTeamExecCli({ provider, model, cwd: f.home, role: 'odd-worker' }, f.deps);
   assert.equal(code, 0);
@@ -58,19 +66,19 @@ for (const [provider, model, command] of [
   assert.equal(rows[1].status, 'completed');
 });
 test('exec rejects unknown providers before spawning with one-line error', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t);
   assert.notEqual(await runTeamExecCli({ provider: 'unknown', model: 'test' }, f.deps), 0);
   assert.equal(f.calls.length, 0); assert.equal(f.errors.join('').trim().split('\n').length, 1);
 });
 test('exec rejects models not executable for provider before spawning', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t); f.deps.isModelExecutable = async () => false;
   assert.notEqual(await runTeamExecCli({ provider: 'codex', model: 'not-available' }, f.deps), 0);
   assert.equal(f.calls.length, 0); assert.match(f.errors.join(''), /not executable/);
 });
 test('exec runs a catalog model without an approved team or routing cache', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t);
   f.deps.isModelExecutable = async () => false;
   f.deps.readCatalogs = async () => [{ adapterId: 'codex', models: [{ id: 'gpt-test' }] }];
@@ -78,7 +86,7 @@ test('exec runs a catalog model without an approved team or routing cache', asyn
   assert.equal(f.calls.length, 1); assert.equal(f.errors.join(''), '');
 });
 test('exec still refuses a model missing from the catalog before spawning', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t);
   f.deps.isModelExecutable = async () => false;
   f.deps.readCatalogs = async () => [{ adapterId: 'codex', models: [{ id: 'gpt-test' }] }];
@@ -86,7 +94,7 @@ test('exec still refuses a model missing from the catalog before spawning', asyn
   assert.equal(f.calls.length, 0); assert.match(f.errors.join(''), /not executable/);
 });
 test('exec streams stderr, preserves child exit code and records exhaustion', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t, { stdout: 'partial\n', stderr: 'Error: usage_limit_reached\n', code: 17 });
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'test', role: 'Builder' }, f.deps), 17);
   assert.equal(f.output.join(''), 'status: blocked\nreason: Error: usage_limit_reached\nfallback: kairo-builder\n'); assert.equal(f.errors.join(''), 'Error: usage_limit_reached\n');
@@ -94,13 +102,13 @@ test('exec streams stderr, preserves child exit code and records exhaustion', as
   assert.equal(rows[1].status, 'exhausted'); assert.ok(rows[1].expiresAt);
 });
 test('exec exhaustion fallback names the Kairo Claude agent of the role', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t, { stderr: 'Error: usage_limit_reached\n', code: 1 });
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'test', role: 'Reviewer' }, f.deps), 1);
   assert.match(f.output.join(''), /\nfallback: kairo-reviewer\n$/);
 });
 test('exec records ordinary child failure without exhaustion', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t, { stderr: 'ordinary failure\n', code: 3 });
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'test' }, f.deps), 3);
   const rows = (await readFile(launchLedgerPath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
@@ -141,7 +149,7 @@ test('cached executability checks exact provider/model, freshness, access and en
 });
 
 test('exec spawn error closes recorded launch as failed', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t);
   f.deps.spawn = () => { const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
     queueMicrotask(() => child.emit('error', new Error('not installed'))); return child; };
@@ -151,7 +159,7 @@ test('exec spawn error closes recorded launch as failed', async t => {
 });
 
 test('exec with noRecord leaves the ledger to the router: no launch or outcome rows', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t);
   const rows = [];
   f.deps.appendLaunchRecord = async (...args) => rows.push(['launch', args]);
@@ -164,14 +172,14 @@ test('exec with noRecord leaves the ledger to the router: no launch or outcome r
 
 for (const [role, fallback] of [['Debugger (fix)', 'kairo-debugger-fix'], ['Backend Builder', 'kairo-backend-builder'], ['Frontend Builder', 'kairo-frontend-builder'], ['Mobile Builder', 'kairo-builder']]) {
   test(`exec exhaustion keeps the role: ${role} falls back to ${fallback}`, async t => {
-    const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+    const runTeamExecCli = seatedExec;
     const f = await setup(t, { stderr: 'Error: usage_limit_reached\n', code: 1 });
     assert.equal(await runTeamExecCli({ provider: 'codex', model: 'test', role }, f.deps), 1);
     assert.match(f.output.join(''), new RegExp(`\\nfallback: ${fallback}\\n$`));
   });
 }
 test('exec exhaustion of an unknown role is blocked with no fallback line', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t, { stderr: 'Error: usage_limit_reached\n', code: 1 });
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'test', role: 'Astronomer' }, f.deps), 1);
   assert.equal(f.output.join(''), 'status: blocked\nreason: Error: usage_limit_reached\n');
@@ -182,7 +190,7 @@ for (const [provider, model, expected] of [
   ['claude', 'claude-sonnet-5-5', ['--effort', 'high']],
   ['opencode-go', 'opencode-go/test', ['--model', 'opencode-go/test#high']],
 ]) test(`exec forwards explicit effort to ${provider} without changing task or model identity`, async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await setup(t);
   assert.equal(await runTeamExecCli({ provider, model, effort: 'high', noRecord: true }, f.deps), 0);
   const args = f.calls[0].args;
@@ -195,7 +203,7 @@ test('exec parses optional effort and refuses unsupported effort instead of sile
   const { parseArgs } = await import('../src/cli.js');
   assert.equal(parseArgs(['team', 'exec', '--provider', 'codex', '--model', 'test', '--effort', 'high']).options.effort, 'high');
   assert.equal(parseArgs(['team', 'exec', '--provider=codex', '--model=test', '--effort=low']).options.effort, 'low');
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   for (const options of [{ provider: 'cursor', effort: 'high' }, { provider: 'codex', effort: '";bad' }]) {
     const f = await setup(t);
     assert.equal(await runTeamExecCli({ model: 'test', ...options }, f.deps), 1);
@@ -301,7 +309,7 @@ test('exec CLI successful run is unchanged', async t => {
 });
 
 test('C5 attempts correlate by execution id under one task; identity and trace errors preserve execution', async () => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const { routingTracePath } = await import('../src/global/team/routing-trace.js');
   const { identityTask } = await import('./task-identity.test.js');
   const f = await setup({ after() {} }, { stdout: 'answer\n', code: 7 });
@@ -341,7 +349,7 @@ test('C5 attempts correlate by execution id under one task; identity and trace e
 
 
 test('wrapper identity reaches first exec attempt; retry traces link without ledger accounting', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const { routingTracePath } = await import('../src/global/team/routing-trace.js');
   const f = await setup(t, { stdout: 'answer\n', stderr: 'ERROR: Selected model is at capacity. Please try a different model.\n', code: 17 });
   const task = 'kairo-model: first\nKairo-Execution-Id: execution-123\n' + prompt;
@@ -399,7 +407,7 @@ const readTrace = async f => {
 };
 
 test('R2b without --verify-provider launch, trace row and ledger rows stay as before', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { stdout: 'answer\n' });
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker' }, f.deps), 0);
   const call = f.calls[0];
@@ -419,7 +427,7 @@ test('R2b without --verify-provider launch, trace row and ledger rows stay as be
 });
 
 test('R2b --verify-provider launches the resolved codex path on the allowlisted env and records provenance without credit in the trace only', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const { realpath } = await import('node:fs/promises');
   const f = await evidenceWorld(t);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, f.deps), 0);
@@ -441,7 +449,7 @@ test('R2b --verify-provider launches the resolved codex path on the allowlisted 
 });
 
 test('R2b runs the preflight once per call and a later codex attempt reuses it', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { stdout: EVIDENCE_STDOUT, stderr: 'ERROR: Selected model is at capacity. Please try a different model.\n', code: 17, trust: 'none' });
   const code = await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, { ...f.deps,
     nextExecRoute: async () => ({ provider: 'codex', model: { modelId: 'gpt-next' } }) });
@@ -452,7 +460,7 @@ test('R2b runs the preflight once per call and a later codex attempt reuses it',
 });
 
 test('R2b an attempt switched to another provider carries no evidence', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { stdout: EVIDENCE_STDOUT, stderr: 'ERROR: Selected model is at capacity. Please try a different model.\n', code: 17 });
   await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, { ...f.deps,
     nextExecRoute: async () => ({ provider: 'claude', model: { modelId: 'claude-opus-5-5' } }) });
@@ -464,7 +472,7 @@ test('R2b an attempt switched to another provider carries no evidence', async t 
 });
 
 test('R2b evidence failures never change the exit code or stdout and never block the launch', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { stdout: 'answer\n', code: 7, trust: 'none' });
   const broken = { ...f.deps, codexEvidenceDeps: { platform: 'darwin', exec: async () => { throw new Error('no helper'); }, readConfig: async () => { throw new Error('no app-server'); }, readdir: async () => { throw new Error('no sessions'); } } };
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', verifyProvider: true }, broken), 7);
@@ -476,7 +484,7 @@ test('R2b evidence failures never change the exit code or stdout and never block
 });
 
 test('R2b --verify-provider is refused for providers other than codex before any launch', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t);
   assert.equal(await runTeamExecCli({ provider: 'claude', model: 'claude-sonnet-5-5', verifyProvider: true }, f.deps), 1);
   assert.equal(f.calls.length, 0);
@@ -493,7 +501,7 @@ test('R2b the CLI parses --verify-provider next to --no-record and lists it in h
 });
 
 test('R2b a stalled evidence read times out as evidence-timeout and preserves exit code and stdout', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { stdout: `answer\n${EVIDENCE_STDOUT}`, code: 7 });
   const stalled = { ...f.deps, codexEvidenceDeps: { ...f.deps.codexEvidenceDeps, evidenceTimeoutMs: 100, readdir: () => new Promise(() => {}) } };
   const started = Date.now();
@@ -507,7 +515,7 @@ test('R2b a stalled evidence read times out as evidence-timeout and preserves ex
 });
 
 test('R4 --verify-provider fails closed with one stderr line, no spawn and no ledger row when CODEX_HOME cannot be resolved', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t);
   const deps = { ...f.deps, codexEvidenceDeps: { ...f.deps.codexEvidenceDeps, resolveCodexHome: () => { throw new Error('no home'); } } };
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, deps), 1);
@@ -521,7 +529,7 @@ test('R4 --verify-provider fails closed with one stderr line, no spawn and no le
 });
 
 test('R4 --verify-provider fails closed when the codex executable cannot be resolved, and other preflight failures still launch', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t);
   const deps = { ...f.deps, env: { ...f.env, PATH: join(f.home, 'no-bin') } };
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', verifyProvider: true }, deps), 1);
@@ -538,7 +546,7 @@ test('R4 --verify-provider fails closed when the codex executable cannot be reso
 });
 
 test('R2b a verified launch starts with exec with and without effort, and a launch without the flag keeps --model first', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const verified = await evidenceWorld(t);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', effort: 'low', role: 'odd-worker', verifyProvider: true }, verified.deps), 0);
   assert.deepEqual(verified.calls[0].args, ['exec', '--json', '--approve-for-me', '--model', 'gpt-test', '-c', 'model_reasoning_effort="low"', '--', prompt]);
@@ -569,7 +577,7 @@ async function admissionSetup(t, { contract = true } = {}) {
   await appendLaunchRecord(f.home, f.home, { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: 'm', taskId: 'task-1', executionId: 'exec-0000-0001' });
   const ledger = async () => (await readFile(launchLedgerPath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
   return { ...f, ledger, run: async (options, extra = {}) => {
-    const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+    const runTeamExecCli = seatedExec;
     return runTeamExecCli({ taskId: 'task-1', role: 'Reviewer', ...options }, { ...f.deps, stdin: Readable.from([prompt]), ...extra });
   } };
 }
@@ -629,7 +637,7 @@ test('exec refuses an excluded provider chosen by a capacity switch before the s
 // ---- Codex trust override (finding 10) through the public team exec entry point
 
 test('trust: a project without a decision gets the untrusted override before the global flags and the Codex config is never written', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { trust: 'none' });
   const key = await realpath(f.home);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', noRecord: true }, f.deps), 0);
@@ -641,7 +649,7 @@ test('trust: a project without a decision gets the untrusted override before the
 test('trust: with --verify-provider the override travels after exec like effort does (-c is a global clap argument, honored in either position)', async t => {
   // Codex 0.167.0: utils/cli/src/config_override.rs declares -c with global = true on the flattened root struct, and
   // exec/src/cli.rs:56-57 skips its own config_overrides, so cli/src/main.rs:1054 reads every -c, wherever it appears, from the root list.
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { trust: 'none' });
   const key = await realpath(f.home);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, f.deps), 0);
@@ -651,7 +659,7 @@ test('trust: with --verify-provider the override travels after exec like effort 
 });
 
 test('trust: an unknown trust state refuses the launch with one stderr line, no spawn, no ledger row and exit 1', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { trust: 'broken' });
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker' }, f.deps), 1);
   assert.equal(f.calls.length, 0);
@@ -673,7 +681,7 @@ async function linkWorld(t) {
 }
 
 test('trust: a cwd with a link and a dot-dot is looked up and spawned as the directory a chdir reaches', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const w = await linkWorld(t);
   const f = await evidenceWorld(t, { trust: 'none' });
   await writeFile(join(f.codexHome, 'config.toml'), `[projects."${w.lexicalParent}"]\ntrust_level = "trusted"\n`);
@@ -684,7 +692,7 @@ test('trust: a cwd with a link and a dot-dot is looked up and spawned as the dir
 });
 
 for (const verifyProvider of [false, true]) test(`trust: the Codex home is the one of the child environment (HOME supplied, no CODEX_HOME), ${verifyProvider ? 'verify-provider' : 'plain'} path`, async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { trust: 'none' });
   const childHome = join(f.home, 'child-home');
   await mkdir(join(childHome, '.codex'), { recursive: true });
@@ -702,7 +710,7 @@ for (const verifyProvider of [false, true]) test(`trust: the Codex home is the o
 // ---- third correction batch, point 2: one environment resolution per launch, reused by the verification and the execution
 
 for (const verifyProvider of [false, true]) test(`trust: a HOME with a link and a dot-dot selects the Codex home a chdir reaches, ${verifyProvider ? 'verify-provider' : 'plain'} path`, async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const { symlink } = await import('node:fs/promises');
   const f = await evidenceWorld(t, { trust: 'none' });
   const base = join(f.home, 'home-world');
@@ -720,7 +728,7 @@ for (const verifyProvider of [false, true]) test(`trust: a HOME with a link and 
 });
 
 test('trust: under --verify-provider no second environment construction can change the home that was read', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { trust: 'none' });
   const deps = { ...f.deps, codexEvidenceDeps: { ...f.deps.codexEvidenceDeps, resolveCodexHome: () => join(f.home, 'another-home') } };
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, deps), 1);
@@ -731,7 +739,7 @@ test('trust: under --verify-provider no second environment construction can chan
 });
 
 test('trust: the verified environment pins exactly the Codex home that the trust lookup read', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { trust: 'none' });
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, f.deps), 0);
   assert.equal(f.calls[0].options.env.CODEX_HOME, f.codexHome);
@@ -758,7 +766,7 @@ async function capWorld(t) {
 }
 
 test('exec refuses a third role of the task on one model: remedy shown, nothing spawned, not reported as a persistence failure', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const { f, project, deps } = await capWorld(t);
   const refused = await runTeamExecCli({ provider: 'codex', model: 'gpt-test', cwd: project, role: 'Documenter', taskId: 'task-1' }, deps);
   const stderr = f.errors.join('');
@@ -776,7 +784,7 @@ test('exec refuses a third role of the task on one model: remedy shown, nothing 
 });
 
 test('exec --no-record (a launch whose row the router owns) is refused on a full model too, without writing anything', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const { f, project, deps } = await capWorld(t);
   const refused = await runTeamExecCli({ provider: 'codex', model: 'gpt-test', cwd: project, role: 'Documenter', taskId: 'task-1', noRecord: true }, deps);
   assert.notEqual(refused, 0);
@@ -790,7 +798,7 @@ test('exec --no-record (a launch whose row the router owns) is refused on a full
 
 // G5: the launch row records the exec timeout in force, so the per-task model cap holds the slot exactly as long as the run may live.
 test('exec records the timeout in force on its launch row (flag, environment, default, and 0 for none)', async t => {
-  const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
+  const runTeamExecCli = seatedExec;
   const timeoutOf = async (options, env = {}) => {
     const f = await setup(t);
     assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', cwd: f.home, role: 'odd-worker', ...options }, { ...f.deps, env: { ...f.deps.env, ...env } }), 0);

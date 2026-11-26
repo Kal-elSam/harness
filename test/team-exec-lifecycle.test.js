@@ -37,7 +37,14 @@ async function setup(t, script) {
   const ledger = async () => (await readFile(launchLedgerPath(home, home), 'utf8')).split('\n').filter(Boolean).map(l => JSON.parse(l));
   return { home, deps, output, errors, leader, grand, ledger };
 }
-const run = (f, options = {}) => import('../src/global/team/team-exec.js').then(m => m.runTeamExecCli({ provider: 'pi', model: 'gpt-test', cwd: f.home, role: 'odd-worker', ...options }, f.deps));
+// Governed first run, step 1: a legacy (non-negotiated) role launch needs a ROUTED route on its own provider and model
+// (test/exec-route-gate-repro.test.js pins that gate). These tests are about the process lifecycle, not routing, so the route read
+// answers that the launched provider and model are the role's routed seat.
+const seatedAs = options => async args => ({ decision: 'ROUTED', role: args.role, provider: options.provider, model: { modelId: options.model } });
+const run = (f, options = {}) => import('../src/global/team/team-exec.js').then(m => {
+  const launch = { provider: 'pi', model: 'gpt-test', cwd: f.home, role: 'odd-worker', ...options };
+  return m.runTeamExecCli(launch, { readTeamRoute: seatedAs(launch), ...f.deps });
+});
 const hang = ({ leader, grand }) => `echo $$ > "${leader}"\nsleep 300 &\necho $! > "${grand}"\nwait`;
 const stubborn = ({ leader, grand }) => `trap '' TERM\necho $$ > "${leader}"\n(trap '' TERM; exec sleep 300) &\necho $! > "${grand}"\nwhile :; do sleep 1; done`;
 
@@ -124,7 +131,8 @@ test('a real SIGTERM to the exec process kills its provider tree and closes the 
 import { runTeamExecCli } from ${JSON.stringify(new URL('../src/global/team/team-exec.js', import.meta.url).href)};
 process.exitCode = await runTeamExecCli({ provider: 'pi', model: 'gpt-test', cwd: ${JSON.stringify(f.home)}, role: 'odd-worker', timeoutMs: 0 },
   { homeDir: ${JSON.stringify(f.home)}, resolveRoot: async () => ${JSON.stringify(f.home)}, stdin: Readable.from(['task\\n']), isModelExecutable: async () => true,
-    readCatalogs: async () => [], env: ${JSON.stringify({ ...f.deps.env })} });
+    readCatalogs: async () => [], env: ${JSON.stringify({ ...f.deps.env })},
+    readTeamRoute: async () => ({ decision: 'ROUTED', role: 'odd-worker', provider: 'pi', model: { modelId: 'gpt-test' } }) });
 `);
   const driver = spawn(process.execPath, [script], { stdio: 'ignore' });
   const exited = new Promise(r => driver.once('exit', (code, signal) => r({ code, signal })));
@@ -237,7 +245,8 @@ async function runCodex(f, { spawnOptions, options = {}, deps = {} } = {}) {
   f.deps.requireSubscriptionSession = false;
   f.deps.resolveCliVersion = versionDep('0.170.0');
   f.deps.spawn = codexSpawn(spawnOptions);
-  return runTeamExecCli({ provider: 'codex', model: 'gpt-test', cwd: f.home, role: 'odd-worker', ...options }, { ...f.deps, ...deps });
+  const launch = { provider: 'codex', model: 'gpt-test', cwd: f.home, role: 'odd-worker', ...options };
+  return runTeamExecCli(launch, { readTeamRoute: seatedAs(launch), ...f.deps, ...deps });
 }
 const sessionOf = async f => (await f.ledger()).filter(row => row.source === 'outcome').at(-1);
 

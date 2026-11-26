@@ -11,6 +11,7 @@ import { appendLaunchRecord, appendOutcomeRecord, launchLedgerPath, runVerdictCl
 import { routingTracePath } from '../src/global/team/routing-trace.js';
 import { computeTaskState, TASK_STATES } from '../src/global/team/task-governance.js';
 import { runTeamExecCli } from '../src/global/team/team-exec.js';
+import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 
 // G2/G3: an enabled file whose caller never declared the hook capability, and what the task state says about it.
 const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0' };
@@ -35,9 +36,14 @@ async function world(t, { contract = CONTRACT } = {}) {
   await appendOutcomeRecord(home, root, { ...writer, status: 'completed' }, { now: () => at + 500 });
   const exec = async (options = {}) => {
     const errors = [];
-    const code = await runTeamExecCli({ provider: 'claude', model: 'sonnet', cwd: root, role: 'Reviewer', taskId: TASK, ...options },
+    const launch = { provider: 'claude', model: 'sonnet', cwd: root, role: 'Reviewer', taskId: TASK, ...options };
+    const code = await runTeamExecCli(launch,
       { homeDir: home, resolveRoot: async () => root, stdin: Readable.from(['review it\n']), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) },
         isModelExecutable: async () => true, readCatalogs: async () => [],
+        // Governed first run, step 1: a legacy role launch needs a ROUTED seat; the launched provider and model are the role's routed seat here.
+        // A negotiated read (launchProtocol set) still reaches the real core.
+        readTeamRoute: async (args, deps) => args.launchProtocol !== undefined ? readTeamRoute(args, deps)
+          : { decision: 'ROUTED', role: args.role, provider: launch.provider, model: { modelId: launch.model } },
         spawn: () => { const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
           queueMicrotask(() => { child.stdout.end('ok\n'); child.stderr.end(''); child.emit('close', 0, null); }); return child; } });
     return { code, errors };

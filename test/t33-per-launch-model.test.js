@@ -27,6 +27,8 @@ async function exec(t, { stdout = '', stderr = '', code = 0, provider = 'codex',
     homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']),
     stdout: { write: x => output.push(String(x)) }, stderr: { write: () => {} },
     isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */
+    // Governed first run, step 1: a legacy role launch needs a ROUTED seat; the launched provider and model are the role's routed seat here.
+    readTeamRoute: async args => ({ decision: 'ROUTED', role: args.role, provider, model: { modelId: 'gpt-test' } }),
     spawn: () => {
       const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
       queueMicrotask(() => { child.stdout.end(stdout); child.stderr.end(stderr); child.emit('close', code, null); });

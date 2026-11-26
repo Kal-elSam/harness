@@ -84,7 +84,12 @@ test('exec without negotiation is the legacy path while the contract is enabled 
   await w.exhaust('codex', 'sol');
   const calls = [];
   const h = harness(w);
-  h.deps.readTeamRoute = async args => { calls.push(args); throw new Error('must not be called'); };
+  // Governed first run, step 1: the legacy path now reads the route once for the role launch (it must be the role's ROUTED seat; here the
+  // launched codex/sol is). The invariant is narrowed to the negotiated path: exec never asks for a launch directive here.
+  h.deps.readTeamRoute = async args => {
+    if (args.launchProtocol === undefined) return { decision: 'ROUTED', role: args.role, provider: 'codex', model: { modelId: 'sol' } };
+    calls.push(args); throw new Error('must not be called');
+  };
   const r = await run(w, {}, h);
   assert.equal(r.code, 0);
   assert.equal(calls.length, 0);
