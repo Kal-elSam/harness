@@ -83,6 +83,8 @@ const providerToken = value => typeof value === 'string' && /^[a-z][a-z0-9._-]{0
 function launchFacts(record) {
   const requestedProvider = providerToken(record.requestedProvider), selectedProvider = providerToken(record.selectedProvider);
   return { ...(LAUNCH_CLASSES.includes(record.launchClass) ? { launchClass: record.launchClass } : {}),
+    // Official provisional seats are operational evidence only, even if a caller supplied a conflicting class.
+    ...(record.provisional === true ? { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' } : {}),
     // MA30-A: a launch through the user's acknowledged manual seat, capability unverified. Set only by the core, from the decision of this launch.
     ...(record.override === true && record.capabilityUsed === 'unverified' ? { override: true, capabilityUsed: 'unverified' } : {}),
     // The exec timeout in force for this launch (ms, 0 = none configured): the per-task model cap holds the slot for exactly that long without an outcome.
@@ -135,7 +137,10 @@ function inheritedMarkers(lines, executionId) {
   for (let index = lines.length - 1; index >= 0; index--) {
     if (!lines[index].includes(executionId)) continue;
     const row = parseLine(lines[index]);
-    if (row?.source === 'launch' && row.executionId === executionId) return row.override === true && row.capabilityUsed === 'unverified' ? { override: true, capabilityUsed: 'unverified' } : {};
+    if (row?.source === 'launch' && row.executionId === executionId) return {
+      ...(row.provisional === true ? { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' } : {}),
+      ...(row.override === true && row.capabilityUsed === 'unverified' ? { override: true, capabilityUsed: 'unverified' } : {})
+    };
   }
   return {};
 }

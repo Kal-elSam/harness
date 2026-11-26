@@ -1,0 +1,228 @@
+// Governed first run S6: scratch state, real routing and ledger, injected provider process only.
+// Written before the implementation; execution belongs to the main session.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { PassThrough, Readable } from 'node:stream';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
+import { writeTeamSelection } from '../src/global/team/team-selection.js';
+import { admissionContractPath } from '../src/global/team/admission-contract.js';
+import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
+import { runTeamExecCli } from '../src/global/team/team-exec.js';
+import { NOW, aa, seedWorld, serviceFor, terminalBenchFor } from './helpers/official-team-world.js';
+import { runTeamCli } from '../src/global/team/team-cli.js';
+import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
+
+const seat = { role: 'Builder', available: true, tier: 'provisional', provider: 'codex', modelId: 'gpt-official',
+  physicalKey: 'codex::gpt-official', configurationKey: 'codex::gpt-official::medium', configuration: { effort: 'medium' },
+  nativeAgent: { agent: 'team-builder' } };
+const V1 = 'kairo.launch-directive/v1';
+const state = (approval = 'valid', held = seat) => ({ approval: { state: approval, approvalFingerprint: 'approved-fixture' }, preset: { seats: [held] } });
+const rows = async path => (await readFile(path, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }))
+  .split('\n').filter(Boolean).map(line => JSON.parse(line));
+
+async function world(t, { active = true, negotiated = false } = {}) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'kairo-official-routed-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const home = join(base, 'home'), root = join(base, 'project');
+  await mkdir(home); await mkdir(root);
+  execFileSync('git', ['init', '-q', root], { env: { HOME: home, PATH: '/usr/bin:/bin' } });
+  const taskDir = join(root, '.ai', 'tasks', 'task-1');
+  await mkdir(taskDir, { recursive: true });
+  await writeFile(join(taskDir, 'task.md'), '# Task\n\nImplement the fixture.\n');
+  await writeFile(join(taskDir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: 'task-1', projectRoot: root,
+    baseHead: 'a'.repeat(40), state: 'draft', createdAt: new Date().toISOString(),
+    artifacts: { task: '.ai/tasks/task-1/task.md', plan: '.ai/tasks/task-1/plan.md' } }));
+  if (active) {
+    const path = admissionContractPath(home, root);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ schema: 'kairo.admission-contract/v1', contract: 1, enabled: true,
+      ...(negotiated ? { activation: { protocolVersions: [V1], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } } : {}) }));
+  }
+  await writeTeamSelection({ homeDir: home, projectRoot: root, scope: 'project', team: 'default' });
+  return { home, root };
+}
+const route = (w, officialTeamState = state(), options = {}, deps = {}) => readTeamRoute({ role: 'Builder', cwd: w.root, homeDir: w.home,
+  taskId: 'task-1', admissionContract: 1, ...options }, { officialTeamState, env: { HOME: w.home }, ...deps });
+function assertBlocked(answer, reason) {
+  assert.equal(answer.decision, 'OFFICIAL_TEAM_BLOCKED');
+  assert.equal(answer.reasonCode, reason);
+  assert.deepEqual([answer.provider, answer.model, answer.agentName], [null, null, null]);
+  if (answer.officialTeam) {
+    assert.equal(answer.officialTeam.launchable, false);
+    assert.equal(answer.officialTeam.execution.authorized, false);
+  }
+}
+
+async function exec(w, { officialTeamState = state(), options = {}, deps = {} } = {}) {
+  const spawns = [], errors = [], previous = process.exitCode;
+  try {
+    const code = await runTeamExecCli({ provider: 'codex', model: 'gpt-official', role: 'Builder', taskId: 'task-1', cwd: w.root, ...options }, {
+      homeDir: w.home, env: { HOME: w.home, PATH: '/usr/bin:/bin' }, stdin: Readable.from(['Implement the fixture.\n']),
+      stdout: { write() {} }, stderr: { write: text => errors.push(String(text)) },
+      isModelExecutable: async () => true, requireSubscriptionSession: false,
+      readTeamRoute: (input, routingDeps = {}) => readTeamRoute(input, { ...routingDeps, officialTeamState, env: { HOME: w.home } }),
+      spawn: (command, args) => {
+        spawns.push({ command, args });
+        const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+        queueMicrotask(() => { child.stdout.end('ok\n'); child.stderr.end(); child.emit('close', 0, null); });
+        return child;
+      }, ...deps
+    });
+    return { code, errors: errors.join(''), spawns, ledger: await rows(launchLedgerPath(w.home, w.root)) };
+  } finally { process.exitCode = previous; }
+}
+
+test('S6: valid official approval routes its native seat for a linked task under active admission', async t => {
+  const w = await world(t);
+  const answer = await route(w);
+  assert.equal(answer.decision, 'ROUTED');
+  assert.deepEqual([answer.provider, answer.model.adapterId, answer.model.modelId, answer.targetAgent, answer.effort],
+    ['codex', 'codex', 'gpt-official', 'team-builder', 'medium']);
+  assert.equal(answer.officialTeam.launchable, true);
+  assert.equal(answer.officialTeam.execution.authorized, true);
+  assert.equal(answer.officialTeam.seat.tier, 'provisional');
+});
+
+for (const [approval, reason] of [['none', 'official_team_not_approved'], ['invalid', 'official_team_approval_invalid'],
+  ['stale', 'official_team_approval_stale'], ['unverifiable', 'official_team_approval_unverifiable']]) {
+  test(`S6: ${approval} official approval remains blocked`, async t => {
+    const w = await world(t);
+    assertBlocked(await route(w, state(approval)), reason);
+    const ran = await exec(w, { officialTeamState: state(approval) });
+    assert.equal(ran.code, 1, ran.errors);
+    assert.equal(ran.spawns.length, 0);
+    assert.deepEqual(ran.ledger, []);
+  });
+}
+
+test('S6: unreadable selection remains blocked without composing or using another team', async t => {
+  const w = await world(t);
+  assertBlocked(await route(w, state(), {}, { readTeamSelection: async () => ({ team: null, unreadable: true }) }), 'team_selection_unreadable');
+});
+
+for (const taskId of [undefined, 'missing-task', 'invalid:task']) {
+  test(`S6: unlinked task ${String(taskId)} never routes an official seat`, async t => {
+    const w = await world(t);
+    assertBlocked(await route(w, state(), { taskId }), 'official_team_execution_not_authorized');
+  });
+}
+
+test('S6: valid approval without active admission remains blocked', async t => {
+  const w = await world(t, { active: false });
+  assertBlocked(await route(w), 'official_team_execution_not_authorized');
+});
+
+test('S6: an official seat without a native agent stays non-launchable with no_native_agent', async t => {
+  const w = await world(t);
+  const missing = state('valid', { ...seat, nativeAgent: { agent: null, reasonCode: 'no_native_agent' } });
+  assertBlocked(await route(w, missing), 'no_native_agent');
+  const ran = await exec(w, { officialTeamState: missing });
+  assert.equal(ran.code, 1, ran.errors);
+  assert.equal(ran.spawns.length, 0);
+  assert.deepEqual(ran.ledger, []);
+});
+
+test('S6: executed provisional official seat is marked in launch and outcome with no verified credit', async t => {
+  const w = await world(t);
+  const ran = await exec(w);
+  assert.equal(ran.code, 0, ran.errors);
+  assert.equal(ran.spawns.length, 1);
+  assert.deepEqual(ran.ledger.map(row => [row.source, row.provisional, row.launchClass, row.capabilityUsed]),
+    [['launch', true, 'operational', 'unverified'], ['outcome', true, 'operational', 'unverified']]);
+  assert.ok(ran.ledger.every(row => row.taskIdStatus === 'linked' && row.modelId === 'gpt-official'));
+});
+
+test('S6 L6: official selection refuses a projectTeam model as an alternative seat before spawn and ledger', async t => {
+  const w = await world(t);
+  await writeProjectStrategy(w.home, w.root, { status: 'active', approvedAt: '2026-11-01T00:00:00Z',
+    projectTeam: [{ role: 'Builder', model: { adapterId: 'codex', modelId: 'gpt-project' } }] });
+  const ran = await exec(w, { options: { model: 'gpt-project' } });
+  assert.equal(ran.code, 1, ran.errors);
+  assert.match(ran.errors, /gpt-official.*not codex\/gpt-project/);
+  assert.equal(ran.spawns.length, 0);
+  assert.deepEqual(ran.ledger, []);
+});
+
+test('S6: official route never substitutes a different provider requested by qualification', async t => {
+  const w = await world(t);
+  assert.equal((await route(w, state(), { provider: 'claude' })).decision, 'OFFICIAL_TEAM_BLOCKED');
+});
+
+
+test('S6: negotiated linked launch qualifies the official model without project routing inputs', async t => {
+  const w = await world(t, { negotiated: true });
+  const answer = await route(w, state(), { launchProtocol: V1,
+    launchFacts: { role: 'Builder', originalProvider: 'codex', model: 'gpt-official', task: { id: 'task-1' } } });
+  assert.equal(answer.qualification.state, 'ok', JSON.stringify(answer));
+  assert.deepEqual(answer.qualification.qualified, ['codex']);
+  assert.notEqual(answer.action, 'deny', JSON.stringify(answer));
+  // Builder takes operational P14, not review-credit P12. The seat's provisional
+  // status belongs on both ledger rows and must not grant directive credit.
+  assert.equal(answer.reasonCode, 'ROUTED_OPERATIONAL');
+  assert.deepEqual(answer.credit, { selection: 'none', independence: 'none' });
+  const ran = await exec(w);
+  assert.equal(ran.code, 0, ran.errors);
+  assert.equal(ran.spawns.length, 1);
+  assert.deepEqual(ran.ledger.map(row => [row.source, row.provisional, row.launchClass, row.capabilityUsed]),
+    [['launch', true, 'operational', 'unverified'], ['outcome', true, 'operational', 'unverified']]);
+  assert.ok(ran.ledger.every(row => row.taskIdStatus === 'linked' && row.modelId === 'gpt-official'));
+});
+
+test('S6 L6: negotiated official launch also refuses a projectTeam model', async t => {
+  const w = await world(t, { negotiated: true });
+  await writeProjectStrategy(w.home, w.root, { status: 'active', approvedAt: '2026-11-01T00:00:00Z',
+    projectTeam: [{ role: 'Builder', model: { adapterId: 'codex', modelId: 'gpt-project' } }] });
+  const ran = await exec(w, { options: { model: 'gpt-project' } });
+  assert.equal(ran.code, 1, ran.errors);
+  assert.equal(ran.spawns.length, 0);
+  assert.deepEqual(ran.ledger, []);
+});
+
+test('S6: same-team project alternative remains accepted when the project team is selected', async t => {
+  const w = await world(t, { active: false });
+  await writeTeamSelection({ homeDir: w.home, projectRoot: w.root, scope: 'project', team: 'project' });
+  await writeProjectStrategy(w.home, w.root, { status: 'active', approvedAt: '2026-11-01T00:00:00Z',
+    projectTeam: [{ role: 'Builder', model: { adapterId: 'codex', modelId: 'gpt-project' } }] });
+  const ran = await exec(w, { options: { model: 'gpt-project' }, deps: {
+    readTeamRoute: async () => ({ decision: 'ROUTED', role: 'Builder', provider: 'codex', model: { modelId: 'gpt-routed' }, teamSelection: { team: 'project' } })
+  } });
+  assert.equal(ran.code, 0, ran.errors);
+  assert.equal(ran.spawns.length, 1);
+  assert.ok(ran.ledger.every(row => row.modelId === 'gpt-project' && row.provisional !== true));
+});
+
+
+test('S6: real fingerprint-bound approval evaluation authorizes only the linked active route', async t => {
+  const w = await world(t);
+  const account = { claude: ['claude-haiku-8-1', 'claude-opus-8-2', 'claude-sonnet-8-3'],
+    codex: ['gpt-c1', 'gpt-c2', 'gpt-c3'],
+    aaModels: [aa('claude-haiku-8-1', 80), aa('claude-opus-8-2', 79), aa('claude-sonnet-8-3', 74),
+      aa('gpt-c1', 60), aa('gpt-c2', 58), aa('gpt-c3', 56)] };
+  await seedWorld(w.home, account);
+  const officialTeam = { getService: async () => serviceFor(w.home, account.claude),
+    evidence: { officialSnapshots: [], independentSnapshots: terminalBenchFor(account) }, userHome: w.home, env: {} };
+  const previous = process.exitCode;
+  try {
+    const invoke = async options => {
+      const output = [];
+      await runTeamCli({ teamAction: 'default', defaultAction: 'approve', cwd: w.root, json: true, ...options },
+        { homeDir: w.home, env: {}, userHome: w.home, now: () => NOW, getService: officialTeam.getService,
+          defaultPresetEvidence: officialTeam.evidence, log: line => output.push(line) });
+      return JSON.parse(output.join('\n'));
+    };
+    const preview = await invoke({});
+    await invoke({ yes: true, fingerprint: preview.approvalFingerprint });
+    const deps = { officialTeam, now: () => NOW, env: { HOME: w.home } };
+    const answer = await readTeamRoute({ role: 'Builder', cwd: w.root, homeDir: w.home, taskId: 'task-1', admissionContract: 1 }, deps);
+    assert.equal(answer.officialTeam.approval.state, 'valid');
+    assert.equal(answer.decision, 'ROUTED');
+    assert.equal(answer.officialTeam.execution.authorized, true);
+    const unlinked = await readTeamRoute({ role: 'Builder', cwd: w.root, homeDir: w.home }, deps);
+    assertBlocked(unlinked, 'official_team_execution_not_authorized');
+  } finally { process.exitCode = previous; }
+});

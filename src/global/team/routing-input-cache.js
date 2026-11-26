@@ -23,6 +23,7 @@ import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../
 import { resolveProjectRoute, PROJECT_ROUTE_DECISION, officialTeamRoute } from './project-router.js';
 import { readTeamSelection, TEAM_SELECTION } from './team-selection.js';
 import { readOfficialTeamState } from './official-team-approval.js';
+import { resolveTaskIdentity } from './task-identity.js';
 import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 import { readBootstrapAuthors, bootstrapRouteArgs, findLocalProjectRoot, specificGitError } from './default-team-bootstrap.js';
 import { DEFAULT_ENTITLEMENT_TTL_MS } from '../observability/claude-entitlement-store.js';
@@ -214,9 +215,20 @@ export async function readLaunchDirective({ role, agent, cwd, activeHost, homeDi
   if (typeof launchFacts === 'string') {
     try { const parsed = JSON.parse(launchFacts); rawFacts = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...(agent ? { agent } : {}), ...(role ? { role } : {}), ...parsed } : parsed; } catch { /* decideLaunchDirective reports the invalid request */ }
   } else if (launchFacts && typeof launchFacts === 'object') rawFacts = { ...(agent ? { agent } : {}), ...(role ? { role } : {}), ...launchFacts };
+  let officialTeamState = deps.officialTeamState;
   const answer = await (deps.decideLaunchDirective ?? decideLaunchDirective)({ offered: launchProtocol, rawFacts, cwd, homeDir, projectRoot, now: deps.now, activeHost, readers: deps.launchReaders,
-    scorer: (target, scorerDeps) => readTeamRoute({ ...target }, { ...deps, ...scorerDeps }),
-    snapshotReader: input => readRoutingSnapshot(input, { ...deps, resolveRoot: async () => projectRoot }) });
+    scorer: (target, scorerDeps) => readTeamRoute({ ...target }, { ...deps, ...scorerDeps, ...(officialTeamState ? { officialTeamState } : {}) }),
+    snapshotReader: async input => {
+      const snapshot = await readRoutingSnapshot(input, { ...deps, resolveRoot: async () => projectRoot });
+      const selection = await (deps.readTeamSelection ?? readTeamSelection)({ homeDir, projectRoot });
+      if (selection?.team !== TEAM_SELECTION.DEFAULT || selection.unreadable) return snapshot;
+      officialTeamState ??= await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now, activeHost }, deps);
+      // Qualification's model pool must belong to the selected team, not the project's cached team.
+      const roles = Object.fromEntries((officialTeamState.preset?.seats ?? []).map(seat => [seat.role, {
+        pool: seat.available ? [{ adapterId: seat.provider, modelId: seat.modelId }] : []
+      }]));
+      return { ...snapshot, cache: { ...snapshot.cache, roles } };
+    } });
   // A successful negotiated answer is fresh core evidence: bring the known-reviewer snapshot (S114) in line when its content would
   // change. Short lock wait (the hook gives the route two seconds) and never an effect on the answer. Not for an unsupported protocol.
   if (answer?.state !== 'protocol_unsupported') {
@@ -254,10 +266,9 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     role = resolvedRole;
   }
   // G5 (T15): a selection of the official default team (per project, else global) governs instead of the project team. Its seats are
-  // reported but never launchable (unapproved, stale or, even when approved, not authorized by the Execution Gate), and no other team
-  // stands in. Without a selection record, or with `project` selected, nothing below changes.
+  // launchable only with valid approval, a linked task and active project admission. No other team stands in. Without a selection record, or with `project` selected, nothing below changes.
   const selection = await (deps.readTeamSelection ?? readTeamSelection)({ homeDir, projectRoot });
-  if (selection && selection.team !== TEAM_SELECTION.PROJECT) return officialSelectionRoute({ role, selection, homeDir, host }, deps);
+  if (selection && selection.team !== TEAM_SELECTION.PROJECT) return officialSelectionRoute({ role, selection, homeDir, host, projectRoot, taskId: taskId ?? occupancyTaskId, provider, catalog }, deps);
   // Per-task admission (S98) applies only to a linked task, an independentReview role and an active contract: the
   // project file enabled AND this caller declaring --admission-contract 1. In every other case none of this runs
   // and the route is exactly today's. Any provider that wrote for the task can only be excluded, never credited.
@@ -434,18 +445,27 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
 }
 
 /**
- * The non-launchable answer while the official team is selected (G5). The approval state and the official seat come from the same
+ * The route while the official team is selected (G5, governed first run S6). The approval state and the official seat come from the same
  * read-only composition `kairo team default` runs (persisted evidence only); `deps.officialTeamState` (one read for many roles) or
  * `deps.officialTeam` (tests: service, fixture evidence) may supply it. An unreadable selection never composes anything.
  */
-async function officialSelectionRoute({ role, selection, homeDir, host }, deps) {
-  if (!selection.team) return { ...officialTeamRoute({ role, selection }), ...(host.id ? { host } : {}) };
+async function officialSelectionRoute({ role, selection, homeDir, host, projectRoot, taskId, provider, catalog }, deps) {
+  if (!selection.team || selection.unreadable) return { ...officialTeamRoute({ role, selection }), ...(host.id ? { host } : {}) };
   const state = deps.officialTeamState ?? await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now, activeHost: host.id ? host : null }, deps);
   const held = state.preset?.seats?.find((row) => row.role === role) ?? null;
   const seat = held ? { role: held.role, available: held.available === true, tier: held.tier ?? null, provider: held.provider ?? null, modelId: held.modelId ?? null,
     physicalKey: held.available ? held.physicalKey ?? `${held.provider}::${held.modelId}` : null, configurationKey: held.configurationKey ?? null,
-    effort: held.configuration?.effort ?? null, ...(held.available ? {} : { reasonCode: held.reasonCode ?? null }) } : null;
-  return { ...officialTeamRoute({ role, selection, approval: state.approval, seat }), ...(host.id ? { host } : {}) };
+    nativeAgent: held.nativeAgent ?? null, effort: held.configuration?.effort ?? null, ...(held.available ? {} : { reasonCode: held.reasonCode ?? null }) } : null;
+  // Qualification intentionally suppresses task admission for project-team scoring. Official authorization instead reads
+  // the actual project contract and canonical task identity; an occupancy-only reference is never trusted without resolving it.
+  const identity = await resolveTaskIdentity(projectRoot, taskId);
+  const contract = await readAdmissionContract(homeDir, projectRoot);
+  const linked = identity.taskIdStatus === 'linked';
+  const admissionActive = contract.state === 'active';
+  const gate = linked && admissionActive
+    ? await evaluateReviewAdmission({ homeDir, projectRoot, taskId: identity.taskId, role, provider, declared: true, catalog }) : null;
+  return { ...officialTeamRoute({ role, selection, approval: state.approval, seat, linked, admissionActive, provider,
+    excludedProviders: gate?.excludedProviders ?? [], host }), ...(host.id ? { host } : {}) };
 }
 
 /** The effort list a source declares for the routed model, or null (no source lists one, or it cannot be read). Reads stored files only. */

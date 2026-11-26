@@ -59,8 +59,8 @@ export const PROJECT_ROUTE_DECISION = {
   WAIT_FOR_PROJECT_TEAM: "WAIT_FOR_PROJECT_TEAM",
   // Returned only by the route command under an active admission contract (S100): every eligible provider is confirmed exhausted.
   WAIT_FOR_AVAILABLE_PROVIDER: "WAIT_FOR_AVAILABLE_PROVIDER",
-  // G5 (T15): the official default team is the selected team. Never launchable in this phase: unapproved, stale or not executable
-  // (the Execution Gate is separate). Never a fallback to the project team or any other team.
+  // The selected official team stays blocked outside linked, active-admission launches with valid approval.
+  // Never a fallback to the project team or any other team.
   OFFICIAL_TEAM_BLOCKED: "OFFICIAL_TEAM_BLOCKED"
 };
 
@@ -70,31 +70,42 @@ const OFFICIAL_TEAM_BLOCK_REASON = Object.freeze({
   official_team_approval_invalid: "The official default team is selected but its approval record is not trusted; governed delegation is blocked and no other team stands in. Approve again with kairo team default approve.",
   official_team_approval_stale: "The official default team is selected but its approval is stale (the composition left the approved scope); governed delegation is blocked and no other team stands in. Preview and approve again with kairo team default approve.",
   official_team_approval_unverifiable: "The official default team is selected but its composition could not be read to check the approval; governed delegation is blocked and no other team stands in.",
-  official_team_execution_not_authorized: "The official default team is selected and approved, but approving or selecting a team grants no execution: the Execution Gate does not authorize official-team launches yet. Nothing is launched and no other team stands in; return with kairo team use project."
+  official_team_execution_not_authorized: "The official default team is selected and approved, but routing requires a linked task and active admission in this project. Approval alone grants no execution. Nothing is launched and no other team stands in; link a task and activate project admission, or return with kairo team use project."
 });
 
 /**
- * The route answer while the official default team is selected (G5): always non-launchable, with the selection, the approval state and the
- * official seat of the role for information. provider, model and agentName stay null so no consumer can launch it.
+ * The selected official seat may route only with valid approval, a linked task and active project admission.
+ * All blocked answers keep provider, model and agentName null; no project seat stands in.
  */
-export function officialTeamRoute({ role, selection, approval = null, seat = null }) {
+export function officialTeamRoute({ role, selection, approval = null, seat = null, linked = false, admissionActive = false, provider, excludedProviders = [], host }) {
   const state = approval?.state ?? "none";
-  const reasonCode = !selection?.team ? "team_selection_unreadable"
+  const authorized = selection?.team === "default" && !selection?.unreadable && state === "valid" && linked && admissionActive;
+  const seatReason = !seat?.available || !seat?.provider || !seat?.modelId ? (seat?.reasonCode ?? "no_seat")
+    : !seat.nativeAgent?.agent ? "no_native_agent"
+      : provider && provider !== seat.provider ? "official_team_provider_mismatch"
+        : host && !hostAllowsProvider(host, seat.provider) ? "host_provider_unavailable"
+          : excludedProviders.includes(seat.provider) ? "independent_provider_required" : null;
+  const launchable = authorized && !seatReason && Boolean(seat?.provider && seat?.modelId);
+  const reasonCode = !selection?.team || selection?.unreadable ? "team_selection_unreadable"
     : state === "none" ? "official_team_not_approved"
       : state === "invalid" ? "official_team_approval_invalid"
         : state === "stale" ? "official_team_approval_stale"
-          : state === "valid" ? "official_team_execution_not_authorized" : "official_team_approval_unverifiable";
+          : state === "valid" ? (authorized ? seatReason : "official_team_execution_not_authorized") : "official_team_approval_unverifiable";
   const staleEvents = Array.isArray(approval?.staleEvents) ? approval.staleEvents : [];
-  const why = OFFICIAL_TEAM_BLOCK_REASON[reasonCode] + (reasonCode === "official_team_approval_stale" && staleEvents.length
+  const why = (launchable ? "The approved official seat is routed for a linked task under active project admission; release grants remain separate."
+    : OFFICIAL_TEAM_BLOCK_REASON[reasonCode] ?? `The official seat cannot launch (${reasonCode}); no other team stands in.`) + (reasonCode === "official_team_approval_stale" && staleEvents.length
     ? ` Events: ${[...new Set(staleEvents.map((event) => event.event))].join(", ")}.` : "");
   return {
-    decision: PROJECT_ROUTE_DECISION.OFFICIAL_TEAM_BLOCKED, role, provider: null, model: null, assignmentSource: null, strategyFingerprint: null,
-    blockedAssignment: null, suggestedAlternative: null, reasonCode, why, agentName: null,
+    decision: launchable ? PROJECT_ROUTE_DECISION.ROUTED : PROJECT_ROUTE_DECISION.OFFICIAL_TEAM_BLOCKED, role,
+    provider: launchable ? seat.provider : null, model: launchable ? { adapterId: seat.provider, modelId: seat.modelId } : null,
+    assignmentSource: launchable ? "officialTeam" : null, strategyFingerprint: null,
+    blockedAssignment: null, suggestedAlternative: null, reasonCode, why, agentName: launchable ? seat.nativeAgent.agent : null,
+    ...(launchable ? { targetAgent: seat.nativeAgent.agent, targetModel: seat.modelId, effort: seat.effort, provisional: seat.tier === "provisional" } : {}),
     teamSelection: selection ? { team: selection.team ?? null, scope: selection.scope ?? null, ...(selection.unreadable ? { unreadable: true } : {}) } : null,
     officialTeam: selection?.team ? {
       approval: approval ? { state, version: approval.version ?? null, approvalFingerprint: approval.approvalFingerprint ?? null,
         compositionFingerprint: approval.compositionFingerprint ?? null, staleEvents, ...(approval.reason ? { reason: approval.reason } : {}) } : { state },
-      seat, launchable: false, execution: { authorized: false, reasonCode: "official_team_execution_not_authorized" }
+      seat, launchable, execution: { authorized: launchable, reasonCode: launchable ? null : authorized ? reasonCode : "official_team_execution_not_authorized" }
     } : null
   };
 }

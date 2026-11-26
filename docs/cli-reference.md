@@ -1149,25 +1149,36 @@ before. `use project` returns to the specialized team: the project strategy is n
 rewritten and no analysis runs (`analysisRun: false`); `use project --global` sets the
 global selection back to the project teams.
 
-Selecting is not approving, and neither grants execution. While the official team is
-selected, `team route` (and the routes of `team routes` and `team show --host`) answers
-`decision: "OFFICIAL_TEAM_BLOCKED"` with `provider`, `model` and `agentName` null and
-never falls back to the project team or any other team. `reasonCode` is
-`official_team_not_approved`, `official_team_approval_stale`,
-`official_team_approval_invalid`, `official_team_approval_unverifiable` or, for a valid
-approval, `official_team_execution_not_authorized` (the Execution Gate does not
-authorize official-team launches in this phase). The answer carries `teamSelection`
-(`team`, `scope`) and `officialTeam` (`approval`, the official `seat` of the role with
-its configuration, `launchable: false`, `execution.authorized: false`). An unreadable
-selection record fails closed with `team_selection_unreadable`. The negotiated launch
-directive scores through the same route, so it qualifies no candidate (`qualification`
-`scorer_failed`, no credit, never a redirect to the project team): a linked independent
-review is denied (row P9), any other linked launch is denied (row P17,
-`NO_AUTHORIZED_ROUTE`, since `OFFICIAL_TEAM_BLOCKED` is a no-route reason), and an
-unlinked launch keeps its continuity row P15 (`keep`, no credit), as for any role without
-a route. The service route of governed delegation (`routeProjectExecution`, used when
-negotiation is not required) reads the same selection and answers the same
-`OFFICIAL_TEAM_BLOCKED`, never resolving the project team.
+Selecting is not approving, and approval alone grants no execution. The selected official
+team routes its seat (`decision: "ROUTED"`, `officialTeam.launchable: true`,
+`officialTeam.execution.authorized: true`) only when its approval evaluates to `valid`,
+the task resolves to a linked Architect task, and admission is active in that project.
+For example: `kairo team route --role Builder --task-id TASK --admission-contract 1`.
+The route names the official seat's provider, model, native agent and effort; it never
+substitutes a projectTeam seat. Team exec applies its existing routed-seat check to
+this team too: a projectTeam model is not an accepted alternative while the official
+team is selected. This limited governed-first-run path does not replace release grants.
+
+Every other approval state remains `OFFICIAL_TEAM_BLOCKED`: `none`, `invalid`, `stale`
+and `unverifiable` retain `official_team_not_approved`, `official_team_approval_invalid`,
+`official_team_approval_stale` and `official_team_approval_unverifiable`, respectively.
+An unreadable selection fails closed with `team_selection_unreadable`. A valid approval
+without a linked task or active project admission remains blocked with
+`official_team_execution_not_authorized`. A seat without a native agent remains
+non-launchable with `no_native_agent`; missing seats, provider constraints and reviewer
+independence never fall back to another team. Blocked answers keep `provider`, `model`
+and `agentName` null and `officialTeam.execution.authorized: false`.
+
+The answer retains `teamSelection` (`team`, `scope`) and `officialTeam` (`approval`,
+the official `seat` and configuration, `launchable`, `execution`). An executed
+provisional seat retains its tier: its launch and outcome ledger rows carry
+`provisional: true`, `launchClass: "operational"`, `capabilityUsed: "unverified"`.
+They earn no verified credit. The negotiated directive qualifies against the official
+team's models, never the project's cached pool. An unlinked launch never routes an
+official seat and keeps its existing continuity behavior without selection credit.
+`team routes`, `team show --host` and unlinked service routes still show blocked
+seats because they do not name a linked task. No command here grants write or delivery
+permissions.
 
 `team show` names the team in effect when a selection record exists: JSON
 `teamSelection` and, for the official team, `officialTeam` (`approval`, `seats`, each
@@ -1403,7 +1414,9 @@ contract state.
 Launch governance for unrouted agents: with an effective admission contract and a launch linked to a
 task, a launch whose agent or role has no authorized route in the approved team is denied with row `P17` and
 reason `NO_AUTHORIZED_ROUTE`. The same holds while the official default team is selected (`kairo team use
-default`): its route answers `OFFICIAL_TEAM_BLOCKED`, which is a no-route reason, and while the project has no
+default`) but its approval is not valid or its seat is not launchable: its route answers
+`OFFICIAL_TEAM_BLOCKED`, which is a no-route reason. A valid official seat for a linked task under active
+project admission may route instead, without replacing release grants. The denial also holds while the project has no
 approved team at all (`no_approved_team`). The gentle-ai review and judgment actors (`review-*`, `jd-*`) without a
 linked task keep their continuity row (`P4`). The denial text names the agent and
 `kairo team show`; nothing is launched and no credit is given. On the service route the same denial returns `WAIT_FOR_PROJECT_TEAM`, because waiting for a

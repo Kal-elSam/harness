@@ -1,3 +1,4 @@
+import { readTeamSelection, TEAM_SELECTION } from './team-selection.js';
 import { randomUUID } from 'node:crypto';
 import { resolveTaskIdentity, extractTaskMarker } from './task-identity.js';
 import { spawn } from 'node:child_process';
@@ -221,9 +222,12 @@ async function requireRoutedSeat({ role, provider, model, homeDir, projectRoot, 
   if (route?.decision !== 'ROUTED' || !route.provider || !route.model?.modelId) {
     throw new Error(`Launch refused (role "${role}" has no ROUTED route: ${route?.decision ?? 'no_route'}): ${route?.why ?? 'no seat'} Nothing was launched. ${remedy}`);
   }
-  if (route.provider === provider && route.model.modelId === model) return;
-  const seat = (await readStrategy(homeDir, projectRoot))?.projectTeam?.find(entry => entry.role === (route.role ?? role) && entry.model)?.model;
-  if (seat?.adapterId === provider && seat.modelId === model) return;
+  if (route.provider === provider && route.model.modelId === model) return route;
+  const official = route.teamSelection?.team === TEAM_SELECTION.DEFAULT;
+  const held = route.officialTeam?.seat;
+  const seat = official ? (held?.available ? { adapterId: held.provider, modelId: held.modelId } : null)
+    : (await readStrategy(homeDir, projectRoot))?.projectTeam?.find(entry => entry.role === (route.role ?? role) && entry.model)?.model;
+  if (seat?.adapterId === provider && seat.modelId === model) return route;
   const seated = seat?.adapterId && seat.modelId ? `, approved seat ${seat.adapterId}/${seat.modelId}` : '';
   throw new Error(`Launch refused (role "${role}" is routed to ${route.provider}/${route.model.modelId}${seated}, not ${provider}/${model}): nothing was launched. Launch the routed model or the approved seat. ${remedy}`);
 }
@@ -367,9 +371,12 @@ export async function runTeamExecCli(options, deps = {}) {
       }
       // Governed first run, step 1 (L3 decision 1, option 3): on the legacy path (no directive admitted this launch) a role launch runs only on
       // the role's routed target or approved seat (the same readTeamRoute call nextExecRoute makes). After the billing and effort refusals, which
-      // keep their own reasons, and before the Codex session probe, the ledger write and the spawn. A capacity handover is not checked again:
-      // nextExecRoute chose it from a ROUTED answer.
-      if (attempt === 0 && !governed && options.role) await requireRoutedSeat({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
+      // keep their own reasons, and before the Codex session probe, the ledger write and the spawn. Linked official launches reuse
+      // this check on both paths (and handover), so a negotiated keep cannot accept a seat from the project team.
+      const selected = options.role && taskIdentity.taskIdStatus === 'linked'
+        ? await readTeamSelection({ homeDir, projectRoot }) : null;
+      let seatRoute = null;
+      if (options.role && ((attempt === 0 && !governed) || selected?.team === TEAM_SELECTION.DEFAULT || selected?.unreadable)) seatRoute = await requireRoutedSeat({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
         env: deps.env ?? process.env, taskId: taskIdentity.taskId ?? undefined, readRoute: deps.readTeamRoute ?? readTeamRoute, readStrategy: deps.readProjectStrategy ?? readProjectStrategy });
       // Codex must hold a ChatGPT subscription session; the check runs before the ledger write and the spawn.
       // deps.requireSubscriptionSession === false is an in-process test opt-out only; the CLI passes no deps, so production always checks.
@@ -411,8 +418,9 @@ export async function runTeamExecCli(options, deps = {}) {
       }
       // --no-record: the caller (kairo-router) already owns this launch's ledger rows.
       // Markers: P12u (decided above) or, on any other path, the acknowledged seat itself, read here (the same rule the trace row of this launch follows).
-      const seatMarked = Boolean(unverified) || (options.role && await acknowledgedSeatLaunch(homeDir, projectRoot, { role: options.role, adapterId: options.provider, modelId: options.model }));
-      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, timeoutMs, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}), ...(seatMarked ? { override: true, capabilityUsed: 'unverified' } : {}) };
+      const provisional = seatRoute?.officialTeam?.seat?.tier === 'provisional';
+      const seatMarked = Boolean(unverified) || (!seatRoute?.officialTeam && options.role && await acknowledgedSeatLaunch(homeDir, projectRoot, { role: options.role, adapterId: options.provider, modelId: options.model }));
+      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, timeoutMs, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}), ...(provisional ? { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' } : {}), ...(seatMarked ? { override: true, capabilityUsed: 'unverified' } : {}) };
       // The row of a --no-record launch belongs to the router, which records it without any refusal: the per-task model cap is still checked here, before the spawn.
       if (!record && options.role) await assertTaskModelCapRoom(homeDir, projectRoot, { taskIdentity, role: options.role, adapterId: options.provider, modelId: options.model }, { now: deps.now });
       if (record) {
