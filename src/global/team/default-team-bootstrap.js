@@ -130,9 +130,12 @@ export function bootstrapRoleCapabilities(roleCatalog = null) {
  * `generationInventory` (default `null`: no generation policy, exactly as before) is the lineage inventory of the shared selector (slice 10):
  * a superseded candidate (published lifecycle first, catalog lineage second) is excluded from ordinary selection unless justified_legacy
  * holds for the role, and is reported in `excluded` with gate `generation` failed, its reason and the roles it is excluded from.
+ * `alternatives` (default `false`: no field is added, exactly as before) asks the shared selector for its substitution check (T12): each
+ * seat, recommended or withheld, then carries `rankPosition` (its position in the selector's ranking of the role, or in the standard list
+ * for a standard seat) and `substitutions` (`seatRank`, `ranking`, `admitted` and `blocked` candidates with their rank and blocking cause).
  * @returns {{ strategy: object|null, team: object[], excluded: object[], withheld: object[], unlisted: object[], blocked: {code: string, remedy: string}|null, roles: string[] }}
  */
-export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true, standardTeam = null, evidencePolicy = null, generationInventory = null } = {}) {
+export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true, standardTeam = null, evidencePolicy = null, generationInventory = null, alternatives = false } = {}) {
   return withRoleCatalog(roleCatalog, () => {
     const roles = bootstrapRoles();
     const excluded = [];
@@ -149,7 +152,7 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
     // The account-scope default preset passes a list so that its seats can be shown as provisional; a seat the list fills is always withheld below.
     const built = candidates.length
       ? buildAiTeam(candidates, eligibility, registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity, standardTeam, ...(teamProviders ? { teamProviders } : {}),
-        ...(Array.isArray(generationInventory) ? { generationInventory } : {}) })
+        ...(Array.isArray(generationInventory) ? { generationInventory } : {}), ...(alternatives === true ? { alternatives: true } : {}) })
       : [];
     // Slice 10: a superseded candidate the selector excluded stays visible next to the billing and access exclusions, gate `generation` failed.
     for (const record of built.generationExclusions ?? []) {
@@ -166,12 +169,14 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
     const withheldReason = entry => entry.standard ? "standard_list_without_aptitude" : entry.primary?.evidenceStatus === "unscored" ? "capability_unscored"
       : entry.decisionEvidence?.decisionType === "fallback" ? "below_role_floor"
       : verdicts.get(entry.role) && verdicts.get(entry.role).tier !== "recommended" ? "insufficient_evidence" : null;
+    // T12 carry-over: the selector's per-role rank position and substitution check ride on the seat only when asked for.
+    const ranking = entry => alternatives === true && entry.substitutions ? { rankPosition: entry.substitutions.seatRank, substitutions: entry.substitutions } : {};
     const withheld = seated.filter(entry => withheldReason(entry))
       .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, reason: withheldReason(entry),
-        ...(entry.standard ? { standard: entry.standard } : {}), ...(verdicts.has(entry.role) ? { evidence: verdicts.get(entry.role) } : {}) }));
+        ...(entry.standard ? { standard: entry.standard } : {}), ...(verdicts.has(entry.role) ? { evidence: verdicts.get(entry.role) } : {}), ...ranking(entry) }));
     const team = seated.filter(entry => !withheld.some(held => held.role === entry.role))
       .map(entry => ({ role: entry.role, provider: entry.primary.adapterId, modelId: entry.primary.modelId, model: entry.primary, executable: true, reason: entry.reason ?? null,
-        ...(verdicts.has(entry.role) ? { evidence: verdicts.get(entry.role) } : {}) }));
+        ...(verdicts.has(entry.role) ? { evidence: verdicts.get(entry.role) } : {}), ...ranking(entry) }));
     const builder = team.find(seat => currentRegistry()[seat.role]?.builder === true);
     const builderBelowFloor = withheld.some(held => currentRegistry()[held.role]?.builder === true);
     const blocked = builder ? null : { code: BOOTSTRAP_NO_BUILDER, remedy: builderBelowFloor ? BOOTSTRAP_BELOW_FLOOR_REMEDY : BOOTSTRAP_NO_BUILDER_REMEDY };

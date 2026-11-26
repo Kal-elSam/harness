@@ -26,14 +26,15 @@ import { candidateDimensions, contextWindowGate } from '../intelligence/eligibil
 import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 import { classifyEffortVariant } from '../intelligence/benchmark-effort-variant.js';
 import { roleContextMinimum } from '../intelligence/role-demand.js';
-import { currentRegistry, withRoleCatalog } from '../intelligence/role-registry.js';
+import { ROLE_REGISTRY, currentRegistry, withRoleCatalog } from '../intelligence/role-registry.js';
 import { probeForRole } from '../intelligence/role-aptitude-probes.js';
 import { associateLmarenaRows } from '../intelligence/model-capability-registry-sources.js';
 import { readLmarenaLeaderboard } from '../intelligence/lmarena-models.js';
 import { GENERATION_GATE, publishedLifecycleIndex, withPublishedLifecycle } from '../intelligence/generation-competitiveness.js';
 import { readAnthropicDocs } from '../catalog/adapters/anthropic-docs.js';
 import { readStoredCodexCatalog } from '../catalog/model-details.js';
-import { aliasEquivalenceOf, scoreAvailableModels } from '../intelligence/model-intelligence.js';
+import { aliasEquivalenceOf, buildAiTeam, scoreAvailableModels } from '../intelligence/model-intelligence.js';
+import { hostRunsSessionOn } from '../hosts/active-host.js';
 import { aliasEquivalenceFromPublished } from '../intelligence/aa-identity.js';
 import { allowedEfforts, chooseEffort } from './effort-policy.js';
 import { generatedAgentName, loadProjectRoleCatalog } from '../intelligence/role-catalog.js';
@@ -160,7 +161,7 @@ function summarizeLaunch(recommended, provisional) {
  * provisional, never promoted here), or `available: false` with the unavailable reason. Each row names the native agent of its seated
  * provider, or `no_native_agent` (`no_seat` when the role has no seat), and the static coverage of both providers (nativeAgentCoverage).
  */
-function officialSeats(roles, recommended, provisional, unavailable, { candidates = [], roleView = () => ({}), configurationOf = () => null } = {}) {
+function officialSeats(roles, recommended, provisional, unavailable, { candidates = [], roleView = () => ({}), configurationOf = () => null, alternativesOf = () => ({ alternatives: [], blockedSubstitutions: [] }) } = {}) {
   const coverage = new Map(nativeAgentCoverage({ roles }).map((row) => [row.role, row.providers]));
   return roles.map((role) => {
     const providers = coverage.get(role);
@@ -188,7 +189,9 @@ function officialSeats(roles, recommended, provisional, unavailable, { candidate
       : { level: 'configuration', code: 'configuration_evidence_insufficient',
         reason: `the physical model ranks for ${role}, but configuration ${configuration.configurationKey} has no qualifying evidence of its own for `
           + `${configuration.evidence?.missingCapabilities?.join(', ') || 'the required capabilities'}; signals measured at another effort, or with the effort unspecified, are never transferred` };
-    return { role, available: true, tier, physicalTier, provider: held.provider, modelId: held.modelId,
+    // T12: alternatives compatible with the whole composition, each with its own two levels; rejected substitutions with their cause.
+    const { alternatives, blockedSubstitutions } = alternativesOf(role, held);
+    return { role, available: true, tier, physicalTier, provider: held.provider, modelId: held.modelId, rankPosition: held.rankPosition ?? null,
       displayName: held.displayName, reason: held.reason ?? null, routable: tier === 'recommended' && held.routable === true, confidence: held.confidence ?? held.evidence?.confidence ?? null,
       physicalRanking: { tier: physicalTier, basis: 'shared selector ranking of the physical model with every attached signal (orientative)', evidenceTier: held.evidence?.tier ?? null,
         confidence: held.confidence ?? held.evidence?.confidence ?? null },
@@ -197,7 +200,7 @@ function officialSeats(roles, recommended, provisional, unavailable, { candidate
       dimensions: candidate?.dimensions ?? null, labels: candidate?.labels ?? [], ...view,
       contextMinimum: view.contextMinimum ? { ...view.contextMinimum, gate: contextWindowGate({ minimum: view.contextMinimum.minimum, contextWindow: candidate?.contextWindow?.value ?? null }) } : null,
       evidence: held.evidence ?? null, nativeAgent: { agent: native.nativeAgent, reasonCode: native.reasonCode, reason: native.reason },
-      nativeAgentCoverage: providers, launch: held.launch, authorized: false };
+      nativeAgentCoverage: providers, launch: held.launch, alternatives, blockedSubstitutions, authorized: false };
   });
 }
 
@@ -391,12 +394,145 @@ function reviewIndependenceOf(seats, roles) {
       .map((seat) => ({ role: seat.role, provider: seat.provider, independent: seat.available ? !builderProviders.includes(seat.provider) : null })) };
 }
 
+// ---------- G3 (T13): the Master Orchestrator section, one function for `team default` and `team show` ----------
+
+const MASTER_ROLE = 'Execution Coordinator';
+/** The host sessions the Master section always reports, each limited to its own native providers. */
+export const MASTER_HOSTS = Object.freeze(['claude-code', 'codex']);
+// The Master Orchestrator and the Execution Coordinator are different responsibilities. No Master aptitude is measured, so the
+// Execution Coordinator capabilities are only the starting criterion of the advisory, and that limitation is shown.
+export const MASTER_CRITERION = Object.freeze({
+  capabilitiesOf: MASTER_ROLE,
+  status: 'starting_criterion',
+  limitation: 'Master aptitude is not measured; the Execution Coordinator capabilities are a starting criterion, not a Master qualification.'
+});
+const MASTER_APTITUDE = Object.freeze({ status: 'not_measured',
+  reason: 'no Master aptitude is measured; ranked with the Execution Coordinator capabilities as the starting criterion, never a Master qualification' });
+
+/** The host session model, shown only when the host identifies it and accredits its provider; otherwise "not accredited". */
+export function accreditedSessionModel(host) {
+  const model = host?.model;
+  const provider = model?.adapterId ?? model?.provider ?? null;
+  return host?.id && model && provider && hostRunsSessionOn(host, provider) ? model : 'not accredited';
+}
+
+/**
+ * The Master recommendation for one host session: the FINAL result of the shared selector (buildAiTeam, with the generation policy
+ * when an inventory is given) over the candidates that host runs natively, after the billing gate. Names the model, the effort the
+ * route would use (chooseEffort over the declared list, else the provider fallback) and the declared context window.
+ */
+function masterForHost({ host, pool, eligibility, registry, providerCapacity, generationInventory, declared, evidence }) {
+  const candidates = pool.filter((model) => !catalogRowBillingGate(model) && hostRunsSessionOn(host, model.adapterId));
+  const team = candidates.length ? buildAiTeam(candidates, eligibility ?? {}, registry ?? null, { [MASTER_ROLE]: ROLE_REGISTRY[MASTER_ROLE].capabilities },
+    { providerCapacity, ...(Array.isArray(generationInventory) ? { generationInventory } : {}), alternatives: true }) : [];
+  const row = team.find((entry) => entry.role === MASTER_ROLE);
+  const model = row?.primary?.available ? row.primary : null;
+  const reasonCode = model ? null : evidence?.status === 'unknown' ? 'evidence_unavailable' : 'no_qualified_candidate';
+  const reason = model ? 'Suggested coordination fit only; your host session model is unchanged.'
+    : reasonCode === 'evidence_unavailable' ? evidence?.note ?? 'Model evaluation data is unavailable, so no suggestion is made.'
+      : `No qualified non-frontier coordination model is available on the active host ${host.id}.`;
+  if (!model) return { host: host.id, model: null, reasonCode, reason, recommendation: null };
+  const known = declared.index.get(`${model.adapterId}::${model.modelId}`) ?? null;
+  const supportedEfforts = known?.efforts?.length ? known.efforts : null;
+  const picked = chooseEffort({ role: MASTER_ROLE, tier: ROLE_REGISTRY[MASTER_ROLE].tier, provider: model.adapterId, supportedEfforts,
+    quotaRemainingPercent: providerCapacity?.[model.adapterId]?.quotaRemainingPercent });
+  const effort = picked?.effort ?? null;
+  return { host: host.id, model, reasonCode, reason, recommendation: {
+    provider: model.adapterId, modelId: model.modelId, displayName: model.displayName ?? null,
+    configurationKey: configurationKey({ adapterId: model.adapterId, modelId: model.modelId, effort }), effort,
+    effortSource: picked ? allowedEfforts({ provider: model.adapterId, supportedEfforts }).source : null, effortReason: picked?.reason ?? null,
+    contextWindow: { value: known?.contextWindow ?? null, source: known?.contextWindow ? known.source : null, label: known?.contextWindow ? 'declared' : 'unmeasured' },
+    rankPosition: row.substitutions?.seatRank ?? null, aptitude: MASTER_APTITUDE } };
+}
+
+/**
+ * The read-only Master Orchestrator section (G3), the one computation `kairo team default` and `kairo team show` both render. The
+ * active slot keeps the slice 9 fields (host, model, reasonCode, reason, sessionModel, criterion); `byHost` adds the recommendation of
+ * every supported host session (claude-code, codex), each over its own native providers, so an unknown active host (host_unknown)
+ * still shows them. Recommended (by Kairo) and the session model stay distinct; the session model is never changed.
+ * Pure: it reads nothing and writes nothing. `pool` is the caller's evidence rows (already entitlement-filtered); `publishedModels` the
+ * stored provider pages (declared efforts and context windows).
+ */
+export function masterOrchestratorSection({ pool = [], eligibility = {}, registry = null, providerCapacity = null, generationInventory = null, activeHost = null,
+  evidence = null, publishedModels = null } = {}) {
+  const declared = declaredModels(publishedModels);
+  const inputs = { pool, eligibility, registry, providerCapacity, generationInventory, declared, evidence };
+  const byHost = MASTER_HOSTS.map((id) => masterForHost({ ...inputs, host: { id } }));
+  const host = activeHost?.id ?? null;
+  const active = !host ? { host: null, model: null, reasonCode: 'host_unknown', recommendation: null,
+    reason: activeHost?.reason ? `host_unknown: ${activeHost.reason} No provider is assumed and no model is suggested.`
+      : 'host_unknown: no active host is bound (run inside Claude Code or Codex, or pass --host); no provider is assumed and no model is suggested.' }
+    : byHost.find((entry) => entry.host === host) ?? masterForHost({ ...inputs, host: activeHost });
+  const sessionModel = accreditedSessionModel(activeHost);
+  return { advisory: true, host, model: active.model, reasonCode: active.reasonCode, reason: active.reason, sessionModel, criterion: MASTER_CRITERION,
+    recommendation: active.recommendation,
+    recommendedVsSession: { recommended: active.recommendation?.configurationKey ?? null, recommendedBy: 'kairo', session: sessionModel,
+      sessionAccredited: sessionModel !== 'not accredited', sessionChanged: false },
+    byHost, ...(evidence?.status ? { evidence: { status: evidence.status, age: evidence.age ?? null, note: evidence.note ?? undefined } } : {}) };
+}
+
+/** The text lines of the Master section, shared by both commands. */
+export function formatMasterSection(master) {
+  const session = typeof master.sessionModel === 'string' ? master.sessionModel : master.sessionModel.displayName ?? master.sessionModel.modelId;
+  const lines = [
+    `Master Orchestrator suggestion (advisory): ${master.model ? `${master.model.displayName ?? master.model.modelId} (${master.model.adapterId})${master.evidence?.note ? ` — ${master.evidence.note}` : ''}` : master.reason}`,
+    `Session model: ${session}.`,
+    `Starting criterion: ${master.criterion.capabilitiesOf} capabilities; ${master.criterion.limitation}`
+  ];
+  if (master.recommendedVsSession) {
+    lines.push(`Recommended by Kairo: ${master.recommendedVsSession.recommended ?? 'none'}; session model: ${session} (never changed by Kairo).`);
+  }
+  for (const entry of master.byHost ?? []) {
+    const rec = entry.recommendation;
+    lines.push(rec ? `Master for ${entry.host}: ${rec.provider}/${rec.modelId} effort ${rec.effort ?? 'unspecified'}${rec.effortSource ? ` (${rec.effortSource === 'model' ? 'model list' : 'provider fallback list'})` : ''}, `
+      + `context window ${rec.contextWindow?.value ?? 'unmeasured'}, rank ${rec.rankPosition ?? 'unknown'} for ${MASTER_ROLE}; Master aptitude not measured`
+      : `Master for ${entry.host}: none: ${entry.reason}`);
+  }
+  return lines;
+}
+
+/**
+ * The alternatives of one seat (T12, slice 13 minimum): the shared selector's substitution check (`substitutions`: each candidate of the
+ * role ranking substituted alone into the whole composition), with each admitted candidate's own two levels (physical: the evidence policy
+ * on the physical model; configuration: its own seated configuration) and each rejected one's blocking cause. Recomputed on every read.
+ */
+function seatAlternatives({ role, held, evidencePolicy, capabilities, configurationOf, models }) {
+  const substitutions = held.substitutions;
+  if (!substitutions) return { alternatives: [], blockedSubstitutions: [] };
+  const physicalLevel = (row) => {
+    if (row.standard) return { tier: 'provisional', code: 'standard_list_without_aptitude' };
+    const model = models.find((entry) => entry.adapterId === row.adapterId && entry.modelId === row.modelId);
+    if (model?.evidenceStatus === 'unscored') return { tier: 'provisional', code: 'capability_unscored' };
+    const verdict = evidencePolicy({ role, capabilities, adapterId: row.adapterId, modelId: row.modelId });
+    return verdict.tier === 'recommended' ? { tier: 'recommended', code: null, evidence: verdict } : { tier: 'provisional', code: INSUFFICIENT_EVIDENCE, evidence: verdict };
+  };
+  const alternatives = substitutions.admitted.map((row) => {
+    const physical = physicalLevel(row);
+    const configuration = configurationOf(role, row.adapterId, row.modelId);
+    const tier = physical.tier === 'recommended' && configuration.tier === 'qualified' ? 'recommended' : 'provisional';
+    const provisionalReason = tier === 'recommended' ? null : physical.tier === 'provisional'
+      ? { level: 'physical', code: physical.code, reason: PROVISIONAL_REASON[physical.code] ?? physical.code }
+      : { level: 'configuration', code: 'configuration_evidence_insufficient',
+        reason: `configuration ${configuration.configurationKey} has no qualifying evidence of its own for ${configuration.evidence?.missingCapabilities?.join(', ') || 'the required capabilities'}` };
+    const source = row.standard ? `position ${row.rank} of the standard team list for ${role}` : `rank ${row.rank} in the shared selector ranking of ${role}`;
+    return { provider: row.adapterId, modelId: row.modelId, physicalKey: `${row.adapterId}::${row.modelId}`, rankPosition: row.rank, ranking: substitutions.ranking,
+      physicalTier: physical.tier, configurationKey: configuration.configurationKey, configuration, tier, provisionalReason,
+      reason: `${source}; substituting it for ${held.provider}/${held.modelId} keeps the whole composition valid (at most 2 roles per physical model, `
+        + `Builder provider unity, reviewer independence; floor, evidence, class and quota gates passed); ${tier === 'recommended' ? 'qualifies at both levels' : `provisional at the ${provisionalReason.level} level`}`,
+      ...(row.softProviderTarget ? { softProviderTarget: row.softProviderTarget } : {}), evidence: physical.evidence ?? null, routable: false, authorized: false };
+  });
+  const blockedSubstitutions = substitutions.blocked.map((row) => ({ provider: row.adapterId, modelId: row.modelId, physicalKey: `${row.adapterId}::${row.modelId}`,
+    rankPosition: row.rank, cause: row.cause, detail: row.detail }));
+  return { alternatives, blockedSubstitutions };
+}
+
 /**
  * The preset from one preflight result (local mode), the cached capability snapshot and the discovered native agents.
  * Pure: it reads nothing and writes nothing. `preflight.providers` outside the operational profile are dropped here.
  */
 export function composeDefaultPreset({ preflight, aaModels = [], capability = null, openRouter = null, officialSnapshots, independentSnapshots,
-  userAgents = new Set(), installedAgents = new Map(), cwd = null, standardTeam = shippedStandardTeam(), publishedLifecycle = null, publishedModels = null, lmarenaRows = [] }) {
+  userAgents = new Set(), installedAgents = new Map(), cwd = null, standardTeam = shippedStandardTeam(), publishedLifecycle = null, publishedModels = null, lmarenaRows = [],
+  activeHost = null }) {
   const nowMs = Date.parse(preflight.observedAt);
   const providers = preflight.providers.filter((provider) => PREFLIGHT_PROVIDERS.includes(provider.providerId));
   const access = providers.map(accessRow);
@@ -449,7 +585,9 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   // shared selector excludes superseded configurations from ordinary selection (published lifecycle first, catalog lineage second).
   const generationInventory = withPublishedLifecycle(buildGenerationInventory(scoredAllRaw, completeCatalog), publishedLifecycle);
   const built = buildDefaultTeamBootstrap({ models: args.models, eligibility: args.eligibility, registry: args.registry, providerCapacity: args.providerCapacity,
-    teamProviders: args.teamProviders, roleCatalog: args.roleCatalog, standardTeam, evidencePolicy, routable: routableModel, generationInventory });
+    teamProviders: args.teamProviders, roleCatalog: args.roleCatalog, standardTeam, evidencePolicy, routable: routableModel, generationInventory, alternatives: true });
+  // T12: the selector's substitution check per seated role (recommended or withheld), kept apart from the section rows.
+  const substitutionsOf = new Map([...built.team, ...built.withheld].filter((seat) => seat.substitutions).map((seat) => [seat.role, seat.substitutions]));
   const roleCapabilities = bootstrapRoleCapabilities(roleCatalog);
   const evidenceSummary = summarizeEvidence({ snapshotModels: aaModels, registry, roles: countQualifyingCandidates({
     roles: built.roles, capabilitiesOf: (role) => roleCapabilities[role], candidates: args.models.filter((model) => routableModel(model) === true), policy: evidencePolicy }) });
@@ -461,12 +599,12 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     // Routable needs every condition at once; it never implies launchable or authorized.
     const routable = Boolean(model?.available && rowOf(access, seat.provider)?.operational && rowOf(quota, seat.provider)?.available);
     return { role: seat.role, provider: seat.provider, modelId: seat.modelId, displayName: displayName(seat.provider, seat.modelId), source: 'evidence', routable, reason: seat.reason ?? null,
-      confidence: seat.evidence?.confidence ?? null, evidence: seat.evidence ?? null };
+      confidence: seat.evidence?.confidence ?? null, evidence: seat.evidence ?? null, rankPosition: seat.rankPosition ?? null };
   });
   const provisional = built.withheld.map((held) => ({
     role: held.role, provider: held.provider, modelId: held.modelId, displayName: displayName(held.provider, held.modelId),
     source: PROVISIONAL_SOURCE[held.reason] ?? 'unmeasured_capability', reason: PROVISIONAL_REASON[held.reason] ?? held.reason, withheldCode: held.reason,
-    ...(held.standard ? { standardListVersion: held.standard.version } : {}), ...(held.evidence ? { evidence: held.evidence } : {}), routable: false }));
+    ...(held.standard ? { standardListVersion: held.standard.version } : {}), ...(held.evidence ? { evidence: held.evidence } : {}), routable: false, rankPosition: held.rankPosition ?? null }));
   // Launch path per seat, recommended and provisional alike. It never promotes a seat and never authorizes one: operational authorization is a separate step.
   const launchOf = (seat) => resolveSeatLaunch({ seat, strictAgent: `kairo-${generatedAgentName(seat.role)}`, installedAgents, userAgents, roleCatalog });
   for (const seat of [...recommended, ...provisional]) Object.assign(seat, { launch: launchOf(seat), authorized: false });
@@ -506,7 +644,12 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     return { configurationKey: key, effort, effortSource: picked ? allowedEfforts({ provider, supportedEfforts }).source : null, effortReason: picked?.reason ?? null,
       evidence: rest, tier: evidence.status === 'qualified' ? 'qualified' : 'provisional' };
   });
-  const seats = officialSeats(built.roles, recommended, provisional, unavailable, { candidates, roleView, configurationOf });
+  const alternativesOf = (role, held) => withRoleCatalog(roleCatalog, () => seatAlternatives({ role, held: { ...held, substitutions: substitutionsOf.get(role) },
+    evidencePolicy, capabilities: roleCapabilities[role], configurationOf, models: args.models }));
+  const seats = officialSeats(built.roles, recommended, provisional, unavailable, { candidates, roleView, configurationOf, alternativesOf });
+  // G3 (T13): the Master section, the same function `team show` renders, over this preset's routable candidates.
+  const suggestedMasterOrchestrator = masterOrchestratorSection({ pool: args.models.filter((model) => routableModel(model) === true), eligibility: args.eligibility,
+    registry: args.registry, providerCapacity: args.providerCapacity, generationInventory, activeHost, publishedModels });
   const reviewIndependence = withRoleCatalog(roleCatalog, () => reviewIndependenceOf(seats, built.roles));
 
   const manifestNow = readDefaultPresetManifest();
@@ -518,7 +661,7 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     // reported not provided, never imputed) and LMArena's own signal, shown with no numeric weight (D2).
     cwd, capabilityEvidence: { ...(capability ?? {}), ...evidenceSummary, artificialAnalysis: (({ coverage, notProvided, attribution }) => ({ attribution, coverage, notProvided }))(artificialAnalysisProvenance(aaModels)),
       lmarena: { weight: null, matchedRows: arena.length }, aliasEquivalence: aliasEquivalence ?? null },
-    seats, reviewIndependence, candidates, recommended, provisional, unavailable, excluded: built.excluded, access, quota, launchability, launchSummary,
+    seats, reviewIndependence, suggestedMasterOrchestrator, candidates, recommended, provisional, unavailable, excluded: built.excluded, access, quota, launchability, launchSummary,
     authorization: { granted: false, source: 'none', governedLaunchPermitted: false, reason: AUTHORIZATION_REASON },
     errors: preflight.errors
   };
@@ -565,7 +708,7 @@ async function readLmarenaCacheOnly({ homeDir }) {
  * builds; only its local-mode `preflight` is called. `cwd` is informational.
  */
 export async function buildDefaultPreset({ service, homeDir, cwd, env = process.env, userHome, readModelIntelligence = readCapabilitySnapshot,
-  readOpenRouter = readOpenRouterCacheOnly, readLmarena = readLmarenaCacheOnly, officialSnapshots, independentSnapshots } = {}) {
+  readOpenRouter = readOpenRouterCacheOnly, readLmarena = readLmarenaCacheOnly, officialSnapshots, independentSnapshots, activeHost = null } = {}) {
   const preflight = await service.preflight({});
   const snapshot = await readModelIntelligence({ homeDir, env });
   const openRouter = await readOpenRouter({ homeDir, env });
@@ -578,7 +721,7 @@ export async function buildDefaultPreset({ service, homeDir, cwd, env = process.
   const lmarenaRows = await readLmarena({ homeDir });
   return composeDefaultPreset({
     preflight, aaModels: models, userAgents, installedAgents, cwd: await describeCwd(cwd), openRouter, officialSnapshots, independentSnapshots, publishedLifecycle,
-    publishedModels, lmarenaRows,
+    publishedModels, lmarenaRows, activeHost,
     capability: { source: 'model-intelligence snapshot (cache only)', fetchedAt: snapshot?.fetchedAt ?? null, models: models.length,
       openRouter: { source: 'openrouter benchmarks snapshot (cache only)', status: openRouter?.status ?? 'unknown', fetchedAt: openRouter?.fetchedAt ?? null, rows: openRouter?.rows?.length ?? 0 } }
   });
@@ -650,12 +793,18 @@ export function formatDefaultPreset(result) {
         lines.push(`    physical ranking ${seat.physicalTier}; configuration ${seat.configurationKey} (${effortText}): evidence ${configuration.evidence?.status ?? 'unknown'}`
           + `${missing.length ? ` (missing ${missing.join(', ')})` : ''}${seat.provisionalReason ? `; provisional: ${seat.provisionalReason.code} (${seat.provisionalReason.level} level)` : ''}`);
         lines.push(`    signals ranked from ${seat.measuredConfigurations?.join(', ') || 'none'}; eligible ${seat.dimensions?.eligible?.status ?? 'unknown'}${labels.length ? `; ${labels.join('; ')}` : ''}`);
+        if (Array.isArray(seat.alternatives)) {
+          lines.push(`    rank ${seat.rankPosition ?? 'unknown'}; alternatives (compatible with the whole composition): ${seat.alternatives.length
+            ? seat.alternatives.map((row) => `${row.provider}/${row.modelId} rank ${row.rankPosition} ${row.tier}${row.provisionalReason ? ` (${row.provisionalReason.code})` : ''}`).join(', ') : 'none'}`);
+          if (seat.blockedSubstitutions?.length) lines.push(`    blocked substitutions: ${seat.blockedSubstitutions.map((row) => `${row.provider}/${row.modelId} ${row.cause}`).join(', ')}`);
+        }
       }
       else if (labels.length) lines.push(`    ${labels.join('; ')}`);
     }
     if (result.reviewIndependence) {
       lines.push(`independent review: ${result.reviewIndependence.satisfied ? `satisfied (Reviewer on ${result.reviewIndependence.reviewerProvider}, Builder on ${result.reviewIndependence.builderProvider})` : `not satisfied: ${result.reviewIndependence.reason}`}`);
     }
+    if (result.suggestedMasterOrchestrator) lines.push(...formatMasterSection(result.suggestedMasterOrchestrator));
     lines.push('');
   }
   lines.push(`recommended by the physical model ranking (orientative: qualifying capability evidence of the model; each seat's qualification is per configuration, above; says nothing about launch permission): ${result.recommended.length}`);

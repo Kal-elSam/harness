@@ -11,7 +11,6 @@ import { CAPABILITY_PREFIX } from './setup-operations.js';
 import { quotaPressure } from '../intelligence/quota-pacing.js';
 import { createConversationOperations, ConversationOperationError, safeText } from './operations.js';
 import { resolveActiveHost, hostAllowsProvider } from '../hosts/active-host.js';
-import { getHost } from '../hosts/registry.js';
 import { readTeamRoute } from './routing-input-cache.js';
 import { explainTeamDecision } from './team-decision.js';
 import { formatProposalEvidence } from './project-proposal.js';
@@ -153,26 +152,7 @@ function evidenceAge(generatedAt, now = Date.now) {
   return hours < 1 ? '<1h' : hours < 48 ? `${Math.round(hours)}h` : `${Math.round(hours / 24)}d`;
 }
 
-// The Master Orchestrator and the Execution Coordinator are different responsibilities. No Master aptitude is measured, so
-// the Execution Coordinator capabilities are only the starting criterion of the advisory, and that limitation is shown.
-const MASTER_CRITERION = Object.freeze({
-  capabilitiesOf: 'Execution Coordinator',
-  status: 'starting_criterion',
-  limitation: 'Master aptitude is not measured; the Execution Coordinator capabilities are a starting criterion, not a Master qualification.'
-});
-
-/**
- * Whether the Master (the host session itself) can run on this provider: the host must allow it (hostAllowsProvider) and
- * run it natively. A bridge such as Claude Code's Codex wrapper agents launches subagents, never the session, so a bridged
- * provider never hosts the Master.
- */
-function masterHostAllows(host, provider) {
-  if (!host?.id || !hostAllowsProvider(host, provider)) return false;
-  try {
-    const native = getHost(host.id).capabilities().nativeProviders;
-    return Array.isArray(native) && (native.includes('*') || native.includes(provider));
-  } catch { return false; }
-}
+// The Master section (criterion, session model, host filter) lives in default-preset.js (masterOrchestratorSection), shared with `team default`.
 
 /**
  * The lineage inventory the Master advisory selects with (slice 10): the snapshot's own inventory when it carries one, else its scored
@@ -186,20 +166,6 @@ async function masterGenerationInventory(intelligence, evidence, homeDir) {
     const [{ readPublishedLifecycle }, { withPublishedLifecycle }] = await Promise.all([import('./default-preset.js'), import('../intelligence/generation-competitiveness.js')]);
     return withPublishedLifecycle(rows, await readPublishedLifecycle({ homeDir }));
   } catch { return null; }
-}
-
-/** The session model and selection criterion lines under the Master advisory (the host has its own header line). */
-function formatMasterContext(master) {
-  const session = typeof master.sessionModel === 'string' ? master.sessionModel : master.sessionModel.displayName ?? master.sessionModel.modelId;
-  return [`Session model: ${session}.`,
-    `Starting criterion: ${master.criterion.capabilitiesOf} capabilities; ${master.criterion.limitation}`].join('\n');
-}
-
-/** The host session model, shown only when the host identifies it and accredits its provider; otherwise "not accredited". */
-function accreditedSessionModel(host) {
-  const model = host?.model;
-  const provider = model?.adapterId ?? model?.provider ?? null;
-  return host?.id && model && provider && masterHostAllows(host, provider) ? model : 'not accredited';
 }
 
 function evaluationEvidenceNote(status, age) {
@@ -507,8 +473,16 @@ async function runDefaultPresetCli(options, deps) {
     const env = deps.env ?? process.env;
     const service = deps.getService ? await deps.getService() : await buildPreflightService(homeDir, env);
     const { buildDefaultPreset, formatDefaultPreset } = await import('./default-preset.js');
+    // G3: the Master section is recommended for the active host session (--host, KAIRO_HOST or the runtime markers); unknown is host_unknown.
+    // Two runtime markers at once leave the host unknown here (the preset itself never depended on a host); an explicit unsupported
+    // --host or KAIRO_HOST still fails as in every other team command.
+    let activeHost;
+    try { activeHost = resolveActiveHost({ host: options.roleHost, env }); } catch (error) {
+      if (error?.code !== 'ambiguous_host') throw error;
+      activeHost = { id: null, source: 'ambiguous', model: null, reason: error.message };
+    }
     // `deps.defaultPresetEvidence` (tests only) replaces the shipped official and independent snapshots with fixtures.
-    const result = await buildDefaultPreset({ service, homeDir, cwd: options.cwd, env, userHome: deps.userHome, ...(deps.defaultPresetEvidence ?? {}) });
+    const result = await buildDefaultPreset({ service, homeDir, cwd: options.cwd, env, userHome: deps.userHome, activeHost, ...(deps.defaultPresetEvidence ?? {}) });
     log(options.json ? JSON.stringify(result) : formatDefaultPreset(result));
     if (!result.ok) process.exitCode = 1;
     return result;
@@ -771,21 +745,14 @@ export async function runTeamCli(options, deps = {}) {
       const host = resolveActiveHost({ host: options.roleHost, env: deps.env ?? process.env });
       // Slice 10: the Master advisory is ordinary selection, so the generation inventory goes with it: a superseded model (stored published
       // lifecycle first, catalog lineage second) is never suggested unless justified_legacy holds. Stored files only, no fetch or spawn.
-      const generationInventory = host.id ? await masterGenerationInventory(intelligence, evidence, homeDir) : null;
-      const coordinator = host.id
-        ? selectFrom(advisoryPool.filter(model => masterHostAllows(host, model.adapterId)),
-          { 'Execution Coordinator': ROLE_REGISTRY['Execution Coordinator'].capabilities }, generationInventory ? { generationInventory } : {}).find(row => row.role === 'Execution Coordinator')
-        : null;
+      // G3 (T13): the per-host recommendations are shown even when the active host is unknown, so the inventory is always read.
+      const generationInventory = await masterGenerationInventory(intelligence, evidence, homeDir);
       const evidenceNote = evaluationEvidenceNote(intelligence.status, intelligence.age);
-      const suggested = coordinator?.primary?.available ? coordinator.primary : null;
-      const masterReasonCode = suggested ? null : !host.id ? 'host_unknown' : intelligence.status === 'unknown' ? 'evidence_unavailable' : 'no_qualified_candidate';
-      const suggestedMasterOrchestrator = { advisory: true, host: host.id ?? null, model: suggested, reasonCode: masterReasonCode,
-        reason: suggested ? 'Suggested coordination fit only; your host session model is unchanged.'
-          : masterReasonCode === 'host_unknown' ? 'host_unknown: no active host is bound (run inside Claude Code or Codex, or pass --host); no provider is assumed and no model is suggested.'
-            : masterReasonCode === 'evidence_unavailable' ? evidenceNote : `No qualified non-frontier coordination model is available on the active host ${host.id}.`,
-        sessionModel: accreditedSessionModel(host),
-        criterion: MASTER_CRITERION,
-        ...(intelligence.status ? { evidence: { status: intelligence.status, age: intelligence.age ?? null, note: evidenceNote ?? undefined } } : {}) };
+      // G3 (T13): the same Master section `team default` renders (masterOrchestratorSection), on this snapshot's evidence.
+      const { masterOrchestratorSection, readPublishedModels } = await import('./default-preset.js');
+      const suggestedMasterOrchestrator = masterOrchestratorSection({ pool: advisoryPool, eligibility: intelligence.eligibility ?? {}, registry: intelligence.registry ?? null,
+        providerCapacity: intelligence.providerCapacity, generationInventory, activeHost: host, publishedModels: await readPublishedModels({ homeDir }),
+        evidence: intelligence.status ? { status: intelligence.status, age: intelligence.age ?? null, note: evidenceNote ?? undefined } : null });
       const migrationCaps = Object.fromEntries((strategy.projectTeam ?? []).filter(row => ROLE_REGISTRY[row.role])
         .map(row => [row.role, strategy.roleCapabilities?.[row.role] ?? ROLE_REGISTRY[row.role].capabilities]));
       strategy = tierReapprovalDocument(strategy, evidence, select(migrationCaps));
@@ -923,8 +890,8 @@ export async function runTeamCli(options, deps = {}) {
       const standardNote = result.team.filter(row => row.standard).map(row => `${row.role}: standard team list ${row.standard.version} (${row.standard.generatedAt}); seat not backed by evidence`).join('\n');
       const manualNote = result.team.filter(row => row.capability === 'unverified').map(row => `${row.role}: capability unverified for ${row.model}. You assigned it manually; no capability evaluation exists for this role and it gives no capability credit.`).join('\n');
       const assignNote = options.json ? '' : assignmentLines(assignment, strategy);
-      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`,
-        formatMasterContext(result.suggestedMasterOrchestrator), table(result.team), blockedNote, gapNote, standardNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
+      const { formatMasterSection } = await import('./default-preset.js');
+      human = [reformLine, reapprovalLine, header, ...formatMasterSection(result.suggestedMasterOrchestrator), table(result.team), blockedNote, gapNote, standardNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
     }
     else if (!result.applied && action === 'analyze') {
       const goal = options.goal ? `Goal: ${options.goal}` : 'No project goal given. Add --goal "TEXT" or .kairo/goal.md.';

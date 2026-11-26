@@ -1473,7 +1473,8 @@ function standardContext(list, models, eligibility, phaseProviders, superseded =
   // Slice 10: a superseded model ordinary selection excludes is never a standard-list seat either.
   const reachable = model => eligibility[model.adapterId]?.ok === true && (!phaseProviders || phaseProviders.includes(model.adapterId)) && !superseded?.has(modelKey(model));
   // `unreachableEvidence` holds the models that carry evidence but sit on a provider the team cannot use now; it only explains a fallback.
-  return { list, accessible: models.filter(reachable), unreachableEvidence: models.filter(model => !reachable(model) && model.evidenceStatus !== "unscored") };
+  return { list, accessible: models.filter(reachable), unreachableEvidence: models.filter(model => !reachable(model) && model.evidenceStatus !== "unscored"),
+    gates: { generationExcluded: superseded ?? null } };
 }
 
 /** The team entry of a standard seat: marker and reason only, no fit, coverage or evidence ranking of any kind. */
@@ -1696,12 +1697,37 @@ function compositionCriticality(roles, floorOf) {
 }
 
 /**
+ * The hard gate of one seat option against the seats already placed, shared by the composition search and by the substitution check
+ * of the official team alternatives (T12): the model cap counted by cap identity (`family`, capKey: effort-suffixed ids and a dated id
+ * with its undated base are one physical model), Builder provider unity, and provider independence between every Builder and every
+ * independent-review role. `state` holds live occupancy maps (cap bucket, Builder providers, review providers). Returns the blocking
+ * cause or null.
+ * @returns {"model_cap"|"builder_provider_unity"|"reviewer_independence"|null}
+ */
+function compositionBlockCause(state, role, option) {
+  const { usage, builderProviders, reviewProviders, hardCap, builderRoles, reviewRoles, independenceRequired, builderProvider, builderProviderLimit } = state;
+  if ((usage.get(option.family) ?? 0) >= hardCap) return "model_cap";
+  if (builderRoles.has(role)) {
+    if (builderProvider != null && option.adapterId !== builderProvider) return "builder_provider_unity";
+    const providers = new Set([...builderProviders.entries()].filter(([, count]) => count > 0).map(([provider]) => provider));
+    providers.add(option.adapterId);
+    if (providers.size > builderProviderLimit) return "builder_provider_unity";
+    if (independenceRequired && (reviewProviders.get(option.adapterId) ?? 0) > 0) return "reviewer_independence";
+  }
+  if (reviewRoles.has(role) && independenceRequired && (builderProviders.get(option.adapterId) ?? 0) > 0) return "reviewer_independence";
+  return null;
+}
+
+/**
  * Bounded deterministic branch and bound over seat assignments. `movable` roles carry their candidate options (sorted by the
  * caller) and may also stay incomplete; `fixed` seats (standard seats) only occupy capacity. Only a composition that covers
  * strictly more criticality than the baseline (the greedy composition) is ever returned, so an equal or worse alternative never
  * replaces it. Hard gates enforced here: the model cap, the Builder provider limit, Builder and Reviewer provider independence,
  * and (phase budgeting) no provider above its baseline volume. Role enumeration order never matters: roles are sorted by
  * criticality then name and ties end on a stable key.
+ * Owner decision (official-team-readiness L8), the same ordering rule as the greedy pass (reviewerFirstAmongEqualCriticality): among
+ * compositions of equal coverage that seat the same number of independent-review roles of the Reviewer's criticality, the one that
+ * seats the Reviewer wins. An ordering rule, not a weight; it never trades coverage, and the other review roles keep the existing order.
  */
 function searchComposition({ movable, fixed, criticality, builderRoles, reviewRoles, independenceRequired, builderProvider, builderProviderLimit,
   hardCap, shares, volumeOf, phaseVolumes, baselineKeys, maxNodes, technicalRoles = new Set(), providerTarget = Infinity }) {
@@ -1709,6 +1735,10 @@ function searchComposition({ movable, fixed, criticality, builderRoles, reviewRo
   const roles = [...movable].sort((a, b) => crit(b.role) - crit(a.role) || a.role.localeCompare(b.role));
   const hasBuilderRole = [...criticality.keys()].some(role => builderRoles.has(role));
   const fixedBuilder = fixed.some(seat => builderRoles.has(seat.role));
+  // The Reviewer rule applies only when the Reviewer is a movable seat with at least one review peer of its criticality.
+  const reviewerMovable = reviewRoles.has(REVIEWER_ROLE) && roles.some(entry => entry.role === REVIEWER_ROLE);
+  const reviewGroup = reviewerMovable ? new Set([...reviewRoles].filter(role => criticality.has(role) && crit(role) === crit(REVIEWER_ROLE))) : new Set();
+  const reviewerRule = reviewGroup.size > 1;
   const score = chosen => {
     const seatedBuilder = fixedBuilder || roles.some(entry => builderRoles.has(entry.role) && chosen.get(entry.role));
     const value = role => reviewRoles.has(role) && hasBuilderRole && !seatedBuilder ? 0 : crit(role);
@@ -1735,10 +1765,16 @@ function searchComposition({ movable, fixed, criticality, builderRoles, reviewRo
     if (total > 0 && shares.size) for (const provider of new Set([...shares.keys(), ...volume.keys()])) spread += Math.abs((volume.get(provider) ?? 0) / total - (shares.get(provider) ?? 0));
     const key = roles.map(entry => `${entry.role}=${chosen.get(entry.role)?.key ?? "-"}`).join("|");
     const incomplete = roles.filter(entry => !chosen.get(entry.role)).map(entry => entry.role);
-    return { coverage, costBand, loss, band, excess, price, spread, key, incomplete, volume };
+    const seatedRole = role => fixed.some(item => item.role === role) || Boolean(chosen.get(role));
+    const reviewerSeated = reviewerRule ? seatedRole(REVIEWER_ROLE) : null;
+    const reviewGroupSeated = reviewerRule ? [...reviewGroup].filter(seatedRole).length : null;
+    return { coverage, costBand, loss, band, excess, price, spread, key, incomplete, volume, reviewerSeated, reviewGroupSeated };
   };
+  // Equal coverage and the same number of seated review roles of the Reviewer's criticality: the composition that seats the Reviewer.
+  const reviewerFirst = (a, b) => reviewerRule && a.reviewGroupSeated === b.reviewGroupSeated && a.reviewerSeated !== b.reviewerSeated;
   const better = (a, b) => {
     if (a.coverage !== b.coverage) return a.coverage > b.coverage;
+    if (reviewerFirst(a, b)) return a.reviewerSeated;
     if (a.costBand !== b.costBand) return a.costBand < b.costBand;
     if (a.loss !== b.loss) return a.loss < b.loss;
     if (a.band !== b.band) return a.band < b.band;
@@ -1763,18 +1799,8 @@ function searchComposition({ movable, fixed, criticality, builderRoles, reviewRo
   const prefix = new Array(roles.length + 1).fill(0);
   for (let i = 0; i < roles.length; i++) prefix[i + 1] = prefix[i] + crit(roles[i].role);
   const fixedCoverage = fixed.reduce((sum, item) => sum + crit(item.role), 0);
-  const admits = (role, option) => {
-    if ((usage.get(option.family) ?? 0) >= hardCap) return false;
-    if (builderRoles.has(role)) {
-      if (builderProvider != null && option.adapterId !== builderProvider) return false;
-      const providers = new Set([...builderProviders.entries()].filter(([, count]) => count > 0).map(([provider]) => provider));
-      providers.add(option.adapterId);
-      if (providers.size > builderProviderLimit) return false;
-      if (independenceRequired && (reviewProviders.get(option.adapterId) ?? 0) > 0) return false;
-    }
-    if (reviewRoles.has(role) && independenceRequired && (builderProviders.get(option.adapterId) ?? 0) > 0) return false;
-    return true;
-  };
+  const gateState = { usage, builderProviders, reviewProviders, hardCap, builderRoles, reviewRoles, independenceRequired, builderProvider, builderProviderLimit };
+  const admits = (role, option) => compositionBlockCause(gateState, role, option) === null;
   const kept = [];
   let best = null, nodes = 0, evaluated = 0, pruned = 0, exhausted = false, partial = { coverage: 0, costBand: 0, loss: 0, band: 0, excess: 0, price: 0 };
   for (const count of techUsage.values()) partial.excess += Math.max(0, count - providerTarget);
@@ -1793,7 +1819,10 @@ function searchComposition({ movable, fixed, criticality, builderRoles, reviewRo
     }
     const ceiling = fixedCoverage + partial.coverage + prefix[Math.min(roles.length, index + room)] - prefix[index];
     const threshold = best ? best.coverage : baseline.coverage;
-    if (ceiling < threshold || (ceiling === threshold && (!best || worse(partial, best)))) { pruned++; return; }
+    // The Reviewer rule precedes the partial terms: a branch that can still seat the Reviewer is never pruned on them against a best
+    // composition without it (the rule could still prefer it at equal coverage). Otherwise the bound is unchanged.
+    const reviewerOpen = reviewerRule && best && !best.reviewerSeated && chosen.get(REVIEWER_ROLE) !== null;
+    if (ceiling < threshold || (ceiling === threshold && (!best || (worse(partial, best) && !reviewerOpen)))) { pruned++; return; }
     if (index === roles.length) {
       const phaseOk = !phaseVolumes || [...score(chosen).volume].every(([provider, volume]) => volume <= (phaseVolumes.get(provider) ?? 0) + COMPOSITION_EPSILON);
       if (!phaseOk) return;
@@ -1907,7 +1936,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
     for (const entry of rolePools) {
       // The standard team serves candidates evidence cannot judge. A model with evidence in every primary capability whose fit is
       // below the role floor was judged insufficient: it is never a standard candidate (S5/S15 keep that role blocked).
-      const compatible = standardCandidates(standard.list, entry.role, standard.accessible)
+      const compatible = standardCandidates(standard.list, entry.role, standard.accessible, standard.gates)
         .filter(model => isModelCompatibleWithRole(model, entry.role, catalog));
       const all = entry.reviewerRanked ?? entry.fullRanked ?? entry.ranked ?? entry.pool;
       const judgedInsufficient = model => {
@@ -1982,7 +2011,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
     if (!listed.length) return { seat: null, reason: `The standard team list ${version} has an empty list for ${role}.` };
     const candidates = standardFor.get(role) ?? [];
     const below = standardBelowFloor.get(role) ?? [];
-    const breaks = standardCandidates(standard.list, role, standard.accessible)
+    const breaks = standardCandidates(standard.list, role, standard.accessible, standard.gates)
       .filter(model => !candidates.includes(model) && !below.includes(model)).map(model => [model, "the role class restriction (frontier or authority rule)"]);
     for (const model of below) breaks.push([model, "the evidence verdict: it was measured below the role floor, so the standard team does not rescue it"]);
     if (!candidates.length && !breaks.length) {
@@ -2476,7 +2505,91 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
   } while (exchanged);
   const composition = repairEvidenceGaps();
   traceFinalProviderExcess();
-  return { results, modelUsage, providerTechnicalUsage, standardDiagnosis, composition };
+  return { results, modelUsage, providerTechnicalUsage, standardDiagnosis, composition, substitutions: substitutionAlternatives() };
+
+  /**
+   * T12 (Official Team Readiness, slice 13 minimum): for each seated role, every candidate of its ranking substituted, alone, into the
+   * FINAL composition. A candidate is admitted only when the composer's own gates still hold for the whole team: the eligibility gates
+   * of the composition search (role floor, evidence guard, class restriction, quota; the same derivation as its candidate options) and
+   * compositionBlockCause (the search's hard gate: the model cap of HARD_MODEL_ROLE_CAP by cap identity, so effort variants and dated
+   * snapshots are one physical model; Builder provider unity; Builder and independent-review provider independence). A rejected
+   * candidate names its blocking cause. The soft provider target (F6, never a gate) is reported, never enforced. Read-only: nothing
+   * here changes a seat. A standard-list seat lists the other accessible models of the same list (its own billing and generation gates).
+   */
+  function substitutionAlternatives() {
+    const seatsNow = order.filter(role => results[role]?.entry).map(role => ({ role, model: results[role].entry.model }));
+    const builderRoles = new Set(order.filter(isBuilder));
+    const reviewRoles = new Set(order.filter(isIndependentReview));
+    const builderProviderLimit = Math.max(1, new Set(seatsNow.filter(seat => builderRoles.has(seat.role)).map(seat => seat.model.adapterId)).size);
+    const classKeys = new Map();
+    const classAllowed = (role, rolePool, entry) => {
+      if (!classKeys.has(role)) {
+        classKeys.set(role, new Set(evidenceFeasibleCandidates(qualifiedByRole.get(role), rolePool, role,
+          { builderAdapters: new Set(), builderProvider: null, eligibleModels }).map(peer => modelKey(peer.model))));
+      }
+      return classKeys.get(role).has(modelKey(entry.model));
+    };
+    const stateWithout = role => {
+      const usage = new Map(), builderProviders = new Map(), reviewProviders = new Map(), holders = new Map();
+      for (const seat of seatsNow.filter(peer => peer.role !== role)) {
+        usage.set(capKey(seat.model), (usage.get(capKey(seat.model)) ?? 0) + 1);
+        holders.set(capKey(seat.model), [...(holders.get(capKey(seat.model)) ?? []), seat.role]);
+        if (builderRoles.has(seat.role)) builderProviders.set(seat.model.adapterId, (builderProviders.get(seat.model.adapterId) ?? 0) + 1);
+        if (reviewRoles.has(seat.role)) reviewProviders.set(seat.model.adapterId, (reviewProviders.get(seat.model.adapterId) ?? 0) + 1);
+      }
+      return { usage, builderProviders, reviewProviders, holders, hardCap: HARD_MODEL_ROLE_CAP, builderRoles, reviewRoles, independenceRequired, builderProvider, builderProviderLimit };
+    };
+    const detailOf = (cause, role, model, state) => {
+      if (cause === "model_cap") return `${model.adapterId}/${model.modelId} is one physical model with seats already held by ${(state.holders.get(capKey(model)) ?? []).join(", ")}: the cap is ${HARD_MODEL_ROLE_CAP} roles per physical model (an effort does not make another model)`;
+      if (cause === "builder_provider_unity") return `every Builder role stays on one provider (${builderProvider ?? [...state.builderProviders.keys()].join(", ")})`;
+      if (cause === "reviewer_independence") return builderRoles.has(role)
+        ? `the Builder cannot share a provider with a seated independent-review role (${model.adapterId})`
+        : `an independent-review role cannot share a Builder's provider (${model.adapterId})`;
+      return null;
+    };
+    const ELIGIBILITY_DETAIL = {
+      below_role_floor: "does not clear this role's quality floor",
+      evidence_gap: "has an evidence gap in a primary capability of this role",
+      class_restriction: "is outside this role's class restriction",
+      quota_exhausted: "its provider quota is exhausted"
+    };
+    const out = {};
+    for (const role of order) {
+      const result = results[role];
+      if (!result?.entry) continue;
+      const rolePool = rolePools.find(entry => entry.role === role);
+      const state = stateWithout(role);
+      const currentKey = modelKey(result.entry.model);
+      const technicalAfter = model => TECHNICAL_ROLES.includes(role)
+        ? seatsNow.filter(seat => seat.role !== role && TECHNICAL_ROLES.includes(seat.role) && seat.model.adapterId === model.adapterId).length + 1 : null;
+      const ranking = result.standard
+        ? (standardFor.get(role) ?? []).map(model => ({ model, standard: true }))
+        : (rolePool.evidenceOriginal ?? rolePool.reviewerRanked ?? rolePool.fullRanked ?? rolePool.ranked ?? rolePool.pool);
+      const seen = new Set();
+      const ranked = ranking.filter(entry => !seen.has(modelKey(entry.model)) && seen.add(modelKey(entry.model)));
+      const admitted = [], blocked = [];
+      ranked.forEach((entry, index) => {
+        const key = modelKey(entry.model);
+        if (key === currentKey) return;
+        const row = { adapterId: entry.model.adapterId, modelId: entry.model.modelId, candidateKey: entry.model.candidateKey ?? key, rank: index + 1, ...(entry.standard ? { standard: true } : {}) };
+        let cause = null;
+        if (!entry.standard) {
+          const held = qualifiedByRole.get(role).find(peer => modelKey(peer.model) === key);
+          cause = rolePool.evidenceExcluded?.has(key) ? "evidence_gap" : !held ? "below_role_floor" : evidenceGapOf(rolePool, held) ? "evidence_gap"
+            : held.quotaExhausted ? "quota_exhausted" : !classAllowed(role, rolePool, held) ? "class_restriction" : null;
+          if (cause) { blocked.push({ ...row, cause, detail: ELIGIBILITY_DETAIL[cause] }); return; }
+        }
+        cause = compositionBlockCause(state, role, { family: capKey(entry.model), adapterId: entry.model.adapterId });
+        if (cause) { blocked.push({ ...row, cause, detail: detailOf(cause, role, entry.model, state) }); return; }
+        const after = technicalAfter(entry.model);
+        admitted.push({ ...row, ...(after != null && after > MAX_TECHNICAL_ROLES_PER_PROVIDER
+          ? { softProviderTarget: { target: MAX_TECHNICAL_ROLES_PER_PROVIDER, technicalRolesAfter: after, exceeded: true } } : {}) });
+      });
+      const seatRank = ranked.findIndex(entry => modelKey(entry.model) === currentKey);
+      out[role] = { seatRank: seatRank >= 0 ? seatRank + 1 : null, ranking: result.standard ? "standard_list" : "role_ranking", admitted, blocked };
+    }
+    return out;
+  }
 
   /**
    * F6: the provider technical target is soft, and its trace describes the FINAL team. After the greedy pass, the exchanges, the repairs
@@ -2786,6 +2899,8 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
         listPrice: Math.round(leaf.price * 1e6) / 1e6 });
       const reasonAgainst = (leaf, winner) => !winner ? "not better than the greedy composition: no composition within the budget covers more criticality"
         : leaf.coverage < winner.coverage ? `lower coverage (${num(leaf.coverage)} against ${num(winner.coverage)}): it leaves ${leaf.incomplete.join(", ") || "no seat"} incomplete`
+        : leaf.reviewerSeated === false && winner.reviewerSeated === true && leaf.reviewGroupSeated === winner.reviewGroupSeated
+          ? "same coverage; among review roles of equal criticality the Reviewer is seated first (ordering rule, not a weight)"
         : leaf.loss > winner.loss ? `same coverage, more aptitude lost (${num(leaf.loss)} against ${num(winner.loss)})`
         : leaf.band > winner.band ? "same coverage and aptitude, more seats outside their price band"
         : Math.abs(leaf.price - winner.price) > COMPOSITION_EPSILON ? "same coverage and aptitude, higher list price"
@@ -3253,13 +3368,15 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     return partitionSorter((candidates) => sortByCapabilityPriority(candidates, better, modelUsage, providerTechnicalUsage, getConfidenceRank, getOptionalFitRank),
       generationPolicy ? dominatedKeysOf(generationPolicy.classification, role) : null);
   };
-  const { results, standardDiagnosis, composition } = assignCoordinatedTeam(rolePools, makeSorter, "capability", providerCapacity, projectDemand, volumes, options.strictModelCap === true, false, compatibilityCatalog, options.teamProviders ?? TEAM_PROVIDERS,
+  const { results, standardDiagnosis, composition, substitutions } = assignCoordinatedTeam(rolePools, makeSorter, "capability", providerCapacity, projectDemand, volumes, options.strictModelCap === true, false, compatibilityCatalog, options.teamProviders ?? TEAM_PROVIDERS,
     standardContext(standardTeam, models, eligibility, null, generationExcludedAny(generationPolicy)), options[COST_ONLY_EXPLANATION] === true, compositionBudgetOf(options), options.builderReviewerFeasibility !== false);
+  // T12: the substitution check of every seated role, attached only on request (`alternatives: true`), so every other caller is byte-identical.
+  const withSubstitutions = (entry, role) => options.alternatives === true && substitutions?.[role] ? { ...entry, substitutions: substitutions[role] } : entry;
 
   const entries = [];
   for (const { role, compute, better } of roleDefinitions) {
     const result = results[role];
-    if (result?.standard) { entries.push(standardSeatEntry(role, result, effectiveRegistry, roleCapabilities)); continue; }
+    if (result?.standard) { entries.push(withSubstitutions(standardSeatEntry(role, result, effectiveRegistry, roleCapabilities), role)); continue; }
     const ranking = roleRankings.find((r) => r.role === role);
     const { ranked: eligibleRanked, usedProvisionalFallback } = ranking;
     const globalRanked = withMeasuredQuality(rankBy(aaModels.filter(model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !generationExcludedFor(generationPolicy, role).has(modelKey(model)) && meetsRoleContextMinimum(model, role)), compute, better), roleTelemetry, role, [], eligibility, roleDemandFloor(role, projectDemand));
@@ -3412,13 +3529,13 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     if (result.independenceReason) reason = result.independenceReason;
     if (chosen.measuredQuality) reason = `${reason ? `${reason} ` : ""}Measured success rate ${Math.round(chosen.measuredQuality.successRate * 100)}% from ${chosen.measuredQuality.resultRuns} results used as role fit instead of public benchmarks.`;
     const evaluation = evalFor(chosen.model);
-    entries.push({
+    entries.push(withSubstitutions({
       role, primary: toTeamModel(chosen.model, true, effectiveRegistry),
       fallback: fallbackEntry ? toTeamModel(fallbackEntry.model, true, effectiveRegistry) : null,
       reason, selection: result.selection, coverage: evaluation?.coverage ?? null, confidence: evaluation?.confidence ?? null,
       ...(result.evidenceGap ? { evidenceGap: result.evidenceGap } : {}),
       decisionEvidence: buildDecisionEvidence({ evaluation, requiredCapabilities, decisionType, ownedEvidence })
-    });
+    }, role));
   }
   return withStandardDiagnosis(withGenerationEvidence(withProjectReason(withPolicyReasons(entries, volumes), projectDemand), options[COST_ONLY_EXPLANATION] ? null : generationPolicy), standardDiagnosis, composition, generationPolicy?.exclusions?.records ?? null);
 }

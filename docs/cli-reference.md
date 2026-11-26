@@ -108,6 +108,23 @@ measured, so the Execution Coordinator capabilities are only the starting criter
 `Session model: not accredited.` and `Starting criterion: Execution Coordinator capabilities; Master aptitude is not
 measured; ...`. The command never changes the session model.
 
+The Master section is one shared computation (G3): `kairo team show` and `kairo team default` render the same fields and
+the same text lines, each over its own evidence (`team show` the snapshot or routing cache of the project, `team default`
+the account evidence). It uses the final result of the shared selector with the generation policy, not only the host
+filter. Besides the active slot above, JSON adds `recommendation` (for the active host: `provider`, `modelId`,
+`displayName`, `configurationKey` `adapter::model::effort`, `effort` with `effortSource` `model` or `provider_fallback`
+and `effortReason` (the same effort rule as `team route`, over the stored declared list or the provider fallback list),
+`contextWindow` `{value, source, label}` (`unmeasured` without a stored declaration), `rankPosition` in the selector's
+Execution Coordinator ranking and `aptitude: {status: "not_measured", reason}`), `recommendedVsSession`
+(`{recommended: configurationKey|null, recommendedBy: "kairo", session, sessionAccredited, sessionChanged: false}`:
+what Kairo recommends is kept apart from the session model, which is never changed) and `byHost`, one entry per
+supported host session (`claude-code`, then `codex`), each `{host, model, reasonCode, reason, recommendation}` over that
+host's native providers only. With an unknown active host the active slot stays `host_unknown`, and `byHost` still shows
+both recommendations. Text adds `Recommended by Kairo: <configurationKey>; session model: <session> (never changed by
+Kairo).` and one `Master for <host>: <provider>/<model> effort <effort> (...), context window <n|unmeasured>, rank <n>
+for Execution Coordinator; Master aptitude not measured` line per host (`Master for <host>: none: <reason>` without a
+candidate).
+
 The read-only, escalation-only **Frontier Authority** seat requires a frontier model;
 that authority may request evidence but never explores or implements. All cell leads and labor seats use non-frontier models.
 Reviewer and Security Reviewer currently retain frontier access. **Delivery Coordinator** leads the Delivery
@@ -720,7 +737,7 @@ catalogs, keep their previous behavior.
 ### Official default team
 
 ```sh
-kairo team default [--json] [--cwd PATH]
+kairo team default [--json] [--cwd PATH] [--host claude-code|codex|opencode|gentle-shell]
 ```
 
 The official default team of the release: a recommendation at account scope that
@@ -826,6 +843,46 @@ weight); the other two keep their existing order, and the two-roles-per-model li
 provider independence and the F6 composition rules (`docs/intelligence.md`) still apply.
 So with one model per provider the Reviewer takes the independent model; when a role
 the cap leaves unseated is a required review role, that role is reported, never hidden.
+The composition search (used when the greedy pass leaves a seat incomplete under the
+cap) applies the same rule: among compositions of equal coverage that seat the same
+number of review roles of the Reviewer's criticality, the one that seats the Reviewer
+wins (it never trades coverage); its trace names the reason ("same coverage; among review
+roles of equal criticality the Reviewer is seated first").
+
+Alternatives (slice 13 minimum, T12). Each seated row adds `rankPosition` (its position
+in the shared selector's ranking of the role, or in the standard team list for a
+standard-list seat), `alternatives` and `blockedSubstitutions`, recomputed on every read
+from the current evidence (no assignment is stored). Every other candidate of the role
+ranking is substituted, alone, into the whole current composition and checked with the
+composer's own gates: the eligibility gates of the composition search (role floor,
+evidence guard, class restriction, quota) and its hard gate (at most two roles per
+physical model, counted by the cap identity, so an effort spelling such as `gpt-x-high`
+and a dated snapshot of an alias are the same physical model as `gpt-x`; Builder provider
+unity; every independent-review role on a provider other than every Builder's). Billing
+and generation are applied before ranking, and the standard list passes both gates at
+read time. An admitted candidate is an `alternatives` row: `provider`, `modelId`,
+`physicalKey`, `rankPosition`, `ranking` (`role_ranking` or `standard_list`), its own two
+levels (`physicalTier` from the evidence policy on the physical model, `configurationKey`
+and `configuration` for the effort the route would use, `tier` `recommended` only when
+both qualify, otherwise `provisional` with `provisionalReason`), `reason`, `evidence`,
+`softProviderTarget` when it would put a provider past the soft target of three
+technical roles (reported, never a gate; F6), `routable: false` and `authorized: false`.
+A provisional alternative is never presented as qualified. A rejected candidate is a
+`blockedSubstitutions` row with `cause` (`model_cap`, `builder_provider_unity`,
+`reviewer_independence`, `below_role_floor`, `evidence_gap`, `class_restriction` or
+`quota_exhausted`; the cap is checked before provider independence, as in the composer)
+and `detail` (for `model_cap`, the roles already holding that physical model). The
+`recommended` and `provisional` rows add `rankPosition`. Text prints a `rank ...;
+alternatives (compatible with the whole composition): ...` line and a `blocked
+substitutions: ...` line per seat.
+
+Master Orchestrator (G3, T13). `suggestedMasterOrchestrator` is the same section `team
+show` prints (see Team management): the active host comes from `--host`, `KAIRO_HOST` or
+the runtime markers (`CLAUDECODE`, the Codex session variables); unknown gives
+`host_unknown`, and two runtime markers at once leave it unknown here (the command does
+not fail; an unsupported explicit `--host` or `KAIRO_HOST` is refused). `byHost` always
+shows the recommendation for Claude Code and for Codex. The section is advisory: it never
+changes the session model and grants nothing.
 `capabilityEvidence.artificialAnalysis` reports the AA per-field coverage (`notProvided`
 lists a field no row carries, such as the free-tier coding index),
 `capabilityEvidence.lmarena` its `weight: null` and `capabilityEvidence.aliasEquivalence`
@@ -850,7 +907,7 @@ and each generation exclusion carries `gate: "generation"`, `passed: false`, `re
 `successor`), the `roles` it is excluded from, the `justifiedFor` roles and the
 generation `statuses` per role. A role left without a seat by it names the excluded
 models in its `causes` (code `generation_superseded`). The same gate applies to the
-Master suggestion of `team show`.
+Master section of `team show` and `team default`.
 
 - `recommended`: seats backed by qualifying capability evidence (the evidence policy
   below). Each carries `confidence` (`high`, `medium` or `low`), `evidence` (`tier`,

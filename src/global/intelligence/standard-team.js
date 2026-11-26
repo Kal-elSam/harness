@@ -95,15 +95,19 @@ const keyOf = model => `${model.adapterId}::${model.modelId}`;
  * @param {object|null} list a validated standard team
  * @param {string} role
  * @param {Array<{adapterId: string, modelId: string}>} models
+ * @param {{generationExcluded?: Set<string>|null}} [gates] `generationExcluded`: the `adapterId::modelId` keys the generation policy
+ *   (slice 10) excludes from ordinary selection; such a model is never a standard candidate. Absent: no generation gate (as before).
  * @returns {Array<object>} models of the selection, in list order
  */
-export function standardCandidates(list, role, models) {
+export function standardCandidates(list, role, models, { generationExcluded = null } = {}) {
   const entries = list?.roles?.[role];
   if (!Array.isArray(entries) || !entries.length) return [];
   const available = new Map();
   for (const model of models ?? []) if (!available.has(keyOf(model))) available.set(keyOf(model), model);
-  // Billing (slice 1) at read time: a listed model billing does not admit is skipped; the shipped list itself is unchanged.
-  return entries.map(entry => available.get(keyOf(entry))).filter(model => model && !catalogRowBillingGate(model));
+  // Billing (slice 1) and generation (slice 10) at read time: a listed model billing does not admit, or a superseded model the generation
+  // policy excludes, is skipped; the shipped list itself is unchanged (its rows are rebuilt only at a release build).
+  return entries.map(entry => available.get(keyOf(entry)))
+    .filter(model => model && !catalogRowBillingGate(model) && !generationExcluded?.has(keyOf(model)));
 }
 
 /** True when the list names this role at all, whether or not the selection holds any of its models. */

@@ -36,6 +36,19 @@ export function hostAllowsProvider(host, provider) {
   try { return !!adapter.renderWrapperAgent?.(provider); } catch { return false; }
 }
 
+/**
+ * Whether the host session itself (the Master Orchestrator) can run on this provider: the host must allow it (hostAllowsProvider)
+ * and run it natively. A bridge such as Claude Code's Codex wrapper agents launches subagents, never the session, so a bridged
+ * provider never hosts the Master. An unknown host hosts nothing.
+ */
+export function hostRunsSessionOn(host, provider) {
+  if (!host?.id || !hostAllowsProvider(host, provider)) return false;
+  try {
+    const native = getHost(host.id).capabilities().nativeProviders;
+    return Array.isArray(native) && (native.includes('*') || native.includes(provider));
+  } catch { return false; }
+}
+
 /** Restrict a single request without changing the persisted team or weakening other gates. */
 export function hostRouteInputs(args, host) {
   if (!host.id) return args;

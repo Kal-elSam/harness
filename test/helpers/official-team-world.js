@@ -86,16 +86,20 @@ export function serviceFor(home, claude) {
   });
 }
 
-/** `kairo team default --json` through the public CLI entry on the seeded world; returns the parsed JSON it printed. */
-export async function runDefault(t, world, { terminalBench = true } = {}) {
+/**
+ * `kairo team default --json` through the public CLI entry on the seeded world; returns the parsed JSON it printed. `env` is the
+ * process environment the command sees (default: none, so no active host); `roleHost` is the `--host` option; `json: false` returns
+ * the text output instead.
+ */
+export async function runDefault(t, world, { terminalBench = true, env = {}, roleHost = null, json = true } = {}) {
   const home = await scratch(t);
   await seedWorld(home, world);
   const lines = [];
   const previous = process.exitCode;
-  await runTeamCli({ teamAction: 'default', json: true, cwd: home }, {
-    homeDir: home, log: (line) => lines.push(line), getService: async () => serviceFor(home, world.claude ?? []), now: () => NOW, env: {}, userHome: home,
+  await runTeamCli({ teamAction: 'default', json, cwd: home, ...(roleHost ? { roleHost } : {}) }, {
+    homeDir: home, log: (line) => lines.push(line), getService: async () => serviceFor(home, world.claude ?? []), now: () => NOW, env, userHome: home,
     defaultPresetEvidence: { officialSnapshots: [], independentSnapshots: terminalBench ? terminalBenchFor(world) : [] }
   });
   process.exitCode = previous;
-  return JSON.parse(lines.join('\n'));
+  return json ? JSON.parse(lines.join('\n')) : lines.join('\n');
 }
