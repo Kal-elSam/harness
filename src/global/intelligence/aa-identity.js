@@ -66,6 +66,19 @@ function splitEffort(name) {
 }
 
 /**
+ * Whether `name`, read by the ordinary name rule alone, names `modelId` exactly (no effort), while the source's alias table sends
+ * that name to another catalog id. Today the only case is the AA Haiku 4.5 slug: the alias names the dated release, and the S28
+ * automatic candidate is its undated id. The scoring match keeps that undated id scored (S28) and reports it as an alias conflict;
+ * resolveExternalModelName itself is unchanged.
+ */
+export function aliasDivertedName({ source, name, modelId } = {}) {
+  const aliases = externalAliasTable(source);
+  if (!aliases || typeof name !== "string" || !name.trim() || typeof modelId !== "string" || !modelId) return false;
+  const key = nameKey(name);
+  return key === nameKey(modelId) && Object.keys(aliases).some((alias) => nameKey(alias) === key && aliases[alias] !== modelId);
+}
+
+/**
  * Resolves one external model name to a catalog configuration.
  * @param {{source: string, name: string, catalogIds?: Iterable<string>}} input
  *   catalogIds: the ids of the provider catalogs in use; without them only the alias table can match
@@ -78,9 +91,18 @@ export function resolveExternalModelName({ source, name, catalogIds = [] } = {})
   const aliases = externalAliasTable(source);
   if (!aliases) return reject(EXTERNAL_NAME_REJECTION.UNKNOWN_SOURCE);
   if (!text || !text.trim()) return reject(EXTERNAL_NAME_REJECTION.EMPTY_NAME);
+  const ids = [...new Set([...catalogIds].filter((id) => typeof id === "string" && id))];
+  // Whole name first: a catalog id that itself ends in an effort word (for example a "-max" model) is that model, effort unspecified.
+  // Only a name that names no catalog id or alias as a whole has its trailing effort split off.
+  if (!/\)\s*$/.test(text)) {
+    const wholeKey = nameKey(text);
+    const wholeAlias = Object.keys(aliases).find((key) => nameKey(key) === wholeKey);
+    const wholeIds = wholeAlias ? [] : ids.filter((id) => nameKey(id) === wholeKey);
+    if (wholeIds.length > 1) return reject(EXTERNAL_NAME_REJECTION.AMBIGUOUS);
+    if (wholeIds.length === 1) return { matched: true, source, name: text, modelId: wholeIds[0], effort: null };
+  }
   const split = splitEffort(text);
   if (split.variant !== undefined) return reject(EXTERNAL_NAME_REJECTION.UNRECOGNIZED_VARIANT);
-  const ids = [...new Set([...catalogIds].filter((id) => typeof id === "string" && id))];
   const matched = (modelId) => ({ matched: true, source, name: text, modelId, effort: split.effort });
   const baseKey = nameKey(split.base);
   const aliasKey = Object.keys(aliases).find((key) => nameKey(key) === baseKey);

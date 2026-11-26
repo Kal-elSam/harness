@@ -8,10 +8,10 @@ import { isModelCompatibleWithRole, modelRoleCompatibility, currentRegistry, wit
 // A model with no confident match gets no score, never a guessed one —
 // same fail-closed rule as everywhere else in Kairo's routing.
 
-import { AA_CATALOG_IDENTITIES } from "./aa-identity.js";
+import { AA_CATALOG_IDENTITIES, EXTERNAL_NAME_SOURCES, aliasDivertedName, resolveExternalModelName } from "./aa-identity.js";
 
 import { standardCandidates, standardSeatMarker, standardSeatReason, noStandardCandidateReason, resolveStandardTeamOption, STANDARD_FALLBACK_CAUSES } from "./standard-team.js";
-import { BUILDER_FIT_MARGIN, TEAM_PROVIDERS, roleTier, roleFitScore, primaryCapabilities, isLightRole, nearEquivalenceBandFor, demandCandidates, floorMissReason, incompleteEvidencePenalty, incompleteEvidenceReason, estimateMissingSignal, medianOf, roleDemandFloor, roleWorkVolume, roleTradeoffWeights, ASSESSMENT_CAPABILITY_RULES, tradeoffReason, withProjectReason } from "./role-demand.js";
+import { BUILDER_FIT_MARGIN, TEAM_PROVIDERS, roleTier, roleFitScore, primaryCapabilities, isLightRole, nearEquivalenceBandFor, demandCandidates, floorMissReason, incompleteEvidencePenalty, incompleteEvidenceReason, estimateMissingSignal, medianOf, meetsRoleContextMinimum, roleDemandFloor, roleWorkVolume, roleTradeoffWeights, ASSESSMENT_CAPABILITY_RULES, tradeoffReason, withProjectReason } from "./role-demand.js";
 import { balanceRoleCosts, providerTargetShares } from "./provider-balance.js";
 import { MIN_ROLE_RUNS, measuredRoleCosts } from "./role-telemetry.js";
 import { bestTradeoffCandidates, lowestCostCandidates, withQuotaCosts } from "./model-cost.js";
@@ -74,26 +74,35 @@ function normalizeId(id) {
   return String(id ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 }
 
-function sortedTokens(normalizedId) {
-  return normalizedId.split("-").filter(Boolean).sort().join("-");
+/**
+ * Finds the Artificial Analysis entry for a real provider model id through the slice 7 alias resolver (resolveExternalModelName,
+ * the same table `team catalog` shows): a row attaches only when its published slug resolves to this model id with no effort, so
+ * the score measures the effort-unspecified configuration `adapterId::modelId` and nothing else. A slug naming an effort
+ * ("gpt-6-luna-high") measured another configuration and never scores this one; a permuted or unmatched slug is rejected,
+ * never guessed. Among several resolving rows the exact normalized slug wins, then the first one.
+ * One documented exception (aliasDivertedName): a slug the alias table sends to a dated release still scores the undated id it names
+ * by the ordinary name rule, so the S28 automatic candidate (the undated alias) keeps its evidence. It is an open conflict between the
+ * T7 alias table and S28, recorded in odd/tasks/official-team-readiness.md (L7), not a guess.
+ * @param {string} modelId
+ * @param {Array<{slug: string, rawSlug?: string}>} aaModels
+ * @param {Iterable<string>} [catalogIds] the catalog ids in use (default: this id only), so an ambiguous name stays rejected
+ */
+export function matchArtificialAnalysisScore(modelId, aaModels, catalogIds = [modelId]) {
+  if (!normalizeId(modelId)) return null;
+  const ids = [...new Set([modelId, ...catalogIds])];
+  const source = EXTERNAL_NAME_SOURCES.ARTIFICIAL_ANALYSIS;
+  const resolving = (aaModels ?? []).filter((model) => {
+    const name = model?.rawSlug ?? model?.slug;
+    const resolved = resolveExternalModelName({ source, name, catalogIds: ids });
+    return (resolved.matched && resolved.modelId === modelId && resolved.effort === null) || aliasDivertedName({ source, name, modelId });
+  });
+  const normalized = normalizeId(AA_CATALOG_IDENTITIES[modelId] ?? modelId);
+  return resolving.find((model) => normalizeId(model.rawSlug ?? model.slug) === normalized) ?? resolving[0] ?? null;
 }
 
-/**
- * Finds the Artificial Analysis entry for a real provider model id. Tries
- * an exact normalized match first (e.g. "gpt-6-astra" == "gpt-6-astra"),
- * resolves explicit catalog aliases, then a same-tokens match for cases where the two sources order words
- * differently (e.g. Kairo's "claude-haiku-4-5" vs AA's "claude-4-5-haiku").
- * @param {string} modelId
- * @param {Array<{slug: string}>} aaModels
- */
-export function matchArtificialAnalysisScore(modelId, aaModels) {
-  const normalized = normalizeId(AA_CATALOG_IDENTITIES[modelId] ?? modelId);
-  if (!normalized) return null;
-  const exact = aaModels.find((model) => normalizeId(model.slug) === normalized);
-  if (exact) return exact;
-  const tokens = sortedTokens(normalized);
-  return aaModels.find((model) => sortedTokens(normalizeId(model.slug)) === tokens) ?? null;
-}
+/** Every catalog id of the provider catalogs, the resolver's view of the catalogs in use. */
+const catalogIdsOf = (providerCatalogs) => (providerCatalogs ?? []).flatMap(({ models }) => (models ?? []).map((entry) => (typeof entry === "string" ? entry : entry?.id)))
+  .filter((id) => typeof id === "string" && id);
 
 /**
  * @param {Array<{adapterId: string, models: Array<{id: string, displayName?: string}>}>} providerCatalogs
@@ -105,9 +114,10 @@ export function matchArtificialAnalysisScore(modelId, aaModels) {
  */
 export function scoreAvailableModels(providerCatalogs, aaModels) {
   const results = [];
+  const catalogIds = catalogIdsOf(providerCatalogs);
   for (const { adapterId, models } of providerCatalogs) {
     for (const model of models ?? []) {
-      const score = matchArtificialAnalysisScore(model.id, aaModels);
+      const score = matchArtificialAnalysisScore(model.id, aaModels, catalogIds);
       if (!score) continue;
       results.push({
         adapterId, modelId: model.id, displayName: model.displayName ?? null,
@@ -149,11 +159,12 @@ export function scoreAvailableModels(providerCatalogs, aaModels) {
  * @returns {Array<{adapterId: string, catalogStatus: string, totalModels: number, matchedModels: number}>}
  */
 export function summarizeCatalogCoverage(providerCatalogs, aaModels) {
+  const catalogIds = catalogIdsOf(providerCatalogs);
   return providerCatalogs.map(({ adapterId, catalogStatus, models, error = null }) => {
     const list = models ?? [];
     const matched = list.filter((entry) => {
       const id = typeof entry === "string" ? entry : entry.id;
-      return matchArtificialAnalysisScore(id, aaModels) != null;
+      return matchArtificialAnalysisScore(id, aaModels, catalogIds) != null;
     });
     return {
       adapterId, catalogStatus, totalModels: list.length, matchedModels: matched.length,
@@ -3139,7 +3150,8 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
   const generationPolicy = buildGenerationPolicy({ options, models, registry, roleCapabilities, roles: roleDefinitions.map(definition => definition.role), eligibility, providerCapacity, compatibilityCatalog });
   const roleRankings = roleDefinitions.map(({ role, compute, better }) => {
     const excluded = generationExcludedFor(generationPolicy, role);
-    const compatible = model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !excluded.has(modelKey(model));
+    // Slice 11: a role that declares a context minimum never takes a model below it (or with an unknown window).
+    const compatible = model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !excluded.has(modelKey(model)) && meetsRoleContextMinimum(model, role);
     const owned = collectOwnedEvidenceCompetitors({
       models: models.filter(compatible), eligibility, store: ownedEvidenceStore, role, accountKey,
       allowSynthetic: allowSyntheticOwnedEvidence
@@ -3190,7 +3202,7 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
     if (result?.standard) { entries.push(standardSeatEntry(role, result, effectiveRegistry, roleCapabilities)); continue; }
     const ranking = roleRankings.find((r) => r.role === role);
     const { ranked: eligibleRanked, usedProvisionalFallback } = ranking;
-    const globalRanked = withMeasuredQuality(rankBy(aaModels.filter(model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !generationExcludedFor(generationPolicy, role).has(modelKey(model))), compute, better), roleTelemetry, role, [], eligibility, roleDemandFloor(role, projectDemand));
+    const globalRanked = withMeasuredQuality(rankBy(aaModels.filter(model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !generationExcludedFor(generationPolicy, role).has(modelKey(model)) && meetsRoleContextMinimum(model, role)), compute, better), roleTelemetry, role, [], eligibility, roleDemandFloor(role, projectDemand));
     if (result?.reasonKind !== "reviewer_independence" && !eligibleRanked.length && !globalRanked.length && ![...(roleTelemetry?.roles?.[role]?.values() ?? [])].some(data => data.resultRuns >= MIN_ROLE_RUNS)) {
       // S21: an unfilled tier-restricted seat (authority or cell lead) stays visible; any other seat keeps the earlier skip.
       const tierSeat = currentRegistry()[role];
@@ -3896,7 +3908,8 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
   const generationPolicy = buildGenerationPolicy({ options, models, registry, roleCapabilities, roles: roleDefinitions.map(definition => definition.role), eligibility, providerCapacity, compatibilityCatalog });
   const roleRankings = roleDefinitions.map(({ role, compute, better }) => {
     const excluded = generationExcludedFor(generationPolicy, role);
-    const compatible = model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !excluded.has(modelKey(model));
+    // Slice 11: a role that declares a context minimum never takes a model below it (or with an unknown window).
+    const compatible = model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !excluded.has(modelKey(model)) && meetsRoleContextMinimum(model, role);
     const owned = collectOwnedEvidenceCompetitors({
       models: models.filter(compatible), eligibility, store: ownedEvidenceStore, role, accountKey,
       allowSynthetic: allowSyntheticOwnedEvidence
@@ -3976,7 +3989,7 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     if (result?.standard) { entries.push(standardSeatEntry(role, result, effectiveRegistry, roleCapabilities)); continue; }
     const ranking = roleRankings.find((r) => r.role === role);
     const { ranked: eligibleRanked, usedProvisionalFallback } = ranking;
-    const globalRanked = withMeasuredQuality(rankBy(aaModels.filter(model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !generationExcludedFor(generationPolicy, role).has(modelKey(model))), compute, better), roleTelemetry, role, [], eligibility, capabilityFloor ?? roleDemandFloor(role, projectDemand));
+    const globalRanked = withMeasuredQuality(rankBy(aaModels.filter(model => isModelCompatibleWithRole(model, role, compatibilityCatalog) && !generationExcludedFor(generationPolicy, role).has(modelKey(model)) && meetsRoleContextMinimum(model, role)), compute, better), roleTelemetry, role, [], eligibility, capabilityFloor ?? roleDemandFloor(role, projectDemand));
     if (result?.reasonKind !== "reviewer_independence" && !eligibleRanked.length && !globalRanked.length && ![...(roleTelemetry?.roles?.[role]?.values() ?? [])].some(data => data.resultRuns >= MIN_ROLE_RUNS)) {
       // S21: an unfilled tier-restricted seat (authority or cell lead) stays visible; any other seat keeps the earlier skip.
       const tierSeat = currentRegistry()[role];

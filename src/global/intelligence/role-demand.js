@@ -178,6 +178,23 @@ export function roleTier(role) {
   if (isBuildRole(role)) return ROLE_REGISTRY[role]?.tier ?? "standard";
   return currentRegistry()[role]?.tier ?? "standard";
 }
+/**
+ * The context window a role declares as its minimum (`contextWindowMin` in the active registry, tokens), or null when the role
+ * declares none (slice 11). No shipped role declares one today; a project or test registry may.
+ */
+export function roleContextMinimum(role) {
+  const value = currentRegistry()[role]?.contextWindowMin;
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+/**
+ * Whether a model may compete for a role under the role's declared context minimum: always without a declared minimum; with one,
+ * only a model whose declared context window reaches it (an unknown window is unmeasured and never assumed to reach it).
+ */
+export function meetsRoleContextMinimum(model, role) {
+  const minimum = roleContextMinimum(role);
+  if (minimum === null) return true;
+  return Number.isFinite(model?.contextWindow) && model.contextWindow >= minimum;
+}
 /** Light-tier roles (Explorer, Test Runner): thin-but-real evidence competes on cost (S31). */
 export function isLightRole(role) { return roleTier(role) === "light"; }
 export function tradeoffReason(role, projectDemand = null, pressure = 0, floorMiss = false, measuredVolumes = null) {

@@ -70,7 +70,8 @@ test('executionEligible: a failed gate names its code; an unevaluated gate is re
   assert.deepEqual(view.reasons.map(row => row.code), ['not_entitled', 'quota_exhausted']);
   assert.deepEqual(Object.keys(view.gates), [...EXECUTION_GATES]);
   assert.equal(view.gates.identity.ok, null);
-  assert.deepEqual(view.unevaluated, ['identity', 'containment']);
+  // Official Team Readiness T10: billing and generation are execution gates too (additive); not supplied here, so unevaluated.
+  assert.deepEqual(view.unevaluated, ['identity', 'containment', 'billing', 'generation']);
 });
 
 test('executionEligible is three-valued: true only when every gate was evaluated and passed, null when some gate is unevaluated', () => {
@@ -80,7 +81,7 @@ test('executionEligible is three-valued: true only when every gate was evaluated
   assert.equal(partial.status, 'incomplete');
   assert.equal(partial.complete, false);
   assert.deepEqual(partial.reasons, []);
-  assert.deepEqual(partial.unevaluated, ['identity', 'containment']);
+  assert.deepEqual(partial.unevaluated, ['identity', 'containment', 'billing', 'generation']);
   assert.equal(executionEligibility().eligible, null, 'nothing evaluated is not a pass');
   const all = Object.fromEntries(EXECUTION_GATES.map(name => [name, { ok: true }]));
   const full = executionEligibility(all);
@@ -128,7 +129,8 @@ test('a routed result carries the three views and every original field is untouc
   assert.equal(view.schema, ELIGIBILITY_SCHEMA);
   assert.deepEqual(view.model, { provider: route.provider, modelId: route.model.modelId });
   assert.ok(['eligible', 'ineligible', 'unknown'].includes(view.capabilityEligible.state));
-  assert.ok(Object.keys(view.executionEligible.gates).length === 6);
+  // Official Team Readiness T10: eight gates (billing and generation added to the six).
+  assert.deepEqual(Object.keys(view.executionEligible.gates), ['access', 'identity', 'containment', 'providerContract', 'band', 'quota', 'billing', 'generation']);
   // The same route with the additive field removed equals the route computed without any eligibility consumer.
   const { eligibility, ...legacy } = route;
   for (const key of ['decision', 'role', 'provider', 'model', 'assignmentSource', 'strategyFingerprint', 'blockedAssignment', 'suggestedAlternative', 'why']) assert.ok(key in legacy, key);
@@ -144,7 +146,8 @@ test('the approved seat view reads its recorded coverage and aptitude record; no
   // Identity and containment are confirmed per launch, not by a route: a route never reports a bare pass.
   assert.equal(route.eligibility.executionEligible.eligible, null);
   assert.equal(route.eligibility.executionEligible.status, 'incomplete');
-  assert.deepEqual(route.eligibility.executionEligible.unevaluated, ['identity', 'containment']);
+  // The route folds billing into its access gate and does not evaluate generation separately (T10): both are reported unevaluated.
+  assert.deepEqual(route.eligibility.executionEligible.unevaluated, ['identity', 'containment', 'billing', 'generation']);
 });
 
 test('a blocked reapproval result explains the approved model with all three views and executionEligible=false', () => {

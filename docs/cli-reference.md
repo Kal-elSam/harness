@@ -757,6 +757,47 @@ when unavailable), `reason` (the unavailable reason and detail when unavailable)
 agent, `no_native_agent`, or `no_seat` when the role has no seat) and
 `nativeAgentCoverage` (the static mapping of both providers).
 
+Candidates, eligibility and configurations (slices 8 and 11 minimum). `candidates` lists
+every discovered model (the persisted access lists of both providers) with:
+`dimensions`, the four computed dimensions `published`, `discovered`, `entitled` and
+`eligible`. The first three are `{state: true|false|null, reason, ...}`: `published` is
+`true` or `false` for Claude from the stored Anthropic published pages (`null` without
+them) and `null` for Codex (no published source is read; its model list is the account
+discovery); `entitled` is `true` only on fresh allowed access evidence. `eligible` is a
+`kairo.eligibility/v1` execution view over the gates the read can evaluate (`access`,
+`identity`, `quota`, `billing`, `generation`); `containment`, `providerContract` and
+`band` stay unevaluated, so `eligible` is never a bare pass. A superseded model fails the
+`generation` gate (code `generation_superseded`). `configurations` holds the
+effort-unspecified configuration `adapter::model` plus one per listed effort
+(`adapter::model::effort`, none unlisted). A signal attaches only to the configuration
+it measured: an Artificial Analysis row that names no effort measures `adapter::model`;
+a Terminal-Bench row measures the effort it was run at. A configuration no signal
+measured is `label: "unmeasured"` with no signals (never interpolated); a signal of an
+effort the model does not list stays in `signalsOutsideListedEfforts` with reason
+`effort_not_listed`. `costSignal` is the configuration's own AA API list price (`kind:
+"api_price"`, `use: "information_only"`): never a subscription consumption, and `null`
+on an unmeasured configuration. `contextWindow` is `{value, source, label}` (`unmeasured`
+without a declared window); `labels` add `unmeasured`, `context_window_unmeasured`,
+`coding_index_not_provided` and `no_artificial_analysis_row`. LMArena ratings appear as
+signals with `weight: null` (D2).
+
+Each `seats` row adds `roleEvidence` (`status: "evidence_insufficient"` with the
+`unmeasuredCapabilities` when no signal of any candidate measures a required capability
+of the role, else `measured`), `aptitude` (`label: "no_owned_aptitude"` for a role
+without an aptitude probe; `aptitude_not_evaluated` when a probe exists, since this
+command reads no aptitude evidence and runs no probe) and `contextMinimum` (`null`
+unless the role declares `contextWindowMin`; no shipped role does). A seated row adds
+`configurationKey` (the effort-unspecified key: the selector ranks the physical model
+with every signal attached to it and keeps the existing weights), `measuredConfigurations`,
+`dimensions` and `labels` of its candidate. A role that declares a context minimum never
+takes a model whose declared window is below it or unknown. `reviewIndependence` says
+whether independent review is satisfied: only with a Reviewer seated on a provider other
+than the Builder's (`reasonCode` `reviewer_unseated`, `builder_unseated` or
+`reviewer_on_builder_provider` otherwise); a Security Reviewer or Quality Lead never
+stands in for the Reviewer. `capabilityEvidence.artificialAnalysis` reports the AA
+per-field coverage (`notProvided` lists a field no row carries, such as the free-tier
+coding index) and `capabilityEvidence.lmarena` its `weight: null`.
+
 Generation gate (slice 10): ordinary selection excludes superseded configurations.
 The published lifecycle comes first (an Anthropic `deprecated` or `retired` state in
 the stored published pages, a Codex `upgrade` in the stored `model/list` rows), the
@@ -1428,12 +1469,14 @@ required signal nobody measured for the model makes it `unknown`, never `eligibl
 `aptitudeQualified {state: QUALIFIED|NOT_QUALIFIED|PENDING|none, evidenceRef, reason}` (read only from
 the evidence record recorded on the seat; the persistent aptitude store is not read, and `none` is
 not a failure) and `executionEligible {eligible, status, complete, reasons[], gates, unevaluated[]}` with the gates
-`access`, `identity`, `containment`, `providerContract`, `band` and `quota` (`identity` and
-`containment` are confirmed per launch, so the route reports them as `ok: null` / unevaluated, never
-as passed). `eligible` is three-valued: `false` (`status: "ineligible"`) when an evaluated gate
+`access`, `identity`, `containment`, `providerContract`, `band`, `quota`, `billing` and `generation`
+(`billing` and `generation` were added by Official Team Readiness T10, additive to the schema;
+`identity` and `containment` are confirmed per launch, so the route reports them as `ok: null` /
+unevaluated, never as passed; the route folds billing into its `access` gate and does not evaluate
+`generation` separately, so it reports both unevaluated). `eligible` is three-valued: `false` (`status: "ineligible"`) when an evaluated gate
 fails, `null` (`status: "incomplete"`) when no evaluated gate fails but some gate is unevaluated, and
 `true` (`status: "eligible"`) only when every gate was evaluated and passed; `complete` says whether
-every gate was evaluated. A route always evaluates four of the six gates, so it reports `null` (never
+every gate was evaluated. A route always evaluates four of the eight gates, so it reports `null` (never
 a bare pass) unless it fails. If building the view throws, the route is unchanged, `eligibility` is
 absent and `eligibilityUnavailable: {code: "eligibility_view_failed"}` is set. Reason codes:
 `outside_band`, `capability_ineligible`, `capability_unknown`, `no_aptitude_evidence`,

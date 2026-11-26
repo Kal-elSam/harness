@@ -21,18 +21,26 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { buildCompleteCandidateCatalog, buildGenerationInventory, buildScoredCandidatePools } from '../intelligence/model-candidate-catalog.js';
+import { buildCompleteCandidateCatalog, buildGenerationInventory, buildScoredCandidatePools, configurationKey, modelConfigurations } from '../intelligence/model-candidate-catalog.js';
+import { candidateDimensions, contextWindowGate } from '../intelligence/eligibility-view.js';
+import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
+import { classifyEffortVariant } from '../intelligence/benchmark-effort-variant.js';
+import { roleContextMinimum } from '../intelligence/role-demand.js';
+import { currentRegistry, withRoleCatalog } from '../intelligence/role-registry.js';
+import { probeForRole } from '../intelligence/role-aptitude-probes.js';
+import { associateLmarenaRows } from '../intelligence/model-capability-registry-sources.js';
+import { readLmarenaLeaderboard } from '../intelligence/lmarena-models.js';
 import { GENERATION_GATE, publishedLifecycleIndex, withPublishedLifecycle } from '../intelligence/generation-competitiveness.js';
 import { readAnthropicDocs } from '../catalog/adapters/anthropic-docs.js';
 import { readStoredCodexCatalog } from '../catalog/model-details.js';
 import { scoreAvailableModels } from '../intelligence/model-intelligence.js';
 import { generatedAgentName, loadProjectRoleCatalog } from '../intelligence/role-catalog.js';
 import { shippedStandardTeam } from '../intelligence/standard-team.js';
-import { readArtificialAnalysisModels } from '../observability/artificial-analysis-models.js';
+import { AA_FIELD_MEASURES, artificialAnalysisProvenance, readArtificialAnalysisModels } from '../observability/artificial-analysis-models.js';
 import { ENTITLEMENT } from '../observability/claude-model-entitlement.js';
 import { bootstrapRoleCapabilities, bootstrapRouteArgs, buildDefaultTeamBootstrap, findLocalProjectRoot } from './default-team-bootstrap.js';
 import {
-  INSUFFICIENT_EVIDENCE, buildDefaultEvidenceRegistry, countQualifyingCandidates, createEvidencePolicy, readOpenRouterCacheOnly, summarizeEvidence
+  INSUFFICIENT_EVIDENCE, buildDefaultEvidenceRegistry, countQualifyingCandidates, createEvidencePolicy, describeEvidenceRow, readOpenRouterCacheOnly, summarizeEvidence
 } from './default-evidence.js';
 import { evaluateAgentLaunch, readUserAgentNames } from './claude-hooks.js';
 import { LAUNCH_REASON, NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents, nativeAgentCoverage, readInstalledAgents, resolveSeatLaunch } from './native-agent-map.js';
@@ -150,24 +158,205 @@ function summarizeLaunch(recommended, provisional) {
  * provisional, never promoted here), or `available: false` with the unavailable reason. Each row names the native agent of its seated
  * provider, or `no_native_agent` (`no_seat` when the role has no seat), and the static coverage of both providers (nativeAgentCoverage).
  */
-function officialSeats(roles, recommended, provisional, unavailable) {
+function officialSeats(roles, recommended, provisional, unavailable, { candidates = [], roleView = () => ({}) } = {}) {
   const coverage = new Map(nativeAgentCoverage({ roles }).map((row) => [row.role, row.providers]));
   return roles.map((role) => {
     const providers = coverage.get(role);
+    const view = roleView(role);
     const held = recommended.find((seat) => seat.role === role) ?? provisional.find((seat) => seat.role === role) ?? null;
     if (!held) {
       const gap = unavailable.find((row) => row.role === role);
       return { role, available: false, tier: 'unavailable', provider: null, modelId: null, reasonCode: gap?.reason ?? 'no_candidate',
         reason: gap ? `${gap.reason}: ${gap.detail}` : 'no_candidate: no accessible candidate clears this role',
         nativeAgent: { agent: null, reasonCode: LAUNCH_REASON.NO_SEAT, reason: `${LAUNCH_REASON.NO_SEAT}: the role has no eligible candidate` },
-        nativeAgentCoverage: providers, authorized: false };
+        nativeAgentCoverage: providers, ...view, contextMinimum: view.contextMinimum ?? null, authorized: false };
     }
     const native = providers?.[held.provider] ?? { nativeAgent: null, reasonCode: LAUNCH_REASON.NO_NATIVE_AGENT, reason: `${LAUNCH_REASON.NO_NATIVE_AGENT}: no existing native agent maps to ${role} on ${held.provider}` };
+    const candidate = candidates.find((row) => row.provider === held.provider && row.modelId === held.modelId) ?? null;
+    const measured = (candidate?.configurations ?? []).filter((row) => row.label === 'measured').map((row) => row.configurationKey);
     return { role, available: true, tier: recommended.includes(held) ? 'recommended' : 'provisional', provider: held.provider, modelId: held.modelId,
       displayName: held.displayName, reason: held.reason ?? null, routable: held.routable, confidence: held.confidence ?? held.evidence?.confidence ?? null,
+      // Slice 11: the selector ranks the physical model with every signal attached to it; the seat names the configurations those signals
+      // measured. The effort-unspecified key is the seat's configuration; an effort no signal measured stays `unmeasured` on the candidate.
+      configurationKey: configurationKey({ adapterId: held.provider, modelId: held.modelId }), measuredConfigurations: measured,
+      dimensions: candidate?.dimensions ?? null, labels: candidate?.labels ?? [], ...view,
+      contextMinimum: view.contextMinimum ? { ...view.contextMinimum, gate: contextWindowGate({ minimum: view.contextMinimum.minimum, contextWindow: candidate?.contextWindow?.value ?? null }) } : null,
       evidence: held.evidence ?? null, nativeAgent: { agent: native.nativeAgent, reasonCode: native.reasonCode, reason: native.reason },
       nativeAgentCoverage: providers, launch: held.launch, authorized: false };
   });
+}
+
+// ---------- slice 8 and slice 11 minimum: candidate dimensions, configurations and labels (read view, no weight) ----------
+
+const ANTHROPIC_PUBLISHED_SOURCE = 'anthropic published pages (stored)';
+const CODEX_DECLARED_SOURCE = 'codex app-server model/list (stored)';
+const EFFORT_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+const EFFORT_WORDS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const effortList = (value) => (Array.isArray(value) ? [...new Set(value.filter((effort) => typeof effort === 'string' && EFFORT_NAME.test(effort)))] : []);
+const positiveCount = (value) => { const number = typeof value === 'string' ? Number(value) : value; return Number.isSafeInteger(number) && number > 0 ? number : null; };
+
+/**
+ * What the stored provider sources declare per model (`adapter::modelId`): listed efforts, default effort and context window, and
+ * whether the Anthropic published pages were read at all (so an unlisted Claude model reads published false, not unknown).
+ */
+function declaredModels(publishedModels) {
+  const index = new Map();
+  const anthropicEntries = Array.isArray(publishedModels?.anthropic?.entries) ? publishedModels.anthropic.entries : null;
+  for (const row of anthropicEntries ?? []) {
+    if (typeof row?.id !== 'string' || !row.id) continue;
+    index.set(`claude::${row.id}`, { source: ANTHROPIC_PUBLISHED_SOURCE, published: true, efforts: effortList(row.efforts),
+      defaultEffort: EFFORT_NAME.test(row.defaultEffort ?? '') ? row.defaultEffort : null, contextWindow: positiveCount(row.contextWindow), lifecycleState: row.lifecycleState ?? null });
+  }
+  for (const row of publishedModels?.codexRows ?? []) {
+    if (typeof row?.id !== 'string' || !row.id) continue;
+    index.set(`codex::${row.id}`, { source: CODEX_DECLARED_SOURCE, published: null, efforts: effortList(row.supportedReasoningEfforts),
+      defaultEffort: EFFORT_NAME.test(row.defaultReasoningEffort ?? '') ? row.defaultReasoningEffort : null, contextWindow: positiveCount(row.contextWindow) });
+  }
+  return { index, anthropicRead: anthropicEntries !== null };
+}
+
+/**
+ * The effort one evidence row measured, from structured data only: an AA effort-variant tag, the effort the Terminal-Bench ingester
+ * records (`<agent>, effort <effort>.`), or the LMArena alias resolution. `effort: null` means the source names no effort (the
+ * effort-unspecified configuration); `outside` names a variant that is not an effort, kept apart instead of attached anywhere.
+ */
+function effortOfRow(row) {
+  if (row.source === 'tbench-leaderboard') {
+    const match = /effort ([a-z][a-z0-9_-]*)\./.exec(String(row.modelConfig ?? ''));
+    return { effort: match ? match[1] : null };
+  }
+  if (row.source === 'artificial-analysis-free' && typeof row.modelConfig === 'string' && row.modelConfig) {
+    const variant = classifyEffortVariant({ variant: row.modelConfig });
+    if (EFFORT_WORDS.has(variant)) return { effort: variant };
+    return variant ? { effort: null, outside: `variant_not_an_effort:${variant}` } : { effort: null };
+  }
+  return { effort: null };
+}
+
+/**
+ * One candidate's configurations (slice 11): the effort-unspecified configuration plus one per listed effort, none unlisted. A signal
+ * attaches only to the configuration it measured; a configuration no signal measured is `unmeasured` (never interpolated). Signals
+ * of an effort the model does not list stay visible in `signalsOutsideListedEfforts`. The cost signal is the configuration's own AA
+ * API list price: information only, never a subscription consumption.
+ */
+function candidateConfigurations({ adapterId, modelId, efforts, rows, lmarena }) {
+  const listed = efforts.length ? modelConfigurations({ adapterId, modelId, supportedEfforts: efforts }) : [];
+  const keys = [configurationKey({ adapterId, modelId }), ...listed.map((row) => row.configurationKey)];
+  const byKey = new Map(keys.map((key) => [key, []]));
+  const outside = [];
+  const place = (signal, effort, outsideReason = null) => {
+    if (outsideReason) { outside.push({ ...signal, effort, reason: outsideReason }); return; }
+    const key = configurationKey({ adapterId, modelId, effort });
+    if (byKey.has(key)) byKey.get(key).push({ ...signal, effort });
+    else outside.push({ ...signal, effort, reason: 'effort_not_listed' });
+  };
+  for (const row of rows) {
+    const { effort, outside: reason } = effortOfRow(row);
+    place({ source: row.source, metric: row.metric, value: row.value, capability: describeEvidenceRow(row)?.capability ?? null }, effort, reason ?? null);
+  }
+  for (const row of lmarena) place({ source: 'lmarena', metric: `lmarena:${row.signal}`, value: row.rating, capability: null, weight: null }, row.effort ?? null);
+  const priceOf = (signals, metric) => signals.find((signal) => signal.source === 'artificial-analysis-free' && signal.metric === metric)?.value ?? null;
+  return {
+    configurations: keys.map((key) => {
+      const signals = byKey.get(key);
+      const input = priceOf(signals, 'priceInputPerMTok');
+      const output = priceOf(signals, 'priceOutputPerMTok');
+      return { configurationKey: key, effort: key.split('::')[2] ?? null, label: signals.length ? 'measured' : 'unmeasured', signals,
+        costSignal: input == null && output == null ? null : { ...AA_FIELD_MEASURES.priceInputPerMTok, inputPerMTok: input, outputPerMTok: output } };
+    }),
+    signalsOutsideListedEfforts: outside
+  };
+}
+
+/** The candidate rows of the preset: every discovered model with its four dimensions, configurations, context window and labels. */
+function buildCandidates({ access, quota, declared, registry, models, excluded, lmarena }) {
+  const rows = [];
+  for (const provider of access) {
+    const quotaRow = quota.find((row) => row.providerId === provider.providerId);
+    for (const model of provider.models) {
+      const key = `${provider.providerId}::${model.modelId}`;
+      const known = declared.index.get(key) ?? null;
+      const published = provider.providerId === 'claude'
+        ? (declared.anthropicRead ? { state: known?.published === true, sources: known ? [ANTHROPIC_PUBLISHED_SOURCE] : [], reason: known ? null : 'the stored Anthropic published pages do not list this model', lifecycleState: known?.lifecycleState ?? null }
+          : { state: null, sources: [], reason: 'no stored Anthropic published pages (run kairo team catalog --refresh)' })
+        : { state: null, sources: [], reason: `no published source is read for ${provider.providerId} models; the model list is the account discovery` };
+      const entitled = { state: model.available ? true : model.status === 'denied' ? false : null, status: model.status ?? null, validity: model.validity ?? null,
+        reason: model.available ? null : model.status === 'denied' ? 'model access was denied' : `access evidence is ${model.validity ?? 'unknown'} (${model.status ?? 'no status'})` };
+      const row = models.find((entry) => entry.adapterId === provider.providerId && entry.modelId === model.modelId) ?? { adapterId: provider.providerId, modelId: model.modelId };
+      const billing = catalogRowBillingGate(row);
+      const generation = excluded.find((entry) => entry.gate === 'generation' && entry.provider === provider.providerId && entry.modelId === model.modelId && entry.roles.length);
+      const generationBlocked = Boolean(generation && !(generation.justifiedFor ?? []).length);
+      const gates = {
+        access: model.available ? { ok: true } : { ok: false, code: model.status === 'denied' ? 'not_entitled' : 'entitlement_unverified', detail: entitled.reason },
+        identity: provider.identityChecked ? { ok: true } : { ok: null },
+        quota: quotaRow?.exhausted ? { ok: false, code: 'quota_exhausted' } : quotaRow?.available ? { ok: true } : { ok: null },
+        billing: billing ? { ok: false, code: billing.code, detail: billing.reason } : { ok: true },
+        generation: generationBlocked ? { ok: false, code: generation.reason, detail: `${generation.detail}; excluded from ${generation.roles.join(', ')}` }
+          : { ok: true, ...(generation ? { detail: `excluded from ${generation.roles.join(', ')}; justified_legacy for ${generation.justifiedFor.join(', ')}` } : {}) }
+      };
+      const evidenceRows = registry.getEvidence(`${provider.providerId}:${model.modelId}`) ?? [];
+      const arena = (lmarena ?? []).filter((entry) => entry.adapterId === provider.providerId && entry.modelId === model.modelId);
+      const { configurations, signalsOutsideListedEfforts } = candidateConfigurations({ adapterId: provider.providerId, modelId: model.modelId,
+        efforts: known?.efforts ?? [], rows: evidenceRows, lmarena: arena });
+      const aaRows = evidenceRows.filter((entry) => entry.source === 'artificial-analysis-free');
+      const labels = [...new Set([
+        ...(configurations.some((entry) => entry.label === 'unmeasured') ? ['unmeasured'] : []),
+        ...(aaRows.length && !aaRows.some((entry) => entry.metric === 'codingIndex') ? ['coding_index_not_provided'] : []),
+        ...(!aaRows.length ? ['no_artificial_analysis_row'] : []),
+        ...(known?.contextWindow ? [] : ['context_window_unmeasured'])
+      ])];
+      rows.push({
+        provider: provider.providerId, modelId: model.modelId, physicalKey: key,
+        dimensions: candidateDimensions({ published, discovered: { state: true, sources: [provider.source].filter(Boolean) }, entitled, gates }),
+        efforts: { listed: known?.efforts ?? [], defaultEffort: known?.defaultEffort ?? null, source: known?.efforts?.length ? known.source : null },
+        contextWindow: { value: known?.contextWindow ?? null, source: known?.contextWindow ? known.source : null, label: known?.contextWindow ? 'declared' : 'unmeasured' },
+        configurations, signalsOutsideListedEfforts, labels
+      });
+    }
+  }
+  return rows;
+}
+
+/** Per role: `evidence_insufficient` when no signal of any candidate measures a required capability (the capability is named). */
+function roleEvidenceOf(capabilities, registry, candidates) {
+  const measured = new Set();
+  for (const candidate of candidates) {
+    for (const row of registry.getEvidence(`${candidate.provider}:${candidate.modelId}`) ?? []) {
+      const capability = describeEvidenceRow(row)?.capability;
+      if (capability) measured.add(capability);
+    }
+  }
+  const required = Array.isArray(capabilities) ? capabilities : capabilities?.required ?? [];
+  const unmeasured = required.filter((capability) => !measured.has(capability));
+  return { status: unmeasured.length ? 'evidence_insufficient' : 'measured', required: [...required], unmeasuredCapabilities: unmeasured };
+}
+
+/** The aptitude label of a role: `no_owned_aptitude` without a probe; with one, the preset reads no aptitude store (`aptitude_not_evaluated`). */
+function aptitudeOf(role) {
+  const probe = probeForRole(role);
+  return probe ? { label: 'aptitude_not_evaluated', probeId: probe.probeId, reason: 'a role probe exists; the default preset reads no aptitude evidence and runs no probe' }
+    : { label: 'no_owned_aptitude', probeId: null, reason: 'no aptitude probe exists for this role; measuring one needs inference' };
+}
+
+/**
+ * Whether independent review is satisfied: only with a Reviewer seated on a provider other than every seated Builder's. Another
+ * independent-review seat (Security Reviewer, Quality Lead) never stands in for the Reviewer.
+ */
+function reviewIndependenceOf(seats, roles) {
+  const builders = seats.filter((seat) => seat.available && currentRegistry()[seat.role]?.builder === true);
+  const reviewer = seats.find((seat) => seat.role === 'Reviewer');
+  const builderProviders = [...new Set(builders.map((seat) => seat.provider))];
+  const reasonCode = !roles.includes('Reviewer') || !reviewer?.available ? 'reviewer_unseated' : !builders.length ? 'builder_unseated'
+    : builderProviders.includes(reviewer.provider) ? 'reviewer_on_builder_provider' : null;
+  const reasons = {
+    reviewer_unseated: 'no Reviewer is seated: independent review is not satisfied (another review seat never stands in for it)',
+    builder_unseated: 'no Builder is seated: independence from the implementation cannot be stated',
+    reviewer_on_builder_provider: 'the Reviewer is on a Builder provider: not independent'
+  };
+  return { satisfied: reasonCode === null, reasonCode, reason: reasonCode ? reasons[reasonCode] : null,
+    builderProvider: builderProviders.length === 1 ? builderProviders[0] : builderProviders.length ? builderProviders : null, reviewerProvider: reviewer?.available ? reviewer.provider : null,
+    reviewSeats: seats.filter((seat) => currentRegistry()[seat.role]?.independentReview === true)
+      .map((seat) => ({ role: seat.role, provider: seat.provider, independent: seat.available ? !builderProviders.includes(seat.provider) : null })) };
 }
 
 /**
@@ -175,7 +364,7 @@ function officialSeats(roles, recommended, provisional, unavailable) {
  * Pure: it reads nothing and writes nothing. `preflight.providers` outside the operational profile are dropped here.
  */
 export function composeDefaultPreset({ preflight, aaModels = [], capability = null, openRouter = null, officialSnapshots, independentSnapshots,
-  userAgents = new Set(), installedAgents = new Map(), cwd = null, standardTeam = shippedStandardTeam(), publishedLifecycle = null }) {
+  userAgents = new Set(), installedAgents = new Map(), cwd = null, standardTeam = shippedStandardTeam(), publishedLifecycle = null, publishedModels = null, lmarenaRows = [] }) {
   const nowMs = Date.parse(preflight.observedAt);
   const providers = preflight.providers.filter((provider) => PREFLIGHT_PROVIDERS.includes(provider.providerId));
   const access = providers.map(accessRow);
@@ -210,8 +399,14 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   const registry = buildDefaultEvidenceRegistry({ catalogs, aaModels, aaFetchedAt: capability?.fetchedAt ?? null, openRouter,
     ...(officialSnapshots ? { officialSnapshots } : {}), ...(independentSnapshots ? { independentSnapshots } : {}) });
   const evidencePolicy = createEvidencePolicy({ registry });
+  const declared = declaredModels(publishedModels);
   const args = bootstrapRouteArgs({ role: 'Builder', intelligence: { scoredAll, unscoredModels, eligibility, modelEntitlement: entitlement, providerCapacity, registry },
     teamProviders: [...PREFLIGHT_PROVIDERS], roleCatalog });
+  // Slice 11: the declared context window rides on each candidate, so a role that declares a context minimum can apply it.
+  args.models = args.models.map((model) => {
+    const window = declared.index.get(`${model.adapterId}::${model.modelId}`)?.contextWindow ?? null;
+    return window ? { ...model, contextWindow: window } : model;
+  });
   const routableModel = (model) => accessExclusionReason(model, args.eligibility, args.modelEntitlement) ?? true;
   // Slice 10: the lineage inventory of this account (every non-denied catalog row), with the stored published lifecycle attached, so the
   // shared selector excludes superseded configurations from ordinary selection (published lifecycle first, catalog lineage second).
@@ -255,15 +450,26 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     return { role, agent, launchable: verdict.allowed === true, reason: verdict.allowed === true ? null : verdict.reason, launch };
   });
   const launchSummary = summarizeLaunch(recommended, provisional);
-  const seats = officialSeats(built.roles, recommended, provisional, unavailable);
+  const arena = associateLmarenaRows(lmarenaRows ?? [], catalogs).matched;
+  const candidates = buildCandidates({ access, quota, declared, registry, models: args.models, excluded: built.excluded, lmarena: arena });
+  const roleView = (role) => withRoleCatalog(roleCatalog, () => {
+    const minimum = roleContextMinimum(role);
+    return { roleEvidence: roleEvidenceOf(roleCapabilities[role], registry, candidates), aptitude: aptitudeOf(role),
+      contextMinimum: minimum ? { minimum } : null };
+  });
+  const seats = officialSeats(built.roles, recommended, provisional, unavailable, { candidates, roleView });
+  const reviewIndependence = withRoleCatalog(roleCatalog, () => reviewIndependenceOf(seats, built.roles));
 
   const manifestNow = readDefaultPresetManifest();
   return {
     schema: DEFAULT_PRESET_SCHEMA, action: 'default', ok: preflight.errors.length === 0, scope: 'account',
     presetVersion: `${manifestNow.kairoVersion}+${manifestNow.standardTeamVersion}`, kairoVersion: manifestNow.kairoVersion,
     standardTeamVersion: standardTeam?.version ?? manifestNow.standardTeamVersion, observedAt: new Date(nowMs).toISOString(),
-    cwd, capabilityEvidence: { ...(capability ?? {}), ...evidenceSummary },
-    seats, recommended, provisional, unavailable, excluded: built.excluded, access, quota, launchability, launchSummary,
+    // C7: the Artificial Analysis provenance (what each field measures, per-field coverage; a free-tier field such as codingIndex is
+    // reported not provided, never imputed) and LMArena's own signal, shown with no numeric weight (D2).
+    cwd, capabilityEvidence: { ...(capability ?? {}), ...evidenceSummary, artificialAnalysis: (({ coverage, notProvided, attribution }) => ({ attribution, coverage, notProvided }))(artificialAnalysisProvenance(aaModels)),
+      lmarena: { weight: null, matchedRows: arena.length } },
+    seats, reviewIndependence, candidates, recommended, provisional, unavailable, excluded: built.excluded, access, quota, launchability, launchSummary,
     authorization: { granted: false, source: 'none', governedLaunchPermitted: false, reason: AUTHORIZATION_REASON },
     errors: preflight.errors
   };
@@ -285,11 +491,24 @@ async function readCapabilitySnapshot({ homeDir, env }) {
  * stored. Files only: never a fetch, never a spawn. Unreadable stores give an empty index.
  */
 export async function readPublishedLifecycle({ homeDir } = {}) {
+  return publishedLifecycleIndex(await readPublishedModels({ homeDir }));
+}
+
+/**
+ * The stored provider pages as read (slices 4, 5): the Anthropic published pages and the Codex model/list rows. Files only: never a
+ * fetch, never a spawn. An unreadable store gives null (Anthropic) or no rows (Codex).
+ */
+export async function readPublishedModels({ homeDir } = {}) {
   let anthropic = null;
   try { anthropic = await readAnthropicDocs({ homeDir }); } catch { anthropic = null; }
   let codexRows = [];
   try { codexRows = (await readStoredCodexCatalog(homeDir)).models ?? []; } catch { codexRows = []; }
-  return publishedLifecycleIndex({ anthropic, codexRows });
+  return { anthropic, codexRows };
+}
+
+/** The stored LMArena leaderboard, no refresh: never a fetch (readLmarenaLeaderboard without `refresh`). Unreadable gives no rows. */
+async function readLmarenaCacheOnly({ homeDir }) {
+  try { return (await readLmarenaLeaderboard({ homeDir }))?.rows ?? []; } catch { return []; }
 }
 
 /**
@@ -297,7 +516,7 @@ export async function readPublishedLifecycle({ homeDir } = {}) {
  * builds; only its local-mode `preflight` is called. `cwd` is informational.
  */
 export async function buildDefaultPreset({ service, homeDir, cwd, env = process.env, userHome, readModelIntelligence = readCapabilitySnapshot,
-  readOpenRouter = readOpenRouterCacheOnly, officialSnapshots, independentSnapshots } = {}) {
+  readOpenRouter = readOpenRouterCacheOnly, readLmarena = readLmarenaCacheOnly, officialSnapshots, independentSnapshots } = {}) {
   const preflight = await service.preflight({});
   const snapshot = await readModelIntelligence({ homeDir, env });
   const openRouter = await readOpenRouter({ homeDir, env });
@@ -305,9 +524,12 @@ export async function buildDefaultPreset({ service, homeDir, cwd, env = process.
   const userAgents = await readUserAgentNames([agentsDir]);
   const installedAgents = await readInstalledAgents(agentsDir);
   const models = Array.isArray(snapshot?.models) ? snapshot.models : [];
-  const publishedLifecycle = await readPublishedLifecycle({ homeDir });
+  const publishedModels = await readPublishedModels({ homeDir });
+  const publishedLifecycle = publishedLifecycleIndex(publishedModels);
+  const lmarenaRows = await readLmarena({ homeDir });
   return composeDefaultPreset({
     preflight, aaModels: models, userAgents, installedAgents, cwd: await describeCwd(cwd), openRouter, officialSnapshots, independentSnapshots, publishedLifecycle,
+    publishedModels, lmarenaRows,
     capability: { source: 'model-intelligence snapshot (cache only)', fetchedAt: snapshot?.fetchedAt ?? null, models: models.length,
       openRouter: { source: 'openrouter benchmarks snapshot (cache only)', status: openRouter?.status ?? 'unknown', fetchedAt: openRouter?.fetchedAt ?? null, rows: openRouter?.rows?.length ?? 0 } }
   });
@@ -370,6 +592,13 @@ export function formatDefaultPreset(result) {
     for (const seat of result.seats) {
       const native = seat.nativeAgent?.agent ? `native agent ${seat.nativeAgent.agent}` : seat.nativeAgent?.reasonCode ?? 'no_native_agent';
       lines.push(seat.available ? `  ${seat.role}: ${seat.tier}: ${seat.provider}/${seat.modelId}; ${native}` : `  ${seat.role}: unavailable: ${seat.reason}; ${native}`);
+      const labels = [seat.roleEvidence?.status === 'evidence_insufficient' ? `evidence_insufficient (${seat.roleEvidence.unmeasuredCapabilities.join(', ')})` : null,
+        seat.aptitude?.label ?? null, ...(seat.labels ?? [])].filter(Boolean);
+      if (seat.available) lines.push(`    configuration ${seat.configurationKey}; measured ${seat.measuredConfigurations?.join(', ') || 'none'}; eligible ${seat.dimensions?.eligible?.status ?? 'unknown'}${labels.length ? `; ${labels.join('; ')}` : ''}`);
+      else if (labels.length) lines.push(`    ${labels.join('; ')}`);
+    }
+    if (result.reviewIndependence) {
+      lines.push(`independent review: ${result.reviewIndependence.satisfied ? `satisfied (Reviewer on ${result.reviewIndependence.reviewerProvider}, Builder on ${result.reviewIndependence.builderProvider})` : `not satisfied: ${result.reviewIndependence.reason}`}`);
     }
     lines.push('');
   }

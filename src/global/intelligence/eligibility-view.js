@@ -8,8 +8,10 @@
 //                       (this module never reads the persistent aptitude store). `none` means no record was supplied;
 //                       it is not NOT_QUALIFIED.
 //   executionEligible   Can Kairo launch it now? Only operational gates: access, identity, containment, provider
-//                       contract, band and quota. A gate the route does not evaluate is reported as unevaluated (ok:
-//                       null), never as passed; `eligible` is true only when every gate was evaluated and passed, false
+//                       contract, band, quota, billing (slice 1: a model billing does not admit) and generation (slice 10:
+//                       superseded and not justified_legacy). billing and generation were added by Official Team Readiness
+//                       T10, additive to kairo.eligibility/v1. A gate the caller does not evaluate is reported as unevaluated
+//                       (ok: null), never as passed; `eligible` is true only when every gate was evaluated and passed, false
 //                       when an evaluated gate failed and null (status "incomplete") otherwise.
 //
 // The module is pure and additive: it never changes the state fields it is derived from. The reason codes are stable
@@ -29,7 +31,10 @@ export const ELIGIBILITY_REASON = Object.freeze({
   QUOTA_EXHAUSTED: "quota_exhausted"
 });
 
-export const EXECUTION_GATES = Object.freeze(["access", "identity", "containment", "providerContract", "band", "quota"]);
+export const EXECUTION_GATES = Object.freeze(["access", "identity", "containment", "providerContract", "band", "quota", "billing", "generation"]);
+
+/** The four computed dimensions of one candidate (slice 8 minimum, C7), in this order. */
+export const CANDIDATE_DIMENSIONS = Object.freeze(["published", "discovered", "entitled", "eligible"]);
 
 // modelRoleCompatibility reasons that mean "this class of model does not belong in this role's band".
 const BAND_REASONS = new Set(["frontier_labor", "authority_requires_frontier", "frontier_non_authority"]);
@@ -98,7 +103,7 @@ export function aptitudeQualification(record = null) {
  *   null   no evaluated gate failed but some gate was not evaluated (status "incomplete");
  *   true   every gate was evaluated and passed (status "eligible").
  * `complete` says whether every gate was evaluated, whatever the verdict.
- * @param {Partial<Record<"access"|"identity"|"containment"|"providerContract"|"band"|"quota", {ok: boolean|null, code?: string, detail?: string}>>} gates
+ * @param {Partial<Record<"access"|"identity"|"containment"|"providerContract"|"band"|"quota"|"billing"|"generation", {ok: boolean|null, code?: string, detail?: string}>>} gates
  * @returns {{eligible: boolean|null, status: "eligible"|"ineligible"|"incomplete", complete: boolean, reasons: Array<{code: string, detail: string|null}>, gates: object, unevaluated: string[]}}
  */
 export function executionEligibility(gates = {}) {
@@ -114,6 +119,39 @@ export function executionEligibility(gates = {}) {
   }
   const status = reasons.length ? "ineligible" : unevaluated.length ? "incomplete" : "eligible";
   return { eligible: status === "eligible" ? true : status === "ineligible" ? false : null, status, complete: unevaluated.length === 0, reasons, gates: normalized, unevaluated };
+}
+
+const tristate = value => (value === true ? true : value === false ? false : null);
+
+/**
+ * The four computed dimensions of one candidate model (slice 8 minimum). Each of published, discovered and entitled is
+ * three-valued (true, false, or null when no source states it, with the reason); eligible is executionEligibility over the
+ * gates the caller evaluated, so an unevaluated gate keeps it from ever reading as a pass.
+ * @param {{published?: {state: boolean|null, reason?: string|null, sources?: string[]}, discovered?: {state: boolean|null, reason?: string|null, sources?: string[]},
+ *   entitled?: {state: boolean|null, reason?: string|null, status?: string|null}, gates?: object}} input
+ */
+export function candidateDimensions({ published = null, discovered = null, entitled = null, gates = {} } = {}) {
+  const dimension = (input, missing) => ({ ...(input ?? {}), state: tristate(input?.state), reason: input?.reason ?? (tristate(input?.state) === null ? missing : null) });
+  return {
+    published: dimension(published, "no published source states this model"),
+    discovered: dimension(discovered, "no discovery source lists this model"),
+    entitled: dimension(entitled, "no access evidence for this model"),
+    eligible: { schema: ELIGIBILITY_SCHEMA, ...executionEligibility(gates) }
+  };
+}
+
+/**
+ * The context window as a role minimum (slice 11 minimum). Applies only where the role declares a minimum: without one the
+ * gate is `null` (not declared, never a pass). With one, a known window below it fails, and an unknown window fails as
+ * unmeasured: a requirement is never assumed met without a measurement.
+ * @param {{minimum?: number|null, contextWindow?: number|null}} input
+ * @returns {{ok: boolean, code: string|null, minimum: number, contextWindow: number|null}|null}
+ */
+export function contextWindowGate({ minimum = null, contextWindow = null } = {}) {
+  if (!(Number.isFinite(minimum) && minimum > 0)) return null;
+  const window = Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : null;
+  if (window === null) return { ok: false, code: "context_window_unmeasured", minimum, contextWindow: null };
+  return window >= minimum ? { ok: true, code: null, minimum, contextWindow: window } : { ok: false, code: "context_window_below_minimum", minimum, contextWindow: window };
 }
 
 /**

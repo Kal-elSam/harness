@@ -81,6 +81,17 @@ const AA_METRIC_SCALE = {
 // variant row of the matched model is ingested for them (tagged with its class), next to the one default row.
 const AA_VARIANT_METRICS = ["endToEndSeconds"];
 
+// The free fields of slice 6 (T3), fed as evidence of their own (T11): latency, cache list prices and the six domain indices.
+// No capability-scoring alias reads these metric names, so they carry no weight and change no ranking; a domain index is a
+// domain-knowledge index (`domainIndex:<field>`), never a coding measurement. A field the row does not carry adds no row.
+const AA_FREE_METRICS = ["ttftSeconds", "timeToFirstAnswerTokenSeconds", "priceCacheHitPerMTok", "priceCacheWritePerMTok"];
+const finiteValue = value => typeof value === "number" && Number.isFinite(value);
+function freeFieldEvidence(match) {
+  const rows = AA_FREE_METRICS.filter(metric => finiteValue(match[metric])).map(metric => [metric, match[metric]]);
+  for (const [field, value] of Object.entries(match.domainIndices ?? {})) if (finiteValue(value)) rows.push([`domainIndex:${field}`, value]);
+  return rows;
+}
+
 /**
  * The effort rows of the matched model that differ from its default row: same slug once the variant suffix is
  * removed, a finite value for the metric and a recognizable class. One row per class (the lexically first slug, so
@@ -115,10 +126,11 @@ function variantSiblings(match, aaModels, metric) {
  * @param {{fetchedAt?: string}} [options]
  */
 export function ingestArtificialAnalysisEvidence(registry, providerCatalogs, aaModels, { fetchedAt = new Date().toISOString() } = {}) {
+  const catalogIds = [...catalogOwners(providerCatalogs).keys()];
   for (const { adapterId, models } of providerCatalogs) {
     for (const entry of models ?? []) {
       const model = typeof entry === "string" ? { id: entry, displayName: entry } : entry;
-      const match = matchArtificialAnalysisScore(model.id, aaModels);
+      const match = matchArtificialAnalysisScore(model.id, aaModels, catalogIds);
       if (!match) continue;
       const id = registry.registerIdentity(adapterId, model.id, model.displayName ?? null);
       for (const metric of AA_METRICS) {
@@ -127,6 +139,12 @@ export function ingestArtificialAnalysisEvidence(registry, providerCatalogs, aaM
         registry.addEvidence(id, {
           metric, value, source: "artificial-analysis-free", scale: AA_METRIC_SCALE[metric] ?? null,
           benchmarkVersion: null, modelConfig: metric === "costPerTask" ? match.costPerTaskVariant ?? null : null, date: fetchedAt, verified: false,
+          provenance: "measured"
+        });
+      }
+      for (const [metric, value] of freeFieldEvidence(match)) {
+        registry.addEvidence(id, {
+          metric, value, source: "artificial-analysis-free", scale: null, benchmarkVersion: null, modelConfig: null, date: fetchedAt, verified: false,
           provenance: "measured"
         });
       }
