@@ -66,7 +66,10 @@ test('T14: approve without --yes previews the seven approved dimensions and the 
   assert.equal(exitCode, 0);
   assert.equal(out.applied, false);
   assert.match(out.approvalFingerprint, /^sha256:[0-9a-f]{64}$/);
-  assert.deepEqual(Object.keys(out.scope).sort(), ['alternatives', 'constraints', 'efforts', 'models', 'policy', 'providers', 'roles']);
+  // The seven S14 dimensions plus `declared` (L13): the declared limits (efforts, context window) behind the authorized efforts.
+  assert.deepEqual(Object.keys(out.scope).sort(), ['alternatives', 'constraints', 'declared', 'efforts', 'models', 'policy', 'providers', 'roles']);
+  assert.deepEqual(out.scope.declared['claude::claude-opus-8-2'], { efforts: ['low', 'medium', 'high', 'max'], contextWindow: 1000000 });
+  assert.deepEqual(out.scope.declared['claude::claude-haiku-8-1'], { efforts: [], contextWindow: null }, 'undeclared limits stay empty, never the fallback');
   assert.match(out.scope.policy.version, /^kairo\.official-composition-policy\/v\d+$/);
   assert.deepEqual(out.scope.providers, ['claude', 'codex']);
   assert.ok(out.scope.models.includes('claude::claude-haiku-8-1') && out.scope.models.includes('codex::gpt-c1'), JSON.stringify(out.scope.models));
@@ -86,7 +89,8 @@ test('T14: approve without --yes previews the seven approved dimensions and the 
   assert.equal(await exists(approvalPath(home)), false);
   assert.deepEqual(await tree(home), before, 'the preview writes nothing');
   const text = (await team(home, world(), { teamAction: 'default', defaultAction: 'approve', json: false })).text;
-  for (const word of ['policy', 'providers', 'models', 'roles', 'efforts', 'alternatives', 'constraints']) assert.match(text, new RegExp(`^${word}:`, 'm'), text);
+  for (const word of ['policy', 'providers', 'models', 'roles', 'efforts', 'declared limits', 'alternatives', 'constraints']) assert.match(text, new RegExp(`^${word}:`, 'm'), text);
+  assert.match(text, /^ {2}claude::claude-opus-8-2: efforts low, medium, high, max; context window 1000000$/m, text);
   assert.match(text, new RegExp(out.approvalFingerprint));
   assert.match(text, /Preview only/);
 });

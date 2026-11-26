@@ -220,6 +220,8 @@ const positiveCount = (value) => { const number = typeof value === 'string' ? Nu
 /**
  * What the stored provider sources declare per model (`adapter::modelId`): listed efforts, default effort and context window, and
  * whether the Anthropic published pages were read at all (so an unlisted Claude model reads published false, not unknown).
+ * A published undated alias declares what its dated snapshot declares (`aliasOf` names the snapshot), through the one published alias
+ * map (aliasEquivalenceFromPublished), so every reader (candidates, seat configurations, Master, approval scope) sees the same limits.
  */
 function declaredModels(publishedModels) {
   const index = new Map();
@@ -228,6 +230,10 @@ function declaredModels(publishedModels) {
     if (typeof row?.id !== 'string' || !row.id) continue;
     index.set(`claude::${row.id}`, { source: ANTHROPIC_PUBLISHED_SOURCE, published: true, efforts: effortList(row.efforts),
       defaultEffort: EFFORT_NAME.test(row.defaultEffort ?? '') ? row.defaultEffort : null, contextWindow: positiveCount(row.contextWindow), lifecycleState: row.lifecycleState ?? null });
+  }
+  for (const { alias, snapshot } of aliasEquivalenceFromPublished(publishedModels?.anthropic)?.pairs ?? []) {
+    const declared = index.get(`claude::${snapshot}`);
+    if (declared && !index.has(`claude::${alias}`)) index.set(`claude::${alias}`, { ...declared, aliasOf: snapshot });
   }
   for (const row of publishedModels?.codexRows ?? []) {
     if (typeof row?.id !== 'string' || !row.id) continue;
@@ -436,7 +442,8 @@ function buildCandidates({ access, quota, declared, registry, models, excluded, 
       rows.push({
         provider: provider.providerId, modelId: model.modelId, physicalKey: key,
         dimensions: candidateDimensions({ published, discovered: { state: true, sources: [provider.source].filter(Boolean) }, entitled, gates }),
-        efforts: { listed: known?.efforts ?? [], defaultEffort: known?.defaultEffort ?? null, source: known?.efforts?.length ? known.source : null },
+        efforts: { listed: known?.efforts ?? [], defaultEffort: known?.defaultEffort ?? null, source: known?.efforts?.length ? known.source : null,
+          ...(known?.aliasOf ? { aliasOf: known.aliasOf } : {}) },
         contextWindow: { value: known?.contextWindow ?? null, source: known?.contextWindow ? known.source : null, label: known?.contextWindow ? 'declared' : 'unmeasured' },
         configurations, signalsOutsideListedEfforts, labels, provenance, confidence: policyConfidence(evidenceRows, measuredCapabilities(evidenceRows))
       });

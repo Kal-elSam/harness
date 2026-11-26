@@ -14,6 +14,8 @@
 //   roles         the nine official roles and their responsibilities (cell, class, permission, review and builder flags, capabilities,
 //                 allowed actions, responsibility, dependencies)
 //   efforts       per role and authorized model, the effort levels it may run at (the model's own declared list, else the provider fallback)
+//                 declared: per authorized model, the limits its provider sources declare (effort list and context window; a published
+//                 alias declares its snapshot's), so a change of a declared limit changes the Approval Fingerprint
 //   alternatives  per role, the physical models it may be seated on (its seat and its admitted alternatives at approval time)
 //   constraints   independence, billing, permissions (none granted) and limits (two roles per physical model)
 //
@@ -94,11 +96,22 @@ function constraintsOf() {
 
 const physicalKeyOf = (provider, modelId) => `${provider}::${modelId}`;
 
+const candidateOf = (preset, provider, modelId) => (preset.candidates ?? []).find((row) => row.provider === provider && row.modelId === modelId);
+
 /** The levels one authorized model may run at: its own declared list, else the provider fallback. */
 function effortsFor(preset, provider, modelId) {
-  const candidate = (preset.candidates ?? []).find((row) => row.provider === provider && row.modelId === modelId);
-  const listed = candidate?.efforts?.listed ?? [];
+  const listed = candidateOf(preset, provider, modelId)?.efforts?.listed ?? [];
   return allowedEfforts({ provider, supportedEfforts: listed.length ? listed : null }).levels;
+}
+
+/**
+ * The limits the provider sources declare for one authorized model (a published alias declares its snapshot's): the effort list and the
+ * context window, empty and null when undeclared. Part of the approved scope, so a change of a declared limit changes the Approval
+ * Fingerprint; an effort chosen within the authorized levels needs no new approval (D-OD1).
+ */
+function declaredLimitsFor(preset, provider, modelId) {
+  const candidate = candidateOf(preset, provider, modelId);
+  return { efforts: [...(candidate?.efforts?.listed ?? [])], contextWindow: candidate?.contextWindow?.value ?? null };
 }
 
 // A substitution the composer blocks only because of the rest of the composition (the cap, Builder provider unity, reviewer independence),
@@ -127,10 +140,14 @@ export function approvalScopeOf(preset) {
   }
   const models = [...new Set(Object.values(alternatives).flat())].sort();
   const providers = [...new Set(models.map((key) => key.split('::')[0]))].sort();
+  const declared = Object.fromEntries(models.map((key) => {
+    const [provider, ...rest] = key.split('::');
+    return [key, declaredLimitsFor(preset, provider, rest.join('::'))];
+  }));
   return {
     policy: policyOf(roles), providers, models,
     roles: roles.map((role) => ({ role, responsibilities: responsibilitiesOf(role) })),
-    efforts, alternatives, constraints: constraintsOf()
+    efforts, declared, alternatives, constraints: constraintsOf()
   };
 }
 

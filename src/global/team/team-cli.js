@@ -550,6 +550,8 @@ function formatApprovalPreview(result) {
     `models: ${scope.models.join(', ') || 'none'}`,
     `roles: ${scope.roles.map((row) => `${row.role} (${row.responsibilities.cell ?? 'no cell'}, ${row.responsibilities.permission ?? 'no permission'})`).join(', ')}`,
     'efforts:', ...Object.entries(scope.efforts).map(([role, models]) => `  ${role}: ${Object.entries(models).map(([key, levels]) => `${key} [${levels.join(', ')}]`).join('; ') || 'none (unseated)'}`),
+    'declared limits:', ...Object.entries(scope.declared ?? {}).map(([key, limits]) => `  ${key}: efforts ${limits.efforts.length ? limits.efforts.join(', ') : 'not declared'}; `
+      + `context window ${limits.contextWindow ?? 'not declared'}`),
     'alternatives:', ...Object.entries(scope.alternatives).map(([role, keys]) => `  ${role}: ${keys.join(', ') || 'none (unseated)'}`),
     `constraints: reviewer independence (${scope.constraints.independence.reviewer}); billing ${scope.constraints.billing.mode}; at most ${scope.constraints.limits.modelRoleCap} roles per physical model; permissions granted: none`,
     `Approval Fingerprint: ${result.approvalFingerprint}`,
@@ -600,18 +602,24 @@ function officialTeamDeps(deps) {
     ...(deps.userHome ? { userHome: deps.userHome } : {}), ...(deps.env ? { env: deps.env } : {}) };
 }
 
-/** The official team in effect for `team show` (read-only composition, as `team default`): approval state and seats, never launchable. */
+/**
+ * The official team in effect for `team show` (read-only composition, as `team default`): `view` holds the approval state and seats, never
+ * launchable; `master` is the composed preset's Master section (null when the selection is unreadable or the composition failed).
+ */
 async function officialTeamView({ homeDir, deps, options, selection }) {
-  if (!selection.team) return { approval: { state: 'unknown', reason: 'the team selection record cannot be read' }, seats: [], launchable: false,
-    execution: { authorized: false, reasonCode: 'team_selection_unreadable' } };
+  if (!selection.team) return { view: { approval: { state: 'unknown', reason: 'the team selection record cannot be read' }, seats: [], launchable: false,
+    execution: { authorized: false, reasonCode: 'team_selection_unreadable' } }, master: null };
   const { readOfficialTeamState } = await import('./official-team-approval.js');
   let activeHost = null;
   try { activeHost = resolveActiveHost({ host: options.roleHost, env: deps.env ?? process.env }); } catch { activeHost = null; }
   const state = await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now, activeHost: activeHost?.id ? activeHost : null }, { officialTeam: officialTeamDeps(deps) });
-  return { presetVersion: state.preset?.presetVersion ?? null, approval: state.approval,
+  const view = { presetVersion: state.preset?.presetVersion ?? null, approval: state.approval,
     seats: (state.preset?.seats ?? []).map((seat) => ({ role: seat.role, available: seat.available === true, tier: seat.tier ?? null, provider: seat.provider ?? null,
       modelId: seat.modelId ?? null, configurationKey: seat.available ? seat.configurationKey ?? null : null, launchable: false })),
     launchable: false, execution: { authorized: false, reasonCode: 'official_team_execution_not_authorized' }, ...(state.error ? { error: state.error } : {}) };
+  // C6: the composed preset's shared Master section (masterOrchestratorSection), returned apart from the view so the `team show` output with
+  // a project strategy is unchanged; the first-run path (no strategy) renders it.
+  return { view, master: state.preset?.suggestedMasterOrchestrator ?? null };
 }
 
 /** The `team show` lines naming the team in effect. */
@@ -859,12 +867,16 @@ export async function runTeamCli(options, deps = {}) {
     if (action === 'show') {
       const { readTeamSelection, publicSelection } = await import('./team-selection.js');
       teamSelection = await readTeamSelection({ homeDir, projectRoot: cwd });
-      if (teamSelection && teamSelection.team !== 'project') officialTeam = await officialTeamView({ homeDir, deps, options, selection: teamSelection });
+      let officialMaster = null;
+      if (teamSelection && teamSelection.team !== 'project') ({ view: officialTeam, master: officialMaster } = await officialTeamView({ homeDir, deps, options, selection: teamSelection }));
       teamSelection = publicSelection(teamSelection);
-      // The official team in effect needs no project strategy: show it alone.
+      // The official team in effect needs no project strategy: show it alone, with the composed preset's shared Master section (C6), the
+      // same section `team default` renders.
       if (!strategy && officialTeam) {
-        const result = { ok: true, action, strategyStatus: 'none', teamSelection, officialTeam, team: [] };
-        log(options.json ? JSON.stringify(result) : officialTeamLines(teamSelection, officialTeam, false).join('\n'));
+        const result = { ok: true, action, strategyStatus: 'none', teamSelection, officialTeam, team: [], ...(officialMaster ? { suggestedMasterOrchestrator: officialMaster } : {}) };
+        let lines = officialTeamLines(teamSelection, officialTeam, false);
+        if (!options.json && officialMaster) lines = [...lines, ...(await import('./default-preset.js')).formatMasterSection(officialMaster)];
+        log(options.json ? JSON.stringify(result) : lines.join('\n'));
         return result;
       }
     }

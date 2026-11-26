@@ -796,7 +796,9 @@ effort the model does not list stays in `signalsOutsideListedEfforts` with reaso
 `effort_not_listed`. `costSignal` is the configuration's own AA API list price (`kind:
 "api_price"`, `use: "information_only"`): never a subscription consumption, and `null`
 on an unmeasured configuration. `contextWindow` is `{value, source, label}` (`unmeasured`
-without a declared window); `labels` add `unmeasured`, `context_window_unmeasured`,
+without a declared window). A published undated Claude alias takes the declared efforts,
+default effort and context window of the dated snapshot it points to (the published alias
+map), with `efforts.aliasOf` naming that snapshot, and it reads `published` true; `labels` add `unmeasured`, `context_window_unmeasured`,
 `coding_index_not_provided` and `no_artificial_analysis_row`. LMArena ratings appear as
 signals with `weight: null` (D2).
 
@@ -928,8 +930,9 @@ free pass, so a superseded model whose successor is not yet qualified stays excl
 `excluded` lists every candidate kept out (billing and access exclusions as before),
 and each generation exclusion carries `gate: "generation"`, `passed: false`, `reason:
 "generation_superseded"`, `detail`, `supersession` (`basis` `published_lifecycle` with
-`source`, `state` and `replacement`, or `lineage` with `lineageKey`, `generation` and
-`successor`), the `roles` it is excluded from, the `justifiedFor` roles and the
+`source`, `state` and `replacement`, plus `aliasOf` when an undated alias inherits the
+published lifecycle of the dated snapshot it points to, or `lineage` with `lineageKey`,
+`generation` and `successor`), the `roles` it is excluded from, the `justifiedFor` roles and the
 generation `statuses` per role. A role left without a seat by it names the excluded
 models in its `causes` (code `generation_superseded`). The same gate applies to the
 Master section of `team show` and `team default`.
@@ -1051,7 +1054,7 @@ and it grants nothing operational: no launch, write or delivery permission and n
 project strategy. It needs no Git repository. It is never automatic.
 
 Without `--yes` it previews the approved scope and writes nothing. The scope has seven
-dimensions:
+dimensions, plus the declared limits behind the authorized efforts:
 
 - `policy`: the composition policy version (`kairo.official-composition-policy/v1`), the
   selector cap (`modelRoleCap`), the shared selector rules and, per role, its ranking tier
@@ -1063,6 +1066,11 @@ dimensions:
   dependencies).
 - `efforts`: per role and authorized model, the effort levels it may run at (the
   model's own declared list, else the provider fallback list).
+- `declared`: per authorized model, the limits its provider sources declare: `efforts`
+  (the declared list, empty when none is declared) and `contextWindow` (null when
+  undeclared). A published undated alias declares what its dated snapshot declares. A
+  change of a declared limit changes the Approval Fingerprint; an effort chosen within the
+  authorized levels needs no new approval. The text preview prints it as `declared limits:`.
 - `alternatives`: per role, the physical models it may be seated on: its seat, every
   admitted alternative, and every substitution the composer blocks only because of the
   rest of the composition or a temporary state (`model_cap`, `builder_provider_unity`,
@@ -1144,8 +1152,10 @@ negotiation is not required) reads the same selection and answers the same
 `team show` names the team in effect when a selection record exists: JSON
 `teamSelection` and, for the official team, `officialTeam` (`approval`, `seats`, each
 `launchable: false`, `execution`); the text starts with a `Team in effect:` line. With
-the official team in effect it works without a project strategy too. Without a
-selection record its output is unchanged.
+the official team in effect it works without a project strategy too: it then also
+prints the composed official team's Master section (JSON `suggestedMasterOrchestrator`,
+the same section `team default` renders, for the active host). Without a selection record
+its output is unchanged.
 
 ### Common model catalog
 

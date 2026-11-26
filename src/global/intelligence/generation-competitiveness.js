@@ -28,6 +28,7 @@ import { currentProbeForRole } from "./role-aptitude-selection.js";
 import { identityAdmitsOperationalProof, isProductionEnablingEvidence, normalizeAccountKey } from "./role-aptitude-evidence.js";
 import { isCreditBillingId } from "../catalog/hint-policy.js";
 import { nearEquivalenceBandFor } from "./role-demand.js";
+import { aliasEquivalenceFromPublished } from "./aa-identity.js";
 
 export const GENERATION_STATUS = Object.freeze({
   DOMINATED: "dominated_by_verified_successor",
@@ -348,9 +349,10 @@ const ANTHROPIC_LIFECYCLE_SOURCE = "anthropic published model deprecations";
 const CODEX_UPGRADE_SOURCE = "codex app-server model/list upgrade";
 
 /**
- * The published lifecycle per `adapterId::modelId` from the stored provider pages (pure: the caller reads them).
+ * The published lifecycle per `adapterId::modelId` from the stored provider pages (pure: the caller reads them). A published undated
+ * alias carries its snapshot's lifecycle (`aliasOf` names the snapshot), through the published alias map (aliasEquivalenceFromPublished).
  * @param {{anthropic?: {entries?: Array<object>, lifecycle?: Array<object>}|null, codexRows?: Array<{id: string, upgrade?: string}>}} input
- * @returns {Map<string, {source: string, state: string|null, replacement: string|null, retirementDate?: string|null}>}
+ * @returns {Map<string, {source: string, state: string|null, replacement: string|null, retirementDate?: string|null, aliasOf?: string}>}
  */
 export function publishedLifecycleIndex({ anthropic = null, codexRows = [] } = {}) {
   const index = new Map();
@@ -361,6 +363,13 @@ export function publishedLifecycleIndex({ anthropic = null, codexRows = [] } = {
     const known = index.get(`claude::${id}`);
     index.set(`claude::${id}`, { source: ANTHROPIC_LIFECYCLE_SOURCE, state: text(row.lifecycleState) ?? known?.state ?? null,
       replacement: text(row.replacement) ?? known?.replacement ?? null, retirementDate: text(row.retirementDate) ?? known?.retirementDate ?? null });
+  }
+  // An undated alias is the same physical model as the dated snapshot it points to (the published alias map, the one relation the
+  // composition uses): the snapshot's published lifecycle reaches the alias, unless the alias carries a lifecycle state of its own.
+  for (const { alias, snapshot } of aliasEquivalenceFromPublished(anthropic)?.pairs ?? []) {
+    const published = index.get(`claude::${snapshot}`);
+    const own = index.get(`claude::${alias}`);
+    if (published && !own?.state) index.set(`claude::${alias}`, { ...published, aliasOf: snapshot });
   }
   for (const row of codexRows ?? []) {
     const id = text(row?.id);
@@ -381,7 +390,7 @@ export function supersessionOf(row, inventory = []) {
   const published = row?.publishedLifecycle;
   if (published && (SUPERSEDED_PUBLISHED_STATES.includes(published.state) || (published.source === CODEX_UPGRADE_SOURCE && published.replacement))) {
     return { basis: "published_lifecycle", source: published.source, state: published.state ?? null, replacement: published.replacement ?? null,
-      ...(published.retirementDate ? { retirementDate: published.retirementDate } : {}) };
+      ...(published.retirementDate ? { retirementDate: published.retirementDate } : {}), ...(published.aliasOf ? { aliasOf: published.aliasOf } : {}) };
   }
   if (row?.lifecycle === "superseded") {
     const newer = (inventory ?? []).filter(other => other.adapterId === row.adapterId && other.lineageKey === row.lineageKey
@@ -424,7 +433,8 @@ export function generationExclusions({ superseded, classification = null, roles 
     }
     if (!excludedRoles.length) continue;
     const why = supersession.basis === "published_lifecycle"
-      ? `published lifecycle (${supersession.source})${supersession.state ? `: ${supersession.state}` : ""}${supersession.replacement ? `, replacement ${supersession.replacement}` : ""}`
+      ? `published lifecycle (${supersession.source})${supersession.aliasOf ? ` of ${supersession.aliasOf}, the published snapshot of this alias` : ""}`
+        + `${supersession.state ? `: ${supersession.state}` : ""}${supersession.replacement ? `, replacement ${supersession.replacement}` : ""}`
       : `lineage: a newer generation of ${supersession.lineageKey} with access proof${supersession.successor ? ` (${supersession.successor})` : ""}`;
     records.push({ adapterId: row.adapterId, modelId: row.modelId, gate: GENERATION_GATE, passed: false, reason: GENERATION_EXCLUDED,
       detail: `superseded by ${why}; excluded from ordinary selection unless justified_legacy holds for the role`,
