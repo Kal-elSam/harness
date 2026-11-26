@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readdir } from "node:fs/promises";
 import { buildAiTeam } from "../src/global/intelligence/model-intelligence.js";
 import { shippedStandardTeam, validateStandardTeam } from "../src/global/intelligence/standard-team.js";
-import { modelRoleCompatibility } from "../src/global/intelligence/role-registry.js";
+import { ROLE_REGISTRY, modelRoleCompatibility } from "../src/global/intelligence/role-registry.js";
+import { OFFICIAL_SEAT_ROLES } from "../src/global/team/native-agent-map.js";
 import { resolveProjectRoute } from "../src/global/team/project-router.js";
 import { baseline, fairRows, fairRow, quota, team, open, frontierWorld, noProjectWorld } from "./helpers/default-team-spec-world.js";
 
@@ -98,15 +99,22 @@ test("S26 desired (2): the no-project entry applies the shared method: verified 
     providerCapacity: quota(80, 80), teamProviders: ["codex", "claude"] };
   const seats = (overrides = inputs) => resolveProjectRoute({ role: "Builder", ...overrides }).bootstrap.team;
   const team = seats();
-  assert.deepEqual(team.map(seat => seat.role).sort(), ["Builder", "Reviewer", "Test Repro Runner"]);
+  // Official Team Readiness G1 (T9): the bootstrap responsibilities are the nine official seats; the first three are seated here.
+  for (const role of ["Builder", "Reviewer", "Test Repro Runner"]) assert.ok(team.some(seat => seat.role === role), `${role} is seated`);
+  assert.ok(team.every(seat => OFFICIAL_SEAT_ROLES.includes(seat.role)), "only official seats are seated");
   assert.ok(team.every(seat => ["codex", "claude"].includes(seat.provider) && !["outsider", "claude-haiku-6-5"].includes(seat.modelId)));
-  // The Test Runner is a light role: the shared selector gives it its own lower aptitude band, so only Builder and Reviewer assert the floor here.
-  assert.ok(team.filter(seat => seat.role !== "Test Repro Runner").every(seat => seat.modelId !== "claude-haiku-6-4"));
+  // Light roles (Test Repro Runner, Explorer, Documenter, Deliverer) get their own lower aptitude band from the shared selector, so only the
+  // other roles assert the floor here.
+  assert.ok(team.filter(seat => ROLE_REGISTRY[seat.role].tier !== "light").every(seat => seat.modelId !== "claude-haiku-6-4"));
   assert.notEqual(team.find(seat => seat.role === "Builder").provider, team.find(seat => seat.role === "Reviewer").provider);
   // Claude rows keep a recognized line under the new name (billing slice 1 blocks an unrecognized Claude line); every name still changes.
   const renamed = rows.map(row => ({ ...row, modelId: row.adapterId === "claude" ? row.modelId.replace("-6-", "-7-") : `different-${row.modelId}` }));
-  const renamedEntitlement = { claude: Object.fromEntries(renamed.filter(row => row.adapterId === "claude").map(row => [row.modelId, { status: "allowed", reason: null }])) };
-  assert.equal(seats({ ...inputs, models: renamed, modelEntitlement: renamedEntitlement }).length, team.length);
+  // The renamed world is the same world: the renamed counterpart of the unentitled claude-haiku-6-5 stays unentitled (with three roles the
+  // seat count did not depend on it; with the nine official seats an extra accessible model changes the composition).
+  const renamedEntitlement = { claude: Object.fromEntries(renamed.filter(row => row.adapterId === "claude" && row.modelId !== "claude-haiku-7-5").map(row => [row.modelId, { status: "allowed", reason: null }])) };
+  const renamedTeam = seats({ ...inputs, models: renamed, modelEntitlement: renamedEntitlement });
+  assert.equal(renamedTeam.length, team.length);
+  assert.deepEqual(renamedTeam.map(seat => seat.role), team.map(seat => seat.role));
 });
 
 test("S26 desired (3): identical inputs give identical teams through the reusable selector", { todo: true }, () => {

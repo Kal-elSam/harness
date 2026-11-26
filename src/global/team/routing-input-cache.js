@@ -416,11 +416,23 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   if (disabledNote) route = { ...route, why: `${route.why} ${disabledNote}` };
   if (provider && route.provider !== provider && route.blockedReason !== 'model_cap_reached' && !['WAIT_FOR_INDEPENDENT_REVIEW', PROJECT_ROUTE_DECISION.WAIT_FOR_AVAILABLE_PROVIDER].includes(route.decision)) throw routeError('provider_unavailable', `No launchable ${provider} route for ${role}.`);
   // S16: effort rides with every routed role; routes without role or capacity data simply carry none.
+  // Slice 7 (T7 carry-over): the routed model's own declared effort list is the source of the levels (stored Codex model/list row,
+  // Claude catalog snapshot or published pages; files only, never a fetch or a spawn). A model with no declared list keeps the static fallback.
   const tier = withRoleCatalog(catalog, () => currentRegistry()[role]?.tier);
+  const supportedEfforts = route.decision === 'ROUTED' ? await routedModelEfforts({ homeDir, provider: route.provider, model: route.model?.modelId }, deps) : null;
   const picked = route.decision === 'ROUTED' ? chooseEffort({ role, tier, provider: route.provider, risk: deps.risk,
-    quotaRemainingPercent: cache?.providerCapacity?.[route.provider]?.quotaRemainingPercent }) : null;
+    quotaRemainingPercent: cache?.providerCapacity?.[route.provider]?.quotaRemainingPercent, supportedEfforts }) : null;
   return { ...route, ...(gate ? { excludedProviders, taskId } : {}), ...(contractActive ? { admissionContract: 'active', exhaustedProviders } : {}), ...(picked ? { effort: picked.effort, effortReason: picked.reason } : {}), ...(host.id ? { host } : {}), ...(requestedRole !== role ? { requestedRole } : {}), agentName: route.provider ? `team-${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${route.provider}` : null,
     ...(names ? { targetAgent: hostTargetAgent(names.byRole.get(role)?.get(route.provider), host, { homeDir, projectRoot }), targetModel: route.model?.modelId ?? null } : {}) };
+}
+
+/** The effort list a source declares for the routed model, or null (no source lists one, or it cannot be read). Reads stored files only. */
+async function routedModelEfforts({ homeDir, provider, model }, deps = {}) {
+  if (typeof model !== 'string' || !model) return null;
+  try {
+    const read = deps.readDeclaredEfforts ?? (await import('../catalog/model-details.js')).readDeclaredEfforts;
+    return await read({ homeDir, provider, model });
+  } catch { return null; }
 }
 
 /** Route every approved role from one read of strategy, cache and history.

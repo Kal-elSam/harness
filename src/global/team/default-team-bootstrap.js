@@ -3,6 +3,7 @@ import { buildAiTeam } from "../intelligence/model-intelligence.js";
 import { currentRegistry, roleIdsOnRead, withRoleCatalog } from "../intelligence/role-registry.js";
 import { catalogRowBillingGate } from "../intelligence/billing-policy.js";
 import { readTaskAuthorship } from "./task-authorship.js";
+import { OFFICIAL_SEAT_ROLES } from "./native-agent-map.js";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
@@ -11,10 +12,12 @@ import { dirname, resolve } from "node:path";
  *
  * It is a discovery and proposal artifact computed in memory on every read: never persisted, never approved, and never
  * permission to launch. The bootstrap analyst confirmation that approves a persistent strategy is untouched. Candidates come
- * from the catalog and access evidence the caller already holds (no fixed model ids); the roles are the minimal
- * responsibilities below, resolved through the shared role registry (`defaultTeam` metadata), not a second role list.
+ * from the catalog and access evidence the caller already holds (no fixed model ids); the roles are the nine official seats
+ * (Official Team Readiness G1: the S3 cells, OFFICIAL_SEAT_ROLES from the registry's default catalog without Frontier Authority,
+ * Execution Coordinator and Delivery Coordinator, D-A1), resolved through the shared role registry (`defaultTeam` metadata), not a
+ * second role list. A responsibility catalog, not nine agents that run at once.
  */
-export const BOOTSTRAP_RESPONSIBILITIES = Object.freeze(["Builder", "Test Runner", "Reviewer"]);
+export const BOOTSTRAP_RESPONSIBILITIES = OFFICIAL_SEAT_ROLES;
 export const BOOTSTRAP_NO_BUILDER = "bootstrap_no_eligible_builder";
 export const BOOTSTRAP_PROVISIONAL = "bootstrap_provisional";
 export const BOOTSTRAP_PROVIDER_UNAVAILABLE = "bootstrap_provider_unavailable";
@@ -99,10 +102,14 @@ export function bootstrapRouteArgs({ role, intelligence, teamProviders, roleCata
   };
 }
 
-/** The roles the bootstrap seats, read from the registry; a role the registry does not mark `defaultTeam` is never seated. */
+/**
+ * The roles the bootstrap seats, read from the registry: the official seats the registry holds in its default catalog. A legacy or
+ * available role is never seated. The official seats whose activation is signal-driven (`defaultTeam: false`, for example Documenter)
+ * are seats of the official team all the same (G1): the official team is a responsibility catalog, never activated per project here.
+ */
 export function bootstrapRoles(roleCatalog = null) {
   return withRoleCatalog(roleCatalog, () => BOOTSTRAP_RESPONSIBILITIES
-    .flatMap(role => roleIdsOnRead(role)).filter((role, index, all) => currentRegistry()[role]?.defaultTeam === true && all.indexOf(role) === index));
+    .flatMap(role => roleIdsOnRead(role)).filter((role, index, all) => currentRegistry()[role]?.catalog === "default" && all.indexOf(role) === index));
 }
 
 /** The capability requirements of each seated role, read from the same registry the selector ranks with. */
@@ -120,9 +127,12 @@ export function bootstrapRoleCapabilities(roleCatalog = null) {
  * `evidencePolicy` (default `null`: no policy, exactly as before) is an optional pure verdict on the evidence behind a seat the selector filled;
  * it never changes the selector's ranking. A seat whose verdict tier is not `recommended` is withheld with reason `insufficient_evidence`; the
  * verdict (sources, confidence) is carried on the seat, recommended or withheld, as `evidence`.
+ * `generationInventory` (default `null`: no generation policy, exactly as before) is the lineage inventory of the shared selector (slice 10):
+ * a superseded candidate (published lifecycle first, catalog lineage second) is excluded from ordinary selection unless justified_legacy
+ * holds for the role, and is reported in `excluded` with gate `generation` failed, its reason and the roles it is excluded from.
  * @returns {{ strategy: object|null, team: object[], excluded: object[], withheld: object[], unlisted: object[], blocked: {code: string, remedy: string}|null, roles: string[] }}
  */
-export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true, standardTeam = null, evidencePolicy = null } = {}) {
+export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true, standardTeam = null, evidencePolicy = null, generationInventory = null } = {}) {
   return withRoleCatalog(roleCatalog, () => {
     const roles = bootstrapRoles();
     const excluded = [];
@@ -138,8 +148,16 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
     // `standardTeam: null` (the default) turns the shipped standard list off: a catalog name is never a provisional seat, whatever the list says.
     // The account-scope default preset passes a list so that its seats can be shown as provisional; a seat the list fills is always withheld below.
     const built = candidates.length
-      ? buildAiTeam(candidates, eligibility, registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity, standardTeam, ...(teamProviders ? { teamProviders } : {}) })
+      ? buildAiTeam(candidates, eligibility, registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity, standardTeam, ...(teamProviders ? { teamProviders } : {}),
+        ...(Array.isArray(generationInventory) ? { generationInventory } : {}) })
       : [];
+    // Slice 10: a superseded candidate the selector excluded stays visible next to the billing and access exclusions, gate `generation` failed.
+    for (const record of built.generationExclusions ?? []) {
+      if (!candidates.some(model => model.adapterId === record.adapterId && model.modelId === record.modelId)) continue;
+      excluded.push({ provider: record.adapterId, modelId: record.modelId, reason: record.reason, gate: record.gate, passed: record.passed, detail: record.detail,
+        supersession: record.supersession, roles: record.roles.filter(role => roles.includes(role)), justifiedFor: record.justifiedFor.filter(role => roles.includes(role)),
+        statuses: Object.fromEntries(Object.entries(record.statuses).filter(([role]) => roles.includes(role))) });
+    }
     const seated = roles.map(role => built.find(entry => entry.role === role)).filter(entry => entry?.primary?.available);
     const verdicts = new Map(evidencePolicy ? seated.map(entry => [entry.role, evidencePolicy({
       role: entry.role, capabilities: capabilities[entry.role], adapterId: entry.primary.adapterId, modelId: entry.primary.modelId, candidates })]) : []);

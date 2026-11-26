@@ -15,6 +15,8 @@ import { harnessHomePaths } from '../src/global/paths.js';
 import { appendUsageSamples } from '../src/global/observability/usage-samples.js';
 import { writeClaudeEntitlementCache } from '../src/global/observability/claude-entitlement-store.js';
 import { shippedStandardTeam } from '../src/global/intelligence/standard-team.js';
+import { ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
+import { OFFICIAL_SEAT_ROLES } from '../src/global/team/native-agent-map.js';
 import {
   DEFAULT_PRESET_SCHEMA, buildDefaultPreset, composeDefaultPreset, formatDefaultPreset, readDefaultPresetManifest
 } from '../src/global/team/default-preset.js';
@@ -290,7 +292,8 @@ test('a seat filled only from the standard list is provisional, marked, never re
 test('launchability: an unregistered native agent is unlaunchable with a reason; a registered agent file makes it launchable; authorization stays false', async (t) => {
   const bare = await scratch(t);
   const first = await preset(bare, TWO_PROVIDERS);
-  assert.deepEqual(first.launchability.map((row) => row.role).sort(), ['Builder', 'Reviewer', 'Test Repro Runner']);
+  // Official Team Readiness G1 (T9): one launchability row per official seat.
+  assert.deepEqual(first.launchability.map((row) => row.role).sort(), [...OFFICIAL_SEAT_ROLES].sort());
   for (const row of first.launchability) {
     assert.equal(row.launchable, false, `${row.role} has no registered agent`);
     assert.match(row.reason, /no native agent is registered/);
@@ -331,11 +334,18 @@ test('a single qualified model never holds more than two roles', async (t) => {
   assert.ok((counts.get('claude/claude-sonnet-8-3') ?? 0) >= 1, 'the single qualified model is used');
   for (const [model, count] of counts) assert.ok(count <= 2, `${model} holds ${count} roles`);
   assert.ok(seat(result.recommended, 'Builder'), 'the evidence model seats the Builder');
-  // The same model is the best pick for all three roles, yet it holds exactly two: the Reviewer goes to the independent provider.
+  // The same model is the best pick for every role, yet it holds exactly two (the Builder among them); every independent review seat
+  // goes to the independent provider. Official Team Readiness G1 (T9): with nine official seats and two models, at most four roles are
+  // seated (the shared composition decides which); the others are unavailable, never a third role on one model.
   const shared = await preset(await scratch(t), { claude: ['claude-sonnet-8-3'], codex: ['gpt-c1'], aaModels: [aa('claude-sonnet-8-3', 80), aa('gpt-c1', 55)] });
   const onSolo = allSeats(shared).filter((entry) => entry.modelId === 'claude-sonnet-8-3').map((entry) => entry.role).sort();
-  assert.deepEqual(onSolo, ['Builder', 'Test Repro Runner']);
-  assert.equal(seat(shared.recommended, 'Reviewer').modelId, 'gpt-c1');
+  assert.equal(onSolo.length, 2, JSON.stringify(onSolo));
+  assert.ok(onSolo.includes('Builder'), JSON.stringify(onSolo));
+  const reviews = allSeats(shared).filter((entry) => ROLE_REGISTRY[entry.role].independentReview === true);
+  assert.ok(reviews.length > 0, 'an independent review seat is held');
+  for (const entry of reviews) assert.equal(entry.modelId, 'gpt-c1', `${entry.role} is on the independent provider`);
+  assert.equal(allSeats(shared).filter((entry) => entry.modelId === 'gpt-c1').length, 2);
+  assert.equal(shared.seats.filter((entry) => !entry.available).length, 9 - allSeats(shared).length);
 });
 
 // ---------- required 9: Reviewer independence ----------
@@ -420,7 +430,7 @@ test('access reasons are structured: denied, expired and unverified are told apa
   }
   // No persisted model evidence at all: neither provider is operational.
   const none = await preset(await scratch(t), {});
-  assert.equal(none.unavailable.length, 3);
+  assert.equal(none.unavailable.length, OFFICIAL_SEAT_ROLES.length);
   for (const entry of none.unavailable) assert.equal(entry.reason, 'provider_not_operational');
   // Usable access, but no candidate clears the role and the standard list names none of these models.
   const unfit = await preset(await scratch(t), { claude: [], codex: ['gpt-zz'], aaModels: [aa('gpt-zz', 1)], terminalBench: false });

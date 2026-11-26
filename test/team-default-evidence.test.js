@@ -227,10 +227,17 @@ test('(a) the real-shape AA-only snapshot (no coding, no agentic values) recomme
   const aaModels = await fixture('aa-real-shape.json');
   assert.ok(aaModels.every((entry) => entry.codingIndex === null && entry.agenticIndex === null), 'the fixture has the real shape');
   const result = await preset(t, { claude: ['claude-haiku-8-4', 'claude-haiku-8-5'], codex: ['gpt-fx-b', 'gpt-fx-unmeasured'], aaModels });
-  assert.equal(result.recommended.length, 0, JSON.stringify(result.recommended.map((seat) => seat.modelId)));
+  // Official Team Readiness G1 (T9): of the nine official seats only Explorer requires nothing but reasoning, which the AA intelligence
+  // index measures; no role that requires coding or agentic execution is recommended on this snapshot, and Explorer only at low confidence.
+  const recommendedRoles = result.recommended.map((seat) => seat.role);
+  assert.ok(recommendedRoles.every((role) => role === 'Explorer'), JSON.stringify(result.recommended.map((seat) => [seat.role, seat.modelId])));
+  for (const seat of result.recommended) {
+    assert.deepEqual(seat.evidence.sources.filter((source) => source.counted).map((source) => source.capability), ['reasoning']);
+    assert.equal(seat.confidence, 'low');
+  }
   for (const entry of result.provisional) assert.equal(entry.routable, false);
   const text = formatDefaultPreset(result);
-  assert.match(text, /^recommended .*: 0$/m);
+  assert.match(text, new RegExp(`^recommended .*: ${result.recommended.length}$`, 'm'));
   // The standard list on real model names: provisional only, never recommended.
   const listed = await preset(t, { claude: ['claude-haiku-5-5', 'claude-sonnet-5'], codex: ['gpt-5.6-luna'], aaModels });
   assert.equal(listed.recommended.length, 0);
@@ -241,7 +248,13 @@ test('(b) independent corroborated evidence through the public path: recommended
   const aaModels = await fixture('aa-real-shape.json');
   const openRouterRows = await fixture('openrouter-rows.json');
   const independentSnapshots = tbench([['claude', 'claude-haiku-8-4'], ['codex', 'gpt-fx-b']]);
-  const result = await preset(t, { claude: ['claude-haiku-8-4', 'claude-haiku-8-5'], codex: ['gpt-fx-b'], aaModels: withIndices(aaModels), openRouterRows, independentSnapshots });
+  // Official Team Readiness slice 10 (T8): with claude-haiku-8-5 also entitled, claude-haiku-8-4 is its lineage predecessor with no
+  // justified_legacy basis (8-5 is not measured on the predecessor's coding benchmarks: pending), so ordinary selection excludes it and
+  // lists it with gate generation failed. The evidence checks below use the same world without the successor.
+  const withSuccessor = await preset(t, { claude: ['claude-haiku-8-4', 'claude-haiku-8-5'], codex: ['gpt-fx-b'], aaModels: withIndices(aaModels), openRouterRows, independentSnapshots });
+  assert.equal([...withSuccessor.recommended, ...withSuccessor.provisional].some((seat) => seat.modelId === 'claude-haiku-8-4'), false);
+  assert.ok(withSuccessor.excluded.some((entry) => entry.modelId === 'claude-haiku-8-4' && entry.gate === 'generation' && entry.passed === false && entry.supersession.successor === 'claude-haiku-8-5'));
+  const result = await preset(t, { claude: ['claude-haiku-8-4'], codex: ['gpt-fx-b'], aaModels: withIndices(aaModels), openRouterRows, independentSnapshots });
   const builder = seatOf(result.recommended, 'Builder');
   assert.ok(builder, JSON.stringify({ rec: result.recommended.map((s) => [s.role, s.modelId]), prov: result.provisional.map((s) => [s.role, s.modelId, s.withheldCode]) }));
   assert.equal(builder.modelId, 'claude-haiku-8-4');
@@ -260,7 +273,8 @@ test('(b) independent corroborated evidence through the public path: recommended
 test('OpenRouter as the only supplementary source through the public path: relayed AA coding and agentic indices (one metric each) keep the seats provisional', async (t) => {
   const aaModels = await fixture('aa-real-shape.json');
   const openRouterRows = await fixture('openrouter-rows.json');
-  const result = await preset(t, { claude: ['claude-haiku-8-4', 'claude-haiku-8-5'], codex: ['gpt-fx-b'], aaModels, openRouterRows,
+  // Slice 10 (T8): claude-haiku-8-5 is left out so that claude-haiku-8-4 is not its excluded lineage predecessor (see (b)).
+  const result = await preset(t, { claude: ['claude-haiku-8-4'], codex: ['gpt-fx-b'], aaModels, openRouterRows,
     independentSnapshots: tbench([['claude', 'claude-haiku-8-4'], ['codex', 'gpt-fx-b']]) });
   for (const role of ['Builder', 'Test Repro Runner']) assert.equal(seatOf(result.recommended, role), undefined, `${role}: coding is relayed by OpenRouter only`);
   const held = result.provisional.filter((entry) => entry.modelId === 'claude-haiku-8-4' && entry.withheldCode === 'insufficient_evidence');
@@ -360,7 +374,8 @@ test('(j) buildDefaultTeamBootstrap without an evidence policy behaves as before
   const built = buildDefaultTeamBootstrap({ models: [], eligibility: {}, roleCatalog, teamProviders: ['claude', 'codex'] });
   assert.deepEqual([built.team, built.withheld, built.excluded], [[], [], []]);
   const capabilities = bootstrapRoleCapabilities(roleCatalog);
-  assert.deepEqual(Object.keys(capabilities).sort(), ['Builder', 'Reviewer', 'Test Repro Runner']);
+  // Official Team Readiness G1 (T9): the bootstrap capabilities cover the nine official seats.
+  assert.deepEqual(Object.keys(capabilities).sort(), ['Builder', 'Deliverer', 'Documenter', 'Explorer', 'Quality Lead', 'Reviewer', 'Security Reviewer', 'Technical Lead', 'Test Repro Runner']);
   assert.deepEqual(capabilities.Builder.required, ['coding', 'terminalExecution', 'agenticExecution']);
 });
 

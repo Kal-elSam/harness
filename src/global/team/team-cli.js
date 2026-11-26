@@ -174,6 +174,20 @@ function masterHostAllows(host, provider) {
   } catch { return false; }
 }
 
+/**
+ * The lineage inventory the Master advisory selects with (slice 10): the snapshot's own inventory when it carries one, else its scored
+ * evidence rows (non-denied; each row carries its catalog lineage and lifecycle), with the stored published lifecycle attached. Reads
+ * stored files only; null when nothing can be read.
+ */
+async function masterGenerationInventory(intelligence, evidence, homeDir) {
+  try {
+    const rows = Array.isArray(intelligence.generationInventory) ? intelligence.generationInventory
+      : evidence.filter(model => (intelligence.modelEntitlement?.[model.adapterId]?.[model.modelId]?.status ?? null) !== 'denied');
+    const [{ readPublishedLifecycle }, { withPublishedLifecycle }] = await Promise.all([import('./default-preset.js'), import('../intelligence/generation-competitiveness.js')]);
+    return withPublishedLifecycle(rows, await readPublishedLifecycle({ homeDir }));
+  } catch { return null; }
+}
+
 /** The session model and selection criterion lines under the Master advisory (the host has its own header line). */
 function formatMasterContext(master) {
   const session = typeof master.sessionModel === 'string' ? master.sessionModel : master.sessionModel.displayName ?? master.sessionModel.modelId;
@@ -493,7 +507,8 @@ async function runDefaultPresetCli(options, deps) {
     const env = deps.env ?? process.env;
     const service = deps.getService ? await deps.getService() : await buildPreflightService(homeDir, env);
     const { buildDefaultPreset, formatDefaultPreset } = await import('./default-preset.js');
-    const result = await buildDefaultPreset({ service, homeDir, cwd: options.cwd, env, userHome: deps.userHome });
+    // `deps.defaultPresetEvidence` (tests only) replaces the shipped official and independent snapshots with fixtures.
+    const result = await buildDefaultPreset({ service, homeDir, cwd: options.cwd, env, userHome: deps.userHome, ...(deps.defaultPresetEvidence ?? {}) });
     log(options.json ? JSON.stringify(result) : formatDefaultPreset(result));
     if (!result.ok) process.exitCode = 1;
     return result;
@@ -748,15 +763,18 @@ export async function runTeamCli(options, deps = {}) {
         // Billing (slice 1): the Master suggestion never names a model billing does not admit, whatever its entitlement.
         return (!entitlement || entitlement.status === 'allowed') && !catalogRowBillingGate(model);
       });
-      const selectFrom = (pool, capabilities) => buildAiTeam(pool, intelligence.eligibility ?? {}, intelligence.registry ?? null,
-        capabilities, { providerCapacity: intelligence.providerCapacity });
+      const selectFrom = (pool, capabilities, extra = {}) => buildAiTeam(pool, intelligence.eligibility ?? {}, intelligence.registry ?? null,
+        capabilities, { providerCapacity: intelligence.providerCapacity, ...extra });
       const select = capabilities => selectFrom(advisoryPool, capabilities);
       // Slice 9: the Master runs in the active host session, so only candidates that host can run are considered, and the
       // filter applies before selection. An unknown host assumes no provider: no candidate at all (host_unknown).
       const host = resolveActiveHost({ host: options.roleHost, env: deps.env ?? process.env });
+      // Slice 10: the Master advisory is ordinary selection, so the generation inventory goes with it: a superseded model (stored published
+      // lifecycle first, catalog lineage second) is never suggested unless justified_legacy holds. Stored files only, no fetch or spawn.
+      const generationInventory = host.id ? await masterGenerationInventory(intelligence, evidence, homeDir) : null;
       const coordinator = host.id
         ? selectFrom(advisoryPool.filter(model => masterHostAllows(host, model.adapterId)),
-          { 'Execution Coordinator': ROLE_REGISTRY['Execution Coordinator'].capabilities }).find(row => row.role === 'Execution Coordinator')
+          { 'Execution Coordinator': ROLE_REGISTRY['Execution Coordinator'].capabilities }, generationInventory ? { generationInventory } : {}).find(row => row.role === 'Execution Coordinator')
         : null;
       const evidenceNote = evaluationEvidenceNote(intelligence.status, intelligence.age);
       const suggested = coordinator?.primary?.available ? coordinator.primary : null;

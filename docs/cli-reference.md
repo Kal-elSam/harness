@@ -96,7 +96,9 @@ JSON show is read-only. Text show retains the existing reform-notice acknowledge
 
 The Master suggestion considers only models the active host runs natively (Claude models inside Claude Code, Codex
 models inside Codex), filtered before selection; a provider reached only through a bridge agent never hosts the Master.
-The host comes from the session (`CLAUDECODE`, the Codex session variables), `KAIRO_HOST` or `--host`. With no bound
+It is ordinary selection, so the generation gate applies (see Official default team): a model superseded by its stored
+published lifecycle (Anthropic deprecation, Codex `upgrade`) or by its catalog lineage is never suggested unless it is
+`justified_legacy`. The host comes from the session (`CLAUDECODE`, the Codex session variables), `KAIRO_HOST` or `--host`. With no bound
 host the suggestion is `model: null` with `reasonCode: "host_unknown"` and a reason starting with `host_unknown:`; no
 provider is assumed. JSON adds `host` (the active host id or null), `reasonCode` (`host_unknown`,
 `evidence_unavailable`, `no_qualified_candidate`, or null when a model is suggested), `sessionModel` (the host session
@@ -671,16 +673,23 @@ kairo team route --role Builder --cwd /path/to/project --json
 
 `team route --role ROLE_ID` returns the approved project's current distribution
 choice: `decision`, `provider`, `model`, `agentName`, and `why`, plus the router's
-explanation fields. A routed role also carries `effort` (`low`, `medium` or
-`high`) and `effortReason`: the role class sets the base, high-risk demand raises
-it, and a routed provider with 25% quota or less lowers it one level. Providers
-without effort support (and unrouted decisions) carry no effort. Generated Claude
+explanation fields. A routed role also carries `effort` and `effortReason`: the
+role class sets the base, high-risk demand raises it, and a routed provider with 25%
+quota or less lowers it one level. The levels come from the routed model's own
+declared effort list when a stored source lists one (the Codex `model/list` row,
+the Claude catalog snapshot or the stored Anthropic published pages; files only,
+no fetch or spawn): the route never names a level the model does not list, and a
+base level the model does not list moves to the nearest listed level at or above
+it. A model with no declared list keeps the static fallback `low`, `medium`,
+`high`. Providers without effort support (and unrouted decisions) carry no effort. Generated Claude
 agents hardcode no model or effort; they follow this route, and the host default
 model applies only when no route exists. Role IDs are case-sensitive. `--cwd PATH` defaults to the
 current directory; `--json` emits machine-readable output. No model is launched.
 
 Without any project strategy the shared router (`resolveProjectRoute`, `strategy: null`) keeps `decision: WAIT_FOR_PROJECT_TEAM`
-and its text, and adds a `bootstrap` object: a provisional Default Team (Builder, Test Runner, Reviewer, from the role registry) formed in
+and its text, and adds a `bootstrap` object: a provisional Default Team (the nine official seats of the role registry: Technical Lead,
+Explorer, Builder, Documenter, Quality Lead, Test Repro Runner, Reviewer, Security Reviewer and Deliverer, listed in
+`bootstrap.responsibilities`; a seat the two-roles-per-model limit cannot fit is left unseated) formed in
 memory from the models and access evidence the caller supplies. It is never persisted, never approved and never permission to launch
 (`persisted`, `approved` and `launchPermitted` are `false`; `humanConfirmationRequired` is `true`), so approving a strategy still needs the
 analyst confirmation. Only inside it does the router run with the per-task admission contract: the team-wide Builder provider veto does not
@@ -731,6 +740,39 @@ whether a Git root exists at or above it, by filesystem reads alone).
 
 The output keeps seven sections strictly apart, in the text and in the JSON:
 `recommended`, `provisional`, `unavailable`, `access`, `quota`, `launchability` and `authorization`.
+
+The team is the nine official roles (Official Team Readiness G1): Technical Lead and
+Explorer (design), Builder and Documenter (implementation), Quality Lead, Test Repro
+Runner, Reviewer and Security Reviewer (quality), and Deliverer (delivery). It is a
+catalog of responsibilities, not nine agents that run at once. Frontier Authority,
+Execution Coordinator and Delivery Coordinator are not seats. The preset source names
+no model: every seat comes from the shared formation over the account evidence, with
+at most two roles per physical model (an effort level is not another model) and every
+independent review role on a provider other than the Builder's. `seats` lists the
+nine roles in registry order, one row each: `available`, `tier` (`recommended`,
+`provisional` or `unavailable`, the section the existing evidence rules put the role
+in; nine rows never mean nine qualified candidates), `provider` and `modelId` (`null`
+when unavailable), `reason` (the unavailable reason and detail when unavailable),
+`nativeAgent` (`{agent, reasonCode, reason}` for the seated provider: the mapped native
+agent, `no_native_agent`, or `no_seat` when the role has no seat) and
+`nativeAgentCoverage` (the static mapping of both providers).
+
+Generation gate (slice 10): ordinary selection excludes superseded configurations.
+The published lifecycle comes first (an Anthropic `deprecated` or `retired` state in
+the stored published pages, a Codex `upgrade` in the stored `model/list` rows), the
+catalog lineage second (a strictly newer generation of the same lineage on the same
+provider with access proof; an unverified or denied newer id never retires an older
+one). A superseded model is kept only for the roles where the existing generation
+classification finds it `justified_legacy`; `upgrade_pending_qualification` is not a
+free pass, so a superseded model whose successor is not yet qualified stays excluded.
+`excluded` lists every candidate kept out (billing and access exclusions as before),
+and each generation exclusion carries `gate: "generation"`, `passed: false`, `reason:
+"generation_superseded"`, `detail`, `supersession` (`basis` `published_lifecycle` with
+`source`, `state` and `replacement`, or `lineage` with `lineageKey`, `generation` and
+`successor`), the `roles` it is excluded from, the `justifiedFor` roles and the
+generation `statuses` per role. A role left without a seat by it names the excluded
+models in its `causes` (code `generation_superseded`). The same gate applies to the
+Master suggestion of `team show`.
 
 - `recommended`: seats backed by qualifying capability evidence (the evidence policy
   below). Each carries `confidence` (`high`, `medium` or `low`), `evidence` (`tier`,

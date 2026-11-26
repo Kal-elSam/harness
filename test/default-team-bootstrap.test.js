@@ -15,9 +15,20 @@ import { createConversationService } from "../src/global/team/service.js";
 import { buildAiTeam } from "../src/global/intelligence/model-intelligence.js";
 import { currentRegistry, roleIdsOnRead } from "../src/global/intelligence/role-registry.js";
 
-// S26 steps 1 and 2: a repository without a project strategy gets a provisional, non persisted bootstrap team
-// (Builder, Test Runner, Reviewer) and routes with the per-task admission contract inside that ephemeral context only.
-const BOOTSTRAP_ROLES = ["Builder", "Test Repro Runner", "Reviewer"];
+// S26 steps 1 and 2: a repository without a project strategy gets a provisional, non persisted bootstrap team and routes with the
+// per-task admission contract inside that ephemeral context only. Official Team Readiness G1 (T9): its responsibilities are the nine
+// official seats (registry order); the three roles the bootstrap first seated (Builder, Test Repro Runner, Reviewer) stay seated in
+// the worlds below, and a role the two-roles-per-model cap cannot fit is left unseated, never forced.
+const BOOTSTRAP_ROLES = ["Explorer", "Builder", "Reviewer", "Security Reviewer", "Documenter", "Deliverer", "Technical Lead", "Quality Lead", "Test Repro Runner"];
+const FIRST_ROLES = ["Builder", "Test Repro Runner", "Reviewer"];
+/** The seated roles are the responsibilities in order, every first role is seated, and no model holds more than two seats. */
+const assertBootstrapSeats = (bootstrap) => {
+  assert.deepEqual(bootstrap.responsibilities, BOOTSTRAP_ROLES);
+  assert.deepEqual(bootstrap.team.map(seat => seat.role), BOOTSTRAP_ROLES.filter(role => bootstrap.team.some(seat => seat.role === role)));
+  for (const role of FIRST_ROLES) assert.ok(bootstrap.team.some(seat => seat.role === role), `${role} is seated`);
+  const held = bootstrap.team.reduce((count, seat) => count.set(`${seat.provider}/${seat.modelId}`, (count.get(`${seat.provider}/${seat.modelId}`) ?? 0) + 1), new Map());
+  for (const [key, count] of held) assert.ok(count <= 2, `${key} holds ${count} seats`);
+};
 const row = (adapterId, modelId, score, extra = {}) => ({
   adapterId, modelId, displayName: modelId, accessMode: "automatic", intelligenceIndex: score, codingIndex: score + 30,
   gpqa: score / 62.5, hle: score / 62.5, priceInputPerMTok: 1, priceOutputPerMTok: 1, ...extra
@@ -46,7 +57,7 @@ test("no strategy: provisional bootstrap with the three minimal responsibilities
   assert.equal(bootstrap.launchPermitted, false);
   assert.equal(bootstrap.humanConfirmationRequired, true);
   assert.equal(bootstrap.admissionActive, true);
-  assert.deepEqual(bootstrap.team.map(seat => seat.role), BOOTSTRAP_ROLES);
+  assertBootstrapSeats(bootstrap);
   for (const seat of bootstrap.team) assert.ok(seat.provider && seat.modelId, `${seat.role} has no dynamic candidate`);
   assert.equal(bootstrap.route.decision, PROJECT_ROUTE_DECISION.ROUTED);
   assert.equal(bootstrap.route.role, "Builder");
@@ -250,7 +261,7 @@ test("CLI with fresh routing inputs and no strategy: provisional bootstrap team,
   const route = out.route;
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
   assert.equal(route.blockedReason, "bootstrap_provisional");
-  assert.deepEqual(route.bootstrap.team.map(seat => seat.role), BOOTSTRAP_ROLES);
+  assertBootstrapSeats(route.bootstrap);
   assert.equal(route.bootstrap.route.decision, PROJECT_ROUTE_DECISION.ROUTED);
   assert.equal(route.bootstrap.approved, false);
   assert.equal(await treeDigest(w.home), before);
@@ -432,7 +443,9 @@ test("CLI and service agree on a Reviewer's per-task independence for the same e
 test("a seat the selector could only fill below the role's absolute floor is withheld, never presented as executable", () => {
   const all = route("Builder", { models: weakRows() });
   assert.equal(all.blockedReason, "bootstrap_no_eligible_builder");
-  assert.deepEqual(all.bootstrap.team, []);
+  // No first role is seated from below-floor rows; a light role whose own floor these rows clear (Documenter) may be seated.
+  for (const role of FIRST_ROLES) assert.equal(all.bootstrap.team.some(seat => seat.role === role), false, `${role} is not seated below its floor`);
+  for (const seat of all.bootstrap.team) assert.equal(all.bootstrap.withheld.some(held => held.role === seat.role), false, `${seat.role} is both seated and withheld`);
   assert.ok(all.bootstrap.withheld.every(seat => seat.reason === "below_role_floor" && seat.provider && seat.modelId));
   assert.ok(all.bootstrap.withheld.some(seat => seat.role === "Builder"));
   assert.equal(all.bootstrap.route?.provider ?? null, null);
@@ -518,7 +531,7 @@ test("--local-only with fresh persisted inputs forms the provisional team: zero 
   assert.deepEqual(out.recorded, [], out.recorded.join(" | "));
   assert.equal(out.exitCode, 0, out.stderr);
   assert.equal(out.answer.blockedReason, "bootstrap_provisional");
-  assert.deepEqual(out.answer.bootstrap.team.map(seat => seat.role), BOOTSTRAP_ROLES);
+  assertBootstrapSeats(out.answer.bootstrap);
   assert.equal(out.answer.bootstrap.route.decision, PROJECT_ROUTE_DECISION.ROUTED);
   assert.equal(out.answer.bootstrap.launchPermitted, false);
   assert.equal(out.answer.provider, null);
@@ -569,7 +582,8 @@ test("--local-only keeps the aptitude floor, the access causes and the identity 
   await freshCache(w, {}, world({ models: weakRows() }));
   const weak = (await w.inProcess({ role: "Builder", localOnly: true })).route;
   assert.equal(weak.blockedReason, "bootstrap_no_eligible_builder");
-  assert.deepEqual(weak.bootstrap.team, []);
+  for (const role of FIRST_ROLES) assert.equal(weak.bootstrap.team.some(seat => seat.role === role), false, `${role} is not seated below its floor`);
+  for (const seat of weak.bootstrap.team) assert.equal(weak.bootstrap.withheld.some(held => held.role === seat.role), false, `${seat.role} is both seated and withheld`);
   assert.ok(weak.bootstrap.withheld.length > 0 && weak.bootstrap.withheld.every(seat => seat.reason === "below_role_floor"));
   const gated = world({ eligibility: { codex: { ok: false, cause: "quota_exhausted" }, claude: { ok: true } }, modelEntitlement: { claude: { "claude-haiku-5-1": { status: "denied", probedAt: new Date().toISOString() } } } });
   await freshCache(w, {}, gated);

@@ -1,7 +1,9 @@
 // Generation competitiveness: how an older generation of a model lineage relates to its newer generations.
 //
-// Policy (soft partition, never an exclusion): a predecessor is never removed and a successor is never promoted. Each
-// (role, model) pair is classified as one of
+// Classification (soft partition): a successor is never promoted. Each (role, model) pair is classified as one of the states below.
+// Official Team Readiness slice 10 adds the ordinary exclusion of SUPERSEDED rows (published lifecycle first, catalog lineage second; see
+// generationExclusions below): such a row is excluded from a role unless this classification finds it justified_legacy there. A row
+// that is not superseded is never removed. The states:
 //   dominated_by_verified_successor  a newer generation of the same lineage on the same provider is verified, executable,
 //                                    qualified for the role, at least as good on every required benchmark the predecessor
 //                                    measures (same benchmark, same effort variant) and not costlier by LIST price;
@@ -326,6 +328,109 @@ export function classifyGenerations({ inventory = [], pool = [], roles = [], mea
     byRole.set(role, map);
   }
   return { active: true, byRole };
+}
+
+// ---------- Official Team Readiness slice 10: ordinary exclusion of superseded configurations ----------
+//
+// A row is SUPERSEDED when its published lifecycle says so (first) or its catalog lineage does (second):
+//   published_lifecycle  an Anthropic deprecation state (`deprecated`, `retired`) or a Codex `upgrade` naming another model;
+//   lineage              the catalog lifecycle `superseded` (model-candidate-catalog.js applyLifecycle: a strictly newer generation of the
+//                        same lineage on the same provider WITH access proof; an unverified or denied newer id never retires an older one).
+// Ordinary selection excludes a superseded row from a role unless the existing state machine above classifies it justified_legacy for
+// that role. upgrade_pending_qualification is not a free pass, and no new state is introduced. An excluded row stays visible with gate
+// `generation` failed and its reason.
+
+export const GENERATION_GATE = "generation";
+export const GENERATION_EXCLUDED = "generation_superseded";
+/** Anthropic published lifecycle states that supersede a model (`legacy` alone does not: the lineage decides it). */
+export const SUPERSEDED_PUBLISHED_STATES = Object.freeze(["deprecated", "retired"]);
+const ANTHROPIC_LIFECYCLE_SOURCE = "anthropic published model deprecations";
+const CODEX_UPGRADE_SOURCE = "codex app-server model/list upgrade";
+
+/**
+ * The published lifecycle per `adapterId::modelId` from the stored provider pages (pure: the caller reads them).
+ * @param {{anthropic?: {entries?: Array<object>, lifecycle?: Array<object>}|null, codexRows?: Array<{id: string, upgrade?: string}>}} input
+ * @returns {Map<string, {source: string, state: string|null, replacement: string|null, retirementDate?: string|null}>}
+ */
+export function publishedLifecycleIndex({ anthropic = null, codexRows = [] } = {}) {
+  const index = new Map();
+  const text = value => (typeof value === "string" && value ? value : null);
+  for (const row of [...(anthropic?.entries ?? []), ...(anthropic?.lifecycle ?? [])]) {
+    const id = text(row?.id);
+    if (!id) continue;
+    const known = index.get(`claude::${id}`);
+    index.set(`claude::${id}`, { source: ANTHROPIC_LIFECYCLE_SOURCE, state: text(row.lifecycleState) ?? known?.state ?? null,
+      replacement: text(row.replacement) ?? known?.replacement ?? null, retirementDate: text(row.retirementDate) ?? known?.retirementDate ?? null });
+  }
+  for (const row of codexRows ?? []) {
+    const id = text(row?.id);
+    const upgrade = text(row?.upgrade);
+    if (id && upgrade && upgrade !== id) index.set(`codex::${id}`, { source: CODEX_UPGRADE_SOURCE, state: null, replacement: upgrade });
+  }
+  return index;
+}
+
+/** The inventory rows with their published lifecycle attached (`publishedLifecycle`); rows without one are returned unchanged. */
+export function withPublishedLifecycle(inventory, index) {
+  if (!index?.size) return inventory;
+  return (inventory ?? []).map(row => (index.has(keyOf(row)) ? { ...row, publishedLifecycle: index.get(keyOf(row)) } : row));
+}
+
+/** Why one inventory row is superseded (published lifecycle first, lineage second), or null when it is not. */
+export function supersessionOf(row, inventory = []) {
+  const published = row?.publishedLifecycle;
+  if (published && (SUPERSEDED_PUBLISHED_STATES.includes(published.state) || (published.source === CODEX_UPGRADE_SOURCE && published.replacement))) {
+    return { basis: "published_lifecycle", source: published.source, state: published.state ?? null, replacement: published.replacement ?? null,
+      ...(published.retirementDate ? { retirementDate: published.retirementDate } : {}) };
+  }
+  if (row?.lifecycle === "superseded") {
+    const newer = (inventory ?? []).filter(other => other.adapterId === row.adapterId && other.lineageKey === row.lineageKey
+      && comparable(other.generation) && other.generation > row.generation && AUTOMATIC_ENTITLEMENTS.has(other.entitlement))
+      .sort((a, b) => b.generation - a.generation || byText(a.modelId, b.modelId));
+    return { basis: "lineage", source: "catalog lineage", lineageKey: row.lineageKey, generation: row.generation, successor: newer[0]?.modelId ?? null };
+  }
+  return null;
+}
+
+/** Every superseded row of the inventory, keyed by `adapterId::modelId`. */
+export function supersededRows(inventory) {
+  const out = new Map();
+  for (const row of inventory ?? []) {
+    if (!row?.adapterId || !row?.modelId) continue;
+    const supersession = supersessionOf(row, inventory);
+    if (supersession) out.set(keyOf(row), { row, supersession });
+  }
+  return out;
+}
+
+/**
+ * Per role, the rows ordinary selection excludes: every superseded row whose generation status for the role is not justified_legacy.
+ * @returns {{byRole: Map<string, Set<string>>, records: Array<object>}} records: one per excluded row, with the roles it is excluded from,
+ *   the roles it is justified in and the generation status per role (gate `generation`, passed false).
+ */
+export function generationExclusions({ superseded, classification = null, roles = [] }) {
+  const byRole = new Map(roles.map(role => [role, new Set()]));
+  const records = [];
+  for (const [key, { row, supersession }] of superseded ?? []) {
+    const statuses = {};
+    const excludedRoles = [];
+    const justifiedFor = [];
+    for (const role of roles) {
+      const status = classification?.byRole?.get(role)?.get(key)?.status ?? GENERATION_STATUS.NONE;
+      statuses[role] = status;
+      if (status === GENERATION_STATUS.JUSTIFIED) { justifiedFor.push(role); continue; }
+      byRole.get(role).add(key);
+      excludedRoles.push(role);
+    }
+    if (!excludedRoles.length) continue;
+    const why = supersession.basis === "published_lifecycle"
+      ? `published lifecycle (${supersession.source})${supersession.state ? `: ${supersession.state}` : ""}${supersession.replacement ? `, replacement ${supersession.replacement}` : ""}`
+      : `lineage: a newer generation of ${supersession.lineageKey} with access proof${supersession.successor ? ` (${supersession.successor})` : ""}`;
+    records.push({ adapterId: row.adapterId, modelId: row.modelId, gate: GENERATION_GATE, passed: false, reason: GENERATION_EXCLUDED,
+      detail: `superseded by ${why}; excluded from ordinary selection unless justified_legacy holds for the role`,
+      supersession, roles: excludedRoles, justifiedFor, statuses });
+  }
+  return { byRole, records: records.sort((a, b) => byText(keyOf(a), keyOf(b))) };
 }
 
 /**
