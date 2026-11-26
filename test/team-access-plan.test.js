@@ -26,7 +26,8 @@ async function sweep(models, allowed, { refresh = false, explicitModel = null } 
   else await service.verifyClaudeEntitlements({ cwd: "/repo", refresh });
   return probed;
 }
-const unrelated = Array.from({ length: 12 }, (_, index) => `claude-unrelated-${index + 1}`);
+// Unrelated included lines (billing slice 1 never probes an unrecognized Claude line): older generations, so none is a pending successor.
+const unrelated = Array.from({ length: 12 }, (_, index) => `claude-${index < 6 ? "haiku" : "sonnet"}-0-${index % 6}`);
 
 test("the verify sweep probes the pending successor of a verified lineage inside the same 12-probe cap", async () => {
   const probed = await sweep(["claude-opus-4-6", ...unrelated, "claude-opus-5-5"], ["claude-opus-4-6"]);
@@ -54,9 +55,9 @@ test("a refresh still probes the non-consent catalog in capped batches (the poli
 test("the sweep reserves at most half of the cap for pending upgrades: an unrelated unverified model is never starved", async () => {
   const pairs = Array.from({ length: 13 }, (_, index) => ({ lower: `claude-${["opus", "sonnet", "haiku"][index % 3]}-1-${Math.floor(index / 3)}`,
     upper: `claude-${["opus", "sonnet", "haiku"][index % 3]}-2-${Math.floor(index / 3)}` }));
-  const probed = await sweep([...pairs.map(item => item.lower), "claude-unrelated-model", ...pairs.map(item => item.upper)], pairs.map(item => item.lower));
+  const probed = await sweep([...pairs.map(item => item.lower), "claude-haiku-0-9", ...pairs.map(item => item.upper)], pairs.map(item => item.lower));
   assert.equal(probed.length, 12, "the cap is unchanged");
-  assert.ok(probed.includes("claude-unrelated-model"), `the unrelated model was starved: ${probed}`);
+  assert.ok(probed.includes("claude-haiku-0-9"), `the unrelated model was starved: ${probed}`);
   assert.equal(probed.filter(id => id.includes("-2-")).length, 11, "6 reserved upgrades, the unrelated model, then the leftover upgrades up to the cap");
   assert.ok(probed.slice(0, 6).every(id => id.includes("-2-")));
 });
@@ -66,7 +67,7 @@ const consentIds = ["claude-fable-5-1", "claude-fable-5-2", "claude-fable", "cla
   "claude-fable-latest", "claude-fable-5.2", "CLAUDE-FABLE-5-2"];
 for (const id of consentIds) {
   test(`automatic access plan excludes ${id} with a short catalog`, () => {
-    for (const models of [[id], [id, "claude-unrelated-model"]]) {
+    for (const models of [[id], [id, "claude-haiku-0-9"]]) {
       const plan = buildAccessVerificationPlan({ eligibility: { claude: { ok: true } },
         claudeModels: models.map(id => ({ id })), claudeEntitlement: {}, teamProviders: ["claude"] });
       assert.deepEqual(plan.subscriptions.flatMap(sub => sub.checks).map(check => check.modelId),
@@ -77,13 +78,14 @@ for (const id of consentIds) {
   for (const refresh of [false, true]) {
     test(`automatic access sweep excludes ${id}, refresh=${refresh}, including verified allowed rows`, async () => {
       for (const allowed of [[], [id]]) {
-        assert.deepEqual(await sweep([id, "claude-unrelated-model"], allowed, { refresh }), ["claude-unrelated-model"]);
+        assert.deepEqual(await sweep([id, "claude-haiku-0-9"], allowed, { refresh }), ["claude-haiku-0-9"]);
       }
     });
   }
 }
 
 
-test("explicit human-selected analyst verification still probes the named owner-consent model", async () => {
-  assert.deepEqual(await sweep(["claude-fable-5-2"], [], { explicitModel: "claude-fable-5-2" }), ["claude-fable-5-2"]);
+// Slice 1 (owner, L4): analysts pass the billing policy too, so an explicit human selection of the credit family is no longer probed.
+test("explicit human-selected analyst verification never probes the named owner-consent model (blocked by billing)", async () => {
+  assert.deepEqual(await sweep(["claude-fable-5-2"], [], { explicitModel: "claude-fable-5-2" }), []);
 });

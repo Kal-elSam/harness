@@ -486,21 +486,21 @@ test("prepareClaudeStrictLaunch refuses without an admitted record, with a forge
 
 test("adapter strict launch: srt command, strict argv, task last, provider-policy env, cleanup hook; ordinary and read-only argv unchanged", async () => {
   const w = world();
-  const record = await admitted(w, "Builder", "m");
+  const record = await admitted(w, "Builder", "claude-sonnet-1-2");
   const env = { PATH: "/usr/bin", HOME: w.home, ANTHROPIC_API_KEY: "sk-ant-leak", GH_TOKEN: "ghp_leak", AWS_SECRET_ACCESS_KEY: "aws-leak" };
-  const launch = buildClaudeLaunch({ task: "Implement", cwd: w.root, model: "m", role: "Builder", requireVerifiedWriteContainment: true, admittedWrite: record, env, containmentDeps: w.launchDeps });
+  const launch = buildClaudeLaunch({ task: "Implement", cwd: w.root, model: "claude-sonnet-1-2", role: "Builder", requireVerifiedWriteContainment: true, admittedWrite: record, env, containmentDeps: w.launchDeps });
   assert.equal(launch.command, record.nodePath);
   assert.equal(launch.args[0], record.srtPath);
   assert.equal(launch.args.at(-1), "Implement");
   assert.equal(launch.args.at(-2), "--", "the end-of-options terminator precedes the task");
-  assert.deepEqual(flagsOf(launch.args.slice(0, -2)), [...containment.buildClaudeStrictArgs({ role: "Builder", model: "m" })]);
+  assert.deepEqual(flagsOf(launch.args.slice(0, -2)), [...containment.buildClaudeStrictArgs({ role: "Builder", model: "claude-sonnet-1-2" })]);
   assert.equal(typeof launch.cleanup, "function");
   for (const key of ["ANTHROPIC_API_KEY", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY"]) assert.equal(key in launch.env, false, key);
   assert.equal(launch.args.includes("--bare"), false);
   launch.cleanup();
   // The ordinary launch is the same argv as before this change.
-  const ordinary = buildClaudeLaunch({ task: "Implement", cwd: w.root, model: "m", env });
-  assert.deepEqual(ordinary.args, ["--model", "m", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--permission-prompts", "none", "Implement"]);
+  const ordinary = buildClaudeLaunch({ task: "Implement", cwd: w.root, model: "claude-sonnet-1-2", env });
+  assert.deepEqual(ordinary.args, ["--model", "claude-sonnet-1-2", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--permission-prompts", "none", "Implement"]);
   assert.equal(ordinary.command, "claude");
   assert.equal("cleanup" in ordinary, false);
 });
@@ -509,9 +509,9 @@ test("adapter strict launch refuses bypass and read-only permissions, and a laun
   const w = world();
   const record = await admitted(w);
   for (const permissions of [["force"], ["yolo"], ["read-only"]]) {
-    assert.throws(() => buildClaudeLaunch({ task: "t", cwd: w.root, role: "Builder", permissions, requireVerifiedWriteContainment: true, admittedWrite: record, containmentDeps: w.launchDeps }), /Strict Claude writes/);
+    assert.throws(() => buildClaudeLaunch({ task: "t", cwd: w.root, model: "haiku", role: "Builder", permissions, requireVerifiedWriteContainment: true, admittedWrite: record, containmentDeps: w.launchDeps }), /Strict Claude writes/);
   }
-  assert.throws(() => buildClaudeLaunch({ task: "t", cwd: w.root, requireVerifiedWriteContainment: true, containmentDeps: w.launchDeps }), (error) => error.code === "isolation_unavailable");
+  assert.throws(() => buildClaudeLaunch({ task: "t", cwd: w.root, model: "haiku", requireVerifiedWriteContainment: true, containmentDeps: w.launchDeps }), (error) => error.code === "isolation_unavailable");
 });
 
 test("preflightClaude: strict runs the canary then auth and returns the receipt; ordinary and read-only runs run no write canary", async () => {
@@ -714,16 +714,16 @@ import { delimiter } from "node:path";
 
 test("strict launch: a task that looks like a flag stays after the `--` terminator; ordinary launches get no terminator", async () => {
   const w = world();
-  const record = await admitted(w, "Builder", "m");
+  const record = await admitted(w, "Builder", "claude-sonnet-1-2");
   const task = "--dangerously-skip-permissions";
-  const launch = buildClaudeLaunch({ task, cwd: w.root, model: "m", role: "Builder", requireVerifiedWriteContainment: true, admittedWrite: record, containmentDeps: w.launchDeps });
+  const launch = buildClaudeLaunch({ task, cwd: w.root, model: "claude-sonnet-1-2", role: "Builder", requireVerifiedWriteContainment: true, admittedWrite: record, containmentDeps: w.launchDeps });
   assert.deepEqual(launch.args.slice(-2), ["--", task]);
   assert.equal(launch.args.indexOf(task), launch.args.length - 1, "the task text appears exactly once, last");
   assert.equal(launch.args.slice(0, -2).includes("--dangerously-skip-permissions"), false);
   launch.cleanup();
-  const ordinary = buildClaudeLaunch({ task, cwd: w.root, model: "m", env: { PATH: "/usr/bin" } });
+  const ordinary = buildClaudeLaunch({ task, cwd: w.root, model: "claude-sonnet-1-2", env: { PATH: "/usr/bin" } });
   assert.equal(ordinary.args.includes("--"), false, "the ordinary launch is untouched");
-  const readOnly = buildClaudeLaunch({ task, cwd: w.root, permissions: ["read-only"], env: { PATH: "/usr/bin" } });
+  const readOnly = buildClaudeLaunch({ task, cwd: w.root, model: "claude-sonnet-1-2", permissions: ["read-only"], env: { PATH: "/usr/bin" } });
   assert.equal(readOnly.args.includes("--"), false, "the read-only launch is untouched");
 });
 
@@ -895,7 +895,7 @@ test("a spawn failure removes the per-run settings file and directory", async ()
   const homeDir = await mkdtemp(join(tmpdir(), "kairo-claude-wc-spawnfail-"));
   scratch.push(homeDir);
   const adapter = strictAdapter(w);
-  const run = await startRun({ homeDir, cwd: w.root, agentId: "claude", task: "t", role: "Builder", wait: false, requireVerifiedWriteContainment: true,
+  const run = await startRun({ homeDir, cwd: w.root, agentId: "claude", task: "t", model: "claude-sonnet-1-2", role: "Builder", wait: false, requireVerifiedWriteContainment: true,
     resolveAdapterImpl: () => adapter, forkDetachedSupervisorImpl: () => 42 });
   let settingsFile;
   await assert.rejects(() => supervisePreparedRun({ homeDir, runId: run.runId, resolveAdapterImpl: () => adapter,

@@ -29,15 +29,15 @@ async function world(t, extraDeps = {}) {
     inspectExecutionAdapters: () => ['claude', 'codex'].map(id => ({ id, available: true, launchable: true })),
     inspectEngramIntegration: () => ({}), readCodexUsage: async () => null, readClaudeUsage: async () => null,
     readOpenCodeUsage: async () => null, readCodexModels: async () => state.codexCatalog,
-    readClaudeModels: () => ({ models: [{ id: 'claude-model' }] }), readOpenCodeModels: async () => ({ models: [] }),
+    readClaudeModels: () => ({ models: [{ id: 'claude-opus-3-5' }] }), readOpenCodeModels: async () => ({ models: [] }),
     readCursorModels: async () => ({ models: [] }), readCursorAccessCache: async () => null,
     readArtificialAnalysisModels: async () => ({ models: [
       { slug: 'codex-model', name: 'Codex Model', intelligenceIndex: 50, gpqa: 0.9, hle: 0.9, codingIndex: 40, terminalBenchV2: 0.8 },
-      { slug: 'claude-model', name: 'Claude Model', intelligenceIndex: 40, gpqa: 0.4, hle: 0.4, codingIndex: 90, terminalBenchV2: 0.6 }
+      { slug: 'claude-opus-3-5', name: 'Claude Model', intelligenceIndex: 40, gpqa: 0.4, hle: 0.4, codingIndex: 90, terminalBenchV2: 0.6 }
     ] }),
     verifyClaudeSubscriptionAuth: async () => ({ mode: 'subscription', subscriptionType: 'pro' }),
     readClaudeEntitlementCache: async () => ({ fetchedAt: timestamp, subscriptionType: 'pro', models: {
-      'claude-model': { status: state.entitlement, probedAt: timestamp }
+      'claude-opus-3-5': { status: state.entitlement, probedAt: timestamp }
     } }),
     readHuggingFaceLeaderboard: async () => ({ entries: [] }), readAgentSessionTelemetry: async () => null,
     ...extraDeps,

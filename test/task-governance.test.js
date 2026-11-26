@@ -325,7 +325,7 @@ test('task open registers a record that resolves as linked, with no authorship',
 
 // ---- kairo team route: per-task admission behind the two-key gate (S98 slice B) ----
 const CODEX = { adapterId: 'codex', modelId: 'gpt-a', accessMode: 'automatic', utility: 2 };
-const CLAUDE = { adapterId: 'claude', modelId: 'son-a', accessMode: 'automatic', utility: 1 };
+const CLAUDE = { adapterId: 'claude', modelId: 'claude-haiku-1-1', accessMode: 'automatic', utility: 1 };
 
 // A team whose Builder uses `builder` and whose Reviewer uses the other provider, plus an Architect task on disk.
 async function routeWorld(t, { builder = CODEX, reviewer = CLAUDE, contract = CONTRACT, taskId = 'task-1' } = {}) {
@@ -433,7 +433,7 @@ test('route: a Builder launch is never admission-gated', async t => {
   assert.match(base.json.why, /All Builders must use codex; the other provider is reserved for independent review/);
   assert.doesNotMatch(rest.why, /All Builders must use/);
   // F5: the legacy fields are unchanged; `reasonCode` names the verifiable cause behind the shared 'unqualified' label.
-  assert.deepEqual(base.json.rejections, [{ provider: 'claude', model: 'son-a', reason: 'unqualified', reasonCode: 'provider_unity_veto' }]);
+  assert.deepEqual(base.json.rejections, [{ provider: 'claude', model: 'claude-haiku-1-1', reason: 'unqualified', reasonCode: 'provider_unity_veto' }]);
   assert.equal(rest.rejections, undefined);
   const { why: _activeWhy, rejections: _activeRejections, ...restSame } = rest;
   const { why: _baseWhy, rejections: _baseRejections, ...baseSame } = base.json;

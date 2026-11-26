@@ -8,6 +8,7 @@ import {
   ReviewExecError, assertBoundedProcessOk, runBoundedProcess
 } from "../review/review-exec.js";
 import { prepareClaudeStrictLaunch, verifyClaudeWriteSandbox } from "../claude-write-containment.js";
+import { claudeLaunchBillingGate } from "../../intelligence/effective-model.js";
 
 const EXECUTABLE = "claude";
 const AUTH_TIMEOUT_MS = 10_000;
@@ -87,6 +88,11 @@ export function buildClaudeLaunch({
   task, cwd, model, permissions = [], env = process.env,
   requireVerifiedWriteContainment = false, role = null, admittedWrite = null, containmentDeps = {}
 }) {
+  // Billing (slice 1, correction batch L8), before every launch shape, on the identity the child would really run (an alias remapped by
+  // the environment or the Claude settings, background and subagent models included): a model billing does not admit, or no explicit
+  // model (the launch would inherit the host default, whose billing is unknown), is refused; nothing is built, so nothing can be spawned.
+  const billing = claudeLaunchBillingGate({ model, env, cwd });
+  if (billing) throw new Error(`Launch refused: ${billing.message} Nothing was launched.`);
   if (requireVerifiedWriteContainment) {
     // Strict write launch: the whole Claude process runs under srt (claude-write-containment.js). Only the record that the admission
     // gate returned for this exact cwd and argv (role tool set, model) can build it; the task text is the one thing the receipt

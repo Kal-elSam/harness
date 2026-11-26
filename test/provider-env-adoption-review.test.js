@@ -48,6 +48,9 @@ function makeWorld(t) {
   const claudeHome = join(root, "claude-home");
   const cwd = join(root, "work");
   for (const dir of [bin, home, codexHome, claudeHome, cwd]) mkdirSync(dir, { recursive: true });
+  // Billing (L8): a model-less Codex launch runs the account catalog default, validated against Kairo's catalog under this HOME.
+  mkdirSync(join(home, ".harness"), { recursive: true });
+  writeFileSync(join(home, ".harness", "codex-models-last-good.json"), JSON.stringify({ savedAt: Date.now(), models: [{ id: "gpt-6.2-sol", isDefault: true, hidden: false }] }));
   return { root, bin, home, codexHome, claudeHome, cwd };
 }
 
@@ -238,7 +241,7 @@ test("architect: codex login status and the plan run use the canonical codex pol
 test("quick-ask claude: subscription login only", async (t) => {
   const world = makeWorld(t);
   fakeBin(world, "claude", { reply: JSON.stringify({ result: "answer" }) });
-  const result = await askProvider({ provider: "claude", question: "q", cwd: world.cwd, sourceEnv: sourceEnv(world), timeoutMs: 10_000 });
+  const result = await askProvider({ provider: "claude", question: "q", model: "haiku", cwd: world.cwd, sourceEnv: sourceEnv(world), timeoutMs: 10_000 });
   assert.equal(result.status, "answered", result.error ?? "");
   assertPolicy(readDump(world, "claude"), world, { homeKey: "CLAUDE_CONFIG_DIR", label: "quick-ask claude" });
   assertNoCanary(result, "quick-ask claude result");
@@ -275,7 +278,7 @@ for (const provider of ["opencode-go", "opencode-zen"]) {
 test("quick-ask: a valid environment without API keys works for claude", async (t) => {
   const world = makeWorld(t);
   fakeBin(world, "claude", { reply: JSON.stringify({ result: "answer" }) });
-  const result = await askProvider({ provider: "claude", question: "q", cwd: world.cwd, sourceEnv: cleanSourceEnv(world), timeoutMs: 10_000 });
+  const result = await askProvider({ provider: "claude", question: "q", model: "haiku", cwd: world.cwd, sourceEnv: cleanSourceEnv(world), timeoutMs: 10_000 });
   assert.equal(result.status, "answered", result.error ?? "");
   assertPolicy(readDump(world, "claude"), world, { homeKey: "CLAUDE_CONFIG_DIR", label: "quick-ask claude clean" });
 });
@@ -283,7 +286,7 @@ test("quick-ask: a valid environment without API keys works for claude", async (
 test("quick-ask: an injected spawn function still receives only the policy environment (indirect wrapper)", async (t) => {
   const world = makeWorld(t);
   const { calls, spawnImpl } = recordingSpawn();
-  await askProvider({ provider: "claude", question: "q", cwd: world.cwd, sourceEnv: sourceEnv(world), spawn: spawnImpl, timeoutMs: 1_000 });
+  await askProvider({ provider: "claude", question: "q", model: "haiku", cwd: world.cwd, sourceEnv: sourceEnv(world), spawn: spawnImpl, timeoutMs: 1_000 });
   assert.equal(calls.length, 1);
   assertPolicy(calls[0].options.env, world, { homeKey: "CLAUDE_CONFIG_DIR", label: "quick-ask injected spawn" });
 });

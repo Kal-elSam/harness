@@ -13,6 +13,7 @@ import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
 import { WRAPPER_COMMANDS } from '../hosts/claude-code.js';
 import { slugRole } from '../hosts/render.js';
+import { agentLaunchBilling } from '../intelligence/effective-model.js';
 
 /** Claude Code's own helper agents, never routed through Kairo roles. */
 const HOST_AGENTS = new Set(['claude-code-guide', 'statusline-setup']);
@@ -141,13 +142,51 @@ const rootFor = async (options, deps) => {
   try { return await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd); } catch { return options.cwd ?? process.cwd(); }
 };
 
-/** kairo team check-agent --agent NAME [--cwd PATH] [--json]: always exits 0; the caller denies on allowed=false. */
+/**
+ * The billing part of an Agent launch verdict (correction batch L8): the effective model the subagent would run (the explicit Agent
+ * model, else the agent definition's model, else the inherited session model, each through environment and settings remaps) passes
+ * the central billing policy. Never a substitute model: a blocked model is refused with its reason. Null when billing admits it.
+ */
+function agentBillingVerdict(options, root, deps) {
+  let result;
+  const flag = value => (typeof value === 'string' && value.trim() ? value.trim() : null);
+  // The parent of the Agent call (Slice 1 continuation, L11): the hook passes the Claude session id, its transcript path and the tool_use id.
+  const parent = { sessionId: flag(options.sessionId), transcriptPath: flag(options.transcriptPath), toolUseId: flag(options.toolUseId) };
+  try {
+    result = agentLaunchBilling({ agent: options.agent, model: typeof options.model === 'string' ? options.model : null, projectRoot: root,
+      userHome: deps.userHome ?? homedir(), env: deps.env ?? process.env, parent, ...(deps.managedSettingsPath !== undefined ? { managedSettingsPath: deps.managedSettingsPath } : {}) });
+  } catch (error) {
+    return { code: 'billing_blocked', reason: `billing could not be evaluated: ${error?.message ?? error}`, billing: { code: 'billing_blocked', state: 'unknown', reason: 'billing_policy_error', source: 'billing_policy' }, model: null };
+  }
+  if (!result.gate) return null;
+  const { gate } = result;
+  return { code: gate.code, reason: `Kairo billing denied this launch: ${gate.message}${modelsLine(result.model)}`, billing: { code: gate.code, state: gate.state, reason: gate.reason, source: gate.source },
+    model: result.model };
+}
+
+/** The requested, resolved and served models of a decision, and the parent transcript version when one was read. */
+function modelsLine(model) {
+  if (!model) return '';
+  const name = value => value ?? 'none';
+  const version = model.parent ? `; parent message ${model.parent.messageId}, transcript version ${model.parent.version ?? 'unknown'}` : '';
+  return ` (requested: ${name(model.requested)}; resolved: ${name(model.resolved)}; served: ${model.served ?? (model.source === 'inherited' ? 'unknown' : 'not known before launch')}${version})`;
+}
+
+/**
+ * kairo team check-agent --agent NAME [--model MODEL] [--session-id ID --transcript-path PATH --tool-use-id ID] [--cwd PATH] [--json]:
+ * always exits 0; the caller denies on allowed=false. A name the router does not recognise is denied first (with any billing block
+ * attached as `billing`); a recognised one is denied with code billing_blocked when its effective model is not included in the
+ * subscription. A launch that inherits the parent model needs the three parent flags: the core reads the exact parent message.
+ */
 export async function runTeamCheckAgentCli(options, deps = {}) {
   const log = deps.log ?? console.log;
   const root = await rootFor(options, deps);
   const catalog = loadProjectRoleCatalog({ projectRoot: root });
   const userAgents = await readUserAgentNames([join(deps.userHome ?? homedir(), '.claude', 'agents'), join(root, '.claude', 'agents')]);
-  const verdict = evaluateAgentLaunch(options.agent, catalog, userAgents);
+  const named = evaluateAgentLaunch(options.agent, catalog, userAgents);
+  const billing = agentBillingVerdict(options, root, deps);
+  const verdict = !named.allowed ? { ...named, ...(billing ? { billing: { ...billing.billing, message: billing.reason } } : {}) }
+    : billing ? { allowed: false, reason: billing.reason, code: billing.code, billing: billing.billing, model: billing.model } : named;
   log(options.json ? JSON.stringify(verdict) : verdict.allowed ? 'allowed' : verdict.reason);
   return verdict;
 }

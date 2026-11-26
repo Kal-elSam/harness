@@ -175,7 +175,7 @@ test('team route for an unseated available role is the same typed error as any u
 
 test('once a composer seats them, the real route serves them: recommended for the Researcher, independent of the Builder provider for the Change Verifier, and neither is aptitude qualified', async t => {
   const f = await fixture(t);
-  const other = { adapterId: 'claude', modelId: 'son-a', accessMode: 'automatic', utility: 1 };
+  const other = { adapterId: 'claude', modelId: 'claude-haiku-1-1', accessMode: 'automatic', utility: 1 };
   const strategy = { ...f.strategy, projectTeam: [
     { role: 'Builder', model: f.model, assignmentSource: 'recommended' },
     { role: 'Researcher', model: other, assignmentSource: 'recommended' },

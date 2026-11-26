@@ -14,7 +14,7 @@ import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
 const NOW = Date.parse('2026-10-22T12:00:00Z');
 // S3/S15: verified AA evidence under the frozen frontier cutoff (54.5); unscored models are capability_unverified and cannot do labor.
 const model = (adapterId, modelId, utility = 1) => ({ adapterId, modelId, accessMode: 'automatic', utility, priceInputPerMTok: 1, priceOutputPerMTok: 1, intelligenceIndex: 50, codingIndex: 80, gpqa: .8, hle: .8 });
-const gptA = model('codex', 'gpt-a', 2), gptB = model('codex', 'gpt-b', 1), sonA = model('claude', 'son-a', 1), goA = model('opencode-go', 'go-a', 1);
+const gptA = model('codex', 'gpt-a', 2), gptB = model('codex', 'gpt-b', 1), sonA = model('claude', 'claude-haiku-1-1', 1), goA = model('opencode-go', 'go-a', 1);
 const models = [gptA, gptB, sonA, goA];
 
 async function setup(t, { eligibility } = {}) {
@@ -33,36 +33,36 @@ async function setup(t, { eligibility } = {}) {
 
 test('a manual Claude pick for Builder pins the route and says why', async t => {
   const f = await setup(t);
-  await f.claudePick({ 'odd-worker': { model: 'son-a' } });
+  await f.claudePick({ 'odd-worker': { model: 'claude-haiku-1-1' } });
   const result = f.route('--role', 'Builder');
   assert.equal(result.decision, 'ROUTED');
-  assert.equal(result.model.modelId, 'son-a');
+  assert.equal(result.model.modelId, 'claude-haiku-1-1');
   assert.equal(result.assignmentSource, 'manual');
   assert.match(result.why, /manual/);
 });
 
 test('a manual pick is counted like any routed launch and stays pinned under heavy use', async t => {
   const f = await setup(t);
-  await f.claudePick({ 'odd-worker': { model: 'son-a' } });
-  const rows = Array.from({ length: 30 }, () => JSON.stringify({ source: 'launch', role: 'Builder', adapterId: 'claude', modelId: 'son-a', at: new Date(Date.now() - 60_000).toISOString() }));
+  await f.claudePick({ 'odd-worker': { model: 'claude-haiku-1-1' } });
+  const rows = Array.from({ length: 30 }, () => JSON.stringify({ source: 'launch', role: 'Builder', adapterId: 'claude', modelId: 'claude-haiku-1-1', at: new Date(Date.now() - 60_000).toISOString() }));
   await f.put(launchLedgerPath(f.home, f.cwd).slice(f.home.length + 1), `${rows.join('\n')}\n`);
-  assert.equal(f.route('--role', 'Builder').model.modelId, 'son-a');
+  assert.equal(f.route('--role', 'Builder').model.modelId, 'claude-haiku-1-1');
 });
 
 test('a manual pick moves to the next admitted candidate when its provider has no quota', async t => {
   const f = await setup(t, { eligibility: { codex: { ok: true }, claude: { ok: false, cause: 'quota_exhausted', reason: 'week limit' }, 'opencode-go': { ok: true } } });
-  await f.claudePick({ 'odd-worker': { model: 'son-a' } });
+  await f.claudePick({ 'odd-worker': { model: 'claude-haiku-1-1' } });
   const result = f.route('--role', 'Builder');
   assert.equal(result.decision, 'ROUTED');
-  assert.notEqual(result.model.modelId, 'son-a');
+  assert.notEqual(result.model.modelId, 'claude-haiku-1-1');
   assert.notEqual(result.assignmentSource, 'manual');
 });
 
 test('a value Kairo wrote is not a manual pick and routes as before', async t => {
   const f = await setup(t);
   const baseline = f.route('--role', 'Builder');
-  await f.claudePick({ 'odd-worker': { model: 'son-a' } });
-  await recordKairoWrites(f.home, 'claude', { 'odd-worker': { model: 'son-a' } });
+  await f.claudePick({ 'odd-worker': { model: 'claude-haiku-1-1' } });
+  await recordKairoWrites(f.home, 'claude', { 'odd-worker': { model: 'claude-haiku-1-1' } });
   const result = f.route('--role', 'Builder');
   assert.equal(result.model.modelId, baseline.model.modelId);
   assert.notEqual(result.assignmentSource, 'manual');
@@ -89,14 +89,14 @@ test('an OpenCode agent model pins its role', async t => {
 test('a role without a pick routes exactly as before', async t => {
   const f = await setup(t);
   const before = f.route('--role', 'Explorer');
-  await f.claudePick({ 'odd-worker': { model: 'son-a' }, default: { model: 'son-a' }, 'sdd-apply': { model: 'son-a' } });
+  await f.claudePick({ 'odd-worker': { model: 'claude-haiku-1-1' }, default: { model: 'claude-haiku-1-1' }, 'sdd-apply': { model: 'claude-haiku-1-1' } });
   assert.deepEqual(f.route('--role', 'Explorer'), before);
   assert.notEqual(before.assignmentSource, 'manual');
 });
 
 test('review and jd actors stay NOT_ROUTED even with a pick under their name', async t => {
   const f = await setup(t);
-  await f.claudePick({ 'review-risk': { model: 'son-a' }, 'jd-judge-a': { model: 'son-a' }, 'odd-worker': { model: 'son-a' } });
+  await f.claudePick({ 'review-risk': { model: 'claude-haiku-1-1' }, 'jd-judge-a': { model: 'claude-haiku-1-1' }, 'odd-worker': { model: 'claude-haiku-1-1' } });
   for (const agent of ['review-risk', 'jd-judge-a']) {
     const result = f.route('--agent', agent);
     assert.equal(result.decision, 'NOT_ROUTED', agent);
@@ -126,7 +126,7 @@ test('routeProjectExecution keeps a manual pick, counts it, and moves it when qu
   t.after(() => rm(home, { recursive: true, force: true }));
   await readManualPicks({ homeDir: home, persist: true });
   await mkdir(join(home, '.gentle-ai'), { recursive: true });
-  await writeFile(join(home, '.gentle-ai', 'state.json'), JSON.stringify({ claude_phase_assignments: { 'odd-worker': { model: 'son-a' } } }));
+  await writeFile(join(home, '.gentle-ai', 'state.json'), JSON.stringify({ claude_phase_assignments: { 'odd-worker': { model: 'claude-haiku-1-1' } } }));
   const strategy = { status: 'active', profileFingerprint: 'fp', roleCapabilities: { Builder: { required: ['reasoning'] } },
     projectTeam: [{ role: 'Builder', model: gptA, assignmentSource: 'quality' }] };
   const make = eligibility => {
@@ -139,11 +139,11 @@ test('routeProjectExecution keeps a manual pick, counts it, and moves it when qu
     return service;
   };
   const kept = await make({ codex: { ok: true }, claude: { ok: true } }).routeProjectExecution('Builder', '/repo');
-  assert.equal(kept.model.modelId, 'son-a');
+  assert.equal(kept.model.modelId, 'claude-haiku-1-1');
   assert.equal(kept.assignmentSource, 'manual');
   const moved = await make({ codex: { ok: true }, claude: { ok: false, cause: 'quota_exhausted', reason: 'week' } }).routeProjectExecution('Builder', '/repo');
   assert.equal(moved.decision, 'ROUTED');
-  assert.notEqual(moved.model.modelId, 'son-a');
+  assert.notEqual(moved.model.modelId, 'claude-haiku-1-1');
 });
 
 test('starting point: existing Claude and Codex values are baseline, not pinned; a later change is pinned', async t => {
@@ -151,7 +151,7 @@ test('starting point: existing Claude and Codex values are baseline, not pinned;
   t.after(() => rm(home, { recursive: true, force: true }));
   await mkdir(join(home, '.gentle-ai'), { recursive: true });
   await mkdir(join(home, '.codex', 'agents'), { recursive: true });
-  await writeFile(join(home, '.gentle-ai', 'state.json'), JSON.stringify({ claude_phase_assignments: { 'odd-worker': { model: 'son-a' } } }));
+  await writeFile(join(home, '.gentle-ai', 'state.json'), JSON.stringify({ claude_phase_assignments: { 'odd-worker': { model: 'claude-haiku-1-1' } } }));
   await writeFile(join(home, '.codex', 'agents', 'worker.toml'), 'model = "gpt-b"\n');
   const first = await readManualPicks({ homeDir: home, persist: true });
   assert.deepEqual(first, { claude: {}, codex: {}, opencode: {} });
@@ -183,12 +183,12 @@ test('a fleet set write is Kairo\'s own and not a manual pick', async t => {
 
 test('an ambiguous manual pick is reported in why and does not pin', async t => {
   const f = await setup(t);
-  const more = [...models, model('claude', 'son-b')];
+  const more = [...models, model('claude', 'claude-opus-1-2')];
   await f.cache({ roles: { Builder: { pool: more } }, models: more });
-  await f.claudePick({ 'odd-worker': { model: 'son' } });
+  await f.claudePick({ 'odd-worker': { model: 'claude-' } });
   const result = f.route('--role', 'Builder');
   assert.notEqual(result.assignmentSource, 'manual');
-  assert.match(result.why, /manual pick claude\/son unresolved: ambiguous/);
+  assert.match(result.why, /manual pick claude\/claude- unresolved: ambiguous/);
 });
 
 test('a Reviewer pick on the Builder provider is dropped and the route stays independent', async t => {
@@ -205,14 +205,14 @@ test('a Reviewer pick on the Builder provider is dropped and the route stays ind
 
 test('launches of a pinned role count in distribution once the pick is gone', async t => {
   const f = await setup(t);
-  const rows = Array.from({ length: 40 }, () => JSON.stringify({ source: 'launch', role: 'Explorer', adapterId: 'claude', modelId: 'son-a', at: new Date(Date.now() - 60_000).toISOString() }));
+  const rows = Array.from({ length: 40 }, () => JSON.stringify({ source: 'launch', role: 'Explorer', adapterId: 'claude', modelId: 'claude-haiku-1-1', at: new Date(Date.now() - 60_000).toISOString() }));
   await f.put(launchLedgerPath(f.home, f.cwd).slice(f.home.length + 1), `${rows.join('\n')}\n`);
-  await f.claudePick({ 'odd-explorer': { model: 'son-a' } });
-  assert.equal(f.route('--role', 'Explorer').model.modelId, 'son-a');
+  await f.claudePick({ 'odd-explorer': { model: 'claude-haiku-1-1' } });
+  assert.equal(f.route('--role', 'Explorer').model.modelId, 'claude-haiku-1-1');
   await f.claudePick({});
   const unpinned = f.route('--role', 'Explorer');
   assert.notEqual(unpinned.assignmentSource, 'manual');
-  assert.notEqual(unpinned.model.modelId, 'son-a');
+  assert.notEqual(unpinned.model.modelId, 'claude-haiku-1-1');
 });
 
 test('only a top-level toml model counts, never one inside a table', () => {

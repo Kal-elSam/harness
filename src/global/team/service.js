@@ -121,7 +121,7 @@ import {
 } from "../intelligence/model-intelligence.js";
 import { buildTeamSelectionPool, buildAutomaticExecutionPool, buildCompleteCandidateCatalog, buildGenerationInventory, buildScoredCandidatePools, resolveLineage } from "../intelligence/model-candidate-catalog.js";
 import { accessUpgradeRows, orderWithBoundedUpgrades } from "../intelligence/generation-competitiveness.js";
-import { isCreditBillingId } from "../catalog/hint-policy.js";
+import { billingGateFor, catalogRowBillingGate } from "../intelligence/billing-policy.js";
 import { toRuntimeModelRef } from "../intelligence/transport-registry.js";
 import { createCapabilityRegistry } from "../intelligence/model-capability-registry.js";
 import { ingestArtificialAnalysisEvidence, ingestHuggingFaceLeaderboardEvidence, ingestOpenRouterBenchmarksEvidence } from "../intelligence/model-capability-registry-sources.js";
@@ -151,9 +151,31 @@ const CLAUDE_ENTITLEMENT_MAX_PROBES = 12;
  * Never an owner-consent family (a probe may bill credits). Pure; nothing is probed.
  * @param {Array<{id: string, verified: boolean}>} models
  */
+/** The billing refusal of a Claude id, or null when billing admits it (slice 1): a refused id is never probed. */
+const claudeBillingGate = (modelId) => billingGateFor({ adapterId: "claude", modelId });
+
+/**
+ * The analyst catalog with billing applied (slice 1): a billing-blocked row stays listed (the catalog keeps Fable visible) but is
+ * neither available nor selectable, carries the refusal, and is never the recommended default.
+ */
+function withAnalystBillingGate(catalog) {
+  if (!catalog || !Array.isArray(catalog.models)) return catalog;
+  const blockedKeys = new Set();
+  const models = catalog.models.map((model) => {
+    const gate = catalogRowBillingGate(model);
+    if (!gate) return model;
+    blockedKeys.add(model.candidateKey);
+    return { ...model, available: false, selectable: false, cause: gate.code, causeReason: gate.message, recommendationTags: [],
+      billing: { state: gate.state, reason: gate.reason, source: gate.source } };
+  });
+  if (!blockedKeys.size) return catalog;
+  const recommendedModel = blockedKeys.has(catalog.recommendedModel?.candidateKey) ? null : catalog.recommendedModel;
+  return { ...catalog, models, recommendedModel };
+}
+
 function pendingUpgradeProbeIds(models) {
   return accessUpgradeRows(models.map(({ id, verified }) => ({ adapterId: "claude", modelId: id, ...(resolveLineage(id) ?? { lineageKey: null, generation: null }),
-    accessVerified: verified, ...(isCreditBillingId(id) ? { probePolicy: "owner_consent" } : {}) }))).map(row => row.modelId);
+    accessVerified: verified, ...(claudeBillingGate(id) ? { probePolicy: "owner_consent" } : {}) }))).map(row => row.modelId);
 }
 
 /**
@@ -289,7 +311,7 @@ export function buildAccessVerificationPlan({ eligibility = {}, claudeModels = [
   for (const adapterId of teamProviders) {
     if (eligibility[adapterId]?.ok !== true) continue;
     if (adapterId === "claude" && claudeModels.length > 0) {
-      const checks = claudeModels.filter((model) => !isCreditBillingId(model.id)).map((model) => {
+      const checks = claudeModels.filter((model) => !claudeBillingGate(model.id)).map((model) => {
         const entry = claudeEntitlement[model.id] ?? { status: ENTITLEMENT.UNVERIFIED };
         const cachedStatus = evidenceStatusLabel(entry.status);
         return {
@@ -628,10 +650,10 @@ function analystCatalogFor(intelligence = {}, teamProviders = DEFAULT_TEAM_PROVI
     scoredAll = [], manualSelectionScoredPool = scoredAll, deniedScoredPool = [], eligibility = {}, registry = null,
     providerCapacity = null, unscoredModels = [], analystUnscoredModels = unscoredModels
   } = intelligence;
-  return computeBootstrapAnalystCatalog({
+  return withAnalystBillingGate(computeBootstrapAnalystCatalog({
     scoredAll, manualSelectionScoredPool, deniedScoredPool, eligibility, registry, providerCapacity,
     unscoredModels: analystUnscoredModels, teamProviders
-  });
+  }));
 }
 
 /** A malformed link/run record is typed corrupt evidence, never a thrown read. */
@@ -2054,7 +2076,7 @@ export function createConversationService(deps = {}) {
           adapterId: model.adapterId, modelId: model.modelId, entitlement: model.entitlement ?? null,
           accessType: model.accessType ?? null, estimatedAnalysisCost: model.estimatedAnalysisCost ?? null
         })),
-        analystCatalog: analystMode === 'manual' ? buildManualAnalystCatalog(intelligence, setupProviders) : analystCatalogFor(intelligence, setupProviders),
+        analystCatalog: analystMode === 'manual' ? withAnalystBillingGate(buildManualAnalystCatalog(intelligence, setupProviders)) : analystCatalogFor(intelligence, setupProviders),
         // The existing read-only plan (pending vs reusable checks); never executed here.
         verificationPlan: intelligence.verificationPlan ?? EMPTY_VERIFICATION_PLAN,
         strategy,
@@ -2097,7 +2119,7 @@ export function createConversationService(deps = {}) {
           await (deps.readUsageSamples ?? readUsageSamples)(homeDir, provider, { now })])
       ));
       const candidates = { now: now(), quotaSamples, scoredAll, structuralCatalog: structuralCatalogs.get(snap), teamSelectionPool: teamSelectionPools.get(snap) ?? scoredAll, ...(generationInventories.has(snap) ? { generationInventory: generationInventories.get(snap) } : {}), eligibility, registry, providerCapacity, roleTelemetry, claudeEntitlement, cursorAccess, ownedEvidenceStore, ownedEvidenceAccountKey };
-      const analystCatalog = analystMode === 'manual' ? buildManualAnalystCatalog(snap.modelIntelligence, preflightProviders) : analystCatalogFor(snap.modelIntelligence, preflightProviders);
+      const analystCatalog = analystMode === 'manual' ? withAnalystBillingGate(buildManualAnalystCatalog(snap.modelIntelligence, preflightProviders)) : analystCatalogFor(snap.modelIntelligence, preflightProviders);
       const unverifiedCount = Object.values(claudeEntitlement).filter(
         (entry) => entry?.status === ENTITLEMENT.UNVERIFIED
       ).length;
@@ -2221,8 +2243,8 @@ export function createConversationService(deps = {}) {
         ttlMs,
         ...(deps.claudeProbeTimeoutTtlMs !== undefined ? { probeTimeoutTtlMs: deps.claudeProbeTimeoutTtlMs } : {})
       });
-      // Owner-consent families are never automatic probe candidates, even on refresh.
-      const probeableIds = catalogIds.filter((id) => !isCreditBillingId(id));
+      // A model billing does not admit (credit family, unrecognized line) is never a probe candidate, even on refresh.
+      const probeableIds = catalogIds.filter((id) => !claudeBillingGate(id));
       // A refresh probes the eligible catalog in capped batches; only the
       // implicit (non-refresh) sweep stays bounded to one batch. A fresh
       // probe timeout suppresses an immediate re-probe like a temporary limit.
@@ -2445,6 +2467,9 @@ export function createConversationService(deps = {}) {
       try {
         const projectRoot = cwd ? await root(cwd) : process.cwd();
         if (adapterId === "claude") {
+          // Billing first: a Claude analyst billing does not admit is never probed, whatever the cache says.
+          const billing = claudeBillingGate(modelId);
+          if (billing) return { status: ENTITLEMENT.UNVERIFIED, reason: billing.message, reasonCode: billing.code, billing: { state: billing.state, reason: billing.reason, source: billing.source } };
           const [result] = await probeClaudeModelEntitlementsImpl({ modelIds: [modelId], maxProbes: 1, cwd: projectRoot });
           const status = result?.status ?? ENTITLEMENT.UNVERIFIED;
           if (isPersistableEntitlementResult(result)) {
@@ -2493,6 +2518,9 @@ export function createConversationService(deps = {}) {
      * @param {{choice?: "quality"|"efficient"|null, model: object, selectionSource?: "recommended"|"manual", recommendationTags?: string[]}} args.analyst
      */
     async runBootstrapAnalysis({ cwd, profile, candidates, analyst, projectGoal = null, onProgress = null, timeoutMs = BOOTSTRAP_ANALYST_TIMEOUT_MS }) {
+      // Billing before the lock and the analyst launch: a model billing does not admit is never run as the analyst.
+      const analystBilling = analyst?.model ? billingGateFor({ adapterId: analyst.model.adapterId, modelId: analyst.model.modelId, listed: true }) : null;
+      if (analystBilling) throw new Error(`${analystBilling.message} Nothing was launched; choose another analyst.`);
       const projectRoot = await root(cwd);
       // One analysis per project at a time: automatic team recovery takes
       // the same lock, so a manual analyze never races it (or vice versa).

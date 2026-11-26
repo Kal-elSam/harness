@@ -76,7 +76,7 @@ test("analyze, rebuild and automatic re-form use the same cap (one formation pat
 // Per-launch distribution
 const NOW = Date.parse("2026-10-22T12:00:00Z");
 const ref = (adapterId, modelId) => ({ candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: "automatic", utility: 1 });
-const pool = [ref("codex", "gpt-a"), ref("codex", "gpt-b"), ref("claude", "son-a"), ref("claude", "son-b")];
+const pool = [ref("codex", "gpt-a"), ref("codex", "gpt-b"), ref("claude", "claude-haiku-1-1"), ref("claude", "claude-opus-1-2")];
 const team = [
   { role: "Builder", model: pool[2], assignmentSource: "recommended" },
   { role: "Test Runner", model: pool[3], assignmentSource: "recommended" },

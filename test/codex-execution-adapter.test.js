@@ -1,18 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import codex from "../src/global/runtime/execution-adapters/codex.js";
+import { billingWorld } from "./helpers/billing-world.js";
+
+// Billing (L8): a model-less Codex launch resolves its effective model (here the account catalog default of a scratch world, no Codex
+// config), validates it against the account catalog and passes it explicitly.
+const world = billingWorld();
+test.after(world.cleanup);
 
 test("safe headless launch uses --approve-for-me only (installed CLI rejects --sandbox + --approve-for-me)", () => {
-  const launch = codex.buildLaunch({ task: "Implement plan", cwd: "/repo", permissions: [] });
-  assert.deepEqual(launch.args, ["exec", "--json", "--approve-for-me", "Implement plan"]);
+  const launch = codex.buildLaunch({ task: "Implement plan", cwd: "/repo", permissions: [], env: world.env });
+  assert.deepEqual(launch.args.filter((arg, i, all) => arg !== "-c" && all[i - 1] !== "-c"), ["--model", "gpt-6.2-sol", "exec", "--json", "--approve-for-me", "Implement plan"]);
   assert.equal(launch.args.includes("--sandbox"), false);
   assert.equal(launch.args.includes("workspace-write"), false);
   assert.equal(launch.args.includes("--dangerously-bypass-approvals-and-sandbox"), false);
 });
 
 test("explicit yolo permission still uses the full dangerous bypass, not the safe default", () => {
-  const launch = codex.buildLaunch({ task: "Implement plan", cwd: "/repo", permissions: ["yolo"] });
-  assert.deepEqual(launch.args, ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "Implement plan"]);
+  const launch = codex.buildLaunch({ task: "Implement plan", cwd: "/repo", permissions: ["yolo"], env: world.env });
+  assert.deepEqual(launch.args.filter((arg, i, all) => arg !== "-c" && all[i - 1] !== "-c"), ["--model", "gpt-6.2-sol", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "Implement plan"]);
 });
 
 // Preflight wiring to the real `codex login status` check (verifyCodexSubscriptionAuth,

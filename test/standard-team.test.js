@@ -34,16 +34,16 @@ const builders = {
   efficient: (rows, standardTeam, roleCapabilities, options = {}) => assertIndependent(buildEfficientTeam(rows, eligibility, null, { roleCapabilities, standardTeam, ...options }))
 };
 const seatFor = (team, role) => team.find(entry => entry.role === role);
-const pool = [unscored("claude", "c1"), unscored("claude", "c2"), unscored("codex", "x1"), unscored("codex", "x2")];
+const pool = [unscored("claude", "claude-sonnet-2-6"), unscored("claude", "claude-sonnet-2-7"), unscored("codex", "x1"), unscored("codex", "x2")];
 
 test("the loader rejects a malformed file and the shipped list is valid", () => {
-  const good = list({ Builder: [ref("claude", "c1")] });
+  const good = list({ Builder: [ref("claude", "claude-sonnet-2-6")] });
   assert.equal(normalizeStandardTeam(good), good);
   for (const [bad, pattern] of [
     [{ ...good, schemaVersion: 2 }, /unsupported schemaVersion/],
-    [{ ...good, roles: { "Not A Role": [ref("claude", "c1")] } }, /unknown role id/],
+    [{ ...good, roles: { "Not A Role": [ref("claude", "claude-sonnet-2-6")] } }, /unknown role id/],
     [{ ...good, roles: { Builder: [{ adapterId: "claude" }] } }, /needs a non-empty adapterId and modelId/],
-    [{ ...good, roles: { Builder: [ref("claude", "c1"), ref("claude", "c1")] } }, /duplicate candidate/],
+    [{ ...good, roles: { Builder: [ref("claude", "claude-sonnet-2-6"), ref("claude", "claude-sonnet-2-6")] } }, /duplicate candidate/],
     [{ ...good, version: "" }, /version must be a non-empty string/],
     [{ ...good, roles: [] }, /roles must be an object/]
   ]) {
@@ -59,13 +59,13 @@ test("the loader rejects a malformed file and the shipped list is valid", () => 
 
 for (const [name, build] of Object.entries(builders)) {
   const caps = noEvidence("Builder", "Reviewer");
-  const standard = list({ Builder: [ref("claude", "c1"), ref("codex", "x1")], Reviewer: [ref("claude", "c2"), ref("codex", "x2")] });
+  const standard = list({ Builder: [ref("claude", "claude-sonnet-2-6"), ref("codex", "x1")], Reviewer: [ref("claude", "claude-sonnet-2-7"), ref("codex", "x2")] });
 
   test(`${name}: a project with no evidence forms a complete cross-provider team from the standard lists`, () => {
     const team = build(pool, standard, caps);
     const builder = seatFor(team, "Builder");
     const reviewer = seatFor(team, "Reviewer");
-    assert.equal(builder.primary.modelId, "c1");
+    assert.equal(builder.primary.modelId, "claude-sonnet-2-6");
     assert.equal(reviewer.primary.modelId, "x2", "the first Reviewer candidate shares the Builder provider and is skipped");
     assert.notEqual(reviewer.primary.adapterId, builder.primary.adapterId);
     assert.equal(builder.primary.available, true);
@@ -73,8 +73,8 @@ for (const [name, build] of Object.entries(builders)) {
   });
 
   test(`${name}: a role that evidence seats keeps its evidence seat`, () => {
-    const evidence = [scored("claude", "c-build", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }),
-      scored("claude", "c-rev", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 70 }),
+    const evidence = [scored("claude", "claude-haiku-2-1", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }),
+      scored("claude", "claude-opus-2-4", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 70 }),
       scored("codex", "x-ok", { codingIndex: 66, agenticIndex: 70, intelligenceIndex: 66 }), unscored("codex", "x-std")];
     const roles = { Builder: { required: ["coding", "agenticExecution"] }, Reviewer: { required: ["reasoning", "coding"] }, ...noEvidence("Explorer") };
     const withList = list({ Builder: [ref("codex", "x-std")], Reviewer: [ref("codex", "x-std")], Explorer: [ref("codex", "x-std")] });
@@ -92,22 +92,22 @@ for (const [name, build] of Object.entries(builders)) {
   });
 
   test(`${name}: a standard model the user cannot access is skipped for the next one in the list`, () => {
-    const withMissing = list({ Builder: [ref("claude", "not-in-selection"), ref("codex", "x1"), ref("claude", "c1")] });
+    const withMissing = list({ Builder: [ref("claude", "claude-sonnet-2-8"), ref("codex", "x1"), ref("claude", "claude-sonnet-2-6")] });
     const team = build(pool, withMissing, noEvidence("Builder"));
     assert.equal(seatFor(team, "Builder").primary.modelId, "x1");
     const codexDown = buildAiTeamOrEfficient(name, pool, withMissing, noEvidence("Builder"), { claude: { ok: true }, codex: { ok: false } });
-    assert.equal(seatFor(codexDown, "Builder").primary.modelId, "c1", "a provider the user cannot use is skipped too");
+    assert.equal(seatFor(codexDown, "Builder").primary.modelId, "claude-sonnet-2-6", "a provider the user cannot use is skipped too");
   });
 
   test(`${name}: the cross-provider rule, the frontier restriction and the model cap hold for standard seats`, () => {
-    const frontier = scored("claude", "c-frontier", { intelligenceIndex: 100, priceInputPerMTok: 100, priceOutputPerMTok: 100 });
-    const listWithFrontier = list({ Builder: [ref("claude", "c-frontier"), ref("claude", "c1")], Reviewer: [ref("claude", "c2"), ref("codex", "x2")] });
+    const frontier = scored("claude", "claude-haiku-2-3", { intelligenceIndex: 100, priceInputPerMTok: 100, priceOutputPerMTok: 100 });
+    const listWithFrontier = list({ Builder: [ref("claude", "claude-haiku-2-3"), ref("claude", "claude-sonnet-2-6")], Reviewer: [ref("claude", "claude-sonnet-2-7"), ref("codex", "x2")] });
     const team = build([frontier, ...pool], listWithFrontier, caps);
-    assert.equal(seatFor(team, "Builder").primary.modelId, "c1", "a frontier model never takes a labor seat");
+    assert.equal(seatFor(team, "Builder").primary.modelId, "claude-sonnet-2-6", "a frontier model never takes a labor seat");
     assert.equal(seatFor(team, "Reviewer").primary.adapterId, "codex", "review stays off the Builder provider");
     // Four roles, four models, strict cap of one role per model: every seat gets its own model.
     const roles = noEvidence("Builder", "Reviewer", "Explorer", "Test Runner");
-    const everyRole = ["Builder", "Reviewer", "Explorer", "Test Runner"].map(role => [role, [ref("claude", "c1"), ref("claude", "c2"), ref("codex", "x1"), ref("codex", "x2")]]);
+    const everyRole = ["Builder", "Reviewer", "Explorer", "Test Runner"].map(role => [role, [ref("claude", "claude-sonnet-2-6"), ref("claude", "claude-sonnet-2-7"), ref("codex", "x1"), ref("codex", "x2")]]);
     const capped = build(pool, list(Object.fromEntries(everyRole)), roles, { strictModelCap: true });
     const models = ["Builder", "Reviewer", "Explorer", "Test Runner"].map(role => seatFor(capped, role).primary.modelId);
     assert.equal(new Set(models).size, 4, `the cap spreads the roles: ${models.join(", ")}`);
@@ -125,18 +125,18 @@ for (const [name, build] of Object.entries(builders)) {
 
   test(`${name}: the lookahead keeps working when the Builder is a standard candidate`, () => {
     // Reviewer is seated by evidence on claude; a standard Builder on claude would leave review without another provider.
-    const rows = [scored("claude", "c-rev", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 70 }), unscored("claude", "c1"), unscored("codex", "x1")];
+    const rows = [scored("claude", "claude-opus-2-4", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 70 }), unscored("claude", "claude-sonnet-2-6"), unscored("codex", "x1")];
     const roles = { Builder: { required: ["instructionFollowing"] }, Reviewer: { required: ["reasoning", "coding"] } };
-    const team = build(rows, list({ Builder: [ref("claude", "c1"), ref("codex", "x1")] }), roles);
-    assert.equal(seatFor(team, "Reviewer").primary.modelId, "c-rev");
+    const team = build(rows, list({ Builder: [ref("claude", "claude-sonnet-2-6"), ref("codex", "x1")] }), roles);
+    assert.equal(seatFor(team, "Reviewer").primary.modelId, "claude-opus-2-4");
     assert.equal(Object.hasOwn(seatFor(team, "Reviewer"), "standard"), false);
     assert.equal(seatFor(team, "Builder").primary.modelId, "x1", "the Builder moves to the other provider");
   });
 
   test(`${name}: B1 a reviewer that evidence cannot seat independently becomes a standard seat on the other provider`, () => {
     // The Builder is on claude and the only floor-qualified reviewer is on claude too: evidence cannot seat an independent one.
-    const rows = [scored("claude", "c-build", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }),
-      scored("claude", "c-rev", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 70 }), unscored("codex", "x-std")];
+    const rows = [scored("claude", "claude-haiku-2-1", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }),
+      scored("claude", "claude-opus-2-4", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 70 }), unscored("codex", "x-std")];
     const roles = { Builder: { required: ["coding", "agenticExecution"] }, Reviewer: { required: ["reasoning", "coding"] } };
     const team = build(rows, list({ Reviewer: [ref("codex", "x-std")] }), roles);
     assert.equal(seatFor(team, "Builder").primary.adapterId, "claude");
@@ -147,7 +147,7 @@ for (const [name, build] of Object.entries(builders)) {
   });
 
   test(`${name}: B1 a Builder whose evidence primary is unavailable becomes a standard seat on an accessible model`, () => {
-    const rows = [scored("claude", "c-ev", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }), unscored("codex", "x-b")];
+    const rows = [scored("claude", "claude-haiku-2-2", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }), unscored("codex", "x-b")];
     const team = buildAiTeamOrEfficient(name, rows, list({ Builder: [ref("codex", "x-b")] }), { Builder: { required: ["coding", "agenticExecution"] } },
       { claude: { ok: false }, codex: { ok: true } });
     const builder = seatFor(team, "Builder");
@@ -157,19 +157,19 @@ for (const [name, build] of Object.entries(builders)) {
   });
 
   test(`${name}: B2 standard roles are part of the model cap reservation`, () => {
-    const rows = [scored("claude", "c1", { intelligenceIndex: 50 }), unscored("claude", "c2"), unscored("codex", "x1"), unscored("codex", "x2")];
+    const rows = [scored("claude", "claude-sonnet-2-6", { intelligenceIndex: 50 }), unscored("claude", "claude-sonnet-2-7"), unscored("codex", "x1"), unscored("codex", "x2")];
     const roles = { Explorer: { required: ["reasoning"] }, ...noEvidence("Documenter", "Test Runner") };
-    const team = build(rows, list({ Documenter: [ref("claude", "c2"), ref("codex", "x2")], "Test Runner": [ref("claude", "c1"), ref("claude", "c2")] }), roles, { strictModelCap: true });
-    assert.deepEqual(["Explorer", "Documenter", "Test Runner"].map(role => seatFor(team, role).primary.modelId), ["c1", "x2", "c2"]);
+    const team = build(rows, list({ Documenter: [ref("claude", "claude-sonnet-2-7"), ref("codex", "x2")], "Test Runner": [ref("claude", "claude-sonnet-2-6"), ref("claude", "claude-sonnet-2-7")] }), roles, { strictModelCap: true });
+    assert.deepEqual(["Explorer", "Documenter", "Test Runner"].map(role => seatFor(team, role).primary.modelId), ["claude-sonnet-2-6", "x2", "claude-sonnet-2-7"]);
     assert.equal(Object.hasOwn(seatFor(team, "Explorer"), "standard"), false, "the Explorer keeps its evidence seat");
   });
 
   test(`${name}: B3 the formation coordinates a standard Builder with an evidence Reviewer instead of emitting two claude seats`, () => {
-    const rows = [scored("claude", "c-rev", { codingIndex: 72, agenticIndex: 70, intelligenceIndex: 72 }),
-      scored("codex", "x-rev", { codingIndex: 68, agenticIndex: 70, intelligenceIndex: 68 }), unscored("claude", "c-std")];
+    const rows = [scored("claude", "claude-opus-2-4", { codingIndex: 72, agenticIndex: 70, intelligenceIndex: 72 }),
+      scored("codex", "x-rev", { codingIndex: 68, agenticIndex: 70, intelligenceIndex: 68 }), unscored("claude", "claude-opus-2-5")];
     const roles = { Builder: { required: ["instructionFollowing"] }, Reviewer: { required: ["reasoning", "coding"] } };
-    const team = build(rows, list({ Builder: [ref("claude", "c-std")] }), roles);
-    assert.equal(seatFor(team, "Builder").primary.modelId, "c-std");
+    const team = build(rows, list({ Builder: [ref("claude", "claude-opus-2-5")] }), roles);
+    assert.equal(seatFor(team, "Builder").primary.modelId, "claude-opus-2-5");
     assert.ok(seatFor(team, "Builder").standard);
     const reviewer = seatFor(team, "Reviewer");
     assert.equal(reviewer.primary.modelId, "x-rev", "the codex reviewer that also qualifies takes the seat");
@@ -178,7 +178,7 @@ for (const [name, build] of Object.entries(builders)) {
 
   test(`${name}: a candidate measured below the role floor is never a standard candidate; one with a primary evidence gap still is`, () => {
     const roles = { Builder: { required: ["coding", "agenticExecution"] }, Reviewer: { required: ["reasoning", "coding"] } };
-    const claude = [scored("claude", "c-build", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }), scored("claude", "c-rev", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 70 })];
+    const claude = [scored("claude", "claude-haiku-2-1", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }), scored("claude", "claude-opus-2-4", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 70 })];
     const standardReviewer = list({ Reviewer: [ref("codex", "x-low")] });
     // Evidence in both primary capabilities (reasoning and coding) and a fit far below the floor: measured insufficient.
     const measured = build([...claude, scored("codex", "x-low", { codingIndex: 25, agenticIndex: 25, intelligenceIndex: 25 })], standardReviewer, roles);
@@ -207,11 +207,11 @@ function buildAiTeamOrEfficient(name, rows, standardTeam, roleCapabilities, elig
 const profile = () => ({ fingerprint: "fp-1", roleRequirements: [
   { role: "Builder", capabilities: ["instructionFollowing"], reason: "" }, { role: "Reviewer", capabilities: ["instructionFollowing"], reason: "" }] });
 const strategyFor = (standardTeam, scoredAll = pool, extra = {}) => buildProjectStrategy(profile(),
-  { scoredAll, eligibility, registry: createCapabilityRegistry(), providerCapacity: null, standardTeam, ...extra }, { choice: "quality", model: { adapterId: "claude", modelId: "c1" } });
+  { scoredAll, eligibility, registry: createCapabilityRegistry(), providerCapacity: null, standardTeam, ...extra }, { choice: "quality", model: { adapterId: "claude", modelId: "claude-sonnet-2-6" } });
 
 test("a newer list version changes the next rebuild and never an already approved team", async t => {
-  const first = strategyFor(list({ Builder: [ref("claude", "c1")], Reviewer: [ref("codex", "x1")] }, "2026.11.14"));
-  const second = strategyFor(list({ Builder: [ref("codex", "x2")], Reviewer: [ref("claude", "c2")] }, "2026.12.01"));
+  const first = strategyFor(list({ Builder: [ref("claude", "claude-sonnet-2-6")], Reviewer: [ref("codex", "x1")] }, "2026.11.14"));
+  const second = strategyFor(list({ Builder: [ref("codex", "x2")], Reviewer: [ref("claude", "claude-sonnet-2-7")] }, "2026.12.01"));
   assert.equal(first.projectTeam.find(seat => seat.role === "Builder").standard.version, "2026.11.14");
   assert.equal(second.projectTeam.find(seat => seat.role === "Builder").standard.version, "2026.12.01");
   assert.equal(second.projectTeam.find(seat => seat.role === "Builder").model.modelId, "x2");
@@ -229,15 +229,15 @@ test("a newer list version changes the next rebuild and never an already approve
 
 test("no accessible standard combination produces the named failure", () => {
   // Only claude models are accessible; the Reviewer list names codex models only, so no cross-provider review exists.
-  const claudeOnly = [unscored("claude", "c1"), unscored("claude", "c2")];
-  const standard = list({ Builder: [ref("claude", "c1")], Reviewer: [ref("codex", "x1"), ref("claude", "c2")] });
+  const claudeOnly = [unscored("claude", "claude-sonnet-2-6"), unscored("claude", "claude-sonnet-2-7")];
+  const standard = list({ Builder: [ref("claude", "claude-sonnet-2-6")], Reviewer: [ref("codex", "x1"), ref("claude", "claude-sonnet-2-7")] });
   assert.throws(() => strategyFor(standard, claudeOnly), error => error.code === "reviewer_independence" && error.role === "Reviewer"
     && /No accessible standard candidate exists for Reviewer\./.test(error.message));
 });
 
 test("approval accepts a standard seat on an unscored model without acknowledgement; any other unscored seat is refused as before", () => {
-  const model = unscored("claude", "c1");
-  const seat = { role: "Builder", model: ref("claude", "c1"), fallback: null, decisionEvidence: null, assignmentState: "ready", assignmentSource: "recommended", overrideEvidence: null };
+  const model = unscored("claude", "claude-sonnet-2-6");
+  const seat = { role: "Builder", model: ref("claude", "claude-sonnet-2-6"), fallback: null, decisionEvidence: null, assignmentState: "ready", assignmentSource: "recommended", overrideEvidence: null };
   const gate = (entry, options) => { try { assertCompatibleProjectTeam({ projectTeam: [entry] }, [model], null, null, "default", ["claude", "codex"], options); return null; } catch (error) { return error; } };
   assert.equal(gate(seat)?.code, "capability_unverified", "a non-standard unscored seat behaves as today");
   const standard = { ...seat, standard: { version: "2026.11.14", generatedAt: "2026-11-14T00:00:00.000Z" } };
@@ -280,8 +280,8 @@ test("approval through the service accepts a team with a standard seat, shows it
 });
 
 test("an automatic re-form keeps working with standard seats", async () => {
-  const models = [unscored("claude", "c1"), unscored("codex", "x1")];
-  const formed = strategyFor(list({ Builder: [ref("claude", "c1")], Reviewer: [ref("codex", "x1")] }), models, { teamShape: true });
+  const models = [unscored("claude", "claude-sonnet-2-6"), unscored("codex", "x1")];
+  const formed = strategyFor(list({ Builder: [ref("claude", "claude-sonnet-2-6")], Reviewer: [ref("codex", "x1")] }), models, { teamShape: true });
   assert.ok(formed.projectTeam.every(seat => seat.standard));
   const ok = { claude: { ok: true, reason: null } };
   const before = structuralSnapshot({ roles: ["Builder"], teamProviders: ["claude", "codex"], eligibility: ok, models: [{ adapterId: "claude" }] });
@@ -298,8 +298,8 @@ test("an automatic re-form keeps working with standard seats", async () => {
 });
 
 test("B5 a Builder that neither evidence nor the standard list can fill is reported with its role and the actual reason", () => {
-  const models = [unscored("claude", "c1"), unscored("claude", "c2")];
-  const standard = list({ Builder: [ref("codex", "x-not-accessible")], Reviewer: [ref("claude", "c2")] });
+  const models = [unscored("claude", "claude-sonnet-2-6"), unscored("claude", "claude-sonnet-2-7")];
+  const standard = list({ Builder: [ref("codex", "x-not-accessible")], Reviewer: [ref("claude", "claude-sonnet-2-7")] });
   const strategy = strategyFor(standard, models);
   assert.deepEqual(strategy.projectTeam.map(seat => seat.role), ["Reviewer"]);
   const missing = strategy.unseatedRoles.find(entry => entry.role === "Builder");
@@ -308,18 +308,18 @@ test("B5 a Builder that neither evidence nor the standard list can fill is repor
 });
 
 test("B5 a reviewer that every accessible standard candidate cannot take names the rule they break", () => {
-  const models = [unscored("claude", "c1"), unscored("claude", "c2")];
-  const standard = list({ Builder: [ref("claude", "c1")], Reviewer: [ref("claude", "c2")] });
+  const models = [unscored("claude", "claude-sonnet-2-6"), unscored("claude", "claude-sonnet-2-7")];
+  const standard = list({ Builder: [ref("claude", "claude-sonnet-2-6")], Reviewer: [ref("claude", "claude-sonnet-2-7")] });
   assert.throws(() => strategyFor(standard, models), error => error.code === "reviewer_independence" && error.role === "Reviewer"
     && /No accessible standard candidate exists for Reviewer\./.test(error.message)
-    && /c2 breaks provider independence/.test(error.message));
+    && /claude-sonnet-2-7 breaks provider independence/.test(error.message));
 });
 
 // ---- S6 diagnosis for an absent or empty list, and the actual cause on a standard seat ------------------------------
 
 const builderOnlyProfile = () => ({ fingerprint: "fp-2", roleRequirements: [{ role: "Builder", capabilities: ["instructionFollowing"], reason: "" }] });
 const builderOnlyStrategy = standardTeam => buildProjectStrategy(builderOnlyProfile(),
-  { scoredAll: pool, eligibility, registry: createCapabilityRegistry(), providerCapacity: null, standardTeam }, { choice: "quality", model: { adapterId: "claude", modelId: "c1" } });
+  { scoredAll: pool, eligibility, registry: createCapabilityRegistry(), providerCapacity: null, standardTeam }, { choice: "quality", model: { adapterId: "claude", modelId: "claude-sonnet-2-6" } });
 const UNSEATED = "No model with a capability evaluation for this role is available.";
 
 for (const [name, build] of Object.entries(builders)) {
@@ -350,14 +350,14 @@ test("the project strategy names the role and the reason for an absent list, an 
 for (const [name, build] of Object.entries(builders)) {
   test(`${name}: a standard seat states the actual cause of the fallback`, () => {
     // Evidence cannot seat an independent Reviewer: the only floor-qualified reviewer shares the Builder's provider.
-    const rows = [scored("claude", "c-build", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }),
-      scored("claude", "c-rev", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 70 }), unscored("codex", "x-std")];
+    const rows = [scored("claude", "claude-haiku-2-1", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }),
+      scored("claude", "claude-opus-2-4", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 70 }), unscored("codex", "x-std")];
     const roles = { Builder: { required: ["coding", "agenticExecution"] }, Reviewer: { required: ["reasoning", "coding"] } };
     const reviewer = seatFor(build(rows, list({ Reviewer: [ref("codex", "x-std")] }), roles), "Reviewer");
     assert.equal(reviewer.reason.startsWith("Standard team list 2026.11.14 (2026-11-14T00:00:00.000Z) seats x-std for Reviewer: no evidence model on a provider other than the Builder's clears this role's floor. Provisional"), true, reviewer.reason);
 
     // The evidence Builder's provider is not available.
-    const down = [scored("claude", "c-ev", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }), unscored("codex", "x-b")];
+    const down = [scored("claude", "claude-haiku-2-2", { codingIndex: 70, agenticIndex: 70, intelligenceIndex: 54 }), unscored("codex", "x-b")];
     const builder = seatFor(buildAiTeamOrEfficient(name, down, list({ Builder: [ref("codex", "x-b")] }), { Builder: { required: ["coding", "agenticExecution"] } },
       { claude: { ok: false }, codex: { ok: true } }), "Builder");
     assert.equal(builder.reason.startsWith("Standard team list 2026.11.14 (2026-11-14T00:00:00.000Z) seats x-b for Builder: the evidence model for this role is on a provider that is not available or accessible. Provisional"), true, builder.reason);

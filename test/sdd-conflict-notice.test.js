@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderSetupWizardResult } from "../src/global/clack/setup-wizard.js";
 import { describeSddOperations, formatSddConflictNotice } from "../src/global/global-installer.js";
+import { fakeRegistryEnv } from "./helpers/fake-registry.js";
 
 // Finding 5: an existing SDD file that cannot be installed or updated because of a conflict is kept byte for byte (as
 // before) and is now reported by install, setup, sync and upgrade: the file, that it was kept unmodified, and the two
@@ -24,9 +25,10 @@ test.after(() => {
   for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
 });
 
+// The latest-version query of `upgrade` is answered by the fake registry (test/helpers/fake-registry.js), never the network.
 function kairo(args, homeDir) {
   const run = spawnSync(process.execPath, [harnessBin, ...args], {
-    cwd: packageRoot, encoding: "utf8", env: { ...process.env, HOME: homeDir, HARNESS_HOME: homeDir }
+    cwd: packageRoot, encoding: "utf8", env: { ...process.env, HOME: homeDir, HARNESS_HOME: homeDir, ...fakeRegistryEnv() }
   });
   return { stdout: run.stdout, stderr: run.stderr, exitCode: run.status };
 }

@@ -49,6 +49,11 @@ async function fixture(t, { store = chatgptStore } = {}) {
   const home = join(root, "home"), codexHome = join(root, "codex-home"), bin = join(root, "bin"), claudeConfig = join(root, "claude-config"), dumps = join(root, "dumps");
   await Promise.all([home, codexHome, bin, claudeConfig, dumps].map((dir) => mkdir(dir, { recursive: true })));
   if (store) await writeFile(join(codexHome, "auth.json"), JSON.stringify(store));
+  // Billing (L8): a Codex launch validates its model against Kairo's account catalog (here under the scratch HOME) and kairo continue
+  // resolves the session model from the Claude settings of the scratch Claude config dir.
+  await mkdir(join(home, ".harness"), { recursive: true });
+  await writeFile(join(home, ".harness", "codex-models-last-good.json"), JSON.stringify({ savedAt: Date.now(), models: [{ id: "gpt-6.2-sol", isDefault: true, hidden: false }] }));
+  await writeFile(join(claudeConfig, "settings.json"), JSON.stringify({ model: "sonnet" }));
   // The dump path is baked into the script: the launch environment is the only thing the child may use.
   const script = (name) => `#!/bin/sh\n${name === "pi" ? 'if [ "$1" = "--help" ]; then echo "--mode --no-session"; exit 0; fi\n' : ""}${JSON.stringify(process.execPath)} -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.env))' ${JSON.stringify(join(dumps, `${name}.json`))}\necho '{"type":"result","result":"ok"}'\n`;
   for (const name of Object.values(BINARY)) { await writeFile(join(bin, name), script(name)); await chmod(join(bin, name), 0o755); }
@@ -111,7 +116,7 @@ function assertProviderEnvShape(env, provider, f) {
 for (const provider of Object.keys(BINARY)) {
   test(`team exec ${provider}: billing keys never reach the child (the opencode key included), login variables do, nothing leaks`, async (t) => {
     const f = await fixture(t);
-    assert.equal(await runTeamExecCli({ provider, model: "model-x", cwd: f.root }, f.deps), 0, f.errors.join(""));
+    assert.equal(await runTeamExecCli({ provider, model: provider === "claude" ? "claude-sonnet-5-5" : "model-x", cwd: f.root }, f.deps), 0, f.errors.join(""));
     assertProviderEnvShape(await readDump(f, provider), provider, f);
     await assertNoCanary(f);
   });
@@ -198,7 +203,7 @@ test("superviseChild refuses an extra environment that names a billing variable:
 for (const [id, adapter] of Object.entries({ cursor, opencode, gemini, pi, claude, codex })) {
   test(`${id} adapter buildLaunch honors the supplied env through the policy`, async (t) => {
     const f = await fixture(t);
-    const launch = adapter.buildLaunch({ task: "t", cwd: f.root, model: "m", env: f.env });
+    const launch = adapter.buildLaunch({ task: "t", cwd: f.root, model: id === "claude" ? "claude-sonnet-5-5" : id === "codex" ? "gpt-6.2-sol" : "m", env: f.env });
     assertProviderEnvShape(launch.env, id, f);
     assert.equal(f.env.OPENAI_API_KEY, canaryValue("OPENAI_API_KEY"), "the caller's env object must not be mutated");
   });
@@ -244,7 +249,8 @@ import { startRun } from ${JSON.stringify(MODULE("src/global/runtime/run-manager
 import { resolveExecutionAdapter } from ${JSON.stringify(MODULE("src/global/runtime/execution-adapters/index.js"))};
 const [agentId, homeDir, cwd] = process.argv.slice(1);
 const adapter = { ...resolveExecutionAdapter(agentId), preflight: async () => ({ ok: true }) };
-const { completion } = await startRun({ homeDir, agentId, task: "t", cwd, cliVersion: "0.0.0", resolveAdapterImpl: () => adapter });
+// Claude needs an explicit included model: billing (slice 1) refuses a launch that would inherit the host default.
+const { completion } = await startRun({ homeDir, agentId, task: "t", cwd, ...(agentId === "claude" ? { model: "claude-sonnet-5-5" } : {}), cliVersion: "0.0.0", resolveAdapterImpl: () => adapter });
 const final = await completion;
 process.stdout.write(JSON.stringify({ state: final.state, exitCode: final.exitCode }));
 `;

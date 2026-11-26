@@ -1,10 +1,75 @@
-import { homedir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { accessSync, constants as fsConstants, realpathSync, statSync } from "node:fs";
+import { homedir, tmpdir, userInfo } from "node:os";
+import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const HARNESS_DIR_NAME = ".harness";
 
 export function resolveHomeDir(env = process.env) {
-  return env.HARNESS_HOME ?? homedir();
+  const home = env.HARNESS_HOME ?? homedir();
+  assertIsolatedHome(home);
+  return home;
+}
+
+// Test isolation guard (fail closed). It is active only in a test context: the flag that test/helpers/test-isolation-preload.mjs
+// sets, or the marker node:test gives its child processes. Outside a test context every helper below returns at its first line,
+// so production behavior does not change.
+export const TEST_ISOLATION_FLAG = "KAIRO_TEST_ISOLATION";
+const NATIVE_FETCH_KEY = Symbol.for("kairo.testIsolation.nativeFetch");
+const fetchAtLoad = globalThis.fetch;
+
+export function testIsolationActive(env = process.env) {
+  return env[TEST_ISOLATION_FLAG] === "1" || Boolean(env.NODE_TEST_CONTEXT);
+}
+
+function testIsolationError(message) {
+  return Object.assign(new Error(`test isolation: ${message}`), { name: "TestIsolationError", code: "KAIRO_TEST_ISOLATION" });
+}
+
+const canonicalPath = (path) => { try { return realpathSync(path); } catch { return resolve(path); } };
+const isWithin = (root, path) => {
+  const rel = relative(root, path);
+  return rel === "" || (rel.split(sep)[0] !== ".." && !isAbsolute(rel));
+};
+
+/** Under test, throws when `home` lies inside the account's real home directory (read from the user database, not $HOME). */
+export function assertIsolatedHome(home) {
+  if (!testIsolationActive()) return;
+  let realHome = null;
+  try { realHome = userInfo().homedir || null; } catch { /* no user database entry: nothing to protect against */ }
+  if (realHome && isWithin(canonicalPath(realHome), canonicalPath(home))) {
+    throw testIsolationError(`refusing to resolve the home ${home}: it is inside the real user home ${realHome}`);
+  }
+}
+
+function findOnPath(command, pathValue) {
+  for (const dir of String(pathValue ?? "").split(delimiter).filter(Boolean)) {
+    const candidate = join(dir, command);
+    try { if (statSync(candidate).isFile()) { accessSync(candidate, fsConstants.X_OK); return candidate; } } catch { /* next entry */ }
+  }
+  return null;
+}
+
+/**
+ * Under test, returns the refusal error for spawning `command` from PATH when it resolves to a binary outside the test scratch
+ * (the isolation root or TMPDIR), that is a real installed tool. A test's own fake binary under its scratch stays allowed, and a
+ * command that is not on PATH at all is left to fail as it would anyway. Returns null when the spawn may proceed.
+ */
+export function realToolRefusal(command, env = process.env) {
+  if (!testIsolationActive()) return null;
+  const found = findOnPath(command, env.PATH);
+  if (!found) return null;
+  const resolved = canonicalPath(found);
+  const fakeRoots = [env.KAIRO_TEST_ISOLATION_ROOT, tmpdir()].filter(Boolean).map(canonicalPath);
+  if (fakeRoots.some(root => isWithin(root, resolved))) return null;
+  return testIsolationError(`refusing to spawn the real ${command} binary (${resolved}) under test; put a fake ${command} under the test scratch directory first on PATH`);
+}
+
+/** Under test, throws before the default fetch reaches the network; a fetch a test installed in its place stays allowed. */
+export function assertNetworkAllowed(url) {
+  if (!testIsolationActive()) return;
+  if (globalThis.fetch === (globalThis[NATIVE_FETCH_KEY] ?? fetchAtLoad)) {
+    throw testIsolationError(`refusing a network fetch of ${url} under test; inject a fetch replacement instead`);
+  }
 }
 
 export function harnessHomePaths(homeDir) {

@@ -85,7 +85,7 @@ async function claudeRoute(t, path) {
   const now = Date.now();
   const model = (modelId, cost, intelligenceIndex) => ({ adapterId: 'claude', modelId, accessMode: 'automatic', intelligenceIndex,
     codingIndex: 95, priceInputPerMTok: cost, priceOutputPerMTok: cost, utility: 1 });
-  const top = model('claude-opus-x', 10, 60), cheap = model('claude-sonnet-x', 1, 50);
+  const top = model('claude-opus-1-4', 10, 60), cheap = model('claude-sonnet-1-3', 1, 50);
   const assigned = { adapterId: 'codex', modelId: 'gpt-x', accessMode: 'automatic', intelligenceIndex: 50, codingIndex: 95, priceInputPerMTok: 1, priceOutputPerMTok: 1, utility: 0 };
   const models = [assigned, top, cheap];
   const strategy = { ...f.strategy, roleCapabilities: { Builder: { required: ['coding'], optional: [] } },
@@ -113,7 +113,7 @@ for (const path of ['service', 'cache']) {
   test(`${path} Claude-labelled windows count recorded recent burn for Builder`, async t => {
     const r = await claudeRoute(t, path);
     assert.equal(r.decision, 'ROUTED', JSON.stringify(r));
-    assert.equal(r.model.modelId, 'claude-sonnet-x');
+    assert.equal(r.model.modelId, 'claude-sonnet-1-3');
   });
   // S21: the migrated Architect leads the design cell, so it keeps its strongest non-frontier band model, never Astra.
   test(`${path} Architect keeps its non-frontier band model, which is not the cheapest`, async t => {

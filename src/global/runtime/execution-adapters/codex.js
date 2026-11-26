@@ -7,6 +7,7 @@ import { buildCodexWriteProfile, verifyCodexWriteSandbox } from "../codex-write-
 import { prepareCodexTrust } from "./codex-trust.js";
 import { assertCodexSubscriptionSession } from "./subscription-env.js";
 import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
+import { codexLaunchBilling } from "../../intelligence/effective-model.js";
 
 const EXECUTABLE = "codex";
 
@@ -37,7 +38,11 @@ function buildCodexReadOnlyArgs() {
   return ["--sandbox", "read-only", "--ignore-user-config"];
 }
 
-function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false, requireSubscriptionSession = false, env: launchEnv }) {
+/**
+ * `catalogAdmittedModel`: set only by team exec, to the exact model its executability check has just verified against the account
+ * catalog (routing cache rows or the live model/list); the launch then skips the second listing read for that same model only.
+ */
+function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false, requireSubscriptionSession = false, env: launchEnv, catalogAdmittedModel = null }) {
   let strictArgs;
   if (requireVerifiedWriteContainment) {
     if (normalizePermissions(permissions).some((p) => ["force", "yolo", "read-only"].includes(p))) {
@@ -52,6 +57,14 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
   }
   const readOnly = isReadOnlyPermissions(permissions);
   if (readOnly) assertReadOnlyExclusive(permissions);
+  // Billing (correction batch L8): the effective Codex model (explicit, else the Codex config model unless the launch ignores the user
+  // config, else the account catalog default) is validated against the account catalog and passed explicitly. An unresolvable, hidden or
+  // unlisted model refuses the launch below, after the trust decision is read (a broken config keeps its trust refusal) and before any
+  // launch shape is returned, so nothing can be spawned.
+  const admitted = typeof model === "string" && model.trim() !== "" && catalogAdmittedModel === model;
+  const billing = admitted ? { model, gate: null }
+    : codexLaunchBilling({ model, env: launchEnv ?? process.env, cwd, ignoreUserConfig: strictArgs !== undefined || readOnly });
+  model = billing.model;
   const args = [
     "exec",
     "--json",
@@ -85,6 +98,7 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
     launchCwd = trust.cwd;
     effectiveEnv = trust.env;
   }
+  if (billing.gate) throw new Error(`Launch refused: ${billing.gate.message} Nothing was launched.`);
 
   return {
     command: EXECUTABLE,

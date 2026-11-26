@@ -143,7 +143,7 @@ test("the CLI threads the limit options into the plan, the request binding and t
 
 // ---- executor: grants must match a bound plan exactly, before any call ----
 const model = { adapterId: "codex", modelId: "offline" };
-const other = { adapterId: "claude", modelId: "offline-claude" };
+const other = { adapterId: "claude", modelId: "claude-sonnet-1-9" };
 const boundPlan = (extra = {}) => ({
   roles: [{ role: "Explorer", probes: ["explorer.find-symbol-v1"], stage1: [model], stage2: [] }],
   limits: { maxCalls: { value: 1 }, absoluteTimeoutMs: { value: 1000 }, maxOutputBytes: { value: 1000 } }, ...extra

@@ -58,10 +58,10 @@ export function proposalWorld({ strategy = structuredClone(ACTIVE_TEAM), eligibi
   };
   const scoredAll = scoreAvailableModels([
     { adapterId: "codex", models: [{ id: "codex-model" }] },
-    { adapterId: "claude", models: [{ id: "claude-model" }] }
+    { adapterId: "claude", models: [{ id: "claude-opus-3-5" }] }
   ], [
     { slug: "codex-model", name: "Codex Model", intelligenceIndex: 90, codingIndex: 40, mathIndex: null },
-    { slug: "claude-model", name: "Claude Model", intelligenceIndex: 40, codingIndex: 90, mathIndex: null }
+    { slug: "claude-opus-3-5", name: "Claude Model", intelligenceIndex: 40, codingIndex: 90, mathIndex: null }
   ]).map((model) => ({ ...model, accessMode: "automatic" }));
 
   const createService = (overrides = {}) => {

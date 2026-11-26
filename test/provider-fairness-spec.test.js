@@ -77,7 +77,7 @@ test("S23 today: quota changes and an unavailable provider are honored only by r
 
 test("S23 today: balancing never sacrifices a demanding floor (a weak high-quota provider gets no Reviewer)", () => {
   // L126: three qualified codex rows, so the hard cap of two roles per model leaves room for all five seats the weak provider cannot take.
-  const weak = [...fairRows().slice(0, 2), fairRow("codex", "cheap-c", 50, .01), { ...fairRow("claude", "weak", 54, 10), gpqa: null, hle: null }];
+  const weak = [...fairRows().slice(0, 2), fairRow("codex", "cheap-c", 50, .01), { ...fairRow("claude", "claude-haiku-6-4", 54, 10), gpqa: null, hle: null }];
   const built = team(weak, quota(20, 90));
   assert.equal(providerOf(built, "Reviewer"), null);
   for (const role of ["Architect", "Debugger (fix)"]) assert.equal(providerOf(built, role), "codex");

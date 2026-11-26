@@ -188,7 +188,7 @@ test("executePlan rejects a missing confirmationTarget outright — no free-form
 function fakeCandidates() {
   const aa = [
     { slug: "codex-model", name: "Codex Model", intelligenceIndex: 90, codingIndex: 40, mathIndex: null },
-    { slug: "claude-model", name: "Claude Model", intelligenceIndex: 40, codingIndex: 90, mathIndex: null }
+    { slug: "claude-opus-3-5", name: "Claude Model", intelligenceIndex: 40, codingIndex: 90, mathIndex: null }
   ];
   return { aa };
 }
@@ -199,7 +199,7 @@ async function realScoredCandidates() {
   const { aa } = fakeCandidates();
   const scoredAll = scoreAvailableModels([
     { adapterId: "codex", models: [{ id: "codex-model" }] },
-    { adapterId: "claude", models: [{ id: "claude-model" }] }
+    { adapterId: "claude", models: [{ id: "claude-opus-3-5" }] }
   ], aa);
   return { scoredAll, eligibility: { codex: { ok: true }, claude: { ok: true } }, registry: createCapabilityRegistry(), providerCapacity: null };
 }
@@ -285,7 +285,7 @@ test("REGRESSION (superseded for UNVERIFIED by T20): preflightProject recommends
   const codex = candidates.scoredAll.find((model) => model.adapterId === "codex");
   const claude = {
     ...candidates.scoredAll.find((model) => model.adapterId === "claude"),
-    candidateKey: "claude::claude-model", entitlement: ENTITLEMENT.UNVERIFIED,
+    candidateKey: "claude::claude-opus-3-5", entitlement: ENTITLEMENT.UNVERIFIED,
     entitlementReason: "Access has not been verified"
   };
   const service = createConversationService({
@@ -295,7 +295,7 @@ test("REGRESSION (superseded for UNVERIFIED by T20): preflightProject recommends
   service.snapshot = async () => ({
     modelIntelligence: {
       ...candidates, scoredAll: [codex], manualSelectionScoredPool: [codex, claude],
-      unscoredModels: [], claudeEntitlement: { "claude-model": { status: ENTITLEMENT.UNVERIFIED } }
+      unscoredModels: [], claudeEntitlement: { "claude-opus-3-5": { status: ENTITLEMENT.UNVERIFIED } }
     }
   });
 
@@ -312,12 +312,12 @@ test("preflightProject lists an unscored UNVERIFIED model as a manual candidate 
     resolveRoot: async () => "/repo", homeDir: "/home/test",
     computeProjectProfile: async () => ({ fingerprint: "fp-1", roleRequirements: [] })
   });
-  const both = { adapterId: "claude", modelId: "both", displayName: "Both", candidateKey: "claude::both", entitlement: ENTITLEMENT.UNVERIFIED };
+  const both = { adapterId: "claude", modelId: "claude-sonnet-3-6", displayName: "Both", candidateKey: "claude::claude-sonnet-3-6", entitlement: ENTITLEMENT.UNVERIFIED };
   service.snapshot = async () => ({
     modelIntelligence: { ...candidates, unscoredModels: [], analystUnscoredModels: [both], claudeEntitlement: {} }
   });
   const result = await service.preflightProject({ cwd: "/repo" });
-  const row = result.analystCatalog.models.find((model) => model.modelId === "both");
+  const row = result.analystCatalog.models.find((model) => model.modelId === "claude-sonnet-3-6");
   assert.equal(row?.accessVerified, false);
   assert.equal(row?.selectable, true);
   assert.equal(row?.rank, null);
@@ -546,7 +546,7 @@ test("runBootstrapAnalysis keeps a Claude analyst on the plain askProvider path 
       copiedFiles: [], excludedPrivatePaths: [], cleanup: async () => {}
     }),
     verifyClaudeSubscriptionAuth: async () => ({ mode: "subscription", subscriptionType: "pro" }),
-    readClaudeModels: () => ({ status: "documented", source: "test", models: [{ id: "claude-model", displayName: "Claude Model" }], error: null }),
+    readClaudeModels: () => ({ status: "documented", source: "test", models: [{ id: "claude-opus-3-5", displayName: "Claude Model" }], error: null }),
     askProvider: async (args) => {
       askProviderCalled = true;
       assert.equal(args.provider, "claude");
@@ -557,7 +557,7 @@ test("runBootstrapAnalysis keeps a Claude analyst on the plain askProvider path 
   });
   const profile = { projectName: "repo", stack: [], architecture: {}, quality: {}, hotspots: [], workflowCapabilities: [], risks: [], fingerprint: "fp-1", roleRequirements: [] };
   const candidates = await realScoredCandidates();
-  const analyst = { choice: "quality", model: { adapterId: "claude", modelId: "claude-model" } };
+  const analyst = { choice: "quality", model: { adapterId: "claude", modelId: "claude-opus-3-5" } };
   await service.runBootstrapAnalysis({ cwd: "/repo", profile, candidates, analyst });
   assert.equal(askProviderCalled, true);
   assert.equal(sandboxCalled, false);
@@ -775,11 +775,11 @@ async function realTeamEditCandidates() {
   const { createCapabilityRegistry } = await import("../src/global/intelligence/model-capability-registry.js");
   const scoredAll = scoreAvailableModels([
     { adapterId: "codex", models: [{ id: "codex-model" }] },
-    { adapterId: "claude", models: [{ id: "claude-model" }] },
+    { adapterId: "claude", models: [{ id: "claude-opus-3-5" }] },
     { adapterId: "cursor", models: [{ id: "cursor-model" }] }
   ], [
     { slug: "codex-model", name: "Codex Model", intelligenceIndex: 90, codingIndex: 40, mathIndex: null },
-    { slug: "claude-model", name: "Claude Model", intelligenceIndex: 40, codingIndex: 90, mathIndex: null },
+    { slug: "claude-opus-3-5", name: "Claude Model", intelligenceIndex: 40, codingIndex: 90, mathIndex: null },
     { slug: "cursor-model", name: "Cursor Model", intelligenceIndex: 70, codingIndex: 70, mathIndex: null }
   ]);
   return { scoredAll, eligibility: { codex: { ok: true }, claude: { ok: true }, cursor: { ok: true } }, registry: createCapabilityRegistry(), providerCapacity: null, unscoredModels: [] };
@@ -811,7 +811,7 @@ test("setProjectTeamAssignment persists a real override that survives a store ro
     writeProjectStrategy: async (homeDir, projectRoot, strategy) => { stored = strategy; return strategy; }
   });
   service.snapshot = async () => ({ modelIntelligence: await realTeamEditCandidates() });
-  const updated = await service.setProjectTeamAssignment({ cwd: "/repo", role: "Explorer", candidateKey: "claude::claude-model" });
+  const updated = await service.setProjectTeamAssignment({ cwd: "/repo", role: "Explorer", candidateKey: "claude::claude-opus-3-5" });
   const entry = updated.projectTeam.find((e) => e.role === "Explorer");
   assert.equal(entry.model.adapterId, "claude");
   assert.equal(entry.assignmentSource, "override");
@@ -841,7 +841,7 @@ test("setProjectTeamAssignment refuses to edit an ACTIVE or STALE project strate
   });
   service.snapshot = async () => ({ modelIntelligence: await realTeamEditCandidates() });
   await assert.rejects(
-    () => service.setProjectTeamAssignment({ cwd: "/repo", role: "Explorer", candidateKey: "claude::claude-model" }),
+    () => service.setProjectTeamAssignment({ cwd: "/repo", role: "Explorer", candidateKey: "claude::claude-opus-3-5" }),
     /ACTIVE/
   );
 });
@@ -855,7 +855,7 @@ test("setProjectTeamAssignment choosing the real recommended candidateKey again 
     writeProjectStrategy: async (homeDir, projectRoot, strategy) => { stored = strategy; return strategy; }
   });
   service.snapshot = async () => ({ modelIntelligence: await realTeamEditCandidates() });
-  await service.setProjectTeamAssignment({ cwd: "/repo", role: "Explorer", candidateKey: "claude::claude-model" });
+  await service.setProjectTeamAssignment({ cwd: "/repo", role: "Explorer", candidateKey: "claude::claude-opus-3-5" });
   const restored = await service.setProjectTeamAssignment({ cwd: "/repo", role: "Explorer", candidateKey: "codex::codex-model" });
   const entry = restored.projectTeam.find((e) => e.role === "Explorer");
   assert.equal(entry.assignmentSource, "recommended");
@@ -1168,7 +1168,7 @@ test("REGRESSION: snapshot's real unscoredModels — the exact list /models --ev
     // No real entitlement cache at all — the exact real-world default,
     // per resolveClaudeEntitlements — resolves to UNVERIFIED.
     readClaudeEntitlementCache: async () => null,
-    readClaudeModels: () => ({ status: "documented", models: [{ id: "claude-unscored-model", displayName: "Claude Unscored Model" }] }),
+    readClaudeModels: () => ({ status: "documented", models: [{ id: "claude-haiku-3-6", displayName: "Claude Unscored Model" }] }),
     readOpenCodeModels: async () => ({ status: "measured", models: [] }),
     readCursorModels: async () => ({ status: "measured", models: [] }),
     readArtificialAnalysisModels: async () => ({ status: "live", source: "artificial-analysis api v2 (data/llms/models)", age: "<1h", models: [] }),
@@ -1178,7 +1178,7 @@ test("REGRESSION: snapshot's real unscoredModels — the exact list /models --ev
 
   const snapshot = await service.snapshot({ cwd: "/repo" });
   assert.ok(
-    !snapshot.modelIntelligence.unscoredModels.some((m) => m.modelId === "claude-unscored-model"),
+    !snapshot.modelIntelligence.unscoredModels.some((m) => m.modelId === "claude-haiku-3-6"),
     "an UNVERIFIED unscored Claude model must never appear in /models --evidence's UNSCORED list — 'unavailable' means absent, never visible with a warning"
   );
 });
@@ -1873,7 +1873,7 @@ test("REGRESSION: a real /models --verify-access result reaches the very next sn
     readClaudeEntitlementCache: async () => diskDoc,
     writeClaudeEntitlementCache: async (_homeDir, doc) => { diskDoc = doc; },
     readCodexModels: async () => ({ status: "measured", models: [] }),
-    readClaudeModels: () => ({ status: "documented", models: [{ id: "claude-newly-allowed" }] }),
+    readClaudeModels: () => ({ status: "documented", models: [{ id: "claude-sonnet-3-7" }] }),
     readOpenCodeModels: async () => ({ status: "measured", models: [] }),
     readCursorModels: async () => ({ status: "measured", models: [] }),
     probeClaudeModelEntitlements: async ({ modelIds }) => modelIds.map((modelId) => ({
@@ -1886,7 +1886,7 @@ test("REGRESSION: a real /models --verify-access result reaches the very next sn
 
   // First snapshot populates the in-memory cache with "nothing verified yet".
   const before = await service.snapshot({ cwd: "/repo" });
-  assert.equal(before.modelIntelligence.claudeEntitlement["claude-newly-allowed"].status, ENTITLEMENT.UNVERIFIED);
+  assert.equal(before.modelIntelligence.claudeEntitlement["claude-sonnet-3-7"].status, ENTITLEMENT.UNVERIFIED);
 
   // A real verify-access sweep persists ALLOWED for this model.
   await service.verifyClaudeEntitlements({ cwd: "/repo", refresh: false });
@@ -1894,7 +1894,7 @@ test("REGRESSION: a real /models --verify-access result reaches the very next sn
   // The very next snapshot, same session, must see it — never the stale
   // in-memory read from before verification.
   const after = await service.snapshot({ cwd: "/repo" });
-  assert.equal(after.modelIntelligence.claudeEntitlement["claude-newly-allowed"].status, ENTITLEMENT.ALLOWED);
+  assert.equal(after.modelIntelligence.claudeEntitlement["claude-sonnet-3-7"].status, ENTITLEMENT.ALLOWED);
 });
 
 test("verifyClaudeEntitlements without refresh only probes unverified or TTL-expired ids", async () => {
@@ -1909,10 +1909,10 @@ test("verifyClaudeEntitlements without refresh only probes unverified or TTL-exp
     readClaudeModels: () => ({
       status: "documented",
       models: [
-        { id: "claude-allowed-fresh" },
-        { id: "claude-expired" },
-        { id: "claude-never-probed" },
-        { id: "claude-denied-fresh" }
+        { id: "claude-haiku-3-2" },
+        { id: "claude-haiku-3-4" },
+        { id: "claude-haiku-3-5" },
+        { id: "claude-haiku-3-3" }
       ]
     }),
     verifyClaudeSubscriptionAuth: async () => ({ mode: "subscription", subscriptionType: "pro" }),
@@ -1920,9 +1920,9 @@ test("verifyClaudeEntitlements without refresh only probes unverified or TTL-exp
       subscriptionType: "pro",
       fetchedAt: freshProbedAt,
       models: {
-        "claude-allowed-fresh": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: freshProbedAt },
-        "claude-expired": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: expiredProbedAt },
-        "claude-denied-fresh": { status: ENTITLEMENT.DENIED, reason: "credits_required", probedAt: freshProbedAt }
+        "claude-haiku-3-2": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: freshProbedAt },
+        "claude-haiku-3-4": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: expiredProbedAt },
+        "claude-haiku-3-3": { status: ENTITLEMENT.DENIED, reason: "credits_required", probedAt: freshProbedAt }
       }
     }),
     probeClaudeModelEntitlements: async ({ modelIds }) => {
@@ -1938,14 +1938,14 @@ test("verifyClaudeEntitlements without refresh only probes unverified or TTL-exp
   });
 
   const summary = await service.verifyClaudeEntitlements({ cwd: "/repo", refresh: false });
-  assert.deepEqual(probed.sort(), ["claude-expired", "claude-never-probed"]);
+  assert.deepEqual(probed.sort(), ["claude-haiku-3-4", "claude-haiku-3-5"]);
   assert.equal(summary.probed.length, 2);
   assert.equal(probed.length, 2, "fresh allowed/denied must not be re-probed without --refresh");
 });
 
 test("verifyClaudeEntitlements with refresh probes all catalog ids in batches of at most maxProbes=12 (S7)", async () => {
   const probed = [];
-  const catalog = Array.from({ length: 15 }, (_, i) => ({ id: `claude-model-${i}` }));
+  const catalog = Array.from({ length: 15 }, (_, i) => ({ id: `claude-haiku-${Math.floor(i / 10) + 1}-${i % 10}` }));
   const service = createConversationService({
     resolveRoot: async () => "/repo",
     homeDir: "/home/kal-el",
@@ -2038,9 +2038,9 @@ test("preflightProject surfaces the unverified Claude notice when live entitleme
     modelIntelligence: {
       ...(await realScoredCandidates()),
       claudeEntitlement: {
-        "claude-a": { status: ENTITLEMENT.UNVERIFIED, reason: null },
-        "claude-b": { status: ENTITLEMENT.ALLOWED, reason: null },
-        "claude-c": { status: ENTITLEMENT.UNVERIFIED, reason: null }
+        "claude-haiku-3-1": { status: ENTITLEMENT.UNVERIFIED, reason: null },
+        "claude-opus-3-2": { status: ENTITLEMENT.ALLOWED, reason: null },
+        "claude-sonnet-3-3": { status: ENTITLEMENT.UNVERIFIED, reason: null }
       }
     }
   });
@@ -2085,8 +2085,8 @@ test("verifyAnalystAccess probes exactly the chosen Claude model on demand and p
       return modelIds.map((modelId) => ({ modelId, status: ENTITLEMENT.ALLOWED, reason: null, probedAt: new Date().toISOString() }));
     }
   });
-  const result = await service.verifyAnalystAccess({ cwd: "/repo", model: { adapterId: "claude", modelId: "claude-x" } });
-  assert.deepEqual(probed, [{ modelIds: ["claude-x"], maxProbes: 1 }]);
+  const result = await service.verifyAnalystAccess({ cwd: "/repo", model: { adapterId: "claude", modelId: "claude-sonnet-3-9" } });
+  assert.deepEqual(probed, [{ modelIds: ["claude-sonnet-3-9"], maxProbes: 1 }]);
   assert.equal(result.status, ENTITLEMENT.ALLOWED);
   assert.equal(writes.claude.length, 1, "a real result is persisted so the next preflight sees it");
 });
@@ -2097,7 +2097,7 @@ test("verifyAnalystAccess reports UNVERIFIED with the real reason and persists n
       modelId, status: ENTITLEMENT.UNVERIFIED, reason: "claude entitlement probe timed out after 30000ms", probedAt: new Date().toISOString()
     }))
   });
-  const result = await service.verifyAnalystAccess({ cwd: "/repo", model: { adapterId: "claude", modelId: "claude-x" } });
+  const result = await service.verifyAnalystAccess({ cwd: "/repo", model: { adapterId: "claude", modelId: "claude-sonnet-3-9" } });
   assert.equal(result.status, ENTITLEMENT.UNVERIFIED);
   assert.match(result.reason, /timed out/);
   assert.equal(writes.claude.length, 0);
@@ -2105,7 +2105,7 @@ test("verifyAnalystAccess reports UNVERIFIED with the real reason and persists n
 
 test("verifyAnalystAccess turns a thrown probe into UNVERIFIED (never allowed) and a DENIED result stays denied", async () => {
   const thrown = accessService({ probeClaudeModelEntitlements: async () => { throw new Error("spawn EACCES"); } });
-  const a = await thrown.service.verifyAnalystAccess({ cwd: "/repo", model: { adapterId: "claude", modelId: "m" } });
+  const a = await thrown.service.verifyAnalystAccess({ cwd: "/repo", model: { adapterId: "claude", modelId: "claude-sonnet-3-8" } });
   assert.equal(a.status, ENTITLEMENT.UNVERIFIED);
   assert.match(a.reason, /EACCES/);
   const denied = accessService({
@@ -2113,7 +2113,7 @@ test("verifyAnalystAccess turns a thrown probe into UNVERIFIED (never allowed) a
       modelId, status: ENTITLEMENT.DENIED, reason: "credits_required", probedAt: new Date().toISOString()
     }))
   });
-  const b = await denied.service.verifyAnalystAccess({ cwd: "/repo", model: { adapterId: "claude", modelId: "m" } });
+  const b = await denied.service.verifyAnalystAccess({ cwd: "/repo", model: { adapterId: "claude", modelId: "claude-sonnet-3-8" } });
   assert.equal(b.status, ENTITLEMENT.DENIED);
   assert.equal(b.reason, "credits_required");
 });

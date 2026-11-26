@@ -18,7 +18,19 @@ import {
 import { startRun } from "../src/global/runtime/run-manager.js";
 import { createConversationService } from "../src/global/team/service.js";
 import { seedClaudeAccess } from "./helpers/claude-access.js";
+import { billingWorld } from "./helpers/billing-world.js";
 
+// Billing (L8): every Codex launch passes its validated model explicitly. This file's launches read a scratch Kairo home whose account
+// catalog lists the models they use, and an empty Codex home (no config model), so a model-less launch runs the catalog default.
+const billing = billingWorld();
+const savedEnv = { HARNESS_HOME: process.env.HARNESS_HOME, CODEX_HOME: process.env.CODEX_HOME };
+process.env.HARNESS_HOME = billing.home;
+process.env.CODEX_HOME = join(billing.home, ".codex");
+test.after(() => {
+  for (const [key, value] of Object.entries(savedEnv)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  billing.cleanup();
+});
+const CODEX_DEFAULT = ["--model", "gpt-6.2-sol"];
 const TASK = "Analyze the repo";
 const WRITE_FLAGS = [
   "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions",
@@ -33,20 +45,20 @@ async function tempRoot() {
 // ---- argv builders -------------------------------------------------------
 
 test("standard argv is byte-identical to before for claude and codex", () => {
-  const c = claude.buildLaunch({ task: TASK, cwd: "/repo", model: "m", permissions: [] });
+  const c = claude.buildLaunch({ task: TASK, cwd: "/repo", model: "claude-sonnet-5-5", permissions: [] });
   assert.equal(c.command, "claude");
-  assert.deepEqual(c.args, ["--model", "m", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--permission-prompts", "none", TASK]);
+  assert.deepEqual(c.args, ["--model", "claude-sonnet-5-5", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--permission-prompts", "none", TASK]);
   const x = codex.buildLaunch({ task: TASK, cwd: "/repo", permissions: [] });
   assert.equal(x.command, "codex");
-  assert.deepEqual(x.args, ["exec", "--json", "--approve-for-me", TASK]);
+  assert.deepEqual(x.args, [...CODEX_DEFAULT, "exec", "--json", "--approve-for-me", TASK]);
   const y = codex.buildLaunch({ task: TASK, cwd: "/repo", permissions: ["yolo"] });
-  assert.deepEqual(y.args, ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", TASK]);
+  assert.deepEqual(y.args, [...CODEX_DEFAULT, "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", TASK]);
 });
 
 test("codex read-only argv: --sandbox read-only, no approve-for-me, no dangerous flag, ignores user config", () => {
-  const launch = codex.buildLaunch({ task: TASK, cwd: "/repo", model: "gpt-x", permissions: ["read-only"] });
+  const launch = codex.buildLaunch({ task: TASK, cwd: "/repo", model: "gpt-6.1-terra", permissions: ["read-only"] });
   assert.equal(launch.command, "codex");
-  assert.deepEqual(launch.args, ["--model", "gpt-x", "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", TASK]);
+  assert.deepEqual(launch.args, ["--model", "gpt-6.1-terra", "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", TASK]);
   for (const flag of WRITE_FLAGS) assert.equal(launch.args.includes(flag), false, flag);
 });
 
@@ -72,14 +84,14 @@ test("claude read-only argv: restricted, read-only allow-list, write tools denie
 
 test("read-only cannot be combined with unsafe permissions in either builder", () => {
   for (const perms of [["read-only", "yolo"], ["read-only", "force"]]) {
-    assert.throws(() => claude.buildLaunch({ task: TASK, cwd: "/repo", permissions: perms }), { code: "read_only_incompatible" });
+    assert.throws(() => claude.buildLaunch({ task: TASK, cwd: "/repo", model: "haiku", permissions: perms }), { code: "read_only_incompatible" });
     assert.throws(() => codex.buildLaunch({ task: TASK, cwd: "/repo", permissions: perms }), { code: "read_only_incompatible" });
   }
 });
 
 test("claude read-only launch fails closed when the root cannot be resolved", () => {
   assert.throws(
-    () => claude.buildLaunch({ task: TASK, cwd: "/definitely/not/here", permissions: ["read-only"] }),
+    () => claude.buildLaunch({ task: TASK, cwd: "/definitely/not/here", model: "haiku", permissions: ["read-only"] }),
     { code: "isolation_unavailable" }
   );
 });
@@ -102,7 +114,7 @@ test("a symlinked root is resolved to its real path in the profile", async () =>
   const root = await tempRoot();
   const link = `${root}-link`;
   await symlink(root, link);
-  const launch = claude.buildLaunch({ task: TASK, cwd: link, permissions: ["read-only"] });
+  const launch = claude.buildLaunch({ task: TASK, cwd: link, model: "haiku", permissions: ["read-only"] });
   assert.equal(launch.args[1], buildReadOnlyWriteProfile(root));
   await rm(link, { force: true });
   await rm(root, { recursive: true, force: true });
@@ -235,7 +247,9 @@ test("cursor read-only stays unsupported at the adapter level too", () => {
 
 // ---- end to end: real service + real run-manager + fake spawn -------------
 
-const MODEL = (adapterId) => ({ candidateKey: `${adapterId}::m-1`, adapterId, modelId: "m-1", displayName: "M1", accessMode: "automatic" });
+// Claude uses an included line: billing (slice 1) refuses an unrecognized Claude line before any launch.
+const MODEL_ID = (adapterId) => adapterId === "claude" ? "claude-sonnet-1-1" : "gpt-6.1-terra";
+const MODEL = (adapterId) => ({ candidateKey: `${adapterId}::${MODEL_ID(adapterId)}`, adapterId, modelId: MODEL_ID(adapterId), displayName: "M1", accessMode: "automatic" });
 const strategyFor = (model) => ({
   schema: "kairo.project-strategy/v1", status: "active", profileFingerprint: "fp-1", activeRoles: ["Builder"],
   projectTeam: [{
@@ -320,7 +334,7 @@ test("e2e claude read-only: exact wrapped launch, containment args, no write fla
   const std = await e2e("claude");
   await std.service.executePlan({ cwd: std.root, taskId: "t", confirmationTarget: std.target });
   assert.equal(std.spawns[0].command, "claude");
-  assert.deepEqual(std.spawns[0].args.slice(0, 7), ["--model", "m-1", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode"]);
+  assert.deepEqual(std.spawns[0].args.slice(0, 7), ["--model", "claude-sonnet-1-1", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode"]);
   assert.equal(std.spawns[0].args.includes("--restricted"), false);
   await std.cleanup();
 });
@@ -336,14 +350,14 @@ test("e2e codex read-only: exact launch with sandbox read-only; standard keeps -
     await ro.service.executePlan({ cwd: ro.root, taskId: "t", confirmationTarget: { ...ro.target, mode: "read-only" } });
     assert.equal(ro.spawns.length, 1);
     assert.equal(ro.spawns[0].command, "codex");
-    assert.deepEqual(ro.spawns[0].args.slice(0, 7), ["--model", "m-1", "exec", "--json", "--sandbox", "read-only", "--ignore-user-config"]);
+    assert.deepEqual(ro.spawns[0].args.slice(0, 7), ["--model", "gpt-6.1-terra", "exec", "--json", "--sandbox", "read-only", "--ignore-user-config"]);
     for (const flag of WRITE_FLAGS) assert.equal(ro.spawns[0].args.includes(flag), false, flag);
     await ro.cleanup();
 
     const std = await e2e("codex");
     await std.service.executePlan({ cwd: std.root, taskId: "t", confirmationTarget: std.target });
     // The writable standard launch has no trust decision here, so the untrusted override leads the argv (finding 10).
-    assert.deepEqual(std.spawns[0].args.slice(0, 7), ["-c", `projects={"${await realpath(std.root)}"={trust_level="untrusted"}}`, "--model", "m-1", "exec", "--json", "--approve-for-me"]);
+    assert.deepEqual(std.spawns[0].args.slice(0, 7), ["-c", `projects={"${await realpath(std.root)}"={trust_level="untrusted"}}`, "--model", "gpt-6.1-terra", "exec", "--json", "--approve-for-me"]);
     await std.cleanup();
   } finally {
     if (previousCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previousCodexHome;

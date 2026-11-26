@@ -11,7 +11,7 @@ import { parseArgs } from '../src/cli.js';
 const now = Date.now();
 const iso = offset => new Date(now + offset).toISOString();
 const a = { adapterId: 'codex', modelId: 'ideal', accessMode: 'automatic' };
-const b = { adapterId: 'claude', modelId: 'backup', accessMode: 'automatic' };
+const b = { adapterId: 'claude', modelId: 'claude-sonnet-2-9', accessMode: 'automatic' };
 const plan = {
   generatedAt: iso(-1000), horizon: iso(7200000),
   idealTeam: [{ role: 'Builder', model: a }, { role: 'Explorer', model: a }],
@@ -126,7 +126,7 @@ test('plan lists every phase in time order, local ranges and only changed roles'
   assert.match(text.split('\n')[0], /^Current phase: 1/);
   const grid = text.split('\n').slice(1).join('\n');
   assert.ok(grid.indexOf(local(plan.phases[0].startsAt)) < grid.indexOf(local(plan.phases[1].startsAt)));
-  assert.match(text, /Builder.*claude\/backup/);
+  assert.match(text, /Builder.*claude\/claude-sonnet-2-9/);
   assert.doesNotMatch(text, /Explorer|codex\/ideal/);
   assert.match(text, /No changes from ideal team/);
   assert.deepEqual(f.calls, [{ cwd: f.cwd, yes: false }]);

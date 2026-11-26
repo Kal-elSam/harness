@@ -30,6 +30,12 @@ import { recordProviderUsage } from "../src/global/runtime/usage-manager.js";
 import { mkdtempSync as hermeticMkdtemp, rmSync as hermeticRm } from "node:fs";
 import { tmpdir as hermeticTmpdir } from "node:os";
 import { join as hermeticJoin } from "node:path";
+import { seedCodexAccountCatalog } from "./helpers/codex-catalog.js";
+
+// Billing (slice 1, L8): a model-less Codex launch runs the account catalog default, validated against the last good catalog. This file
+// launches the Codex adapter for other reasons, so it seeds that catalog in this process's scratch HOME (Unit B classification, L11).
+seedCodexAccountCatalog();
+
 // Hermetic: the Codex adapter reads the project trust state from CODEX_HOME (finding 10), so every launch in this file,
 // in process or in a child that inherits the environment, sees an empty temporary Codex home, never the user's.
 const hermeticCodexHome = hermeticMkdtemp(hermeticJoin(hermeticTmpdir(), "kairo-test-codex-home-"));

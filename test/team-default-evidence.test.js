@@ -74,7 +74,7 @@ async function preset(t, { claude, codex, aaModels, openRouterRows, independentS
 }
 
 /** The same real-shape rows, but the two seated-capable models also publish AA's own coding and agentic indices (direct AA evidence, not a relay). */
-const withIndices = (aaModels, ids = ['claude-fx-full', 'gpt-fx-b']) => aaModels.map((entry) => (ids.includes(entry.slug) ? { ...entry, codingIndex: 70, agenticIndex: 60 } : entry));
+const withIndices = (aaModels, ids = ['claude-haiku-8-4', 'gpt-fx-b']) => aaModels.map((entry) => (ids.includes(entry.slug) ? { ...entry, codingIndex: 70, agenticIndex: 60 } : entry));
 
 const tbench = (scores) => [{ source: 'tbench-leaderboard', url: 'https://www.tbench.ai/', retrieved: '2026-11-16', benchmark: 'terminal-bench', benchmarkVersion: '4.1', caveat: 'fixture',
   scores: scores.map(([adapterId, modelId]) => ({ adapterId, modelId, value: 60, agent: 'fixture agent', effort: 'max' })) }];
@@ -226,7 +226,7 @@ test('price-only evidence and an empty evidence set are never recommended', () =
 test('(a) the real-shape AA-only snapshot (no coding, no agentic values) recommends nobody; (f) the standard list is never recommended', async (t) => {
   const aaModels = await fixture('aa-real-shape.json');
   assert.ok(aaModels.every((entry) => entry.codingIndex === null && entry.agenticIndex === null), 'the fixture has the real shape');
-  const result = await preset(t, { claude: ['claude-fx-full', 'claude-fx-light'], codex: ['gpt-fx-b', 'gpt-fx-unmeasured'], aaModels });
+  const result = await preset(t, { claude: ['claude-haiku-8-4', 'claude-haiku-8-5'], codex: ['gpt-fx-b', 'gpt-fx-unmeasured'], aaModels });
   assert.equal(result.recommended.length, 0, JSON.stringify(result.recommended.map((seat) => seat.modelId)));
   for (const entry of result.provisional) assert.equal(entry.routable, false);
   const text = formatDefaultPreset(result);
@@ -240,11 +240,11 @@ test('(a) the real-shape AA-only snapshot (no coding, no agentic values) recomme
 test('(b) independent corroborated evidence through the public path: recommended seats keep confidence and sources', async (t) => {
   const aaModels = await fixture('aa-real-shape.json');
   const openRouterRows = await fixture('openrouter-rows.json');
-  const independentSnapshots = tbench([['claude', 'claude-fx-full'], ['codex', 'gpt-fx-b']]);
-  const result = await preset(t, { claude: ['claude-fx-full', 'claude-fx-light'], codex: ['gpt-fx-b'], aaModels: withIndices(aaModels), openRouterRows, independentSnapshots });
+  const independentSnapshots = tbench([['claude', 'claude-haiku-8-4'], ['codex', 'gpt-fx-b']]);
+  const result = await preset(t, { claude: ['claude-haiku-8-4', 'claude-haiku-8-5'], codex: ['gpt-fx-b'], aaModels: withIndices(aaModels), openRouterRows, independentSnapshots });
   const builder = seatOf(result.recommended, 'Builder');
   assert.ok(builder, JSON.stringify({ rec: result.recommended.map((s) => [s.role, s.modelId]), prov: result.provisional.map((s) => [s.role, s.modelId, s.withheldCode]) }));
-  assert.equal(builder.modelId, 'claude-fx-full');
+  assert.equal(builder.modelId, 'claude-haiku-8-4');
   assert.ok(['low', 'medium', 'high'].includes(builder.confidence));
   assert.equal(builder.evidence.tier, 'recommended');
   const bySource = Object.fromEntries(builder.evidence.sources.map((source) => [source.source, source]));
@@ -252,7 +252,7 @@ test('(b) independent corroborated evidence through the public path: recommended
   assert.equal(bySource['tbench-leaderboard'].relevantToRole, true);
   assert.deepEqual(builder.evidence.sources.filter((source) => source.source === 'openrouter-benchmarks:artificial-analysis').map((source) => source.independentGroup).sort(), ['aa-agentic-index', 'composite:codingIndex']);
   const text = formatDefaultPreset(result);
-  assert.match(text, /Builder: claude\/claude-fx-full.*; confidence (low|medium|high)/);
+  assert.match(text, /Builder: claude\/claude-haiku-8-4.*; confidence (low|medium|high)/);
   assert.match(text, /counted .*tbench-leaderboard \[verified; terminalExecution; group terminal-bench\]/);
   assert.match(text, /openrouter-benchmarks:artificial-analysis \[unverified; coding; group composite:codingIndex\]/, 'the relayed copy is listed with its origin group, never hidden');
 });
@@ -260,10 +260,10 @@ test('(b) independent corroborated evidence through the public path: recommended
 test('OpenRouter as the only supplementary source through the public path: relayed AA coding and agentic indices (one metric each) keep the seats provisional', async (t) => {
   const aaModels = await fixture('aa-real-shape.json');
   const openRouterRows = await fixture('openrouter-rows.json');
-  const result = await preset(t, { claude: ['claude-fx-full', 'claude-fx-light'], codex: ['gpt-fx-b'], aaModels, openRouterRows,
-    independentSnapshots: tbench([['claude', 'claude-fx-full'], ['codex', 'gpt-fx-b']]) });
+  const result = await preset(t, { claude: ['claude-haiku-8-4', 'claude-haiku-8-5'], codex: ['gpt-fx-b'], aaModels, openRouterRows,
+    independentSnapshots: tbench([['claude', 'claude-haiku-8-4'], ['codex', 'gpt-fx-b']]) });
   for (const role of ['Builder', 'Test Repro Runner']) assert.equal(seatOf(result.recommended, role), undefined, `${role}: coding is relayed by OpenRouter only`);
-  const held = result.provisional.filter((entry) => entry.modelId === 'claude-fx-full' && entry.withheldCode === 'insufficient_evidence');
+  const held = result.provisional.filter((entry) => entry.modelId === 'claude-haiku-8-4' && entry.withheldCode === 'insufficient_evidence');
   assert.ok(held.length > 0, JSON.stringify(result.provisional.map((entry) => [entry.role, entry.modelId, entry.withheldCode])));
   assert.match(held[0].evidence.reason, /OpenRouter as the only source needs two independent measurements per capability/);
   assert.equal(result.capabilityEvidence.roles.Builder.meetingThreshold, 0);
@@ -271,10 +271,10 @@ test('OpenRouter as the only supplementary source through the public path: relay
 
 test('(d) Design Arena as sole coding evidence through the public path: the seat stays provisional with a structured reason', async (t) => {
   const aaModels = await fixture('aa-real-shape.json');
-  const openRouterRows = await fixture('openrouter-rows.json').then((rows) => rows.filter((entry) => !entry.model_permaslug.includes('claude-fx-full') && !entry.model_permaslug.includes('gpt-fx-b')));
-  const result = await preset(t, { claude: ['claude-fx-light'], codex: [], aaModels, openRouterRows, independentSnapshots: tbench([['claude', 'claude-fx-light']]) });
+  const openRouterRows = await fixture('openrouter-rows.json').then((rows) => rows.filter((entry) => !entry.model_permaslug.includes('claude-haiku-8-4') && !entry.model_permaslug.includes('gpt-fx-b')));
+  const result = await preset(t, { claude: ['claude-haiku-8-5'], codex: [], aaModels, openRouterRows, independentSnapshots: tbench([['claude', 'claude-haiku-8-5']]) });
   assert.equal(result.recommended.length, 0);
-  const held = result.provisional.filter((entry) => entry.modelId === 'claude-fx-light' && entry.withheldCode === 'insufficient_evidence');
+  const held = result.provisional.filter((entry) => entry.modelId === 'claude-haiku-8-5' && entry.withheldCode === 'insufficient_evidence');
   assert.ok(held.length > 0, JSON.stringify(result.provisional.map((entry) => [entry.role, entry.modelId, entry.withheldCode])));
   for (const entry of held) {
     assert.equal(entry.source, 'insufficient_evidence');
@@ -286,15 +286,15 @@ test('(d) Design Arena as sole coding evidence through the public path: the seat
 test('(c) an official-snapshot-only terminal benchmark never makes a seat recommended through the public path', async (t) => {
   const aaModels = await fixture('aa-real-shape.json');
   const openRouterRows = await fixture('openrouter-rows.json');
-  const result = await preset(t, { claude: ['claude-fx-full'], codex: ['gpt-fx-b'], aaModels: withIndices(aaModels), openRouterRows, officialSnapshots: officialTerminal([['claude', 'claude-fx-full'], ['codex', 'gpt-fx-b']]) });
+  const result = await preset(t, { claude: ['claude-haiku-8-4'], codex: ['gpt-fx-b'], aaModels: withIndices(aaModels), openRouterRows, officialSnapshots: officialTerminal([['claude', 'claude-haiku-8-4'], ['codex', 'gpt-fx-b']]) });
   for (const role of ['Builder', 'Test Repro Runner']) assert.equal(seatOf(result.recommended, role), undefined, `${role} needs terminal evidence beyond the vendor table`);
 });
 
 test('(g) the counts are distinct numbers: snapshot rows, usable values per capability, registry rows and per-role qualifying candidates', async (t) => {
   const aaModels = await fixture('aa-real-shape.json');
   const openRouterRows = await fixture('openrouter-rows.json');
-  const result = await preset(t, { claude: ['claude-fx-full', 'claude-fx-light'], codex: ['gpt-fx-b', 'gpt-fx-unmeasured'], aaModels: withIndices(aaModels), openRouterRows,
-    independentSnapshots: tbench([['claude', 'claude-fx-full'], ['codex', 'gpt-fx-b']]) });
+  const result = await preset(t, { claude: ['claude-haiku-8-4', 'claude-haiku-8-5'], codex: ['gpt-fx-b', 'gpt-fx-unmeasured'], aaModels: withIndices(aaModels), openRouterRows,
+    independentSnapshots: tbench([['claude', 'claude-haiku-8-4'], ['codex', 'gpt-fx-b']]) });
   const evidence = result.capabilityEvidence;
   assert.equal(evidence.snapshotRows, aaModels.length);
   assert.deepEqual(evidence.usableSnapshotRows, { intelligence: 4, coding: 2, agentic: 2 });
@@ -305,7 +305,7 @@ test('(g) the counts are distinct numbers: snapshot rows, usable values per capa
     assert.ok(evidence.roles[role].meetingThreshold <= evidence.roles[role].candidates, role);
     assert.ok(evidence.roles[role].required.length > 0, role);
   }
-  assert.equal(evidence.roles.Builder.meetingThreshold, 2, 'claude-fx-full and gpt-fx-b cover coding, terminal execution and agentic execution');
+  assert.equal(evidence.roles.Builder.meetingThreshold, 2, 'claude-haiku-8-4 and gpt-fx-b cover coding, terminal execution and agentic execution');
   const text = formatDefaultPreset(result);
   assert.match(text, new RegExp(`Capability snapshot: ${aaModels.length} rows`));
   assert.match(text, /a row count is not capability evidence/);
@@ -316,7 +316,7 @@ test('(g) the counts are distinct numbers: snapshot rows, usable values per capa
 
 test('(h) access and quota print observedAt, TTL, expiresAt and identityChecked; Claude identityChecked false is explicit', async (t) => {
   const aaModels = await fixture('aa-real-shape.json');
-  const result = await preset(t, { claude: ['claude-fx-full'], codex: ['gpt-fx-b'], aaModels });
+  const result = await preset(t, { claude: ['claude-haiku-8-4'], codex: ['gpt-fx-b'], aaModels });
   const claude = result.access.find((provider) => provider.providerId === 'claude');
   const codex = result.access.find((provider) => provider.providerId === 'codex');
   assert.equal(claude.identityChecked, false);
@@ -333,7 +333,7 @@ test('(h) access and quota print observedAt, TTL, expiresAt and identityChecked;
   const text = formatDefaultPreset(result);
   assert.match(text, /claude: operational; source claude entitlement cache; identityChecked false \(identity not verified\)/);
   assert.match(text, /not a confirmed account identity/);
-  assert.match(text, /claude-fx-full: allowed; fresh within 7d TTL; observed \S+ \(age \d+s\); TTL 7d, expires \S+Z/);
+  assert.match(text, /claude-haiku-8-4: allowed; fresh within 7d TTL; observed \S+ \(age \d+s\); TTL 7d, expires \S+Z/);
   assert.match(text, /gpt-fx-b: allowed; fresh within 24h TTL; observed \S+ \(age \d+s\); TTL 24h, expires \S+Z/);
   assert.match(text, /claude: available \(fresh\); source usage samples \(claude\); observed \S+ \(age \d+s\); TTL 30m, expires \S+Z/);
   assert.equal(ttlText(DEFAULT_ENTITLEMENT_TTL_MS), '7d');
@@ -344,7 +344,7 @@ test('(h) access and quota print observedAt, TTL, expiresAt and identityChecked;
 test('(i) recommended never sets or implies launch permission', async (t) => {
   const aaModels = await fixture('aa-real-shape.json');
   const openRouterRows = await fixture('openrouter-rows.json');
-  const result = await preset(t, { claude: ['claude-fx-full', 'claude-fx-light'], codex: ['gpt-fx-b'], aaModels: withIndices(aaModels), openRouterRows, independentSnapshots: tbench([['claude', 'claude-fx-full'], ['codex', 'gpt-fx-b']]) });
+  const result = await preset(t, { claude: ['claude-haiku-8-4', 'claude-haiku-8-5'], codex: ['gpt-fx-b'], aaModels: withIndices(aaModels), openRouterRows, independentSnapshots: tbench([['claude', 'claude-haiku-8-4'], ['codex', 'gpt-fx-b']]) });
   assert.ok(result.recommended.length > 0, 'the control world has recommended seats');
   for (const entry of [...result.recommended, ...result.provisional]) assert.ok(!('launchPermitted' in entry), `${entry.role} carries no launchPermitted`);
   assert.equal(result.authorization.granted, false);
@@ -369,7 +369,7 @@ test('(j) team preflight text keeps its previous lines: the added ttlMs and expi
   const result = {
     mode: 'local', errors: [], catalog: { claude: { ...observation, snapshot: null, modelCount: 0, access: {} } },
     providers: [{ providerId: 'claude', quota: { available: true, validity: 'fresh', windows: [{ kind: '5h', remainingPercent: 90, resetsAtIso: iso(NOW + HOUR), ...observation }] },
-      access: { identityChecked: false, models: [{ modelId: 'claude-x', status: 'allowed', available: true, ...observation }] } }]
+      access: { identityChecked: false, models: [{ modelId: 'claude-sonnet-8-6', status: 'allowed', available: true, ...observation }] } }]
   };
   const text = formatPreflight(result);
   assert.match(text, /^claude: quota available \(fresh\)$/m);
@@ -379,10 +379,10 @@ test('(j) team preflight text keeps its previous lines: the added ttlMs and expi
 });
 
 test('the registry builder is cache-only composition of the existing ingesters and writes nothing', async () => {
-  const catalogs = [{ adapterId: 'claude', models: [{ id: 'claude-fx-full' }] }];
+  const catalogs = [{ adapterId: 'claude', models: [{ id: 'claude-haiku-8-4' }] }];
   const registry = buildDefaultEvidenceRegistry({ catalogs, aaModels: await fixture('aa-real-shape.json'), aaFetchedAt: iso(NOW),
-    openRouter: { rows: await fixture('openrouter-rows.json'), fetchedAt: iso(NOW) }, officialSnapshots: [], independentSnapshots: tbench([['claude', 'claude-fx-full']]) });
-  const rows = registry.getEvidence('claude:claude-fx-full');
+    openRouter: { rows: await fixture('openrouter-rows.json'), fetchedAt: iso(NOW) }, officialSnapshots: [], independentSnapshots: tbench([['claude', 'claude-haiku-8-4']]) });
+  const rows = registry.getEvidence('claude:claude-haiku-8-4');
   const sources = new Set(rows.map((entry) => entry.source));
   for (const expected of ['artificial-analysis-free', 'openrouter-benchmarks:artificial-analysis', 'openrouter-benchmarks:openrouter', 'tbench-leaderboard']) assert.ok(sources.has(expected), expected);
 });
@@ -405,8 +405,8 @@ const hasKeys = (value, keys, label) => { for (const key of keys) assert.ok(key 
 
 test('--json keeps every previous field: capabilityEvidence.models is the snapshot row count again, new fields are additive', async (t) => {
   const aaModels = await fixture('aa-real-shape.json');
-  const result = await preset(t, { claude: ['claude-fx-full', 'claude-fx-light'], codex: ['gpt-fx-b'], aaModels: withIndices(aaModels), openRouterRows: await fixture('openrouter-rows.json'),
-    independentSnapshots: tbench([['claude', 'claude-fx-full'], ['codex', 'gpt-fx-b']]) });
+  const result = await preset(t, { claude: ['claude-haiku-8-4', 'claude-haiku-8-5'], codex: ['gpt-fx-b'], aaModels: withIndices(aaModels), openRouterRows: await fixture('openrouter-rows.json'),
+    independentSnapshots: tbench([['claude', 'claude-haiku-8-4'], ['codex', 'gpt-fx-b']]) });
   hasKeys(result, PREVIOUS.top, 'preset');
   hasKeys(result.capabilityEvidence, PREVIOUS.capabilityEvidence, 'capabilityEvidence');
   assert.equal(result.capabilityEvidence.models, aaModels.length, 'models keeps its previous meaning: the number of snapshot rows');
@@ -414,7 +414,7 @@ test('--json keeps every previous field: capabilityEvidence.models is the snapsh
   assert.equal(result.capabilityEvidence.models, result.capabilityEvidence.snapshotRows);
   assert.ok(result.recommended.length > 0 && result.provisional.length >= 0);
   for (const entry of result.recommended) hasKeys(entry, PREVIOUS.recommended, 'recommended seat');
-  const held = (await preset(t, { claude: ['claude-fx-light'], codex: [], aaModels, independentSnapshots: [] })).provisional;
+  const held = (await preset(t, { claude: ['claude-haiku-8-5'], codex: [], aaModels, independentSnapshots: [] })).provisional;
   assert.ok(held.length > 0);
   for (const entry of held) hasKeys(entry, PREVIOUS.provisional, 'provisional seat');
   for (const provider of result.access) { hasKeys(provider, PREVIOUS.accessProvider, 'access provider'); for (const model of provider.models) hasKeys(model, PREVIOUS.accessModel, 'access model'); }
@@ -425,7 +425,7 @@ test('--json keeps every previous field: capabilityEvidence.models is the snapsh
 
 test('effective TTL: claudeAccess reports the TTL it is given and expiresAt follows it (default stays the entitlement TTL)', () => {
   const entry = { status: 'allowed', probedAt: iso(NOW - HOUR) };
-  const common = { catalogIds: ['claude-x'], resolved: { 'claude-x': entry }, evidenceOf: () => 'allowed', source: 's', identityChecked: false, nowMs: NOW };
+  const common = { catalogIds: ['claude-sonnet-8-6'], resolved: { 'claude-sonnet-8-6': entry }, evidenceOf: () => 'allowed', source: 's', identityChecked: false, nowMs: NOW };
   const custom = claudeAccess({ ...common, ttlMs: 2 * HOUR }).models[0];
   assert.equal(custom.ttlMs, 2 * HOUR);
   assert.equal(custom.expiresAt, iso(NOW + HOUR));
@@ -437,9 +437,9 @@ test('effective TTL: claudeAccess reports the TTL it is given and expiresAt foll
 async function claudeRows(t, overrides = {}) {
   const aaModels = await fixture('aa-real-shape.json');
   const home = await scratch(t);
-  await seedWorld(home, { claude: ['claude-fx-full'], codex: ['gpt-fx-b'], aaModels });
+  await seedWorld(home, { claude: ['claude-haiku-8-4'], codex: ['gpt-fx-b'], aaModels });
   const service = createConversationService({ homeDir: home, now: () => NOW, accountScope: true, recoverRuns: async () => {}, writeRoutingInputCache: async () => {},
-    readClaudeModels: () => ({ status: 'documented', models: [{ id: 'claude-fx-full' }] }), ...overrides });
+    readClaudeModels: () => ({ status: 'documented', models: [{ id: 'claude-haiku-8-4' }] }), ...overrides });
   const result = await buildDefaultPreset({ service, homeDir: home, now: () => NOW, env: {}, userHome: home, independentSnapshots: [], officialSnapshots: [] });
   return result.access.find((provider) => provider.providerId === 'claude').models[0];
 }

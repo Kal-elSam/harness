@@ -15,11 +15,12 @@ import {
   saveEngramReceipt
 } from "../src/global/integrations/engram-receipts.js";
 import { rollbackEngramReceipt } from "../src/global/integrations/engram-rollback.js";
+import { tmpdir } from "node:os";
 
 test("pi Engram slug, evidence, conflicts, and restart_required plan", () => {
   assert.equal(engramSetupSlugForAgent("pi"), "pi");
 
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-pi-engram-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-pi-engram-"));
   try {
     const agentDir = join(homeDir, ".pi", "agent");
     mkdirSync(agentDir, { recursive: true });
@@ -74,7 +75,7 @@ test("pi Engram slug, evidence, conflicts, and restart_required plan", () => {
 });
 
 test("pi Engram rollback restores hashed files and leaves provider packages as residue", async () => {
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-pi-engram-rb-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-pi-engram-rb-"));
   try {
     const agentDir = join(homeDir, ".pi", "agent");
     mkdirSync(agentDir, { recursive: true });

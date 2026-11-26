@@ -2,13 +2,20 @@
 // the task's verification stays pending. The consumer under test is computeTaskState; the rows are written by the real hook and the real core.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matrixWorld } from './core-hook/helpers.js';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { matrixWorld as baseMatrixWorld } from './core-hook/helpers.js';
 import { guardActiveCheckouts } from './core-hook-t0/guard.js';
 import { drive, agentEvent, directivesOf } from './core-hook/live/support.js';
 import { readProjectStrategy, writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { computeTaskState } from '../src/global/team/task-governance.js';
 
 guardActiveCheckouts();
+
+// Billing (L8, L11): check-agent resolves the model a native agent runs; a model-less agent runs the inherited parent model, read from
+// the exact parent message of the Agent call in the session transcript. drive() writes that transcript with an included parent model
+// (DEFAULT_PARENT_MODEL), so these launches keep their prior verdicts.
+const matrixWorld = baseMatrixWorld;
 
 const QL = { adapterId: 'codex', modelId: 'ql-unscored', displayName: 'ql-unscored', accessMode: 'automatic', evidenceStatus: 'unscored', utility: 1 };
 const prompt = 'Review it.\nKairo-Task-Id: task-1\n';

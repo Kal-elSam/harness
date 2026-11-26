@@ -7,7 +7,7 @@ const model = (adapterId, modelId, extra = {}) => ({
   candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: "automatic", utility: 1, ...extra
 });
 const approved = model("codex", "gpt-a", { utility: 3 });
-const pool = [approved, model("claude", "son-a", { utility: 2 }), model("claude", "son-b"), model("opencode-go", "go-a")];
+const pool = [approved, model("claude", "claude-haiku-1-1", { utility: 2 }), model("claude", "claude-opus-1-2"), model("opencode-go", "go-a")];
 const eligibility = { codex: { ok: true }, claude: { ok: true }, "opencode-go": { ok: true } };
 const capacity = { codex: { quotaRemainingPercent: 50 }, claude: { quotaRemainingPercent: 30 }, "opencode-go": { quotaRemainingPercent: 20 } };
 const strategy = { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Builder", model: approved, assignmentSource: "recommended", fallback: pool[1] }] };
@@ -27,12 +27,12 @@ function simulate(runs, extra = {}) {
 
 test("every qualified model of every provider receives work, providers share by remaining quota", () => {
   const counts = simulate(200);
-  assert.deepEqual(Object.keys(counts).sort(), ["claude/son-a", "claude/son-b", "codex/gpt-a", "opencode-go/go-a"]);
+  assert.deepEqual(Object.keys(counts).sort(), ["claude/claude-haiku-1-1", "claude/claude-opus-1-2", "codex/gpt-a", "opencode-go/go-a"]);
   // Capacity 50/30/20 (S23): codex 0.5, claude 0.3 over two models (0.15 each), opencode-go 0.2.
   // The old equal split gave 1/3, 1/6 (each claude model) and 1/3.
   assert.ok(Math.abs(counts["codex/gpt-a"] / 200 - 0.5) < 0.03, JSON.stringify(counts));
-  assert.ok(Math.abs(counts["claude/son-a"] / 200 - 0.15) < 0.03, JSON.stringify(counts));
-  assert.ok(Math.abs(counts["claude/son-b"] / 200 - 0.15) < 0.03, JSON.stringify(counts));
+  assert.ok(Math.abs(counts["claude/claude-haiku-1-1"] / 200 - 0.15) < 0.03, JSON.stringify(counts));
+  assert.ok(Math.abs(counts["claude/claude-opus-1-2"] / 200 - 0.15) < 0.03, JSON.stringify(counts));
   assert.ok(Math.abs(counts["opencode-go/go-a"] / 200 - 0.2) < 0.03, JSON.stringify(counts));
 });
 
@@ -50,7 +50,7 @@ test("distribution explanation is added without removing existing fields", () =>
 });
 
 test("non-entitled, ineligible or manual pool members are never chosen despite a large deficit", () => {
-  const modelEntitlement = { claude: { "son-a": { status: "denied" }, "son-b": { status: "unverified" } } };
+  const modelEntitlement = { claude: { "claude-haiku-1-1": { status: "denied" }, "claude-opus-1-2": { status: "unverified" } } };
   const manual = model("cursor", "manual-m", { accessMode: "manual" });
   const counts = simulate(60, {
     pool: [...pool, manual, model("gone", "g-1")], modelEntitlement,
@@ -87,8 +87,8 @@ test("distribution excludes a pressured alternative despite its larger deficit",
   assert.equal(route.provider, "codex");
   assert.equal(route.model.modelId, approved.modelId);
   assert.equal(route.distribution.applied, true);
-  assert.deepEqual(route.distribution.excludedForPressure, ["claude/son-a"]);
-  assert.match(route.why, /excluded.*claude\/son-a.*pressure/i);
+  assert.deepEqual(route.distribution.excludedForPressure, ["claude/claude-haiku-1-1"]);
+  assert.match(route.why, /excluded.*claude\/claude-haiku-1-1.*pressure/i);
 });
 
 test("a pressured approved provider is excluded and the safe providers share by remaining quota and pace", () => {
@@ -154,7 +154,7 @@ const admissionCapacity = (resetDelay = 900000) => Object.fromEntries(['codex', 
 const admissionSamples = [{ provider: 'codex', window: '5h', timestamp: NOW - 1000, remainingPercent: 18, resetsAt: NOW + 900000 }];
 
 test('admission rejects 18% Codex for a 30% Builder and chooses admitted close-quality Claude', () => {
-  const candidates = [approved, model('claude', 'son-a', { utility: 2.99 })];
+  const candidates = [approved, model('claude', 'claude-haiku-1-1', { utility: 2.99 })];
   const route = resolveProjectRoute({ ...base, pool: candidates, ledger: [], samples: admissionSamples, providerCapacity: admissionCapacity(), now: NOW });
   assert.equal(route.provider, 'claude');
   assert.equal(route.admission.candidates[0].admitted, false);
@@ -184,20 +184,20 @@ test('light role fits 18%; absent samples or ledger leaves old route byte-equiva
 });
 
 test('distribution may choose any admitted band peer', () => {
-  const candidates = [approved, model('claude', 'close', { utility: 2.99 }), model('claude', 'poor', { utility: 1 })];
-  const ledger = [{ adapterId: 'claude', modelId: 'close', role: 'Builder', status: 'completed', at: NOW - 1000 }];
+  const candidates = [approved, model('claude', 'claude-haiku-1-3', { utility: 2.99 }), model('claude', 'claude-opus-1-4', { utility: 1 })];
+  const ledger = [{ adapterId: 'claude', modelId: 'claude-haiku-1-3', role: 'Builder', status: 'completed', at: NOW - 1000 }];
   const route = resolveProjectRoute({ ...base, pool: candidates, ledger, samples: admissionSamples, providerCapacity: admissionCapacity(), now: NOW });
-  assert.equal(route.model.modelId, 'poor');
+  assert.equal(route.model.modelId, 'claude-opus-1-4');
 });
  test('distribution may retain an admitted approved band peer', () => {
-  const low = model('claude', 'approved-low', { utility: 1 });
+  const low = model('claude', 'claude-haiku-1-5', { utility: 1 });
   const high = model('codex', 'best-waiting', { utility: 3 });
-  const close = model('claude', 'close-now', { utility: 2.99 });
+  const close = model('claude', 'claude-opus-1-6', { utility: 2.99 });
   const s = { ...strategy, projectTeam: [{ role: 'Builder', model: low, assignmentSource: 'recommended' }] };
   const r = resolveProjectRoute({ ...base, strategy: s, pool: [low, high, close], ledger: [], samples: admissionSamples, providerCapacity: admissionCapacity(), now: NOW });
   assert.equal(r.admission.decision, 'admitted');
   // Deficit tie on an empty ledger: the admitted approved model wins over a higher-utility peer.
-  assert.equal(r.model.modelId, 'approved-low', JSON.stringify(r));
+  assert.equal(r.model.modelId, 'claude-haiku-1-5', JSON.stringify(r));
   assert.equal(r.admission.candidates.find(candidate => candidate.modelId === r.model.modelId).admitted, true);
 });
 

@@ -16,7 +16,7 @@ import { getHost } from '../src/global/hosts/registry.js';
 import { applyRoleFiles, retireRoleFiles } from '../src/global/hosts/plan.js';
 
 const codex = { adapterId: 'codex', modelId: 'gpt-a', accessMode: 'automatic', utility: 1 };
-const claude = { adapterId: 'claude', modelId: 'son-a', accessMode: 'automatic', utility: 5 };
+const claude = { adapterId: 'claude', modelId: 'claude-haiku-1-1', accessMode: 'automatic', utility: 5 };
 const strategy = { status: 'active', profileFingerprint: 'fp', projectTeam: [{ role: 'Builder', model: claude }] };
 const inputs = { role: 'Builder', strategy, eligibility: { claude: { ok: true }, codex: { ok: true } },
   models: [claude, codex], pool: [claude, codex], ledger: [], providerCapacity: {
@@ -252,7 +252,8 @@ test('S3: effective team view in Codex does not present Claude assignments as ru
 
 test('S3: generated instructions bind each supported host without inventing tools', () => {
   for (const id of ['claude-code', 'codex', 'opencode']) {
-    const pick = { adapterId: id === 'claude-code' ? 'claude' : 'codex', model: 'model-a' };
+    // Billing (L8): the Claude Code renderer writes only an included Claude model.
+    const pick = { adapterId: id === 'claude-code' ? 'claude' : 'codex', model: id === 'claude-code' ? 'claude-sonnet-5-5' : 'model-a' };
     const file = getHost(id).renderRoleFile({ id: 'Builder' }, pick);
     assert.match(file.content, new RegExp(`team route --host ${id}`));
     assert.match(file.content, /orchestrator remains the current session model/);

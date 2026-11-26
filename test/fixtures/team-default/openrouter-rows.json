@@ -1,8 +1,8 @@
 [
  {
   "source": "artificial-analysis",
-  "model_permaslug": "anthropic/claude-fx-full-20261001",
-  "display_name": "anthropic/claude-fx-full-20261001",
+  "model_permaslug": "anthropic/claude-haiku-8-4-20261001",
+  "display_name": "anthropic/claude-haiku-8-4-20261001",
   "intelligence_index": 70.0,
   "coding_index": 72.0,
   "agentic_index": 61.0
@@ -17,16 +17,16 @@
  },
  {
   "source": "artificial-analysis",
-  "model_permaslug": "anthropic/claude-fx-light-20261003",
-  "display_name": "anthropic/claude-fx-light-20261003",
+  "model_permaslug": "anthropic/claude-haiku-8-5-20261003",
+  "display_name": "anthropic/claude-haiku-8-5-20261003",
   "intelligence_index": 40.0,
   "coding_index": null,
   "agentic_index": null
  },
  {
   "source": "design-arena",
-  "model_permaslug": "anthropic/claude-fx-light-20261003",
-  "display_name": "anthropic/claude-fx-light-20261003",
+  "model_permaslug": "anthropic/claude-haiku-8-5-20261003",
+  "display_name": "anthropic/claude-haiku-8-5-20261003",
   "arena": "models",
   "category": "codecategories",
   "elo": 1400,
@@ -34,8 +34,8 @@
  },
  {
   "source": "openrouter",
-  "model_permaslug": "anthropic/claude-fx-full-20261001",
-  "display_name": "anthropic/claude-fx-full-20261001",
+  "model_permaslug": "anthropic/claude-haiku-8-4-20261001",
+  "display_name": "anthropic/claude-haiku-8-4-20261001",
   "benchmark_type": "gpqa_diamond",
   "accuracy": 0.8,
   "accuracy_stddev": null,
@@ -44,8 +44,8 @@
  },
  {
   "source": "openrouter",
-  "model_permaslug": "anthropic/claude-fx-full-20261001",
-  "display_name": "anthropic/claude-fx-full-20261001",
+  "model_permaslug": "anthropic/claude-haiku-8-4-20261001",
+  "display_name": "anthropic/claude-haiku-8-4-20261001",
   "benchmark_type": "tau_bench_verified_airline",
   "accuracy": 0.7,
   "accuracy_stddev": null,

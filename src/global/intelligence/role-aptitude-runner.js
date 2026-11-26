@@ -15,6 +15,7 @@ import {
   writeWorkspaceFile
 } from "./role-aptitude-probes.js";
 import { validateProbeAttempt } from "./role-aptitude-validators.js";
+import { launchBillingGate } from "./billing-policy.js";
 
 const DEFAULT_TIMEOUT_MS = 8_000;
 
@@ -410,6 +411,21 @@ export async function runOperationalProbe(args) {
   }
 
   const executionKind = resolveExecutionKind(invokeAdapter);
+  // Billing (slice 1) before authorization, the call ledger and any invocation: an authorization never admits a model billing blocks.
+  const billing = authorization && typeof authorization === "object"
+    ? launchBillingGate({ provider: authorization.provider, model: authorization.modelId }) : null;
+  if (billing) {
+    return {
+      verdict: "error",
+      blocked: true,
+      code: billing.code,
+      error: billing.message,
+      billing: { state: billing.state, reason: billing.reason, source: billing.source },
+      validation: null,
+      attempt: null,
+      executionKind
+    };
+  }
   const auth = await assertOperationalAuthorization(authorization, {
     role: probe.role,
     providerPolicy,

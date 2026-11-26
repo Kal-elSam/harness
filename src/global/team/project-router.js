@@ -32,6 +32,7 @@ import { tierBandPool } from "../intelligence/price-tier.js";
 import { estimateTaskCost, admit } from "../intelligence/task-admission.js";
 import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
 import { requiresEntitlementProof } from "../intelligence/model-candidate-catalog.js";
+import { catalogRowBillingGate, BILLING_BLOCKED } from "../intelligence/billing-policy.js";
 import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON } from "../intelligence/eligibility-view.js";
 import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY } from "./route-substitution.js";
@@ -89,6 +90,9 @@ function hintLast(route) {
  * @returns {{status: string, reason: string|null}|null}
  */
 function blockingEntitlement(model, modelEntitlement) {
+  // Billing first (slice 1): an allowed entitlement proves access, never subscription inclusion.
+  const billing = catalogRowBillingGate(model);
+  if (billing) return { status: BILLING_BLOCKED, reason: billing.message, temporary: false, billing };
   const entry = modelEntitlement?.[model?.adapterId]?.[model?.modelId];
   if (!entry || typeof entry !== "object") {
     return requiresEntitlementProof(model?.adapterId)
@@ -124,6 +128,7 @@ function routableAlternative(model, eligibility, modelEntitlement = {}) {
  */
 export function accessExclusionReason(model, eligibility, modelEntitlement = {}) {
   if (!isAutomatic(model)) return "not_automatic";
+  if (catalogRowBillingGate(model)) return BILLING_BLOCKED;
   const provider = eligibility?.[model.adapterId];
   if (provider?.ok !== true) {
     if (!provider) return "provider_access_unverified";
@@ -652,11 +657,14 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const entitlementCode = candidate => {
     const block = blockingEntitlement(candidate, modelEntitlement);
     if (!block) return 'not_entitled';
+    if (block.status === BILLING_BLOCKED) return BILLING_BLOCKED;
     if (block.temporary) return 'entitlement_temporary';
     return block.status === ENTITLEMENT.DENIED ? 'not_entitled' : 'entitlement_unverified';
   };
   // The legacy `reason` string is unchanged; `code` is the verifiable cause behind it (four different causes share 'unqualified').
   const rejectionCause = candidate => {
+    const billing = catalogRowBillingGate(candidate);
+    if (billing) return { reason: 'blocked by billing', code: BILLING_BLOCKED, detail: billing.message };
     if (!isModelCompatibleWithRole(candidate, role, compatibilityCatalog) && !tierGrandfathered(candidate)) return { reason: 'outside band', code: 'outside_band' };
     if (!bandAllowedBase(candidate) || (independent && !independentAllowed(candidate)) || !qualified.has(modelKey(candidate))) {
       const code = builderProvider && candidate?.adapterId !== builderProvider ? 'provider_unity_veto'
@@ -692,7 +700,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       capability: { compatibility: modelRoleCompatibility(candidate, role, compatibilityCatalog), coverage: coverageFromDecisionEvidence(recorded), evidenceStatus: evidenceRow?.evidenceStatus ?? candidate.evidenceStatus ?? null },
       aptitude: recorded?.ownedEvidence ?? null,
       gates: {
-        access: entitlementBlock ? { ok: false, code: { not_entitled: ELIGIBILITY_REASON.NOT_ENTITLED, entitlement_temporary: ELIGIBILITY_REASON.ENTITLEMENT_TEMPORARY, entitlement_unverified: ELIGIBILITY_REASON.ENTITLEMENT_UNVERIFIED }[entitlementCode(candidate)], detail: entitlementBlock.reason ?? entitlementBlock.status } : { ok: true },
+        access: entitlementBlock ? { ok: false, code: { not_entitled: ELIGIBILITY_REASON.NOT_ENTITLED, entitlement_temporary: ELIGIBILITY_REASON.ENTITLEMENT_TEMPORARY, entitlement_unverified: ELIGIBILITY_REASON.ENTITLEMENT_UNVERIFIED, [BILLING_BLOCKED]: BILLING_BLOCKED }[entitlementCode(candidate)], detail: entitlementBlock.reason ?? entitlementBlock.status } : { ok: true },
         band: code === 'outside_band' ? { ok: false, code: ELIGIBILITY_REASON.OUTSIDE_BAND } : { ok: true },
         providerContract: ['provider_unity_veto', 'independence_excluded', 'independence_veto', 'not_automatic'].includes(code)
           ? { ok: false, code: code === 'provider_unity_veto' ? ELIGIBILITY_REASON.PROVIDER_UNITY_VETO : code } : { ok: true },
@@ -961,6 +969,8 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       role, roleCapabilities, providerCapacity, priceCatalog: catalog, projectDemand,
       accept: scored(candidate => !rejection(candidate))
     }) ?? allRoutable()[0];
+    // A billing refusal is stated as such, never as a missing entitlement.
+    const notUsable = entitlementBlock.status === BILLING_BLOCKED ? `is not executable (${reason})` : `is not currently entitled (${reason})`;
     if (replacement) {
       const retryAfterMs = modelEntitlement?.[model.adapterId]?.[model.modelId]?.retryAfterMs;
       trace.fallbackReason = { code: entitlementCode(model), detail: reason, ...(entitlementBlock.temporary && Number.isFinite(retryAfterMs) ? { retryAfterMs } : {}) };
@@ -969,10 +979,10 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       decision: PROJECT_ROUTE_DECISION.ROUTED, role, provider: replacement.adapterId, model: replacement,
       assignmentSource: 'availability-fallback', strategyFingerprint,
       blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null,
-      why: `${model.displayName ?? model.modelId} is not currently entitled (${reason}) — ${role} uses qualified alternative ${replacement.displayName ?? replacement.modelId}.${hint}`
+      why: `${model.displayName ?? model.modelId} ${notUsable} — ${role} uses qualified alternative ${replacement.displayName ?? replacement.modelId}.${hint}`
     };
     const suggestedAlternative = null;
-    const why = `${model.displayName ?? model.modelId} is not currently entitled (${reason}) — no automatic alternative is available for ${role} right now.${hint}`;
+    const why = `${model.displayName ?? model.modelId} ${notUsable} — no automatic alternative is available for ${role} right now.${hint}`;
     return blocked(role, strategyFingerprint, why, {
       blockedAssignment: assignmentRef(model, assignmentSource),
       suggestedAlternative

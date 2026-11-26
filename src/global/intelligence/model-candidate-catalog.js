@@ -34,6 +34,7 @@
 import { matchArtificialAnalysisScore } from "./model-intelligence.js";
 import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
 import { probePolicyForId } from "../catalog/hint-policy.js";
+import { catalogRowBillingGate } from "./billing-policy.js";
 
 /**
  * @typedef {"allowed"|"denied"|"unverified"|"not_applicable"} ModelEntitlementStatus
@@ -748,5 +749,7 @@ export function buildAutomaticExecutionPool(recommendationPool, eligibility) {
     candidate.accessMode === "automatic"
     && eligibility[candidate.adapterId]?.ok === true
     && AUTOMATIC_ENTITLEMENTS.has(candidate.entitlement)
+    // Billing (slice 1): only subscription_included runs automatically; an allowed entitlement never admits a blocked model.
+    && !catalogRowBillingGate(candidate)
   ));
 }

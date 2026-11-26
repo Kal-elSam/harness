@@ -61,13 +61,14 @@ test("classifyClaudeEntitlementResponse returns unverified for invalid or empty 
   assert.equal(classifyClaudeEntitlementResponse({ is_error: true, api_error_status: 500 }).status, ENTITLEMENT.UNVERIFIED);
 });
 
-test("probeClaudeModelEntitlement classifies a denied spawn from the real Fable fixture", async () => {
+// Slice 1: Fable itself is never probed (billing boundary, test/billing-enforcement.test.js); the denied body is still classified for a probeable id.
+test("probeClaudeModelEntitlement classifies a denied spawn from the real Fable fixture body", async () => {
   const parsed = await loadFixture("claude-entitlement-denied-fable.json");
   const result = await probeClaudeModelEntitlement({
-    modelId: "claude-fable-5-1",
+    modelId: "claude-opus-5",
     spawn: () => fakeSpawn({ stdout: JSON.stringify(parsed), code: 0 })
   });
-  assert.equal(result.modelId, "claude-fable-5-1");
+  assert.equal(result.modelId, "claude-opus-5");
   assert.equal(result.status, ENTITLEMENT.DENIED);
   assert.match(result.reason, /Fable 5\.1 requires usage credits/);
 });
@@ -116,10 +117,10 @@ test("probeClaudeModelEntitlements runs sequentially in catalog order — never 
   const denied = await loadFixture("claude-entitlement-denied-fable.json");
   const byId = {
     "claude-haiku-4-5": allowed,
-    "claude-fable-5-1": denied
+    "claude-opus-5": denied
   };
   const results = await probeClaudeModelEntitlements({
-    modelIds: ["claude-haiku-4-5", "claude-fable-5-1"],
+    modelIds: ["claude-haiku-4-5", "claude-opus-5"],
     maxProbes: 12,
     onProgress: ({ modelId }) => order.push(modelId),
     spawn: (_cmd, args) => {
@@ -131,8 +132,8 @@ test("probeClaudeModelEntitlements runs sequentially in catalog order — never 
   assert.deepEqual(order, [
     "spawn:claude-haiku-4-5",
     "claude-haiku-4-5",
-    "spawn:claude-fable-5-1",
-    "claude-fable-5-1"
+    "spawn:claude-opus-5",
+    "claude-opus-5"
   ]);
   assert.equal(results[0].status, ENTITLEMENT.ALLOWED);
   assert.equal(results[1].status, ENTITLEMENT.DENIED);

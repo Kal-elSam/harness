@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { fetchPublishedVersion } from "../npm-registry.js";
-import { harnessHomePaths } from "../paths.js";
+import { assertNetworkAllowed, harnessHomePaths } from "../paths.js";
 import { probeCommand as defaultProbeCommand } from "../cli-probe.js";
 
 export const ECOSYSTEM_UPDATES_CACHE_MS = 24 * 60 * 60 * 1000;
@@ -247,6 +247,7 @@ export async function loadEcosystemUpdates({
 }
 
 async function defaultFetchJson(url) {
+  assertNetworkAllowed(url);
   const response = await fetch(url, {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "kairo-ecosystem-updates" }
   });

@@ -130,8 +130,8 @@ const allSeats = (result) => [...result.recommended, ...result.provisional];
 
 // A two-provider fixture where Claude models clearly lead and Codex models qualify below them.
 const TWO_PROVIDERS = {
-  claude: ['claude-r1', 'claude-r2'], codex: ['gpt-c1', 'gpt-c2'],
-  aaModels: [aa('claude-r1', 80), aa('claude-r2', 79), aa('gpt-c1', 55), aa('gpt-c2', 54)]
+  claude: ['claude-haiku-8-1', 'claude-opus-8-2'], codex: ['gpt-c1', 'gpt-c2'],
+  aaModels: [aa('claude-haiku-8-1', 80), aa('claude-opus-8-2', 79), aa('gpt-c1', 55), aa('gpt-c2', 54)]
 };
 
 // ---------- required 1, 2, 3, 4: the real CLI process, a plain directory ----------
@@ -217,7 +217,7 @@ test('evidence-backed seats go to recommended; provisional and unavailable never
   const builder = seat(result.recommended, 'Builder');
   assert.ok(builder, 'Builder is backed by evidence');
   assert.equal(builder.provider, 'claude');
-  assert.equal(builder.modelId, 'claude-r1');
+  assert.equal(builder.modelId, 'claude-haiku-8-1');
   const keys = (list) => new Set(list.map((entry) => entry.role));
   for (const role of keys(result.recommended)) {
     assert.equal(keys(result.provisional).has(role), false, `${role} is not both recommended and provisional`);
@@ -235,8 +235,8 @@ test('only Claude Code and Codex CLI appear: a non-operational provider in the e
   const row = (providerId, modelId) => ({ providerId, quota: { source: 's', observedAt: iso(NOW), ageSeconds: 0, validity: 'fresh', available: true, windows: [] },
     access: { source: 's', identityChecked: false, models: [{ modelId, status: 'allowed', evidence: 'catalog', source: 's', observedAt: iso(NOW), ageSeconds: 0, validity: 'fresh', available: true, reason: null }] } });
   const preflight = { schema: 'kairo.team-preflight/v1', mode: 'local', observedAt: iso(NOW), evidenceScope: 'account', errors: [],
-    providers: [row('claude', 'claude-r1'), row('codex', 'gpt-c1'), row('opencode-go', 'go-best'), row('cursor', 'cursor-best')], catalog: { claude: {} } };
-  const result = composeDefaultPreset({ preflight, aaModels: [aa('claude-r1', 80), aa('gpt-c1', 55), aa('go-best', 99), aa('cursor-best', 99)], userAgents: new Set() });
+    providers: [row('claude', 'claude-haiku-8-1'), row('codex', 'gpt-c1'), row('opencode-go', 'go-best'), row('cursor', 'cursor-best')], catalog: { claude: {} } };
+  const result = composeDefaultPreset({ preflight, aaModels: [aa('claude-haiku-8-1', 80), aa('gpt-c1', 55), aa('go-best', 99), aa('cursor-best', 99)], userAgents: new Set() });
   assert.deepEqual([...new Set(result.access.map((r) => r.providerId))].sort(), ['claude', 'codex']);
   assert.deepEqual([...new Set(result.quota.map((r) => r.providerId))].sort(), ['claude', 'codex']);
   for (const entry of [...result.recommended, ...result.provisional]) assert.ok(['claude', 'codex'].includes(entry.provider), entry.provider);
@@ -325,15 +325,15 @@ test('authorization is never granted and says why, in every world', async (t) =>
 
 test('a single qualified model never holds more than two roles', async (t) => {
   const home = await scratch(t);
-  const result = await preset(home, { claude: ['claude-solo'], codex: ['gpt-solo'], aaModels: [aa('claude-solo', 80)] });
+  const result = await preset(home, { claude: ['claude-sonnet-8-3'], codex: ['gpt-solo'], aaModels: [aa('claude-sonnet-8-3', 80)] });
   const counts = new Map();
   for (const entry of allSeats(result)) counts.set(`${entry.provider}/${entry.modelId}`, (counts.get(`${entry.provider}/${entry.modelId}`) ?? 0) + 1);
-  assert.ok((counts.get('claude/claude-solo') ?? 0) >= 1, 'the single qualified model is used');
+  assert.ok((counts.get('claude/claude-sonnet-8-3') ?? 0) >= 1, 'the single qualified model is used');
   for (const [model, count] of counts) assert.ok(count <= 2, `${model} holds ${count} roles`);
   assert.ok(seat(result.recommended, 'Builder'), 'the evidence model seats the Builder');
   // The same model is the best pick for all three roles, yet it holds exactly two: the Reviewer goes to the independent provider.
-  const shared = await preset(await scratch(t), { claude: ['claude-solo'], codex: ['gpt-c1'], aaModels: [aa('claude-solo', 80), aa('gpt-c1', 55)] });
-  const onSolo = allSeats(shared).filter((entry) => entry.modelId === 'claude-solo').map((entry) => entry.role).sort();
+  const shared = await preset(await scratch(t), { claude: ['claude-sonnet-8-3'], codex: ['gpt-c1'], aaModels: [aa('claude-sonnet-8-3', 80), aa('gpt-c1', 55)] });
+  const onSolo = allSeats(shared).filter((entry) => entry.modelId === 'claude-sonnet-8-3').map((entry) => entry.role).sort();
   assert.deepEqual(onSolo, ['Builder', 'Test Repro Runner']);
   assert.equal(seat(shared.recommended, 'Reviewer').modelId, 'gpt-c1');
 });
@@ -353,7 +353,7 @@ test('the Reviewer is never on the Builder provider when another provider qualif
 
 test('with one qualified provider the Reviewer is never recommended on the Builder provider', async (t) => {
   const home = await scratch(t);
-  const result = await preset(home, { claude: ['claude-r1', 'claude-r2'], codex: ['gpt-unscored'], aaModels: [aa('claude-r1', 80), aa('claude-r2', 79)] });
+  const result = await preset(home, { claude: ['claude-haiku-8-1', 'claude-opus-8-2'], codex: ['gpt-unscored'], aaModels: [aa('claude-haiku-8-1', 80), aa('claude-opus-8-2', 79)] });
   const builder = seat(result.recommended, 'Builder');
   assert.equal(builder.provider, 'claude');
   const reviewer = allSeats(result).find((entry) => entry.role === 'Reviewer');
@@ -393,12 +393,12 @@ test('access allowed alone never makes a seat routable: stale entitlement, unkno
   assert.ok(unknownQuota.access.flatMap((row) => row.models).some((model) => model.available));
   for (const entry of unknownQuota.recommended) assert.equal(entry.routable, false);
   // Allowed but stale entitlement: never recommended on the stale model, never routable.
-  const stale = await preset(await scratch(t), { ...TWO_PROVIDERS, claudeStale: ['claude-r1'] });
-  const staleRow = stale.access.find((row) => row.providerId === 'claude').models.find((model) => model.modelId === 'claude-r1');
+  const stale = await preset(await scratch(t), { ...TWO_PROVIDERS, claudeStale: ['claude-haiku-8-1'] });
+  const staleRow = stale.access.find((row) => row.providerId === 'claude').models.find((model) => model.modelId === 'claude-haiku-8-1');
   assert.equal(staleRow.available, false);
   assert.equal(staleRow.validity, 'expired');
-  assert.equal(allSeats(stale).some((entry) => entry.modelId === 'claude-r1' && entry.routable), false);
-  assert.equal(stale.recommended.some((entry) => entry.modelId === 'claude-r1'), false);
+  assert.equal(allSeats(stale).some((entry) => entry.modelId === 'claude-haiku-8-1' && entry.routable), false);
+  assert.equal(stale.recommended.some((entry) => entry.modelId === 'claude-haiku-8-1'), false);
   // A provider with no model evidence is not operational: its seats are never routable.
   const noCodex = await preset(await scratch(t), { claude: TWO_PROVIDERS.claude, codex: [], aaModels: TWO_PROVIDERS.aaModels });
   assert.equal(noCodex.access.find((row) => row.providerId === 'codex').operational, false);
@@ -406,11 +406,11 @@ test('access allowed alone never makes a seat routable: stale entitlement, unkno
 });
 
 test('access reasons are structured: denied, expired and unverified are told apart', async (t) => {
-  const claude = ['claude-r1'];
-  const aaModels = [aa('claude-r1', 80)];
-  const denied = await preset(await scratch(t), { claude, aaModels, claudeDenied: ['claude-r1'] });
-  const expired = await preset(await scratch(t), { claude, aaModels, claudeStale: ['claude-r1'] });
-  const unverified = await preset(await scratch(t), { claude, aaModels, claudeSkip: ['claude-r1'] });
+  const claude = ['claude-haiku-8-1'];
+  const aaModels = [aa('claude-haiku-8-1', 80)];
+  const denied = await preset(await scratch(t), { claude, aaModels, claudeDenied: ['claude-haiku-8-1'] });
+  const expired = await preset(await scratch(t), { claude, aaModels, claudeStale: ['claude-haiku-8-1'] });
+  const unverified = await preset(await scratch(t), { claude, aaModels, claudeSkip: ['claude-haiku-8-1'] });
   for (const [result, reason] of [[denied, 'access_denied'], [expired, 'access_expired'], [unverified, 'access_unverified']]) {
     assert.equal(result.recommended.length, 0);
     const builder = seat(result.unavailable, 'Builder');

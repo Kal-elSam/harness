@@ -12,12 +12,13 @@ import { SDD_SKILL_IDS, resolveSddSkillPath } from "../src/global/integrations/s
 import { listSddReceipts, sddIntegrationsDir } from "../src/global/integrations/sdd-receipts.js";
 import { runGlobalDoctorChecks } from "../src/global/global-doctor.js";
 import { runComponentsConfigure } from "../src/global/component-integration-cli.js";
+import { tmpdir } from "node:os";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const base = { packageRoot, packageName: "@kal-elsam/kairo-runtime", cliVersion: "0.5.0" };
 
 function home() {
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-sdd-life-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-sdd-life-"));
   mkdirSync(join(homeDir, ".cursor"), { recursive: true });
   mkdirSync(join(homeDir, ".codex"), { recursive: true });
   return homeDir;

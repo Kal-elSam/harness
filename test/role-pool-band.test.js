@@ -134,7 +134,7 @@ for (const role of buildRoles) {
     test(`${role} ${mode} cannot reintroduce frontier at runtime`, () => {
       const [, middle, , top] = weakStandard;
       const now = Date.now();
-      const model = mode === 'fallback' ? { ...middle, adapterId: 'claude' } : top;
+      const model = mode === 'fallback' ? { ...middle, adapterId: 'claude', modelId: 'claude-sonnet-1-4' } : top;
       const strategy = { status: 'active', projectTeam: [{ role, model, fallback: top }] };
       const result = resolveProjectRoute({ role, strategy, models: weakStandard,
         pool: mode === 'fallback' ? [top] : [top, middle],

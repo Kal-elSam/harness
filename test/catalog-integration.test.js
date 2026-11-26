@@ -92,15 +92,15 @@ async function world(t, { extra = {}, aa } = {}) {
     inspectExecutionAdapters: () => ['claude', 'codex'].map(id => ({ id, available: true, launchable: true })),
     inspectEngramIntegration: () => ({}), readCodexUsage: async () => null, readClaudeUsage: async () => null,
     readOpenCodeUsage: async () => null, readCodexModels: async () => ({ status: 'measured', models: [{ id: 'codex-model' }] }),
-    readClaudeModels: () => ({ status: 'documented', models: [{ id: 'claude-model' }] }), readOpenCodeModels: async () => ({ models: [] }),
+    readClaudeModels: () => ({ status: 'documented', models: [{ id: 'claude-opus-3-5' }] }), readOpenCodeModels: async () => ({ models: [] }),
     readCursorModels: async () => ({ models: [] }), readCursorAccessCache: async () => null,
     readArtificialAnalysisModels: async () => ({ models: [
       { slug: 'codex-model', name: 'Codex Model', intelligenceIndex: 50, gpqa: 0.9, hle: 0.9, codingIndex: 40, terminalBenchV2: 0.8 },
-      { slug: 'claude-model', name: 'Claude Model', intelligenceIndex: 40, gpqa: 0.4, hle: 0.4, codingIndex: 90, terminalBenchV2: 0.6 }
+      { slug: 'claude-opus-3-5', name: 'Claude Model', intelligenceIndex: 40, gpqa: 0.4, hle: 0.4, codingIndex: 90, terminalBenchV2: 0.6 }
     ] }),
     verifyClaudeSubscriptionAuth: async () => ({ mode: 'subscription', subscriptionType: 'pro' }),
     readClaudeEntitlementCache: async () => ({ fetchedAt: timestamp, subscriptionType: 'pro', models: {
-      'claude-model': { status: 'allowed', probedAt: timestamp } } }),
+      'claude-opus-3-5': { status: 'allowed', probedAt: timestamp } } }),
     probeClaudeModelEntitlements: async () => { state.probeCalls += 1; throw new Error('probe must not run'); },
     catalogRefreshDeps: {
       readAa: async () => state.aa, readOpenRouter: async () => null,
@@ -171,13 +171,13 @@ test('the catalog refresh never probes, fetches or spawns', async t => {
 test('the entitlement store state feeds the catalog access of a documented id', async t => {
   const timestamp = new Date().toISOString();
   const { h, service } = await world(t, { extra: {
-    readClaudeModels: () => ({ status: 'documented', models: [{ id: 'claude-model' }] }),
+    readClaudeModels: () => ({ status: 'documented', models: [{ id: 'claude-opus-3-5' }] }),
     readClaudeEntitlementCache: async () => ({ fetchedAt: timestamp, subscriptionType: 'pro', models: {
-      'claude-model': { status: 'probe_timeout', cause: 'timeout', probedAt: timestamp } } })
+      'claude-opus-3-5': { status: 'probe_timeout', cause: 'timeout', probedAt: timestamp } } })
   } });
   await service.refreshRoutingInputs({ cwd: h.root });
   const view = await readClaudeCatalog({ homeDir: h.home, nowMs: Date.now() });
-  assert.equal(view.models.find(m => m.id === 'claude-model').access, 'probe_timeout');
+  assert.equal(view.models.find(m => m.id === 'claude-opus-3-5').access, 'probe_timeout');
 });
 
 test('a catalog refresh failure never breaks the routing refresh nor changes the team', async t => {
@@ -199,7 +199,7 @@ test('a catalog refresh failure never breaks the routing refresh nor changes the
 });
 
 test('an unreadable documented list is skipped silently so the plain result shape is kept', async t => {
-  const { h, service } = await world(t, { extra: { readClaudeModels: () => ({ models: [{ id: 'claude-model' }] }) } });
+  const { h, service } = await world(t, { extra: { readClaudeModels: () => ({ models: [{ id: 'claude-opus-3-5' }] }) } });
   const result = await service.refreshRoutingInputs({ cwd: h.root });
   assert.deepEqual(Object.keys(result).sort(), ['approvedAt', 'refreshed']);
 });

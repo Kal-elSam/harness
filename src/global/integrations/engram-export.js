@@ -3,8 +3,14 @@ import { promisify } from "node:util";
 import { mkdtemp, open, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { realToolRefusal } from "../paths.js";
 
-const execute = promisify(nodeExecFile);
+const run = promisify(nodeExecFile);
+// Under test the default launch refuses to reach a real engram binary (paths.js realToolRefusal); outside tests it is execFile.
+const execute = (command, ...rest) => {
+  const refusal = realToolRefusal(command);
+  return refusal ? Promise.reject(refusal) : run(command, ...rest);
+};
 
 /** Official export only; scratch is private and retained for caller-owned cleanup. */
 export async function loadEngramExport({ project, execFile = execute, timeout = 15_000 } = {}) {

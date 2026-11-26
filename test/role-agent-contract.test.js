@@ -18,7 +18,7 @@ import { reviewerAgentNames } from '../src/global/team/reviewer-snapshot.js';
 const rolesPath = cwd => join(cwd, '.kairo', 'roles.json');
 const rolesFile = (cwd, roles) => mkdir(join(cwd, '.kairo'), { recursive: true }).then(() => writeFile(rolesPath(cwd), JSON.stringify({ roles })));
 const readRoles = async cwd => JSON.parse(await readFile(rolesPath(cwd), 'utf8'));
-const PICK = { adapterId: 'claude', model: 'son-a', source: 'route' };
+const PICK = { adapterId: 'claude', model: 'claude-haiku-1-1', source: 'route' };
 const sync = (cwd, picks, extra = {}) => applyRoleFiles({ host: 'claude-code', projectRoot: cwd, catalog: loadProjectRoleCatalog({ projectRoot: cwd }), picks, env: {}, yes: true, ...extra });
 const agentsOf = async (cwd, id) => (await readRoles(cwd)).roles.find(r => r.id === id)?.agents;
 const without = (text, ...names) => JSON.parse(names.reduce((out, name) => out.replaceAll(name, 'AGENT'), text));
@@ -108,7 +108,7 @@ test('R4 after a sync apply the generated name routes like the kit name, the tra
   const trace = name => buildRoutingTrace({ agent: name, source: 'hook', routingDecision: { kind: 'valid' }, effectiveLaunch: { provider: 'claude', model: 'm' } }, Date.now(), undefined, catalog);
   assert.equal(trace('explorer').governance, 'governed');
   assert.equal(trace('reviewer').governance, 'observable');
-  const team = { projectTeam: [{ role: 'Reviewer', model: { adapterId: 'claude', modelId: 'son-a' } }] };
+  const team = { projectTeam: [{ role: 'Reviewer', model: { adapterId: 'claude', modelId: 'claude-haiku-1-1' } }] };
   assert.equal(reviewerAgentNames(team, f.cwd).includes('reviewer'), false);
   await sync(f.cwd, { Reviewer: PICK });
   assert.equal(reviewerAgentNames(team, f.cwd).includes('reviewer'), true);

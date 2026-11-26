@@ -283,23 +283,23 @@ test("a mismatch identity is a pending identity_mismatch, an unconfirmed one ide
 
 // ---- the planner reopens what was pending under the old declaration ----
 const price = (modelId, cost = 1) => ({ adapterId: "claude", modelId, costPerTask: cost, priceInputPerMTok: 1, priceOutputPerMTok: 5 });
-const planArgs = { probes: [probe], candidates: [price("cl-hist"), price("cl-a")], capabilityByRole: { Builder: new Map() }, providerCapacity: {}, teamProviders: ["claude"],
+const planArgs = { probes: [probe], candidates: [price("claude-opus-1-3"), price("claude-haiku-1-1")], capabilityByRole: { Builder: new Map() }, providerCapacity: {}, teamProviders: ["claude"],
   identityCapabilities: servedIdentityCapabilities(["claude"]) };
 const baseRow = (modelId, over = {}) => ({ adapterId: "claude", modelId, accountKey: "default", role: "Builder", probeId: probe.probeId, probeVersion: "1", verdict: "pass",
   origin: "operational", executionKind: "real-bridge", validatorId: probe.validatorId, validatorVersion: "1", startedAt: "2026-10-20T17:00:00.000Z",
   finishedAt: "2026-10-20T17:00:17.000Z", durationMs: 1, failedChecks: [], ...over });
-const pendingRow = condition => baseRow("cl-a", { identity: { requestedModelId: "cl-a", servedModelId: null, identitySource: "none", identityConfidence: "unconfirmed",
+const pendingRow = condition => baseRow("claude-haiku-1-1", { identity: { requestedModelId: "claude-haiku-1-1", servedModelId: null, identitySource: "none", identityConfidence: "unconfirmed",
   provider: "claude", adapterVersion: "role-aptitude-invoke/1", probeId: probe.probeId, probeVersion: "1", identityCondition: condition } });
 const entryOf = (plan, key) => plan.roles[0].criteria.find(item => item.key === key);
 
 test("a pass pending identity reconciliation under the old claude declaration is reopened; one under the new declaration is not", () => {
-  const historical = baseRow("cl-hist");
-  const reopened = entryOf(buildAptitudePlan({ ...planArgs, evidence: evidenceReaderFromAttempts([historical, pendingRow({ source: "stream_init_event", version: "1" })]) }), "claude::cl-a");
+  const historical = baseRow("claude-opus-1-3");
+  const reopened = entryOf(buildAptitudePlan({ ...planArgs, evidence: evidenceReaderFromAttempts([historical, pendingRow({ source: "stream_init_event", version: "1" })]) }), "claude::claude-haiku-1-1");
   assert.equal(reopened.identityReconciliation.pending, false);
   assert.deepEqual(reopened.identityReconciliation.condition.changed, ["source", "version"]);
   assert.equal(reopened.excluded, undefined, "eligible again");
   assert.deepEqual(reopened.missingProbes, [probe.probeId]);
-  const unchanged = entryOf(buildAptitudePlan({ ...planArgs, evidence: evidenceReaderFromAttempts([historical, pendingRow({ source: SOURCE, version: "2" })]) }), "claude::cl-a");
+  const unchanged = entryOf(buildAptitudePlan({ ...planArgs, evidence: evidenceReaderFromAttempts([historical, pendingRow({ source: SOURCE, version: "2" })]) }), "claude::claude-haiku-1-1");
   assert.equal(unchanged.identityReconciliation.pending, true);
   assert.equal(unchanged.excluded.reason, "identity_reconciliation_pending");
 });

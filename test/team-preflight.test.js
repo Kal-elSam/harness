@@ -276,12 +276,12 @@ async function approvedWorld(t) {
     inspectExecutionAdapters: () => ['claude', 'codex'].map((id) => ({ id, available: true, launchable: true })),
     inspectEngramIntegration: () => ({}), readCursorAccessCache: async () => null,
     readCodexModels: rec.fake('readCodexModels', async () => ({ status: 'measured', models: [{ id: 'codex-model' }] })),
-    readClaudeModels: () => ({ status: 'documented', models: [{ id: 'claude-model' }] }),
+    readClaudeModels: () => ({ status: 'documented', models: [{ id: 'claude-opus-3-5' }] }),
     readArtificialAnalysisModels: rec.fake('readArtificialAnalysisModels', async () => ({ models: [
       { slug: 'codex-model', name: 'Codex Model', intelligenceIndex: 50, gpqa: 0.9, hle: 0.9, codingIndex: 40, terminalBenchV2: 0.8 },
-      { slug: 'claude-model', name: 'Claude Model', intelligenceIndex: 40, gpqa: 0.4, hle: 0.4, codingIndex: 90, terminalBenchV2: 0.6 }
+      { slug: 'claude-opus-3-5', name: 'Claude Model', intelligenceIndex: 40, gpqa: 0.4, hle: 0.4, codingIndex: 90, terminalBenchV2: 0.6 }
     ] })),
-    readClaudeEntitlementCache: async () => ({ fetchedAt: timestamp, subscriptionType: 'pro', models: { 'claude-model': { status: 'allowed', probedAt: timestamp } } }),
+    readClaudeEntitlementCache: async () => ({ fetchedAt: timestamp, subscriptionType: 'pro', models: { 'claude-opus-3-5': { status: 'allowed', probedAt: timestamp } } }),
     providerStatus: async () => ({ providers: ['claude', 'codex'].map((providerId) => ({ providerId,
       installation: { state: 'installed' }, authentication: { state: 'authenticated' } })) })
   })), rec);
@@ -530,8 +530,8 @@ test('the preflight refresh and the routing refresh publish the same catalog sna
   // Preflight side: no team, a separate home, the same Claude catalog, entitlement cache and offline catalog readers.
   const timestamp = iso(NOW - 60_000);
   const { home, service: preflight } = await freshWorld(t, {
-    readClaudeModels: () => ({ status: 'documented', models: [{ id: 'claude-model' }] }),
-    readClaudeEntitlementCache: async () => ({ fetchedAt: timestamp, subscriptionType: 'pro', models: { 'claude-model': { status: 'allowed', probedAt: timestamp } } })
+    readClaudeModels: () => ({ status: 'documented', models: [{ id: 'claude-opus-3-5' }] }),
+    readClaudeEntitlementCache: async () => ({ fetchedAt: timestamp, subscriptionType: 'pro', models: { 'claude-opus-3-5': { status: 'allowed', probedAt: timestamp } } })
   });
   const result = await preflight.preflight({ refresh: true });
   assert.notEqual(result.catalog.claude.refresh.state, 'failed');

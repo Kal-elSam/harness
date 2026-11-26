@@ -9,9 +9,10 @@ import { classifySddVerifyHealth, SDD_HEALTH } from "../src/global/integrations/
 import { resolveCanonicalSddSkillPath, resolveSddSkillPath } from "../src/global/integrations/sdd-destinations.js";
 import { rollbackSddReceipt } from "../src/global/integrations/sdd-rollback.js";
 import { syncSddConfigure, verifySddConfigure } from "../src/global/integrations/sdd-verify.js";
+import { tmpdir } from "node:os";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const home = (name) => mkdtempSync(join(process.cwd(), name));
+const home = (name) => mkdtempSync(join(tmpdir(), name));
 
 test("verify separates missing, configured, canonical drift, and disk conflict", async () => {
   assert.equal(classifySddVerifyHealth({ exists: false, canonicalHash: "a" }).status, SDD_HEALTH.MISSING);

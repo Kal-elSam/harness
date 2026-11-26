@@ -15,9 +15,10 @@ import { readFileSync, existsSync } from 'node:fs';
 export const WORKTREE = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const KAIRO_BIN = join(WORKTREE, 'bin', 'kairo.js');
 
-// Checkouts that must stay byte-unchanged. Overridable so the suite also runs on another machine (then they are skipped).
-export const ACTIVE_CHECKOUTS = (process.env.T0_ACTIVE_CHECKOUTS?.split(':').filter(Boolean)
-  ?? ['/Users/kal-el/Desktop/agentic-harness', '/Users/kal-el/Desktop/agentic-harness-worktrees/u2-u5']).filter(path => existsSync(path));
+// Checkouts that must stay byte-unchanged. Only the ones named in T0_ACTIVE_CHECKOUTS (colon separated) are snapshotted: the
+// suite never reads a real checkout outside this worktree unless the caller names it explicitly. Unset means none; writes outside
+// the scratch directories are what scripts/test-sandboxed.sh denies.
+export const ACTIVE_CHECKOUTS = (process.env.T0_ACTIVE_CHECKOUTS?.split(':').filter(Boolean) ?? []).filter(path => existsSync(path));
 
 export const scratchPaths = [];
 

@@ -86,7 +86,7 @@ test("MCP returns stable setup, preview and confirmed results; repeated reads wr
 
 test("typed refusals are stable over MCP (access missing, stale, no strategy, missing confirmation)", async () => {
   const c = await env({ claude: ENTITLEMENT.UNVERIFIED });
-  const args = { action: "run_analysis", analyzerKey: "claude::claude-model" };
+  const args = { action: "run_analysis", analyzerKey: "claude::claude-opus-3-5" };
   const refused = (await c.mcpCall("kairo_setup_plan", args)).data;
   assert.deepEqual((await c.mcpCall("kairo_setup_plan", args)).data, refused);
   assert.equal(refused.reasonCode, "access_unverified");
@@ -110,7 +110,7 @@ test("set assignment is refused while active; old and new are stated while draft
   const approve = (await c.mcpCall("kairo_setup_plan", { action: "approve_team" })).data;
   await c.mcpCall("kairo_setup_approve_team", { confirmationTarget: approve.confirmationTarget });
   const writes = c.counts.strategyWrites;
-  const after = (await c.mcpCall("kairo_setup_plan", { action: "set_assignment", role: "Technical Lead", candidateKey: "claude::claude-model" })).data;
+  const after = (await c.mcpCall("kairo_setup_plan", { action: "set_assignment", role: "Technical Lead", candidateKey: "claude::claude-opus-3-5" })).data;
   assert.equal(after.reasonCode, "strategy_not_draft");
   assert.equal(c.counts.strategyWrites, writes);
 });

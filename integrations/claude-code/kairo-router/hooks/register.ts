@@ -534,7 +534,79 @@ async function notice($: EngineInterface, text: string): Promise<boolean> {
   } catch { return false }
 }
 
-/** Kairo's verdict on an agent launch; undefined (allow) on any failure, so a missing Kairo never blocks work. */
+/** The parent of an Agent call: the Claude session, its transcript and the tool_use id of the call (Slice 1 continuation, L11). */
+type ParentCall = { sessionId?: string, transcriptPath?: string, toolUseId?: string }
+
+const nonEmpty = (value: unknown): string | undefined => typeof value === 'string' && value.trim() ? value : undefined
+
+/**
+ * The parent of this Agent call, so the core can read the exact parent message when the launch inherits the parent model. The tool_use id
+ * comes from the event; the session id and transcript path from the event when it carries them (the PreToolUse fields), else from the
+ * engine session ($.session.id, $.session.info). A missing part is left out: the core then cannot identify the parent and blocks an
+ * inherited launch. Bounded and never throwing.
+ */
+async function parentCall($: EngineInterface, e: unknown): Promise<ParentCall> {
+  const event = (e ?? {}) as { tool_use_id?: unknown, session_id?: unknown, transcript_path?: unknown }
+  const toolUseId = nonEmpty(event.tool_use_id)
+  if (!toolUseId) return {}
+  let sessionId = nonEmpty(event.session_id)
+  let transcriptPath = nonEmpty(event.transcript_path)
+  const session = ($ as unknown as { session?: { id?: () => Promise<unknown>, info?: () => Promise<unknown> } }).session
+  if (!sessionId) { try { sessionId = nonEmpty(await bounded(async () => session?.id?.(), 1000)) } catch { sessionId = undefined } }
+  if (!transcriptPath) { try { transcriptPath = nonEmpty(((await bounded(async () => session?.info?.(), 1000)) as { transcriptPath?: unknown } | undefined)?.transcriptPath) } catch { transcriptPath = undefined } }
+  return { sessionId, transcriptPath, toolUseId }
+}
+
+/** Why check-agent gave no usable verdict: an availability problem of Kairo, never a billing decision (owner decision L12). */
+type Unavailable = { cause: 'timeout' | 'missing' | 'incompatible' | 'nonzero' | 'invalid' | 'error', detail?: string }
+
+/**
+ * The core's verdict on one Agent launch (kairo team check-agent): its name, and the billing of the model it would run. The core resolves
+ * the effective model (the explicit model, else the agent definition's model, else CLAUDE_CODE_SUBAGENT_MODEL, else the parent model it
+ * reads from the exact parent message) and applies the central billing policy; the hook only relays the answer. `billing` is the billing
+ * refusal alone, so a caller that does not enforce agent names still honors it. `unavailable` says why no usable answer came back; the
+ * caller denies the launch then (L12: no fail-open, no retry that drops a flag, no silent fallback).
+ */
+async function agentLaunchVerdict($: EngineInterface, agent: string | undefined, cwd: string | undefined, model: string | undefined, parent: ParentCall = {}): Promise<{ denial?: string, billing?: string, unavailable?: Unavailable }> {
+  const parentArgs = parent.sessionId && parent.transcriptPath && parent.toolUseId
+    ? ['--session-id', parent.sessionId, '--transcript-path', parent.transcriptPath, '--tool-use-id', parent.toolUseId] : []
+  let ran: { exitCode?: number | null, stdout: string, stderr?: string, timedOut?: boolean }
+  try {
+    ran = await bounded(() => $.process.run(['kairo', 'team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), ...(model ? ['--model', model] : []), ...parentArgs, '--json'], { timeoutMs: 2000 }))
+  } catch (error) {
+    const text = String((error as { message?: unknown })?.message ?? error)
+    if ((error as { code?: unknown })?.code === 'ENOENT' || /ENOENT|not found/i.test(text)) return { unavailable: { cause: 'missing', detail: oneLineReason(text) } }
+    return { unavailable: /timed out/i.test(text) ? { cause: 'timeout' } : { cause: 'error', detail: oneLineReason(text) } }
+  }
+  if (ran.timedOut) return { unavailable: { cause: 'timeout' } }
+  if (ran.exitCode === 127) return { unavailable: { cause: 'missing', detail: oneLineReason(ran.stderr) } }
+  if (ran.exitCode !== 0) {
+    // check-agent itself always exits 0; a non-zero exit is the CLI refusing the call, typically an older core without the parent flags.
+    const option = /Unknown option "([^"]+)"/.exec(String(ran.stderr ?? ''))?.[1]
+    return { unavailable: option ? { cause: 'incompatible', detail: option } : { cause: 'nonzero', detail: `exited with code ${ran.exitCode}${ran.stderr ? `: ${oneLineReason(ran.stderr)}` : ''}` } }
+  }
+  let verdict: any
+  try { verdict = JSON.parse(ran.stdout) } catch { return { unavailable: { cause: 'invalid' } } }
+  if (!verdict || typeof verdict !== 'object' || Array.isArray(verdict) || typeof verdict.allowed !== 'boolean') return { unavailable: { cause: 'invalid' } }
+  const billing = verdict.code === 'billing_blocked' && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason
+    : verdict.billing?.code === 'billing_blocked' && typeof verdict.billing.message === 'string' && verdict.billing.message ? verdict.billing.message : undefined
+  return { denial: verdict.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined, billing }
+}
+
+/** The deny text of an availability block: its cause and the fix, worded apart from a billing block ("Kairo billing denied ..."). */
+export function availabilityDenial(unavailable: Unavailable): string {
+  const head = 'Kairo is unavailable, so this Agent launch was blocked (not a billing decision): kairo team check-agent'
+  const why = {
+    timeout: ['did not answer within 2 seconds', 'check that `kairo team check-agent --agent NAME --json` answers quickly (run `kairo doctor`), then retry'],
+    missing: [`could not be started${unavailable.detail ? ` (${unavailable.detail})` : ''}`, 'make sure the kairo CLI is installed and on PATH for Claude Code (`kairo --version`), then retry'],
+    incompatible: [`does not support the option ${unavailable.detail ?? 'it was given'}: the installed Kairo core is older than this kairo-router plugin`, 'update the Kairo core to the version that ships this plugin (`kairo upgrade`), then retry'],
+    nonzero: [unavailable.detail ?? 'failed', 'run the same command by hand or `kairo doctor` to see the error, then retry'],
+    invalid: ['answered with no valid verdict (no JSON object with a boolean `allowed`)', 'update the Kairo core so the core and the plugin match (`kairo upgrade`), or run `kairo doctor`'],
+    error: [`could not run${unavailable.detail ? ` (${unavailable.detail})` : ''}`, 'run `kairo doctor`, then retry'],
+  }[unavailable.cause]
+  return `${head} ${why[0]}. Nothing was launched and no other model was used. Fix: ${why[1]}.`
+}
+
 async function agentDenial($: EngineInterface, agent: string | undefined, cwd?: string): Promise<string | undefined> {
   try {
     const ran = await bounded(() => $.process.run(['kairo', 'team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
@@ -976,26 +1048,18 @@ export const register: Register = (on, options = {}) => {
       const applied = applyDirective(proto.directive, e, () => undefined)
       if (applied.action === 'deny') { denyTrace(applied.code, applied.text, { result: 'denied_by_host', row: proto.directive.row }); return { deny: applied.text } }
     }
-    // A gentle-ai name keeps its unchanged pass-through (S97 OD-U-4): no routing, no rewrite, no accounting. The name is an
-    // unauthenticated claim, so the one fire-and-forget trace row says so: governance observable, no credit, no Reviewer status.
-    // With a directive the core already applied P3 to P12g (never a redirect); the launch is still the unchanged input.
-    if (gentleName) {
-      trace(() => ({ source: 'hook', agent: e.subagent_type, taskId: taskMarker(e.prompt), nameClaim: true,
-        routingDecision: { kind: 'caller_selected', code: proto?.kind === 'directive' ? proto.directive.reasonCode : 'GENTLE_NAME_CLAIM',
-          reason: proto?.kind === 'directive' ? `directive ${proto.directive.row}: launched unchanged, no credit` : 'unauthenticated gentle-ai name claim; launched unchanged, not routed, no credit' },
-        effectiveLaunch: { agent: e.subagent_type, provider: vendor(e.subagent_type ?? ''), evidence: 'unknown' },
-        ...directiveBlock(), ...(proto?.kind === 'directive' ? { application: { result: 'applied', row: proto.directive.row } } : {}) }))
-      return next(e)
-    }
-    if (options.enforceAgents !== false) {
-      const denial = await agentDenial($, e.subagent_type, cwd)
-      if (denial) { trace(() => ({ source: 'hook', agent: e.subagent_type, routingDecision: { kind: 'denied', reason: denial }, effectiveLaunch: { evidence: 'unknown' } })); return { deny: denial } }
-    }
+    // Billing (Model Intelligence slice 1, L8 and L10): before any other step, the core (kairo team check-agent) decides the billing of the
+    // model this launch would run: the explicit model, else the definition's model, else the inherited session model. It runs for every
+    // Agent launch: gentle-ai actors, Claude Code helper agents, a launch without subagent_type, and with name enforcement off. A blocked
+    // model is denied, never replaced by another one; a launch that names a model is not started while the verdict is unusable.
+    const explicitModel = typeof e.model === 'string' && e.model ? e.model : undefined
+    // An inherited launch runs the parent conversation model: the core reads it from the exact parent message of this call (L11).
+    const verdict = await agentLaunchVerdict($, e.subagent_type, cwd, explicitModel, await parentCall($, e))
+    // The agent's own definition as the host loads it (the project's agents before the user's): the model it names, for launch labels.
     if (e.subagent_type) {
       ownModels.delete(e.subagent_type)
       try {
         const home = await $.env.get('HOME')
-        // Host lookup precedence: the project's agents before the user's.
         for (const dir of [cwd ? `${cwd}/.claude/agents` : undefined, home ? `${home}/.claude/agents` : undefined]) {
           if (!dir) continue
           const text = await $.fs.read(`${dir}/${e.subagent_type}.md`).catch(() => undefined)
@@ -1006,6 +1070,28 @@ export const register: Register = (on, options = {}) => {
         }
       } catch { /* An unreadable definition leaves the model unconfirmed. */ }
     }
+    const billingDeny = (text: string) => {
+      trace(() => ({ source: 'hook', agent: e.subagent_type, routingDecision: { kind: 'denied', reason: text }, effectiveLaunch: { evidence: 'unknown' } }))
+      return { deny: text }
+    }
+    // L12: without a usable verdict the effective model and its billing are unverified, so every governed launch is denied, with or
+    // without a model, gentle-ai actors and host helpers included. Never retried without a flag, never allowed by default.
+    if (verdict.unavailable) return billingDeny(availabilityDenial(verdict.unavailable))
+    if (verdict.billing) return billingDeny(verdict.billing)
+    // A gentle-ai name keeps its unchanged pass-through (S97 OD-U-4): no routing, no rewrite, no accounting. The name is an
+    // unauthenticated claim, so the one fire-and-forget trace row says so: governance observable, no credit, no Reviewer status.
+    // With a directive the core already applied P3 to P12g (never a redirect); the launch is still the unchanged input. Only billing
+    // (above) applies to it; name enforcement does not.
+    if (gentleName) {
+      trace(() => ({ source: 'hook', agent: e.subagent_type, taskId: taskMarker(e.prompt), nameClaim: true,
+        routingDecision: { kind: 'caller_selected', code: proto?.kind === 'directive' ? proto.directive.reasonCode : 'GENTLE_NAME_CLAIM',
+          reason: proto?.kind === 'directive' ? `directive ${proto.directive.row}: launched unchanged, no credit` : 'unauthenticated gentle-ai name claim; launched unchanged, not routed, no credit' },
+        effectiveLaunch: { agent: e.subagent_type, provider: vendor(e.subagent_type ?? ''), evidence: 'unknown' },
+        ...directiveBlock(), ...(proto?.kind === 'directive' ? { application: { result: 'applied', row: proto.directive.row } } : {}) }))
+      return next(e)
+    }
+    // Name enforcement (the plugin option enforceAgents): only Kairo-routable agents may launch.
+    if (options.enforceAgents !== false && verdict.denial) return billingDeny(verdict.denial)
     const toast = (text: string) => {
       try { $.ui.toast(`kairo-router: ${text}`) } catch { /* Notifications must not block work. */ }
     }

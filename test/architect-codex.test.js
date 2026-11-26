@@ -9,6 +9,10 @@ import {
   runArchitectCodex,
   verifyCodexSubscriptionAuth
 } from "../src/global/architect/architect-codex.js";
+import { billingWorld } from "./helpers/billing-world.js";
+
+const world = billingWorld();
+test.after(world.cleanup);
 
 const jsonl = (events) => `${events.map(JSON.stringify).join("\n")}\n`;
 
@@ -34,9 +38,10 @@ test("architect Codex invocation is read-only, ephemeral, bounded, and subscript
 
   let captured;
   const result = await runArchitectCodex({
-    task: "Add auth", cwd: "/repo", model: "gpt-x",
+    task: "Add auth", cwd: "/repo", model: "gpt-6.1-terra",
     contextPack: { systemPrompt: "bounded evidence" },
-    env: { PATH: "/bin", HOME: "/home", OPENAI_API_KEY: "subscription-cli-does-not-need-this" },
+    // Billing (L8): the explicit model is validated against the account catalog of this world's Kairo home before the launch.
+    env: { PATH: "/bin", HOME: "/home", HARNESS_HOME: world.home, OPENAI_API_KEY: "subscription-cli-does-not-need-this" },
     verifyAuth: async () => ({ mode: "chatgpt" }),
     runProcess: async (input) => {
       captured = input;

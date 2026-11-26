@@ -1,7 +1,7 @@
 [
  {
-  "slug": "claude-fx-full",
-  "name": "claude-fx-full",
+  "slug": "claude-haiku-8-4",
+  "name": "claude-haiku-8-4",
   "creator": null,
   "intelligenceIndex": 70.0,
   "codingIndex": null,
@@ -26,8 +26,8 @@
   "outputTokensPerSecond": 100.0
  },
  {
-  "slug": "claude-fx-light",
-  "name": "claude-fx-light",
+  "slug": "claude-haiku-8-5",
+  "name": "claude-haiku-8-5",
   "creator": null,
   "intelligenceIndex": 40.0,
   "codingIndex": null,

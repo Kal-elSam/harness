@@ -21,7 +21,7 @@ const AA = {
 };
 
 function harness({
-  claudeModels = [{ id: "claude-a", displayName: "Claude A" }, { id: "claude-b", displayName: "Claude B" }],
+  claudeModels = [{ id: "claude-sonnet-5-5", displayName: "Claude A" }, { id: "claude-opus-5-5", displayName: "Claude B" }],
   cursorModels = [
     { id: "composer-2.5", displayName: "Composer 2.5" },
     { id: "composer-3", displayName: "Composer 3" },
@@ -110,37 +110,37 @@ test("stale cached Cursor evidence is unverified with reason 'stale', never allo
 
 test("planAccessVerification: only active Claude contributes one check per MODEL, reusable evidence listed, nothing probed", async () => {
   const { service, calls } = harness({
-    claudeCache: claudeCacheDoc({ "claude-a": { status: "allowed", reason: null, probedAt: FRESH } }),
+    claudeCache: claudeCacheDoc({ "claude-sonnet-5-5": { status: "allowed", reason: null, probedAt: FRESH } }),
     cursorCache: cursorCacheDoc({ other_models: { status: "available", reason: null, probedAt: FRESH } })
   });
   const plan = await service.planAccessVerification({ cwd: "/repo" });
   assert.deepEqual(calls, { claude: [], cursor: [] });
   assert.equal(plan.mayConsumeQuota, true);
-  assert.equal(plan.pendingCount, 1, "only claude-b (model)");
-  assert.equal(plan.reusableCount, 1, "only claude-a is reusable");
+  assert.equal(plan.pendingCount, 1, "only claude-opus-5-5 (model)");
+  assert.equal(plan.reusableCount, 1, "only claude-sonnet-5-5 is reusable");
   const claude = plan.subscriptions.find((s) => s.adapterId === "claude");
   const cursor = plan.subscriptions.find((s) => s.adapterId === "cursor");
   assert.equal(claude.granularity, "model");
-  assert.deepEqual(claude.checks.map((c) => [c.modelId, c.state]), [["claude-a", "reusable"], ["claude-b", "pending"]]);
+  assert.deepEqual(claude.checks.map((c) => [c.modelId, c.state]), [["claude-sonnet-5-5", "reusable"], ["claude-opus-5-5", "pending"]]);
   assert.equal(cursor, undefined, "inactive Cursor contributes no checks");
 });
 
 test("planAccessVerification marks stale evidence pending with reason 'stale' and never-verified with 'never_verified'", async () => {
   const { service } = harness({
-    claudeCache: claudeCacheDoc({ "claude-a": { status: "allowed", reason: null, probedAt: VERY_STALE } }),
+    claudeCache: claudeCacheDoc({ "claude-sonnet-5-5": { status: "allowed", reason: null, probedAt: VERY_STALE } }),
     cursorCache: null
   });
   const plan = await service.planAccessVerification({ cwd: "/repo" });
   const claude = plan.subscriptions.find((s) => s.adapterId === "claude");
-  assert.equal(claude.checks.find((c) => c.modelId === "claude-a").reason, "stale");
-  assert.equal(claude.checks.find((c) => c.modelId === "claude-b").reason, "never_verified");
+  assert.equal(claude.checks.find((c) => c.modelId === "claude-sonnet-5-5").reason, "stale");
+  assert.equal(claude.checks.find((c) => c.modelId === "claude-opus-5-5").reason, "never_verified");
 });
 
 test("planAccessVerification with everything fresh has no pending checks and no quota flag", async () => {
   const { service } = harness({
     claudeCache: claudeCacheDoc({
-      "claude-a": { status: "allowed", reason: null, probedAt: FRESH },
-      "claude-b": { status: "denied", reason: "credits_required", probedAt: FRESH }
+      "claude-sonnet-5-5": { status: "allowed", reason: null, probedAt: FRESH },
+      "claude-opus-5-5": { status: "denied", reason: "credits_required", probedAt: FRESH }
     }),
     cursorCache: cursorCacheDoc({
       cursor_models: { status: "available", reason: null, probedAt: FRESH },
@@ -179,25 +179,25 @@ test("verifyAccess without confirmed === true refuses: no probe, no write", asyn
 
 test("verifyAccess runs each pending check at most once (Cursor per pool, Claude per model), skips reusable evidence, persists real results", async () => {
   const { service, calls, writes } = harness({
-    claudeCache: claudeCacheDoc({ "claude-a": { status: "allowed", reason: null, probedAt: FRESH } }),
+    claudeCache: claudeCacheDoc({ "claude-sonnet-5-5": { status: "allowed", reason: null, probedAt: FRESH } }),
     cursorCache: cursorCacheDoc({ other_models: { status: "available", reason: null, probedAt: FRESH } })
   });
   const result = await service.verifyAccess({ cwd: "/repo", confirmed: true });
   assert.equal(result.ran, true);
-  assert.deepEqual(calls.claude, [["claude-b"]]);
+  assert.deepEqual(calls.claude, [["claude-opus-5-5"]]);
   assert.deepEqual(calls.cursor, []);
   assert.equal(writes.claude.length, 1);
   assert.equal(writes.cursor.length, 0);
   const cursor = result.outcomes.find((o) => o.adapterId === "cursor");
   assert.equal(cursor, undefined);
   const claude = result.outcomes.find((o) => o.adapterId === "claude");
-  assert.deepEqual(claude.results.map((r) => [r.id, r.status]), [["claude::claude-b", "allowed"]]);
+  assert.deepEqual(claude.results.map((r) => [r.id, r.status]), [["claude::claude-opus-5-5", "allowed"]]);
 });
 
 test("verifyAccess reports denied and unverified-with-real-reason per subscription, persists only real allowed/denied, never invents", async () => {
   const { service, writes } = harness({
     claudeProbe: async ({ modelIds }) => modelIds.map((modelId) => (
-      modelId === "claude-a"
+      modelId === "claude-sonnet-5-5"
         ? { modelId, status: ENTITLEMENT.DENIED, reason: "credits_required", probedAt: iso(0) }
         : { modelId, status: ENTITLEMENT.UNVERIFIED, reason: "probe timed out after 30000ms", probedAt: iso(0) }
     )),
@@ -206,14 +206,14 @@ test("verifyAccess reports denied and unverified-with-real-reason per subscripti
   const result = await service.verifyAccess({ cwd: "/repo", confirmed: true });
   const claude = result.outcomes.find((o) => o.adapterId === "claude");
   assert.deepEqual(claude.results.map((r) => [r.id, r.status, r.reason]), [
-    ["claude::claude-a", "denied", "credits_required"],
-    ["claude::claude-b", "unverified", "probe timed out after 30000ms"]
+    ["claude::claude-sonnet-5-5", "denied", "credits_required"],
+    ["claude::claude-opus-5-5", "unverified", "probe timed out after 30000ms"]
   ]);
   const cursor = result.outcomes.find((o) => o.adapterId === "cursor");
   assert.equal(cursor, undefined);
   assert.equal(writes.cursor.length, 0, "an unverified Cursor result is never persisted");
   assert.equal(writes.claude.length, 1);
-  assert.deepEqual(Object.keys(writes.claude[0].models), ["claude-a"], "only the real denied result reaches the cache");
+  assert.deepEqual(Object.keys(writes.claude[0].models), ["claude-sonnet-5-5"], "only the real denied result reaches the cache");
 });
 
 test("verifyAccess turns a thrown probe into unverified with the real reason and keeps going", async () => {
@@ -248,7 +248,7 @@ test("after verification the next preflight sees the persisted evidence and stil
     readCursorAccessCache: async () => cursorCache,
     writeCursorAccessCache: async (_home, doc) => { cursorCache = doc; },
     readCodexModels: async () => ({ status: "measured", models: [] }),
-    readClaudeModels: () => ({ status: "documented", models: [{ id: "claude-a", displayName: "Claude A" }] }),
+    readClaudeModels: () => ({ status: "documented", models: [{ id: "claude-sonnet-5-5", displayName: "Claude A" }] }),
     readOpenCodeModels: async () => ({ status: "measured", models: [] }),
     readCursorModels: async () => ({ status: "measured", models: [{ id: "composer-2.5", displayName: "Composer 2.5" }] }),
     probeClaudeModelEntitlements: async ({ modelIds }) => modelIds.map((modelId) => ({ modelId, status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(0) })),
@@ -270,7 +270,7 @@ test("after verification the next preflight sees the persisted evidence and stil
 
 test("verifyAccess reports progress: completed/total plus the active check label; reusable evidence is not counted", async () => {
   const { service } = harness({
-    claudeCache: claudeCacheDoc({ "claude-a": { status: "allowed", reason: null, probedAt: FRESH } })
+    claudeCache: claudeCacheDoc({ "claude-sonnet-5-5": { status: "allowed", reason: null, probedAt: FRESH } })
   });
   const events = [];
   await service.verifyAccess({ cwd: "/repo", confirmed: true, onProgress: (event) => events.push(structuredClone(event)) });
@@ -278,7 +278,7 @@ test("verifyAccess reports progress: completed/total plus the active check label
   assert.ok(events.every((event) => event.total === 1), "1 pending Claude model only; the reusable Claude check is not a call");
   assert.deepEqual(events[0], {
     completed: 0, total: 1,
-    active: [{ id: "claude::claude-b", label: "Claude B", adapterId: "claude", provider: "Claude" }],
+    active: [{ id: "claude::claude-opus-5-5", label: "Claude B", adapterId: "claude", provider: "Claude" }],
     done: null
   });
   const completed = events.map((event) => event.completed);
@@ -295,7 +295,7 @@ test("verifyAccess reports progress: completed/total plus the active check label
 test("verifyAccess progress carries the real status and reason of a failed check; a throwing listener never breaks the run", async () => {
   const { service } = harness({
     claudeProbe: async ({ modelIds }) => modelIds.map((modelId) => (
-      modelId === "claude-a"
+      modelId === "claude-sonnet-5-5"
         ? { modelId, status: ENTITLEMENT.DENIED, reason: "credits_required", probedAt: iso(0) }
         : { modelId, status: ENTITLEMENT.UNVERIFIED, reason: "probe timed out after 30000ms", probedAt: iso(0) }
     ))

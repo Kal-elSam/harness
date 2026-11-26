@@ -226,8 +226,8 @@ test("runner reports uncancellable Claude preflight when cleanup grace expires",
   const { createRunInvokeAdapter } = await import("../src/global/intelligence/role-aptitude-invoke.js");
   const { existsSync, rmSync } = await import("node:fs");
   const f = fixture();
-  const claudePlan = { roles: [{ ...plan.roles[0], stage1: [{ adapterId: "claude", modelId: "offline" }] }] };
-  const grant = buildSingleCallAuthorization({ provider: "claude", modelId: "offline", accountKey: "test", roles: ["Explorer"], maxCalls: 1, absoluteTimeoutMs: 15, maxOutputBytes: 1000 });
+  const claudePlan = { roles: [{ ...plan.roles[0], stage1: [{ adapterId: "claude", modelId: "claude-haiku-5-5" }] }] };
+  const grant = buildSingleCallAuthorization({ provider: "claude", modelId: "claude-haiku-5-5", accountKey: "test", roles: ["Explorer"], maxCalls: 1, absoluteTimeoutMs: 15, maxOutputBytes: 1000 });
   f.args.plan = claudePlan;
   f.args.authorization = { ...buildAptitudeAuthorizationRequest({ plan: claudePlan }), grants: [grant] };
   f.args.bridge = createScriptedOperationalBridge(scriptedReceiptsForClaim(grant));

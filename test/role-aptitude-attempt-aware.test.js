@@ -39,7 +39,7 @@ const entry = (plan, key) => plan.roles[0].criteria.find(item => item.key === ke
 const planned = plan => [...plan.roles[0].stage1, ...plan.roles[0].stage2.map(item => item.model)].map(keyOf);
 
 const codexModels = ["luna-hist", "sol-a", "astra-a", "luna-b"].map(id => price("codex", id));
-const claudeModels = [price("claude", "cl-a", 2), price("claude", "cl-b", 3)];
+const claudeModels = [price("claude", "claude-haiku-1-1", 2), price("claude", "claude-opus-1-2", 3)];
 const realCaps = servedIdentityCapabilities(["claude", "codex"]);
 const mixed = { probes: [probe], candidates: [...codexModels, ...claudeModels], capabilityByRole: { Builder: new Map() }, providerCapacity: {}, identityCapabilities: realCaps };
 
@@ -310,7 +310,7 @@ test("the evidence store validates the optional identity condition shape", () =>
 const cliDeps = homeDir => ({
   homeDir, readAgentSessionTelemetry: async () => ({ records: [] }), listRunRecords: async () => [], teamProviders: ["claude", "codex"],
   preflightProject: async () => ({ candidates: { scoredAll: [{ adapterId: "codex", modelId: "cx-a", costPerTask: 1 }, { adapterId: "codex", modelId: "cx-b", costPerTask: 2 },
-    { adapterId: "claude", modelId: "cl-a", costPerTask: 2 }] } }),
+    { adapterId: "claude", modelId: "claude-haiku-1-1", costPerTask: 2 }] } }),
   evidenceReader: reader([]), evidenceStore: createRoleAptitudeEvidenceStore(), authorizationContext: {}
 });
 const limits = { aptitudeAbsoluteTimeoutMs: 600000, aptitudeMaxOutputBytes: 2097152 };

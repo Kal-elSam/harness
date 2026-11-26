@@ -126,7 +126,7 @@ test('team exec traces the switched capacity fallback against the previous model
   const code = await runTeamExecCli({ provider: 'codex', model: 'first', role: 'Builder' }, {
     homeDir: home, resolveRoot: async () => home, stdin: Readable.from(['task']), stdout: { write() {} }, stderr: { write() {} },
     isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ appendLaunchRecord: async () => {}, appendOutcomeRecord: async () => {},
-    nextExecRoute: async () => ({ provider: 'claude', model: { modelId: 'next' } }),
+    nextExecRoute: async () => ({ provider: 'claude', model: { modelId: 'claude-sonnet-1-6' } }),
     appendRoutingTrace: async (...args) => rows.push(await appendRoutingTrace(...args)),
     spawn: () => {
       const child = new EventEmitter(), first = launches++ === 0;
@@ -144,7 +144,7 @@ test('team exec traces the switched capacity fallback against the previous model
   assert.equal(rows[1].selectedProvider, 'codex');
   assert.equal(rows[1].selectedModel, 'first');
   assert.equal(rows[1].effectiveLaunch.provider, 'claude');
-  assert.equal(rows[1].effectiveLaunch.model, 'next');
+  assert.equal(rows[1].effectiveLaunch.model, 'claude-sonnet-1-6');
 });
 
 test('trace drops null entries and distinguishes Claude full model versions', () => {

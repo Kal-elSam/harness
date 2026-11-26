@@ -11,7 +11,7 @@ import { activateCatalogRoles } from '../src/global/intelligence/role-registry.j
 import { routingInputCachePath, runTeamRouteCli } from '../src/global/team/routing-input-cache.js';
 
 async function world(t) {
-  const state = { signals: {}, auth: 'authenticated', claudeModels: [{ id: 'claude-model' }],
+  const state = { signals: {}, auth: 'authenticated', claudeModels: [{ id: 'claude-opus-3-5' }],
     codexCatalog: { status: 'measured', models: [{ id: 'codex-model' }] } };
   const profile = () => ({ projectName: 'repo', stack: ['Node.js'], architecture: { pattern: 'x' },
     quality: {}, hotspots: [], workflowCapabilities: [], risks: [], fingerprint: 'fp-1', signals: state.signals,
@@ -33,11 +33,11 @@ async function world(t) {
     readCursorModels: async () => ({ models: [] }), readCursorAccessCache: async () => null,
     readArtificialAnalysisModels: async () => ({ models: [
       { slug: 'codex-model', name: 'Codex Model', intelligenceIndex: 50, gpqa: 0.9, hle: 0.9, codingIndex: 40, terminalBenchV2: 0.8 },
-      { slug: 'claude-model', name: 'Claude Model', intelligenceIndex: 40, gpqa: 0.4, hle: 0.4, codingIndex: 90, terminalBenchV2: 0.6 }
+      { slug: 'claude-opus-3-5', name: 'Claude Model', intelligenceIndex: 40, gpqa: 0.4, hle: 0.4, codingIndex: 90, terminalBenchV2: 0.6 }
     ] }),
     verifyClaudeSubscriptionAuth: async () => ({ mode: 'subscription', subscriptionType: 'pro' }),
     readClaudeEntitlementCache: async () => ({ fetchedAt: timestamp, subscriptionType: 'pro', models: {
-      'claude-model': { status: 'allowed', probedAt: timestamp } } }),
+      'claude-opus-3-5': { status: 'allowed', probedAt: timestamp } } }),
     readHuggingFaceLeaderboard: async () => ({ entries: [] }), readAgentSessionTelemetry: async () => null,
     providerStatus: async () => ({ providers: ['claude', 'codex'].map(providerId => ({ providerId,
       installation: { state: 'installed' }, authentication: { state: providerId === 'codex' ? state.auth : 'authenticated' } })) })
@@ -131,7 +131,7 @@ test('the routing-input state marks the unavailable catalog with a reason code a
   assert.equal(marked.catalogAvailability.claude.reason, 'catalog_empty');
   assert.ok(Number.isFinite(Date.parse(marked.catalogAvailability.claude.at)));
   assert.equal(marked.catalogAvailability.codex, undefined);
-  state.claudeModels = [{ id: 'claude-model' }];
+  state.claudeModels = [{ id: 'claude-opus-3-5' }];
   await service.refreshRoutingInputs({ cwd: h.root });
   assert.equal(JSON.parse(await readFile(routingInputCachePath(h.home, h.root), 'utf8')).catalogAvailability, undefined);
 });
@@ -183,7 +183,7 @@ test('a real loss (codex logged out) together with an unavailable claude catalog
   assert.equal(result.catalogUnavailable.length, 1);
   assert.equal(result.catalogUnavailable[0].provider, 'claude');
   // Once the catalog is readable again the real loss re-forms as before.
-  state.claudeModels = [{ id: 'claude-model' }];
+  state.claudeModels = [{ id: 'claude-opus-3-5' }];
   const restored = await service.refreshRoutingInputs({ cwd: h.root });
   assert.equal(restored.reform?.reasons.find(r => r.provider === 'codex')?.reason, 'not_authenticated');
   assert.equal(restored.reformHeld, undefined);

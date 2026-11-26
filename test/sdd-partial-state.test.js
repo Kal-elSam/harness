@@ -16,9 +16,10 @@ import {
   hasSuccessfulSddRollbackMutations, recordSddMaterialization,
   reconcileSddStateAfterRollback, shouldTrackSddReceiptFile
 } from "../src/global/integrations/sdd-state.js";
+import { tmpdir } from "node:os";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const tmp = (n) => mkdtempSync(join(process.cwd(), n));
+const tmp = (n) => mkdtempSync(join(tmpdir(), n));
 
 const applied = (path, skillId, agents, hash, extra = {}) => ({
   destinationPath: path, skillId, agentIds: agents, action: "create",

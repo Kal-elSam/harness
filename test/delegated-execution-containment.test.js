@@ -11,6 +11,11 @@ import { fileURLToPath } from "node:url";
 import codex from "../src/global/runtime/execution-adapters/codex.js";
 import { authorizeRunPermissions, PermissionAuthorityError } from "../src/global/runtime/run-permissions.js";
 import { assertWorktreeId, worktreePaths } from "../src/global/paths.js";
+import { seedCodexAccountCatalog } from "./helpers/codex-catalog.js";
+
+// Billing (slice 1, L8): a model-less Codex launch runs the account catalog default, validated against the last good catalog. This file
+// launches the Codex adapter for other reasons, so it seeds that catalog in this process's scratch HOME (Unit B classification, L11).
+seedCodexAccountCatalog();
 
 const here = dirname(fileURLToPath(import.meta.url));
 const bootstrapDoc = readFileSync(join(here, "../docs/bootstrap-isolation.md"), "utf8");

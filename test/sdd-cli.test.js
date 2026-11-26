@@ -11,6 +11,7 @@ import {
 } from "../src/global/component-integration-cli.js";
 import { SDD_HEALTH } from "../src/global/integrations/sdd-evidence.js";
 import { installGlobalHarness } from "../src/global/global-installer.js";
+import { tmpdir } from "node:os";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -29,7 +30,7 @@ test("CLI parses sdd-core configure/verify/rollback and persona", () => {
 });
 
 test("sdd configure dry-run then apply persists state for configured verify", async () => {
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-sdd-cli-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-sdd-cli-"));
   const previousHome = process.env.HARNESS_HOME;
   process.env.HARNESS_HOME = homeDir;
   try {

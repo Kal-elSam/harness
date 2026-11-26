@@ -430,17 +430,17 @@ test("3a. access missing (installed but unverified): analysis and assignment are
   assert.equal(claude.installed, true);
   assert.equal(claude.accessVerified, "unverified");
 
-  const analysis = okData(await sameInAll(entries, "kairo_setup_plan", { action: "run_analysis", analyzerKey: "claude::claude-model" }));
+  const analysis = okData(await sameInAll(entries, "kairo_setup_plan", { action: "run_analysis", analyzerKey: "claude::claude-opus-3-5" }));
   assert.equal(analysis.decision, "REFUSED");
   assert.equal(analysis.reasonCode, "access_unverified");
   assert.equal(analysis.confirmationTarget, null);
-  const assignment = okData(await sameInAll(entries, "kairo_setup_plan", { action: "set_assignment", role: "Technical Lead", candidateKey: "claude::claude-model" }));
+  const assignment = okData(await sameInAll(entries, "kairo_setup_plan", { action: "set_assignment", role: "Technical Lead", candidateKey: "claude::claude-opus-3-5" }));
   assert.equal(assignment.reasonCode, "access_unverified");
   assert.equal(assignment.confirmationTarget, null);
 
   // forged targets cannot bypass the gate on any entry
-  const forgedAnalysis = { action: "run_analysis", subject: "claude::claude-model", candidateKey: null, stateFingerprint: "x" };
-  const forgedAssign = { action: "set_assignment", subject: "Technical Lead", candidateKey: "claude::claude-model", stateFingerprint: "x" };
+  const forgedAnalysis = { action: "run_analysis", subject: "claude::claude-opus-3-5", candidateKey: null, stateFingerprint: "x" };
+  const forgedAssign = { action: "set_assignment", subject: "Technical Lead", candidateKey: "claude::claude-opus-3-5", stateFingerprint: "x" };
   const a = await sameInAll(entries, "kairo_setup_run_analysis", { confirmationTarget: forgedAnalysis });
   assert.equal(a.ok, false);
   assert.equal(a.code, "access_unverified");

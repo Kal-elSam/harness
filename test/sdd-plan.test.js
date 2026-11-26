@@ -13,6 +13,7 @@ import {
   resolveSddSkillPath
 } from "../src/global/integrations/sdd-destinations.js";
 import { planSddConfigure } from "../src/global/integrations/sdd-plan.js";
+import { tmpdir } from "node:os";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -61,7 +62,7 @@ test("evidence classifies create, noop, update, and conflict without overwrite",
 });
 
 test("planSddConfigure is dry-run only and deduplicates shared writes", async () => {
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-sdd-plan-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-sdd-plan-"));
   try {
     const plan = await planSddConfigure({
       requestedAgentIds: ["codex", "opencode", "cursor", "claude"],
@@ -103,7 +104,7 @@ test("planSddConfigure is dry-run only and deduplicates shared writes", async ()
 });
 
 test("plan preserves untracked and user-modified destinations as conflicts", async () => {
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-sdd-conflict-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-sdd-conflict-"));
   try {
     const canonical = readFileSync(resolveCanonicalSddSkillPath("sdd-spec", packageRoot));
     const canonicalHash = hashBuffer(canonical);
@@ -139,7 +140,7 @@ test("plan preserves untracked and user-modified destinations as conflicts", asy
 });
 
 test("identical tracked bytes become noop and managed drift becomes update", async () => {
-  const homeDir = mkdtempSync(join(process.cwd(), ".tmp-sdd-noop-"));
+  const homeDir = mkdtempSync(join(tmpdir(), ".tmp-sdd-noop-"));
   try {
     const skillId = "sdd-apply";
     const canonical = readFileSync(resolveCanonicalSddSkillPath(skillId, packageRoot));

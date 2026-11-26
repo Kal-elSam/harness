@@ -10,8 +10,14 @@ import {
 } from "../src/global/runtime/execution-adapters/index.js";
 import cursorAdapter from "../src/global/runtime/execution-adapters/cursor.js";
 import codexAdapter from "../src/global/runtime/execution-adapters/codex.js";
+import { billingWorld } from "./helpers/billing-world.js";
 import opencodeAdapter from "../src/global/runtime/execution-adapters/opencode.js";
 import { listLaunchableAdapterIds } from "../src/global/runtime/execution-adapters/index.js";
+import { seedCodexAccountCatalog } from "./helpers/codex-catalog.js";
+
+// Billing (slice 1, L8): a model-less Codex launch runs the account catalog default, validated against the last good catalog. This file
+// launches the Codex adapter for other reasons, so it seeds that catalog in this process's scratch HOME (Unit B classification, L11).
+seedCodexAccountCatalog();
 
 test("execution adapters expose required contract fields", () => {
   for (const id of EXECUTION_ADAPTER_IDS) {
@@ -81,6 +87,11 @@ test("cursor adapter reports launchable when cursor-agent is compatible", () => 
 // (the scenario "project without a trust decision"), never the real one.
 const codexHomes = [];
 process.on("exit", () => { for (const dir of codexHomes) rmSync(dir, { recursive: true, force: true }); });
+const listedCatalogHome = () => {
+  const world = billingWorld();
+  codexHomes.push(world.home);
+  return world.home;
+};
 const emptyCodexHome = () => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "kairo-adapters-codex-home-"));
   codexHomes.push(dir);
@@ -91,9 +102,10 @@ test("codex adapter omits unsupported --force flag", () => {
   const launch = codexAdapter.buildLaunch({
     task: "Review code",
     cwd: "/tmp",
-    model: "gpt-5",
+    model: "gpt-6.2-sol",
     permissions: ["force", "all"],
-    env: emptyCodexHome()
+    // Billing (L8): the explicit model is validated against the account catalog of a scratch Kairo home.
+    env: { ...emptyCodexHome(), HARNESS_HOME: listedCatalogHome() }
   });
 
   assert.equal(launch.command, "codex");

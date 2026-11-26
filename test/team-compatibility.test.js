@@ -22,7 +22,8 @@ import { runTeamCli } from '../src/global/team/team-cli.js';
 
 const eligibility = { codex: { ok: true }, claude: { ok: true } };
 const models = ['codex', 'claude'].flatMap(adapterId => [1, 4, 100].map((price, index) => ({
-  adapterId, modelId: `${adapterId}-${index}`, displayName: `${adapterId}-${index}`, accessMode: 'automatic',
+  // Claude rows are included lines (billing slice 1 blocks an unrecognized Claude line); the display names are unchanged.
+  adapterId, modelId: adapterId === 'claude' ? ['claude-haiku-1-0', 'claude-opus-1-1', 'claude-sonnet-1-2'][index] : `${adapterId}-${index}`, displayName: `${adapterId}-${index}`, accessMode: 'automatic',
   intelligenceIndex: [40, 50, 60][index], codingIndex: 90 + index,
   gpqa: .80 + index * .03, hle: .70 + index * .03,
   priceInputPerMTok: price, priceOutputPerMTok: price

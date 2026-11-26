@@ -2,6 +2,7 @@ import { REVIEW_AGENTS, REVIEW_SCOPE_MODES } from "./review-types.js";
 import { ReviewExecError, assertBoundedProcessOk, runBoundedProcess } from "./review-exec.js";
 import { validateReviewOutput } from "./review-validate.js";
 import { buildProviderEnv } from "../provider-env.js";
+import { codexLaunchBilling } from "../../intelligence/effective-model.js";
 
 export const REVIEW_CODEX_ERROR_CODES = Object.freeze({
   INVALID_JSONL: "invalid_jsonl", MISSING_AGENT_MESSAGE: "missing_agent_message",
@@ -108,7 +109,11 @@ export async function runCodexReview({
   timeoutMs, terminationGraceMs, killGraceMs, runProcess = runBoundedProcess
 } = {}) {
   const cwd = requireSnapshotCwd(snapshot);
-  const requestedModel = model == null || model === "" ? null : String(model);
+  // Billing (correction batch L8) before the launch: the review passes --ignore-user-config, so its effective model is the explicit one,
+  // else the account catalog default; it is validated against the account catalog and passed explicitly.
+  const billing = codexLaunchBilling({ model: model == null || model === "" ? null : String(model), env, cwd, ignoreUserConfig: true });
+  if (billing.gate) throw new ReviewExecError(`Codex review launch refused: ${billing.gate.message} Nothing was launched.`, { code: billing.gate.code });
+  const requestedModel = billing.model;
   const result = await runProcess({
     command: EXECUTABLE, args: buildCodexReviewArgs(snapshot, { model: requestedModel }), cwd,
     env: buildCodexCliEnv(env), stdin: buildCodexReviewPrompt(snapshot), spawnImpl,

@@ -35,7 +35,7 @@ async function setup(t, result = {}) {
   }};
 }
 for (const [provider, model, command] of [
-  ['codex', 'gpt-test', 'codex'], ['claude', 'sonnet-test', 'claude'],
+  ['codex', 'gpt-test', 'codex'], ['claude', 'claude-sonnet-5-5', 'claude'],
   ['cursor', 'composer-test', 'cursor-agent'], ['opencode', 'vendor/test', 'opencode'],
   ['opencode-go', 'opencode-go/test', 'opencode'], ['pi', 'test', 'pi'],
   ['gemini', 'gemini-test', 'gemini'],
@@ -179,7 +179,7 @@ test('exec exhaustion of an unknown role is blocked with no fallback line', asyn
 
 for (const [provider, model, expected] of [
   ['codex', 'gpt-test', ['-c', 'model_reasoning_effort="high"']],
-  ['claude', 'sonnet-test', ['--effort', 'high']],
+  ['claude', 'claude-sonnet-5-5', ['--effort', 'high']],
   ['opencode-go', 'opencode-go/test', ['--model', 'opencode-go/test#high']],
 ]) test(`exec forwards explicit effort to ${provider} without changing task or model identity`, async t => {
   const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
@@ -206,10 +206,13 @@ test('exec parses optional effort and refuses unsupported effort instead of sile
 
 async function execBinaryFixture(t, { provider = 'codex', error = '', alternatives = true, sameProvider = false, retryError = '', structured = false } = {}) {
   const f = await fixture(t);
-  const first = { ...f.model, adapterId: provider, modelId: 'first' };
-  const next = { ...first, adapterId: sameProvider ? provider : provider === 'codex' ? 'claude' : 'codex', modelId: 'next' };
+  // Claude ids are real included lines (billing slice 1 refuses an unrecognized Claude line); Codex ids stay synthetic.
+  const idOf = (adapterId, base) => adapterId !== 'claude' ? base : { first: 'claude-sonnet-5-5', next: 'claude-opus-5-5', 'cross-provider': 'claude-haiku-5-5' }[base];
+  const first = { ...f.model, adapterId: provider, modelId: idOf(provider, 'first') };
+  const nextAdapter = sameProvider ? provider : provider === 'codex' ? 'claude' : 'codex';
+  const next = { ...first, adapterId: nextAdapter, modelId: idOf(nextAdapter, 'next') };
   const models = [first, ...(alternatives ? [next] : [])];
-  if (sameProvider) models.push({ ...next, adapterId: 'claude', modelId: 'cross-provider' });
+  if (sameProvider) models.push({ ...next, adapterId: 'claude', modelId: idOf('claude', 'cross-provider') });
   const { writeProjectStrategy } = await import('../src/global/team/project-strategy-store.js');
   await writeProjectStrategy(f.home, f.cwd, { ...f.strategy, projectTeam: [{ role: 'Builder', model: first }] });
   await f.cache({ models, roles: { Builder: { pool: models } } });
@@ -220,7 +223,7 @@ async function execBinaryFixture(t, { provider = 'codex', error = '', alternativ
 const fs = require('node:fs');
 const args = process.argv.slice(2), model = args[args.indexOf('--model') + 1];
 fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ provider: ${JSON.stringify(name)}, model, args }) + '\\n');
-const error = model === 'first' ? ${JSON.stringify(error)} : ${JSON.stringify(retryError)};
+const error = model === ${JSON.stringify(first.modelId)} ? ${JSON.stringify(error)} : ${JSON.stringify(retryError)};
 if (error) { (${JSON.stringify(structured)} ? process.stdout : process.stderr).write(error + '\\n'); process.exit(17); }
 process.stdout.write(${JSON.stringify(name === 'codex' ? '{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}\n' : 'answer\n')});
 `, { mode: 0o755 });
@@ -232,7 +235,7 @@ process.stdout.write(${JSON.stringify(name === 'codex' ? '{"type":"item.complete
   for (const key of ['KAIRO_HOST', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CLAUDECODE', 'OPENCODE_CLIENT']) delete env[key];
   const cacheBefore = await readFile(f.path, 'utf8');
   const result = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'team', 'exec', '--cwd', f.cwd,
-    '--role', 'Builder', '--provider', provider, '--model', 'first', '--effort', 'high'], { env, input: prompt, encoding: 'utf8' });
+    '--role', 'Builder', '--provider', provider, '--model', first.modelId, '--effort', 'high'], { env, input: prompt, encoding: 'utf8' });
   const calls = (await readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
   const rows = (await readFile(launchLedgerPath(f.home, f.cwd), 'utf8')).trim().split('\n').map(JSON.parse);
   return { ...f, result, calls, rows, first, next, cacheBefore };
@@ -253,11 +256,11 @@ test('exec CLI retries provider capacity and rate-limit errors with the next rou
   ]) {
     const f = await execBinaryFixture(t, scenario);
     assert.equal(f.result.status, scenario.retryError ? 17 : 0, f.result.stderr);
-    assert.deepEqual(f.calls.map(({ provider, model }) => [provider, model]), [[f.first.adapterId, 'first'], [f.next.adapterId, 'next']]);
+    assert.deepEqual(f.calls.map(({ provider, model }) => [provider, model]), [[f.first.adapterId, f.first.modelId], [f.next.adapterId, f.next.modelId]]);
     assert.ok(f.calls.every(row => row.args.includes(prompt)));
     assert.equal((f.result.stderr.match(/Switched /g) ?? []).length, 1);
     assert.deepEqual(f.rows.map(row => row.source), ['launch', 'outcome', 'launch', 'outcome']);
-    assert.deepEqual(f.rows[2].switchedFrom, { adapterId: f.first.adapterId, modelId: 'first' });
+    assert.deepEqual(f.rows[2].switchedFrom, { adapterId: f.first.adapterId, modelId: f.first.modelId });
     assert.ok(f.rows[2].reason.includes(scenario.error));
     assert.equal(f.rows[3].status, scenario.retryError ? 'failed' : 'completed');
     assert.ok(!f.calls[1].args.includes('high') && !f.calls[1].args.includes('model_reasoning_effort="high"'), 'replacement effort comes from routing, not the failed launch');
@@ -304,7 +307,7 @@ test('C5 attempts correlate by execution id under one task; identity and trace e
   const f = await setup({ after() {} }, { stdout: 'answer\n', code: 7 });
   await identityTask(f.home);
   const task = 'Kairo-Task-Id: task-1\n' + prompt;
-  const options = { provider: 'claude', model: 'test', role: 'Builder' };
+  const options = { provider: 'claude', model: 'claude-sonnet-5-5', role: 'Builder' };
   for (let i = 0; i < 2; i++) assert.equal(await runTeamExecCli(options, { ...f.deps, stdin: Readable.from([task]) }), 7);
   const rows = (await readFile(launchLedgerPath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
   const traces = (await readFile(routingTracePath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
@@ -346,7 +349,7 @@ test('wrapper identity reaches first exec attempt; retry traces link without led
   const code = await runTeamExecCli({ provider: 'codex', model: 'first', noRecord: true }, {
     ...f.deps, stdin: Readable.from([task]),
     appendLaunchRecord: async () => { ledgerCalls++; }, appendOutcomeRecord: async () => { ledgerCalls++; },
-    nextExecRoute: async () => ({ provider: 'claude', model: { modelId: 'second' } }),
+    nextExecRoute: async () => ({ provider: 'claude', model: { modelId: 'claude-sonnet-5-5' } }),
   });
   const rows = (await readFile(routingTracePath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
   assert.equal(code, 17); assert.equal(ledgerCalls, 0); assert.equal(f.calls.length, 2);
@@ -452,7 +455,7 @@ test('R2b an attempt switched to another provider carries no evidence', async t 
   const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
   const f = await evidenceWorld(t, { stdout: EVIDENCE_STDOUT, stderr: 'ERROR: Selected model is at capacity. Please try a different model.\n', code: 17 });
   await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, { ...f.deps,
-    nextExecRoute: async () => ({ provider: 'claude', model: { modelId: 'sonnet-next' } }) });
+    nextExecRoute: async () => ({ provider: 'claude', model: { modelId: 'claude-opus-5-5' } }) });
   const rows = await readTrace(f);
   assert.equal(rows.length, 2);
   assert.equal(rows[0].providerEvidence.provider, 'codex');
@@ -475,7 +478,7 @@ test('R2b evidence failures never change the exit code or stdout and never block
 test('R2b --verify-provider is refused for providers other than codex before any launch', async t => {
   const { runTeamExecCli } = await import('../src/global/team/team-exec.js');
   const f = await evidenceWorld(t);
-  assert.equal(await runTeamExecCli({ provider: 'claude', model: 'sonnet-test', verifyProvider: true }, f.deps), 1);
+  assert.equal(await runTeamExecCli({ provider: 'claude', model: 'claude-sonnet-5-5', verifyProvider: true }, f.deps), 1);
   assert.equal(f.calls.length, 0);
   assert.deepEqual(f.errors, ['Explicit --verify-provider is only supported for codex.\n']);
   await assert.rejects(readFile(launchLedgerPath(f.home, f.home)), { code: 'ENOENT' });
@@ -483,7 +486,7 @@ test('R2b --verify-provider is refused for providers other than codex before any
 
 test('R2b the CLI parses --verify-provider next to --no-record and lists it in help', () => {
   const run = args => spawnSync(process.execPath, [resolve('bin/kairo.js'), ...args], { input: '', encoding: 'utf8', env: { ...process.env, HOME: tmpdir(), HARNESS_HOME: tmpdir() } });
-  const refused = run(['team', 'exec', '--provider', 'claude', '--model', 'sonnet-test', '--verify-provider', '--no-record']);
+  const refused = run(['team', 'exec', '--provider', 'claude', '--model', 'claude-sonnet-5-5', '--verify-provider', '--no-record']);
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /Explicit --verify-provider is only supported for codex\./);
   assert.match(run(['help']).stdout, /team exec --provider P --model M \[--effort LEVEL\] \[--cwd PATH\] \[--role R\] \[--no-record\] \[--verify-provider\]/);
@@ -582,7 +585,7 @@ test('exec refuses an excluded provider for a linked independentReview launch be
 
 test('exec admits the other provider and stamps the trace row active from the file alone', async t => {
   const f = await admissionSetup(t);
-  assert.equal(await f.run({ provider: 'claude', model: 'sonnet-test' }), 0);
+  assert.equal(await f.run({ provider: 'claude', model: 'claude-sonnet-5-5' }), 0);
   assert.equal(f.calls.length, 1);
   const { routingTracePath } = await import('../src/global/team/routing-trace.js');
   const traces = (await readFile(routingTracePath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
@@ -612,7 +615,7 @@ test('exec with a corrupt configuration is never inactive: a linked Reviewer is 
 test('exec refuses an excluded provider chosen by a capacity switch before the second spawn', async t => {
   const f = await admissionSetup(t);
   const failed = await admissionSetup(t);
-  const code = await failed.run({ provider: 'claude', model: 'sonnet-test' }, {
+  const code = await failed.run({ provider: 'claude', model: 'claude-sonnet-5-5' }, {
     spawn: (command, args, options) => { failed.calls.push({ command, args, options }); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
       queueMicrotask(() => { child.stdout.end(''); child.stderr.end('Error: rate_limit_error'); child.emit('close', 17, null); }); return child; },
     nextExecRoute: async () => ({ provider: 'codex', model: { modelId: 'gpt-test' } }),

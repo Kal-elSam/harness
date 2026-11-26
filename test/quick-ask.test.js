@@ -2,7 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { askProvider } from "../src/global/intelligence/quick-ask.js";
+import { billingWorld, CODEX_CATALOG } from "./helpers/billing-world.js";
+
+// Billing (L8): every Codex question resolves its effective model and validates it against the account catalog, and every Claude
+// question evaluates the identity its model resolves to. These tests run on the process environment, so it points at a scratch world:
+// a Kairo home whose catalog lists the models used here, no Codex config (the catalog default applies) and an empty Claude config dir.
+const world = billingWorld({ codexCatalog: [...CODEX_CATALOG, { id: "m", displayName: "m", isDefault: false, hidden: false }] });
+const savedEnv = { HARNESS_HOME: process.env.HARNESS_HOME, CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+process.env.HARNESS_HOME = world.home;
+process.env.CODEX_HOME = join(world.home, ".codex");
+process.env.CLAUDE_CONFIG_DIR = join(world.home, ".claude");
+test.after(() => {
+  for (const [key, value] of Object.entries(savedEnv)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  world.cleanup();
+});
 
 function fakeClaudeSpawn({ result, malformed = false }) {
   return (_cmd, _args) => {
@@ -70,7 +85,7 @@ test("REGRESSION: cursor's real invalid-model failure (plain stderr text, non-ze
 test("claude, codex, and cursor all spawn with a real SCRUBBED env, never Kairo's own unfiltered process.env — a real secret (e.g. a provider API key) must never reach the child process", async () => {
   let seenEnv;
   await askProvider({
-    provider: "claude", question: "q", cwd: "/repo",
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo",
     sourceEnv: { PATH: "/usr/bin", REAL_SECRET_TOKEN: "sk-should-never-leak", HOME: "/home/kal-el" },
     spawn: (cmd, args, options) => { seenEnv = options.env; return fakeClaudeSpawn({ result: "ok" })(); }
   });
@@ -117,12 +132,12 @@ test("claude, codex, and cursor all spawn with a real SCRUBBED env, never Kairo'
 
 test("claude: fails closed to error on malformed JSON or a missing result field", async () => {
   const malformed = await askProvider({
-    provider: "claude", question: "q", cwd: "/repo", spawn: fakeClaudeSpawn({ malformed: true })
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo", spawn: fakeClaudeSpawn({ malformed: true })
   });
   assert.equal(malformed.status, "error");
 
   const noResult = await askProvider({
-    provider: "claude", question: "q", cwd: "/repo",
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo",
     spawn: () => fakeClaudeSpawn({ result: undefined })()
   });
   assert.equal(noResult.status, "error");
@@ -145,7 +160,7 @@ function fakeClaudeJsonSpawn(payload) {
 test("claude: the real success shape (is_error false) is still answered and emits the final text", async () => {
   const events = [];
   const answer = await askProvider({
-    provider: "claude", question: "q", cwd: "/repo",
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo",
     onEvent: (event) => events.push(event),
     spawn: fakeClaudeJsonSpawn({ type: "result", subtype: "success", is_error: false, result: "OK" })
   });
@@ -157,7 +172,7 @@ test("claude: the real success shape (is_error false) is still answered and emit
 test("claude: is_error true with a result string and a clean exit is an error, never an answer or a final event", async () => {
   const events = [];
   const answer = await askProvider({
-    provider: "claude", question: "q", cwd: "/repo",
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo",
     onEvent: (event) => events.push(event),
     spawn: fakeClaudeJsonSpawn({ type: "result", subtype: "error_during_execution", is_error: true, result: "mensaje de error" })
   });
@@ -325,13 +340,13 @@ test("an unsupported provider yields an honest 'unsupported' result, never a gue
 
 test("fails closed to error on a spawn failure or timeout, for both providers", async () => {
   const spawnError = await askProvider({
-    provider: "claude", question: "q", cwd: "/repo",
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo",
     spawn: () => { throw new Error("claude: command not found"); }
   });
   assert.equal(spawnError.status, "error");
 
   const timeout = await askProvider({
-    provider: "claude", question: "q", cwd: "/repo", timeoutMs: 5,
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo", timeoutMs: 5,
     spawn: () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.kill = () => {}; return c; }
   });
   assert.equal(timeout.status, "error");
@@ -371,7 +386,7 @@ async function waitFor(condition, what, timeoutMs = 2000) {
 const spawned = (child) => waitFor(() => child.spawned === true, "the provider to spawn");
 
 const ADAPTERS = [
-  { provider: "claude", cmd: "claude", model: "m", ensure: false },
+  { provider: "claude", cmd: "claude", model: "haiku", ensure: false },
   { provider: "cursor", cmd: "cursor-agent", model: "m", ensure: false },
   { provider: "opencode-go", cmd: "opencode", model: "m", ensure: true },
   { provider: "codex", cmd: "codex", model: "m", ensure: false }
@@ -427,7 +442,7 @@ test("a signal makes the child a process-group leader (detached: true); everythi
     const ac = new AbortController();
     const kills = [];
     const pending = askProvider({
-      provider: a.provider, question: "q", cwd: "/repo", signal: ac.signal, spawn: stubSpawn(child, seen),
+      provider: a.provider, question: "q", ...(a.provider === "claude" ? { model: a.model } : {}), cwd: "/repo", signal: ac.signal, spawn: stubSpawn(child, seen),
         killProcess: (pid, sig) => { kills.push([pid, sig]); setImmediate(() => child.emit("close", null)); }
     });
     await spawned(child);
@@ -445,7 +460,7 @@ test("abort mid-run: SIGTERM goes to the process GROUP (-pid); cancelled resolve
   const kills = [];
   let closed = false;
   const pending = askProvider({
-    provider: "claude", question: "q", cwd: "/repo", signal: ac.signal, spawn: stubSpawn(child),
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo", signal: ac.signal, spawn: stubSpawn(child),
     killProcess: (pid, sig) => { kills.push([pid, sig]); }
   });
   let settled = false;
@@ -482,7 +497,7 @@ test("group kill failure falls back to the direct child kill", async () => {
   const child = groupChild(901);
   const ac = new AbortController();
   const pending = askProvider({
-    provider: "claude", question: "q", cwd: "/repo", signal: ac.signal, killGraceMs: 10, spawn: stubSpawn(child),
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo", signal: ac.signal, killGraceMs: 10, spawn: stubSpawn(child),
     killProcess: () => { throw Object.assign(new Error("ESRCH"), { code: "ESRCH" }); }
   });
   await spawned(child);
@@ -496,7 +511,7 @@ test("a cancelled turn is never returned as answered even if the child already w
   const child = groupChild(902);
   const ac = new AbortController();
   const pending = askProvider({
-    provider: "claude", question: "q", cwd: "/repo", signal: ac.signal, spawn: stubSpawn(child),
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo", signal: ac.signal, spawn: stubSpawn(child),
     killProcess: () => {
       child.stdout.emit("data", JSON.stringify({ result: "late answer" }));
       setImmediate(() => child.emit("close", 0));
@@ -514,7 +529,7 @@ test("finish is idempotent: a normal close then a late abort does not kill or do
   const ac = new AbortController();
   const kills = [];
   const pending = askProvider({
-    provider: "claude", question: "q", cwd: "/repo", signal: ac.signal, spawn: stubSpawn(child),
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo", signal: ac.signal, spawn: stubSpawn(child),
     killProcess: (pid, sig) => { kills.push([pid, sig]); }
   });
   await spawned(child);
@@ -532,7 +547,7 @@ test("idle timeout is unchanged when a signal is present but never aborted", asy
   const child = groupChild(904);
   const ac = new AbortController();
   const res = await askProvider({
-    provider: "claude", question: "q", cwd: "/repo", timeoutMs: 5, signal: ac.signal, spawn: stubSpawn(child),
+    provider: "claude", question: "q", model: "haiku", cwd: "/repo", timeoutMs: 5, signal: ac.signal, spawn: stubSpawn(child),
     killProcess: () => {}
   });
   assert.equal(res.status, "error");
@@ -668,7 +683,7 @@ test("claude and cursor: no fake streaming — one progress marker, then the sin
   for (const provider of ["claude", "cursor"]) {
     const events = [];
     const child = groupChild();
-    const pending = askProvider({ provider, question: "q", cwd: "/repo", spawn: stubSpawn(child), onEvent: (e) => events.push(e) });
+    const pending = askProvider({ provider, question: "q", ...(provider === "claude" ? { model: "haiku" } : {}), cwd: "/repo", spawn: stubSpawn(child), onEvent: (e) => events.push(e) });
     await spawned(child);
     child.stdout.emit("data", JSON.stringify({ result: "ans" }));
     child.emit("close", 0);

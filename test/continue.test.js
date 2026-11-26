@@ -6,11 +6,15 @@ import { join } from "node:path";
 import { projectKeyForPath } from "../src/global/next/project-key.js";
 import { after, test } from "node:test";
 import { engramProject, parseBranch, parseTasks, runContinue } from "../src/global/session/continue.js";
+import { billingWorld } from "./helpers/billing-world.js";
 
 const bin = new URL("../bin/kairo.js", import.meta.url).pathname;
 const scratch = [];
 const tmp = () => { const dir = mkdtempSync(join(tmpdir(), "kairo-continue-")); scratch.push(dir); return dir; };
 after(() => { for (const dir of scratch) rmSync(dir, { recursive: true, force: true }); });
+// Billing (L8): kairo continue resolves and validates the session model before it launches, then passes it explicitly. These worlds
+// hold an included Claude settings model and a Codex config model the account catalog lists.
+const modelWorld = () => { const w = billingWorld({ claudeSettings: { model: "sonnet" }, codexConfig: 'model = "gpt-6.2-sol"\n' }); scratch.push(w.home); return w.env; };
 
 const BOX_DOC = "# F\nBranch: feat/a. Runner: x\n\n## Tasks\n- [x] T1 first\n- [ ] T2 second\n- [ ] T3 third\n\n## Log\n- L1";
 const T_DOC = "# G\nBranch: `feat/b`.\n\n## Tasks\n- T1 [S1] inline, complete — commit abc\n- T2 [S1] closed\n- T3 [S2] pending work\n- T4 later\n\n## Log\n";
@@ -21,7 +25,7 @@ function project(docs = {}, { branch = "feat/a", dirty = 0 } = {}) {
   for (const [name, text] of Object.entries(docs)) writeFileSync(join(root, "odd", "tasks", `${name}.md`), text);
   const calls = { spawn: [], engram: [], out: "", err: "" };
   const deps = {
-    homeDir: tmp(), env: {}, now: () => new Date("2026-10-28T12:00:00Z"), isTTY: true,
+    homeDir: tmp(), env: modelWorld(), now: () => new Date("2026-10-28T12:00:00Z"), isTTY: true,
     stdout: t => { calls.out += t; }, stderr: t => { calls.err += t; },
     git: args => {
       if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return root;
@@ -111,14 +115,15 @@ test("--print and non-TTY never spawn", () => {
   assert.match(b.calls.out, /Next task/);
 });
 
-test("claude and codex spawn with exactly the prompt and return the child code", () => {
-  for (const host of ["claude", "codex"]) {
+test("claude and codex spawn with the validated session model and exactly the prompt, and return the child code", () => {
+  for (const [host, model] of [["claude", "sonnet"], ["codex", "gpt-6.2-sol"]]) {
     const { root, deps, calls } = project({ one: BOX_DOC });
     assert.equal(runContinue({ cwd: root, host }, deps), 3);
     const [call] = calls.spawn;
     assert.equal(call.command, host);
-    assert.equal(call.args.length, 1);
-    assert.match(call.args[0], /Next task: - \[ \] T2 second/);
+    assert.equal(call.args.length, 3);
+    assert.deepEqual(call.args.slice(0, 2), ["--model", model]);
+    assert.match(call.args[2], /Next task: - \[ \] T2 second/);
     assert.equal(call.opts.stdio, "inherit");
     assert.equal(call.opts.cwd, root);
   }
@@ -126,7 +131,7 @@ test("claude and codex spawn with exactly the prompt and return the child code",
 
 test("default host follows the active host marker, else claude", () => {
   const a = project({ one: BOX_DOC });
-  a.deps.env = { CODEX_THREAD_ID: "t" };
+  a.deps.env = { ...a.deps.env, CODEX_THREAD_ID: "t" };
   runContinue({ cwd: a.root }, a.deps);
   assert.equal(a.calls.spawn[0].command, "codex");
   const b = project({ one: BOX_DOC });
@@ -220,14 +225,14 @@ test("shell metacharacters in feature and task text reach spawn argv unchanged",
   const nasty = "T2 $(rm -rf /) `id` \"q\" 'a'; echo hi | cat";
   const { root, deps, calls } = project({ "we ird": `## Tasks\n- [ ] ${nasty}\n` });
   runContinue({ cwd: root, host: "claude", feature: "we ird" }, deps);
-  assert.equal(calls.spawn[0].args.length, 1);
-  assert.ok(calls.spawn[0].args[0].includes(`Next task: - [ ] ${nasty}`));
-  assert.ok(calls.spawn[0].args[0].includes('"we ird"'));
+  assert.equal(calls.spawn[0].args.length, 3);
+  assert.ok(calls.spawn[0].args[2].includes(`Next task: - [ ] ${nasty}`));
+  assert.ok(calls.spawn[0].args[2].includes('"we ird"'));
 });
 
 test("an ambiguous active host falls back to claude", () => {
   const { root, deps, calls } = project({ one: BOX_DOC });
-  deps.env = { CLAUDECODE: "1", CODEX_THREAD_ID: "t" };
+  deps.env = { ...deps.env, CLAUDECODE: "1", CODEX_THREAD_ID: "t" };
   assert.equal(runContinue({ cwd: root }, deps), 3);
   assert.equal(calls.spawn[0].command, "claude");
 });

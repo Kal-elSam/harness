@@ -17,7 +17,7 @@ async function setup({ failure = false, authFailure = false, providers = ['claud
   const service = createConversationService({ homeDir, now: () => NOW,
     resolveRoot: async cwd => cwd, recoverRuns: async () => {},
     inspectExecutionAdapters: () => ['claude', 'codex'].map(id => ({ id, available: true, launchable: true })),
-    readClaudeModels: () => ({ models: [{ id: 'claude-a' }, { id: 'claude-b' }] }),
+    readClaudeModels: () => ({ models: [{ id: 'claude-sonnet-5-5' }, { id: 'claude-opus-5-5' }] }),
     verifyClaudeSubscriptionAuth: async () => { calls.push('auth'); if (authFailure) throw new Error('auth status timeout'); return { subscriptionType: 'pro' }; },
     probeClaudeModelEntitlements: async ({ modelIds }) => {
       calls.push('claude');
@@ -48,10 +48,10 @@ test('verify-access --refresh persists and prints allowed and rejected models', 
   const h = await setup();
   const r = await h.run('--refresh');
   assert.equal(r.exitCode, 0);
-  assert.match(r.output, /claude-a.*allowed/);
-  assert.match(r.output, /claude-b.*denied.*requires usage credits/);
+  assert.match(r.output, /claude-sonnet-5-5.*allowed/);
+  assert.match(r.output, /claude-opus-5-5.*denied.*requires usage credits/);
   assert.match(r.output, /codex-a.*allowed/);
-  assert.equal((await readClaudeEntitlementCache(h.homeDir)).models['claude-b'].status, 'denied');
+  assert.equal((await readClaudeEntitlementCache(h.homeDir)).models['claude-opus-5-5'].status, 'denied');
   const saved = JSON.parse(await readFile(harnessHomePaths(h.homeDir).codexModelsLastGoodPath, 'utf8'));
   assert.equal(saved.models[0].id, 'codex-a');
   assert.deepEqual(h.calls, ['auth', 'claude', 'codex']);
@@ -69,14 +69,14 @@ test('verify-access --refresh persists and prints allowed and rejected models', 
 test('verify-access shows cached age and loudly marks expired evidence', async () => {
   const h = await setup();
   await writeClaudeEntitlementCache(h.homeDir, { subscriptionType: 'pro', fetchedAt: new Date(NOW).toISOString(),
-    models: { 'claude-a': { status: 'allowed', probedAt: new Date(NOW - 60_000).toISOString() },
-      'claude-b': { status: 'allowed', probedAt: new Date(NOW - 8 * 86400_000).toISOString() } } });
+    models: { 'claude-sonnet-5-5': { status: 'allowed', probedAt: new Date(NOW - 60_000).toISOString() },
+      'claude-opus-5-5': { status: 'allowed', probedAt: new Date(NOW - 8 * 86400_000).toISOString() } } });
   const before = await readClaudeEntitlementCache(h.homeDir);
   const r = await h.run();
   assert.equal(r.exitCode, 1);
   assert.match(r.output, /cached/);
-  assert.match(r.output, /claude-a.*allowed.*age/);
-  assert.match(r.output, /claude-b.*unverified.*expired.*refresh/);
+  assert.match(r.output, /claude-sonnet-5-5.*allowed.*age/);
+  assert.match(r.output, /claude-opus-5-5.*unverified.*expired.*refresh/);
   assert.match(r.output, /codex.*(?:missing|no cached)/i);
   assert.deepEqual(h.calls, []);
   assert.deepEqual(await readClaudeEntitlementCache(h.homeDir), before);
@@ -87,14 +87,14 @@ test('verify-access --refresh reports failed probes without silent success', asy
   const h = await setup({ failure: true });
   const r = await h.run('--refresh');
   assert.equal(r.exitCode, 1);
-  assert.match(r.output, /claude-a.*unverified.*timed out/);
+  assert.match(r.output, /claude-sonnet-5-5.*unverified.*timed out/);
   assert.match(r.output, /codex.*app-server timeout/);
   assert.equal(await readClaudeEntitlementCache(h.homeDir), null);
   await writeClaudeEntitlementCache(h.homeDir, { subscriptionType: 'pro', fetchedAt: new Date(NOW).toISOString(),
-    models: { 'claude-a': { status: 'allowed', probedAt: new Date(NOW).toISOString() } } });
+    models: { 'claude-sonnet-5-5': { status: 'allowed', probedAt: new Date(NOW).toISOString() } } });
   const failedRefresh = await h.run('--refresh');
   assert.equal(failedRefresh.exitCode, 1);
-  assert.match(failedRefresh.output, /claude-a.*unverified.*timed out/);
+  assert.match(failedRefresh.output, /claude-sonnet-5-5.*unverified.*timed out/);
   const auth = await setup({ authFailure: true });
   const authResult = await auth.run('--refresh');
   assert.equal(authResult.exitCode, 1);
@@ -116,7 +116,7 @@ test('team route output is unchanged by verify-access cached display', async t =
 
 // S7 blocker: the default 13-model Claude catalog must be fully probed by one refresh.
 test('verify-access --refresh verifies every model of a catalog larger than the probe cap', async () => {
-  const ids = Array.from({ length: 13 }, (_, i) => `claude-${i}`);
+  const ids = Array.from({ length: 13 }, (_, i) => `claude-haiku-${Math.floor(i / 10) + 1}-${i % 10}`);
   const homeDir = await mkdtemp(join(tmpdir(), 'verify-access-'));
   const service = createConversationService({ homeDir, now: () => NOW, resolveRoot: async cwd => cwd, recoverRuns: async () => {},
     readClaudeModels: () => ({ models: ids.map(id => ({ id })) }),

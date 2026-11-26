@@ -66,7 +66,7 @@ test('readTeamRoute merges run and launch work and scopes launches by role', asy
   const f = await setup(t);
   await f.cache();
   const { createRunRecord } = await import('../src/global/runtime/run-store.js');
-  await createRunRecord(f.home, { runId: 'run_launch_merge', cwd: f.cwd, role: 'Builder', agentId: 'claude', model: 'son-a', state: 'completed', startedAt: new Date().toISOString() });
+  await createRunRecord(f.home, { runId: 'run_launch_merge', cwd: f.cwd, role: 'Builder', agentId: 'claude', model: 'claude-haiku-1-1', state: 'completed', startedAt: new Date().toISOString() });
   const { readTeamRoute } = await import('../src/global/team/routing-input-cache.js');
   assert.equal((await readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: 'Builder' })).provider, 'codex');
   assert.equal(record(f).status, 0);
@@ -89,7 +89,7 @@ test('T3 service merges launch records with run-store work', async t => {
   const strategy = { ...f.strategy, roleCapabilities: { Builder: { required: ['reasoning'] } } };
   const service = createConversationService({ homeDir: f.home, resolveRoot: async () => f.cwd,
     readProjectStrategy: async () => strategy, listRunRecords: async () => [
-      { cwd: f.cwd, role: 'Builder', agentId: 'claude', model: 'son-a', state: 'completed', startedAt: new Date().toISOString() }
+      { cwd: f.cwd, role: 'Builder', agentId: 'claude', model: 'claude-haiku-1-1', state: 'completed', startedAt: new Date().toISOString() }
     ] });
   service.snapshot = async () => ({ modelIntelligence: { eligibility: f.inputs.eligibility, modelEntitlement: f.inputs.modelEntitlement, scoredAll: models, providerCapacity: f.inputs.providerCapacity } });
   assert.equal((await service.routeProjectExecution('Builder', f.cwd)).provider, 'codex');

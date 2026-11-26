@@ -136,7 +136,7 @@ test('forced provider selects only qualified models without changing approval or
   const forced = f.cli('--role', 'Builder', '--provider', 'claude');
   assert.equal(forced.status, 0, forced.stderr);
   assert.equal(JSON.parse(forced.stdout).provider, 'claude');
-  assert.equal(JSON.parse(forced.stdout).model.modelId, 'son-a');
+  assert.equal(JSON.parse(forced.stdout).model.modelId, 'claude-haiku-1-1');
   const normal = await readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: 'Builder' });
   assert.equal(normal.provider, 'codex');
   const missing = f.cli('--role', 'Builder', '--provider', 'gemini');

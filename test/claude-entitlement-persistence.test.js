@@ -34,13 +34,13 @@ const timeoutResult = (modelId, at = NOW, extra = {}) => ({
   reason: "claude entitlement probe was inconclusive after 2 attempts (timed out after 30000ms each)", probedAt: iso(at), ...extra
 });
 const resolveOne = (cache, now = NOW, extra = {}) => resolveClaudeEntitlements({
-  cache, subscriptionType: "pro", catalogIds: ["claude-a"], now, ttlMs: DEFAULT_ENTITLEMENT_TTL_MS, ...extra
-})["claude-a"];
+  cache, subscriptionType: "pro", catalogIds: ["claude-haiku-4-1"], now, ttlMs: DEFAULT_ENTITLEMENT_TTL_MS, ...extra
+})["claude-haiku-4-1"];
 const baseDoc = (models) => ({ subscriptionType: "pro", fetchedAt: iso(NOW - 1000), models });
 
 test("a probe timeout carries its attempts and timeout so it can be persisted", async () => {
   const result = await probeClaudeModelEntitlement({
-    modelId: "claude-a", timeoutMs: 5, retryPauseMs: 0, killGraceMs: 1,
+    modelId: "claude-haiku-4-1", timeoutMs: 5, retryPauseMs: 0, killGraceMs: 1,
     spawn: () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.kill = () => {}; return c; }
   });
   assert.equal(result.status, ENTITLEMENT.UNVERIFIED);
@@ -51,8 +51,8 @@ test("a probe timeout carries its attempts and timeout so it can be persisted", 
 
 test("a timeout is persisted as the distinct probe_timeout status, not denied and not absent", () => {
   assert.equal(PROBE_TIMEOUT, "probe_timeout");
-  const merged = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-a")] });
-  const entry = merged.models["claude-a"];
+  const merged = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1")] });
+  const entry = merged.models["claude-haiku-4-1"];
   assert.equal(entry.status, PROBE_TIMEOUT);
   assert.notEqual(entry.status, ENTITLEMENT.DENIED);
   assert.equal(entry.cause, "timeout");
@@ -63,22 +63,22 @@ test("a timeout is persisted as the distinct probe_timeout status, not denied an
 
 test("persisted timeouts hold no prompt, output or provider text", () => {
   const merged = mergeEntitlementResults(null, { subscriptionType: "pro", results: [
-    timeoutResult("claude-a", NOW, { reason: "secret prompt text sk-ant-123", stdout: "x", stderr: "y" })] });
+    timeoutResult("claude-haiku-4-1", NOW, { reason: "secret prompt text sk-ant-123", stdout: "x", stderr: "y" })] });
   const text = JSON.stringify(merged);
   assert.ok(!text.includes("secret prompt"));
   assert.ok(!text.includes("sk-ant"));
-  assert.deepEqual(Object.keys(merged.models["claude-a"]).sort(), ["attempts", "cause", "probedAt", "status", "timeoutMs"]);
+  assert.deepEqual(Object.keys(merged.models["claude-haiku-4-1"]).sort(), ["attempts", "cause", "probedAt", "status", "timeoutMs"]);
 });
 
 test("a non-timeout unverified result is still never persisted", () => {
   const merged = mergeEntitlementResults(null, { subscriptionType: "pro", results: [
-    { modelId: "claude-a", status: ENTITLEMENT.UNVERIFIED, cause: "parse", reason: "bad json", probedAt: iso(NOW) },
-    { modelId: "claude-b", status: ENTITLEMENT.UNVERIFIED, reason: "no cause", probedAt: iso(NOW) }] });
+    { modelId: "claude-haiku-4-1", status: ENTITLEMENT.UNVERIFIED, cause: "parse", reason: "bad json", probedAt: iso(NOW) },
+    { modelId: "claude-opus-4-2", status: ENTITLEMENT.UNVERIFIED, reason: "no cause", probedAt: iso(NOW) }] });
   assert.deepEqual(Object.keys(merged.models), []);
 });
 
 test("a fresh timeout reads as unverified (not routable) with the timeout evidence, never allowed or denied", () => {
-  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-a")] });
+  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1")] });
   const view = resolveOne(cache, NOW + 60_000);
   assert.equal(view.status, ENTITLEMENT.UNVERIFIED);
   assert.equal(view.evidenceState, "probe_timeout");
@@ -87,19 +87,19 @@ test("a fresh timeout reads as unverified (not routable) with the timeout eviden
 });
 
 test("a timeout and a never-tested model read differently", () => {
-  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-a")] });
-  const both = resolveClaudeEntitlements({ cache, subscriptionType: "pro", catalogIds: ["claude-a", "claude-never"], now: NOW + 1000 });
-  assert.equal(both["claude-a"].evidenceState, "probe_timeout");
-  assert.equal(both["claude-never"].status, ENTITLEMENT.UNVERIFIED);
-  assert.equal(both["claude-never"].probedAt, null);
-  assert.equal(both["claude-never"].evidenceState, undefined);
-  assert.equal(both["claude-never"].probe, undefined);
+  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1")] });
+  const both = resolveClaudeEntitlements({ cache, subscriptionType: "pro", catalogIds: ["claude-haiku-4-1", "claude-sonnet-4-4"], now: NOW + 1000 });
+  assert.equal(both["claude-haiku-4-1"].evidenceState, "probe_timeout");
+  assert.equal(both["claude-sonnet-4-4"].status, ENTITLEMENT.UNVERIFIED);
+  assert.equal(both["claude-sonnet-4-4"].probedAt, null);
+  assert.equal(both["claude-sonnet-4-4"].evidenceState, undefined);
+  assert.equal(both["claude-sonnet-4-4"].probe, undefined);
 });
 
 test("a timeout does not demote or overwrite a fresh allowed entry; it is recorded beside it", () => {
-  const cache = baseDoc({ "claude-a": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW - 3600_000) } });
-  const merged = mergeEntitlementResults(cache, { subscriptionType: "pro", results: [timeoutResult("claude-a")] });
-  const entry = merged.models["claude-a"];
+  const cache = baseDoc({ "claude-haiku-4-1": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW - 3600_000) } });
+  const merged = mergeEntitlementResults(cache, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1")] });
+  const entry = merged.models["claude-haiku-4-1"];
   assert.equal(entry.status, ENTITLEMENT.ALLOWED);
   assert.equal(entry.probedAt, iso(NOW - 3600_000));
   assert.deepEqual(entry.lastProbe, { outcome: "timeout", probedAt: iso(NOW), attempts: 2 });
@@ -109,42 +109,42 @@ test("a timeout does not demote or overwrite a fresh allowed entry; it is record
 });
 
 test("a timeout does not demote or overwrite a fresh denied entry", () => {
-  const cache = baseDoc({ "claude-a": { status: ENTITLEMENT.DENIED, reason: "requires usage credits", probedAt: iso(NOW - 3600_000) } });
-  const merged = mergeEntitlementResults(cache, { subscriptionType: "pro", results: [timeoutResult("claude-a")] });
-  assert.equal(merged.models["claude-a"].status, ENTITLEMENT.DENIED);
-  assert.equal(merged.models["claude-a"].reason, "requires usage credits");
-  assert.equal(merged.models["claude-a"].lastProbe.outcome, "timeout");
+  const cache = baseDoc({ "claude-haiku-4-1": { status: ENTITLEMENT.DENIED, reason: "requires usage credits", probedAt: iso(NOW - 3600_000) } });
+  const merged = mergeEntitlementResults(cache, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1")] });
+  assert.equal(merged.models["claude-haiku-4-1"].status, ENTITLEMENT.DENIED);
+  assert.equal(merged.models["claude-haiku-4-1"].reason, "requires usage credits");
+  assert.equal(merged.models["claude-haiku-4-1"].lastProbe.outcome, "timeout");
   assert.equal(resolveOne(merged, NOW + 1000).status, ENTITLEMENT.DENIED);
 });
 
 test("a timeout replaces an allowed entry only when that entry is already past its TTL", () => {
   const stale = iso(NOW - DEFAULT_ENTITLEMENT_TTL_MS - 1000);
-  const cache = baseDoc({ "claude-a": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: stale } });
-  const merged = mergeEntitlementResults(cache, { subscriptionType: "pro", results: [timeoutResult("claude-a")] });
-  assert.equal(merged.models["claude-a"].status, PROBE_TIMEOUT);
+  const cache = baseDoc({ "claude-haiku-4-1": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: stale } });
+  const merged = mergeEntitlementResults(cache, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1")] });
+  assert.equal(merged.models["claude-haiku-4-1"].status, PROBE_TIMEOUT);
 });
 
 test("a later allowed or denied probe overwrites a timeout entry", () => {
-  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-a"), timeoutResult("claude-b")] });
+  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1"), timeoutResult("claude-opus-4-2")] });
   const merged = mergeEntitlementResults(cache, { subscriptionType: "pro", results: [
-    { modelId: "claude-a", status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW + 5000) },
-    { modelId: "claude-b", status: ENTITLEMENT.DENIED, reason: "requires usage credits", probedAt: iso(NOW + 5000) }] });
-  assert.deepEqual(merged.models["claude-a"], { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW + 5000) });
-  assert.equal(merged.models["claude-b"].status, ENTITLEMENT.DENIED);
-  assert.equal(merged.models["claude-b"].attempts, undefined);
+    { modelId: "claude-haiku-4-1", status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW + 5000) },
+    { modelId: "claude-opus-4-2", status: ENTITLEMENT.DENIED, reason: "requires usage credits", probedAt: iso(NOW + 5000) }] });
+  assert.deepEqual(merged.models["claude-haiku-4-1"], { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW + 5000) });
+  assert.equal(merged.models["claude-opus-4-2"].status, ENTITLEMENT.DENIED);
+  assert.equal(merged.models["claude-opus-4-2"].attempts, undefined);
 });
 
 test("a repeated timeout replaces the previous timeout entry", () => {
-  const first = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-a", NOW)] });
-  const second = mergeEntitlementResults(first, { subscriptionType: "pro", results: [timeoutResult("claude-a", NOW + 9000, { attempts: 2 })] });
-  assert.equal(second.models["claude-a"].probedAt, iso(NOW + 9000));
-  assert.equal(second.models["claude-a"].lastProbe, undefined);
+  const first = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1", NOW)] });
+  const second = mergeEntitlementResults(first, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1", NOW + 9000, { attempts: 2 })] });
+  assert.equal(second.models["claude-haiku-4-1"].probedAt, iso(NOW + 9000));
+  assert.equal(second.models["claude-haiku-4-1"].lastProbe, undefined);
 });
 
 test("a timeout has its own shorter TTL, then reads as never tested with its history kept", () => {
   assert.ok(PROBE_TIMEOUT_TTL_MS < DEFAULT_ENTITLEMENT_TTL_MS);
   assert.equal(PROBE_TIMEOUT_TTL_MS, 30 * 60 * 1000);
-  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-a")] });
+  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1")] });
   assert.equal(resolveOne(cache, NOW + PROBE_TIMEOUT_TTL_MS).evidenceState, "probe_timeout");
   const expired = resolveOne(cache, NOW + PROBE_TIMEOUT_TTL_MS + 1);
   assert.equal(expired.status, ENTITLEMENT.UNVERIFIED);
@@ -155,7 +155,7 @@ test("a timeout has its own shorter TTL, then reads as never tested with its his
 });
 
 test("the timeout TTL is injectable", () => {
-  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-a")] });
+  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1")] });
   assert.equal(resolveOne(cache, NOW + 10_000, { probeTimeoutTtlMs: 5_000 }).evidenceState, "never_tested");
 });
 
@@ -165,34 +165,34 @@ test("a historical store file without the new status loads and resolves unchange
     const path = harnessHomePaths(homeDir).claudeEntitlementPath;
     await mkdir(dirname(path), { recursive: true });
     const historical = { subscriptionType: "pro", fetchedAt: iso(NOW - 1000), models: {
-      "claude-a": { status: "allowed", reason: null, probedAt: iso(NOW - 1000) },
-      "claude-b": { status: "denied", reason: "requires usage credits", probedAt: iso(NOW - 1000) },
-      "claude-c": { status: "unverified", limit: "temporary", retryAfterMs: 300000, reason: null, probedAt: iso(NOW - 1000) } } };
+      "claude-haiku-4-1": { status: "allowed", reason: null, probedAt: iso(NOW - 1000) },
+      "claude-opus-4-2": { status: "denied", reason: "requires usage credits", probedAt: iso(NOW - 1000) },
+      "claude-sonnet-4-3": { status: "unverified", limit: "temporary", retryAfterMs: 300000, reason: null, probedAt: iso(NOW - 1000) } } };
     await writeFile(path, JSON.stringify(historical), "utf8");
     const cache = await readClaudeEntitlementCache(homeDir);
     assert.deepEqual(cache, historical);
-    const view = resolveClaudeEntitlements({ cache, subscriptionType: "pro", catalogIds: ["claude-a", "claude-b", "claude-c"], now: NOW });
-    assert.equal(view["claude-a"].status, "allowed");
-    assert.equal(view["claude-a"].evidenceState, undefined);
-    assert.equal(view["claude-a"].lastProbe, undefined);
-    assert.equal(view["claude-b"].status, "denied");
-    assert.equal(view["claude-c"].limit, "temporary");
+    const view = resolveClaudeEntitlements({ cache, subscriptionType: "pro", catalogIds: ["claude-haiku-4-1", "claude-opus-4-2", "claude-sonnet-4-3"], now: NOW });
+    assert.equal(view["claude-haiku-4-1"].status, "allowed");
+    assert.equal(view["claude-haiku-4-1"].evidenceState, undefined);
+    assert.equal(view["claude-haiku-4-1"].lastProbe, undefined);
+    assert.equal(view["claude-opus-4-2"].status, "denied");
+    assert.equal(view["claude-sonnet-4-3"].limit, "temporary");
   } finally { await rm(homeDir, { recursive: true, force: true }); }
 });
 
 test("a timeout entry round-trips through the store file and keeps the cache usable", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "kairo-entitlement-persist-"));
   try {
-    const merged = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-a")] });
+    const merged = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1")] });
     await writeClaudeEntitlementCache(homeDir, merged);
     const onDisk = JSON.parse(await readFile(harnessHomePaths(homeDir).claudeEntitlementPath, "utf8"));
-    assert.equal(onDisk.models["claude-a"].status, "probe_timeout");
+    assert.equal(onDisk.models["claude-haiku-4-1"].status, "probe_timeout");
     assert.equal(resolveOne(await readClaudeEntitlementCache(homeDir), NOW + 1000).evidenceState, "probe_timeout");
   } finally { await rm(homeDir, { recursive: true, force: true }); }
 });
 
 test("a subscription change still drops timeout evidence with the rest of the cache", () => {
-  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-a")] });
+  const cache = mergeEntitlementResults(null, { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1")] });
   const view = resolveOne(cache, NOW + 1000, { subscriptionType: "max" });
   assert.equal(view.status, ENTITLEMENT.UNVERIFIED);
   assert.equal(view.probedAt, null);
@@ -224,7 +224,7 @@ async function accessWorld(probe) {
   const calls = [];
   const service = createConversationService({ homeDir, now: () => NOW, resolveRoot: async cwd => cwd, recoverRuns: async () => {},
     inspectExecutionAdapters: () => ["claude", "codex"].map(id => ({ id, available: true, launchable: true })),
-    readClaudeModels: () => ({ models: [{ id: "claude-a" }, { id: "claude-b" }, { id: "claude-never" }] }),
+    readClaudeModels: () => ({ models: [{ id: "claude-haiku-4-1" }, { id: "claude-opus-4-2" }, { id: "claude-sonnet-4-4" }] }),
     verifyClaudeSubscriptionAuth: async () => ({ subscriptionType: "pro" }),
     probeClaudeModelEntitlements: async ({ modelIds }) => { calls.push(modelIds); return modelIds.map(modelId => probe(modelId)); } });
   async function cli(...args) {
@@ -241,25 +241,25 @@ async function accessWorld(probe) {
 }
 
 test("verify-access --refresh persists a timeout and shows it apart from denied and never tested", async () => {
-  const w = await accessWorld(modelId => modelId === "claude-a"
+  const w = await accessWorld(modelId => modelId === "claude-haiku-4-1"
     ? { modelId, status: "allowed", reason: null, probedAt: iso(NOW) }
-    : modelId === "claude-b" ? timeoutResult(modelId)
+    : modelId === "claude-opus-4-2" ? timeoutResult(modelId)
       : { modelId, status: "unverified", cause: "parse", reason: "bad json", probedAt: iso(NOW) });
   try {
     const refreshed = await w.cli("--refresh");
     assert.equal(refreshed.exitCode, 1, "an unverified model keeps the exit code failing");
     const cache = await readClaudeEntitlementCache(w.homeDir);
-    assert.equal(cache.models["claude-b"].status, "probe_timeout");
-    assert.equal(cache.models["claude-never"], undefined, "an inconclusive non-timeout probe still leaves no entry");
+    assert.equal(cache.models["claude-opus-4-2"].status, "probe_timeout");
+    assert.equal(cache.models["claude-sonnet-4-4"], undefined, "an inconclusive non-timeout probe still leaves no entry");
     const cached = await w.cli();
     const rows = Object.fromEntries(cached.result.providers[0].models.map(row => [row.modelId, row]));
-    assert.equal(rows["claude-a"].evidence, "allowed");
-    assert.equal(rows["claude-b"].evidence, "probe_timeout");
-    assert.equal(rows["claude-b"].status, "unverified");
-    assert.equal(rows["claude-never"].evidence, "never_tested");
-    assert.match(cached.output, /claude-b: unverified \(probe_timeout\)/);
+    assert.equal(rows["claude-haiku-4-1"].evidence, "allowed");
+    assert.equal(rows["claude-opus-4-2"].evidence, "probe_timeout");
+    assert.equal(rows["claude-opus-4-2"].status, "unverified");
+    assert.equal(rows["claude-sonnet-4-4"].evidence, "never_tested");
+    assert.match(cached.output, /claude-opus-4-2: unverified \(probe_timeout\)/);
     assert.match(cached.output, /1 probe_timeout/);
-    assert.doesNotMatch(cached.output, /claude-never: unverified \(/);
+    assert.doesNotMatch(cached.output, /claude-sonnet-4-4: unverified \(/);
     assert.equal(w.calls.length, 1, "the cached read probes nothing");
   } finally { await rm(w.homeDir, { recursive: true, force: true }); }
 });
@@ -271,7 +271,7 @@ test("a refresh whose only outcome is a timeout still leaves the timeout evidenc
     assert.equal(result.ok, false);
     assert.ok(result.providers[0].models.every(model => model.evidence === "probe_timeout" && model.status === "unverified"));
     const cache = await readClaudeEntitlementCache(w.homeDir);
-    assert.deepEqual(Object.keys(cache.models).sort(), ["claude-a", "claude-b", "claude-never"]);
+    assert.deepEqual(Object.keys(cache.models).sort(), ["claude-haiku-4-1", "claude-opus-4-2", "claude-sonnet-4-4"]);
   } finally { await rm(w.homeDir, { recursive: true, force: true }); }
 });
 
@@ -290,12 +290,12 @@ test("a timeout never overwrites an earlier allowed entry through verify-access 
   const w = await accessWorld(modelId => timeoutResult(modelId));
   try {
     await writeClaudeEntitlementCache(w.homeDir, { subscriptionType: "pro", fetchedAt: iso(NOW), models: {
-      "claude-a": { status: "allowed", reason: null, probedAt: iso(NOW - 60_000) } } });
+      "claude-haiku-4-1": { status: "allowed", reason: null, probedAt: iso(NOW - 60_000) } } });
     await w.service.verifyTeamAccess({ cwd: w.homeDir, refresh: true, providerIds: ["claude"] });
     const cache = await readClaudeEntitlementCache(w.homeDir);
-    assert.equal(cache.models["claude-a"].status, "allowed");
-    assert.equal(cache.models["claude-a"].lastProbe.outcome, "timeout");
-    assert.equal(cache.models["claude-b"].status, "probe_timeout");
+    assert.equal(cache.models["claude-haiku-4-1"].status, "allowed");
+    assert.equal(cache.models["claude-haiku-4-1"].lastProbe.outcome, "timeout");
+    assert.equal(cache.models["claude-opus-4-2"].status, "probe_timeout");
   } finally { await rm(w.homeDir, { recursive: true, force: true }); }
 });
 
@@ -305,7 +305,7 @@ test("verify-access keeps its previous row fields and unverified wording", async
   try {
     const refreshed = await w.cli("--refresh");
     assert.equal(refreshed.exitCode, 1);
-    assert.match(refreshed.output, /claude-a.*unverified.*timed out/);
+    assert.match(refreshed.output, /claude-haiku-4-1.*unverified.*timed out/);
     assert.equal(await readClaudeEntitlementCache(w.homeDir), null, "a result without the timeout cause is still not persisted");
     const row = refreshed.result.providers[0].models[0];
     for (const field of ["modelId", "status", "age", "cause", "reason"]) assert.ok(field in row, field);
@@ -342,7 +342,7 @@ test("provider status keeps allowed and never-tested rows and shows a timeout as
 const polluted = (extra = {}) => ({ outcome: "timeout", probedAt: iso(NOW - 60_000), attempts: 2, timeoutMs: 30000, prompt: "secret prompt", reason: "raw output", ...extra });
 
 test("a hand-edited lastProbe never leaks extra keys through resolve", () => {
-  const cache = baseDoc({ "claude-a": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW - 3600_000), lastProbe: polluted() } });
+  const cache = baseDoc({ "claude-haiku-4-1": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW - 3600_000), lastProbe: polluted() } });
   const view = resolveOne(cache, NOW);
   assert.deepEqual(view.lastProbe, { outcome: "timeout", probedAt: iso(NOW - 60_000), attempts: 2, timeoutMs: 30000 });
   assert.equal(JSON.stringify(view).includes("secret prompt"), false);
@@ -352,14 +352,14 @@ test("a malformed lastProbe is dropped on read, never thrown", () => {
   const bad = [null, "timeout", 3, [], {}, { outcome: "denied", probedAt: iso(NOW) }, { outcome: "timeout" }, { outcome: "timeout", probedAt: "yesterday" },
     { outcome: "timeout", probedAt: 12345 }];
   for (const lastProbe of bad) {
-    const cache = baseDoc({ "claude-a": { status: ENTITLEMENT.DENIED, reason: "x", probedAt: iso(NOW - 3600_000), lastProbe } });
+    const cache = baseDoc({ "claude-haiku-4-1": { status: ENTITLEMENT.DENIED, reason: "x", probedAt: iso(NOW - 3600_000), lastProbe } });
     const view = resolveOne(cache, NOW);
     assert.equal(view.status, ENTITLEMENT.DENIED);
     assert.equal(Object.hasOwn(view, "lastProbe"), false, JSON.stringify(lastProbe));
   }
-  const badFacts = baseDoc({ "claude-a": { status: ENTITLEMENT.ALLOWED, probedAt: iso(NOW - 3600_000), lastProbe: polluted({ attempts: -1, timeoutMs: "30000" }) } });
+  const badFacts = baseDoc({ "claude-haiku-4-1": { status: ENTITLEMENT.ALLOWED, probedAt: iso(NOW - 3600_000), lastProbe: polluted({ attempts: -1, timeoutMs: "30000" }) } });
   assert.deepEqual(resolveOne(badFacts, NOW).lastProbe, { outcome: "timeout", probedAt: iso(NOW - 60_000) });
-  const fractional = baseDoc({ "claude-a": { status: ENTITLEMENT.ALLOWED, probedAt: iso(NOW - 3600_000), lastProbe: polluted({ attempts: 1.5, timeoutMs: 0 }) } });
+  const fractional = baseDoc({ "claude-haiku-4-1": { status: ENTITLEMENT.ALLOWED, probedAt: iso(NOW - 3600_000), lastProbe: polluted({ attempts: 1.5, timeoutMs: 0 }) } });
   assert.deepEqual(resolveOne(fractional, NOW).lastProbe, { outcome: "timeout", probedAt: iso(NOW - 60_000) });
 });
 
@@ -368,20 +368,20 @@ test("lastProbe is sanitized on read of the store file, on merge and on write", 
   try {
     const path = harnessHomePaths(homeDir).claudeEntitlementPath;
     await mkdir(dirname(path), { recursive: true });
-    const doc = baseDoc({ "claude-a": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW - 3600_000), lastProbe: polluted() } });
+    const doc = baseDoc({ "claude-haiku-4-1": { status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW - 3600_000), lastProbe: polluted() } });
     await writeFile(path, JSON.stringify(doc));
     const read = await readClaudeEntitlementCache(homeDir);
-    assert.deepEqual(read.models["claude-a"].lastProbe, { outcome: "timeout", probedAt: iso(NOW - 60_000), attempts: 2, timeoutMs: 30000 });
+    assert.deepEqual(read.models["claude-haiku-4-1"].lastProbe, { outcome: "timeout", probedAt: iso(NOW - 60_000), attempts: 2, timeoutMs: 30000 });
     // Merge: an unrelated model's result keeps the cleaned lastProbe of the existing entry.
-    const merged = mergeEntitlementResults(doc, { subscriptionType: "pro", results: [{ modelId: "claude-b", status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW) }] });
+    const merged = mergeEntitlementResults(doc, { subscriptionType: "pro", results: [{ modelId: "claude-opus-4-2", status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW) }] });
     assert.equal(JSON.stringify(merged).includes("secret prompt"), false);
-    assert.equal(merged.models["claude-a"].lastProbe.attempts, 2);
+    assert.equal(merged.models["claude-haiku-4-1"].lastProbe.attempts, 2);
     // Write: a polluted doc handed straight to the writer reaches the disk clean.
     await writeClaudeEntitlementCache(homeDir, doc);
     const raw = await readFile(path, "utf8");
     assert.equal(raw.includes("secret prompt"), false);
     assert.equal(raw.includes("raw output"), false);
-    assert.equal(JSON.parse(raw).models["claude-a"].lastProbe.outcome, "timeout");
+    assert.equal(JSON.parse(raw).models["claude-haiku-4-1"].lastProbe.outcome, "timeout");
   } finally { await rm(homeDir, { recursive: true, force: true }); }
 });
 
@@ -389,30 +389,30 @@ test("verify-access output carries only the closed lastProbe shape for a hand-ed
   const w = await accessWorld(modelId => timeoutResult(modelId));
   try {
     await writeClaudeEntitlementCache(w.homeDir, { subscriptionType: "pro", fetchedAt: iso(NOW), models: {
-      "claude-a": { status: "allowed", reason: null, probedAt: iso(NOW - 60_000) } } });
+      "claude-haiku-4-1": { status: "allowed", reason: null, probedAt: iso(NOW - 60_000) } } });
     const path = harnessHomePaths(w.homeDir).claudeEntitlementPath;
     const doc = JSON.parse(await readFile(path, "utf8"));
-    doc.models["claude-a"].lastProbe = polluted();
+    doc.models["claude-haiku-4-1"].lastProbe = polluted();
     await writeFile(path, JSON.stringify(doc));
     const cached = await w.cli();
     assert.equal(cached.output.includes("secret prompt"), false);
     assert.equal(JSON.stringify(cached.result).includes("secret prompt"), false);
-    const row = cached.result.providers[0].models.find(model => model.modelId === "claude-a");
+    const row = cached.result.providers[0].models.find(model => model.modelId === "claude-haiku-4-1");
     assert.deepEqual(Object.keys(row.lastProbe).sort(), ["attempts", "outcome", "probedAt", "timeoutMs"]);
   } finally { await rm(w.homeDir, { recursive: true, force: true }); }
 });
 
 test("a timeout merged during an account change starts a fresh doc and leaks nothing from the other account", () => {
   const accountA = mergeEntitlementResults(null, { subscriptionType: "pro", accountIdentifier: "a@example.test", results: [
-    { modelId: "claude-a", status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW - 3600_000) },
-    { modelId: "claude-c", status: ENTITLEMENT.DENIED, reason: "requires usage credits", probedAt: iso(NOW - 3600_000) }] });
-  const withTimeout = mergeEntitlementResults(accountA, { subscriptionType: "pro", accountIdentifier: "a@example.test", results: [timeoutResult("claude-a")] });
-  assert.equal(withTimeout.models["claude-a"].status, ENTITLEMENT.ALLOWED, "same account: timeout recorded beside the evidence");
-  assert.ok(withTimeout.models["claude-a"].lastProbe);
-  const accountB = mergeEntitlementResults(withTimeout, { subscriptionType: "pro", accountIdentifier: "b@example.test", results: [timeoutResult("claude-a", NOW + 1000)] });
-  assert.equal(accountB.models["claude-a"].status, PROBE_TIMEOUT, "other account: the timeout is the only evidence");
-  assert.equal(accountB.models["claude-a"].lastProbe, undefined, "no lastProbe or allowed evidence carried over");
-  assert.equal(accountB.models["claude-c"], undefined, "no denied evidence carried over");
+    { modelId: "claude-haiku-4-1", status: ENTITLEMENT.ALLOWED, reason: null, probedAt: iso(NOW - 3600_000) },
+    { modelId: "claude-sonnet-4-3", status: ENTITLEMENT.DENIED, reason: "requires usage credits", probedAt: iso(NOW - 3600_000) }] });
+  const withTimeout = mergeEntitlementResults(accountA, { subscriptionType: "pro", accountIdentifier: "a@example.test", results: [timeoutResult("claude-haiku-4-1")] });
+  assert.equal(withTimeout.models["claude-haiku-4-1"].status, ENTITLEMENT.ALLOWED, "same account: timeout recorded beside the evidence");
+  assert.ok(withTimeout.models["claude-haiku-4-1"].lastProbe);
+  const accountB = mergeEntitlementResults(withTimeout, { subscriptionType: "pro", accountIdentifier: "b@example.test", results: [timeoutResult("claude-haiku-4-1", NOW + 1000)] });
+  assert.equal(accountB.models["claude-haiku-4-1"].status, PROBE_TIMEOUT, "other account: the timeout is the only evidence");
+  assert.equal(accountB.models["claude-haiku-4-1"].lastProbe, undefined, "no lastProbe or allowed evidence carried over");
+  assert.equal(accountB.models["claude-sonnet-4-3"], undefined, "no denied evidence carried over");
   assert.notEqual(accountB.accountFingerprint, withTimeout.accountFingerprint);
   const viewA = resolveOne(accountB, NOW + 2000, { accountIdentifier: "a@example.test" });
   assert.equal(viewA.status, ENTITLEMENT.UNVERIFIED, "the old account cannot read the new account's doc");
@@ -425,7 +425,7 @@ test("a malformed probe_timeout entry on read degrades to unverified without thr
     { status: PROBE_TIMEOUT, probedAt: iso(NOW), attempts: { x: 1 }, timeoutMs: [] }, { status: PROBE_TIMEOUT, probedAt: null, prompt: "secret prompt" }];
   for (const entry of entries) {
     let view;
-    assert.doesNotThrow(() => { view = resolveOne(baseDoc({ "claude-a": entry }), NOW); }, JSON.stringify(entry));
+    assert.doesNotThrow(() => { view = resolveOne(baseDoc({ "claude-haiku-4-1": entry }), NOW); }, JSON.stringify(entry));
     assert.equal(view.status, ENTITLEMENT.UNVERIFIED);
     assert.ok(view.evidenceState === "probe_timeout" || view.evidenceState === "never_tested");
     assert.equal(JSON.stringify(view).includes("secret prompt"), false);
@@ -433,5 +433,5 @@ test("a malformed probe_timeout entry on read degrades to unverified without thr
       assert.ok(!Number.isNaN(probe.attempts) && (probe.attempts === undefined || Number.isInteger(probe.attempts)));
     }
   }
-  assert.doesNotThrow(() => mergeEntitlementResults(baseDoc({ "claude-a": entries[0] }), { subscriptionType: "pro", results: [timeoutResult("claude-a")] }));
+  assert.doesNotThrow(() => mergeEntitlementResults(baseDoc({ "claude-haiku-4-1": entries[0] }), { subscriptionType: "pro", results: [timeoutResult("claude-haiku-4-1")] }));
 });

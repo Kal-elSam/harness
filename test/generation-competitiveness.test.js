@@ -162,7 +162,7 @@ for (const mode of MODES) {
 }
 
 test("T2 access plan: the access probe of a pending successor survives the probe cap and leads the pending checks", () => {
-  const unrelated = Array.from({ length: 12 }, (_, index) => ({ id: `claude-unrelated-${index + 1}` }));
+  const unrelated = Array.from({ length: 12 }, (_, index) => ({ id: `claude-${index % 2 ? "sonnet" : "haiku"}-0-${Math.floor(index / 2)}` }));
   const claudeModels = [{ id: P }, ...unrelated, { id: S }];
   const plan = buildAccessVerificationPlan({ eligibility: { claude: { ok: true } }, claudeModels,
     claudeEntitlement: { [P]: { status: "allowed", age: "1h" } }, teamProviders: ["claude"] });
@@ -174,13 +174,13 @@ test("T2 access plan: the access probe of a pending successor survives the probe
 });
 
 test("T2 access plan: a pool without a pending upgrade keeps its exact order and cap", () => {
-  const unrelated = Array.from({ length: 14 }, (_, index) => ({ id: `claude-unrelated-${index + 1}` }));
+  const unrelated = Array.from({ length: 14 }, (_, index) => ({ id: `claude-${index % 2 ? "sonnet" : "haiku"}-0-${Math.floor(index / 2)}` }));
   const plan = buildAccessVerificationPlan({ eligibility: { claude: { ok: true } }, claudeModels: unrelated, claudeEntitlement: {}, teamProviders: ["claude"] });
   assert.deepEqual(plan.subscriptions[0].checks.map(check => check.modelId), unrelated.slice(0, 12).map(model => model.id));
 });
 
 test("T5 access plan: an owner-consent family is never queued ahead of other checks, and never reserved a probe", () => {
-  const unrelated = Array.from({ length: 12 }, (_, index) => ({ id: `claude-unrelated-${index + 1}` }));
+  const unrelated = Array.from({ length: 12 }, (_, index) => ({ id: `claude-${index % 2 ? "sonnet" : "haiku"}-0-${Math.floor(index / 2)}` }));
   const claudeModels = [{ id: "claude-fable-5-1" }, ...unrelated, { id: "claude-fable-5-2" }];
   const plan = buildAccessVerificationPlan({ eligibility: { claude: { ok: true } }, claudeModels,
     claudeEntitlement: { "claude-fable-5-1": { status: "allowed", age: "1h" } }, teamProviders: ["claude"] });
@@ -583,7 +583,7 @@ test("T16 a legacy compact id is never a successor, even if an older inventory a
     row("claude", "claude-sonnet-35", 40, [3, 15], { entitlement: "unverified", lineage: oldLineage })];
   assert.equal(classifyGenerations({ inventory, pool: [inventory[0]], roles: [{ role: "Builder", required: CODING }],
     measurementsOf: () => new Map(), aptitudeOf: () => ({ state: "QUALIFIED" }) }).active, false);
-  const unrelated = Array.from({ length: 12 }, (_, index) => ({ id: `claude-unrelated-${index + 1}` }));
+  const unrelated = Array.from({ length: 12 }, (_, index) => ({ id: `claude-${index % 2 ? "sonnet" : "haiku"}-0-${Math.floor(index / 2)}` }));
   const plan = buildAccessVerificationPlan({ eligibility: { claude: { ok: true } }, claudeModels: [{ id: "claude-sonnet-5-5" }, ...unrelated, { id: "claude-sonnet-35" }],
     claudeEntitlement: { "claude-sonnet-5-5": { status: "allowed", age: "1h" } }, teamProviders: ["claude"] });
   assert.deepEqual(plan.subscriptions[0].checks.filter(check => check.state === "pending").map(check => check.modelId), unrelated.map(model => model.id));
@@ -676,7 +676,7 @@ test("B5 an owner-consent family is recognized from its id family, with no probe
   const listed = (plan.roles[0].upgrades ?? []).map(item => item.key);
   assert.deepEqual(listed, [`claude::${S}`], `an owner-consent family was queued: ${listed}`);
   // 3. the access plan never reserves a probe for a Fable id, however it is spelled.
-  const unrelated = Array.from({ length: 12 }, (_, index) => ({ id: `claude-unrelated-${index + 1}` }));
+  const unrelated = Array.from({ length: 12 }, (_, index) => ({ id: `claude-${index % 2 ? "sonnet" : "haiku"}-0-${Math.floor(index / 2)}` }));
   const accessPlan = buildAccessVerificationPlan({ eligibility: { claude: { ok: true } }, teamProviders: ["claude"],
     claudeModels: [{ id: "claude-fable-5-1" }, ...unrelated, { id: "claude-fable-5-2" }, { id: "claude-fable-latest" }],
     claudeEntitlement: { "claude-fable-5-1": { status: "allowed", age: "1h" } } });
@@ -700,15 +700,15 @@ test("B7 pending upgrades reserve at most half of the probe cap: an unrelated un
   const uppers = new Set(pairs.map(item => item.upper));
   const plan = buildAccessVerificationPlan({ eligibility: { claude: { ok: true } }, teamProviders: ["claude"],
     claudeEntitlement: Object.fromEntries(pairs.map(item => [item.lower, { status: "allowed", age: "1h" }])),
-    claudeModels: [...pairs.map(item => ({ id: item.lower })), { id: "claude-unrelated-model" }, ...pairs.map(item => ({ id: item.upper }))] });
+    claudeModels: [...pairs.map(item => ({ id: item.lower })), { id: "claude-haiku-0-9" }, ...pairs.map(item => ({ id: item.upper }))] });
   const pending = plan.subscriptions[0].checks.filter(check => check.state === "pending").map(check => check.modelId);
   assert.equal(pending.length, 12, "the total probe cap holds");
-  assert.ok(pending.includes("claude-unrelated-model"), `the unrelated model was starved: ${pending}`);
+  assert.ok(pending.includes("claude-haiku-0-9"), `the unrelated model was starved: ${pending}`);
   assert.ok(pending.slice(0, 6).every(id => uppers.has(id)), "the reserved half leads: pending upgrades, deterministic order");
-  assert.equal(pending[6], "claude-unrelated-model", "after the reserved half, everything else keeps its order ahead of the leftover upgrades");
+  assert.equal(pending[6], "claude-haiku-0-9", "after the reserved half, everything else keeps its order ahead of the leftover upgrades");
   assert.deepEqual(pending, buildAccessVerificationPlan({ eligibility: { claude: { ok: true } }, teamProviders: ["claude"],
     claudeEntitlement: Object.fromEntries(pairs.map(item => [item.lower, { status: "allowed", age: "1h" }])),
-    claudeModels: [...pairs.map(item => ({ id: item.lower })), { id: "claude-unrelated-model" }, ...pairs.map(item => ({ id: item.upper }))] })
+    claudeModels: [...pairs.map(item => ({ id: item.lower })), { id: "claude-haiku-0-9" }, ...pairs.map(item => ({ id: item.upper }))] })
     .subscriptions[0].checks.filter(check => check.state === "pending").map(check => check.modelId), "deterministic");
 });
 

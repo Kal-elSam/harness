@@ -28,6 +28,9 @@ async function fixture(t, { store = chatgptStore } = {}) {
   const home = join(root, "home"), codexHome = join(root, "codex-home"), bin = join(root, "bin"), claudeConfig = join(root, "claude-config");
   await Promise.all([home, codexHome, bin, claudeConfig].map((dir) => mkdir(dir, { recursive: true })));
   if (store) await writeFile(join(codexHome, "auth.json"), JSON.stringify(store));
+  // Billing (L8): a model-less Codex launch runs the account catalog default, validated against Kairo's catalog under this HOME.
+  await mkdir(join(home, ".harness"), { recursive: true });
+  await writeFile(join(home, ".harness", "codex-models-last-good.json"), JSON.stringify({ savedAt: Date.now(), models: [{ id: "gpt-6.2-sol", isDefault: true, hidden: false }] }));
   const dump = join(root, "env-dump.json");
   const script = `#!/bin/sh\nnode -e 'require("fs").writeFileSync(process.env.__DUMP_TO__ || ${JSON.stringify(dump)}, JSON.stringify(process.env))'\necho '{"type":"result","result":"ok"}'\n`;
   for (const name of ["codex", "claude"]) {
@@ -97,13 +100,13 @@ test("codex verified path: paid-API variables never reach the child", async (t) 
 
 test("claude exec path: billing-route variables never reach the child, subscription variables do", async (t) => {
   const f = await fixture(t);
-  assert.equal(await runTeamExecCli({ provider: "claude", model: "sonnet-test", cwd: f.root }, f.deps), 0, f.errors.join(""));
+  assert.equal(await runTeamExecCli({ provider: "claude", model: "claude-sonnet-5-5", cwd: f.root }, f.deps), 0, f.errors.join(""));
   const env = await readDump(f.dump);
   for (const key of PAID_CLAUDE) assert.equal(env[key], undefined, `${key} reached the Claude child`);
   for (const key of PAID_CODEX) assert.equal(env[key], undefined, `${key} reached the Claude child`);
   assert.equal(env.HOME, f.home); assert.equal(env.CLAUDE_CONFIG_DIR, f.claudeConfig);
   assert.ok(env.PATH.includes(join(f.root, "bin")));
-  assert.equal(claude.buildLaunch({ task: "t", cwd: f.root, env: f.env }).env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(claude.buildLaunch({ task: "t", cwd: f.root, model: "claude-sonnet-5-5", env: f.env }).env.ANTHROPIC_API_KEY, undefined);
   await assertNoCanary(f);
 });
 
@@ -235,5 +238,5 @@ test("auth.json in API-key mode refuses without consulting the status command", 
 
 test("team exec non-codex providers are not subject to the Codex session requirement", async (t) => {
   const f = await fixture(t, { store: null });
-  assert.equal(await runTeamExecCli({ provider: "claude", model: "sonnet-test", cwd: f.root }, f.deps), 0, f.errors.join(""));
+  assert.equal(await runTeamExecCli({ provider: "claude", model: "claude-sonnet-5-5", cwd: f.root }, f.deps), 0, f.errors.join(""));
 });

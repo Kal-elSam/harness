@@ -1,6 +1,6 @@
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { runTeamCli } from "../../src/global/team/team-cli.js";
 import { readProjectStrategy } from "../../src/global/team/project-strategy-store.js";
@@ -22,6 +22,11 @@ export async function noProjectWorld(t) {
   const home = join(base, "home"), root = join(base, "outside-git");
   await mkdir(home);
   await mkdir(root);
+  // A fixed PATH: a stub directory holding only node, then the system tools. The directory of process.execPath is never put on
+  // PATH, because on some machines it also holds real engram, claude or codex binaries.
+  const stubBin = join(base, "stub-bin");
+  await mkdir(stubBin);
+  await symlink(process.execPath, join(stubBin, "node"));
   const moduleUrl = new URL("../../src/global/team/setup-bootstrap.js", import.meta.url).href;
   const setup = () => {
     // Only installation edges are faked. The real public setup flow decides whether
@@ -38,7 +43,7 @@ export async function noProjectWorld(t) {
       console.log(JSON.stringify({ calls }));`;
     const child = spawnSync(process.execPath, ["--input-type=module", "--eval", code], {
       cwd: root, encoding: "utf8", timeout: 15000,
-      env: { HOME: home, HARNESS_HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }
+      env: { HOME: home, HARNESS_HOME: home, PATH: `${stubBin}:/usr/bin:/bin`, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }
     });
     const lines = child.stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
     return { status: child.status, stderr: child.stderr, report: lines[0], calls: lines[1]?.calls };

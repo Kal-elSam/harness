@@ -12,11 +12,17 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import codexAdapter from "../src/global/runtime/execution-adapters/codex.js";
+import { billingWorld } from "./helpers/billing-world.js";
 import { supervisePreparedRun } from "../src/global/runtime/run-supervisor.js";
 import { writeRunHandoff } from "../src/global/runtime/run-handoff.js";
 import { readRunEvents, readRunState, writeRunState } from "../src/global/runtime/run-store.js";
 import { createRunMetadata } from "../src/global/runtime/run-types.js";
 import { EventEmitter } from "node:events";
+import { seedCodexAccountCatalog } from "./helpers/codex-catalog.js";
+
+// Billing (slice 1, L8): a model-less Codex launch runs the account catalog default, validated against the last good catalog. This file
+// launches the Codex adapter for other reasons, so it seeds that catalog in this process's scratch HOME (Unit B classification, L11).
+seedCodexAccountCatalog();
 
 const scratch = [];
 function temp(prefix = "kairo-trust-") {
@@ -48,10 +54,15 @@ const overrideFor = (...keys) => `projects={${keys.map((key) => `"${key}"={trust
 const trustedTable = (key) => `[projects."${key}"]\ntrust_level = "trusted"\n`;
 const untrustedTable = (key) => `[projects."${key}"]\ntrust_level = "untrusted"\n`;
 
+// Billing (L8): every Codex launch passes its validated model explicitly. These launches name a model the account catalog of a scratch
+// Kairo home lists, so the trust behavior under test is unchanged and every argv starts with that model.
+const billing = billingWorld();
+test.after(billing.cleanup);
+const MODEL = ["--model", "gpt-6.2-sol"];
 function launch(cwd, home, extra = {}) {
-  return codexAdapter.buildLaunch({ task: "do it", cwd, env: { CODEX_HOME: home, PATH: process.env.PATH }, ...extra });
+  return codexAdapter.buildLaunch({ task: "do it", cwd, model: "gpt-6.2-sol", env: { CODEX_HOME: home, PATH: process.env.PATH, HARNESS_HOME: billing.home }, ...extra });
 }
-const BASE_DEFAULT = ["exec", "--json", "--approve-for-me", "do it"];
+const BASE_DEFAULT = [...MODEL, "exec", "--json", "--approve-for-me", "do it"];
 
 test("no trust decision: exactly one table override is prepended and nothing else in the argv changes", () => {
   const project = temp();
@@ -67,8 +78,8 @@ test("no trust decision: exactly one table override is prepended and nothing els
 test("no trust decision with a model keeps the override ahead of the existing global flags", () => {
   const project = temp();
   const home = codexHome();
-  const result = launch(project, home, { model: "gpt-test" });
-  assert.deepEqual(result.args, ["-c", overrideFor(project), "--model", "gpt-test", ...BASE_DEFAULT]);
+  const result = launch(project, home, { model: "gpt-6.1-terra" });
+  assert.deepEqual(result.args, ["-c", overrideFor(project), "--model", "gpt-6.1-terra", ...BASE_DEFAULT.slice(MODEL.length)]);
 });
 
 test("a missing Codex home or config file is no decision and is never created", () => {
@@ -242,16 +253,16 @@ test("the override is one argv element built without shell handling, whatever th
 test("the yolo permission can trigger the write too, so it gets the same override", () => {
   const project = temp();
   const result = launch(project, codexHome(), { permissions: ["yolo"] });
-  assert.deepEqual(result.args, ["-c", overrideFor(project), "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "do it"]);
+  assert.deepEqual(result.args, ["-c", overrideFor(project), ...MODEL, "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "do it"]);
   const trusted = launch(project, codexHome(trustedTable(project)), { permissions: ["yolo"] });
-  assert.deepEqual(trusted.args, ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "do it"]);
+  assert.deepEqual(trusted.args, [...MODEL, "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "do it"]);
 });
 
 test("read-only cannot write the cwd: the argv is unchanged and the config is not even read", () => {
   const project = temp();
   const home = codexHome(`[projects."${project}"\n`);
   const result = launch(project, home, { permissions: ["read-only"] });
-  assert.deepEqual(result.args, ["exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "do it"]);
+  assert.deepEqual(result.args, [...MODEL, "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "do it"]);
 });
 
 test("strict write containment ignores the user config, so the override is always applied", () => {
@@ -318,7 +329,7 @@ test("an omitted cwd with an unknown trust state refuses; read-only keeps its pr
     assert.throws(() => codexAdapter.buildLaunch({ task: "do it", env: { CODEX_HOME: broken } }), (error) => error.code === "CODEX_TRUST_UNKNOWN" && /did not assume trust/i.test(error.message));
     const readOnly = codexAdapter.buildLaunch({ task: "do it", permissions: ["read-only"], env: { CODEX_HOME: broken } });
     assert.equal(readOnly.cwd, undefined);
-    assert.deepEqual(readOnly.args, ["exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "do it"]);
+    assert.deepEqual(readOnly.args, [...MODEL, "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "do it"]);
   });
 });
 
@@ -327,7 +338,7 @@ test("an empty or non-string cwd is invalid input and refuses (read-only keeps i
   for (const bad of ["", 7, {}, [], true]) {
     assert.throws(() => launch(bad, home), (error) => error.code === "CODEX_TRUST_UNKNOWN", String(bad));
   }
-  assert.deepEqual(launch("", home, { permissions: ["read-only"] }).args, ["exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "do it"]);
+  assert.deepEqual(launch("", home, { permissions: ["read-only"] }).args, [...MODEL, "exec", "--json", "--sandbox", "read-only", "--ignore-user-config", "do it"]);
 });
 
 // ---- blocker 2: one effective environment for the lookup and the child
@@ -478,13 +489,14 @@ test("the default Codex home is used when CODEX_HOME is unset or empty", () => {
   const fakeHome = temp("kairo-fake-home-");
   mkdirSync(join(fakeHome, ".codex"));
   writeFileSync(join(fakeHome, ".codex", "config.toml"), trustedTable(project));
-  const previous = { HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME };
+  const previous = { HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME, HARNESS_HOME: process.env.HARNESS_HOME };
   process.env.HOME = fakeHome;
+  process.env.HARNESS_HOME = billing.home;
   delete process.env.CODEX_HOME;
   try {
-    assert.deepEqual(codexAdapter.buildLaunch({ task: "do it", cwd: project }).args, BASE_DEFAULT);
+    assert.deepEqual(codexAdapter.buildLaunch({ task: "do it", cwd: project, model: "gpt-6.2-sol" }).args, BASE_DEFAULT);
     process.env.CODEX_HOME = "";
-    assert.deepEqual(codexAdapter.buildLaunch({ task: "do it", cwd: project }).args, BASE_DEFAULT);
+    assert.deepEqual(codexAdapter.buildLaunch({ task: "do it", cwd: project, model: "gpt-6.2-sol" }).args, BASE_DEFAULT);
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -500,11 +512,13 @@ async function supervise(t, configText, { permissions = [], cwd = null, useProce
   const home = seedHome ?? codexHome(configText);
   if (seedHome) writeFileSync(join(seedHome, "config.toml"), trustedTable(project)); // a decision under the child's ~/.codex
   const runId = "run_trust_unknown";
-  const handoff = { agentId: "codex", task: "Implement", cwd: cwd ?? project, permissions, model: "m" };
+  const handoff = { agentId: "codex", task: "Implement", cwd: cwd ?? project, permissions, model: "gpt-6.2-sol" };
   await writeRunState(homeDir, createRunMetadata({ ...handoff, runId, provider: "codex" }));
   await writeRunHandoff(homeDir, runId, handoff);
   const adapter = { ...codexAdapter, preflight: async () => ({ ok: true }) };
   const previous = process.env.CODEX_HOME;
+  const previousHarness = process.env.HARNESS_HOME;
+  process.env.HARNESS_HOME = billing.home;
   if (useProcessCodexHome) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = home;
   const baseline = configText === undefined || seedHome ? null : sha(join(home, "config.toml")); // taken before the supervisor runs
   const spawned = [];
@@ -522,6 +536,7 @@ async function supervise(t, configText, { permissions = [], cwd = null, useProce
     return { ...outcome, spawned, homeDir, runId, project, home, baseline };
   } finally {
     if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous;
+    if (previousHarness === undefined) delete process.env.HARNESS_HOME; else process.env.HARNESS_HOME = previousHarness;
   }
 }
 
@@ -630,13 +645,13 @@ test("the default Codex home comes from the HOME of the child environment, not t
   const childHome = temp("kairo-child-home-");
   mkdirSync(join(childHome, ".codex"));
   writeFileSync(join(childHome, ".codex", "config.toml"), trustedTable(project));
-  const env = { HOME: childHome, PATH: process.env.PATH };
-  const result = codexAdapter.buildLaunch({ task: "do it", cwd: project, env });
+  const env = { HOME: childHome, PATH: process.env.PATH, HARNESS_HOME: billing.home };
+  const result = codexAdapter.buildLaunch({ task: "do it", cwd: project, model: "gpt-6.2-sol", env });
   assert.deepEqual(result.args, BASE_DEFAULT, "the decision in the child's ~/.codex was read");
   assert.equal(result.env.HOME, childHome);
   assert.equal("CODEX_HOME" in result.env, false, "nothing is pinned for a child that had no CODEX_HOME: Codex would then require the directory to exist");
   const empty = temp("kairo-child-home-");
-  assert.deepEqual(codexAdapter.buildLaunch({ task: "do it", cwd: project, env: { HOME: empty, PATH: process.env.PATH } }).args, ["-c", overrideFor(project), ...BASE_DEFAULT]);
+  assert.deepEqual(codexAdapter.buildLaunch({ task: "do it", cwd: project, model: "gpt-6.2-sol", env: { HOME: empty, PATH: process.env.PATH, HARNESS_HOME: billing.home } }).args, ["-c", overrideFor(project), ...BASE_DEFAULT]);
 });
 
 test("a CODEX_HOME that is set is made absolute against the child's cwd and pinned in the child environment", () => {

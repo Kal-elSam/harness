@@ -22,9 +22,9 @@ const entryOf = (plan, key) => plan.roles[0].criteria.find(item => item.key === 
 
 // Candidates mirroring the observed Builder case. Data only: the planner never sees these names.
 const real = [
-  ["claude", "haiku-new", .411, .1, .5, .543], ["codex", "luna-current", .152, .1, .5, .436], ["codex", "luna-old", .3313, .2, 1.2, .652],
-  ["claude", "haiku-old", null, 1, 5, .31], ["codex", "terra-mid", .9611, 1, 5, .6156], ["codex", "sol-newest", 1.0144, 2, 10, undefined],
-  ["codex", "sol-mid", 2.4658, 2, 10, .6933], ["claude", "opus-a", null, 5, 25, .6583], ["claude", "opus-b", null, 5, 25, .6716],
+  ["claude", "claude-haiku-5-5", .411, .1, .5, .543], ["codex", "luna-current", .152, .1, .5, .436], ["codex", "luna-old", .3313, .2, 1.2, .652],
+  ["claude", "claude-haiku-4-5", null, 1, 5, .31], ["codex", "terra-mid", .9611, 1, 5, .6156], ["codex", "sol-newest", 1.0144, 2, 10, undefined],
+  ["codex", "sol-mid", 2.4658, 2, 10, .6933], ["claude", "claude-opus-1-1", null, 5, 25, .6583], ["claude", "claude-opus-1-2", null, 5, 25, .6716],
   ["codex", "terra-old", 3.7349, 2, 12, .6913], ["codex", "astra-newest", 3.9979, 8, 40, undefined], ["codex", "sol-old", null, 4, 20, .6267],
   ["claude", "sonnet", 10.0206, 2, 10, .6464], ["codex", "astra-mid", 6.2447, 10, 50, .6753], ["claude", "fable", 12.994, 10, 50, .6769],
   ["codex", "sol-late", 1.2721, 2, 10, .61875]
@@ -65,9 +65,11 @@ test("valid Builder evidence is reused: no new probe for it, stage 1 chosen by c
 test("new pending candidates are all considered with a state, a reason and a rank", async () => {
   const plan = buildAptitudePlan({ ...realArgs, evidence: await reader([row("codex", "luna-current")]) });
   const criteria = plan.roles[0].criteria;
-  assert.equal(criteria.length, realCandidates.length);
+  // Slice 1: the Fable row of the observed case is blocked by billing at the planner intake and reported apart, never planned.
+  assert.deepEqual(plan.billingBlocked.map(item => item.key), ["claude::fable"]);
+  assert.equal(criteria.length, realCandidates.length - 1);
   const pending = criteria.filter(item => item.state === "PENDING_QUALIFICATION");
-  assert.equal(pending.length, realCandidates.length - 1);
+  assert.equal(pending.length, realCandidates.length - 2);
   for (const item of pending) {
     assert.equal(item.reason, "no_evidence");
     assert.equal(Number.isInteger(item.rank), true);
@@ -93,14 +95,14 @@ test("a validated current fail prevents qualification and is not re-planned unti
 
 test("timeout and error are PENDING with their reason and stay plannable", async () => {
   const evidence = await reader([
-    row("claude", "haiku-new", { verdict: "error", error: "builder.apply-fix-v1: timed out after 1000ms" }),
+    row("claude", "claude-haiku-5-5", { verdict: "error", error: "builder.apply-fix-v1: timed out after 1000ms" }),
     row("codex", "luna-old", { verdict: "error", failedChecks: ["no workspace"] })
   ]);
   const plan = buildAptitudePlan({ ...realArgs, evidence });
-  assert.deepEqual([entryOf(plan, "claude::haiku-new").state, entryOf(plan, "claude::haiku-new").reason], ["PENDING_QUALIFICATION", "timeout"]);
+  assert.deepEqual([entryOf(plan, "claude::claude-haiku-5-5").state, entryOf(plan, "claude::claude-haiku-5-5").reason], ["PENDING_QUALIFICATION", "timeout"]);
   assert.deepEqual([entryOf(plan, "codex::luna-old").state, entryOf(plan, "codex::luna-old").reason], ["PENDING_QUALIFICATION", "technical_error"]);
-  assert.equal(plan.roles[0].excluded.some(item => ["claude::haiku-new", "codex::luna-old"].includes(item.key)), false);
-  assert.ok(plan.roles[0].stage1.map(keyOf).includes("claude::haiku-new"));
+  assert.equal(plan.roles[0].excluded.some(item => ["claude::claude-haiku-5-5", "codex::luna-old"].includes(item.key)), false);
+  assert.ok(plan.roles[0].stage1.map(keyOf).includes("claude::claude-haiku-5-5"));
 });
 
 test("unknown capability is never treated as the maximum and never given an invented aptitude", () => {
@@ -128,7 +130,7 @@ test("evidence changes produce different plans and fingerprints; identical input
   assert.equal(again.fingerprint, withPass.fingerprint);
   assert.deepEqual(again, withPass);
   const capabilityShift = buildAptitudePlan({ ...realArgs, evidence: await reader([row("codex", "luna-current")]),
-    capabilityByRole: { Builder: new Map([...realCapability.Builder, ["claude::haiku-new", .6]]) } });
+    capabilityByRole: { Builder: new Map([...realCapability.Builder, ["claude::claude-haiku-5-5", .6]]) } });
   assert.notEqual(capabilityShift.fingerprint, withPass.fingerprint);
 });
 

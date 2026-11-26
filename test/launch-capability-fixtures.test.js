@@ -10,10 +10,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { mkdir, readdir } from 'node:fs/promises';
-import { matrixWorld, registerAgents, runCore, V1, KAIRO_BIN, coreEnv, scratch } from './core-hook/helpers.js';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { matrixWorld as baseMatrixWorld, registerAgents, runCore, V1, KAIRO_BIN, coreEnv, scratch } from './core-hook/helpers.js';
 import { guardActiveCheckouts } from './core-hook-t0/guard.js';
 import { drive, agentEvent, reviewPrompt, directivesOf, assertLaunchedUnchanged, assertDenied, assertNoAccounting } from './core-hook/live/support.js';
+import { DEFAULT_PARENT_MODEL } from './core-hook/live/drive.js';
+import { assistantMessage, writeTranscript } from './helpers/claude-transcript.js';
+
+// Billing (L8, L11): check-agent resolves the model a native agent runs; a model-less agent runs the inherited parent model, read from
+// the exact parent message of the Agent call in the session transcript. drive() writes that transcript with an included parent model
+// (DEFAULT_PARENT_MODEL), so these launches keep their prior verdicts.
+const matrixWorld = baseMatrixWorld;
 
 guardActiveCheckouts();
 
@@ -29,7 +36,10 @@ async function effective(label, options) {
 }
 /** The real `kairo team check-agent` CLI under the world's scratch HOME. */
 const checkAgent = (w, agent) => {
-  const r = runCore(w.dirs, ['team', 'check-agent', '--agent', agent, '--cwd', w.dirs.project, '--json']);
+  // A model-less launch inherits the parent model: the call names its session, transcript and tool_use id, as the hook passes them.
+  const sessionId = '0c0c0c0c-0000-4000-8000-0000000000c4', toolUseId = `toolu_check_${agent}`;
+  const transcriptPath = writeTranscript(w.dirs.home, sessionId, [assistantMessage({ sessionId, model: DEFAULT_PARENT_MODEL, toolUseIds: [toolUseId] })], { project: '-check-agent' });
+  const r = runCore(w.dirs, ['team', 'check-agent', '--agent', agent, '--cwd', w.dirs.project, '--session-id', sessionId, '--transcript-path', transcriptPath, '--tool-use-id', toolUseId, '--json']);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stderr, '');
   return r.json;
@@ -38,7 +48,7 @@ const denialOf = (out, index = 0) => out.outcomes.filter(o => !o.op)[index].deni
 
 test('registered agent: the world file is discovered, check-agent allows it and the launch reaches the host unchanged', async () => {
   const w = await matrixWorld('lc-registered');
-  assert.deepEqual(await readdir(join(w.dirs.home, '.claude')).catch(() => []), [], 'a world registers nothing by default');
+  assert.deepEqual(await readdir(join(w.dirs.home, '.claude', 'agents')).catch(() => []), [], 'a world registers no agent by default');
   await w.registerAgents('kairo-builder');
   assert.ok((await readdir(join(w.dirs.home, '.claude', 'agents'))).includes('kairo-builder.md'), 'the agent file lives in the scratch HOME');
   assert.deepEqual(checkAgent(w, 'kairo-builder'), { allowed: true });

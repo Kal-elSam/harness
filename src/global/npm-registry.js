@@ -1,3 +1,5 @@
+import { assertNetworkAllowed } from "./paths.js";
+
 export async function fetchPublishedVersion(packageName, fetchJson = defaultFetchJson) {
   const testVersion = process.env.HARNESS_TEST_LATEST_VERSION?.trim();
   if (testVersion) {
@@ -15,6 +17,7 @@ export async function fetchPublishedVersion(packageName, fetchJson = defaultFetc
 }
 
 async function defaultFetchJson(url) {
+  assertNetworkAllowed(url);
   const response = await fetch(url);
 
   if (!response.ok) {

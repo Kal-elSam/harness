@@ -6,6 +6,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as containment from "../src/global/runtime/codex-write-containment.js";
 import codex from "../src/global/runtime/execution-adapters/codex.js";
+import { billingWorld } from "./helpers/billing-world.js";
+
+// Billing (L8): every Codex launch validates its model against the account catalog of Kairo's home; this file's launches read a scratch
+// home whose catalog lists the model they name.
+const billing = billingWorld();
+const previousHarnessHome = process.env.HARNESS_HOME;
+process.env.HARNESS_HOME = billing.home;
+test.after(() => {
+  if (previousHarnessHome === undefined) delete process.env.HARNESS_HOME; else process.env.HARNESS_HOME = previousHarnessHome;
+  billing.cleanup();
+});
 
 // The fake filesystem makes all four probe locations disjoint without host writes.
 function fakeCanary(overrides = {}) {
@@ -82,13 +93,13 @@ test("strict adapter uses only profile/never/ignore-config; ordinary argv stays 
   writeFileSync(join(codexHome, "config.toml"), `[projects."${root}"]\ntrust_level = "trusted"\n`);
   const env = { CODEX_HOME: codexHome };
   try {
-    const launch = codex.buildLaunch({ task: "Implement", cwd: root, model: "m", requireVerifiedWriteContainment: true, env });
+    const launch = codex.buildLaunch({ task: "Implement", cwd: root, model: "gpt-6.2-sol", requireVerifiedWriteContainment: true, env });
     const profile = containment.buildCodexWriteProfile(root);
     // Strict launches ignore the user config, so the untrusted override always leads the argv (finding 10); it never grants trust.
-    assert.deepEqual(launch.args, ["-c", `projects={"${root}"={trust_level="untrusted"}}`, "--model", "m", "exec", "--json", "-c", 'default_permissions="kairo_cwd"', ...profile.configArgs, "-c", 'approval_policy="never"', "--ignore-user-config", "Implement"]);
+    assert.deepEqual(launch.args, ["-c", `projects={"${root}"={trust_level="untrusted"}}`, "--model", "gpt-6.2-sol", "exec", "--json", "-c", 'default_permissions="kairo_cwd"', ...profile.configArgs, "-c", 'approval_policy="never"', "--ignore-user-config", "Implement"]);
     for (const forbidden of ["--sandbox", "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox"]) assert.equal(launch.args.includes(forbidden), false);
-    assert.deepEqual(codex.buildLaunch({ task: "Implement", cwd: root, model: "m", env }).args,
-      ["--model", "m", "exec", "--json", "--approve-for-me", "Implement"]);
+    assert.deepEqual(codex.buildLaunch({ task: "Implement", cwd: root, model: "gpt-6.2-sol", env }).args,
+      ["--model", "gpt-6.2-sol", "exec", "--json", "--approve-for-me", "Implement"]);
     for (const permission of ["force", "yolo"]) assert.throws(() => codex.buildLaunch({ task: "t", cwd: root, permissions: [permission], requireVerifiedWriteContainment: true, env }));
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -231,7 +242,7 @@ test("supervisor: a strict launch is preflighted, contained, trusted and spawned
   const { createRunMetadata } = await import("../src/global/runtime/run-types.js");
   const w = linkWorld();
   const homeDir = tempDir("kairo-write-supervisor-home-");
-  const handoff = { agentId: "codex", task: "Implement", cwd: w.supplied, permissions: [], model: "m", requireVerifiedWriteContainment: true };
+  const handoff = { agentId: "codex", task: "Implement", cwd: w.supplied, permissions: [], model: "gpt-6.2-sol", requireVerifiedWriteContainment: true };
   const runId = "run_strict_dotdot";
   await writeRunState(homeDir, createRunMetadata({ ...handoff, runId, provider: "codex" }));
   await writeRunHandoff(homeDir, runId, handoff);

@@ -498,6 +498,16 @@ export async function askProvider({
   // adapter behaves (and spawns) exactly as before.
   const control = { signal, onEvent: typeof onEvent === "function" ? onEvent : undefined, killGraceMs, killProcess };
   if (signal?.aborted) return cancelled();
+  if (provider === "claude" || provider === "codex") {
+    // Billing (slice 1, correction batch L8) before anything is read or spawned, on the effective identity: Claude through alias
+    // remaps of the environment and settings (a question without an explicit model would inherit the host default, refused);
+    // Codex resolved (explicit, Codex config, account catalog default), validated against the account catalog and passed explicitly.
+    // Loaded lazily: billing-policy -> hint-policy -> model-candidate-catalog -> claude-model-entitlement imports this module back.
+    const { effectiveLaunchBilling } = await import("./effective-model.js");
+    const billing = effectiveLaunchBilling({ provider, model, env: sourceEnv, cwd: projectRoot ?? cwd });
+    if (billing.gate) return { status: "error", answer: null, error: `ASK refused: ${billing.gate.message}` };
+    if (provider === "codex") model = billing.model;
+  }
   const exhausted = await confirmedExhaustionReason({ provider, cwd, projectRoot, env: sourceEnv });
   if (exhausted) return { status: "error", answer: null, error: `ASK refused: ${exhausted}` };
   if (provider === "claude") return askClaude({ question, model, cwd, spawn: askSpawn("claude", spawn), timeoutMs, env: sourceEnv, control });

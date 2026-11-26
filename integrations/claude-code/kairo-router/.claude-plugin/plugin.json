@@ -1,7 +1,7 @@
 {
   "name": "kairo-router",
   "version": "0.9.1",
-  "description": "Applies Kairo project routes at Claude Code subagent launch, enforces Kairo role agents, declares per-task admission to the Kairo core, dispatches approved plans and adds short CodeGraph context, failing open when Kairo is unavailable.",
+  "description": "Applies Kairo project routes at Claude Code subagent launch, enforces Kairo role agents, declares per-task admission to the Kairo core, dispatches approved plans and adds short CodeGraph context. Agent launches are denied when the Kairo billing check is unavailable; other features keep failing open when Kairo is unavailable.",
   "userConfig": {
     "showContext": {
       "type": "boolean",

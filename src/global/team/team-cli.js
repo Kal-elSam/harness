@@ -15,6 +15,7 @@ import { readTeamRoute } from './routing-input-cache.js';
 import { explainTeamDecision } from './team-decision.js';
 import { formatProposalEvidence } from './project-proposal.js';
 import { formatPreflight } from './preflight.js';
+import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 
 const statusOf = strategy => ({ suggested: 'draft', active: 'approved' }[strategy?.status] ?? strategy?.status ?? 'none');
 const rowsOf = strategy => [
@@ -708,7 +709,8 @@ export async function runTeamCli(options, deps = {}) {
       const advisoryPool = evidence.filter(model => {
         const entitlement = intelligence.modelEntitlement?.[model.adapterId]?.[model.modelId]
           ?? (model.adapterId === 'claude' ? intelligence.claudeEntitlement?.[model.modelId] : null);
-        return !entitlement || entitlement.status === 'allowed';
+        // Billing (slice 1): the Master suggestion never names a model billing does not admit, whatever its entitlement.
+        return (!entitlement || entitlement.status === 'allowed') && !catalogRowBillingGate(model);
       });
       const select = capabilities => buildAiTeam(advisoryPool, intelligence.eligibility ?? {}, intelligence.registry ?? null,
         capabilities, { providerCapacity: intelligence.providerCapacity });

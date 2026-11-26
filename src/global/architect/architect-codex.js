@@ -4,6 +4,7 @@ import {
   runBoundedProcess
 } from "../runtime/review/review-exec.js";
 import { buildProviderEnv } from "../runtime/provider-env.js";
+import { codexLaunchBilling } from "../intelligence/effective-model.js";
 
 export const ARCHITECT_CODEX_ERRORS = Object.freeze({
   INVALID_JSONL: "invalid_jsonl",
@@ -155,11 +156,15 @@ export async function runArchitectCodex({
   task, cwd, model = null, contextPack = null, env = process.env, spawnImpl, timeoutMs,
   runProcess = runBoundedProcess, verifyAuth = verifyCodexSubscriptionAuth
 } = {}) {
+  // Billing (correction batch L8) before the auth check and the launch: the run passes --ignore-user-config, so its effective model is the
+  // explicit one, else the account catalog default; it is validated against the account catalog and passed explicitly.
+  const billing = codexLaunchBilling({ model, env, cwd, ignoreUserConfig: true });
+  if (billing.gate) throw new Error(`Architect launch refused: ${billing.gate.message} Nothing was launched.`);
   const codexEnv = buildArchitectCodexEnv(env);
   await verifyAuth({ env: codexEnv });
   const result = await runProcess({
     command: "codex",
-    args: buildArchitectCodexArgs({ cwd, model }),
+    args: buildArchitectCodexArgs({ cwd, model: billing.model }),
     cwd,
     env: codexEnv,
     provider: "codex", kind: "exec",

@@ -127,15 +127,68 @@ function claudeRecord(rows, meta, file, roleMap) {
 }
 
 /**
+ * The JSON object rows of a Claude transcript text (one JSON object per line). A torn or foreign line is never a row; `torn` counts the
+ * non-empty lines that did not parse and `lastLineTorn` tells whether the last non-empty line is one of them (a write in progress).
+ */
+function transcriptRows(fileText) {
+  const rows = [];
+  let torn = 0;
+  let lastLineTorn = false;
+  for (const line of String(fileText ?? "").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let row = null;
+    try { row = JSON.parse(line); } catch { row = null; }
+    if (object(row)) { rows.push(row); lastLineTorn = false; } else { torn += 1; lastLineTorn = true; }
+  }
+  return { rows, torn, lastLineTorn };
+}
+
+// A raw field value as a comparable identity: absent and every JSON value stay distinct.
+const identityOf = (value) => (value === undefined ? "<absent>" : JSON.stringify(value));
+
+/**
+ * The assistant record(s) of a Claude session transcript whose content holds a tool_use block with exactly this id: the parent message of
+ * that tool call. One API message is logged once per content block, so the matching line is the one carrying that block. Returns only
+ * allowlisted identity fields (never content): per match the row's sessionId, message.id, message.model (served), requestedModel and
+ * version, plus the shape facts a caller needs to fail closed: how many rows parsed, how many have the known record shape (a string
+ * `type` and `sessionId`), how many lines were torn, whether the last line is torn, and how many rows mention the id without being a
+ * well-formed parent (a renamed or moved field after a Claude Code update).
+ * Each match also says whether its requestedModel is present but not a string (`requestedModelMalformed`) and whether another line
+ * of the same message.id names a different message.model or requestedModel (`siblingConflict`).
+ */
+export function findClaudeToolUseParent(fileText, toolUseId) {
+  const id = typeof toolUseId === "string" ? toolUseId : "";
+  const { rows, torn, lastLineTorn } = transcriptRows(fileText);
+  const matches = [];
+  const others = [];
+  let shaped = 0;
+  for (const row of rows) {
+    if (typeof row.type === "string" && typeof row.sessionId === "string") shaped += 1;
+    const content = object(row.message) && Array.isArray(row.message.content) ? row.message.content : null;
+    const parent = id && row.type === "assistant" && content?.some((block) => object(block) && block.type === "tool_use" && block.id === id);
+    if (parent) {
+      matches.push({ sessionId: text(row.sessionId), messageId: text(row.message.id), model: text(row.message.model),
+        requestedModel: text(row.requestedModel), version: text(row.version),
+        // A requestedModel that is present but not a string is a record shape this reader does not understand (never ignored).
+        requestedModelMalformed: Object.hasOwn(row, "requestedModel") && typeof row.requestedModel !== "string",
+        // Every line of the same API message must name the same served and requested model as the tool_use line.
+        siblingConflict: rows.some((other) => other !== row && other.type === "assistant" && object(other.message) && typeof row.message.id === "string"
+          && other.message.id === row.message.id && (identityOf(other.message.model) !== identityOf(row.message.model)
+            || identityOf(other.requestedModel) !== identityOf(row.requestedModel))) });
+    } else if (row.type !== "user") others.push(row);
+  }
+  // Only when no parent was found: a user row carries the tool_result of a call (tool_use_id); any other row naming the id is not a
+  // parent this reader understands.
+  const foreignMentions = id && !matches.length && String(fileText ?? "").includes(id) ? others.filter((row) => JSON.stringify(row).includes(id)).length : 0;
+  return { matches, rows: rows.length, shaped, torn, lastLineTorn, foreignMentions };
+}
+
+/**
  * Passive usage of one Claude subagent transcript (its file text), deduplicated by message.id. Returns only numeric counts, the most
  * frequent reported model and the message count, never any content; null when the transcript holds no assistant message.
  */
 export function summarizeClaudeTranscript(fileText) {
-  const rows = [];
-  for (const line of String(fileText ?? "").split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try { const row = JSON.parse(line); if (object(row)) rows.push(row); } catch { /* a torn or foreign line is not a measurement */ }
-  }
+  const { rows } = transcriptRows(fileText);
   const { tokens, model, messageCount } = claudeUsage(rows);
   if (messageCount === 0) return null;
   const { total, ...counts } = tokens;

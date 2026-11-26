@@ -51,9 +51,9 @@
     ]
   },
   "scripts": {
-    "test": "node --test 'test/*.js' 'test/*.mjs' 'test/*.cjs' 'test/helpers/**/*.js' 'test/core-hook/**/*.js'",
-    "test:cool": "node --test --test-concurrency=1 'test/*.js' 'test/*.mjs' 'test/*.cjs' 'test/helpers/**/*.js' 'test/core-hook/**/*.js'",
-    "test:core-hook": "node --test test/core-hook-t0/index.js",
+    "test": "node --import ./test/helpers/test-isolation-preload.mjs --test 'test/*.js' 'test/*.mjs' 'test/*.cjs' 'test/helpers/**/*.js' 'test/core-hook/**/*.js'",
+    "test:cool": "node --import ./test/helpers/test-isolation-preload.mjs --test --test-concurrency=1 'test/*.js' 'test/*.mjs' 'test/*.cjs' 'test/helpers/**/*.js' 'test/core-hook/**/*.js'",
+    "test:core-hook": "node --import ./test/helpers/test-isolation-preload.mjs --test test/core-hook-t0/index.js",
     "test:router-plugin": "node scripts/run-router-plugin-test.mjs",
     "doctor": "node ./bin/kairo.js doctor",
     "smoke": "bash scripts/smoke-test.sh",

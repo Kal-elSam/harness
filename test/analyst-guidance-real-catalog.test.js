@@ -28,7 +28,7 @@ delete process.env.ARTIFICIAL_ANALYSIS_API_KEY;
 globalThis.fetch = async () => { throw new Error('network blocked'); };
 test.after(() => rm(base, { recursive: true, force: true }));
 
-const CATALOG = [{ id: 'claude-a', displayName: 'Claude A' }, { id: 'claude-b', displayName: 'Claude B' }, { id: 'claude-c', displayName: 'Claude C' }];
+const CATALOG = [{ id: 'claude-haiku-4-1', displayName: 'Claude A' }, { id: 'claude-opus-4-2', displayName: 'Claude B' }, { id: 'claude-sonnet-4-3', displayName: 'Claude C' }];
 const REFRESH = (readClaudeModels().models ?? []).filter(m => m.id).length;
 const COST = `About to verify ${REFRESH} Claude models:`;
 
@@ -115,10 +115,10 @@ test('real catalog: unevaluated models with unverified access are reported as ac
 
 test('real catalog: analyze with such a model refuses with the access not verified message', async () => {
   const w = await world();
-  const refused = await team(w, 'analyze', { analyst: 'claude-a', json: true });
+  const refused = await team(w, 'analyze', { analyst: 'claude-haiku-4-1', json: true });
   assert.equal(refused.exitCode, 1);
   assert.equal(refused.result.code, 'analyst_access_unverified');
-  assert.match(refused.result.error, /Access to claude-a \(claude\) is not verified/);
+  assert.match(refused.result.error, /Access to claude-haiku-4-1 \(claude\) is not verified/);
   assert.ok(refused.result.error.includes(COST), refused.result.error);
   const unknown = await team(w, 'analyze', { analyst: 'not-a-model', json: true });
   assert.equal(unknown.result.code, 'analyst_unknown');
@@ -143,7 +143,7 @@ test('real provider that is not installed still reports no usable provider', asy
   const text = await team(w, 'analysts');
   assert.match(text.output, /No analyst is available: no usable provider was found/);
   assert.equal((await team(w, 'analysts', { json: true })).result.emptyReason, 'no_usable_provider');
-  const refused = await team(w, 'analyze', { analyst: 'claude-a', json: true });
+  const refused = await team(w, 'analyze', { analyst: 'claude-haiku-4-1', json: true });
   assert.equal(refused.result.code, 'analyst_unknown');
 });
 
@@ -168,7 +168,7 @@ test('real catalog: with a verified and an unverified model the verified one is 
     inspectExecutionAdapters: () => [{ id: 'claude', available: true, launchable: true, reason: null }],
     inspectEngramIntegration: () => ({ status: 'configured' }), readCodexUsage: async () => null, readClaudeUsage: async () => null,
     verifyClaudeSubscriptionAuth: async () => ({ mode: 'subscription', subscriptionType: 'pro' }),
-    readClaudeEntitlementCache: async () => ({ schema: 1, subscriptionType: 'pro', entries: { 'claude-a': { status: 'allowed', probedAt: new Date().toISOString(), reason: null } } }),
+    readClaudeEntitlementCache: async () => ({ schema: 1, subscriptionType: 'pro', entries: { 'claude-haiku-4-1': { status: 'allowed', probedAt: new Date().toISOString(), reason: null } } }),
     writeClaudeEntitlementCache: async () => {}, readCursorAccessCache: async () => null, writeCursorAccessCache: async () => {},
     readCodexModels: async () => ({ status: 'measured', models: [] }), readClaudeModels: () => ({ status: 'documented', models: CATALOG }),
     readOpenCodeModels: async () => ({ status: 'measured', models: [] }), readCursorModels: async () => ({ status: 'measured', models: [] }),
@@ -177,9 +177,9 @@ test('real catalog: with a verified and an unverified model the verified one is 
     readHuggingFaceLeaderboard: async () => ({ status: 'unknown', source: null, fetchedAt: null, age: null, entries: [], error: 'n/a' }), listRunRecords: async () => [] });
   const listed = (await team(w, 'analysts', { json: true })).result;
   if (listed.analysts.length === 0) return; // the cache fixture shape is not accepted here: the empty case is covered above
-  assert.ok(listed.analysts.some(a => a.modelId === 'claude-a'));
+  assert.ok(listed.analysts.some(a => a.modelId === 'claude-haiku-4-1'));
   assert.ok(!('emptyReason' in listed));
-  const refused = await team(w, 'analyze', { analyst: 'claude-b', json: true });
+  const refused = await team(w, 'analyze', { analyst: 'claude-opus-4-2', json: true });
   assert.equal(refused.result.code, 'analyst_access_unverified');
 });
 
@@ -187,7 +187,7 @@ test('real catalog: assigning an unverified, unevaluated model to a seat names t
   const { writeProjectStrategy } = await import('../src/global/team/project-strategy-store.js');
   const w = await world();
   await writeProjectStrategy(w.home, w.project, { status: 'suggested', projectTeam: [{ role: 'Technical Lead', model: null, assignmentState: 'blocked', reason: 'No model passed the evaluation floor.' }] });
-  const refused = await team(w, 'assign', { role: 'Technical Lead', model: 'claude-b', json: true });
+  const refused = await team(w, 'assign', { role: 'Technical Lead', model: 'claude-opus-4-2', json: true });
   assert.equal(refused.exitCode, 1);
   assert.match(refused.result.error, /kairo team verify-access --refresh/);
   assert.ok(refused.result.error.includes(COST), refused.result.error);

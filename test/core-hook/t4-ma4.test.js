@@ -5,9 +5,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { matrixWorld } from './helpers.js';
 import { proposalWorld } from '../helpers/team-proposal-world.js';
@@ -35,11 +35,20 @@ function stub() {
   return { spawn, calls };
 }
 const envOf = w => ({ ...process.env, HARNESS_HOME: w.dirs.harness });
+// Billing (slice 1, L6 and L8): a Claude quick ask needs an explicit included model, and a Codex one a model the account catalog lists
+// (the last good model/list in the world's Kairo home). These rows test the exhaustion marker, so they name included models.
+const CLAUDE_MODEL = 'claude-sonnet-5-5', CODEX_MODEL = 'gpt-6.2-sol';
+async function seedCodexCatalog(w) {
+  const { harnessHomePaths, resolveHomeDir } = await load('paths.js');
+  const path = harnessHomePaths(resolveHomeDir({ HARNESS_HOME: w.dirs.harness })).codexModelsLastGoodPath;
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify({ savedAt: Date.now(), models: [{ id: CODEX_MODEL, displayName: 'GPT-6.2 Sol', isDefault: true, hidden: false }] }));
+}
 
 const rows = [
-  ['quick-ask claude', 'claude', 'claude', w => { const s = stub(); return { s, run: () => askProvider({ provider: 'claude', question: 'q', cwd: w.dirs.project, spawn: s.spawn, sourceEnv: envOf(w) }) }; },
+  ['quick-ask claude', 'claude', 'claude', w => { const s = stub(); return { s, run: () => askProvider({ provider: 'claude', question: 'q', model: CLAUDE_MODEL, cwd: w.dirs.project, spawn: s.spawn, sourceEnv: envOf(w) }) }; },
     r => r.status === 'error' && /confirmed exhaustion/i.test(r.error)],
-  ['quick-ask codex', 'codex', 'codex', w => { const s = stub(); return { s, run: () => askProvider({ provider: 'codex', question: 'q', cwd: w.dirs.project, spawn: s.spawn, sourceEnv: envOf(w) }) }; },
+  ['quick-ask codex', 'codex', 'codex', w => { const s = stub(); return { s, run: async () => { await seedCodexCatalog(w); return askProvider({ provider: 'codex', question: 'q', model: CODEX_MODEL, cwd: w.dirs.project, spawn: s.spawn, sourceEnv: envOf(w) }); } }; },
     r => r.status === 'error' && /confirmed exhaustion/i.test(r.error)],
   ['quick-ask cursor', 'cursor', 'cursor', w => { const s = stub(); return { s, run: () => askProvider({ provider: 'cursor', question: 'q', cwd: w.dirs.project, spawn: s.spawn, sourceEnv: envOf(w) }) }; },
     r => r.status === 'error' && /confirmed exhaustion/i.test(r.error)],
@@ -160,9 +169,9 @@ test('a caller naming another project than its cwd resolves to cannot avoid a co
   const env = envOf(a);
   const s = stub();
   // cwd in the clean project, originating project is the exhausted one
-  const one = await askProvider({ provider: 'claude', question: 'q', cwd: b.dirs.project, projectRoot: a.dirs.project, spawn: s.spawn, sourceEnv: env });
+  const one = await askProvider({ provider: 'claude', question: 'q', model: CLAUDE_MODEL, cwd: b.dirs.project, projectRoot: a.dirs.project, spawn: s.spawn, sourceEnv: env });
   // cwd in the exhausted project, caller names the clean one
-  const two = await askProvider({ provider: 'claude', question: 'q', cwd: a.dirs.project, projectRoot: b.dirs.project, spawn: s.spawn, sourceEnv: env });
+  const two = await askProvider({ provider: 'claude', question: 'q', model: CLAUDE_MODEL, cwd: a.dirs.project, projectRoot: b.dirs.project, spawn: s.spawn, sourceEnv: env });
   assert.equal(s.calls.length, 0);
   assert.match(one.error, /confirmed exhaustion/i);
   assert.match(two.error, /confirmed exhaustion/i);

@@ -109,8 +109,8 @@ const model = (adapterId, modelId, utility = 1, extra = {}) => ({
   candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: 'automatic', utility,
   priceInputPerMTok: 1, priceOutputPerMTok: 1, intelligenceIndex: 50, codingIndex: 80, gpqa: .8, hle: .8, ...extra
 });
-const seat = model('claude', 'seat-model', 1);
-const other = model('claude', 'other-model', 3);
+const seat = model('claude', 'claude-sonnet-1-5', 1);
+const other = model('claude', 'claude-opus-1-6', 3);
 const peer = model('codex', 'peer-model', 2);
 const decisionEvidence = { coverage: { reasoning: { have: 1, active: 3, comparable: false }, coding: { have: 1, active: 2, comparable: true }, terminalExecution: { have: 1, active: 1, comparable: true } }, ownedEvidence: { verdict: 'pass', probeId: 'builder-probe', probeVersion: 1, accountKey: 'default' } };
 const base = (over = {}) => ({
@@ -136,7 +136,7 @@ test('a routed result carries the three views and every original field is untouc
 
 test('the approved seat view reads its recorded coverage and aptitude record; nothing is read from a store', () => {
   const route = resolveProjectRoute(base({ pool: [seat], providerCapacity: {} }));
-  assert.equal(route.model.modelId, 'seat-model');
+  assert.equal(route.model.modelId, 'claude-sonnet-1-5');
   assert.equal(route.eligibility.capabilityEligible.state, 'eligible');
   assert.deepEqual(route.eligibility.capabilityEligible.evidence.find(row => row.kind === 'signal_coverage').thin, ['reasoning']);
   assert.equal(route.eligibility.aptitudeQualified.state, 'QUALIFIED');
@@ -149,10 +149,10 @@ test('the approved seat view reads its recorded coverage and aptitude record; no
 
 test('a blocked reapproval result explains the approved model with all three views and executionEligible=false', () => {
   const route = resolveProjectRoute({ ...base({ samples: [{ provider: 'claude', window: '5h', timestamp: NOW - 1000, remainingPercent: 60, resetsAt: NOW + 3600000 }] }),
-    modelEntitlement: { claude: { 'seat-model': { status: 'denied', reason: 'plan lacks this model' }, 'other-model': { status: 'allowed' } } } });
+    modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'denied', reason: 'plan lacks this model' }, 'claude-opus-1-6': { status: 'allowed' } } } });
   assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(route.reapprovalRequired, true);
-  assert.equal(route.eligibility.model.modelId, 'seat-model');
+  assert.equal(route.eligibility.model.modelId, 'claude-sonnet-1-5');
   assert.equal(route.eligibility.executionEligible.eligible, false);
   assert.deepEqual(route.eligibility.executionEligible.reasons.map(row => row.code), [ELIGIBILITY_REASON.NOT_ENTITLED]);
   assert.equal(route.eligibility.executionEligible.gates.access.ok, false);
@@ -162,11 +162,11 @@ test('a blocked reapproval result explains the approved model with all three vie
 test('rejected alternatives keep the legacy reason and add a reason code for each distinct cause', () => {
   const route = resolveProjectRoute({ ...base({ pool: [seat, other] }),
     models: [seat, other, peer, { ...model('codex', 'manual-model', 1), accessMode: 'manual' }],
-    modelEntitlement: { claude: { 'seat-model': { status: 'allowed' }, 'other-model': { status: 'denied' } } },
+    modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'allowed' }, 'claude-opus-1-6': { status: 'denied' } } },
     eligibility: { claude: { ok: true }, codex: { ok: true } } });
   const rows = Object.fromEntries((route.rejections ?? []).map(row => [row.model, row]));
-  assert.equal(rows['other-model'].reason, 'not entitled');
-  assert.equal(rows['other-model'].reasonCode, 'not_entitled');
+  assert.equal(rows['claude-opus-1-6'].reason, 'not entitled');
+  assert.equal(rows['claude-opus-1-6'].reasonCode, 'not_entitled');
   assert.equal(rows['manual-model'].reason, 'unqualified');
   assert.equal(rows['manual-model'].reasonCode, 'not_automatic');
   assert.match(route.why, /manual-model: unqualified/);
@@ -191,7 +191,7 @@ test('the entitlement causes have stable reason codes of their own', () => {
 });
 
 test('an exception in the eligibility view never breaks routing: the route is unchanged, the view is absent and a reason code says why', () => {
-  const access = { modelEntitlement: { claude: { 'seat-model': { status: 'allowed' } } } };
+  const access = { modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'allowed' } } } };
   const healthy = resolveRaw({ ...base({ pool: [seat], providerCapacity: {} }), ...access });
   // A non-enumerable getter: only the eligibility view reads the recorded coverage.
   const hostile = Object.defineProperty({ ...decisionEvidence }, 'coverage', { enumerable: false, get() { throw new Error('boom'); } });
@@ -206,11 +206,11 @@ test('an exception in the eligibility view never breaks routing: the route is un
 });
 
 test('an independent-review replacement is never reported as aptitude-qualified or identity-confirmed by the route; the substitution record mirrors that', () => {
-  const reviewer = model('codex', 'rev-seat', 2), outside = model('claude', 'rev-outside', 3);
+  const reviewer = model('codex', 'rev-seat', 2), outside = model('claude', 'claude-haiku-1-8', 3);
   const route = resolveProjectRoute({ role: 'Reviewer', strategy: { status: 'active', profileFingerprint: 'fp', projectTeam: [{ role: 'Builder', model: reviewer, assignmentSource: 'recommended' }, { role: 'Reviewer', model: reviewer, decisionEvidence, assignmentSource: 'recommended' }] },
     pool: [outside], models: [reviewer, outside], ledger: [], now: NOW, eligibility: { claude: { ok: true }, codex: { ok: true } }, providerCapacity: {} });
   assert.equal(route.decision, 'ROUTED');
-  assert.equal(route.model.modelId, 'rev-outside');
+  assert.equal(route.model.modelId, 'claude-haiku-1-8');
   assert.equal(route.eligibility.aptitudeQualified.state, 'none', 'a replacement carries no recorded probe: absence is not a pass');
   assert.equal(route.eligibility.executionEligible.eligible, null, 'identity is confirmed per launch, so the route never reports a bare pass');
   const contract = route.substitution.evidence.find(row => row.kind === 'review_contract');

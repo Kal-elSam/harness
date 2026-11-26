@@ -323,9 +323,9 @@ test('U3 tries both providers and every qualified band alternative before WAIT',
   const f = await fixture(t);
   const evidence = { intelligenceIndex: 50, codingIndex: 80, gpqa: .8, hle: .8 };
   f.inputs.models.forEach(model => Object.assign(model, evidence));
-  const spare = { ...f.inputs.models[1], modelId: 'son-spare' };
+  const spare = { ...f.inputs.models[1], modelId: 'claude-sonnet-1-7' };
   f.inputs.models.push(spare);
-  f.inputs.modelEntitlement = { claude: { 'son-a': { status: 'denied', reason: 'subscription excludes model' } } };
+  f.inputs.modelEntitlement = { claude: { 'claude-haiku-1-1': { status: 'denied', reason: 'subscription excludes model' } } };
   f.inputs.providerCapacity = { codex: u3Capacity(0), claude: u3Capacity(80) };
   await u3Usage(f);
   await f.cache();
@@ -334,7 +334,7 @@ test('U3 tries both providers and every qualified band alternative before WAIT',
   const route = JSON.parse(result.stdout);
   assert.equal(route.decision, 'ROUTED');
   assert.equal(route.provider, 'claude');
-  assert.equal(route.model.modelId, 'son-spare');
+  assert.equal(route.model.modelId, 'claude-sonnet-1-7');
 });
 
 // S6: every refused alternative must explain its provider, model and rejection category in JSON and prose.
@@ -343,8 +343,8 @@ test('U3 WAIT exposes exhausted, unqualified, outside-band and entitlement rejec
   const evidence = { intelligenceIndex: 50, codingIndex: 80, gpqa: .8, hle: .8 };
   f.inputs.models.forEach(model => Object.assign(model, evidence));
   f.inputs.models.push({ ...f.model, modelId: 'weak', codingIndex: 1, gpqa: .01, hle: .01 });
-  f.inputs.models.push({ ...f.inputs.models[1], modelId: 'frontier', intelligenceIndex: 60 });
-  f.inputs.modelEntitlement = { claude: { 'son-a': { status: 'denied', reason: 'subscription excludes model' } } };
+  f.inputs.models.push({ ...f.inputs.models[1], modelId: 'claude-opus-1-8', intelligenceIndex: 60 });
+  f.inputs.modelEntitlement = { claude: { 'claude-haiku-1-1': { status: 'denied', reason: 'subscription excludes model' } } };
   f.inputs.providerCapacity = { codex: u3Capacity(0), claude: u3Capacity(80) };
   await u3Usage(f);
   await f.cache();
@@ -352,8 +352,8 @@ test('U3 WAIT exposes exhausted, unqualified, outside-band and entitlement rejec
   assert.equal(result.status, 0, result.stderr);
   const route = JSON.parse(result.stdout);
   assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
-  for (const [provider, model, reason] of [ ['codex', 'gpt-a', 'exhausted'], ['claude', 'son-a', 'not entitled'],
-    ['codex', 'weak', 'unqualified'], ['claude', 'frontier', 'outside band'] ]) {
+  for (const [provider, model, reason] of [ ['codex', 'gpt-a', 'exhausted'], ['claude', 'claude-haiku-1-1', 'not entitled'],
+    ['codex', 'weak', 'unqualified'], ['claude', 'claude-opus-1-8', 'outside band'] ]) {
     assert.ok(route.rejections?.some(row => row.provider === provider && row.model === model && row.reason === reason), JSON.stringify(route));
     assert.ok(route.why.includes(provider + '/' + model + ': ' + reason), route.why);
   }

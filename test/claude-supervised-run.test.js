@@ -20,7 +20,7 @@ test("detached-run path preserves reserved run id and revalidates Claude auth be
   try {
     const result = await startRun({
       homeDir, runId: "run_reserved", agentId: "claude", task: "Implement",
-      cwd: homeDir, permissions: [], allowUnsafePermissions: false,
+      cwd: homeDir, model: "haiku", permissions: [], allowUnsafePermissions: false,
       permissionSource: "cockpit", wait: true,
       spawnImpl(command, args) {
         launch = { command, args };
@@ -42,7 +42,8 @@ test("detached-run path preserves reserved run id and revalidates Claude auth be
   assert.equal(launch.command, "claude");
   assert.equal(launch.args.includes("--force"), false);
   assert.equal(launch.args.includes("--dangerously-skip-permissions"), false);
-  assert.deepEqual(launch.args.slice(2, 6), ["stream-json", "--verbose", "--permission-mode", "auto"]);
+  assert.deepEqual(launch.args.slice(0, 2), ["--model", "haiku"]);
+  assert.deepEqual(launch.args.slice(4, 8), ["stream-json", "--verbose", "--permission-mode", "auto"]);
 });
 
 test("ordinary Claude startRun is unchanged; a strict write run without a valid receipt is refused as isolation_unavailable", async () => {

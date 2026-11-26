@@ -101,6 +101,7 @@ import { nearEquivalenceBandFor, TEAM_PROVIDERS } from "./role-demand.js";
 import { measuredRoleCosts } from "./role-telemetry.js";
 import { comparable as comparableGeneration, isOwnerConsentRow } from "./generation-competitiveness.js";
 import { ROLE_REGISTRY } from "./role-registry.js";
+import { catalogRowBillingGate } from "./billing-policy.js";
 import { APTITUDE_STATES, ROLE_ALIAS_TABLE, aptitudeStateOf, currentContractDigest, identityConditionChange, stableDigest } from "./role-aptitude-state.js";
 
 // Conservative fixture-run allowance including context/tool turns, not a spending grant.
@@ -482,7 +483,13 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
   const scope = normalizeScope(experimentScope, teamProviders, candidates);
   const budget = normalizeBudget(explorationBudget);
   const bound = normalizeGrantLimits(grantLimits);
-  const eligible = candidates.filter(model => teamProviders.includes(model.adapterId) && (!scope || scope.providers.includes(model.adapterId)));
+  const inScope = candidates.filter(model => teamProviders.includes(model.adapterId) && (!scope || scope.providers.includes(model.adapterId)));
+  // Billing (slice 1) at the intake: a model billing does not admit is never planned (planning leads to invocations); it is reported apart.
+  const billingBlocked = [...new Map(inScope.flatMap(model => {
+    const gate = catalogRowBillingGate(model);
+    return gate ? [[keyOf(model), { key: keyOf(model), adapterId: model.adapterId, modelId: model.modelId, reason: gate.code, billingState: gate.state, billingReason: gate.reason }]] : [];
+  })).values()].sort((a, b) => byKey(a.key, b.key));
+  const eligible = inScope.filter(model => !catalogRowBillingGate(model));
   const identityCapabilities = normalizeIdentityCapabilities(declaredCapabilities, [...new Set(eligible.map(model => model.adapterId))]);
   const byRole = new Map();
   for (const probe of probes) {
@@ -567,7 +574,7 @@ export function buildAptitudePlan({ probes = [], candidates = [], teamProviders 
   return {
     readOnly: true, planningIsNotAuthorization: true, criteriaVersion: APTITUDE_CRITERIA_VERSION, fingerprint, fingerprintInputs,
     experimentScope: scope,
-    ...(identityCapabilities ? { identityCapabilities } : {}), ...(blockers.length ? { blockers } : {}),
+    ...(identityCapabilities ? { identityCapabilities } : {}), ...(blockers.length ? { blockers } : {}), ...(billingBlocked.length ? { billingBlocked } : {}),
     roles, totals, headroomProvider: headroom[0]?.provider ?? null,
     weights: APTITUDE_WEIGHTS, explorationBudget: budget, limits, authModality,
     evidence: { ...evidenceInfo, byState }, aliasTable: { version: aliasTable?.version ?? null },

@@ -77,7 +77,7 @@ test("a symlinked repository root is contained through its real path", { skip },
   const link = `${root}-link`;
   try {
     spawnSync("ln", ["-s", root, link]);
-    const launch = claude.buildLaunch({ task: "t", cwd: link, permissions: ["read-only"] });
+    const launch = claude.buildLaunch({ task: "t", cwd: link, model: "haiku", permissions: ["read-only"] });
     assert.equal(launch.args[1], buildReadOnlyWriteProfile(root));
     const before = snapshotTree(root);
     const result = spawnSync(launch.command, ["-p", launch.args[1], process.execPath, "-e", WRITE_PROBE, link], { encoding: "utf8" });

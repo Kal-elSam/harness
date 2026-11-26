@@ -13,7 +13,7 @@ import { appendLaunchRecord, appendOutcomeRecord, launchLedgerPath } from '../sr
 import { appendRoutingTrace, routingTracePath } from '../src/global/team/routing-trace.js';
 
 const CODEX = { adapterId: 'codex', modelId: 'gpt-a', accessMode: 'automatic', utility: 2 };
-const CLAUDE = { adapterId: 'claude', modelId: 'son-a', accessMode: 'automatic', utility: 1 };
+const CLAUDE = { adapterId: 'claude', modelId: 'claude-haiku-1-1', accessMode: 'automatic', utility: 1 };
 const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.9.0' };
 const E1 = '11111111-1111-4111-8111-111111111111';
 // Sizes in bytes of the real launch ledger and routing trace of the live project when this test was written.
@@ -62,8 +62,8 @@ test('seam: an active contract does not change a route whose hook does not decla
 
 test('seam: every accounting argv the hook emits is accepted, with and without a task', async t => {
   const w = await world(t);
-  const launch = ['record-launch', '--agent', 'team-reviewer-codex', '--adapter', 'claude', '--model', 'son-a'];
-  const outcome = ['record-outcome', '--agent', 'team-reviewer-codex', '--adapter', 'claude', '--model', 'son-a', '--status', 'completed'];
+  const launch = ['record-launch', '--agent', 'team-reviewer-codex', '--adapter', 'claude', '--model', 'claude-haiku-1-1'];
+  const outcome = ['record-outcome', '--agent', 'team-reviewer-codex', '--adapter', 'claude', '--model', 'claude-haiku-1-1', '--status', 'completed'];
   const forms = {
     'record-launch 0.7.5': [...launch, '--cwd', w.cwd],
     'record-outcome 0.7.5': [...outcome, '--cwd', w.cwd],

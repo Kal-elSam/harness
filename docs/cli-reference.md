@@ -514,9 +514,66 @@ Owner-consent credit families (currently Fable, matched as a whole segment of th
 normalized ID) are excluded from access-plan checks and implicit sweep/refresh
 probe candidates, even with verified allowed evidence already stored. `--refresh`
 does not authorize credit-family probes; `team verify-access` has no model-specific
-consent flag. The separate human-confirmed, single-model analyst verification
-path remains unchanged. Confirming the access-plan runner executes only its
-pending planned checks and does not bypass this exclusion.
+consent flag. Confirming the access-plan runner executes only its pending planned
+checks and does not bypass this exclusion.
+
+Billing policy (charge prevention). Every governed inference path passes one
+billing decision before anything is spawned: entitlement probes (including the
+human-confirmed single-model analyst verification), the analyst default and the
+analysis launch, the Master Orchestrator suggestion of `team show`, the default
+team and its formation, standard-list candidates, the automatic execution pool,
+routing alternatives and fallbacks of `team route`, `team exec` launches and
+capacity switches, run-supervisor Claude launches, quick ask questions to Claude,
+the aptitude planner intake (a blocked model is reported under `billingBlocked`
+and never planned), and operational aptitude runs. A model has one of four billing
+states: `subscription_included` (Claude haiku, sonnet and opus lines; a Codex
+model the account catalog lists as visible) is the only executable state;
+`conditional_subscription` (the credit family, Fable) stays blocked while no
+verifiable evidence of inclusion exists; `additional_credits` is never run
+automatically; `unknown` (an unrecognized Claude line, a hidden or unlisted Codex
+model, or a launch without an explicit model) is blocked until verified. An
+entitlement of `allowed` proves access only and never changes the state. A
+blocked model is never probed or spawned; outputs report `billing_blocked` with
+the state and reason, for example `team exec` exits `1` with
+`Launch refused: claude-fable-5-1 is blocked by billing (conditional_subscription): ... Nothing was launched.`
+Fable stays listed in the catalog and in `team show` evidence.
+
+The decision is taken on the effective model and configuration the launch would
+really run, not only on the requested name. A Claude alias (`sonnet`, `opus`,
+`haiku`) remapped by `ANTHROPIC_DEFAULT_SONNET_MODEL`,
+`ANTHROPIC_DEFAULT_OPUS_MODEL` or `ANTHROPIC_DEFAULT_HAIKU_MODEL`, in the launch
+environment or in the `env` block of the Claude settings files (user, project,
+project local, Claude Code managed settings), is evaluated as the model it resolves to; the background and
+subagent models a child would also run (`ANTHROPIC_SMALL_FAST_MODEL`,
+`CLAUDE_CODE_SUBAGENT_MODEL`, the haiku remap) are evaluated too, and every
+candidate value must be included. Claude Code managed settings are read with the
+highest precedence (macOS `/Library/Application Support/ClaudeCode/managed-settings.json`,
+Linux `/etc/claude-code/managed-settings.json`), under the same rule as every settings
+file: only a regular file of at most 1 MiB is read, and one that exists but cannot be
+read blocks. A `--settings` value is read only for an argv Kairo builds itself (it builds
+none for `claude` today); a host session the user started with `--settings` cannot be
+seen. A remap to an unrecognized identity, or an
+unreadable settings file, is `unknown`. Case never matters (`FABLE`, `Claude`).
+A configuration variant (`-fast`, `-1m`, `[1m]`, `-thinking-*`, `-no-zdr`) is
+`unknown`: no verified evidence shows its billing is included. A Codex launch
+without an explicit model resolves its model from the Codex config `model`
+(project `.codex/config.toml`, then the user config; skipped when the launch
+passes `--ignore-user-config`, as architect and review runs do), else the
+account catalog default, validates it against the last good account catalog
+(`model/list`) and passes it explicitly; an unresolvable, hidden or unlisted
+model, or a missing catalog, refuses the launch. This applies to quick ask,
+run-supervisor Codex launches, architect and review runs and `kairo continue`.
+A refused model is never replaced by another one.
+
+The STALE fallback of `team route` (routing inputs missing or stale) revalidates
+billing: an approved model the policy does not admit is not offered; the route
+answers `STALE` with `provider` and `model` null, the assignment under
+`blockedAssignment` (with its `billing` state and reason) and the reason in
+`why`. `kairo team roles sync` never writes a billing-blocked model into an
+agent file and never writes the file without a model (an absent model inherits
+the host model): the role gets no file and a note
+`ROLE: billing-blocked, no role file written: ...`. A file written by an earlier
+sync is left as it is; remove it or run sync after the team changes.
 
 
 A Claude probe that times out on every attempt (two attempts) is stored as a distinct
@@ -1668,11 +1725,13 @@ Configure it in the project `.harness/kairo.json`:
 ### Claude Code hooks
 
 These commands back the `kairo-router` hooks; they are plain, read-mostly and
-safe to run by hand. The plugin fails open: a missing `kairo`, a timeout, a
-non-zero exit or unreadable output never blocks a launch, a plan or a prompt.
+safe to run by hand. The plugin fails open for plans and prompts: a missing
+`kairo`, a timeout, a non-zero exit or unreadable output never blocks a plan or
+a prompt. Agent launches are the exception: without a usable `check-agent`
+verdict a governed Agent launch is denied (see below).
 
 ```bash
-kairo team check-agent --agent NAME [--cwd PATH] [--json]
+kairo team check-agent --agent NAME [--model MODEL] [--session-id ID --transcript-path PATH --tool-use-id ID] [--cwd PATH] [--json]
 kairo team dispatch [--cwd PATH] [--json] < plan.md
 kairo team prompt-context [--cwd PATH] < '{"prompt":"...","cwd":"..."}'
 ```
@@ -1689,6 +1748,81 @@ prints `{"allowed":true}` or `{"allowed":false,"reason":"..."}`; the exit code i
 always 0. The plugin denies the launch only
 on `allowed: false`. Set the plugin option `enforceAgents` to `false` to turn
 enforcement off. gentle-ai review and judge actors are never checked.
+
+`check-agent` also applies the billing policy to the model the launch would
+run, resolved with Claude Code's own precedence: `--model` (the Agent call's
+explicit model), else the `model:` of the agent definition (project
+`.claude/agents` before the user's, by file name or frontmatter `name`), else
+`CLAUDE_CODE_SUBAGENT_MODEL`, else the parent conversation model. `inherit` as
+the explicit or definition model means the parent model. With
+`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` set, the explicit model is ignored by Claude
+Code (it is still checked, and a blocked one is still denied) and the
+definition model applies only when `CLAUDE_CODE_SUBAGENT_MODEL` is not set.
+Each model passes the alias remaps above; a codex-backed definition's
+`codex exec -m MODEL` is validated against the Codex account catalog.
+
+The parent conversation model is read from the exact parent message of the
+Agent call, never from the settings `model` or `ANTHROPIC_MODEL` (a `/model`
+switch changes the session, not those values): `--session-id` (the Claude
+session id), `--transcript-path` (its session transcript, which must be a
+regular file inside the Claude projects directory, `CLAUDE_CONFIG_DIR` or
+`~/.claude`, then `projects`, after resolving links) and `--tool-use-id` (the
+Agent call's tool_use id). The last 8 MiB of the transcript are read; the
+assistant record whose content holds a `tool_use` block with exactly that id
+is the parent, whichever message is the latest. Its `message.model` is the
+served model and its `requestedModel` the requested one; when they differ (a
+temporary fallback) both are checked. An inherited launch is blocked when any
+of the three flags is missing (`inherited_parent_unspecified`), the transcript
+is missing or unreadable (`parent_transcript_unreadable`), lies outside the
+projects directory or is not a regular file
+(`parent_transcript_outside_projects`), has records of an unknown shape, for
+example after a Claude Code update (`parent_transcript_format_unknown`), ends
+in a torn line without the parent (`parent_transcript_partial`), has no parent
+record (`parent_message_absent`), holds a parent of another session
+(`parent_session_mismatch`) or contradictory parent records
+(`parent_transcript_contradictory`), and when the parent model is blocked or
+unknown. A blocked or unresolvable model answers
+`{"allowed":false,"code":"billing_blocked","reason":"Kairo billing denied this launch: ... (requested: R; resolved: V; served: S[; parent message ID, transcript version N])","billing":{...},"model":{"requested","resolved","served","effective","source"[,"parent"]}}`:
+`requested` is what the launch asked for (none when it names no model),
+`resolved` the model Claude Code's precedence settles on, and `served` the
+model that served the parent message (not known before launch otherwise);
+`parent` records the parent message id, its session and the transcript
+`version`. An allowed launch still prints `{"allowed":true}`. Claude Code's
+PostModelSwitch hook is not used as evidence: Kairo has no store of model
+switches keyed by the Claude session id, so the transcript is the only source
+and every doubt blocks.
+A name that is denied keeps its own reason and carries any billing block under
+`billing`. The plugin runs this check for every Agent launch, including
+gentle-ai actors (`review-*`, `jd-*`), Claude Code's helper agents
+(`claude-code-guide`, `statusline-setup`), a launch without `subagent_type` and
+launches made with `enforceAgents` set to `false`. It passes the explicit model
+with `--model`, the session id, its transcript path and the Agent call's
+tool_use id (from the event, else the engine session), and denies on a billing
+block. It never retries without a flag and never swaps the model for
+another one. A gentle-ai actor keeps its pass-through otherwise: no rewrite, no
+route read, no ledger row, and its name is never denied. With `enforceAgents`
+off, a name denial is not applied but a billing block is. A helper agent with
+no explicit or definition model runs its own built-in model and is not
+blocked. A `model:` field whose value sits on the next line or in a block
+scalar (`|`, `>`) is read; an empty field, YAML null, a flow collection or a
+value that is not one model id is `unknown` and blocked, never treated as
+inherited.
+
+When `check-agent` gives no usable verdict, every governed Agent launch is
+denied, with or without a model, gentle-ai actors and helper agents included:
+a timeout (no answer within 2 seconds), `kairo` that cannot be started (not on
+PATH, exit 127), a non-zero exit, an older core that rejects an option the
+plugin passes (for example `Unknown option "--session-id"`), output that is not
+a JSON object with a boolean `allowed`, or a transport error. The deny message
+is an availability block, worded apart from a billing block: it starts with
+`Kairo is unavailable, so this Agent launch was blocked (not a billing
+decision): kairo team check-agent ...`, names the cause and ends with the fix,
+for example `Fix: make sure the kairo CLI is installed and on PATH for Claude
+Code (kairo --version), then retry.` or `Fix: update the Kairo core to the
+version that ships this plugin (kairo upgrade), then retry.`. A billing block
+keeps its own text, `Kairo billing denied this launch: ...`, with the
+requested, resolved and served models. The session's own model and `/model`
+are never decided; only Agent tool launches are.
 
 A synthetic or alias `kairo-*` role name is not a native agent registration.
 Unless it is a catalog-registered agent, a known provider wrapper, a plugin
@@ -2353,12 +2487,13 @@ model (effort) · Context N% · Claude 5h N% · week N% · Codex 5h N% · week N
 
 ## Continue in a fresh session
 
-`kairo continue [--feature NAME] [--host claude|codex|gentle-shell] [--print] [--cwd PATH]` restarts work from the latest checkpoint. It never closes or kills the current session.
+`kairo continue [--feature NAME] [--host claude|codex|gentle-shell] [--model MODEL] [--print] [--cwd PATH]` restarts work from the latest checkpoint. It never closes or kills the current session.
 
 - Feature document: the `odd/tasks/*.md` whose header `Branch:` matches the current git branch, else the most recently modified document with an unfinished task. `--feature NAME` overrides. No document exits 1 with one line.
 - Next task: the first unfinished line under `## Tasks` (`- [ ] ...` or a `- T...` line without done, complete or closed).
 - Checkpoint: a small Markdown file under `~/.harness/sessions/<project key>/checkpoints/<feature>.md` (feature document, next task, branch, last commit, uncommitted file count, timestamp), plus a best-effort `engram save` under topic `odd/<feature>/checkpoint`. An Engram failure or missing binary is only a warning. Uncommitted files print one warning and the command continues.
-- Launch: `claude` or `codex` starts with the resume prompt as its single positional argument, stdio inherited, in the project root, and `kairo continue` exits with the child's code. The default host is the active host, else `claude`. For `gentle-shell` (and `pi`, `opencode`) the positional prompt is unverified, so the prompt is printed with an instruction line instead.
+- Model: before the launch the session model is resolved and validated by the billing policy, then passed explicitly as `--model MODEL`. `--model MODEL` names it explicitly (for example `kairo continue --model claude-sonnet-5-5`); without it, Claude uses `ANTHROPIC_MODEL`, else the Claude settings `model` (project local, project, user), through the alias remaps of the billing policy, and Codex uses the Codex config `model`, else the account catalog default, listed in the account catalog. An unresolvable or blocked model (for example `--model fable` or an unrecognized id) prints `kairo continue: launch refused: ...`, starts nothing and exits 1; pass an included model with `--model` and run it again. Another model is never chosen in its place. `--model` without a value is refused before anything runs.
+- Launch: `claude` or `codex` starts with `--model MODEL` and the resume prompt as its positional argument, stdio inherited, in the project root, and `kairo continue` exits with the child's code. The default host is the active host, else `claude`. For `gentle-shell` (and `pi`, `opencode`) the positional prompt is unverified, so the prompt is printed with an instruction line instead.
 - `--print` prints the resume prompt and launches nothing; so does a non-TTY stdout.
 
 ## Install scopes

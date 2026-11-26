@@ -11,7 +11,7 @@ import { ENTITLEMENT } from "../src/global/observability/claude-model-entitlemen
 
 const AA = [
   { slug: "codex-model", name: "Codex Model", intelligenceIndex: 90, codingIndex: 40, mathIndex: null },
-  { slug: "claude-model", name: "Claude Model", intelligenceIndex: 40, codingIndex: 90, mathIndex: null }
+  { slug: "claude-opus-3-5", name: "Claude Model", intelligenceIndex: 40, codingIndex: 90, mathIndex: null }
 ];
 const ADAPTERS = [
   { id: "claude", label: "Claude Code", available: true, launchable: true, reason: null },
@@ -28,10 +28,10 @@ async function harness({ claudeEntitlement = {}, extra = {} } = {}) {
   const counts = { claudeProbes: 0, cursorProbes: 0, startRun: 0, strategyWrites: 0 };
   const scoredAll = scoreAvailableModels([
     { adapterId: "codex", models: [{ id: "codex-model" }] },
-    { adapterId: "claude", models: [{ id: "claude-model" }] }
+    { adapterId: "claude", models: [{ id: "claude-opus-3-5" }] }
   ], AA).map((model) => ({ ...model, accessMode: "automatic" }));
   const eligibility = { codex: { ok: true }, claude: { ok: true } };
-  const claudeModels = [{ id: "claude-model", displayName: "Claude Model" }];
+  const claudeModels = [{ id: "claude-opus-3-5", displayName: "Claude Model" }];
   const modelIntelligence = {
     scoredAll, manualSelectionScoredPool: scoredAll, unscoredModels: [], registry: createCapabilityRegistry(),
     providerCapacity: null, eligibility, claudeEntitlement, cursorAccess: {},
@@ -68,11 +68,11 @@ test("setup read projects the existing verification plan: pending vs reusable, c
   assert.equal(view.costStatement, plan.costStatement);
   assert.equal(view.executed, false);
   assert.deepEqual(view.subscriptions.map((s) => [s.provider, s.pendingCount, s.reusableCount]), [["claude", 1, 0]]);
-  assert.deepEqual(view.subscriptions[0].checks.map((c) => [c.id, c.state, c.reason]), [["claude::claude-model", "pending", "never_verified"]]);
+  assert.deepEqual(view.subscriptions[0].checks.map((c) => [c.id, c.state, c.reason]), [["claude::claude-opus-3-5", "pending", "never_verified"]]);
 });
 
 test("setup read keeps reusable checks and the consumption warning distinct from pending ones", async () => {
-  const h = await harness({ claudeEntitlement: { "claude-model": { status: ENTITLEMENT.ALLOWED, age: "1h" } } });
+  const h = await harness({ claudeEntitlement: { "claude-opus-3-5": { status: ENTITLEMENT.ALLOWED, age: "1h" } } });
   const view = (await h.ops.setup()).accessVerification;
   assert.equal(view.pendingCount, 0);
   assert.equal(view.reusableCount, 1);
@@ -99,18 +99,18 @@ test("reading setup runs no probe, no verification, no run and writes nothing", 
   const h = await harness({ claudeEntitlement: {} });
   await h.ops.setup();
   await h.ops.setup();
-  await h.ops.planSetup({ action: "run_analysis", analyzerKey: "claude::claude-model" });
+  await h.ops.planSetup({ action: "run_analysis", analyzerKey: "claude::claude-opus-3-5" });
   assert.deepEqual(h.counts, { claudeProbes: 0, cursorProbes: 0, startRun: 0, strategyWrites: 0 });
 });
 
 test("catalog gates preserved: denied models are evidence-only, analystUnscoredModels (not unscoredModels) feed the analyzer pool", async () => {
   const unscored = { adapterId: "codex", modelId: "plain-unscored", displayName: "Plain Unscored", candidateKey: "codex::plain-unscored", evidenceStatus: "unscored" };
   const other = { adapterId: "codex", modelId: "hidden-unscored", displayName: "Hidden", candidateKey: "codex::hidden-unscored", evidenceStatus: "unscored" };
-  const denied = { ...scoreAvailableModels([{ adapterId: "claude", models: [{ id: "denied-model" }] }], [
-    { slug: "denied-model", name: "Denied", intelligenceIndex: 80, codingIndex: 80, mathIndex: null }
+  const denied = { ...scoreAvailableModels([{ adapterId: "claude", models: [{ id: "claude-haiku-3-7" }] }], [
+    { slug: "claude-haiku-3-7", name: "Denied", intelligenceIndex: 80, codingIndex: 80, mathIndex: null }
   ])[0], entitlement: ENTITLEMENT.DENIED };
   const h = await harness({
-    claudeEntitlement: { "claude-model": { status: ENTITLEMENT.ALLOWED } },
+    claudeEntitlement: { "claude-opus-3-5": { status: ENTITLEMENT.ALLOWED } },
     extra: { deniedScoredPool: [denied], unscoredModels: [other], analystUnscoredModels: [unscored] }
   });
   const keys = (await h.ops.setup()).analyzers.map((a) => a.candidateKey);
@@ -118,6 +118,6 @@ test("catalog gates preserved: denied models are evidence-only, analystUnscoredM
   assert.ok(!keys.includes("codex::hidden-unscored"), "plain unscoredModels do not leak into the analyst pool");
   assert.ok(!keys.includes(denied.candidateKey ?? `${denied.adapterId}::${denied.modelId}`), "verified-denied candidates are never rows");
   const facts = await h.service.readSetup({ cwd: h.root });
-  assert.ok(facts.analystCatalog.exclusions.some((e) => e.modelId === "denied-model" && e.cause === "unavailable_verified"));
+  assert.ok(facts.analystCatalog.exclusions.some((e) => e.modelId === "claude-haiku-3-7" && e.cause === "unavailable_verified"));
   assert.equal(facts.verificationPlan, h.modelIntelligence.verificationPlan, "the facts carry the base plan, not a copy");
 });

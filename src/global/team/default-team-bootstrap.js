@@ -1,7 +1,7 @@
 import { buildCompleteCandidateCatalog } from "../intelligence/model-candidate-catalog.js";
 import { buildAiTeam } from "../intelligence/model-intelligence.js";
 import { currentRegistry, roleIdsOnRead, withRoleCatalog } from "../intelligence/role-registry.js";
-import { isCreditBillingId } from "../catalog/hint-policy.js";
+import { catalogRowBillingGate } from "../intelligence/billing-policy.js";
 import { readTaskAuthorship } from "./task-authorship.js";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -114,8 +114,8 @@ export function bootstrapRoleCapabilities(roleCatalog = null) {
  * Seats the minimal roles with the shared selector (same ranking, aptitude floor and hard two-roles-per-model cap as any team).
  * `routable(model)` is the router's own access predicate (automatic, eligible provider, verified entitlement). It answers `true`, or the
  * reason the candidate cannot be routed (a string; any other falsy answer is the generic access reason): a candidate that fails it, or whose
- * capability evidence is unscored, never reaches a seat. A seat the selector could only fill below the role's absolute floor is withheld. A credit-billing family needs explicit owner consent and is
- * excluded and reported instead. `standardTeam` (default `null`: no list is consulted, exactly as before) is an optional validated standard team list; a seat it
+ * capability evidence is unscored, never reaches a seat. A seat the selector could only fill below the role's absolute floor is withheld. A model billing does not admit (a credit-billing family, an
+ * unrecognized line) is excluded and reported with reason `billing_blocked`, its billing state and reason. `standardTeam` (default `null`: no list is consulted, exactly as before) is an optional validated standard team list; a seat it
  * fills is never executable: it is returned in `withheld` with reason `standard_list_without_aptitude` and a `standard` marker (list version).
  * `evidencePolicy` (default `null`: no policy, exactly as before) is an optional pure verdict on the evidence behind a seat the selector filled;
  * it never changes the selector's ranking. A seat whose verdict tier is not `recommended` is withheld with reason `insufficient_evidence`; the
@@ -127,7 +127,9 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
     const roles = bootstrapRoles();
     const excluded = [];
     const candidates = models.filter(model => {
-      if (isCreditBillingId(model.modelId)) { excluded.push({ provider: model.adapterId, modelId: model.modelId, reason: "explicit_consent_required" }); return false; }
+      // Billing (slice 1): a model billing does not admit (credit family, unrecognized line) is reported, never seated.
+      const billing = catalogRowBillingGate(model);
+      if (billing) { excluded.push({ provider: model.adapterId, modelId: model.modelId, reason: billing.code, billingState: billing.state, billingReason: billing.reason }); return false; }
       const verdict = routable(model);
       if (verdict !== true && verdict !== undefined) { excluded.push({ provider: model.adapterId, modelId: model.modelId, reason: typeof verdict === "string" ? verdict : "access_unverified_or_not_automatic" }); return false; }
       return true;

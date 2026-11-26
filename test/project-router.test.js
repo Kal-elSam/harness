@@ -17,7 +17,7 @@ function resolveProjectRoute(args) {
 }
 
 function claudeModel(overrides = {}) {
-  return { candidateKey: "claude::builder-model", adapterId: "claude", modelId: "builder-model", displayName: "Builder Model", accessMode: "automatic", ...overrides };
+  return { candidateKey: "claude::claude-opus-5-1", adapterId: "claude", modelId: "claude-opus-5-1", displayName: "Builder Model", accessMode: "automatic", ...overrides };
 }
 
 function cursorModel(overrides = {}) {
@@ -30,12 +30,13 @@ function activeStrategy(projectTeam) {
 
 function quotaRouteFixture() {
   const models = ["claude", "codex"].map(adapterId => ({
-    adapterId, modelId: `${adapterId}-qualified`, accessMode: "automatic",
+    // Claude ids are real included lines: billing (slice 1) refuses an unrecognized Claude line.
+    adapterId, modelId: adapterId === "claude" ? "claude-sonnet-5-1" : `${adapterId}-qualified`, accessMode: "automatic",
     intelligenceIndex: 50, codingIndex: 90, gpqa: .8, hle: .7,
     priceInputPerMTok: 1, priceOutputPerMTok: 1
   }));
   const references = Array.from({ length: 4 }, (_, index) => ({
-    ...models[0], modelId: `reference-${index}`, intelligenceIndex: 10 + index, codingIndex: 10 + index
+    ...models[0], modelId: `claude-haiku-1-${index}`, intelligenceIndex: 10 + index, codingIndex: 10 + index
   }));
   return {
     models: [...models, ...references],
@@ -148,7 +149,7 @@ test("a real, currently-eligible Claude/Codex assignment is ROUTED", () => {
   const route = resolveProjectRoute({ role: "Builder", strategy, eligibility: { claude: { ok: true } } });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED);
   assert.equal(route.provider, "claude");
-  assert.equal(route.model.modelId, "builder-model");
+  assert.equal(route.model.modelId, "claude-opus-5-1");
   assert.equal(route.assignmentSource, "recommended");
   assert.equal(route.strategyFingerprint, "fp-1");
 });
@@ -160,7 +161,7 @@ test("lost quota/availability on the assigned provider blocks execution instead 
   assert.equal(route.provider, null, "the top-level provider/model fields stay null — the blocked assignment moves to its own field");
   assert.equal(route.model, null);
   assert.equal(route.blockedAssignment.provider, "claude", "the real blocked assignment must still be named");
-  assert.equal(route.blockedAssignment.model.modelId, "builder-model");
+  assert.equal(route.blockedAssignment.model.modelId, "claude-opus-5-1");
   assert.match(route.why, /not currently eligible/);
   assert.match(route.why, /quota nearly exhausted/);
 });
@@ -177,7 +178,7 @@ test("an availability block with a real, currently-eligible persisted fallback r
   assert.deepEqual(route.model, codexFallback);
   assert.equal(route.assignmentSource, "availability-fallback");
   assert.equal(route.blockedAssignment.provider, "claude", "the replaced assignment stays visible");
-  assert.equal(route.blockedAssignment.model.modelId, "builder-model");
+  assert.equal(route.blockedAssignment.model.modelId, "claude-opus-5-1");
   assert.equal(route.suggestedAlternative, null, "nothing left to confirm");
   assert.match(route.why, /temporarily unavailable/);
   assert.match(route.why, /window is limited/);
@@ -191,7 +192,7 @@ test("an entitlement block routes an entitled qualified fallback before waiting"
   const route = resolveProjectRoute({
     role: "Builder", strategy,
     eligibility: { claude: { ok: true }, codex: { ok: true } },
-    modelEntitlement: { claude: { "builder-model": { status: "unverified", reason: "probe timed out" } } }
+    modelEntitlement: { claude: { "claude-opus-5-1": { status: "unverified", reason: "probe timed out" } } }
   });
   // S1/S6: a rejected entitlement cannot force WAIT while an entitled fallback exists.
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED);
@@ -264,7 +265,7 @@ test("REGRESSION: with no real automatic alternative available, the why message 
 });
 
 test("an override assignmentSource passes through untouched — the router never rewrites who decided the pick", () => {
-  const model = claudeModel({ modelId: "human-chosen-model" });
+  const model = claudeModel({ modelId: "claude-opus-4-1" });
   const strategy = activeStrategy([{ role: "Builder", model, assignmentSource: "override" }]);
   const route = resolveProjectRoute({ role: "Builder", strategy, eligibility: { claude: { ok: true } } });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED);
@@ -304,7 +305,7 @@ test("REGRESSION: resolveProjectRoute also blocks when live modelEntitlement say
     role: "Builder",
     strategy,
     eligibility: { claude: { ok: true } },
-    modelEntitlement: { claude: { "builder-model": { status: "unverified", reason: null } } }
+    modelEntitlement: { claude: { "claude-opus-5-1": { status: "unverified", reason: null } } }
   });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
   assert.match(route.why, /not currently entitled/);

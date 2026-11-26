@@ -23,7 +23,7 @@ const row = (adapterId, modelId, score, extra = {}) => ({
   gpqa: score / 62.5, hle: score / 62.5, priceInputPerMTok: 1, priceOutputPerMTok: 1, ...extra
 });
 const world = (overrides = {}) => {
-  const models = overrides.models ?? [row("codex", "alpha-1", 50), row("codex", "alpha-2", 50), row("claude", "beta-1", 49), row("claude", "beta-2", 49)];
+  const models = overrides.models ?? [row("codex", "alpha-1", 50), row("codex", "alpha-2", 50), row("claude", "claude-haiku-5-1", 49), row("claude", "claude-opus-5-2", 49)];
   return {
     models, eligibility: { codex: { ok: true }, claude: { ok: true } },
     modelEntitlement: { claude: Object.fromEntries(models.filter(model => model.adapterId === "claude").map(model => [model.modelId, { status: "allowed", reason: null, probedAt: new Date().toISOString() }])) },
@@ -53,7 +53,7 @@ test("no strategy: provisional bootstrap with the three minimal responsibilities
 });
 
 test("bootstrap candidates come from the supplied catalog, never from fixed model ids", () => {
-  const renamed = [row("codex", "zz-9", 50), row("codex", "zz-8", 50), row("claude", "qq-1", 49), row("claude", "qq-2", 49)];
+  const renamed = [row("codex", "zz-9", 50), row("codex", "zz-8", 50), row("claude", "claude-opus-4-1", 49), row("claude", "claude-haiku-4-2", 49)];
   const { bootstrap } = route("Builder", { models: renamed });
   const supplied = new Set(renamed.map(model => model.modelId));
   assert.ok(bootstrap.team.length >= 2);
@@ -72,23 +72,26 @@ test("the bootstrap team is the shared selector's answer for the same inputs", (
 });
 
 test("a candidate without access evidence or without capability evidence is never presented as executable", () => {
-  const pending = row("claude", "pending-claude", 80);          // no entitlement entry: Claude access is unverified
+  const pending = row("claude", "claude-sonnet-4-9", 80);          // no entitlement entry: Claude access is unverified
   const unscored = row("codex", "unscored-codex", 90, { evidenceStatus: "unscored" });
-  const models = [row("codex", "alpha-1", 50), row("codex", "alpha-2", 50), row("claude", "beta-1", 49), row("claude", "beta-2", 49), pending, unscored];
+  const models = [row("codex", "alpha-1", 50), row("codex", "alpha-2", 50), row("claude", "claude-haiku-5-1", 49), row("claude", "claude-opus-5-2", 49), pending, unscored];
   const inputs = world({ models });
-  delete inputs.modelEntitlement.claude["pending-claude"];
+  delete inputs.modelEntitlement.claude["claude-sonnet-4-9"];
   const { bootstrap } = resolveProjectRoute({ role: "Builder", strategy: null, ...inputs });
   const ids = bootstrap.team.map(seat => seat.modelId);
-  assert.ok(!ids.includes("pending-claude") && !ids.includes("unscored-codex"), ids.join(","));
+  assert.ok(!ids.includes("claude-sonnet-4-9") && !ids.includes("unscored-codex"), ids.join(","));
   assert.ok(bootstrap.team.every(seat => seat.executable === true));
 });
 
-test("extra cost and credit family candidates need explicit consent and are not seated", () => {
+test("extra cost and credit family candidates are blocked by billing and not seated", () => {
   const fable = row("claude", "claude-fable-5-1", 95);
-  const models = [row("codex", "alpha-1", 50), row("codex", "alpha-2", 50), row("claude", "beta-1", 49), fable];
+  const models = [row("codex", "alpha-1", 50), row("codex", "alpha-2", 50), row("claude", "claude-haiku-5-1", 49), fable];
   const { bootstrap } = route("Reviewer", { models });
   assert.ok(!bootstrap.team.some(seat => seat.modelId === "claude-fable-5-1"));
-  assert.deepEqual(bootstrap.excluded.filter(item => item.modelId === "claude-fable-5-1").map(item => item.reason), ["explicit_consent_required"]);
+  // Slice 1: the credit family is reported as blocked by billing (was explicit_consent_required), with its state and reason.
+  assert.deepEqual(bootstrap.excluded.filter(item => item.modelId === "claude-fable-5-1").map(item => [item.reason, item.billingState, item.billingReason]),
+    [["billing_blocked", "conditional_subscription", "credit_family_without_billing_evidence"]]);
+  assert.ok(bootstrap.team.some(seat => seat.modelId === "claude-haiku-5-1"), "an included Claude line is still seated");
 });
 
 test("no eligible Builder: blocking decision with a cause code and an actionable remedy, never an empty route", () => {
@@ -378,12 +381,12 @@ test("incomplete task authorship never certifies a bootstrap review: coverage an
 });
 
 // ---- S26 shared source: CLI and service form the same bootstrap from the same local evidence snapshot ----
-const weakRows = () => [row("codex", "w1", 8), row("codex", "w2", 8), row("claude", "w3", 8), row("claude", "w4", 8)];
-const mixedRows = () => [row("codex", "s1", 50), row("codex", "w1", 8), row("claude", "s2", 49), row("claude", "w3", 8)];
+const weakRows = () => [row("codex", "w1", 8), row("codex", "w2", 8), row("claude", "claude-haiku-3-3", 8), row("claude", "claude-opus-3-4", 8)];
+const mixedRows = () => [row("codex", "s1", 50), row("codex", "w1", 8), row("claude", "claude-sonnet-4-2", 49), row("claude", "claude-haiku-3-3", 8)];
 const parityWorlds = () => ({
   healthy: world(),
   "codex quota exhausted": world({ eligibility: { codex: { ok: false, cause: "quota_exhausted", reason: "Codex weekly window is limited" }, claude: { ok: true } } }),
-  "claude entitlement unverified": world({ modelEntitlement: { claude: { "beta-1": { status: "unverified", reason: null }, "beta-2": { status: "unverified", reason: null } } } }),
+  "claude entitlement unverified": world({ modelEntitlement: { claude: { "claude-haiku-5-1": { status: "unverified", reason: null }, "claude-opus-5-2": { status: "unverified", reason: null } } } }),
   "no eligibility evidence": world({ eligibility: {} }),
   "every candidate below the floor": world({ models: weakRows() }),
   "a catalog provider outside the team": world({ models: [...world().models, row("cursor", "gamma-1", 50)], eligibility: { codex: { ok: true }, claude: { ok: true }, cursor: { ok: false, cause: "policy_excluded" } } }),
@@ -448,12 +451,12 @@ test("access exclusions name their real cause: quota, policy, unverified entitle
   assert.equal(policy["codex/alpha-1"], "provider_not_automatic");
   const none = reasons({ eligibility: { claude: { ok: true } } });
   assert.equal(none["codex/alpha-1"], "provider_access_unverified");
-  const unverified = reasons({ modelEntitlement: { claude: { "beta-1": { status: "unverified" } } } });
-  assert.equal(unverified["claude/beta-1"], "entitlement_unverified");
-  assert.equal(unverified["claude/beta-2"], "entitlement_unverified", "an absent Claude entry is no access evidence");
-  const denied = reasons({ modelEntitlement: { claude: { "beta-1": { status: "denied", probedAt: new Date().toISOString() }, "beta-2": { status: "allowed", probedAt: new Date().toISOString() } } } });
-  assert.equal(denied["claude/beta-1"], "entitlement_denied");
-  assert.equal(denied["claude/beta-2"], undefined);
+  const unverified = reasons({ modelEntitlement: { claude: { "claude-haiku-5-1": { status: "unverified" } } } });
+  assert.equal(unverified["claude/claude-haiku-5-1"], "entitlement_unverified");
+  assert.equal(unverified["claude/claude-opus-5-2"], "entitlement_unverified", "an absent Claude entry is no access evidence");
+  const denied = reasons({ modelEntitlement: { claude: { "claude-haiku-5-1": { status: "denied", probedAt: new Date().toISOString() }, "claude-opus-5-2": { status: "allowed", probedAt: new Date().toISOString() } } } });
+  assert.equal(denied["claude/claude-haiku-5-1"], "entitlement_denied");
+  assert.equal(denied["claude/claude-opus-5-2"], undefined);
   assert.equal(route("Builder", { modelEntitlement: {} }).bootstrap.excluded.some(item => item.provider === "codex"), false, "a non-Claude adapter needs no entitlement entry");
 });
 
@@ -568,13 +571,13 @@ test("--local-only keeps the aptitude floor, the access causes and the identity 
   assert.equal(weak.blockedReason, "bootstrap_no_eligible_builder");
   assert.deepEqual(weak.bootstrap.team, []);
   assert.ok(weak.bootstrap.withheld.length > 0 && weak.bootstrap.withheld.every(seat => seat.reason === "below_role_floor"));
-  const gated = world({ eligibility: { codex: { ok: false, cause: "quota_exhausted" }, claude: { ok: true } }, modelEntitlement: { claude: { "beta-1": { status: "denied", probedAt: new Date().toISOString() } } } });
+  const gated = world({ eligibility: { codex: { ok: false, cause: "quota_exhausted" }, claude: { ok: true } }, modelEntitlement: { claude: { "claude-haiku-5-1": { status: "denied", probedAt: new Date().toISOString() } } } });
   await freshCache(w, {}, gated);
   const reasons = (await w.inProcess({ role: "Builder", localOnly: true })).route.bootstrap.excluded;
   const byModel = Object.fromEntries(reasons.map(item => [`${item.provider}/${item.modelId}`, item.reason]));
   assert.equal(byModel["codex/alpha-1"], "provider_quota_exhausted");
-  assert.equal(byModel["claude/beta-1"], "entitlement_denied");
-  assert.equal(byModel["claude/beta-2"], "entitlement_unverified", "an absent Claude entry is no access evidence");
+  assert.equal(byModel["claude/claude-haiku-5-1"], "entitlement_denied");
+  assert.equal(byModel["claude/claude-opus-5-2"], "entitlement_unverified", "an absent Claude entry is no access evidence");
 });
 
 test("--local-only counts the roles a task already holds per model, exactly like the service, and never seats a third role on one model", async t => {
@@ -765,11 +768,11 @@ test("V5 cached evidence keeps its own date and validity: an expired quota windo
   assert.equal(live.bootstrap.evidence.availability, "observation_not_current_availability");
   assert.equal(live.bootstrap.launchPermitted, false);
   assert.match(live.bootstrap.route.why, /observed .*not a guarantee of current availability/i);
-  const claudeEntitlement = probedAt => ({ claude: Object.fromEntries(["beta-1", "beta-2"].map(id => [id, { status: "allowed", reason: null, probedAt }])) });
+  const claudeEntitlement = probedAt => ({ claude: Object.fromEntries(["claude-haiku-5-1", "claude-opus-5-2"].map(id => [id, { status: "allowed", reason: null, probedAt }])) });
   await freshCache(w, { modelEntitlement: claudeEntitlement(new Date(now - 8 * 86400000).toISOString()), providerCapacity: capacity(liveWindow) });
   const old = (await w.inProcess({ role: "Builder", localOnly: true })).route;
   assert.ok(old.bootstrap.excluded.filter(item => item.provider === "claude").every(item => item.reason === "entitlement_unverified"), JSON.stringify(old.bootstrap.excluded));
-  assert.deepEqual(old.bootstrap.evidence.entitlementExpired, ["claude/beta-1", "claude/beta-2"]);
+  assert.deepEqual(old.bootstrap.evidence.entitlementExpired, ["claude/claude-haiku-5-1", "claude/claude-opus-5-2"]);
   await freshCache(w, { modelEntitlement: claudeEntitlement(new Date(now - 3600000).toISOString()), providerCapacity: capacity(liveWindow) });
   const recent = (await w.inProcess({ role: "Builder", localOnly: true })).route;
   assert.deepEqual(recent.bootstrap.evidence.entitlementExpired, []);
@@ -826,7 +829,7 @@ test("C1 fresh cache never renews missing, invalid, future or expired entitlemen
   const w = await cliWorld(t);
   const now = Date.now();
   for (const probedAt of [undefined, "invalid", new Date(now + 3600000).toISOString(), new Date(now - 8 * 86400000).toISOString()]) {
-    const modelEntitlement = { claude: Object.fromEntries(["beta-1", "beta-2"].map(id => [id, { status: "allowed", probedAt }])) };
+    const modelEntitlement = { claude: Object.fromEntries(["claude-haiku-5-1", "claude-opus-5-2"].map(id => [id, { status: "allowed", probedAt }])) };
     await freshCache(w, { modelEntitlement });
     const before = await treeDigest(w.home);
     const out = await localOnlyCli(w, "--role", "Builder", "--local-only");
@@ -835,9 +838,9 @@ test("C1 fresh cache never renews missing, invalid, future or expired entitlemen
     assert.deepEqual(out.recorded, []);
     assert.equal(await treeDigest(w.home), before);
     assert.ok(!out.answer.bootstrap.team.some(seat => seat.provider === "claude"), String(probedAt));
-    assert.deepEqual(out.answer.bootstrap.evidence.entitlementExpired, ["claude/beta-1", "claude/beta-2"]);
+    assert.deepEqual(out.answer.bootstrap.evidence.entitlementExpired, ["claude/claude-haiku-5-1", "claude/claude-opus-5-2"]);
   }
-  await freshCache(w, { modelEntitlement: { claude: Object.fromEntries(["beta-1", "beta-2"].map(id => [id, { status: "allowed", probedAt: new Date(now).toISOString() }])) } });
+  await freshCache(w, { modelEntitlement: { claude: Object.fromEntries(["claude-haiku-5-1", "claude-opus-5-2"].map(id => [id, { status: "allowed", probedAt: new Date(now).toISOString() }])) } });
   const before = await treeDigest(w.home);
   const out = await localOnlyCli(w, "--role", "Builder", "--local-only");
   assert.equal(out.exitCode, 0, out.stderr);

@@ -15,9 +15,28 @@ import { runOrchestratedChain } from "../src/global/runtime/execution-worktree-o
 import { resolveExecutionAdapter } from "../src/global/runtime/execution-adapters/index.js";
 import { recordProviderUsage } from "../src/global/runtime/usage-manager.js";
 import { withStubExecutables } from "./helpers/stub-executables.js";
+import { billingWorld, CODEX_CATALOG } from "./helpers/billing-world.js";
+
+// Billing (L8): a Codex seat validates its model against the account catalog. The chain passes ONE model to every seat, so in these mixed
+// claude/codex chains the scratch catalog below also lists that model for the Codex seats; the tests isolate provider selection.
+async function withSharedModelCatalog(model, fn) {
+  const world = billingWorld({ codexCatalog: [...CODEX_CATALOG, { id: model, displayName: model, isDefault: false, hidden: false }] });
+  const previous = process.env.HARNESS_HOME;
+  process.env.HARNESS_HOME = world.home;
+  try { return await fn(); } finally {
+    if (previous === undefined) delete process.env.HARNESS_HOME; else process.env.HARNESS_HOME = previous;
+    world.cleanup();
+  }
+}
 import { mkdtempSync as hermeticMkdtemp, rmSync as hermeticRm } from "node:fs";
 import { tmpdir as hermeticTmpdir } from "node:os";
 import { join as hermeticJoin } from "node:path";
+import { seedCodexAccountCatalog } from "./helpers/codex-catalog.js";
+
+// Billing (slice 1, L8): a model-less Codex launch runs the account catalog default, validated against the last good catalog. This file
+// launches the Codex adapter for other reasons, so it seeds that catalog in this process's scratch HOME (Unit B classification, L11).
+seedCodexAccountCatalog();
+
 // Hermetic: the Codex adapter reads the project trust state from CODEX_HOME (finding 10), so every launch in this file,
 // in process or in a child that inherits the environment, sees an empty temporary Codex home, never the user's.
 const hermeticCodexHome = hermeticMkdtemp(hermeticJoin(hermeticTmpdir(), "kairo-test-codex-home-"));
@@ -197,7 +216,7 @@ test("runOrchestratedChain rejects a worktree that isn't freshly PENDING — alr
 });
 
 test("runOrchestratedChain uses a per-role provider override from roleAgents", async () => {
-  await withStubExecutables(["codex", "claude"], async () => {
+  await withSharedModelCatalog("haiku", () => withStubExecutables(["codex", "claude"], async () => {
     const root = await repo();
     const { homeDir, worktree } = await readyToOrchestrate(root);
 
@@ -215,7 +234,8 @@ test("runOrchestratedChain uses a per-role provider override from roleAgents", a
 
     await runOrchestratedChain({
       worktreeId: worktree.worktreeId, homeDir, agentId: "codex", cliVersion: "0.16.0",
-      roleAgents: { "Test Runner": "claude" },
+      // Slice 1: the Claude seat needs an explicit included model (a model-less Claude launch is refused by billing).
+      roleAgents: { "Test Runner": "claude" }, model: "haiku",
       spawnImpl, resolveAdapterImpl: trackingResolveAdapter
     });
 
@@ -225,11 +245,11 @@ test("runOrchestratedChain uses a per-role provider override from roleAgents", a
     // here is the real sequence of providers used, not the exact call count.
     const collapsed = usedAdapterIds.filter((id, i) => id !== usedAdapterIds[i - 1]);
     assert.deepEqual(collapsed, ["codex", "claude"], "only Test Runner's explicit override changes its provider — Builder/Debugger (fix) keep the default agentId");
-  });
+  }));
 });
 
 test("S4 runOrchestratedChain applies a roleAgents override keyed by the v2 Test Repro Runner id to the last seat", async () => {
-  await withStubExecutables(["codex", "claude"], async () => {
+  await withSharedModelCatalog("haiku", () => withStubExecutables(["codex", "claude"], async () => {
     const root = await repo();
     const { homeDir, worktree } = await readyToOrchestrate(root);
     const usedAdapterIds = [];
@@ -240,12 +260,13 @@ test("S4 runOrchestratedChain applies a roleAgents override keyed by the v2 Test
     ]);
     const result = await runOrchestratedChain({
       worktreeId: worktree.worktreeId, homeDir, agentId: "codex", cliVersion: "0.16.0",
-      roleAgents: { "Test Repro Runner": "claude" },
+      // Slice 1: the Claude seat needs an explicit included model (a model-less Claude launch is refused by billing).
+      roleAgents: { "Test Repro Runner": "claude" }, model: "haiku",
       spawnImpl, resolveAdapterImpl: (agentId) => { usedAdapterIds.push(agentId); return resolveAdapterWithNoopPreflight(agentId); }
     });
     assert.deepEqual(usedAdapterIds.filter((id, i) => id !== usedAdapterIds[i - 1]), ["codex", "claude"]);
     assert.deepEqual(result.completedRoles, ["Builder", "Debugger (fix)", "Test Runner"], "the chain order and recorded ids are unchanged");
-  });
+  }));
 });
 
 test("REGRESSION: runOrchestratedChain injects a matching real project skill's name/path into every role's real task text, never the skill's own content", async () => {

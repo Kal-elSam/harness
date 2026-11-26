@@ -11,8 +11,8 @@ const model = (adapterId, modelId, utility = 1) => ({
   candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: 'automatic', utility,
   priceInputPerMTok: 1, priceOutputPerMTok: 1, intelligenceIndex: 50, codingIndex: 80, gpqa: .8, hle: .8
 });
-const approved = model('claude', 'seat-model', 1);
-const better = model('claude', 'better-model', 3);
+const approved = model('claude', 'claude-sonnet-1-5', 1);
+const better = model('claude', 'claude-opus-1-6', 3);
 const peer = model('codex', 'peer-model', 2);
 const windows = remaining => [
   { kind: '5h', remainingPercent: remaining, resetsAt: NOW + 3600000 },
@@ -33,32 +33,32 @@ test('an admissible approved seat outside the pool is kept, assessed by admissio
   // Unknown quota everywhere: per-task distribution (a separate, designed rotation among admitted peers) does not engage.
   const route = resolveProjectRoute(base({ providerCapacity: {} }));
   assert.equal(route.decision, 'ROUTED');
-  assert.equal(route.model.modelId, 'seat-model');
+  assert.equal(route.model.modelId, 'claude-sonnet-1-5');
   assert.equal(route.assignmentSource, 'recommended');
-  assert.ok(route.admission.candidates.some(row => row.modelId === 'seat-model' && row.admitted), 'admission assessed the approved seat');
+  assert.ok(route.admission.candidates.some(row => row.modelId === 'claude-sonnet-1-5' && row.admitted), 'admission assessed the approved seat');
   assert.match(route.why, /per the approved project team/);
   assert.equal(route.reapprovalRequired, undefined);
 });
 
 test('a non-admissible approved seat is never replaced: the route blocks, requires reapproval and only recommends', () => {
-  const route = resolveProjectRoute(base({ modelEntitlement: { claude: { 'seat-model': { status: 'denied', reason: 'plan lacks this model' }, 'better-model': { status: 'allowed' } } } }));
+  const route = resolveProjectRoute(base({ modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'denied', reason: 'plan lacks this model' }, 'claude-opus-1-6': { status: 'allowed' } } } }));
   assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(route.model, null);
   assert.equal(route.provider, null);
   assert.equal(route.assignmentSource, null);
   assert.equal(route.reapprovalRequired, true);
-  assert.equal(route.approvedModel.modelId, 'seat-model');
+  assert.equal(route.approvedModel.modelId, 'claude-sonnet-1-5');
   assert.equal(route.blockedReason, 'not_entitled');
   assert.equal(route.suggestedAlternative, null, 'suggestedAlternative is executable in the cockpit: a recommendation must not use it');
   assert.ok(route.recommendation, 'the best admitted alternative is reported');
   assert.equal(route.recommendation.applied, false);
-  assert.notEqual(route.recommendation.model.modelId, 'seat-model');
+  assert.notEqual(route.recommendation.model.modelId, 'claude-sonnet-1-5');
   assert.match(route.why, /reapprov/i);
   assert.match(route.why, /not substituted|no substitute|not applied/i);
 });
 
 test('a recommendation is never presented as part of the approved team', () => {
-  const route = resolveProjectRoute(base({ modelEntitlement: { claude: { 'seat-model': { status: 'denied' }, 'better-model': { status: 'allowed' } } } }));
+  const route = resolveProjectRoute(base({ modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'denied' }, 'claude-opus-1-6': { status: 'allowed' } } } }));
   const sentences = route.why.split(/(?<=\.)\s+/).filter(sentence => sentence.includes(route.recommendation.model.modelId) && /per the approved project team/.test(sentence));
   assert.deepEqual(sentences, []);
 });
@@ -69,19 +69,19 @@ test('a seat that admission cannot fund NOW keeps the designed quota reroute, la
   const route = resolveProjectRoute(args);
   assert.equal(route.decision, 'ROUTED');
   assert.equal(route.assignmentSource, 'admission');
-  assert.notEqual(route.model.modelId, 'seat-model');
+  assert.notEqual(route.model.modelId, 'claude-sonnet-1-5');
   assert.equal(route.reapprovalRequired, undefined);
   assert.doesNotMatch(route.why, /per the approved project team/);
-  assert.match(route.why, new RegExp(`${route.model.modelId} replaces the approved seat-model`));
-  assert.equal(route.admission.candidates.find(row => row.modelId === 'seat-model').admitted, false);
+  assert.match(route.why, new RegExp(`${route.model.modelId} replaces the approved claude-sonnet-1-5`));
+  assert.equal(route.admission.candidates.find(row => row.modelId === 'claude-sonnet-1-5').admitted, false);
 });
 
 test('at admission only a lasting entitlement loss, a qualified-set loss or a non-automatic seat blocks; a temporary cause does not', () => {
   // resolveRoute applies the tier-band, independent-review and builder-provider filters to `model` BEFORE admission, so by the
   // time admission runs, outside_band, provider_unity_veto and independence_* can no longer be the reason the seat is
   // missing from the admitted pool: those substitutions happen earlier and are not blocked by this change (see docs).
-  const entitled = { claude: { 'better-model': { status: 'allowed' } } };
-  const lasting = resolveProjectRoute(base({ modelEntitlement: { claude: { ...entitled.claude, 'seat-model': { status: 'denied' } } } }));
+  const entitled = { claude: { 'claude-opus-1-6': { status: 'allowed' } } };
+  const lasting = resolveProjectRoute(base({ modelEntitlement: { claude: { ...entitled.claude, 'claude-sonnet-1-5': { status: 'denied' } } } }));
   assert.equal(lasting.blockedReason, 'not_entitled');
   const temporary = resolveProjectRoute(base({ eligibility: { claude: { ok: false, cause: 'quota_exhausted', reason: 'week limit' }, codex: { ok: true } } }));
   assert.equal(temporary.reapprovalRequired, undefined);
@@ -89,7 +89,7 @@ test('at admission only a lasting entitlement loss, a qualified-set loss or a no
   assert.equal(temporary.provider, 'codex');
 });
 
-const seatEntitlement = seatEntry => ({ claude: { 'seat-model': seatEntry, 'better-model': { status: 'allowed' } } });
+const seatEntitlement = seatEntry => ({ claude: { 'claude-sonnet-1-5': seatEntry, 'claude-opus-1-6': { status: 'allowed' } } });
 
 test('a temporary 429 limit on the approved seat is a temporary cause: designed per-task reroute, no reapproval, honest text', () => {
   // Shape produced by claude-model-entitlement.js for a 429 without a denial text (status unverified + limit temporary).
@@ -102,9 +102,9 @@ test('a temporary 429 limit on the approved seat is a temporary cause: designed 
     assert.equal(route.reapprovalRequired, undefined);
     assert.equal(route.blockedReason, undefined);
     assert.equal(route.assignmentSource, 'admission');
-    assert.notEqual(route.model.modelId, 'seat-model', 'the seat itself is never routed while limited');
+    assert.notEqual(route.model.modelId, 'claude-sonnet-1-5', 'the seat itself is never routed while limited');
     assert.doesNotMatch(route.why, /per the approved project team/);
-    assert.match(route.why, new RegExp(`${route.model.modelId} replaces the approved seat-model`));
+    assert.match(route.why, new RegExp(`${route.model.modelId} replaces the approved claude-sonnet-1-5`));
   }
 });
 
@@ -122,7 +122,7 @@ test('a stale or never-verified entitlement is not a lasting loss: no reapproval
   assert.ok(stale.why.endsWith('Run kairo team verify-access --refresh to re-probe.'), stale.why);
   assert.equal(stale.eligibility.executionEligible.reasons[0].code, 'entitlement_unverified');
   // No entitlement entry at all for a Claude seat is "no access evidence": the same remedy.
-  const none = resolveRaw(base({ modelEntitlement: { claude: { 'better-model': { status: 'allowed' } } } }));
+  const none = resolveRaw(base({ modelEntitlement: { claude: { 'claude-opus-1-6': { status: 'allowed' } } } }));
   assert.equal(none.blockedReason, 'entitlement_unverified');
   assert.equal(none.reapprovalRequired, undefined);
   assert.ok(none.why.endsWith('Run kairo team verify-access --refresh to re-probe.'), none.why);
@@ -143,7 +143,7 @@ test('availability fallback text names the replaced approved model and never cla
   assert.equal(noFallback.decision, 'ROUTED');
   assert.equal(noFallback.assignmentSource, 'availability-fallback');
   assert.doesNotMatch(noFallback.why, /uses its fallback/);
-  assert.match(noFallback.why, /seat-model is temporarily unavailable \(no cli\)/);
+  assert.match(noFallback.why, /claude-sonnet-1-5 is temporarily unavailable \(no cli\)/);
   assert.match(noFallback.why, /no persisted fallback/i);
   assert.match(noFallback.why, new RegExp(`${noFallback.model.modelId}`));
   // A persisted fallback that is the one used keeps the historical wording.
@@ -166,7 +166,7 @@ test('without samples admission is off: the designed tier-band yield to the pool
   assert.equal(route.decision, 'ROUTED');
   assert.equal(route.admission, undefined);
   assert.equal(route.assignmentSource, 'tier-band');
-  assert.notEqual(route.model.modelId, 'seat-model');
+  assert.notEqual(route.model.modelId, 'claude-sonnet-1-5');
   assert.doesNotMatch(route.why, /per the approved project team/);
-  assert.match(route.why, /replaces the approved seat-model/);
+  assert.match(route.why, /replaces the approved claude-sonnet-1-5/);
 });

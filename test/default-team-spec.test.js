@@ -43,7 +43,7 @@ test("S26 today: direct buildAiTeam has six baseline roles, but no Builder and n
   assert.deepEqual(built.map(entry => [entry.role, entry.primary?.modelId ?? null]), [
     // L126: the hard cap of two roles per model gives each cheap model two seats; the sixth seat goes to the next model with room.
     ["Explorer", "cheap"], ["Reviewer", "cheap-b"], ["Technical Lead", "cheap"],
-    ["Quality Lead", "cheap-b"], ["Frontier Authority", null], ["Delivery Coordinator", "costly"]
+    ["Quality Lead", "cheap-b"], ["Frontier Authority", null], ["Delivery Coordinator", "claude-haiku-6-1"]
   ]);
   assert.equal(built.some(entry => /orchestrator/i.test(entry.role)), false);
 });
@@ -62,10 +62,10 @@ test("S26 today: a shipped fallback table exists, but measured synthetic identit
 });
 
 test("S26 today: reusable selection filters other providers and below-floor aptitude and separates Builder/Reviewer", () => {
-  const rows = [...fairRows(), fairRow("cursor", "outsider", 53, .001), fairRow("claude", "weak", 10, .001)];
+  const rows = [...fairRows(), fairRow("cursor", "outsider", 53, .001), fairRow("claude", "claude-haiku-6-4", 10, .001)];
   const built = team(rows, quota(20, 90));
   assert.ok(built.every(entry => entry.seat && ["codex", "claude"].includes(entry.seat.adapterId)));
-  assert.ok(built.every(entry => !["outsider", "weak"].includes(entry.seat.modelId)));
+  assert.ok(built.every(entry => !["outsider", "claude-haiku-6-4"].includes(entry.seat.modelId)));
   assert.notEqual(built.find(entry => entry.role === "Builder").seat.adapterId,
     built.find(entry => entry.role === "Reviewer").seat.adapterId);
 });
@@ -92,18 +92,19 @@ test("S26 desired (1): a run without Git or project analysis produces a default 
 // ordered quota/efficiency comparison and composition constraints stay those of the shared selector (case 3-4 above) and are not re-asserted.
 test("S26 desired (2): the no-project entry applies the shared method: verified access and aptitude first, no fixed table", () => {
   const auto = (row, extra = {}) => ({ ...row, accessMode: "automatic", codingIndex: row.intelligenceIndex + 30, ...extra });
-  const rows = [...fairRows(), fairRow("cursor", "outsider", 53, .001), fairRow("claude", "weak", 10, .001), fairRow("claude", "unverified", 60, .001)].map(row => auto(row));
-  const entitlement = { claude: Object.fromEntries(rows.filter(row => row.adapterId === "claude" && row.modelId !== "unverified").map(row => [row.modelId, { status: "allowed", reason: null }])) };
+  const rows = [...fairRows(), fairRow("cursor", "outsider", 53, .001), fairRow("claude", "claude-haiku-6-4", 10, .001), fairRow("claude", "claude-haiku-6-5", 60, .001)].map(row => auto(row));
+  const entitlement = { claude: Object.fromEntries(rows.filter(row => row.adapterId === "claude" && row.modelId !== "claude-haiku-6-5").map(row => [row.modelId, { status: "allowed", reason: null }])) };
   const inputs = { strategy: null, models: rows, eligibility: { codex: { ok: true }, claude: { ok: true }, cursor: { ok: true } }, modelEntitlement: entitlement,
     providerCapacity: quota(80, 80), teamProviders: ["codex", "claude"] };
   const seats = (overrides = inputs) => resolveProjectRoute({ role: "Builder", ...overrides }).bootstrap.team;
   const team = seats();
   assert.deepEqual(team.map(seat => seat.role).sort(), ["Builder", "Reviewer", "Test Repro Runner"]);
-  assert.ok(team.every(seat => ["codex", "claude"].includes(seat.provider) && !["outsider", "unverified"].includes(seat.modelId)));
+  assert.ok(team.every(seat => ["codex", "claude"].includes(seat.provider) && !["outsider", "claude-haiku-6-5"].includes(seat.modelId)));
   // The Test Runner is a light role: the shared selector gives it its own lower aptitude band, so only Builder and Reviewer assert the floor here.
-  assert.ok(team.filter(seat => seat.role !== "Test Repro Runner").every(seat => seat.modelId !== "weak"));
+  assert.ok(team.filter(seat => seat.role !== "Test Repro Runner").every(seat => seat.modelId !== "claude-haiku-6-4"));
   assert.notEqual(team.find(seat => seat.role === "Builder").provider, team.find(seat => seat.role === "Reviewer").provider);
-  const renamed = rows.map(row => ({ ...row, modelId: `different-${row.modelId}` }));
+  // Claude rows keep a recognized line under the new name (billing slice 1 blocks an unrecognized Claude line); every name still changes.
+  const renamed = rows.map(row => ({ ...row, modelId: row.adapterId === "claude" ? row.modelId.replace("-6-", "-7-") : `different-${row.modelId}` }));
   const renamedEntitlement = { claude: Object.fromEntries(renamed.filter(row => row.adapterId === "claude").map(row => [row.modelId, { status: "allowed", reason: null }])) };
   assert.equal(seats({ ...inputs, models: renamed, modelEntitlement: renamedEntitlement }).length, team.length);
 });

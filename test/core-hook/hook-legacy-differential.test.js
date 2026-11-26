@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { matrixWorld, BUILDER_TEAM, ACTIVE, WORKTREE, scratch } from './helpers.js';
+import { matrixWorld, BUILDER_TEAM, ACTIVE, WORKTREE, scratch, coreEnv } from './helpers.js';
 import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
 import { drive, agentEvent, reviewPrompt, negotiated, normalized, routeArgvs } from './live/support.js';
 
@@ -62,31 +62,41 @@ for (const [name, team, contract, exhaust] of CASES) test(`legacy differential, 
   const { oldRegister } = await extract();
   const build = async label => { const w = await side(label, team, contract === 'rm' ? undefined : contract, exhaust); if (contract === 'rm') rmSync(w.contractPath, { force: true }); return w; };
   const wOld = await build('diff-old-hook'), wNew = await build('diff-new-hook');
-  const before = drive(wOld, { registerTs: oldRegister, options: {}, events: EVENTS() });
-  const after = drive(wNew, { events: EVENTS() });
+  // Billing (L11): a model-less launch inherits the parent model, which the current core reads from the exact parent message. The old
+  // hook cannot hand the core that parent, so both sides run with the same included CLAUDE_CODE_SUBAGENT_MODEL (a precedence source that
+  // stands before the parent model): billing admits the same launches on both sides and the differential compares routing only.
+  const subagentEnv = w => ({ coreEnv: coreEnv(w.dirs, { CLAUDE_CODE_SUBAGENT_MODEL: 'claude-sonnet-5-5' }) });
+  const before = drive(wOld, { registerTs: oldRegister, options: {}, events: EVENTS(), ...subagentEnv(wOld) });
+  const after = drive(wNew, { events: EVENTS(), ...subagentEnv(wNew) });
   assert.ok(negotiated(after).length >= 1 && negotiated(before).length === 0, 'the new hook negotiated, the old one never did');
   assert.ok(before.launches.length >= 4, 'the comparison covers real launches');
   assert.deepEqual(view(wNew, after), { ...view(wOld, before), routes: view(wNew, after).routes }, 'the effective launches and denials are identical');
   assert.deepEqual(view(wNew, after, true).routes, view(wOld, before).routes, 'the legacy route reads (argv) are identical, one per launch that makes one');
 });
 
-test('legacy differential, older core (62a9dd6f8): negotiation is rejected as an unknown option and the launches equal the old hook\'s', { skip }, async () => {
+test('legacy differential, older core (62a9dd6f8): negotiation is rejected as an unknown option and every launch is an availability denial (L12)', { skip }, async () => {
   const { oldRegister, oldBin } = await extract();
   const build = label => side(label, BUILDER_TEAM, ENABLED_NO_RECORD, false);
   const wOld = await build('diff-oldcore-old-hook'), wNew = await build('diff-oldcore-new-hook');
   const before = drive(wOld, { registerTs: oldRegister, options: {}, kairoBin: oldBin, events: EVENTS() });
   const after = drive(wNew, { kairoBin: oldBin, events: EVENTS() });
   assert.ok(negotiated(after).length >= 1);
-  assert.deepEqual(view(wNew, after).launches, view(wOld, before).launches, 'the effective launches are identical to the old hook against the older core');
-  assert.deepEqual(view(wNew, after).denied, view(wOld, before).denied);
-  assert.deepEqual(view(wNew, after, true).routes, view(wOld, before).routes);
+  // Owner decision L12 changed this expectation: the new hook used to launch what the old hook launched against the older core (the
+  // core's unusable check-agent answer failed open). The older core cannot parse the parent flags the hook passes for billing, so it
+  // gives no usable verdict, and "Respuesta inválida del core: Bloquear" / "No permitir reintentos que omitan las validaciones" deny
+  // every Agent launch with an incompatible-core diagnostic. The old hook against the older core is unchanged.
+  assert.ok(before.launches.length >= 4, 'the old hook still launches against the older core');
+  assert.deepEqual(after.launches, [], 'nothing reaches the host through the new hook');
+  for (const outcome of after.outcomes) assert.match(outcome.denied ?? '', /^Kairo is unavailable, so this Agent launch was blocked \(not a billing decision\): kairo team check-agent does not support the option --session-id: the installed Kairo core is older than this kairo-router plugin\..*Fix: update the Kairo core/);
 });
 
-test('older core with a task-marked reviewer and an enabled file (S5): the launch is the legacy launch, not a denial', { skip }, async () => {
+test('older core with a task-marked reviewer and an enabled file (S5): the launch is an availability denial (L12), never an unverified launch', { skip }, async () => {
   const { oldBin } = await extract();
   const w = await side('diff-oldcore-s5', undefined, ENABLED_NO_RECORD, false);
   const event = agentEvent('review-risk', { prompt: reviewPrompt() });
   const out = drive(w, { kairoBin: oldBin, events: [event] });
-  assert.deepEqual(out.launches, [event]);
-  assert.equal(out.outcomes[0].denied, null);
+  // L12 changed this expectation: the launch used to be the legacy launch through the check's fail-open path. The older core cannot parse
+  // the parent flags, so the launch is now an availability denial (incompatible core), never a launch with an unverified model.
+  assert.deepEqual(out.launches, []);
+  assert.match(out.outcomes[0].denied ?? '', /^Kairo is unavailable, so this Agent launch was blocked \(not a billing decision\): kairo team check-agent does not support the option --session-id/);
 });

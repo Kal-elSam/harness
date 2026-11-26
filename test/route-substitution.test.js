@@ -113,7 +113,7 @@ test('independent review: a Reviewer already outside the Builder provider keeps 
 
 // ---- admission-off pool yield (tier-band), admission fallbacks and quota ----
 const evidence = { codingIndex: 80, gpqa: 0.8, hle: 0.8 };
-const seat = model('claude', 'seat-model', 1, 50, evidence), better = model('claude', 'better-model', 1, 50, { ...evidence, utility: 3 }), peer = model('codex', 'peer-model', 1, 50, { ...evidence, utility: 2 });
+const seat = model('claude', 'claude-sonnet-1-5', 1, 50, evidence), better = model('claude', 'claude-opus-1-6', 1, 50, { ...evidence, utility: 3 }), peer = model('codex', 'peer-model', 1, 50, { ...evidence, utility: 2 });
 const windows = remaining => [{ kind: '5h', remainingPercent: remaining, resetsAt: NOW + 3600000 }, { kind: 'weekly', remainingPercent: 80, resetsAt: NOW + 5 * 86400000 }];
 const base = (over = {}) => ({
   role: 'Builder', strategy: strategyOf([['Builder', seat]]), pool: [better, peer], models: [seat, better, peer], ledger: [], now: NOW,
@@ -125,7 +125,7 @@ const base = (over = {}) => ({
 test('an approved model that stays in use carries no substitution and says approved_composition', () => {
   const route = resolveProjectRoute(base({ pool: [seat, better], providerCapacity: {} }));
   assert.equal(route.decision, 'ROUTED');
-  assert.equal(route.model.modelId, 'seat-model');
+  assert.equal(route.model.modelId, 'claude-sonnet-1-5');
   assert.equal(route.substitution, undefined);
   assert.equal(route.decisionClass, 'approved_composition');
 });
@@ -138,7 +138,7 @@ test('tier-band: the approved model outside the supplied band yields to a pool m
   assert.equal(sub.enablingPolicy.id, 'tier-band-efficiency');
   assert.equal(sub.decisionClass, undefined);
   assert.equal(route.decisionClass, 'task_dynamic_selection');
-  assert.equal(sub.approvedModel.modelId, 'seat-model');
+  assert.equal(sub.approvedModel.modelId, 'claude-sonnet-1-5');
   assert.equal(sub.selectedModel.modelId, route.model.modelId);
   const band = sub.evidence.find(row => row.kind === 'price_band');
   assert.ok(band && 'approved' in band && 'selected' in band, 'the price band of both models is recorded');
@@ -148,8 +148,8 @@ test('tier-band: the approved model outside the supplied band yields to a pool m
 });
 
 test('tier-band: a pool member that is not entitled never replaces the approved model', () => {
-  const route = resolveProjectRoute(base({ pool: [better], modelEntitlement: { claude: { 'better-model': { status: 'denied' }, 'seat-model': { status: 'allowed' } } } }));
-  assert.equal(route.model.modelId, 'seat-model');
+  const route = resolveProjectRoute(base({ pool: [better], modelEntitlement: { claude: { 'claude-opus-1-6': { status: 'denied' }, 'claude-sonnet-1-5': { status: 'allowed' } } } }));
+  assert.equal(route.model.modelId, 'claude-sonnet-1-5');
   assert.equal(route.substitution, undefined);
   assert.equal(route.decisionClass, 'approved_composition');
 });
@@ -160,14 +160,14 @@ test('availability fallback records the unavailable approved model, the cause an
   const sub = route.substitution;
   assert.equal(sub.cause, 'availability_fallback');
   assert.equal(sub.enablingPolicy.id, 'availability-fallback');
-  assert.equal(key(sub.approvedModel), 'claude/seat-model');
+  assert.equal(key(sub.approvedModel), 'claude/claude-sonnet-1-5');
   assert.equal(key(sub.selectedModel), `${route.provider}/${route.model.modelId}`);
   assert.ok(sub.evidence.some(row => row.kind === 'approved_unavailable' && /no cli/.test(row.detail)));
   assert.equal(route.decisionClass, 'task_dynamic_selection');
 });
 
 test('availability fallback after a temporary entitlement limit carries the retry hint', () => {
-  const route = resolveProjectRoute(base({ pool: undefined, modelEntitlement: { claude: { 'seat-model': { status: 'unverified', limit: 'temporary', retryAfterMs: 60000, reason: 'rate limited' }, 'better-model': { status: 'allowed' } } } }));
+  const route = resolveProjectRoute(base({ pool: undefined, modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'unverified', limit: 'temporary', retryAfterMs: 60000, reason: 'rate limited' }, 'claude-opus-1-6': { status: 'allowed' } } } }));
   assert.equal(route.assignmentSource, 'availability-fallback');
   assert.equal(route.substitution.cause, 'availability_fallback');
   assert.equal(route.substitution.scope.retryAfterMs, 60000);
@@ -180,7 +180,7 @@ test('quota reroute records the pressured approved provider and the observed win
   const sub = route.substitution;
   assert.equal(sub.cause, 'quota_reroute');
   assert.equal(sub.enablingPolicy.id, 'quota-reroute');
-  assert.equal(key(sub.approvedModel), 'claude/seat-model');
+  assert.equal(key(sub.approvedModel), 'claude/claude-sonnet-1-5');
   const quota = sub.evidence.find(row => row.kind === 'quota_windows');
   assert.ok(quota.providers.claude.quotaWindows.length > 0);
 });
@@ -195,12 +195,12 @@ test('a temporary admission reroute is recorded as a per-task quota substitution
   assert.equal(route.substitution.reasonCode, 'quota_exhausted');
   assert.equal(route.decisionClass, 'task_dynamic_selection');
   assert.equal(route.reapprovalRequired, undefined);
-  assert.match(route.why, /replaces the approved seat-model for this task/);
+  assert.match(route.why, /replaces the approved claude-sonnet-1-5 for this task/);
 });
 
 test('a lasting loss of the approved model is a structural change that requires reapproval and substitutes nothing', () => {
   const route = resolveProjectRoute(admissionBase({ providerCapacity: {}, samples: [{ provider: 'claude', window: '5h', timestamp: NOW - 1000, remainingPercent: 60, resetsAt: NOW + 3600000 }],
-    modelEntitlement: { claude: { 'seat-model': { status: 'denied', reason: 'plan lacks this model' }, 'better-model': { status: 'allowed' } } } }));
+    modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'denied', reason: 'plan lacks this model' }, 'claude-opus-1-6': { status: 'allowed' } } } }));
   assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(route.reapprovalRequired, true);
   assert.equal(route.decisionClass, 'structural_change_requires_reapproval');
@@ -272,9 +272,9 @@ const assertQuality = (sub, expected) => {
 };
 
 test('quality: a pool member the router never scored is caller_pool_qualified with met null, never a claimed pass', () => {
-  const weak = model('claude', 'weak-model', 1, 1, { codingIndex: 1, gpqa: 0.01, hle: 0.01 });
+  const weak = model('claude', 'claude-haiku-1-7', 1, 1, { codingIndex: 1, gpqa: 0.01, hle: 0.01 });
   const route = resolveProjectRoute(base({ pool: [weak], models: [seat, weak], providerCapacity: {} }));
-  assert.equal(route.model.modelId, 'weak-model');
+  assert.equal(route.model.modelId, 'claude-haiku-1-7');
   assert.equal(route.assignmentSource, 'tier-band');
   assertQuality(route.substitution, { basis: 'caller_pool_qualified', met: null });
 });
@@ -421,43 +421,43 @@ const phasePlan = (ideal, planned) => ({ idealTeam: [{ role: 'Builder', model: i
 test('a phase route that differs from the approved seat records a quota_phase substitution', () => {
   const route = resolveProjectRoute(base({ pool: [seat, better], strategy: strategyOf([['Builder', seat]], { phasePlan: phasePlan(seat, better) }) }));
   assert.equal(route.assignmentSource, 'phase');
-  assert.equal(route.model.modelId, 'better-model');
+  assert.equal(route.model.modelId, 'claude-opus-1-6');
   assert.equal(route.decisionClass, 'task_dynamic_selection');
   const sub = route.substitution;
   assert.equal(sub.cause, 'quota_phase');
   assert.equal(sub.reasonCode, 'quota_phase');
   assert.equal(sub.enablingPolicy.id, 'quota-phase-plan');
   assert.deepEqual(sub.scope, { kind: 'this_task', persisted: false });
-  assert.deepEqual([key(sub.approvedModel), key(sub.selectedModel)], ['claude/seat-model', 'claude/better-model']);
+  assert.deepEqual([key(sub.approvedModel), key(sub.selectedModel)], ['claude/claude-sonnet-1-5', 'claude/claude-opus-1-6']);
   assertQuality(sub);
 });
 
 test('a phase route equal to the approved seat stays approved_composition without a record', () => {
   const route = resolveProjectRoute(base({ pool: [seat, better], strategy: strategyOf([['Builder', seat]], { phasePlan: phasePlan(better, seat) }) }));
   assert.equal(route.assignmentSource, 'phase');
-  assert.equal(route.model.modelId, 'seat-model');
+  assert.equal(route.model.modelId, 'claude-sonnet-1-5');
   assert.equal(route.decisionClass, 'approved_composition');
   assert.equal(route.substitution, undefined);
 });
 
 test('a manual pick that differs from the approved model records a manual_pick substitution for this task', () => {
-  const route = resolveProjectRoute(base({ pool: [seat, better], manualPick: { adapterId: 'claude', model: 'better-model' } }));
+  const route = resolveProjectRoute(base({ pool: [seat, better], manualPick: { adapterId: 'claude', model: 'claude-opus-1-6' } }));
   assert.equal(route.assignmentSource, 'manual');
-  assert.equal(route.model.modelId, 'better-model');
+  assert.equal(route.model.modelId, 'claude-opus-1-6');
   assert.equal(route.decisionClass, 'task_dynamic_selection');
   const sub = route.substitution;
   assert.equal(sub.cause, 'manual_pick');
   assert.equal(sub.reasonCode, 'manual_pick');
   assert.equal(sub.enablingPolicy.id, 'manual-pick');
   assert.deepEqual(sub.scope, { kind: 'this_task', persisted: false });
-  assert.deepEqual([key(sub.approvedModel), key(sub.selectedModel)], ['claude/seat-model', 'claude/better-model']);
+  assert.deepEqual([key(sub.approvedModel), key(sub.selectedModel)], ['claude/claude-sonnet-1-5', 'claude/claude-opus-1-6']);
   assertQuality(sub);
 });
 
 test('a manual pick equal to the approved model is approved_composition without a record', () => {
-  const route = resolveProjectRoute(base({ pool: [seat, better], manualPick: { adapterId: 'claude', model: 'seat-model' } }));
+  const route = resolveProjectRoute(base({ pool: [seat, better], manualPick: { adapterId: 'claude', model: 'claude-sonnet-1-5' } }));
   assert.equal(route.assignmentSource, 'manual');
-  assert.equal(route.model.modelId, 'seat-model');
+  assert.equal(route.model.modelId, 'claude-sonnet-1-5');
   assert.equal(route.decisionClass, 'approved_composition');
   assert.equal(route.substitution, undefined);
 });

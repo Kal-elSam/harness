@@ -13,6 +13,7 @@ import { readGlobalState } from "../src/global/state.js";
 import { runHarnessSetup } from "../src/global/setup.js";
 import { runSetupWizard } from "../src/global/clack/setup-wizard.js";
 import { SDD_SKILL_IDS, resolveSddSkillPath } from "../src/global/integrations/sdd-destinations.js";
+import { fakeRegistryEnv } from "./helpers/fake-registry.js";
 
 // Finding 8: install and setup run without a component selection must keep the selection saved by an existing
 // install; the catalog defaults apply only when there is no saved state. Everything runs through the real CLI against
@@ -36,9 +37,10 @@ function newHome() {
   return homeDir;
 }
 
+// The latest-version query of `upgrade` is answered by the fake registry (test/helpers/fake-registry.js), never the network.
 function kairo(args, homeDir) {
   const run = spawnSync(process.execPath, [harnessBin, ...args], {
-    cwd: packageRoot, encoding: "utf8", env: { ...process.env, HOME: homeDir, HARNESS_HOME: homeDir }
+    cwd: packageRoot, encoding: "utf8", env: { ...process.env, HOME: homeDir, HARNESS_HOME: homeDir, ...fakeRegistryEnv() }
   });
   return { stdout: run.stdout, stderr: run.stderr, exitCode: run.status };
 }

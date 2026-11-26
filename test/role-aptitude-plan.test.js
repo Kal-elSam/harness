@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import { buildAptitudePlan, DEFAULT_APTITUDE_TOKENS_PER_CALL } from "../src/global/intelligence/role-aptitude-plan.js";
 
 const model = (adapterId, modelId, cost) => ({ adapterId, modelId, costPerTask: cost, priceInputPerMTok: 1, priceOutputPerMTok: 5 });
-const candidates = [model("claude", "strong", 10), model("codex", "cheap", 1), model("claude", "small", 2), model("codex", "near", 4), model("codex", "weak", 5)];
+const candidates = [model("claude", "claude-sonnet-1-7", 10), model("codex", "cheap", 1), model("claude", "claude-haiku-1-8", 2), model("codex", "near", 4), model("codex", "weak", 5)];
 const probes = [{ role: "Builder", probeId: "one" }, { role: "Builder", probeId: "two" }];
-const capabilityByRole = { Builder: new Map([["codex::cheap", .6], ["claude::small", .59], ["codex::near", .61], ["codex::weak", .3], ["claude::strong", .9]]) };
+const capabilityByRole = { Builder: new Map([["codex::cheap", .6], ["claude::claude-haiku-1-8", .59], ["codex::near", .61], ["codex::weak", .3], ["claude::claude-sonnet-1-7", .9]]) };
 const args = { probes, candidates, capabilityByRole };
 
 test("team provider allowlist excludes other providers from candidates, stages and totals", () => {
@@ -30,11 +30,11 @@ test("team provider allowlist excludes other providers from candidates, stages a
 
 test("cheap-first per-provider stage 1; stage 2 only competitive or strongest fallback", () => {
   const plan = buildAptitudePlan(args);
-  assert.deepEqual(plan.roles[0].stage1.map(m => m.modelId), ["cheap", "small"]);
-  assert.deepEqual(plan.roles[0].stage2.map(e => [e.model.modelId, e.reason]), [["near", "within-near-equivalence-band"], ["strong", "fallback-if-stage1-fails"]]);
+  assert.deepEqual(plan.roles[0].stage1.map(m => m.modelId), ["cheap", "claude-haiku-1-8"]);
+  assert.deepEqual(plan.roles[0].stage2.map(e => [e.model.modelId, e.reason]), [["near", "within-near-equivalence-band"], ["claude-sonnet-1-7", "fallback-if-stage1-fails"]]);
   assert.match(plan.stage2Policy, /new authorization/);
   const paced = buildAptitudePlan({ ...args, providerCapacity: { codex: { quotaRemainingPercent: 10, quotaPaceFactor: .1 } } });
-  assert.equal(paced.roles[0].stage1[0].modelId, "small");
+  assert.equal(paced.roles[0].stage1[0].modelId, "claude-haiku-1-8");
 });
 
 test("measured role costs and tokens, conservative AA estimates and totals", () => {
@@ -44,8 +44,8 @@ test("measured role costs and tokens, conservative AA estimates and totals", () 
   assert.equal(plan.roles[0].estimate["codex::cheap"].tokenSource, "measured");
   assert.equal(plan.roles[0].estimate["codex::cheap"].tokens, 2000);
   assert.equal(plan.roles[0].estimate["codex::cheap"].usd, .01);
-  assert.equal(plan.roles[0].estimate["claude::small"].tokenSource, "default");
-  assert.equal(plan.roles[0].estimate["claude::small"].tokens, 2 * DEFAULT_APTITUDE_TOKENS_PER_CALL);
+  assert.equal(plan.roles[0].estimate["claude::claude-haiku-1-8"].tokenSource, "default");
+  assert.equal(plan.roles[0].estimate["claude::claude-haiku-1-8"].tokens, 2 * DEFAULT_APTITUDE_TOKENS_PER_CALL);
   assert.match(plan.roles[0].estimate["codex::cheap"].priceAssumption, /output/);
   assert.equal(plan.totals.calls, 8);
   assert.equal(plan.totals.tokens, estimates.reduce((n, e) => n + e.tokens, 0));
@@ -100,12 +100,12 @@ test("read-only roles are derived from probes without editable paths", async () 
 
 test("generation policy: a pending successor of a held lineage lists the evidence it needs, planning only, and an owner-consent family is never listed", () => {
   const lineage = (modelId, lineageKey, generation, extra = {}) => ({ ...model("claude", modelId, 2), lineageKey, generation, ...extra });
-  const input = { probes: [{ role: "Builder", probeId: "one" }], candidates: [lineage("opus-4-6", "claude-opus", 4.6), lineage("opus-5-5", "claude-opus", 5.5),
-    lineage("fable-5-1", "claude-fable", 5.1), lineage("fable-5-2", "claude-fable", 5.2, { probePolicy: "owner_consent" }), lineage("haiku-4-5", "claude-haiku", 4.5)] };
+  const input = { probes: [{ role: "Builder", probeId: "one" }], candidates: [lineage("claude-opus-4-6", "claude-opus", 4.6), lineage("claude-opus-5-5", "claude-opus", 5.5),
+    lineage("claude-fable-5-1", "claude-fable", 5.1), lineage("claude-fable-5-2", "claude-fable", 5.2, { probePolicy: "owner_consent" }), lineage("claude-haiku-4-5", "claude-haiku", 4.5)] };
   const plan = buildAptitudePlan(input);
   const [role] = plan.roles;
-  assert.deepEqual(role.upgrades.map(item => item.key), ["claude::opus-5-5"], "the owner-consent successor and lineages without a newer row are not listed");
-  assert.deepEqual(role.upgrades[0].predecessors, ["claude::opus-4-6"]);
+  assert.deepEqual(role.upgrades.map(item => item.key), ["claude::claude-opus-5-5"], "the owner-consent successor and lineages without a newer row are not listed");
+  assert.deepEqual(role.upgrades[0].predecessors, ["claude::claude-opus-4-6"]);
   assert.equal(role.upgrades[0].state, "PENDING_QUALIFICATION");
   assert.deepEqual(role.upgrades[0].missingProbes, ["one"]);
   assert.equal(role.upgrades[0].planningOnly, true);

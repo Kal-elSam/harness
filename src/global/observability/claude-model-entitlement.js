@@ -148,6 +148,16 @@ export async function probeClaudeModelEntitlement({
     return unverifiedResult(modelId ?? "", "modelId is required", "skipped");
   }
 
+  // Billing boundary (slice 1): a probe is a real inference, so a model that billing does not admit is never spawned,
+  // whichever caller asked. The skipped result is not access evidence and is never persisted.
+  // Loaded lazily: billing-policy -> hint-policy -> model-candidate-catalog imports this module back.
+  const { billingGateFor } = await import("../intelligence/billing-policy.js");
+  const billing = billingGateFor({ adapterId: "claude", modelId });
+  if (billing) {
+    return unverifiedResult(modelId, billing.message, "skipped",
+      { reasonCode: billing.code, billing: { state: billing.state, reason: billing.reason, source: billing.source } });
+  }
+
   const exhausted = await confirmedExhaustionReason({ provider: "claude", cwd, env });
   if (exhausted) return unverifiedResult(modelId, `probe skipped: ${exhausted}`, "skipped");
 

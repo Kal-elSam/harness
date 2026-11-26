@@ -280,7 +280,7 @@ test("the strategy file is byte-identical after a cancelled (unconfirmed) and a 
       readClaudeEntitlementCache: async () => null, writeClaudeEntitlementCache: async () => {},
       readCursorAccessCache: async () => null, writeCursorAccessCache: async () => {},
       readCodexModels: async () => ({ status: "measured", models: [] }),
-      readClaudeModels: () => ({ status: "documented", models: [{ id: "claude-a", displayName: "Claude A" }] }),
+      readClaudeModels: () => ({ status: "documented", models: [{ id: "claude-haiku-4-1", displayName: "Claude A" }] }),
       readOpenCodeModels: async () => ({ status: "measured", models: [] }),
       readCursorModels: async () => ({ status: "measured", models: [{ id: "composer-2.5", displayName: "Composer 2.5" }] }),
       probeClaudeModelEntitlements: async (args) => { probes.claude += 1; return claudeProbe(args); },

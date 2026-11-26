@@ -21,6 +21,7 @@ import { resolveTeamProviders } from '../profile.js';
 import { createCapabilityRegistry } from '../intelligence/model-capability-registry.js';
 import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
 import { resolveProjectRoute, PROJECT_ROUTE_DECISION } from './project-router.js';
+import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 import { readBootstrapAuthors, bootstrapRouteArgs, findLocalProjectRoot, specificGitError } from './default-team-bootstrap.js';
 import { DEFAULT_ENTITLEMENT_TTL_MS } from '../observability/claude-entitlement-store.js';
 import { qualifiedRolePool, storedProjectDemand } from './project-strategy.js';
@@ -325,10 +326,16 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   if (stale) {
     if (provider) throw routeError('stale_forced_route', 'Refresh routing inputs before selecting a provider.');
     const compatible = hostAllowsProvider(host, entry.model.adapterId);
-    route = { decision: 'STALE', role, provider: compatible ? entry.model.adapterId : null, model: compatible ? entry.model : null,
+    // Billing is revalidated before the approved assignment can stand in for a route (correction batch L8): a model billing does not
+    // admit is never offered as a fallback, and no other model is chosen in its place.
+    const billing = catalogRowBillingGate(entry.model);
+    route = { decision: 'STALE', role, provider: compatible && !billing ? entry.model.adapterId : null, model: compatible && !billing ? entry.model : null,
       assignmentSource: entry.assignmentSource ?? null, strategyFingerprint: strategy.profileFingerprint ?? null,
-      blockedAssignment: null, suggestedAlternative: null,
-      why: 'Routing inputs are missing, stale, or from a different approval. Run kairo team route --refresh.' };
+      blockedAssignment: billing ? { provider: entry.model.adapterId, model: entry.model, assignmentSource: entry.assignmentSource ?? null,
+        billing: { code: billing.code, state: billing.state, reason: billing.reason, source: billing.source } } : null,
+      suggestedAlternative: null,
+      why: billing ? `Routing inputs are missing, stale, or from a different approval, and the approved model cannot stand in: ${billing.message} Run kairo team route --refresh.`
+        : 'Routing inputs are missing, stale, or from a different approval. Run kairo team route --refresh.' };
     if (excludedProviders.includes(route.provider)) route = waitForReview(strategy.profileFingerprint);
   } else {
     const records = snapshot ? snapshot.records : await (deps.listRunRecords ?? listRunRecords)(homeDir);

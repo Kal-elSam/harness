@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { ROLE_REGISTRY } from "./role-registry.js";
+import { catalogRowBillingGate } from "./billing-policy.js";
 
 /**
  * S6: the standard team. A role-keyed, versioned and dated set of ordered model preference lists, maintained by
@@ -101,7 +102,8 @@ export function standardCandidates(list, role, models) {
   if (!Array.isArray(entries) || !entries.length) return [];
   const available = new Map();
   for (const model of models ?? []) if (!available.has(keyOf(model))) available.set(keyOf(model), model);
-  return entries.map(entry => available.get(keyOf(entry))).filter(Boolean);
+  // Billing (slice 1) at read time: a listed model billing does not admit is skipped; the shipped list itself is unchanged.
+  return entries.map(entry => available.get(keyOf(entry))).filter(model => model && !catalogRowBillingGate(model));
 }
 
 /** True when the list names this role at all, whether or not the selection holds any of its models. */

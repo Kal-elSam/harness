@@ -1,6 +1,7 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { createHost, detectDirs, markdownAgent, markerText, quote, contextTools } from "./render.js";
+import { createHost, detectDirs, markdownAgent, markerText, quote, contextTools, nullRender } from "./render.js";
+import { catalogRowBillingGate } from "../intelligence/billing-policy.js";
 
 export const WRAPPER_COMMANDS = Object.freeze({ codex: ["codex"], opencode: ["opencode"], "opencode-go": ["opencode"], "opencode-zen": ["opencode"], cursor: ["cursor-agent"], gemini: ["gemini"] });
 
@@ -56,6 +57,11 @@ const host = createHost({
 
 const renderRoleFile = host.renderRoleFile;
 host.renderRoleFile = (role, pick) => {
+  // Billing (correction batch L8), defense in depth behind collectRolePicks: a Claude model the billing policy does not admit is never
+  // written into an agent file, never replaced by another model and never left out (an absent model inherits the host model).
+  if (String(pick?.adapterId ?? "").trim().toLowerCase() === "claude" && catalogRowBillingGate({ adapterId: "claude", modelId: pick.model })) {
+    return nullRender("billing-blocked");
+  }
   const rendered = renderRoleFile(role, pick);
   if (rendered.reason !== "needs-wrapper" || !Object.hasOwn(WRAPPER_COMMANDS, pick?.adapterId)) return rendered;
   return { ...rendered, wrapperAgent: `kairo-${pick.adapterId}`, wrapperPath: renderWrapperAgent(pick.adapterId).path };

@@ -49,12 +49,12 @@ async function runFake(t, { effective = "default", permissions = [], model = "cl
 }
 
 test("Claude permission-mode downgrade fails despite success result and exit zero", async (t) => {
-  const { state, launch } = await runFake(t, { model: "haiku-alias" });
+  const { state, launch } = await runFake(t, { model: "haiku" });
   assert.equal(state.state, RUN_STATES.FAILED);
   assert.match(state.error, /permission mode "default" instead of "auto"/);
   assert.match(state.error, /claude-haiku-4-5/);
   assert.match(state.error, /Sonnet or Opus/);
-  assert.deepEqual(launch.args, ["--model", "haiku-alias", "-p", "--output-format", "stream-json",
+  assert.deepEqual(launch.args, ["--model", "haiku", "-p", "--output-format", "stream-json",
     "--verbose", "--permission-mode", "auto", "--permission-prompts", "none", "Implement"]);
 });
 
@@ -91,7 +91,7 @@ test("matching read-only dontAsk preserves completion", async (t) => {
 });
 
 test("mismatch without init model names the launched model", async (t) => {
-  const { state } = await runFake(t, { initModel: null, model: "launch-model" });
+  const { state } = await runFake(t, { initModel: null, model: "claude-sonnet-1-3" });
   assert.equal(state.state, RUN_STATES.FAILED);
-  assert.match(state.error, /launch-model/);
+  assert.match(state.error, /claude-sonnet-1-3/);
 });

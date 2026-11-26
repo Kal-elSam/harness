@@ -7,6 +7,8 @@ import { HOST_IDS, getHost } from '../src/global/hosts/index.js';
 
 const role = { id: 'odd-worker', description: 'Implements one bounded unit.' };
 const pickFor = adapterId => ({ adapterId, model: 'm-1', source: 'route' });
+// Billing (L8): the Claude Code renderer never writes a Claude model the billing policy does not admit, so its worlds use an included line.
+const claudePick = () => ({ adapterId: 'claude', model: 'claude-sonnet-5-5', source: 'route' });
 
 test('registry lists the seven hosts', () => {
   assert.deepEqual([...HOST_IDS].sort(), ['claude-code', 'codex', 'cursor', 'gemini', 'kimi', 'opencode', 'pi']);
@@ -15,9 +17,9 @@ test('registry lists the seven hosts', () => {
 });
 
 test('claude-code renders .claude/agents/<id>.md', () => {
-  const out = getHost('claude-code').renderRoleFile(role, pickFor('claude'));
+  const out = getHost('claude-code').renderRoleFile(role, claudePick());
   assert.equal(out.path, '.claude/agents/odd-worker.md');
-  assert.match(out.content, /^---\nname: odd-worker\ndescription: .*\nmodel: m-1\n---\n/);
+  assert.match(out.content, /^---\nname: odd-worker\ndescription: .*\nmodel: claude-sonnet-5-5\n---\n/);
   assert.match(out.content, /<!-- kairo-role: v1 host=claude-code role=odd-worker -->/);
 });
 
@@ -69,7 +71,7 @@ test('non-native pick needs a wrapper', () => {
 });
 
 test('role ids become safe file names', () => {
-  const out = getHost('claude-code').renderRoleFile({ id: '../Data Wrangler', description: 'x' }, pickFor('claude'));
+  const out = getHost('claude-code').renderRoleFile({ id: '../Data Wrangler', description: 'x' }, claudePick());
   assert.equal(out.path, '.claude/agents/data-wrangler.md');
 });
 

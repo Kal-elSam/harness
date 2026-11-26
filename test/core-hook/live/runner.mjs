@@ -44,8 +44,11 @@ let routeCount = 0;
 // outlives it is killed and the answer is { timedOut: true } exactly as a real transport reports it, so a late reply can never be applied.
 // Calls are queued one at a time, as the synchronous transport serialized them, so the fire-and-forget writes do not contend for the core's locks.
 let queue = Promise.resolve();
+// check-agent is read-only (it takes no lock), so it runs at once instead of waiting behind queued fire-and-forget writes: since L12 the hook
+// denies a launch whose check-agent does not answer within its deadline, and time spent in this harness queue is not core time.
 function runKairo(argv, timeoutMs = 60000) {
-  const job = queue.then(() => new Promise(resolve => {
+  const start = argv[2] === 'check-agent' ? Promise.resolve() : queue;
+  const job = start.then(() => new Promise(resolve => {
     const started = performance.now();
     const child = spawn(process.execPath, [scenario.kairoBin, ...argv.slice(1)], { cwd: scenario.project, env: scenario.coreEnv });
     let stdout = '', stderr = '', timedOut = false;
@@ -58,7 +61,7 @@ function runKairo(argv, timeoutMs = 60000) {
       resolve(timedOut ? { exitCode: 0, stdout: '', stderr: '', timedOut: true } : { exitCode: code ?? 1, stdout, stderr, timedOut: false });
     });
   }));
-  queue = job.catch(() => undefined);
+  if (argv[2] !== 'check-agent') queue = job.catch(() => undefined);
   return job;
 }
 
@@ -98,6 +101,12 @@ const $ = {
     // Mode 'down': the core is genuinely unreachable for this subcommand. The real core is NOT run at all (a timeout fault runs it
     // first and only discards the answer, so the core's own side effects, such as the snapshot refresh, would still happen).
     const sub = argv[2] === 'admission' ? 'status' : argv[2];
+    // Mode 'missing': the kairo executable cannot be started at all (the transport rejects, as a spawn of a missing binary does).
+    if ((scenario.faults ?? []).some(f => f.mode === 'missing' && f.sub === sub)) throw Object.assign(new Error('spawn kairo ENOENT'), { code: 'ENOENT' });
+    // Mode 'old-core': an older core that does not know an option this hook passes rejects the call the way its parser does.
+    if ((scenario.faults ?? []).some(f => f.mode === 'old-core' && f.sub === sub && argv.includes(f.option))) {
+      return { exitCode: 1, stdout: '', stderr: `kairo.js: Unknown option "${(scenario.faults ?? []).find(f => f.mode === 'old-core' && f.sub === sub).option}".\n`, timedOut: false };
+    }
     if ((scenario.faults ?? []).some(f => f.mode === 'down' && f.sub === sub)) {
       if (sub === 'route' && argv.includes('--launch-protocol')) { routeCount++; routeCalls.push(''); }
       return { exitCode: 0, stdout: '', stderr: '', timedOut: true };
@@ -105,7 +114,9 @@ const $ = {
     const answer = await runKairo(argv, options?.timeoutMs);
     return faulty(argv, answer);
   }, spawn: async () => ({ [Symbol.asyncIterator]: async function* () {} }) },
-  session: { model: async () => undefined, usage: async () => undefined, append: async () => ({}) },
+  // The Claude session and its transcript (L11): the hook hands both, with the tool_use id of the call, to check-agent.
+  session: { model: async () => undefined, usage: async () => undefined, append: async () => ({}),
+    id: async () => scenario.sessionId, info: async () => ({ transcriptPath: scenario.transcriptPath ?? '' }) },
   ui: { toast: text => { toasts.push(text); }, open: async () => undefined, close: async () => undefined, panes: async () => [] },
   command: { register: async () => undefined },
 };
@@ -128,7 +139,9 @@ for (const [i, event] of scenario.events.entries()) {
   }
   let launched = 0;
   const result = await chain('tool.call', { tool: 'Agent' }, event, async e => {
-    launches.push(structuredClone(e));
+    // The host event carries the tool_use id; the recorded launch is the tool input, as the plugin tests record it.
+    const { tool_use_id, ...input } = e;
+    launches.push(structuredClone(input));
     const reply = scenario.results?.[launches.length - 1];
     launched++;
     return reply ?? { result: { status: 'completed', exitCode: 0, content: 'done' } };

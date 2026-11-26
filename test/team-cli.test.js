@@ -178,9 +178,9 @@ test('analysts lists every executable scored and unscored model, access, cost an
   assert.equal(p.exitCode, 0);
   assert.match(p.output, /Number\s+Model\s+Provider\s+Access\s+Estimated cost\s+Quota tier/);
   assert.match(p.output, /api-model.*codex.*API key.*\$0.02.*HEALTHY/);
-  assert.match(p.output, /claude-model.*subscription.*unknown.*unknown/);
+  assert.match(p.output, /claude-opus-3-5.*subscription.*unknown.*unknown/);
   const json = await h.run('analysts', { json: true });
-  assert.deepEqual(json.result.analysts.map(a => a.modelId), ['claude-model', 'another-model', 'api-model', 'codex-model']);
+  assert.deepEqual(json.result.analysts.map(a => a.modelId), ['claude-opus-3-5', 'another-model', 'api-model', 'codex-model']);
   assert.deepEqual(JSON.parse(json.output).analysts.map(a => a.number), [1, 2, 3, 4]);
   assert.equal(h.counts.analyze, 0);
   assert.deepEqual([await tree(h.home), await tree(h.root)], before);

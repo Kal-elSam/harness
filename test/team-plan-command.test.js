@@ -19,7 +19,7 @@ async function routes(f, deps = {}, options = {}) {
 async function waitingFixture(t, now, reset) {
   const f = await fixture(t);
   const codex = { candidateKey: 'codex::gpt-a', adapterId: 'codex', modelId: 'gpt-a', displayName: 'GPT A', accessMode: 'automatic', utility: 3 };
-  const claude = { candidateKey: 'claude::son-a', adapterId: 'claude', modelId: 'son-a', displayName: 'Son A', accessMode: 'automatic', utility: 2.9 };
+  const claude = { candidateKey: 'claude::claude-haiku-1-1', adapterId: 'claude', modelId: 'claude-haiku-1-1', displayName: 'Son A', accessMode: 'automatic', utility: 2.9 };
   await writeProjectStrategy(f.home, f.cwd, { ...f.strategy, projectTeam: [{ role: 'Builder', model: codex, assignmentSource: 'recommended' }] });
   const windows = (remainingPercent, resetsAt) => [{ kind: '5h', remainingPercent, resetsAt }, { kind: 'weekly', remainingPercent: 80, resetsAt: now + 5 * 86400000 }];
   await f.cache({ generatedAt: now, roles: { Builder: { pool: [claude] } }, models: [codex, claude],

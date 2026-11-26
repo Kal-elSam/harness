@@ -7,7 +7,8 @@ import {
   assertSafePathChain, deleteRegularFileIfHash, parentRealpath, replaceRegularFile,
   resetOpenNoFollowFlagForTests, setAfterTombRenameForTests, setBeforeFinalGateForTests, snapshotRegularFile
 } from "../src/global/integrations/sdd-fs-guard.js";
-const tmp = (n) => mkdtempSync(join(process.cwd(), n));
+import { tmpdir } from "node:os";
+const tmp = (n) => mkdtempSync(join(tmpdir(), n));
 test("CLI-local FS anchor, pre-gate drift, tombstone link", async () => {
   const h = tmp(".tmp-sdd-fs-");
   try {

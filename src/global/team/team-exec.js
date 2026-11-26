@@ -23,6 +23,7 @@ import { detectExhaustion } from './exhaustion.js';
 import { codexAgentMessageText } from '../runtime/codex-agent-message.js';
 import { buildCompleteCandidateCatalog, requiresEntitlementProof } from '../intelligence/model-candidate-catalog.js';
 import { readProjectStrategy } from './project-strategy-store.js';
+import { catalogRowBillingGate, launchBillingGate } from '../intelligence/billing-policy.js';
 import { resolveTeamProviders } from '../profile.js';
 import { listRunRecords } from '../runtime/run-store.js';
 import { resolveActiveHost } from '../hosts/active-host.js';
@@ -57,7 +58,8 @@ export async function readExecutableProviderCatalogs({ cwd } = {}) {
 export async function isCatalogModelExecutable({ provider, model, cwd, readCatalogs = readExecutableProviderCatalogs }) {
   const catalog = buildCompleteCandidateCatalog(await readCatalogs({ cwd }), [], {});
   const entry = catalog.find(row => row.adapterId === provider && row.modelId === model);
-  return Boolean(entry && entry.accessMode === 'automatic'
+  // Billing (slice 1): an allowed entitlement never admits a model billing blocks.
+  return Boolean(entry && entry.accessMode === 'automatic' && !catalogRowBillingGate(entry)
     && ['allowed', 'not_applicable'].includes(entry.entitlement));
 }
 
@@ -72,6 +74,8 @@ export async function isTeamModelExecutable({ homeDir, projectRoot, provider, mo
       || cache.eligibility?.[provider]?.ok !== true) return false;
   const entry = cache.models?.find(row => row.adapterId === provider && row.modelId === model);
   if (!entry || entry.accessMode !== 'automatic') return false;
+  // Billing (slice 1): an allowed entitlement never admits a model billing blocks.
+  if (catalogRowBillingGate(entry)) return false;
   const entitlement = cache.modelEntitlement?.[provider]?.[model];
   // An absent entry is no evidence for an adapter whose only access proof is the entitlement map (Claude).
   if (!entitlement) return !requiresEntitlementProof(provider);
@@ -318,11 +322,17 @@ export async function runTeamExecCli(options, deps = {}) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const executionId = attempt === 0 ? firstExecutionId : randomUUID();
       await admit(attempt === 0 ? 'initial' : 'handover');
+      // Billing (slice 1) on the model about to be spawned, after any directive redirect: a model billing does not admit, or a Claude
+      // launch with no explicit model (it would inherit the host default), is refused before any ledger write or spawn.
+      const billing = launchBillingGate({ provider: options.provider, model: options.model });
+      if (billing) throw new Error(`Launch refused: ${billing.message} Nothing was launched.`);
       // Codex must hold a ChatGPT subscription session; the check runs before the ledger write and the spawn.
       // deps.requireSubscriptionSession === false is an in-process test opt-out only; the CLI passes no deps, so production always checks.
       const session = options.provider === 'codex' && deps.requireSubscriptionSession !== false
         ? await checkCodexSession({ env: deps.env ?? process.env, cwd: projectRoot, deps }) : null;
-      const launch = adapter.buildLaunch({ task, cwd: projectRoot, model: options.model, env: deps.env ?? process.env });
+      // The executability check above (or the directive / routing cache that chose an alternative) verified this exact model against the
+      // account catalog, so the Codex adapter does not read the listing again; any other model is still resolved and validated there.
+      const launch = adapter.buildLaunch({ task, cwd: projectRoot, model: options.model, env: deps.env ?? process.env, catalogAdmittedModel: options.model });
       sessionState = session;
       // Keep effort translation at this CLI boundary; ordinary adapter callers and
       // launches without an explicit effort retain their existing argv unchanged.
@@ -430,6 +440,12 @@ export async function runTeamExecCli(options, deps = {}) {
         next = await (deps.nextExecRoute ?? nextExecRoute)({ homeDir, projectRoot, role: options.role,
           provider: options.provider, model: options.model, env: deps.env ?? process.env, taskId: taskIdentity.taskId ?? undefined });
       } catch { /* Routing is unavailable: preserve the original failure. */ }
+      // An automatic alternative passes the same billing gate before it can be chosen; a refused one is no alternative.
+      const nextBilling = next ? launchBillingGate({ provider: next.provider, model: next.model?.modelId }) : null;
+      if (nextBilling) {
+        stderr.write(`Alternative refused: ${nextBilling.message}\n`);
+        next = null;
+      }
       if (!next) {
         stderr.write('No in-band alternative is available; failing with the original provider error.\n');
         break;

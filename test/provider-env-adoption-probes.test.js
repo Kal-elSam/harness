@@ -147,7 +147,7 @@ const PROBES = [
   { id: "claude-usage", file: "src/global/observability/claude-usage.js", fn: "readClaudeUsage", binary: "claude", provider: "claude", optIn: [], tokenKept: true,
     positional: (s) => [{ cwd: s.work }], ok: (r) => r.status === "measured" },
   { id: "claude-model-entitlement", file: "src/global/observability/claude-model-entitlement.js", fn: "probeClaudeModelEntitlement", binary: "claude", provider: "claude", optIn: [], tokenKept: true,
-    positional: (s) => [{ modelId: "claude-fake-1", cwd: s.work }], ok: (r) => r.status === "allowed" },
+    positional: (s) => [{ modelId: "claude-haiku-1-9", cwd: s.work }], ok: (r) => r.status === "allowed" },
   { id: "codex-usage", file: "src/global/observability/codex-usage.js", fn: "readCodexUsage", binary: "codex", provider: "codex", optIn: [],
     positional: (s) => [{ cwd: s.work }], ok: (r) => r.status === "measured" },
   { id: "codex-models", file: "src/global/observability/codex-models.js", fn: "readCodexModels", binary: "codex", provider: "codex", optIn: [],
@@ -247,7 +247,7 @@ for (const probe of PROBES) {
 // An injected spawn is still wrapped by the boundary: the probe never hands the caller object or process.env to it.
 const INJECTED = [
   { id: "claude-usage", fn: readClaudeUsage, provider: "claude", args: (s) => ({ cwd: s.work }) },
-  { id: "claude-model-entitlement", fn: probeClaudeModelEntitlement, provider: "claude", args: (s) => ({ modelId: "claude-fake-1", cwd: s.work }) },
+  { id: "claude-model-entitlement", fn: probeClaudeModelEntitlement, provider: "claude", args: (s) => ({ modelId: "claude-haiku-1-9", cwd: s.work }) },
   { id: "codex-usage", fn: readCodexUsage, provider: "codex", args: (s) => ({ cwd: s.work }) },
   { id: "codex-models", fn: readCodexModels, provider: "codex", args: (s) => ({ cwd: s.work }) },
   { id: "cursor-auth", fn: probeCursorAuth, provider: "cursor", args: (s) => ({ cwd: s.work }) },

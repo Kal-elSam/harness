@@ -966,9 +966,13 @@ test('a marked background launch records one launch and one stopped outcome', as
 })
 
 // T31 unit B: Kairo versions of the hand-built agent enforcement, plan dispatch and CodeGraph context hooks.
-function hookWorld(on: On, handlers: Record<string, () => unknown | Promise<unknown>>, planResult: Record<string, unknown> = {}) {
+// The Claude session the hook reads for an Agent call's parent (L11). By default no transcript, so the check-agent argv carries no parent
+// flags; a test that names a session gets them.
+function hookWorld(on: On, handlers: Record<string, () => unknown | Promise<unknown>>, planResult: Record<string, unknown> = {}, session: { id?: string, transcriptPath?: string } = {}) {
   const processes: Array<Record<string, unknown>> = [], calls: Array<Record<string, unknown>> = [], prompts: Array<Record<string, unknown>> = []
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: session.id ?? '' }))
+  on('session.info', () => ({ value: { transcriptPath: session.transcriptPath ?? '' } }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.invalidate', () => ({ value: undefined }))
   on('process.run', (_, e) => {
@@ -1004,32 +1008,226 @@ test('enforcement also applies to launches marked no-redirect', async ($, on) =>
   expect(w.calls).toEqual([])
 })
 
-for (const [name, handler] of [
-  ['allowed', () => ok({ allowed: true })],
-  ['nonzero', () => ok('', 1)],
-  ['malformed', () => ok('not json')],
-  ['unusable verdict', () => ok({ ok: true })],
-  ['timeout', () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true })],
-  ['throw', () => { throw new Error('kairo missing') }],
-] as const) test(`agent enforcement lets the launch through when the check is ${name}`, async ($, on) => {
-  const w = hookWorld(on, { 'check-agent': handler })
+test('agent enforcement lets the launch through when the check allows it', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: true }) })
   const result = await $.tool.call(agent())
   expect(result.deny).toBeUndefined()
   expect(w.calls).toHaveLength(1)
+})
+
+// Owner decision L12 changed these expectations: the loop used to assert that a model-less launch goes through (fail-open) when the check
+// is unusable. "Kairo no disponible: Bloquear", "check-agent timeout: Bloquear", "Respuesta inválida del core: Bloquear": each is now denied
+// with an availability diagnostic that names the cause and the fix and never reads as a billing block. Nothing reaches the host.
+const availability = 'Kairo is unavailable, so this Agent launch was blocked (not a billing decision): kairo team check-agent'
+for (const [name, handler, cause] of [
+  ['nonzero', () => ok('', 1), 'exited with code 1'],
+  ['malformed', () => ok('not json'), 'answered with no valid verdict'],
+  ['unusable verdict', () => ok({ ok: true }), 'answered with no valid verdict'],
+  ['timeout', () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true }), 'did not answer within 2 seconds'],
+  ['throw', () => { throw new Error('kairo missing') }, 'could not run'],
+  ['missing executable', () => { throw Object.assign(new Error('spawn kairo ENOENT'), { code: 'ENOENT' }) }, 'could not be started'],
+  ['exit 127', () => ok('', 127), 'could not be started'],
+] as const) test(`agent enforcement denies a model-less launch when the check is ${name} (L12: no fail-open)`, async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': handler })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toContain(availability)
+  expect(result.deny).toContain(cause)
+  expect(result.deny).toContain('Fix: ')
+  expect(result.deny).not.toContain('Kairo billing denied')
+  expect(w.calls).toEqual([])
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toHaveLength(1)
 })
 
 test('enforcement can be switched off', { options: { enforceAgents: false } }, async ($, on) => {
   const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked' }) })
   const result = await $.tool.call(agent())
   expect(result.deny).toBeUndefined()
-  expect(w.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toHaveLength(0)
+  // L10: billing runs whatever enforceAgents says (the core resolves the definition or inherited model), so the check still runs once,
+  // without --model; its name-only denial is not applied.
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--json'] })])
 })
 
-test('gentle-ai actors are never checked', async ($, on) => {
+// Billing (Model Intelligence slice 1, L8): the core's check-agent verdict also decides the billing of the model the launch would run.
+// The hook hands it the explicit model, relays a billing denial (never another model in its place), and does not start a launch that
+// names a model when the verdict is unusable. Since L12 a model-less launch is denied too (the loop above): no fail-open remains.
+const billingDenial = 'Kairo billing denied this launch: fable is blocked by billing (conditional_subscription): no verifiable evidence.'
+const billingBlocked = { allowed: false, reason: billingDenial, code: 'billing_blocked', billing: { code: 'billing_blocked', state: 'conditional_subscription' } }
+
+test('billing: the explicit Agent model reaches check-agent and a billing_blocked verdict denies the launch unchanged', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok(billingBlocked) })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call({ ...agent(), model: 'fable' })
+  expect(result.deny).toBe(billingDenial)
+  expect(w.calls).toEqual([])
+  expect(w.processes).toHaveLength(1)
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'fable', '--json'] })
+})
+
+// Slice 1 continuation, Unit B (L11): a launch that inherits runs the parent conversation model, which the core reads from the exact parent
+// message of the Agent call. The hook hands it the Claude session id, the session transcript path and the call's tool_use id.
+const TRANSCRIPT = '/home/user/.claude/projects/-tmp-project/sess-1.jsonl'
+test('billing (L11): the check-agent call names the Claude session, its transcript and the Agent tool_use id', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: true }) }, {}, { id: 'sess-1', transcriptPath: TRANSCRIPT })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBeUndefined()
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project',
+    '--session-id', 'sess-1', '--transcript-path', TRANSCRIPT, '--tool-use-id', expect.any(String), '--json'] })
+  expect(w.calls).toEqual([agent()])
+})
+
+test('billing (L11): without a session transcript no parent flags are passed; the core decides the inherited launch', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: true }) }, {}, { id: 'sess-1' })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  await $.tool.call(agent())
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json'] })
+})
+
+// L12 changed this expectation: an older core that rejected the parent flags used to be asked once more without them (and then allowed the
+// launch). "No permitir reintentos que omitan las validaciones": the hook now denies, naming the incompatible core and the update to run.
+test('billing (L12): an older core that rejects the parent flags denies the launch; it is never asked again without them', async ($, on) => {
+  let n = 0
+  const w = hookWorld(on, { 'check-agent': () => (++n === 1 ? { exitCode: 1, stdout: '', stderr: 'kairo.js: Unknown option "--session-id".\n', timedOut: false } : ok({ allowed: true })) }, {}, { id: 'sess-1', transcriptPath: TRANSCRIPT })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call({ ...agent(), model: 'sonnet' })
+  expect(result.deny).toContain(availability)
+  expect(result.deny).toContain('does not support the option --session-id')
+  expect(result.deny).toContain('update the Kairo core')
+  const checks = w.processes.filter(p => (p.argv as string[])[2] === 'check-agent').map(p => p.argv)
+  expect(checks).toEqual([
+    ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'sonnet', '--session-id', 'sess-1', '--transcript-path', TRANSCRIPT, '--tool-use-id', expect.any(String), '--json'],
+  ])
+  expect(w.calls).toEqual([])
+})
+
+test('billing (L11): an inherited-model denial naming the requested, resolved and served models is relayed verbatim and nothing launches', async ($, on) => {
+  const inherited = 'Kairo billing denied this launch: claude-fable-5-2 is blocked by billing (conditional_subscription): no verifiable evidence. (requested: none; resolved: claude-fable-5-2; served: claude-fable-5-2; parent message msg_1, transcript version 2.1.332)'
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: inherited, code: 'billing_blocked', billing: { code: 'billing_blocked', state: 'conditional_subscription' },
+    model: { requested: null, resolved: 'claude-fable-5-2', served: 'claude-fable-5-2', source: 'inherited' } }) }, {}, { id: 'sess-1', transcriptPath: TRANSCRIPT })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBe(inherited)
+  expect(w.calls).toEqual([])
+})
+
+test('billing: an allowed explicit model is checked with --model and launched as written', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: true }) })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call({ ...agent(), model: 'sonnet' })
+  expect(result.deny).toBeUndefined()
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'sonnet', '--json'] })
+  expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
+})
+
+for (const [name, handler] of [
+  ['nonzero', () => ok('', 1)],
+  ['malformed', () => ok('not json')],
+  ['unusable verdict', () => ok({ ok: true })],
+  ['timeout', () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true })],
+  ['throw', () => { throw new Error('kairo missing') }],
+] as const) test(`billing: a launch with an explicit model is denied when the check is ${name}`, async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': handler })
+  const result = await $.tool.call({ ...agent(), model: 'sonnet' })
+  // L12 changed the wording (not the outcome): an unusable check is an availability block, worded apart from a billing block.
+  expect(result.deny).toContain(availability)
+  expect(w.calls).toEqual([])
+  expect(w.processes.filter(p => ['route', 'record-launch'].includes((p.argv as string[])[2]))).toHaveLength(0)
+})
+
+test('billing: a launch whose own definition names a model is denied when the check gives no usable answer', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok('not json') })
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('fs.read', (_, e) => {
+    if (e.path === '/home/u/.claude/agents/team-builder.md') return { value: '---\nname: team-builder\nmodel: claude-fable-5-1\n---\nBuild.\n' }
+    throw new Error('not found')
+  })
+  const result = await $.tool.call(agent())
+  // L12 changed the wording (not the outcome): the availability diagnostic replaces the former billing wording.
+  expect(result.deny).toContain(availability)
+  expect(w.calls).toEqual([])
+})
+
+test('billing: with enforcement off an explicit model is still checked; only a billing block denies', { options: { enforceAgents: false } }, async ($, on) => {
+  const blocked = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked subagent_type team-builder', billing: { code: 'billing_blocked', message: billingDenial } }) })
+  expect((await $.tool.call({ ...agent(), model: 'fable' })).deny).toBe(billingDenial)
+  expect(blocked.calls).toEqual([])
+  expect(blocked.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toHaveLength(1)
+})
+
+test('billing: with enforcement off a name-only denial does not block an explicit included model', { options: { enforceAgents: false } }, async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked subagent_type team-builder' }) })
+  const result = await $.tool.call({ ...agent(), model: 'sonnet' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toHaveLength(1)
+})
+
+test('gentle-ai actors are never name-checked: only their billing is checked, and nothing else runs', async ($, on) => {
   const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked' }) })
   const result = await $.tool.call({ ...agent(), subagent_type: 'review-risk' })
   expect(result.deny).toBeUndefined()
-  expect(w.processes).toHaveLength(0)
+  // L10: the billing verdict is the one process; no route read, no ledger row.
+  expect(w.processes).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'review-risk', '--json'] })])
+})
+
+// L10, second correction batch: billing runs for every Agent launch, whatever enforceAgents says and whatever the agent is.
+test('billing: a gentle-ai actor with a blocked model is denied, with no route read and no ledger row', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok(billingBlocked) })
+  const result = await $.tool.call({ ...agent(), subagent_type: 'jd-judge-a', model: 'fable' })
+  expect(result.deny).toBe(billingDenial)
+  expect(w.calls).toEqual([])
+  expect(w.processes).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'jd-judge-a', '--model', 'fable', '--json'] })])
+})
+
+test('billing: a gentle-ai actor with an explicit model is denied when the check gives no usable answer', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok('not json') })
+  const result = await $.tool.call({ ...agent(), subagent_type: 'review-risk', model: 'sonnet' })
+  // L12 changed the wording (not the outcome).
+  expect(result.deny).toContain(availability)
+  expect(w.calls).toEqual([])
+})
+
+test('billing (L12): a model-less gentle-ai actor and a model-less helper agent are denied when the check gives no usable answer', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true }) })
+  for (const subagent_type of ['review-risk', 'claude-code-guide']) {
+    const result = await $.tool.call({ ...agent(), subagent_type })
+    expect(result.deny).toContain(availability)
+  }
+  expect(w.calls).toEqual([])
+})
+
+test('billing: a Claude Code helper agent with a blocked explicit model is denied', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok(billingBlocked) })
+  const result = await $.tool.call({ ...agent(), subagent_type: 'claude-code-guide', model: 'fable' })
+  expect(result.deny).toBe(billingDenial)
+  expect(w.calls).toEqual([])
+})
+
+test('billing: with enforcement off, a definition or inherited model the core blocks is denied without an explicit model', { options: { enforceAgents: false } }, async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked subagent_type team-builder', billing: { code: 'billing_blocked', message: billingDenial } }) })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBe(billingDenial)
+  expect(w.calls).toEqual([])
+})
+
+test('billing: with enforcement off, a launch without subagent_type and a blocked model is denied', { options: { enforceAgents: false } }, async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok({ allowed: false, reason: 'Blocked subagent_type <default general-purpose>', billing: { code: 'billing_blocked', message: billingDenial } }) })
+  const result = await $.tool.call({ tool: 'Agent', description: 'w', prompt: 'p', model: 'fable' } as never)
+  expect(result.deny).toBe(billingDenial)
+  expect(w.calls).toEqual([])
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', '', '--model', 'fable', '--json'] })
+})
+
+test('billing: a definition whose model field continues on the next line counts as naming a model when the check gives no usable answer', async ($, on) => {
+  const w = hookWorld(on, { 'check-agent': () => ok('not json') })
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('fs.read', (_, e) => {
+    if (e.path === '/home/u/.claude/agents/team-builder.md') return { value: '---\nname: team-builder\nmodel:\n  fable\n---\nBuild.\n' }
+    throw new Error('not found')
+  })
+  const result = await $.tool.call(agent())
+  // L12 changed the wording (not the outcome).
+  expect(result.deny).toContain(availability)
+  expect(w.calls).toEqual([])
 })
 
 test('an approved plan adds the Kairo dispatch context and passes the plan to Kairo', async ($, on) => {
@@ -2603,7 +2801,8 @@ for (const name of gentleNames) test(`C3 ${name}: input untouched, one name-clai
   const result = await $.tool.call(input)
   expect(result.deny).toBeUndefined()
   expect(w.calls).toEqual([input])
-  expect(w.processes).toEqual([])
+  // L10: the billing verdict is the only process a gentle launch runs: no route read, no ledger row.
+  expect(w.processes).toEqual([['kairo', 'team', 'check-agent', '--agent', name, '--cwd', '/tmp/project', '--json']])
   expect(w.traces).toHaveLength(1)
   expect(w.traces[0]).toMatchObject({ source: 'hook', agent: name, taskId: 'task-1', nameClaim: true,
     routingDecision: { kind: 'caller_selected', code: 'GENTLE_NAME_CLAIM' }, effectiveLaunch: { agent: name, provider: 'claude', evidence: 'unknown' } })

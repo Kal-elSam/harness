@@ -7,8 +7,9 @@ import { SDD_FILE_OUTCOMES } from "../src/global/integrations/sdd-evidence.js";
 import { harnessHomePaths } from "../src/global/paths.js";
 import { normalizeGlobalState, STATE_VERSION, UNSUPPORTED_STATE_VERSION } from "../src/global/state-migration.js";
 import { readGlobalState, writeGlobalState } from "../src/global/state.js";
+import { tmpdir } from "node:os";
 
-const tmp = (n) => mkdtempSync(join(process.cwd(), n));
+const tmp = (n) => mkdtempSync(join(tmpdir(), n));
 
 function v3Fixture(extra = {}) {
   return {

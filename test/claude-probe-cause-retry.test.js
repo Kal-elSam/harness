@@ -93,7 +93,7 @@ test("each non-timeout unverified outcome carries its cause and is not retried",
 test("maxProbes still bounds total spawns, with at most 2 attempts per model", async () => {
   const spawn = scriptedSpawn([{ hang: true }]);
   const results = await probeClaudeModelEntitlements({
-    modelIds: ["claude-a", "claude-b", "claude-c"],
+    modelIds: ["claude-haiku-4-1", "claude-opus-4-2", "claude-sonnet-4-3"],
     maxProbes: 2,
     spawn,
     timeoutMs: 10,
