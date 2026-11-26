@@ -94,6 +94,18 @@ scoring and current eligibility; missing evidence yields a null model with a rea
 suggestion is never stored as an assignment and never replaces the user's host session model.
 JSON show is read-only. Text show retains the existing reform-notice acknowledgement; neither mode stores advisory assignments.
 
+The Master suggestion considers only models the active host runs natively (Claude models inside Claude Code, Codex
+models inside Codex), filtered before selection; a provider reached only through a bridge agent never hosts the Master.
+The host comes from the session (`CLAUDECODE`, the Codex session variables), `KAIRO_HOST` or `--host`. With no bound
+host the suggestion is `model: null` with `reasonCode: "host_unknown"` and a reason starting with `host_unknown:`; no
+provider is assumed. JSON adds `host` (the active host id or null), `reasonCode` (`host_unknown`,
+`evidence_unavailable`, `no_qualified_candidate`, or null when a model is suggested), `sessionModel` (the host session
+model only when the host accredits it, otherwise the string `"not accredited"`) and `criterion`
+(`{capabilitiesOf: "Execution Coordinator", status: "starting_criterion", limitation}`): Master aptitude is not
+measured, so the Execution Coordinator capabilities are only the starting criterion. Text adds the lines
+`Session model: not accredited.` and `Starting criterion: Execution Coordinator capabilities; Master aptitude is not
+measured; ...`. The command never changes the session model.
+
 The read-only, escalation-only **Frontier Authority** seat requires a frontier model;
 that authority may request evidence but never explores or implements. All cell leads and labor seats use non-frontier models.
 Reviewer and Security Reviewer currently retain frontier access. **Delivery Coordinator** leads the Delivery
@@ -621,7 +633,11 @@ offline Claude catalog snapshot (the same step as `team route --refresh`, which
 reads the local Artificial Analysis and OpenRouter cache files and never fetches).
 It may write only the evidence stores those readers already write: usage samples
 (`sessions/usage-samples/`), `codex-models-last-good.json` and the `catalog/claude/`
-directory. It never writes a strategy or the routing-input cache, never re-forms a
+directory. The Codex `model/list` read follows `nextCursor` to the last page (a repeated
+cursor or a failed page leaves the catalog `unknown`, never partial), and each model row
+in `codex-models-last-good.json` additionally keeps `upgrade`, `supportedReasoningEfforts`,
+`defaultReasoningEffort` and `contextWindow` when Codex returns them; readers of the file
+ignore fields they do not know. It never writes a strategy or the routing-input cache, never re-forms a
 team and does not require a git repository or an approved team. It does not run the
 paid per-model Claude entitlement probe: that stays behind `team verify-access
 --refresh`, so Claude access shows the cached entitlement evidence (checked against
@@ -815,6 +831,7 @@ code `0`, or `1` when an evidence reader reported an error or the command failed
 
 ```bash
 kairo team catalog [--json] [--provider claude]
+kairo team catalog --refresh [--json] [--provider claude]
 kairo team catalog --ack [--json] [--provider claude]
 ```
 
@@ -825,7 +842,18 @@ model, an access change, a removal, a newer generation) it leaves a pending
 re-evaluation notice. The approved team and the routing inputs are never modified, a
 discovered model is never promoted, and a failed catalog refresh never fails or alters
 the routing refresh (the result then carries `catalogRefresh` with `state: "failed"` and a
-reason code). While a notice is pending, text output of `team route --refresh` adds one
+reason code). The documented source also takes the Anthropic published model pages
+(models overview and model deprecations, located through the `llms.txt` page index) once
+an explicit published refresh has stored them in `~/.harness/catalog/claude/published-docs.json`;
+that refresh is the only step that fetches them and `team catalog --refresh` runs it, so
+`team route --refresh`, `team preflight --refresh` and `team catalog` without `--refresh`
+read the stored file only. Published ids become documented entries (listed, not launchable without access
+evidence); the snapshot keeps their context window, max output, effort levels, default
+effort, lifecycle state (`active`, `legacy`, `deprecated`, `retired`), retirement date and
+replacement as entry `capabilities` (figures as decimal strings). A static-list id that only
+the deprecations page names gets its lifecycle, never a new entry. A page whose tables lost
+the expected labels adds nothing (reason `published_layout_changed`) and the static list
+still serves. While a notice is pending, text output of `team route --refresh` adds one
 line (`Model catalog changed (claude): ...`) and the JSON gains `catalogReevaluation`
 (`pending`, `provider`, `changeCount`, `firstDetectedAt`, `updatedAt`, `added`, `removed`,
 `accessChanged`, `newerGenerationDetected`); without a notice the output is unchanged.
@@ -859,6 +887,41 @@ wins. Otherwise it stays `unverified` and the `--json` model entry carries an ad
 codes such as `alias_requested`, `account_unbound`, `identity_unconfirmed`,
 `provenance_missing`, `stale`, `owner_consent`). Text output is unchanged. See
 `docs/catalog.md`, "Observations".
+
+`--json` also emits `providerModels` and `externalEvidence`, read from stored evidence
+only. `providerModels.claude` lists every documented or observed Claude model and
+`providerModels.codex` (`status`, `source`, `savedAt`, `models`; `status: "unavailable"` with
+a `reason` when no Codex model list is stored: run `team preflight --refresh`) lists the
+Codex models of the stored account catalog (`model/list`). Each model carries `provider`,
+`id`, `displayName`, `sources` (the evidence sources that list it, for example
+`anthropic-docs`, `documented`, `codex app-server model/list`), `efforts` (the model's own
+list, `null` when no source declares one), `effortSource` (`model`, or `provider_fallback`
+when the static list low, medium, high applies), `defaultEffort`, `contextWindow`,
+`lifecycle` (`state`, `retirementDate`, `replacement`; for Codex the replacement is the
+`upgrade` successor) and `configurations` (one key `adapter::model::effort` per listed
+effort, or the single `adapter::model` key when none is listed). `externalEvidence` holds
+`artificialAnalysis` (`status`, `fetchedAt`, `provenance`, `matched`, `unmatched`) and
+`lmarena` (`status`, `fetchedAt`, `attribution`, `provenance`, `weight: null`, `matched`,
+`unmatched`): each published name (the Artificial Analysis slug as published, the LMArena
+model name) is resolved against the Claude and Codex catalogs by the per-source alias
+table; a matched name names its `configurationKey`, an unmatched one stays listed with its
+`reason` (`unmatched_name`, `ambiguous_name`, `unrecognized_variant`, `empty_name`). No
+match is guessed and LMArena carries no numeric weight. Text output adds a "Model details"
+group (one line per model) and an "External evidence" line with the matched and unmatched
+counts and the unmatched names.
+
+`team catalog --refresh` is the explicit refresh of the published sources and the only
+network of this command: it fetches the Anthropic published pages and LMArena
+(`lmarena-ai/leaderboard-dataset`, CC BY 4.0) and reads Artificial Analysis free through
+its refreshing reader (its key, 6-hour freshness and 1-hour failure pause apply; each
+source keeps its own cache), then records the catalog snapshot through the same catalog
+step `team route --refresh` uses, and prints the report. `--json` adds `publishedRefresh`
+(`anthropicDocs` with `status`, `fetchedAt`, `entries`, `reason`; `artificialAnalysis` and
+`lmarena` with `status`, `fetchedAt`, a count and `error`; `catalog` with the catalog step's
+`state`). A source that fails is reported with its status and the others still run. It
+needs no project, never spawns `claude` or `codex`, never probes entitlement or aptitude,
+and never edits a team, strategy or approval. `--refresh` and `--ack` cannot be combined
+(exit 1).
 
 `team catalog --ack` acknowledges the pending re-evaluation notice by its digest: it
 appends one ack line to the change log (`changes.jsonl`, append-only) and removes the
@@ -1640,8 +1703,14 @@ Optional `--effort LEVEL` passes the selected effort unchanged: Codex receives
 `-c model_reasoning_effort="LEVEL"`, Claude receives `--effort LEVEL`, and
 OpenCode receives `provider/model#LEVEL` (its model variant syntax). An existing
 OpenCode `#variant` plus `--effort` is rejected rather than overwritten. Other
-providers reject explicit effort until their launch contract supports it. Omitting
-the flag preserves the previous provider argv; Kairo does not invent an effort.
+providers reject explicit effort until their launch contract supports it. For Codex
+and Claude the effort (explicit, or set by a routing redirect) must be one the model
+lists: the stored Codex `model/list` row (`supportedReasoningEfforts`) or the Anthropic
+published pages stored by `team catalog --refresh`; a model no source declares a list
+for falls back to the static list `low`, `medium`, `high`. Any other effort is refused
+before anything is spawned, exit `1`, with
+`Launch refused (effort_unsupported): <effort> is not a supported effort of <model> (supported: <levels>; source: model|provider_fallback). Nothing was launched.`
+Omitting the flag preserves the previous provider argv; Kairo does not invent an effort.
 The cached route currently exposes no effort field (T4/S16 remains pending).
 
 Optional `--verify-provider` (Codex only; any other provider exits non-zero with

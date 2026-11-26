@@ -8,7 +8,11 @@
 //   1. `kairo-<role slug>` installed and accepted by the launch policy (evaluateAgentLaunch): launches as before (source `kairo-role`).
 //   2. Otherwise a native mapping (NATIVE_AGENT_FOR_SEAT). It is launchable only when ALL hold: the agent file is installed, the launch
 //      policy accepts the name, and the agent is MODEL-FAITHFUL: the model it pins is the seat's provider and model.
-//      Reviewer on Claude and Test Runner on Codex have no native agent (`no_native_agent`); the RDD-only review-* and jd-* agents are never mapped.
+//      Reviewer on Claude and Test Repro Runner on Codex have no native agent (`no_native_agent`); the RDD-only review-* and jd-* agents are never mapped.
+//      A seat named with a legacy role id (for example `Test Runner`) is looked up under its registry name (`Test Repro Runner`).
+//
+// Coverage of the nine official seats (OFFICIAL_SEAT_ROLES): a role gets a mapping only for an existing agent that the launch
+// policy accepts for that role and whose pinned model was verified; every other role and provider reports `no_native_agent`.
 //
 // How the pinned model of an agent file is read (an assumption, stated): a Codex wrapper names its executing model in its body as
 // `codex exec ... -m <model>`: that is the pin (provider codex, exact), and the frontmatter `model` (haiku) is the wrapper's own Claude model,
@@ -19,6 +23,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseFrontmatterModel } from '../observability/fleet-platforms.js';
 import { generatedAgentName } from '../intelligence/role-catalog.js';
+import { DEFAULT_CATALOG_ROLES, roleIdsOnRead } from '../intelligence/role-registry.js';
 import { evaluateAgentLaunch } from './claude-hooks.js';
 
 export const NATIVE_AGENT_FOR_SEAT = Object.freeze({
@@ -26,6 +31,19 @@ export const NATIVE_AGENT_FOR_SEAT = Object.freeze({
   'Test Repro Runner': Object.freeze({ claude: 'team-test-runner' }),
   Reviewer: Object.freeze({ codex: 'team-reviewer-codex' })
 });
+
+// D-A1: the default catalog roles that are capabilities, not permanent seats of the official team.
+const NON_SEAT_ROLES = new Set(['Frontier Authority', 'Execution Coordinator', 'Delivery Coordinator']);
+/** The nine official seats (S3 cells), in registry order, by registry name. */
+export const OFFICIAL_SEAT_ROLES = Object.freeze(DEFAULT_CATALOG_ROLES.filter((role) => !NON_SEAT_ROLES.has(role)));
+const COVERED_PROVIDERS = Object.freeze(['claude', 'codex']);
+
+/** The registry name a seat role is mapped under: a legacy id with exactly one registry name resolves to it. */
+function mappedRole(role) {
+  const ids = roleIdsOnRead(role);
+  return ids.length === 1 ? ids[0] : role;
+}
+const noNativeAgentReason = (role, provider) => `${LAUNCH_REASON.NO_NATIVE_AGENT}: no existing native agent maps to ${role} on ${provider}`;
 
 export const LAUNCH_REASON = Object.freeze({
   NO_SEAT: 'no_seat', NO_NATIVE_AGENT: 'no_native_agent', NOT_INSTALLED: 'agent_not_installed', REJECTED: 'agent_launch_rejected',
@@ -88,10 +106,9 @@ export function resolveSeatLaunch({ seat, strictAgent, installedAgents = new Map
     const pin = pinOf(strictAgent);
     return result({ agent: strictAgent, source: 'kairo-role', launchable: true, modelPinned: Boolean(pin), pinnedModel: pin?.model ?? null });
   }
-  const agent = NATIVE_AGENT_FOR_SEAT[seat.role]?.[seat.provider] ?? null;
+  const agent = NATIVE_AGENT_FOR_SEAT[mappedRole(seat.role)]?.[seat.provider] ?? null;
   if (!agent) {
-    return result({ agent: strictAgent, reasonCode: LAUNCH_REASON.NO_NATIVE_AGENT,
-      reason: `${LAUNCH_REASON.NO_NATIVE_AGENT}: no existing native agent maps to ${seat.role} on ${seat.provider}` });
+    return result({ agent: strictAgent, reasonCode: LAUNCH_REASON.NO_NATIVE_AGENT, reason: noNativeAgentReason(seat.role, seat.provider) });
   }
   if (!installedAgents.has(agent)) {
     return result({ agent, reasonCode: LAUNCH_REASON.NOT_INSTALLED, reason: `${LAUNCH_REASON.NOT_INSTALLED}: ${agent} is not installed under ~/.claude/agents` });
@@ -108,6 +125,19 @@ export function resolveSeatLaunch({ seat, strictAgent, installedAgents = new Map
       reason: `${LAUNCH_REASON.MISMATCH}: ${agent} pins ${pin.model} (${pin.provider}), the seat is ${seatText(seat)}` });
   }
   return result({ agent, source: 'native-mapping', launchable: true, modelPinned: true, pinnedModel: pin.model });
+}
+
+/**
+ * The native agent of every official seat on each covered provider: `[{ role, providers: { claude, codex } }]`, each entry
+ * `{ nativeAgent, reasonCode, reason }`. Static: it names the mapping, not whether the agent is installed or model-faithful
+ * on this machine (resolveSeatLaunch decides that per seat).
+ */
+export function nativeAgentCoverage({ roles = OFFICIAL_SEAT_ROLES, providers = COVERED_PROVIDERS } = {}) {
+  return roles.map((role) => ({ role, providers: Object.fromEntries(providers.map((provider) => {
+    const nativeAgent = NATIVE_AGENT_FOR_SEAT[mappedRole(role)]?.[provider] ?? null;
+    return [provider, nativeAgent ? { nativeAgent, reasonCode: null, reason: null }
+      : { nativeAgent: null, reasonCode: LAUNCH_REASON.NO_NATIVE_AGENT, reason: noNativeAgentReason(role, provider) }];
+  })) }));
 }
 
 /** The launch verdict of each seat `{ role, provider, modelId }`, pure and injectable. Opt-in building block; the preset calls it per seat. */

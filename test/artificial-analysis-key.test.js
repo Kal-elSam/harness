@@ -619,7 +619,8 @@ async function showFixture() {
 
 async function teamShow({ home, root }, modelIntelligence) {
   const logs = [];
-  const deps = { homeDir: home, env: {}, resolveRoot: async () => root, log: line => logs.push(line),
+  // Slice 9 binds the Master to the active host; a Claude Code session keeps the ordinary Claude model in its pool.
+  const deps = { homeDir: home, env: { CLAUDECODE: "1" }, resolveRoot: async () => root, log: line => logs.push(line),
     getService: async () => ({ pendingTeamProposal: async () => null, snapshot: async () => ({ modelIntelligence }) }) };
   const json = await runTeamCli({ teamAction: "show", json: true, cwd: root }, deps);
   logs.length = 0;
@@ -649,7 +650,11 @@ test("F2 team show leaves a live suggestion unchanged (already correct)", async 
   const { json, text } = await teamShow(fixture, { scoredAll: evaluationModels(), eligibility, status: "live", age: "<1h" });
   assert.ok(json.suggestedMasterOrchestrator.model);
   assert.equal(json.suggestedMasterOrchestrator.evidence.note, undefined);
-  assert.doesNotMatch(text, /cached|unavailable/i);
+  // Narrowed to the Master line: under the bound Claude host the Codex seat of the team table reads unavailable from that
+  // host, which says nothing about the evaluation data this test is about.
+  const masterLine = text.split("\n").find(line => line.startsWith("Master Orchestrator suggestion"));
+  assert.ok(masterLine, text);
+  assert.doesNotMatch(masterLine, /cached|unavailable/i);
 });
 
 test("F2 team show from the persisted routing cache states that it is cached with its age", async () => {

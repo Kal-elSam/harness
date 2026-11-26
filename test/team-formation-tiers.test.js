@@ -103,7 +103,9 @@ test('S22 team show suggests a non-frontier coordinator without writing assignme
   const before = await readFile(file);
   await writeTeamReform(home, root, { entries: [{ at: '2026-11-01T00:00:00Z', reasons: [], before: [], after: ['Technical Lead'] }] });
   const reformBefore = await readTeamReform(home, root);
-  const deps = { homeDir: home, env: {}, resolveRoot: async () => root,
+  // Slice 9 binds the Master to the active host: a Codex session, whose pool holds the frontier astra and the ordinary terra,
+  // so the advisory still has to pass over a frontier model of its own host (the original intent of S22).
+  const deps = { homeDir: home, env: { CODEX_THREAD_ID: 'thread-s22' }, resolveRoot: async () => root,
     getService: async () => ({ pendingTeamProposal: async () => null, snapshot: async () => ({ modelIntelligence: { scoredAll: models(), eligibility } }) }) };
   const logs = [];
   const shown = await runTeamCli({ teamAction: 'show', json: true, cwd: root }, { ...deps, log: line => logs.push(line) });
@@ -111,6 +113,8 @@ test('S22 team show suggests a non-frontier coordinator without writing assignme
   assert.equal(shown.suggestedMasterOrchestrator.advisory, true);
   assert.ok(shown.suggestedMasterOrchestrator.model);
   assert.notEqual(shown.suggestedMasterOrchestrator.model.modelId, 'astra');
+  assert.equal(shown.suggestedMasterOrchestrator.model.adapterId, 'codex', 'the Master is suggested on the active host only');
+  assert.equal(shown.suggestedMasterOrchestrator.host, 'codex');
   assert.equal(shown.reapproval.required, true);
   assert.match(shown.reapproval.seats[0].recommendation, /sonnet|terra|haiku/i);
   assert.deepEqual(await readTeamReform(home, root), reformBefore, 'JSON suggestion writes nothing');
@@ -126,6 +130,26 @@ test('S22 team show suggests a non-frontier coordinator without writing assignme
   await runTeamCli({ teamAction: 'show', cwd: root }, { ...deps, log: () => {} });
   assert.deepEqual(await readFile(file), before);
   assert.deepEqual(await readFile(reformFile), reformBytes, 'acknowledged suggestion adds no writes');
+  console.log(`Scratch retained: ${home}, ${root}`);
+});
+
+// Slice 9 (C6): with no active host bound, the Master advisory assumes no provider and names no model.
+test('S22 team show without an active host suggests no Master model (host_unknown)', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'kairo-tier-home-'));
+  const root = await mkdtemp(join(tmpdir(), 'kairo-tier-root-'));
+  await writeProjectStrategy(home, root, routeArgs.strategy);
+  const deps = { homeDir: home, env: {}, resolveRoot: async () => root,
+    getService: async () => ({ pendingTeamProposal: async () => null, snapshot: async () => ({ modelIntelligence: { scoredAll: models(), eligibility } }) }) };
+  const shown = await runTeamCli({ teamAction: 'show', json: true, cwd: root }, { ...deps, log: () => {} });
+  assert.equal(shown.ok, true, JSON.stringify(shown));
+  assert.equal(shown.suggestedMasterOrchestrator.advisory, true);
+  assert.equal(shown.suggestedMasterOrchestrator.host, null);
+  assert.equal(shown.suggestedMasterOrchestrator.model, null);
+  assert.equal(shown.suggestedMasterOrchestrator.reasonCode, 'host_unknown');
+  assert.match(shown.suggestedMasterOrchestrator.reason, /^host_unknown: /);
+  const logs = [];
+  await runTeamCli({ teamAction: 'show', cwd: root }, { ...deps, log: line => logs.push(line) });
+  assert.match(logs.join('\n'), /Master Orchestrator suggestion \(advisory\): host_unknown: /);
   console.log(`Scratch retained: ${home}, ${root}`);
 });
 

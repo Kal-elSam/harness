@@ -11,6 +11,7 @@ import { CAPABILITY_PREFIX } from './setup-operations.js';
 import { quotaPressure } from '../intelligence/quota-pacing.js';
 import { createConversationOperations, ConversationOperationError, safeText } from './operations.js';
 import { resolveActiveHost, hostAllowsProvider } from '../hosts/active-host.js';
+import { getHost } from '../hosts/registry.js';
 import { readTeamRoute } from './routing-input-cache.js';
 import { explainTeamDecision } from './team-decision.js';
 import { formatProposalEvidence } from './project-proposal.js';
@@ -150,6 +151,41 @@ function evidenceAge(generatedAt, now = Date.now) {
   if (!Number.isFinite(generatedAt)) return null;
   const hours = Math.max(0, now() - generatedAt) / 3_600_000;
   return hours < 1 ? '<1h' : hours < 48 ? `${Math.round(hours)}h` : `${Math.round(hours / 24)}d`;
+}
+
+// The Master Orchestrator and the Execution Coordinator are different responsibilities. No Master aptitude is measured, so
+// the Execution Coordinator capabilities are only the starting criterion of the advisory, and that limitation is shown.
+const MASTER_CRITERION = Object.freeze({
+  capabilitiesOf: 'Execution Coordinator',
+  status: 'starting_criterion',
+  limitation: 'Master aptitude is not measured; the Execution Coordinator capabilities are a starting criterion, not a Master qualification.'
+});
+
+/**
+ * Whether the Master (the host session itself) can run on this provider: the host must allow it (hostAllowsProvider) and
+ * run it natively. A bridge such as Claude Code's Codex wrapper agents launches subagents, never the session, so a bridged
+ * provider never hosts the Master.
+ */
+function masterHostAllows(host, provider) {
+  if (!host?.id || !hostAllowsProvider(host, provider)) return false;
+  try {
+    const native = getHost(host.id).capabilities().nativeProviders;
+    return Array.isArray(native) && (native.includes('*') || native.includes(provider));
+  } catch { return false; }
+}
+
+/** The session model and selection criterion lines under the Master advisory (the host has its own header line). */
+function formatMasterContext(master) {
+  const session = typeof master.sessionModel === 'string' ? master.sessionModel : master.sessionModel.displayName ?? master.sessionModel.modelId;
+  return [`Session model: ${session}.`,
+    `Starting criterion: ${master.criterion.capabilitiesOf} capabilities; ${master.criterion.limitation}`].join('\n');
+}
+
+/** The host session model, shown only when the host identifies it and accredits its provider; otherwise "not accredited". */
+function accreditedSessionModel(host) {
+  const model = host?.model;
+  const provider = model?.adapterId ?? model?.provider ?? null;
+  return host?.id && model && provider && masterHostAllows(host, provider) ? model : 'not accredited';
 }
 
 function evaluationEvidenceNote(status, age) {
@@ -712,21 +748,31 @@ export async function runTeamCli(options, deps = {}) {
         // Billing (slice 1): the Master suggestion never names a model billing does not admit, whatever its entitlement.
         return (!entitlement || entitlement.status === 'allowed') && !catalogRowBillingGate(model);
       });
-      const select = capabilities => buildAiTeam(advisoryPool, intelligence.eligibility ?? {}, intelligence.registry ?? null,
+      const selectFrom = (pool, capabilities) => buildAiTeam(pool, intelligence.eligibility ?? {}, intelligence.registry ?? null,
         capabilities, { providerCapacity: intelligence.providerCapacity });
-      const coordinator = select({ 'Execution Coordinator': ROLE_REGISTRY['Execution Coordinator'].capabilities })
-        .find(row => row.role === 'Execution Coordinator');
+      const select = capabilities => selectFrom(advisoryPool, capabilities);
+      // Slice 9: the Master runs in the active host session, so only candidates that host can run are considered, and the
+      // filter applies before selection. An unknown host assumes no provider: no candidate at all (host_unknown).
+      const host = resolveActiveHost({ host: options.roleHost, env: deps.env ?? process.env });
+      const coordinator = host.id
+        ? selectFrom(advisoryPool.filter(model => masterHostAllows(host, model.adapterId)),
+          { 'Execution Coordinator': ROLE_REGISTRY['Execution Coordinator'].capabilities }).find(row => row.role === 'Execution Coordinator')
+        : null;
       const evidenceNote = evaluationEvidenceNote(intelligence.status, intelligence.age);
-      const suggestedMasterOrchestrator = { advisory: true, model: coordinator?.primary?.available ? coordinator.primary : null,
-        reason: coordinator?.primary?.available ? 'Suggested coordination fit only; your host session model is unchanged.'
-          : intelligence.status === 'unknown' ? evidenceNote : 'No qualified non-frontier coordination model is available.',
+      const suggested = coordinator?.primary?.available ? coordinator.primary : null;
+      const masterReasonCode = suggested ? null : !host.id ? 'host_unknown' : intelligence.status === 'unknown' ? 'evidence_unavailable' : 'no_qualified_candidate';
+      const suggestedMasterOrchestrator = { advisory: true, host: host.id ?? null, model: suggested, reasonCode: masterReasonCode,
+        reason: suggested ? 'Suggested coordination fit only; your host session model is unchanged.'
+          : masterReasonCode === 'host_unknown' ? 'host_unknown: no active host is bound (run inside Claude Code or Codex, or pass --host); no provider is assumed and no model is suggested.'
+            : masterReasonCode === 'evidence_unavailable' ? evidenceNote : `No qualified non-frontier coordination model is available on the active host ${host.id}.`,
+        sessionModel: accreditedSessionModel(host),
+        criterion: MASTER_CRITERION,
         ...(intelligence.status ? { evidence: { status: intelligence.status, age: intelligence.age ?? null, note: evidenceNote ?? undefined } } : {}) };
       const migrationCaps = Object.fromEntries((strategy.projectTeam ?? []).filter(row => ROLE_REGISTRY[row.role])
         .map(row => [row.role, strategy.roleCapabilities?.[row.role] ?? ROLE_REGISTRY[row.role].capabilities]));
       strategy = tierReapprovalDocument(strategy, evidence, select(migrationCaps));
       const reformLog = await readTeamReform(homeDir, cwd);
       pendingReform = unannouncedReform(reformLog);
-      const host = resolveActiveHost({ host: options.roleHost, env: deps.env ?? process.env });
       let team = rowsOf(strategy);
       if (host.id && strategy.status === 'active') team = await Promise.all(team.filter(row => row.role !== 'Orchestrator').map(async row => {
         if (row.role === 'Project Analyst') return hostAllowsProvider(host, row.provider) ? row
@@ -859,7 +905,8 @@ export async function runTeamCli(options, deps = {}) {
       const standardNote = result.team.filter(row => row.standard).map(row => `${row.role}: standard team list ${row.standard.version} (${row.standard.generatedAt}); seat not backed by evidence`).join('\n');
       const manualNote = result.team.filter(row => row.capability === 'unverified').map(row => `${row.role}: capability unverified for ${row.model}. You assigned it manually; no capability evaluation exists for this role and it gives no capability credit.`).join('\n');
       const assignNote = options.json ? '' : assignmentLines(assignment, strategy);
-      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`, table(result.team), blockedNote, gapNote, standardNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
+      human = [reformLine, reapprovalLine, header, `Master Orchestrator suggestion (advisory): ${result.suggestedMasterOrchestrator.model ? `${result.suggestedMasterOrchestrator.model.displayName ?? result.suggestedMasterOrchestrator.model.modelId} (${result.suggestedMasterOrchestrator.model.adapterId})${result.suggestedMasterOrchestrator.evidence?.note ? ` — ${result.suggestedMasterOrchestrator.evidence.note}` : ''}` : result.suggestedMasterOrchestrator.reason}`,
+        formatMasterContext(result.suggestedMasterOrchestrator), table(result.team), blockedNote, gapNote, standardNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
     }
     else if (!result.applied && action === 'analyze') {
       const goal = options.goal ? `Goal: ${options.goal}` : 'No project goal given. Add --goal "TEXT" or .kairo/goal.md.';

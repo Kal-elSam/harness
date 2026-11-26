@@ -3,8 +3,12 @@
 // writes, fetches, spawns or probes; acknowledging a notice is the separate
 // `kairo team catalog --ack` path (catalog-cli.js, notice.js).
 import { readClaudeCatalog } from "./adapters/claude-compat.js";
-import { PROVIDER as CLAUDE } from "./adapters/claude-discovery.js";
+import { PROVIDER as CLAUDE, documentedEntries } from "./adapters/claude-discovery.js";
+import { mergeCatalogSources } from "./merge.js";
 import { readCatalogChanges, readPendingReevaluation } from "./notice.js";
+import { readCurrentSnapshot } from "./store.js";
+import { readExternalEvidenceAssociation, readProviderModelDetails } from "./model-details.js";
+import { allowedEfforts } from "../team/effort-policy.js";
 
 export const CATALOG_PROVIDERS = Object.freeze([CLAUDE]);
 const LINE_IDS = 3;
@@ -56,9 +60,21 @@ export function catalogNoticeLine(notice) {
  * observed ids; `hints` splits hint-only ids into `current`, `legacy` and
  * `uncertain` (records only); `candidates` is current + legacy (discovered, not
  * routable). Nothing a hint carries grants access, aptitude or launchability.
+ * `providerModels` lists the Claude and the Codex models with their sources,
+ * efforts, default effort, context window, lifecycle and configuration keys;
+ * `externalEvidence` associates the stored Artificial Analysis and LMArena names
+ * with those models (unmatched names kept with their reason). All from stored
+ * evidence: nothing here fetches, spawns or writes.
  */
 export async function readCatalogReport({ homeDir, provider = CLAUDE, nowMs = Date.now(), deps = {} } = {}) {
-  const view = await readClaudeCatalog({ homeDir, nowMs, deps });
+  let snapshot = deps.snapshot ?? null;
+  if (!snapshot && homeDir) {
+    try { snapshot = await readCurrentSnapshot(homeDir, CLAUDE); } catch { snapshot = null; }
+  }
+  const view = await readClaudeCatalog({ homeDir, nowMs, deps: { ...deps, ...(snapshot ? { snapshot } : {}) } });
+  const entries = snapshot?.models ?? mergeCatalogSources({ documented: documentedEntries(deps.readModels), nowMs });
+  const providerModels = await readProviderModelDetails({ homeDir, entries, deps });
+  const externalEvidence = await readExternalEvidenceAssociation({ homeDir, details: providerModels, deps });
   let lastChange = null;
   try {
     const last = (await readCatalogChanges(homeDir, provider)).at(-1);
@@ -74,7 +90,9 @@ export async function readCatalogReport({ homeDir, provider = CLAUDE, nowMs = Da
     candidates: view.candidates,
     hints: view.hints,
     lastChange,
-    pendingReevaluation: notice ?? { pending: false, provider }
+    pendingReevaluation: notice ?? { pending: false, provider },
+    providerModels,
+    externalEvidence
   };
 }
 
@@ -96,6 +114,22 @@ function changeLine(change) {
   return `Last change: ${change.at} ${parts.length ? parts.join("; ") : "coverage changed"}`;
 }
 
+const UNMATCHED_SHOWN = 10;
+const effortText = (m) => {
+  const { levels, source } = allowedEfforts({ provider: m.provider, supportedEfforts: m.efforts });
+  return `${levels.length ? levels.join(",") : "none"} (${source})`;
+};
+
+function detailLine(m) {
+  const life = m.lifecycle ?? {};
+  return `  ${m.provider} ${m.id} sources=${m.sources.length ? m.sources.join(",") : "none"} efforts=${effortText(m)} default=${m.defaultEffort ?? "none"}`
+    + ` context=${m.contextWindow ?? "unknown"} lifecycle=${life.state ?? "unknown"}`
+    + `${life.retirementDate ? ` retires=${life.retirementDate}` : ""}${life.replacement ? ` replacement=${life.replacement}` : ""}`;
+}
+
+const unmatchedList = (rows) => `${rows.slice(0, UNMATCHED_SHOWN).map((row) => `${row.name ?? "(no name)"} (${row.reason})`).join(", ")}`
+  + `${rows.length > UNMATCHED_SHOWN ? `, +${rows.length - UNMATCHED_SHOWN} more (see --json)` : ""}`;
+
 /** Plain text rendering of readCatalogReport(). */
 export function formatCatalogReport(report) {
   const launchable = report.models.filter((m) => m.launchable);
@@ -110,6 +144,18 @@ export function formatCatalogReport(report) {
   lines.push("Candidates (hints: discovered, not routable):", ...(hints.current.length ? hints.current.map(modelLine) : ["  none"]));
   lines.push("Legacy hints (older generations than the newest documented one; valid history, not routable):", ...(hints.legacy.length ? hints.legacy.map(modelLine) : ["  none"]));
   lines.push("Uncertain hints (ambiguous or malformed listing slugs; records only, never candidates):", ...(hints.uncertain.length ? hints.uncertain.map(uncertainLine) : ["  none"]));
+  if (report.providerModels) {
+    const codex = report.providerModels.codex;
+    lines.push("Model details (sources, efforts, default effort, context window, lifecycle):",
+      ...report.providerModels.claude.map(detailLine), ...codex.models.map(detailLine));
+    if (codex.status !== "cached") lines.push(`  codex: ${codex.reason ?? codex.status}`);
+  }
+  if (report.externalEvidence) {
+    const { artificialAnalysis: aa, lmarena: arena } = report.externalEvidence;
+    lines.push(`External evidence: Artificial Analysis ${aa.matched.length} matched, ${aa.unmatched.length} unmatched; LMArena ${arena.matched.length} matched, ${arena.unmatched.length} unmatched (no numeric weight).`);
+    if (aa.unmatched.length) lines.push(`  Unmatched Artificial Analysis names: ${unmatchedList(aa.unmatched)}`);
+    if (arena.unmatched.length) lines.push(`  Unmatched LMArena names: ${unmatchedList(arena.unmatched)}`);
+  }
   lines.push(report.lastChange ? changeLine(report.lastChange) : "Last change: none recorded");
   const pending = report.pendingReevaluation;
   lines.push(pending.pending

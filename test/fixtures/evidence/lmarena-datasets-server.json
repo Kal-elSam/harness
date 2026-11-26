@@ -1,0 +1,25 @@
+{
+  "agent_capability": {
+    "num_rows_total": 3,
+    "rows": [
+      { "row_idx": 0, "row": { "model_name": "Claude Opus 5.5 (Max)", "organization": "Anthropic", "license": "Proprietary", "rating": 1412.3, "rating_lower": 1401.2, "rating_upper": 1423.9, "variance": 30.1, "vote_count": 5321, "rank": 1, "category": "overall", "leaderboard_publish_date": "2026-11-20" } },
+      { "row_idx": 1, "row": { "model_name": "GPT-6.1 Sol (Medium)", "organization": "OpenAI", "license": "Proprietary", "rating": 1398.7, "rating_lower": 1388.0, "rating_upper": 1409.1, "variance": 28.4, "vote_count": 4875, "rank": 2, "category": "overall", "leaderboard_publish_date": "2026-11-20" } },
+      { "row_idx": 2, "row": { "model_name": "open-model-x", "organization": "Example Lab", "license": "Apache 2.0", "rating": 1301.0, "rating_lower": 1290.0, "rating_upper": 1312.0, "variance": 25.0, "vote_count": 2100, "rank": 3, "category": "overall", "leaderboard_publish_date": "2026-11-20" } }
+    ]
+  },
+  "webdev": {
+    "num_rows_total": 2,
+    "rows": [
+      { "row_idx": 0, "row": { "model_name": "claude-opus-5-5-thinking", "organization": "Anthropic", "rating": 1490.5, "rating_lower": 1480.0, "rating_upper": 1501.0, "vote_count": 9000, "rank": 1, "category": "overall", "leaderboard_publish_date": "2026-11-18" } },
+      { "row_idx": 1, "row": { "model_name": "gpt-6.1-sol", "organization": "OpenAI", "rating": 1460.2, "rating_lower": 1450.0, "rating_upper": 1470.0, "vote_count": 8200, "rank": 2, "category": "overall", "leaderboard_publish_date": "2026-11-18" } }
+    ]
+  },
+  "text": {
+    "num_rows_total": 3,
+    "rows": [
+      { "row_idx": 10, "row": { "model_name": "claude-opus-5-5", "organization": "Anthropic", "rating": 1470.0, "rating_lower": 1462.0, "rating_upper": 1478.0, "vote_count": 12000, "rank": 1, "category": "coding", "leaderboard_publish_date": "2026-11-19" } },
+      { "row_idx": 11, "row": { "model_name": "gpt-6.1-sol", "organization": "OpenAI", "rating": 1455.0, "rating_lower": 1447.0, "rating_upper": 1463.0, "vote_count": 11000, "rank": 2, "category": "coding", "leaderboard_publish_date": "2026-11-19" } },
+      { "row_idx": 12, "row": { "model_name": "gpt-6.1-sol", "organization": "OpenAI", "rating": 1440.0, "rating_lower": 1432.0, "rating_upper": 1448.0, "vote_count": 30000, "rank": 3, "category": "overall", "leaderboard_publish_date": "2026-11-19" } }
+    ]
+  }
+}

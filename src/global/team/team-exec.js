@@ -32,6 +32,11 @@ import { readCodexModels } from '../observability/codex-models.js';
 import { readOpenCodeModels } from '../observability/opencode-models.js';
 import { readClaudeModels } from '../observability/claude-models.js';
 import { isCursorAutoModel, readCursorModels } from '../observability/cursor-models.js';
+import { checkEffort } from './effort-policy.js';
+import { readDeclaredEfforts } from '../catalog/model-details.js';
+
+// Providers whose effort levels the effort policy knows (slice 7). OpenCode variants keep their own unchecked syntax.
+const EFFORT_CHECKED_PROVIDERS = new Set(['codex', 'claude']);
 
 /** Real provider catalogs, the same sources the routing candidate catalog is built from. */
 export async function readExecutableProviderCatalogs({ cwd } = {}) {
@@ -326,6 +331,14 @@ export async function runTeamExecCli(options, deps = {}) {
       // launch with no explicit model (it would inherit the host default), is refused before any ledger write or spawn.
       const billing = launchBillingGate({ provider: options.provider, model: options.model });
       if (billing) throw new Error(`Launch refused: ${billing.message} Nothing was launched.`);
+      // Slice 7 (C3): an explicit or routed effort is checked against the model's own effort list (the stored Codex
+      // model/list row, the Anthropic published pages) before any spawn; a model without a declared list falls back to the
+      // static provider list. An unsupported effort is refused with its reason instead of being sent.
+      if (options.effort !== undefined && EFFORT_CHECKED_PROVIDERS.has(options.provider)) {
+        const supportedEfforts = await (deps.readDeclaredEfforts ?? readDeclaredEfforts)({ homeDir, provider: options.provider, model: options.model });
+        const verdict = checkEffort({ provider: options.provider, modelId: options.model, effort: options.effort, supportedEfforts });
+        if (!verdict.allowed) throw new Error(`Launch refused (${verdict.reason}): ${verdict.detail}. Nothing was launched.`);
+      }
       // Codex must hold a ChatGPT subscription session; the check runs before the ledger write and the spawn.
       // deps.requireSubscriptionSession === false is an in-process test opt-out only; the CLI passes no deps, so production always checks.
       const session = options.provider === 'codex' && deps.requireSubscriptionSession !== false

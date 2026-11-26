@@ -13,6 +13,8 @@ import { readBootstrapAuthors, bootstrapRouteArgs, modelEvidenceCatalog } from "
 import { validateLaunchDirective, DECLARABLE_ROWS } from "./launch-decision.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
 import { refreshCatalogForRouting } from "../catalog/routing-refresh.js";
+import { readAnthropicDocs } from "../catalog/adapters/anthropic-docs.js";
+import { readLmarenaLeaderboard } from "../intelligence/lmarena-models.js";
 import { readClaudeCatalog } from "../catalog/adapters/claude-compat.js";
 import {
   PREFLIGHT_ERROR, PREFLIGHT_PROVIDERS, assemblePreflight, catalogSection, claudeAccess, codexAccess, emptyAccess, evidenceError,
@@ -1842,6 +1844,40 @@ export function createConversationService(deps = {}) {
       return assemblePreflight({ mode: refresh ? 'refresh' : 'local', nowMs,
         providers: PREFLIGHT_PROVIDERS.map(providerId => ({ providerId, ...rows[providerId] })), catalog,
         errors: [...found.claude, ...found.codex] });
+    },
+    /**
+     * `kairo team catalog --refresh`: the explicit refresh of the published model sources, the only path that reads them
+     * from the network. The Anthropic published pages and LMArena are fetched (each reader keeps its own cache, freshness
+     * and failure pause), Artificial Analysis free is read through its refreshing reader (its key, freshness and failure
+     * gates apply), and the catalog snapshot is recorded through the shared catalog step with the stored pages. Account
+     * scope: no project, no team, no strategy, no routing cache. Never spawns claude or codex, never probes entitlement
+     * or aptitude, never approves anything. A source that fails is reported with its status; the others still run.
+     */
+    async refreshPublishedSources() {
+      const fetchImpl = deps.fetchImpl;
+      const withFetch = fetchImpl ? { fetchImpl } : {};
+      const settle = async (read) => { try { return await read(); } catch (error) { return { status: 'unknown', error: String(error?.message ?? error) }; } };
+      const docs = await settle(() => (deps.readAnthropicDocs ?? readAnthropicDocs)({ homeDir, refresh: true, ...withFetch }));
+      readArtificialAnalysisModelsCached.invalidate();
+      const aa = await settle(() => readArtificialAnalysisModelsImpl({ homeDir, ...withFetch, ...(deps.env ? { env: deps.env } : {}) }));
+      const arena = await settle(() => (deps.readLmarenaLeaderboard ?? readLmarenaLeaderboard)({ homeDir, refresh: true, ...withFetch }));
+      // The catalog step needs the Claude access map, resolved from the stored entitlement cache exactly as the preflight does.
+      const nowMs = now();
+      const catalogIds = (readClaudeModelsImpl().models ?? []).map(model => model.id).filter(Boolean);
+      const cache = await readClaudeEntitlementCacheImpl(homeDir).catch(() => null);
+      const resolved = resolveClaudeEntitlements({ cache, subscriptionType: cache?.subscriptionType ?? null, catalogIds, now: nowMs,
+        ttlMs: deps.claudeEntitlementTtlMs ?? DEFAULT_ENTITLEMENT_TTL_MS,
+        ...(deps.claudeProbeTimeoutTtlMs !== undefined ? { probeTimeoutTtlMs: deps.claudeProbeTimeoutTtlMs } : {}) });
+      const catalog = await refreshCatalog(resolved);
+      return {
+        anthropicDocs: { status: docs?.status ?? 'unknown', fetchedAt: docs?.fetchedAt ?? null, entries: Array.isArray(docs?.entries) ? docs.entries.length : 0,
+          reason: docs?.reason ?? docs?.error ?? null },
+        artificialAnalysis: { status: aa?.status ?? 'unknown', fetchedAt: aa?.fetchedAt ?? null, models: Array.isArray(aa?.models) ? aa.models.length : 0,
+          error: aa?.error ?? null },
+        lmarena: { status: arena?.status ?? 'unknown', fetchedAt: arena?.fetchedAt ?? null, rows: Array.isArray(arena?.rows) ? arena.rows.length : 0,
+          error: arena?.error ?? null },
+        catalog: catalog ?? { state: 'complete', changed: false }
+      };
     },
     async refreshRoutingInputs({ cwd }) {
       const projectRoot = await root(cwd);

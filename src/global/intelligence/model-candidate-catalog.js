@@ -448,6 +448,69 @@ function resolveResourceCost(rawModel) {
   return typeof input === "number" && typeof output === "number" ? { inputPerMTok: input, outputPerMTok: output } : null;
 }
 
+// Configuration identity (slice 7, official-team-readiness T7). A configuration is
+// model plus effort: `adapterId::modelId::effort`. A key without an effort (the
+// `adapterId::modelId` form every existing store already uses) means effort
+// unspecified. Effort never creates another physical model: the physical key, which
+// the max-two-roles cap counts, stays `adapterId::modelId` (the candidateKey).
+const KEY_PART = /^[^\s:]+$/;
+const EFFORT_PART = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/** `adapterId::modelId::effort`, or `adapterId::modelId` when the effort is unspecified (null). */
+export function configurationKey({ adapterId, modelId, effort = null } = {}) {
+  if (!KEY_PART.test(adapterId ?? "") || !KEY_PART.test(modelId ?? "")) throw new Error("configurationKey needs an adapterId and a modelId");
+  if (effort == null) return `${adapterId}::${modelId}`;
+  if (!EFFORT_PART.test(effort)) throw new Error(`configurationKey: invalid effort "${effort}"`);
+  return `${adapterId}::${modelId}::${effort}`;
+}
+
+/** {adapterId, modelId, effort} from a configuration key (effort null for an old two-part key), or null when malformed. */
+export function parseConfigurationKey(key) {
+  if (typeof key !== "string") return null;
+  const parts = key.split("::");
+  if (parts.length < 2 || parts.length > 3 || !parts.slice(0, 2).every((part) => KEY_PART.test(part))) return null;
+  if (parts.length === 3 && !EFFORT_PART.test(parts[2])) return null;
+  return { adapterId: parts[0], modelId: parts[1], effort: parts[2] ?? null };
+}
+
+/** The physical model identity `adapterId::modelId` of a configuration key or {adapterId, modelId}; null when malformed. */
+export function physicalModelKey(keyOrParts) {
+  const parts = typeof keyOrParts === "string" ? parseConfigurationKey(keyOrParts) : keyOrParts;
+  return parts && KEY_PART.test(parts.adapterId ?? "") && KEY_PART.test(parts.modelId ?? "") ? `${parts.adapterId}::${parts.modelId}` : null;
+}
+
+/**
+ * One configuration per effort the model lists, none unlisted. Without a list the
+ * model has the single effort-unspecified configuration.
+ * @param {{adapterId: string, modelId: string, supportedEfforts?: string[]|null}} model
+ * @returns {Array<{configurationKey: string, physicalKey: string, adapterId: string, modelId: string, effort: string|null}>}
+ */
+export function modelConfigurations({ adapterId, modelId, supportedEfforts } = {}) {
+  const efforts = Array.isArray(supportedEfforts) ? [...new Set(supportedEfforts.filter((effort) => EFFORT_PART.test(effort ?? "")))] : [];
+  const physicalKey = physicalModelKey({ adapterId, modelId });
+  return (efforts.length ? efforts : [null]).map((effort) => ({
+    configurationKey: configurationKey({ adapterId, modelId, effort }), physicalKey, adapterId, modelId, effort
+  }));
+}
+
+/**
+ * Efforts, default effort and context window a provider row declares (Codex
+ * `supportedReasoningEfforts`/`defaultReasoningEffort`/`contextWindow`, Anthropic
+ * published `efforts`/`defaultEffort`/`contextWindow`). Only the fields present are
+ * returned, so a row without them keeps the previous identity shape.
+ */
+function declaredConfiguration(rawModel) {
+  const out = {};
+  const listed = rawModel?.supportedReasoningEfforts ?? rawModel?.efforts;
+  const efforts = Array.isArray(listed) ? [...new Set(listed.filter((effort) => typeof effort === "string" && EFFORT_PART.test(effort)))] : [];
+  if (efforts.length) out.supportedEfforts = efforts;
+  const defaultEffort = rawModel?.defaultReasoningEffort ?? rawModel?.defaultEffort;
+  if (typeof defaultEffort === "string" && EFFORT_PART.test(defaultEffort)) out.defaultEffort = defaultEffort;
+  const contextWindow = Number(rawModel?.contextWindow);
+  if (Number.isSafeInteger(contextWindow) && contextWindow > 0) out.contextWindow = contextWindow;
+  return out;
+}
+
 /**
  * Builds one ModelCandidateIdentity for a single real provider model —
  * the Cursor "auto" router gets an honest, deliberately opaque identity
@@ -477,6 +540,7 @@ function buildCandidateIdentity(adapterId, rawModel, aaModels, matcher, modelEnt
   const matched = matcher(modelId, aaModels);
   const lineage = resolveLineage(modelId);
   return {
+    ...declaredConfiguration(rawModel),
     candidateKey: `${adapterId}::${modelId}`, modelId, modelName, rawDisplayName,
     adapterId, accessMode: resolveAccessMode(adapterId, modelId), entitlement, entitlementReason,
     evidenceStatus: resolveEvidenceStatus(matched),

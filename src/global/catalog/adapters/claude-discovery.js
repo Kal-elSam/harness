@@ -1,19 +1,25 @@
 // Claude discovery adapter for the common catalog (kairo.catalog-snapshot/v1).
-// Claude Code has no machine-readable model listing, so three offline sources
-// are combined instead of relying on the static list alone:
+// Claude Code has no machine-readable model listing, so these sources are
+// combined instead of relying on the static list alone:
 //
 //   hint        ids derived from cached public listings (Artificial Analysis slugs,
 //               OpenRouter permaslugs). Unconfirmed: never launchable.
-//   documented  the existing static list, wrapped without editing it.
+//   documented  the existing static list, wrapped without editing it (the offline
+//               fallback), plus the Anthropic published pages (anthropic-docs.js):
+//               their ids join as documented entries carrying context, efforts and
+//               lifecycle as capabilities; a static id the deprecations page lists
+//               gets its lifecycle, never a new entry.
 //   observed    ids a real run reported (stream init, assistant message, modelUsage).
 //
-// Everything is read from local caches or injected readers. Nothing here fetches,
-// spawns or probes: the default readers run in cache-only mode and get a fetch
-// that throws. New generations show up as hints without editing the static list.
+// Everything is read from local caches or injected readers. Nothing here spawns or
+// probes, and nothing fetches unless the caller asks for an explicit published
+// refresh (`deps.refreshPublished`): the default readers run in cache-only mode and
+// get a fetch that throws. New generations show up as hints without editing the static list.
 import { resolveLineage, stripLineageSuffixes } from "../../intelligence/model-candidate-catalog.js";
 import { readClaudeModels } from "../../observability/claude-models.js";
 import { readArtificialAnalysisModels } from "../../observability/artificial-analysis-models.js";
 import { readOpenRouterBenchmarks } from "../../observability/openrouter-benchmarks.js";
+import { PUBLISHED_SOURCE, readAnthropicDocs } from "./anthropic-docs.js";
 import { EVIDENCE_SOURCE, EXISTENCE, PROBE_POLICY, normalizeEvidenceRef, normalizeModelEntry, normalizeRejectedHints, safeId, safeIso, safeText } from "../contract.js";
 import { FRONTIER_CREDIT_FAMILIES, isWellFormedHintId } from "../hint-policy.js";
 
@@ -136,6 +142,47 @@ export function documentedEntries(read = readClaudeModels) {
     });
   }
   return normalized(out);
+}
+
+// Catalog capabilities hold strings, booleans and string lists only (contract.js),
+// so figures are kept as decimal strings.
+function publishedCapabilities(record) {
+  const out = {};
+  if (record.contextWindow) out.contextWindow = String(record.contextWindow);
+  if (record.maxOutput) out.maxOutput = String(record.maxOutput);
+  if (record.efforts) out.efforts = [...record.efforts];
+  if (record.defaultEffort) out.defaultEffort = record.defaultEffort;
+  if (record.lifecycleState) out.lifecycleState = record.lifecycleState;
+  if (record.retirementDate) out.retirementDate = record.retirementDate;
+  if (record.replacement) out.replacement = record.replacement;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Published overview ids as documented catalog entries with an `anthropic-docs` evidence ref. */
+export function publishedEntries(published) {
+  const out = [];
+  for (const record of Array.isArray(published?.entries) ? published.entries : []) {
+    const id = safeId(record?.id);
+    if (!id) continue;
+    const { family, generation } = claudeIdentity(id);
+    out.push({
+      id, displayName: record.displayName ?? undefined, family, generation,
+      aliases: record.alias ? [record.alias] : [], existence: EXISTENCE.DOCUMENTED,
+      evidenceRefs: [{ source: PUBLISHED_SOURCE, slug: id, fetchedAt: published.fetchedAt ?? null }],
+      capabilities: publishedCapabilities(record), ...probePolicyFor(family)
+    });
+  }
+  return normalized(out);
+}
+
+/** Lifecycle of the deprecations page on static entries the overview does not list; never adds an id. */
+function withPublishedLifecycle(entries, published, listed) {
+  const lifecycle = new Map((Array.isArray(published?.lifecycle) ? published.lifecycle : []).map((record) => [record.id, record]));
+  return entries.map((entry) => {
+    const record = listed.has(entry.id) ? null : lifecycle.get(entry.id);
+    const capabilities = record ? publishedCapabilities({ lifecycleState: record.lifecycleState, retirementDate: record.retirementDate, replacement: record.replacement }) : undefined;
+    return capabilities ? normalizeModelEntry({ ...entry, capabilities: { ...(entry.capabilities ?? {}), ...capabilities } }) : entry;
+  });
 }
 
 // Claude Code appends a context-window marker such as "[1m]" to some ids.
@@ -262,8 +309,10 @@ async function readCaches(homeDir, deps) {
 
 /**
  * Reads the three sources (plus `rejectedHints`: hint slugs that were not
- * turned into candidates, with a reason). Hint sources come from local caches only (injectable
- * readers, cache-only defaults); the documented list from `readModels`; observed
+ * turned into candidates, with a reason, and `published`: status, fetchedAt, entry count
+ * and reason of the Anthropic published pages). Hint sources come from local caches only (injectable
+ * readers, cache-only defaults); the documented list from `readModels` plus the published
+ * pages (stored result; fetched only with `deps.refreshPublished`); observed
  * identities from `readObservations` (default: none; the invoke path is wired
  * elsewhere).
  */
@@ -272,10 +321,22 @@ export async function collectClaudeSources({ homeDir, deps = {} } = {}) {
   let observations = [];
   try { observations = observationsFromRows(await (deps.readObservations?.() ?? [])); } catch { observations = []; }
   const { candidates, rejected } = parseHintSources({ aa, openRouter });
+  let published = null;
+  try {
+    published = await (deps.readPublished
+      ? deps.readPublished()
+      : readAnthropicDocs({ homeDir, refresh: deps.refreshPublished === true, fetchImpl: deps.refreshPublished === true ? deps.fetchImpl : undefined }));
+  } catch { published = null; }
+  const fromDocs = publishedEntries(published);
+  const listed = new Set(fromDocs.map((entry) => entry.id));
   return {
     hint: candidates,
     rejectedHints: rejected,
-    documented: documentedEntries(deps.readModels ?? readClaudeModels),
-    observed: observedEntries(observations)
+    documented: [...withPublishedLifecycle(documentedEntries(deps.readModels ?? readClaudeModels), published, listed), ...fromDocs],
+    observed: observedEntries(observations),
+    published: {
+      status: published?.status ?? "unavailable", fetchedAt: published?.fetchedAt ?? null,
+      entries: fromDocs.length, reason: published?.reason ?? (published ? null : "published_read_failed")
+    }
   };
 }

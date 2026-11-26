@@ -198,11 +198,14 @@ test("team show: the Master suggestion never names Fable even when it is the bes
   const sonnet = { ...fable, modelId: SONNET, displayName: "Sonnet", intelligenceIndex: 54.2, codingIndex: 79 };
   const scoredAll = scoreAvailableModels([{ adapterId: "claude", models: [{ id: FABLE }, { id: SONNET }] }],
     [fable, sonnet].map((row) => ({ ...row, slug: row.modelId, name: row.modelId })));
-  const deps = { homeDir: home, env: {}, resolveRoot: async () => home, log: () => {},
+  // A Claude Code session: the Master pool is the Claude models, so Fable is a real candidate the billing gate must remove.
+  const deps = { homeDir: home, env: { CLAUDECODE: "1" }, resolveRoot: async () => home, log: () => {},
     getService: async () => ({ pendingTeamProposal: async () => null, snapshot: async () => ({ modelIntelligence: {
       scoredAll, eligibility: { claude: { ok: true } }, modelEntitlement: { claude: { [FABLE]: allowed, [SONNET]: allowed } }, status: "cached", age: "1h" } }) }) };
   const json = await runTeamCli({ teamAction: "show", json: true, cwd: home }, deps);
+  assert.equal(json.suggestedMasterOrchestrator.host, "claude-code");
   assert.notEqual(json.suggestedMasterOrchestrator.model?.modelId, FABLE);
+  assert.equal(json.suggestedMasterOrchestrator.model?.modelId, SONNET, "the next Claude model is suggested instead of Fable");
 });
 
 test("aptitude runner: an operational probe granted for Fable is blocked by billing before any invocation", async () => {

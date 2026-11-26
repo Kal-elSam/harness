@@ -1,9 +1,14 @@
-// kairo team catalog [--json] [--provider claude] [--ack]
-// Without --ack it is read-only: it prints the merged catalog view and never
-// refreshes, fetches, probes or writes. With --ack it acknowledges the pending
+// kairo team catalog [--json] [--provider claude] [--refresh | --ack]
+// Without --refresh or --ack it is read-only: it prints the merged catalog view and
+// never refreshes, fetches, probes or writes. With --ack it acknowledges the pending
 // re-evaluation notice by its digest (notice.js acknowledgePendingReevaluation):
 // one ack line appended to changes.jsonl, the notice removed, and nothing else
 // touched (no snapshot, history, team, strategy or approval file; no probe).
+// With --refresh it is the explicit refresh of the published sources (Anthropic
+// docs, Artificial Analysis free, LMArena; service.refreshPublishedSources): the
+// only network of this command. It then records the catalog snapshot through the
+// shared catalog refresh step and prints the report. It never spawns claude or
+// codex, never probes entitlement or aptitude, and never edits a team or strategy.
 import { resolveHomeDir } from "../paths.js";
 import { acknowledgePendingReevaluation, readPendingReevaluation } from "./notice.js";
 import { CATALOG_PROVIDERS, formatCatalogReport, readCatalogReport } from "./report.js";
@@ -49,13 +54,49 @@ export async function runTeamCatalogCli(options = {}, deps = {}) {
     process.exitCode = 1;
     return null;
   }
+  if (options.refresh && options.ack) {
+    log("Use --refresh or --ack, not both.");
+    process.exitCode = 1;
+    return null;
+  }
   const homeDir = deps.homeDir ?? resolveHomeDir();
   if (options.ack) return acknowledgeNotice({ homeDir, provider, options, deps, log });
+  let publishedRefresh = null;
+  if (options.refresh) {
+    const service = deps.getService ? await deps.getService() : await buildRefreshService(homeDir, deps.env ?? process.env);
+    publishedRefresh = await service.refreshPublishedSources();
+  }
   const report = await readCatalogReport({
     homeDir, provider, nowMs: deps.nowMs ?? Date.now(),
     deps: deps.catalogDeps ?? (deps.readModels ? { readModels: deps.readModels } : {})
   });
-  if (options.json) log(JSON.stringify(report));
-  else for (const line of formatCatalogReport(report)) log(line);
-  return report;
+  const result = publishedRefresh ? { ...report, publishedRefresh } : report;
+  if (options.json) log(JSON.stringify(result));
+  else {
+    if (publishedRefresh) for (const line of formatPublishedRefresh(publishedRefresh)) log(line);
+    for (const line of formatCatalogReport(report)) log(line);
+  }
+  return result;
+}
+
+/** The account-scope service the preflight uses: it never routes and needs no project. */
+async function buildRefreshService(homeDir, env) {
+  const { createConversationService } = await import("../team/service.js");
+  return createConversationService({ homeDir, env, accountScope: true, recoverRuns: async () => {}, writeRoutingInputCache: async () => {} });
+}
+
+/** One line per published source of an explicit refresh, plus the catalog snapshot step. */
+export function formatPublishedRefresh(refresh) {
+  const docs = refresh.anthropicDocs ?? {};
+  const aa = refresh.artificialAnalysis ?? {};
+  const arena = refresh.lmarena ?? {};
+  const catalog = refresh.catalog ?? {};
+  const note = (value) => (value ? ` (${value})` : "");
+  return [
+    "Published sources refreshed:",
+    `  Anthropic docs: ${docs.status ?? "unknown"}, ${docs.entries ?? 0} models${note(docs.reason)}`,
+    `  Artificial Analysis: ${aa.status ?? "unknown"}${aa.fetchedAt ? ` from ${aa.fetchedAt}` : ""}${note(aa.error)}`,
+    `  LMArena: ${arena.status ?? "unknown"}, ${arena.rows ?? 0} rows${note(arena.error)}`,
+    `  Catalog snapshot: ${catalog.state ?? "unknown"}${catalog.reason ? ` (${catalog.reason})` : catalog.changed ? " (changed; see the pending re-evaluation)" : ""}`
+  ];
 }
