@@ -474,3 +474,43 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
   3. Billing stays in the parent. A governed unknown Codex model not in the routing cache or account catalog is refused before the seat route, ledger write, or spawn. The first-attempt launch billing gate requires an explicit Codex model; when the adapter must resolve an unadmitted model itself, it checks the catalog with `ignoreUserConfig: true` for governed launches. No gate was changed. The existing optional provider-evidence allowlist reports `argv-disallowed` for the isolated argv without blocking launch or rollout linking.
   4. Coordinator finding, recorded as supplied, not re-measured: `~/.claude/CLAUDE.md` is 849 lines, `~/.codex/AGENTS.md` is 999 lines, and `~/AGENTS.md` is 399 lines. Each was estimated at about 30k tokens and is resent on each call when loaded; L32 records that the home-level `~/AGENTS.md` was not loaded in the pilot. About 718 Claude lines and 849 Codex lines are Gentle AI-managed blocks; the Kairo block in `~/.codex/AGENTS.md` is lines 948–999. Claude Code memory docs recommend targeting under 200 lines per `CLAUDE.md`. The `project_doc_max_bytes` help text in Codex 0.172.0 limits project files only; no flag to drop the global `AGENTS.md` was identified. No global files were accessed or changed.
   5. Test execution is reserved for the main session. No provider execution or commit.
+
+- L34 (2026-11-27): Governed Codex verification, measured context, and C2 routing map.
+  1. Commit `e0b73d23e` adds `--ignore-user-config` to governed Codex role launches. Reviewer and Security Reviewer use the read-only builder instead of `--approve-for-me`.
+     - RED at base: 13 failures. GREEN: 167 of 167. The Claude verifier APPROVED it: 174 of 174, with no blockers.
+     - Governed `verify-provider` launches now report untrusted (`argv-disallowed`) because `--ignore-user-config` is not on the allowlist in `codex-provider-evidence.js` line 242.
+     - Broken-trust refusal is tested only for roleless launches.
+     - The roleless unknown-model test was replaced by a Builder-only test.
+     - Lowercase `reviewer` still gets `--approve-for-me`.
+     - `run-supervisor` role runs now also get the governed argv.
+  2. One real measured call: Builder argv, model `gpt-6-luna`, 13:14.
+     - The child wrote and then deleted a probe file; exit 0.
+     - First-call input was 43278 tokens, against 41513 before the change. There was no reduction.
+     - Bytes before and after, by part:
+
+     | Part | Before | After |
+     |---|---|---|
+     | AGENTS.md | 121829 | 121829 |
+     | tools | 39644 | 39583 |
+     | skills | 15891 | 22902 (from the agents skills directory) |
+     | new default You-are-Codex message | 0 | 17793 |
+     | base_instructions | 12392 | 18055 |
+     | Engram protocol and hook messages | about 13.5k | 0 |
+
+     - `--ignore-user-config` does not cut context. The value of the change is read-only review roles and no hooks.
+     - The pilot `.atl` directory was recreated at 09:52:04 by an unknown process, not by this call.
+     - Verifier scratch is still present: `/var/folders/31/6ktd_ddd0_76x3x8mdyhsmw40000gn/T/tmp.FkIVwI8LuP`.
+  3. C2 map from static research. No code changed.
+     - Pace and projection are in `quota-pacing.js`: `paceQuotaWindows` (lines 43 to 59), `quotaBurnRate` (lines 70 to 94), `providerPacingWindows` (lines 157 to 194; computes remaining quota at reset, time to exhaustion, and idle time), and `quotaPressure` tiers (lines 96 to 149).
+     - Selection uses `underQuotaPressure` and `distributeAcrossPool` (`project-router.js` lines 207 to 274 and 1041 to 1068).
+     - `chooseEffort` uses raw remaining quota at or below 25 percent, not projected burn (`effort-policy.js` lines 57 to 73).
+     - For holds, `task-admission`'s `admit` (lines 69 to 103) is called only from project routing's `assessCost` (`project-router.js` lines 821 to 845).
+     - Negotiated scoring passes `occupancyTaskId` instead of the admission `taskId`, which disables holds (`routing-input-cache.js` lines 407 to 420).
+     - The official team route bypasses quota routing (`routing-input-cache.js` lines 274 to 278 and 459 to 476; `project-router.js` lines 80 to 111).
+     - `team exec` validates effort; it does not lower it (`team-exec.js` lines 227 to 246 and 380 to 450).
+     - Proposal, not implemented and pending Sam's yes:
+       1. Call `providerPacingWindows` in `collectLaunchEvidence` (`launch-decision.js` lines 255 to 271).
+       2. In `decideLaunch`, defer non-priority work before redirecting it.
+       3. For priority work, extend `chooseEffort` with pace, then try a lighter same-generation model, then another provider.
+       4. Before allowing a writer, check the quota of an independent reviewer with `admit`.
+       5. Keep official seats fixed and defer instead of substituting; route legacy exec through the same guard.
