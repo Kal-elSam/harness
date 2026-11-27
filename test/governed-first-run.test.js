@@ -172,14 +172,14 @@ test('S2/T2+T3: approve the official preset, open a task, route and run Builder,
   await t.test('3+4. Builder: team route answers ROUTED from the official team; team exec --role --task-id runs one spawn', async () => {
     const { spawn, stdout } = await routeAndRun('Builder', { provider: 'claude', model: 'claude-opus-5-5', agent: 'team-builder', effort: 'medium' });
     assert.equal(spawn.bin, 'claude');
-    assert.deepEqual(spawn.argv.slice(0, 6), ['--effort', 'medium', '--model', 'claude-opus-5-5', '-p', '--output-format']);
+    assert.deepEqual(spawn.argv.slice(0, 6), ['--effort', 'medium', '--model', 'claude-opus-5-5', '--safe-mode', '-p']);
     assert.match(stdout, /fake claude: done/);
   });
 
   await t.test('5. Test Repro Runner: same path, its own official seat', async () => {
     const { spawn } = await routeAndRun('Test Repro Runner', { provider: 'claude', model: 'claude-haiku-5-5', agent: 'team-test-runner', effort: 'low' });
     assert.equal(spawn.bin, 'claude');
-    assert.deepEqual(spawn.argv.slice(0, 5), ['--effort', 'low', '--model', 'claude-haiku-5-5', '-p']);
+    assert.deepEqual(spawn.argv.slice(0, 5), ['--effort', 'low', '--model', 'claude-haiku-5-5', '--safe-mode']);
   });
 
   await t.test('6. Reviewer: routed and run on a provider independent of the Builder', async () => {

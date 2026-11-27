@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { fixture } from './team-route-fixture.test.js';
 import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
+import { launchBillingGate } from '../src/global/intelligence/billing-policy.js';
 
 const prompt = 'Keep `code`, $HOME and <tag> intact.\n';
 // Governed first run, step 1: a legacy (non-negotiated) role launch needs a ROUTED route on its own provider and model
@@ -42,6 +43,49 @@ async function setup(t, result = {}) {
     },
   }};
 }
+test('exec Claude role forwards Builder into the isolated adapter launch', async t => {
+  const f = await setup(t);
+  f.deps.env = { HOME: f.home, CLAUDE_CONFIG_DIR: join(f.home, '.claude'), PATH: '/usr/bin:/bin' };
+  assert.equal(await seatedExec({ provider: 'claude', model: 'claude-sonnet-5-5', cwd: f.home, role: 'Builder' }, f.deps), 0);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0].args, ['--model', 'claude-sonnet-5-5', '--safe-mode', '-p', '--output-format', 'stream-json', '--verbose',
+    '--permission-mode', 'auto', '--permission-prompts', 'none', prompt]);
+});
+
+test('exec Claude without a role preserves byte-identical argv', async t => {
+  const f = await setup(t);
+  f.deps.env = { HOME: f.home, CLAUDE_CONFIG_DIR: join(f.home, '.claude'), PATH: '/usr/bin:/bin' };
+  assert.equal(await seatedExec({ provider: 'claude', model: 'claude-sonnet-5-5', cwd: f.home }, f.deps), 0);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0].args, ['--model', 'claude-sonnet-5-5', '-p', '--output-format', 'stream-json', '--verbose',
+    '--permission-mode', 'auto', '--permission-prompts', 'none', prompt]);
+});
+
+test('exec Claude Builder billing gate refuses the first attempt before any spawn', async t => {
+  const f = await setup(t);
+  f.deps.env = { HOME: f.home, CLAUDE_CONFIG_DIR: join(f.home, '.claude'), PATH: '/usr/bin:/bin' };
+  // Bypass only executability: the real first-attempt launchBillingGate must refuse,
+  // rather than an earlier catalog check or a hook in the child.
+  let executableChecks = 0;
+  f.deps.isModelExecutable = async () => { executableChecks++; return true; };
+  let routeReads = 0;
+  f.deps.readTeamRoute = async () => { routeReads++; throw new Error('billing must refuse before the seat route'); };
+  const billing = launchBillingGate({ provider: 'claude', model: 'claude-fable-5-1' });
+  assert.ok(billing, 'fixture model must be billing-blocked');
+  const previous = process.exitCode;
+  try {
+    assert.equal(await seatedExec({ provider: 'claude', model: 'claude-fable-5-1', cwd: f.home, role: 'Builder' }, f.deps), 1);
+    assert.equal(executableChecks, 1);
+    assert.equal(f.calls.length, 0);
+    assert.equal(routeReads, 0);
+    assert.equal(f.errors.join(''), `Launch refused: ${billing.message} Nothing was launched.\n`);
+    assert.equal(await readFile(launchLedgerPath(f.home, f.home), 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    }), '');
+  } finally { process.exitCode = previous; }
+});
+
 for (const [provider, model, command] of [
   ['codex', 'gpt-test', 'codex'], ['claude', 'claude-sonnet-5-5', 'claude'],
   ['cursor', 'composer-test', 'cursor-agent'], ['opencode', 'vendor/test', 'opencode'],

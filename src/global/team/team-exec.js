@@ -439,7 +439,7 @@ export async function runTeamExecCli(options, deps = {}) {
         ? await checkCodexSession({ env: deps.env ?? process.env, cwd: projectRoot, deps }) : null;
       // The executability check above (or the directive / routing cache that chose an alternative) verified this exact model against the
       // account catalog, so the Codex adapter does not read the listing again; any other model is still resolved and validated there.
-      const launch = adapter.buildLaunch({ task, cwd: projectRoot, model: options.model, env: deps.env ?? process.env, catalogAdmittedModel: options.model });
+      const launch = adapter.buildLaunch({ task, cwd: projectRoot, model: options.model, env: deps.env ?? process.env, catalogAdmittedModel: options.model, role: options.role });
       sessionState = session;
       // Keep effort translation at this CLI boundary; ordinary adapter callers and
       // launches without an explicit effort retain their existing argv unchanged.

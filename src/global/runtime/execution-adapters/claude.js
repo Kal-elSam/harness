@@ -123,7 +123,7 @@ export function buildClaudeLaunch({
   const permissionArgs = unsafeArgs.length > 0
     ? unsafeArgs
     : ["--permission-mode", "auto", "--permission-prompts", "none"];
-  const args = [...STREAM_ARGS, ...permissionArgs, task];
+  const args = [...(role ? ["--safe-mode"] : []), ...STREAM_ARGS, ...permissionArgs, task];
   if (model) args.unshift("--model", model);
   return { command: EXECUTABLE, args, cwd, env: buildClaudeExecutionEnv(env) };
 }

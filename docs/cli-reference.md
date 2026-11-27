@@ -2065,6 +2065,16 @@ dollar signs and angle brackets in the task are passed unchanged. Stdout and
 stderr stream unchanged; Kairo exits with the child's exit code. No retry or
 model substitution occurs. A signal exit uses `128 + signal number`.
 
+Claude governed role launches add `--safe-mode` to `--model M -p --output-format stream-json --verbose`
+(after `--model M`, before `-p`). It disables customizations including CLAUDE.md, skills, installed plugins,
+hooks, MCP servers, custom commands and agents, output styles and workflows. Admin-managed policy settings
+and managed-plugin hooks still apply; authentication, model selection, built-in tools and plugins, and
+permissions continue normally. HOME and CLAUDE_CONFIG_DIR are unchanged; `--bare` is not used. Roleless
+launch argv, the read-only `--restricted` path and the strict-write path are unchanged. The core billing
+gate still runs before spawn, independently of child hooks. Claude 2.1.332 local help documents these
+flags, but their combined operation with print/stream-json and transcript persistence under safe mode
+still need an authorized real check; no such model call was made for this change.
+
 Role launches need a route: without a negotiated launch protocol (no effective admission contract), a launch
 with `--role R` (or a `kairo-role:` line in the task) runs only when `kairo team route --role R` answers `ROUTED`
 and `--provider P --model M` is that routed target or the role's approved seat. Otherwise it exits `1` before
