@@ -28,6 +28,8 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
 
 - S10 (L35, C2 pacing — specification only): Give eligible workloads enough runway to reach the quota reset without changing approved launch authority. See the pacing rules and open decision below.
 
+- S11 (L37): When Codex is the host, the main session stays the orchestrator and delegates bounded work to a provisional team of installed Codex agents (`explorer`, `worker`, `test_runner`, `verifier`, `architect`) with the models and efforts Sam approved as provisional. One table, no contradicting worker table. Where a hook cannot force delegation, say it advises.
+
 ### C2 pacing
 
 **Decision input.** Collect projections per provider window with `providerPacingWindows` in `collectLaunchEvidence`. Feed the existing projection into `decideLaunch`; do not add another pacing calculation. An unavailable projection does not make a provider available, override a hard refusal, or justify a pacing-only delay.
@@ -67,6 +69,8 @@ Before admitting a new writer, use `admit` to check that an independent reviewer
 - T8 (S9, L35): Codex evidence argv and reviewer case matching. Route: inline. Status: local focused tests passed; independent verification pending after Claude quota renewal.
 - T9 (S10, L35): C2 pacing. Route: not selected for implementation. Status: specification drafted; priority source and implementation remain pending.
 - T10 (L35, separate defect): Negotiated routing passes `occupancyTaskId` where reservation admission needs `taskId` (`routing-input-cache.js:407–420`). Status: tracked, not started; outside C2 pacing.
+- T11 (S11, L37): Installed-Codex capability probe. Status: Codex reported (not re-run here) that in direct dispatch `PreToolUse` fires as `collaborationspawn_agent` and could block a spawn or change model and effort; `SubagentStart` only observes; Code Mode, the usual route, was not reproduced by the simulator, so no enforcement is promised. Evidence scratch: `/private/tmp/kairo-codex-host.PyjL2v`, pending deletion.
+- T12 (S11, L37): Provisional Codex team and host guidance. Route: inline. Status: done. `~/.codex/agents/{explorer,worker,test_runner,verifier,architect}.toml` and `[agents.*]` in `config.toml` installed by hand (backups `*.pre-team-*`); managed block gains the team table, orchestrator and delegation rules, written for the Codex adapter only. RED: 2 of 3 cases in `test/codex-host-delegation.test.js`; GREEN: 3 of 3, related suites 110 of 110. The guard hook is not registered: it denies when its subprocess fails and the spawn event carries no `agent_type`.
 
 ## Log
 
@@ -573,3 +577,9 @@ Before admitting a new writer, use `admit` to check that an independent reviewer
   2. Local Codex 0.172.0 accepts `--ignore-user-config` on `exec`, not on `app-server`. Evidence reports `check-unavailable` for isolated config inspection, not `argv-disallowed`; it neither claims equivalent config evidence nor gives provider credit. This was a local parser check, not a model call.
   3. A malformed user config remains a roleless trust refusal. Governed launches intentionally do not read it and writable launches still get the explicit untrusted override. The supervisor passes its launch role to the same adapter, so it inherits the role-based policy; no supervisor-specific change was needed.
   4. Drafted S10; priority source is not selected. C2 and the separate reservations fix were not implemented. The Claude verifier and old verifier scratch remain pending.
+
+- L37 (2026-11-27): Sam approved the provisional Codex team as provisional. Builder `gpt-6.2-sol` medium chosen over Terra because Terminal-Bench 4.1 (2026-11-16, effort max) scores Terra 53.3 against `gpt-6.1-sol` 60.9, and no data exists for any 6.2 model. Reviewer is `gpt-6.1-sol` high so the writer and reviewer differ.
+  1. **Not measured:** quota savings. `spawn_agent` honoring the model and effort from the agent files is unverified. Delegation is advisory: nothing forces the parent session to delegate.
+  2. **Known gaps:** the Gentle AI block in `~/.codex/AGENTS.md` still carries an older `odd-*` worker table; the Kairo block says it supersedes it, but `gentle-ai sync` regenerates the older one. `test_runner` scratch-only is an instruction, not a sandbox.
+  3. **Applied by direct render, not `kairo sync`:** a dry-run of `kairo sync` also planned 36 SDD file creations and other repairs, outside this task. Only the managed block of `~/.codex/AGENTS.md` changed (backup `AGENTS.md.pre-managed-*`).
+  4. Measurement task 2b (same small task on Terra, 6.2-sol and luna) is still open. The Claude independent recheck stays pending for November 29.
