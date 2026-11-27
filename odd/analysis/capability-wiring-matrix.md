@@ -54,3 +54,30 @@ The official team is per account; telemetry is per project.
 ## Measured cost of the reanalysis
 
 Three relays to Codex spent about 240,000 Claude tokens in wrappers.
+
+## Unevaluated external candidates
+
+Recorded only. There is no decision from Sam and no implementation. Both wait until after step 4 and the wiring unit.
+
+### 1. h4ckf0r0day/obscura
+
+- What it is: a headless browser in Rust for agents and scraping.
+- Data read with gh on 2026-11-27: 37,686 stars; last push 2026-11-25; created 2026-04-13.
+- Its README declares V8, the CDP protocol, Puppeteer and Playwright compatibility, 30 MB memory, screenshots and PDF without Chromium, and license Apache-2.0. GitHub does not classify the license. The performance figures come from the README only and are NOT VERIFIED.
+- Possible use in Kairo: a deterministic CLI tool for the research role and for reading public sources (`obscura fetch URL --eval`).
+- Limits:
+  - It has its own engine, not Chromium, so it cannot verify a UI as a user sees it.
+  - It has no logged-in session from the real browser.
+  - Its anti-detection feature is not something Kairo needs or should use.
+
+### 2. unclebob/ub-mode
+
+- What it is: a single-file skill (SKILL.md) that imposes engineering discipline: TDD, root cause, verifiable units, a logbook, context care and worktree cleanup.
+- Data: 8,938 stars; last push 2026-11-02.
+- It overlaps with ODD and gentle-ai. Sam's standing rule is that Kairo complements gentle-ai and does not overlap it, so the skill is not adopted.
+- What is new is its deterministic tools:
+  - unclebob/crapper: complexity, coverage and CRAP per function;
+  - unclebob/dryer: duplication;
+  - unclebob/mutator: mutation testing.
+- They declare support for Clojure, Java, Go, TypeScript, Rust, Python and Swift. JavaScript is not listed, so whether they work on Kairo's JavaScript core is NOT VERIFIED.
+- Possible use: deterministic gates for the quality cell, without spending model reasoning.
