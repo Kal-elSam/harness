@@ -375,3 +375,40 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
   5. Cost: cache_creation 7022 plus cache_read 11837, about 18.9k tokens. The Builder launch without safe mode cost about 228k, so this is about 12 times cheaper per launch.
   6. Status: both unverified points from L25 and L26 are now verified. claude-haiku-5-5 accepts permission mode auto.
   7. Next: retrying step 4 still needs a new yes from Sam.
+
+- L29 (2026-11-27): The step 4 governed run, retried and completed.
+  1. Context.
+     - Sam gave a new yes to retry.
+     - Before the retry, the stray .atl/ was deleted from the pilot and the routes were reread.
+     - Builder and Test Repro Runner were unchanged.
+     - The Reviewer route was gpt-6-luna with effort lowered from high to medium, because the quota rule applies when Codex 5h quota is at or below 25% (effort-policy.js:69-71). Sam chose to launch the Reviewer with medium.
+  2. All three roles went through `team exec --role --task-id` from the main session, one attempt each.
+
+     | Role | Exec | Model | Effort | Result | Tokens |
+     |------|------|-------|--------|--------|--------|
+     | Builder | d4996a77 | claude-sonnet-5-5 | low | Created package.json, src/slugify.js and test/slugify.test.js; node --test 7/7. | input 4, output 937, cacheRead 30298, cacheWrite 7618; exact via claude transcript. |
+     | Test Repro Runner | 2deeb953 | claude-haiku-5-5 | low | node --test exit 0, 7/7, all 7 required cases present, no changes. | input 4, output 581, cacheRead 33102, cacheWrite 6734; exact. |
+     | Reviewer | 72ac213f | codex gpt-6-luna | medium | Verdict "VERDICT: APPROVED", "No findings". | input 291406, output 674, cacheRead 243456, reasoning 261; exact via codex rollout. |
+
+     - The failed Builder run before `--safe-mode` cost about 228k cache tokens.
+  3. Quota.
+     - Claude weekly went from 5% to 4% across Builder and Test Repro Runner. The quota delta was unattributed.
+     - Claude 5h was 66% before and 65% after.
+     - Codex 5h stayed at 15% and weekly at 71% across the review, so the cost is not measurable at percent resolution.
+  4. consumption collect: 3 exact rows, 0 unjoinable, 0 missing.
+  5. Verdicts: none on all rows, left as is. Nothing was set to pass.
+  6. The governed-first-run worktree was unchanged by the run (0 status lines).
+  7. Pilot repo files: package.json (7 lines), src/slugify.js (10), test/slugify.test.js (34). They are untracked, and so is .ai/.
+
+- L30 (2026-11-27): Findings from the run. No code changed.
+  1. The Codex child is not isolated.
+     - It used about 291k input tokens to review 3 small files.
+     - It recreated .atl/ (the gentle-ai skill registry) in the pilot at 09:30:15, so the Reviewer left an untracked change. This is a finding against the read-only review.
+     - codex.js adds `--ignore-user-config` only on its read-only and strict paths (lines 38 and 56), so the default path loads the user's config (AGENTS.md, MCP, skills).
+     - This is the Codex counterpart of the Claude `--safe-mode` fix.
+  2. The ledger records every launch as selectionMode explicit / caller_selected, even though the official team routed them.
+  3. Served model is null with source none on all launches. The Codex reported model is null.
+  4. The team launches view does not expose effort.
+  5. The `--safe-mode` child init still lists Sam's plugins by name, including kairo-router. Whether they are loaded or only listed is NOT VERIFIED.
+  6. The official route answer lists excludedProviders as [] for the Reviewer, even after a Claude Builder wrote for the task. The Reviewer was still on a different provider.
+  7. Close-out pending from Sam: team admission disable in the pilot, then team use project.
