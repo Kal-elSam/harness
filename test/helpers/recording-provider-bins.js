@@ -8,12 +8,49 @@ import { join } from 'node:path';
 
 const LOG = 'provider-calls.jsonl';
 
-function script(name, logPath, pagesPath) {
+// Opt-in fake answers (`answers` option, governed first run S2): `codex ... exec ...` prints a `codex exec --json` stream with a fresh
+// thread id and writes the rollout of that thread (token_count events) under `answers.codexSessionsDir`; `claude ... -p ...` prints one
+// stream-json result line. Both exit 0 and never reach a model. Without `answers` every such call is refused, as before.
+function answerer(name, answersPath) {
+  if (!answersPath) return '';
+  return `
+const answers = JSON.parse(readFileSync(${JSON.stringify(answersPath)}, 'utf8'));
+if (${JSON.stringify(name)} === 'codex' && argv.includes('exec')) {
+  const { mkdirSync, writeFileSync, existsSync } = require('node:fs');
+  const { join } = require('node:path');
+  const counter = join(answers.codexSessionsDir, '.count');
+  mkdirSync(answers.codexSessionsDir, { recursive: true });
+  const n = (existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0) + 1;
+  writeFileSync(counter, String(n));
+  const thread = '019ae5a6-0000-7000-8000-' + n.toString(16).padStart(12, '0');
+  const t = answers.codexTokens;
+  const usage = { input_tokens: t.input, output_tokens: t.output, cached_input_tokens: t.cacheRead, cache_write_input_tokens: t.cacheWrite, reasoning_output_tokens: t.reasoning, total_tokens: t.input + t.output };
+  const day = join(answers.codexSessionsDir, '2026', '11', '26');
+  mkdirSync(day, { recursive: true });
+  writeFileSync(join(day, 'rollout-2026-11-26T10-00-0' + n + '-' + thread + '.jsonl'), [
+    { type: 'session_meta', payload: { id: thread } },
+    { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: usage } } }
+  ].map((row) => JSON.stringify(row)).join('\\n') + '\\n');
+  note({ kind: 'invocation', answered: true, threadId: thread });
+  for (const event of [{ type: 'thread.started', thread_id: thread }, { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'fake codex: done' } },
+    { type: 'turn.completed', usage: { input_tokens: t.input, cached_input_tokens: t.cacheRead, output_tokens: t.output } }]) process.stdout.write(JSON.stringify(event) + '\\n');
+  process.exit(0);
+}
+if (${JSON.stringify(name)} === 'claude' && argv.includes('-p')) {
+  note({ kind: 'invocation', answered: true });
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'fake claude: done', usage: answers.claudeUsage ?? null }) + '\\n');
+  process.exit(0);
+}
+`;
+}
+
+function script(name, logPath, pagesPath, answersPath = null) {
   return `#!${process.execPath}
 const { appendFileSync, readFileSync } = require('node:fs');
 const log = ${JSON.stringify(logPath)};
 const argv = process.argv.slice(2);
 const note = (entry) => appendFileSync(log, JSON.stringify({ bin: ${JSON.stringify(name)}, argv, ...entry }) + '\\n');
+${answerer(name, answersPath)}
 if (${JSON.stringify(name)} !== 'codex' || argv[0] !== 'app-server') {
   note({ kind: 'invocation' });
   process.stderr.write('fake ${name}: refused (recorded)\\n');
@@ -48,19 +85,22 @@ process.stdin.on('end', () => process.exit(0));
 
 /**
  * Writes the fake binaries into `<dir>/bin`. `codexPages` are the `model/list` pages, in order: `{ data, nextCursor }`, where a page
- * after the first also names the `cursor` that requests it.
+ * after the first also names the `cursor` that requests it. `answers` (optional) turns on the fake `codex exec` and `claude -p` answers:
+ * `{ codexSessionsDir, codexTokens: { input, output, cacheRead, cacheWrite, reasoning }, claudeUsage }`.
  * @returns {{ binDir: string, logPath: string, calls: () => Promise<object[]> }}
  */
-export async function recordingProviderBins(dir, { codexPages = [] } = {}) {
+export async function recordingProviderBins(dir, { codexPages = [], answers = null } = {}) {
   const binDir = join(dir, 'bin');
   await mkdir(binDir, { recursive: true });
   const logPath = join(dir, LOG);
   const pagesPath = join(dir, 'codex-model-list-pages.json');
+  const answersPath = answers ? join(dir, 'provider-answers.json') : null;
   await writeFile(logPath, '');
   await writeFile(pagesPath, JSON.stringify(codexPages));
+  if (answersPath) await writeFile(answersPath, JSON.stringify(answers));
   for (const name of ['claude', 'codex']) {
     const path = join(binDir, name);
-    await writeFile(path, script(name, logPath, pagesPath));
+    await writeFile(path, script(name, logPath, pagesPath, answersPath));
     await chmod(path, 0o755);
   }
   const calls = async () => (await readFile(logPath, 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line));

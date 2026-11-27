@@ -2173,6 +2173,15 @@ exit non-zero with a one-line error. Executability uses the fresh project
 routing-input cache, automatic access and cached entitlement; it does not probe
 credentials or model access. Refresh inputs separately with
 `kairo team route --refresh`. The installed CLI must still be available at launch.
+A project governed only by the selected official team has no routing-input cache
+(refresh needs an approved project team), so a role launch with the official team
+selected that fails those checks is decided after its task is resolved: it is
+executable only when `--role`'s route answers `ROUTED` from the official team for
+that linked task (valid approval, active admission) and `--provider` and `--model`
+are that role's official seat. The official composition seats a model only on
+fresh access and billing evidence. An unlinked launch, another model, another
+role's seat or a launch without `--role` is still refused with the same one-line
+error, nothing spawned and no ledger row.
 
 Each invocation records a launch and its completed, failed or exhausted outcome
 in the existing project launch ledger. `--role` supplies the role ID; without it,

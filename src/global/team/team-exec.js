@@ -233,6 +233,23 @@ async function requireRoutedSeat({ role, provider, model, homeDir, projectRoot, 
 }
 
 /**
+ * Executability of the selected official team's seat (governed first run, step 2): true only when the role's route answers ROUTED from the
+ * official team for this linked task (valid approval, active admission) and the requested provider and model are that seat. The official
+ * composition seats a model only on fresh access and billing evidence, so the seat is the executability evidence a project without a
+ * routing cache lacks. Reads only; any failure or other answer is not executable.
+ */
+async function officialSeatExecutable({ role, provider, model, homeDir, projectRoot, env, taskIdentity, readRoute }) {
+  if (taskIdentity?.taskIdStatus !== 'linked') return false;
+  try {
+    const host = resolveActiveHost({ env });
+    const route = await readRoute({ role, cwd: projectRoot, homeDir, activeHost: host.id ? host : undefined, admissionContract: 1, taskId: taskIdentity.taskId });
+    const seat = route?.officialTeam?.seat;
+    return route?.decision === 'ROUTED' && route.teamSelection?.team === TEAM_SELECTION.DEFAULT && route.officialTeam.execution?.authorized === true
+      && seat?.available === true && seat.provider === provider && seat.modelId === model;
+  } catch { return false; }
+}
+
+/**
  * kairo.launch-directive/v1 for exec (reached only when options.launchProtocol is set): the same decideLaunch the route
  * command uses, over the facts exec declares. Returns { kind, ... } and applies nothing itself.
  *   legacy   - an explicit contract_inactive envelope: the caller keeps its legacy admission
@@ -297,9 +314,14 @@ export async function runTeamExecCli(options, deps = {}) {
     if (options.launchProtocol === undefined && await readNegotiationRequired(homeDir, projectRoot)) options = { ...options, launchProtocol: LAUNCH_DIRECTIVE_SCHEMA };
     const executable = await (deps.isModelExecutable ?? isTeamModelExecutable)({ homeDir, projectRoot, provider: options.provider, model: options.model })
       || await (deps.isCatalogModelExecutable ?? isCatalogModelExecutable)({ provider: options.provider, model: options.model, cwd: projectRoot, readCatalogs: deps.readCatalogs });
-    if (!executable) {
-      throw new Error(`Model "${options.model}" is not executable for ${options.provider}; refresh with kairo team route --refresh.`);
-    }
+    const notExecutable = () => new Error(`Model "${options.model}" is not executable for ${options.provider}; refresh with kairo team route --refresh.`);
+    // Governed first run, step 2: a project governed only by the selected official team has no routing cache (routing refresh needs a
+    // project team) and the catalog check holds no Claude access evidence, so its seats never pass the two checks above. For a role launch
+    // with the official team selected, the refusal waits for the task identity: officialSeatExecutable below accepts only that role's
+    // official seat when its route answers ROUTED for the linked task. Every other launch is refused here exactly as before.
+    const officialSeatPending = !executable && typeof options.role === 'string'
+      && (await readTeamSelection({ homeDir, projectRoot }))?.team === TEAM_SELECTION.DEFAULT;
+    if (!executable && !officialSeatPending) throw notExecutable();
     // Resolved before any launch: an invalid KAIRO_EXEC_TIMEOUT_MS or --timeout refuses with nothing launched.
     const execEnv = deps.env ?? process.env;
     const timeoutMs = resolveExecTimeoutMs(options.timeoutMs, execEnv), killGraceMs = resolveKillGraceMs(execEnv);
@@ -316,6 +338,8 @@ export async function runTeamExecCli(options, deps = {}) {
       if (options.role === undefined && roleLines[0].length <= 80 && !/[\u0000-\u001f]/.test(roleLines[0])) options = { ...options, role: roleLines[0] };
     }
     const taskIdentity = await resolveTaskIdentity(projectRoot, options.taskId ?? extractTaskMarker(task));
+    if (officialSeatPending && !await officialSeatExecutable({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
+      env: deps.env ?? process.env, taskIdentity, readRoute: deps.readTeamRoute ?? readTeamRoute })) throw notExecutable();
     const firstExecutionId = extractTaskMarker(task, 'execution') ?? randomUUID();
     // The same predicate as `team route`, applied to the provider about to be spawned, including after a capacity switch.
     // exec is core, so the project file alone decides here; inactive or invalid configuration changes nothing, with an explicit error when invalid.
