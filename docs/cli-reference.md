@@ -1179,8 +1179,15 @@ whether `team exec` or `team record-launch` (the kairo-router hook's path) write
 `team record-launch` derives the mark itself from the selected official team's seat for
 the role (same provider and model), never from a caller flag and whatever
 `--launch-class` the caller passes; when the official seat cannot be read at record
-time, a launch that would otherwise count as evidence is marked too. They earn no
-verified credit: `team task-state` never counts a provisional execution as the task's
+time, a launch that would otherwise count as evidence is marked too. `team record-trace`
+derives the same mark with the same rule for every launch row (hook, exec, architect;
+never a denial) and writes `provisional: true` and `capabilityUsed: "unverified"` on the
+routing trace row itself, so the mark survives when the hook's `record-launch` call is
+lost (the hook writes the trace row first and does not wait for `record-launch`); fail
+closed likewise marks a non-operational row when the official seat cannot be read, and a
+later row of an execution an earlier row marked keeps the mark. They earn no
+verified credit: `team task-state` never counts a provisional execution (marked on its
+launch row or on any of its trace rows) as the task's
 review, lists it under `provisionalReviews`, and without another review reports
 `no_review` and `provisional_review`. The negotiated directive qualifies against the official
 team's models, never the project's cached pool. An unlinked launch never routes an

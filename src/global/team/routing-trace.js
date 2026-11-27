@@ -2,7 +2,7 @@ import { mkdir, open, readFile, rmdir, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { launchLedgerPath, readExhaustionMarkers, acknowledgedSeatLaunch, EXEC_SESSION_STATES } from './launch-ledger.js';
+import { launchLedgerPath, readExhaustionMarkers, acknowledgedSeatLaunch, officialProvisionalLaunch, EXEC_SESSION_STATES } from './launch-ledger.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
@@ -265,6 +265,21 @@ async function launchedThroughAcknowledgedSeat(home, root, row, catalog = null) 
   } catch { return null; }
 }
 
+/**
+ * Whether a launch row (hook, exec or architect, not denied) runs the selected official team's provisional seat. Fail closed as in
+ * record-launch: when the official team is selected but the selection or the seat cannot be read now, a row that is not operational
+ * is marked too. Without an official selection nothing is read beyond the selection file and the row is unchanged.
+ */
+async function officialProvisionalTraceRow(home, root, row, priorRows, catalog, deps = {}) {
+  if (!['hook', 'exec', 'architect'].includes(row.source) || row.routingDecision?.kind === 'denied') return false;
+  if (priorRows.some(prior => prior.provisional === true)) return true;
+  let role = row.role && row.role !== 'unknown' ? row.role : null;
+  if (!role && catalog && row.agent) { try { role = agentNameToRole(catalog).byAgent.get(row.agent) ?? null; } catch { role = null; } }
+  const official = await officialProvisionalLaunch(home, root, { role,
+    adapterId: row.effectiveLaunch?.provider ?? row.selectedProvider, modelId: row.effectiveLaunch?.model ?? row.selectedModel }, deps);
+  return official === true || (official === null && traceRowClass(row) !== 'operational');
+}
+
 async function appendRoutingTraceUnchecked(home, root, input, deps = {}) {
   const now = deps.now ?? Date.now, wait = deps.delay ?? delay;
   const path = routingTracePath(home, root), lock = path + '.lock';
@@ -318,6 +333,10 @@ async function appendRoutingTraceUnchecked(home, root, input, deps = {}) {
     } else if (row.directive?.consistent === true && row.directive.row === 'P12u') seatLaunch = (await launchedThroughAcknowledgedSeat(home, root, row, catalog)) ?? { hostPickIgnored: null };
     else if (!(row.directive?.consistent === true && ['P12', 'P12g'].includes(row.directive.row))) seatLaunch = await launchedThroughAcknowledgedSeat(home, root, row, catalog);
     if (seatLaunch) Object.assign(row, { override: true, capabilityUsed: 'unverified', ...(seatLaunch.hostPickIgnored ? { hostPickIgnored: seatLaunch.hostPickIgnored } : {}) });
+    // S6 (L12): the hook writes this row before it fires record-launch and never waits for it, so a lost launch row must not leave the
+    // seat tier unrecorded. The core derives it here with the same rule record-launch uses (officialProvisionalLaunch), never from the
+    // payload, and a row of an execution an earlier row already marked keeps the mark.
+    if (await officialProvisionalTraceRow(home, root, row, priorRows, catalog, deps.official)) Object.assign(row, { provisional: true, capabilityUsed: 'unverified' });
     const handle = await open(path, 'a');
     try { await handle.write(JSON.stringify(row) + '\n'); } finally { await handle.close(); }
     return row;
@@ -330,7 +349,9 @@ export async function runRecordTraceCli(options, deps = {}) {
     const input = JSON.parse(options.payload);
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Payload must be a JSON object.');
     const root = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
-    return await appendRoutingTrace(deps.homeDir ?? resolveHomeDir(), root, { ...input, taskIdentity: bindTaskExecution(await resolveTaskIdentity(root, input.taskId), validExecutionId(input.executionId)) });
+    // Only the official-seat readers are forwarded (tests inject them); the trace's own clock and lock wait stay the defaults.
+    const official = { ...(deps.officialTeamState ? { officialTeamState: deps.officialTeamState } : {}), ...(deps.readTeamSelection ? { readTeamSelection: deps.readTeamSelection } : {}), ...(deps.env ? { env: deps.env } : {}) };
+    return await appendRoutingTrace(deps.homeDir ?? resolveHomeDir(), root, { ...input, taskIdentity: bindTaskExecution(await resolveTaskIdentity(root, input.taskId), validExecutionId(input.executionId)) }, { official });
   } catch (error) {
     const report = deps.error ?? console.error;
     report(error.message);

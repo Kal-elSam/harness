@@ -11,8 +11,9 @@ import { execFileSync } from 'node:child_process';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 import { writeTeamSelection } from '../src/global/team/team-selection.js';
 import { admissionContractPath } from '../src/global/team/admission-contract.js';
-import { launchLedgerPath, runRecordLaunchCli, appendOutcomeRecord } from '../src/global/team/launch-ledger.js';
-import { routingTracePath } from '../src/global/team/routing-trace.js';
+import { launchLedgerPath, runRecordLaunchCli, appendOutcomeRecord, runVerdictCli } from '../src/global/team/launch-ledger.js';
+import { routingTracePath, runRecordTraceCli } from '../src/global/team/routing-trace.js';
+import { MATRIX } from '../src/global/team/launch-decision.js';
 import { computeTaskState } from '../src/global/team/task-governance.js';
 import { runTeamExecCli } from '../src/global/team/team-exec.js';
 import { NOW, aa, seedWorld, serviceFor, terminalBenchFor } from './helpers/official-team-world.js';
@@ -323,4 +324,76 @@ test('S6 L11: with the official seat unreadable at record time, a credit-bearing
   await recordLaunch(w, { agent: 'team-builder', adapter: 'codex', model: 'gpt-official', launchClass: 'operational', executionId: 'exec-22222222' }, unreadable);
   assert.deepEqual((await rows(launchLedgerPath(w.home, w.root))).map(row => [row.executionId, row.provisional, row.launchClass, row.capabilityUsed]),
     [['exec-11111111', true, 'operational', 'unverified'], ['exec-22222222', undefined, 'operational', undefined]]);
+});
+
+// L12 (Codex recheck of the L11 correction): the hook writes its trace row first, then fires record-launch without waiting. When that
+// call is lost (timeout), the trace row alone must carry the core-owned seat tier, so the review is never credited.
+async function recordTrace(w, payload, officialTeamState) {
+  const errors = [], previous = process.exitCode;
+  try {
+    const row = await runRecordTraceCli({ payload: JSON.stringify(payload), cwd: w.root },
+      { homeDir: w.home, env: { HOME: w.home }, error: line => errors.push(line), resolveRoot: async () => w.root, officialTeamState });
+    return { row, errors, exitCode: process.exitCode };
+  } finally { process.exitCode = previous; }
+}
+const P12 = { protocolVersion: V1, row: 'P12', action: MATRIX.P12.action, reasonCode: MATRIX.P12.reasonCode, traceClass: MATRIX.P12.trace, credit: MATRIX.P12.credit };
+const hookReviewTrace = (executionId, model, extra = {}) => ({ source: 'hook', role: 'Reviewer', agent: 'team-reviewer-codex', taskId: 'task-1', executionId,
+  routingDecision: { kind: 'valid' }, selectedProvider: 'codex', selectedModel: model, effectiveLaunch: { agent: 'team-reviewer-codex', provider: 'codex', model },
+  admissionContract: 1, ...extra });
+async function bindPassingVerdict(w, executionId, model) {
+  await appendOutcomeRecord(w.home, w.root, { role: 'Reviewer', agent: 'team-reviewer-codex', adapterId: 'codex', modelId: model,
+    taskId: 'task-1', executionId, status: 'completed' });
+  const logs = [], previous = process.exitCode;
+  try {
+    await runVerdictCli({ agent: 'team-reviewer-codex', result: 'pass', executionId, cwd: w.root, json: true },
+      { homeDir: w.home, resolveRoot: async () => w.root, log: line => logs.push(line) });
+  } finally { process.exitCode = previous; }
+  return logs;
+}
+async function finishedWriter(w, official) {
+  const writer = await recordLaunch(w, { agent: 'team-builder', adapter: 'claude', model: 'claude-x', launchClass: 'evidence', executionId: 'exec-wwwwwwww' }, official);
+  assert.equal(writer.exitCode, undefined, writer.logs.join('\n'));
+  await appendOutcomeRecord(w.home, w.root, { role: 'Builder', agent: 'team-builder', adapterId: 'claude', modelId: 'claude-x', taskId: 'task-1',
+    executionId: 'exec-wwwwwwww', status: 'completed' });
+}
+
+test('S6 L12: a lost record-launch never lets the hook trace row of a provisional official review count as the review', async t => {
+  const w = await world(t, { negotiated: true });
+  const official = { ...state('valid', reviewerSeat), preset: { seats: [seat, reviewerSeat] } };
+  await finishedWriter(w, official);
+  // The hook's trace row lands through the core command; its record-launch call timed out, so no launch row exists for the review.
+  const traced = await recordTrace(w, hookReviewTrace('exec-77777777', 'gpt-official', { directive: P12 }), official);
+  assert.equal(traced.exitCode, undefined, traced.errors.join('\n'));
+  assert.equal(traced.row.provisional, true);
+  assert.equal(traced.row.capabilityUsed, 'unverified');
+  await bindPassingVerdict(w, 'exec-77777777', 'gpt-official');
+  const ledger = await rows(launchLedgerPath(w.home, w.root));
+  assert.ok(!ledger.some(row => row.source === 'launch' && row.executionId === 'exec-77777777'));
+  assert.ok(ledger.some(row => row.source === 'verdict' && row.executionId === 'exec-77777777' && row.result === 'pass'));
+  const result = await computeTaskState(w.home, w.root, 'task-1');
+  assert.equal(result.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
+  assert.equal(result.review, null);
+  assert.deepEqual(result.reasons, ['no_review', 'provisional_review']);
+  assert.deepEqual(result.provisionalReviews.map(review => [review.executionId, review.provider, review.provisional]), [['exec-77777777', 'codex', true]]);
+});
+
+test('S6 L12: with the official seat unreadable at trace time, a credit-bearing hook trace row is marked provisional (fail closed)', async t => {
+  const w = await world(t, { negotiated: true });
+  const traced = await recordTrace(w, hookReviewTrace('exec-88888888', 'gpt-official'), { approval: { state: 'unverifiable' }, preset: null });
+  assert.equal(traced.exitCode, undefined, traced.errors.join('\n'));
+  assert.equal(traced.row.provisional, true);
+});
+
+test('S6 L12: a non-provisional project-team review recorded through trace rows only still counts as before', async t => {
+  const w = await world(t, { negotiated: true });
+  await writeTeamSelection({ homeDir: w.home, projectRoot: w.root, scope: 'project', team: 'project' });
+  await finishedWriter(w, state());
+  const traced = await recordTrace(w, hookReviewTrace('exec-99999999', 'gpt-project'), state('valid', reviewerSeat));
+  assert.equal(traced.exitCode, undefined, traced.errors.join('\n'));
+  assert.equal(traced.row.provisional, undefined);
+  await bindPassingVerdict(w, 'exec-99999999', 'gpt-project');
+  const result = await computeTaskState(w.home, w.root, 'task-1');
+  assert.equal(result.state, 'REVIEWED_PENDING_PROVENANCE', JSON.stringify(result));
+  assert.equal(result.review.executionId, 'exec-99999999');
+  assert.equal(result.provisionalReviews, undefined);
 });

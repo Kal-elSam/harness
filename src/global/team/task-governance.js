@@ -87,7 +87,11 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
   const reviews = new Map();
   // S6 (L11): an execution whose launch row the core marked provisional (an official provisional seat) is never the task's verified
   // review, whatever its own class or its trace rows declare. It stays visible as provisional and earns no credit.
-  const provisional = new Set(ledger.rows.filter(row => row.source === 'launch' && row.provisional === true && linkedHere(row)).map(row => row.executionId));
+  // L12: the trace row carries the same core-derived mark, so an execution whose launch row was lost (the hook does not wait for
+  // record-launch) is still excluded when only its trace row landed.
+  const provisional = new Set([...ledger.rows.filter(row => row.source === 'launch' && row.provisional === true && linkedHere(row)),
+    ...trace.rows.filter(row => ['hook', 'exec', 'architect'].includes(row.source) && row.routingDecision?.kind !== 'denied' && row.provisional === true && linkedHere(row))]
+    .map(row => row.executionId));
   const provisionalReviews = new Map();
   const note = (row, provider) => {
     const at = ms(row.at), id = row.executionId;
