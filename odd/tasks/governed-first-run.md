@@ -269,3 +269,36 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
      - src/global/team/service.js:1703-1704 passes generationInventory.
      - project-router.js:556-558 does not pass it.
      - The quota distribution does not pass it.
+
+- L23 (2026-11-27): Step 4 of the governed first run: approval, admission, linked task and effective routes. Read-only except the task record; nothing launched, no team exec, no claude or codex run.
+  1. Sam ran command A and command B in his own terminal. Verbatim outputs:
+     - A: "Official default team approved: version 1, sha256:d70c139bb4f9814a1cfe389b376cd38c76a38892d6daa0ae8f50d09f335ba6ce."
+     - B: "Admission contract enabled for this project (core a81ea14f4cce5e90e3f70d19a23a9566d8a02f2d, plugin 0.9.1)."
+  2. Files under ~/.harness:
+     - ~/.harness/official-team-approval.json (18192 bytes, 08:52);
+     - ~/.harness/sessions/50ed0342306b8506/admission-contract.json (215 bytes, 08:52);
+     - ~/.harness/team-selection/projects/50ed0342306b8506.json (218 bytes, 08:14);
+     - there is no ~/.harness/team-selection/global.json.
+  3. Linked task.
+     - Command: kairo team task open --title "Add slugify helper with tests" --json, run in the pilot repo.
+     - Task id: 20261127145331-add-slugify-helper-with-tests-35ad7e9e (state draft).
+     - Record path: the pilot repo, not ~/.harness. Files: .ai/tasks/20261127145331-add-slugify-helper-with-tests-35ad7e9e/task.md (38 bytes) and status.json (973 bytes).
+     - The command accepts only --title, so the description (src/slugify.js, test/slugify.test.js with node:test, node --test, diff review) is not stored in the record.
+  4. Effective routes: kairo team route --role ROLE --task-id ID --admission-contract 1 --json.
+
+     | Role | Decision | Provider | Model | Effort | Provisional | Agent | Expected | Match |
+     |------|----------|----------|-------|--------|-------------|-------|----------|-------|
+     | Builder | ROUTED | claude | claude-sonnet-5-5 | low | true | team-builder | claude-sonnet-5-5 low | yes |
+     | Test Repro Runner | ROUTED | claude | claude-haiku-5-5 | low | true | team-test-runner | claude-haiku-5-5 low | yes |
+     | Reviewer | ROUTED | codex | gpt-6-luna | high | true | team-reviewer-codex | codex gpt-6-luna high | yes |
+
+     - No route mismatch against the expected table.
+     - None of the three routed models is generation_superseded in team default --json. The superseded set is claude-haiku-4-5, claude-opus-4-6, claude-opus-4-7, claude-opus-4-8, claude-opus-5, claude-sonnet-4-6, claude-sonnet-5, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-sol and gpt-6.1-sol.
+     - The Reviewer answer lists no excludedProviders, because no provider has written for the task yet.
+  5. Findings, no code change.
+     - Role ids are the display names and are case-sensitive. With --role builder (lowercase), route answers OFFICIAL_TEAM_BLOCKED with reasonCode no_seat and why "The official seat cannot launch (no_seat); no other team stands in." The seat lookup misses (officialTeam.seat is null) although approval is valid and the task is linked. The same happens for test-repro-runner and reviewer.
+     - team default --json marks all nine seats tier provisional and routable false, and its help says provisional seats are "never routable". Under a linked task and active admission, route still answers ROUTED with provisional true. The two surfaces disagree.
+  6. Quota (kairo team pacing; percentages are remaining):
+     - Claude: 5h 77% (resets 12:50 pm), week 6% (resets Nov 29).
+     - Codex: 5h 96% (resets 1:06 pm), week 84% (resets Dec 3).
+     - Pacing recommends claude for the next writer.
