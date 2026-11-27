@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
 import codex from "../src/global/runtime/execution-adapters/codex.js";
 import { billingWorld } from "./helpers/billing-world.js";
 
@@ -20,6 +21,28 @@ test("explicit yolo permission still uses the full dangerous bypass, not the saf
   const launch = codex.buildLaunch({ task: "Implement plan", cwd: "/repo", permissions: ["yolo"], env: world.env });
   assert.deepEqual(launch.args.filter((arg, i, all) => arg !== "-c" && all[i - 1] !== "-c"), ["--model", "gpt-6.2-sol", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "Implement plan"]);
 });
+
+test("governed Codex Builder ignores user config and sets an untrusted project override", () => {
+  const cwd = realpathSync(world.project);
+  const launch = codex.buildLaunch({ task: "Implement plan", cwd, role: "Builder", env: world.env });
+  assert.deepEqual(launch.args, ["-c", `projects={"${cwd}"={trust_level="untrusted"}}`,
+    "--model", "gpt-6.2-sol", "exec", "--json", "--approve-for-me", "--ignore-user-config", "Implement plan"]);
+});
+
+test("roleless Codex preserves the exact default argv", () => {
+  const cwd = realpathSync(world.project);
+  const launch = codex.buildLaunch({ task: "Implement plan", cwd, env: world.env });
+  assert.deepEqual(launch.args, ["-c", `projects={"${cwd}"={trust_level="untrusted"}}`,
+    "--model", "gpt-6.2-sol", "exec", "--json", "--approve-for-me", "Implement plan"]);
+});
+
+for (const role of ["Reviewer", "Security Reviewer"]) {
+  test(`governed Codex ${role} uses persistent read-only argv`, () => {
+    const launch = codex.buildLaunch({ task: "Review plan", cwd: world.project, role, env: world.env });
+    assert.deepEqual(launch.args, ["--model", "gpt-6.2-sol", "exec", "--json",
+      "--sandbox", "read-only", "--ignore-user-config", "Review plan"]);
+  });
+}
 
 // Preflight wiring to the real `codex login status` check (verifyCodexSubscriptionAuth,
 // imported from architect-codex.js and passed as this adapter's `preflight`)

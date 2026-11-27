@@ -129,13 +129,22 @@ test('exec runs a catalog model without an approved team or routing cache', asyn
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test' }, f.deps), 0);
   assert.equal(f.calls.length, 1); assert.equal(f.errors.join(''), '');
 });
-test('exec still refuses a model missing from the catalog before spawning', async t => {
+test('exec refuses an unknown Codex model for a governed role before spawn or ledger write', async t => {
   const runTeamExecCli = seatedExec;
   const f = await setup(t);
-  f.deps.isModelExecutable = async () => false;
-  f.deps.readCatalogs = async () => [{ adapterId: 'codex', models: [{ id: 'gpt-test' }] }];
-  assert.notEqual(await runTeamExecCli({ provider: 'codex', model: 'gpt-unknown' }, f.deps), 0);
-  assert.equal(f.calls.length, 0); assert.match(f.errors.join(''), /not executable/);
+  delete f.deps.isModelExecutable;
+  let catalogReads = 0;
+  f.deps.readCatalogs = async () => { catalogReads++; return [{ adapterId: 'codex', models: [{ id: 'gpt-test' }] }]; };
+  let routeReads = 0;
+  f.deps.readTeamRoute = async () => { routeReads++; throw new Error('unknown model must not reach the seat route'); };
+  const previous = process.exitCode;
+  try {
+    assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-unknown', cwd: f.home, role: 'Builder' }, f.deps), 1);
+    assert.equal(f.calls.length, 0); assert.match(f.errors.join(''), /Model "gpt-unknown" is not executable for codex/);
+    assert.equal(catalogReads, 1);
+    assert.equal(routeReads, 0);
+    await assert.rejects(readFile(launchLedgerPath(f.home, f.home)), { code: 'ENOENT' });
+  } finally { process.exitCode = previous; }
 });
 test('exec streams stderr, preserves child exit code and records exhaustion', async t => {
   const runTeamExecCli = seatedExec;
@@ -456,7 +465,8 @@ test('R2b without --verify-provider launch, trace row and ledger rows stay as be
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker' }, f.deps), 0);
   const call = f.calls[0];
   assert.equal(call.command, 'codex');
-  assert.deepEqual(call.args, ['--model', 'gpt-test', 'exec', '--json', '--approve-for-me', prompt]);
+  assert.deepEqual(call.args, ['-c', `projects={"${await realpath(f.home)}"={trust_level="untrusted"}}`,
+    '--model', 'gpt-test', 'exec', '--json', '--approve-for-me', '--ignore-user-config', prompt]);
   // The child receives the environment the Codex trust lookup used (deps.env minus the paid-API variables, which the subscription-only
   // launch removes; every other variable is untouched).
   const { OPENAI_API_KEY, OPENAI_BASE_URL, ...subscriptionEnv } = f.env;
@@ -477,14 +487,15 @@ test('R2b --verify-provider launches the resolved codex path on the allowlisted 
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, f.deps), 0);
   const call = f.calls[0];
   assert.equal(call.command, join(await realpath(f.bin), 'codex'));
-  assert.deepEqual(call.args, ['exec', '--json', '--approve-for-me', '--model', 'gpt-test', '--', prompt]);
+  assert.deepEqual(call.args, ['exec', '-c', `projects={"${await realpath(f.home)}"={trust_level="untrusted"}}`,
+    '--json', '--approve-for-me', '--ignore-user-config', '--model', 'gpt-test', '--', prompt]);
   assert.deepEqual(Object.keys(call.options.env).sort(), ['CODEX_HOME', 'HOME', 'PATH']);
   assert.equal(call.options.env.CODEX_HOME, f.codexHome, 'the verified child reads the Codex home the trust lookup read');
   assert.equal(call.options.shell, false);
   const [row] = await readTrace(f);
   const rows = (await readFile(launchLedgerPath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
-  assert.deepEqual(row.providerEvidence, { provider: 'codex', status: 'none-detected', providerVerified: false, rolloutLinked: true, requestedModelId: 'gpt-test', servedModelId: null,
-    modelVerified: false, threadId: THREAD, executionId: rows[0].executionId, source: 'runtime-rollout', reasons: ['provider-credit-disabled'] });
+  assert.deepEqual(row.providerEvidence, { provider: 'codex', status: 'untrusted', providerVerified: false, rolloutLinked: true, requestedModelId: 'gpt-test', servedModelId: null,
+    modelVerified: false, threadId: THREAD, executionId: rows[0].executionId, source: 'runtime-rollout', reasons: ['argv-disallowed'] });
   assert.equal(row.schema, 'kairo.routing-trace/v2');
   assert.ok(rows.every(r => !('providerEvidence' in r)));
   assert.deepEqual(rows.map(r => r.source), ['launch', 'outcome']);
@@ -498,9 +509,12 @@ test('R2b runs the preflight once per call and a later codex attempt reuses it',
   const code = await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, { ...f.deps,
     nextExecRoute: async () => ({ provider: 'codex', model: { modelId: 'gpt-next' } }) });
   assert.equal(code, 17); assert.equal(f.calls.length, 2);
-  assert.deepEqual(f.counts, { ps: 1, reads: 1 });
+  assert.deepEqual(f.counts, { ps: 1, reads: 0 });
   // Attempt 1 failed (exit 17); attempt 2 requested another model than the shared rollout fixture recorded.
-  assert.deepEqual((await readTrace(f)).map(row => row.providerEvidence.status), ['none-detected', 'untrusted']);
+  const evidence = (await readTrace(f)).map(row => row.providerEvidence);
+  assert.deepEqual(evidence.map(row => row.status), ['untrusted', 'untrusted']);
+  assert.deepEqual(evidence.map(row => row.rolloutLinked), [true, false]);
+  assert.deepEqual(evidence.map(row => row.reasons.includes('rollout-mismatch')), [false, true]);
 });
 
 test('R2b an attempt switched to another provider carries no evidence', async t => {
@@ -589,11 +603,15 @@ test('R4 --verify-provider fails closed when the codex executable cannot be reso
   assert.equal(g.calls.length, 1);
 });
 
-test('R2b a verified launch starts with exec with and without effort, and a launch without the flag keeps --model first', async t => {
+test('R2b governed verified Codex keeps exec first and roleless Codex preserves byte-identical argv', async t => {
   const runTeamExecCli = seatedExec;
   const verified = await evidenceWorld(t);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', effort: 'low', role: 'odd-worker', verifyProvider: true }, verified.deps), 0);
-  assert.deepEqual(verified.calls[0].args, ['exec', '--json', '--approve-for-me', '--model', 'gpt-test', '-c', 'model_reasoning_effort="low"', '--', prompt]);
+  assert.deepEqual(verified.calls[0].args, ['exec', '-c', `projects={"${await realpath(verified.home)}"={trust_level="untrusted"}}`,
+    '--json', '--approve-for-me', '--ignore-user-config', '--model', 'gpt-test', '-c', 'model_reasoning_effort="low"', '--', prompt]);
+  const [trace] = await readTrace(verified);
+  assert.equal(trace.providerEvidence.rolloutLinked, true);
+  assert.deepEqual(trace.providerEvidence.reasons, ['argv-disallowed']);
   const plain = await evidenceWorld(t);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', noRecord: true }, plain.deps), 0);
   assert.deepEqual(plain.calls[0].args, ['--model', 'gpt-test', 'exec', '--json', '--approve-for-me', prompt]);
@@ -685,7 +703,7 @@ test('trust: a project without a decision gets the untrusted override before the
   const f = await evidenceWorld(t, { trust: 'none' });
   const key = await realpath(f.home);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', noRecord: true }, f.deps), 0);
-  assert.deepEqual(f.calls[0].args, ['-c', `projects={"${key}"={trust_level="untrusted"}}`, '--model', 'gpt-test', 'exec', '--json', '--approve-for-me', prompt]);
+  assert.deepEqual(f.calls[0].args, ['-c', `projects={"${key}"={trust_level="untrusted"}}`, '--model', 'gpt-test', 'exec', '--json', '--approve-for-me', '--ignore-user-config', prompt]);
   assert.equal(f.calls[0].options.shell, false);
   await assert.rejects(readFile(join(f.codexHome, 'config.toml')), { code: 'ENOENT' });
 });
@@ -697,15 +715,18 @@ test('trust: with --verify-provider the override travels after exec like effort 
   const f = await evidenceWorld(t, { trust: 'none' });
   const key = await realpath(f.home);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true }, f.deps), 0);
-  assert.deepEqual(f.calls[0].args, ['exec', '-c', `projects={"${key}"={trust_level="untrusted"}}`, '--json', '--approve-for-me', '--model', 'gpt-test', '--', prompt]);
+  assert.deepEqual(f.calls[0].args, ['exec', '-c', `projects={"${key}"={trust_level="untrusted"}}`, '--json', '--approve-for-me',
+    '--ignore-user-config', '--model', 'gpt-test', '--', prompt]);
   assert.equal(f.calls[0].args.filter(arg => arg.startsWith('projects=')).length, 1);
-  assert.equal((await readTrace(f))[0].providerEvidence.status, 'none-detected', 'the override alone never degrades the provider evidence');
+  const { providerEvidence } = (await readTrace(f))[0];
+  assert.equal(providerEvidence.status, 'untrusted');
+  assert.deepEqual(providerEvidence.reasons, ['argv-disallowed'], 'the isolation flag is not in the evidence allowlist');
 });
 
-test('trust: an unknown trust state refuses the launch with one stderr line, no spawn, no ledger row and exit 1', async t => {
+test('trust: an unknown trust state refuses a roleless launch with one stderr line, no spawn, no ledger row and exit 1', async t => {
   const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { trust: 'broken' });
-  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker' }, f.deps), 1);
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test' }, f.deps), 1);
   assert.equal(f.calls.length, 0);
   assert.equal(f.errors.length, 1);
   assert.match(f.errors[0], /did not assume trust/i);
@@ -740,14 +761,19 @@ for (const verifyProvider of [false, true]) test(`trust: the Codex home is the o
   const f = await evidenceWorld(t, { trust: 'none' });
   const childHome = join(f.home, 'child-home');
   await mkdir(join(childHome, '.codex'), { recursive: true });
-  await writeFile(join(childHome, '.codex', 'config.toml'), `[projects."${await realpath(f.home)}"]\ntrust_level = "trusted"\n`);
+  const key = await realpath(f.home);
+  await writeFile(join(childHome, '.codex', 'config.toml'), `[projects."${key}"]\ntrust_level = "trusted"\n`);
   const env = { ...f.env, HOME: childHome }; delete env.CODEX_HOME;
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', noRecord: !verifyProvider, verifyProvider }, { ...f.deps, env }), 0);
   const call = f.calls[0];
-  assert.equal(call.args.some(arg => arg.startsWith('projects=')), false, 'the decision under the child HOME was read');
+  const override = ['-c', `projects={"${key}"={trust_level="untrusted"}}`];
+  assert.deepEqual(call.args, verifyProvider
+    ? ['exec', ...override, '--json', '--approve-for-me', '--ignore-user-config', '--model', 'gpt-test', '--', prompt]
+    : [...override, '--model', 'gpt-test', 'exec', '--json', '--approve-for-me', '--ignore-user-config', prompt]);
+  assert.equal(call.args.some(arg => arg.startsWith('projects=')), true, 'the decision under the child HOME was ignored');
   assert.equal(call.options.env.HOME, childHome);
   const read = join(childHome, '.codex');
-  if (verifyProvider) assert.equal(call.options.env.CODEX_HOME, read, 'the verified environment pins the very home that was read');
+  if (verifyProvider) assert.equal(call.options.env.CODEX_HOME, read, 'the verified environment pins the home derived from child HOME');
   else assert.equal('CODEX_HOME' in call.options.env, false, 'a plain child without CODEX_HOME keeps none; it derives the same home from its HOME');
 });
 

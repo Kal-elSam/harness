@@ -192,7 +192,8 @@ test('S2/T2+T3: approve the official preset, open a task, route and run Builder,
     assert.equal(spawn.bin, 'codex');
     assert.deepEqual(spawn.argv.slice(0, 2), ['-c', 'model_reasoning_effort="high"']);
     const at = spawn.argv.indexOf('--model');
-    assert.deepEqual(spawn.argv.slice(at, at + 4), ['--model', 'gpt-c1', 'exec', '--json']);
+    assert.deepEqual(spawn.argv.slice(at), ['--model', 'gpt-c1', 'exec', '--json', '--sandbox', 'read-only',
+      '--ignore-user-config', 'Do the fixture task as Reviewer.\n']);
     assert.equal(spawn.argv.at(-1), 'Do the fixture task as Reviewer.\n');
     assert.equal(stdout, 'fake codex: done\n');
     assert.deepEqual(pick(outcome.exec.sessionRef, ['threadId', 'threadIdState']), { threadId: spawn.threadId, threadIdState: 'captured' });

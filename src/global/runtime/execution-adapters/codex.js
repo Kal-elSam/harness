@@ -8,8 +8,11 @@ import { prepareCodexTrust } from "./codex-trust.js";
 import { assertCodexSubscriptionSession } from "./subscription-env.js";
 import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
 import { codexLaunchBilling } from "../../intelligence/effective-model.js";
+import { ROLE_REGISTRY, rolesWhere } from "../../intelligence/role-registry.js";
 
 const EXECUTABLE = "codex";
+// Independent review analysts inspect code; verification roles have separate duties.
+const REVIEW_ROLES = rolesWhere("independentReview").filter((role) => ROLE_REGISTRY[role].class === "analysis");
 
 function buildCodexPermissionsArgs(permissions = []) {
   const normalized = new Set(permissions.map((entry) => String(entry).toLowerCase()));
@@ -42,7 +45,7 @@ function buildCodexReadOnlyArgs() {
  * `catalogAdmittedModel`: set only by team exec, to the exact model its executability check has just verified against the account
  * catalog (routing cache rows or the live model/list); the launch then skips the second listing read for that same model only.
  */
-function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false, requireSubscriptionSession = false, env: launchEnv, catalogAdmittedModel = null }) {
+function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false, requireSubscriptionSession = false, env: launchEnv, catalogAdmittedModel = null, role }) {
   let strictArgs;
   if (requireVerifiedWriteContainment) {
     if (normalizePermissions(permissions).some((p) => ["force", "yolo", "read-only"].includes(p))) {
@@ -55,20 +58,24 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
     strictArgs = ["-c", `default_permissions="${profile.name}"`, ...profile.configArgs,
       "-c", 'approval_policy="never"', "--ignore-user-config"];
   }
-  const readOnly = isReadOnlyPermissions(permissions);
-  if (readOnly) assertReadOnlyExclusive(permissions);
+  const explicitReadOnly = isReadOnlyPermissions(permissions);
+  if (explicitReadOnly) assertReadOnlyExclusive(permissions);
+  const governed = typeof role === "string" && role.trim() !== "";
+  const readOnly = explicitReadOnly || (!strictArgs && REVIEW_ROLES.includes(role));
+  const ignoreUserConfig = strictArgs !== undefined || readOnly || governed;
   // Billing (correction batch L8): the effective Codex model (explicit, else the Codex config model unless the launch ignores the user
   // config, else the account catalog default) is validated against the account catalog and passed explicitly. An unresolvable, hidden or
   // unlisted model refuses the launch below, after the trust decision is read (a broken config keeps its trust refusal) and before any
   // launch shape is returned, so nothing can be spawned.
   const admitted = typeof model === "string" && model.trim() !== "" && catalogAdmittedModel === model;
   const billing = admitted ? { model, gate: null }
-    : codexLaunchBilling({ model, env: launchEnv ?? process.env, cwd, ignoreUserConfig: strictArgs !== undefined || readOnly });
+    : codexLaunchBilling({ model, env: launchEnv ?? process.env, cwd, ignoreUserConfig });
   model = billing.model;
   const args = [
     "exec",
     "--json",
-    ...(strictArgs ?? (readOnly ? buildCodexReadOnlyArgs() : buildCodexPermissionsArgs(permissions))),
+    ...(strictArgs ?? (readOnly ? buildCodexReadOnlyArgs()
+      : [...buildCodexPermissionsArgs(permissions), ...(governed ? ["--ignore-user-config"] : [])])),
     task
   ];
 
@@ -79,9 +86,9 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
   // Finding 10: a writable launch in a project without a trust decision makes Codex persist
   // trust_level = "trusted" in the global config. Kairo never causes that: the global -c flag below
   // marks the project untrusted for this invocation only (nothing is written), and an existing
-  // decision, trusted or untrusted, is respected by passing nothing. An unknown state throws before
-  // any launch. Read-only cannot write the cwd, so Codex never persists trust and nothing is added.
-  // Strict launches pass --ignore-user-config, so Codex never sees a decision and always gets it.
+  // decision, trusted or untrusted, is respected when user config is loaded. An unknown state
+  // throws before any launch. Read-only cannot write the cwd, so no override is added.
+  // Strict and governed writable launches ignore user config and always get the override.
   // The lookup and the child agree by construction: the supplied cwd is canonicalized like a chdir (links first, no lexical
   // normalization; an omitted cwd is the current directory) and that canonical directory is the launch cwd; the child
   // environment is finalized once (a set CODEX_HOME made absolute) and that same object is both read from and returned.
@@ -93,7 +100,7 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
   assertProviderEnv({ provider: "codex", kind: "exec", env: effectiveEnv });
   assertCodexSubscriptionSession({ env: effectiveEnv, cwd, allowMissingStore: !requireSubscriptionSession });
   if (!readOnly) {
-    const trust = prepareCodexTrust({ cwd, env: effectiveEnv, ignoreUserConfig: strictArgs !== undefined });
+    const trust = prepareCodexTrust({ cwd, env: effectiveEnv, ignoreUserConfig });
     args.unshift(...trust.args);
     launchCwd = trust.cwd;
     effectiveEnv = trust.env;

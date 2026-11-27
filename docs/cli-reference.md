@@ -2075,6 +2075,16 @@ gate still runs before spawn, independently of child hooks. Claude 2.1.332 local
 flags, but their combined operation with print/stream-json and transcript persistence under safe mode
 still need an authorized real check; no such model call was made for this change.
 
+Codex governed role launches add `--ignore-user-config`. Writable role launches
+keep `codex exec --json --approve-for-me` and get a per-invocation untrusted project
+override because the user trust decision is not loaded. Reviewer and Security Reviewer
+instead use `codex exec --json --sandbox read-only --ignore-user-config` without
+`--approve-for-me`. Neither path uses `--ephemeral` or `--ignore-rules`: session
+rollouts remain enabled for the exact consumption join, and user exec rules are not disabled.
+Roleless argv is unchanged. Kairo checks model executability and billing before spawn,
+independently of child hooks. With `--verify-provider`, the evidence allowlist reports
+this governed argv as `argv-disallowed`; this does not block launch or rollout linking.
+
 Role launches need a route: without a negotiated launch protocol (no effective admission contract), a launch
 with `--role R` (or a `kairo-role:` line in the task) runs only when `kairo team route --role R` answers `ROUTED`
 and `--provider P --model M` is that routed target or the role's approved seat. Otherwise it exits `1` before
