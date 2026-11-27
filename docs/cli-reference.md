@@ -2552,7 +2552,11 @@ stderr. `test/provider-env-router-plugin.test.js` checks it with a fake `claude`
 On 2026-11-26, one real run in an isolated scratch home with the version-kind
 environment needed no login and no network, and passed only allowlisted variable
 names. On `feat/governed-first-run`, that run found that `register.ts` does not load
-under the mod compiler (`$.session` used as a value).
+under the mod compiler (`$.session` used as a value). After the fix (the session id
+and transcript are read as `$.session.id()` and `$.session.info()` at the call site),
+a second run on 2026-11-26 loaded the plugin: 613 tests, 609 pass, 4 fail. None of
+the four failures involves the session read; each is named with its cause in
+`odd/tasks/governed-first-run.md`, L10.
 
 ### Pi minion template (portable policy)
 

@@ -551,9 +551,10 @@ async function parentCall($: EngineInterface, e: unknown): Promise<ParentCall> {
   if (!toolUseId) return {}
   let sessionId = nonEmpty(event.session_id)
   let transcriptPath = nonEmpty(event.transcript_path)
-  const session = ($ as unknown as { session?: { id?: () => Promise<unknown>, info?: () => Promise<unknown> } }).session
-  if (!sessionId) { try { sessionId = nonEmpty(await bounded(async () => session?.id?.(), 1000)) } catch { sessionId = undefined } }
-  if (!transcriptPath) { try { transcriptPath = nonEmpty(((await bounded(async () => session?.info?.(), 1000)) as { transcriptPath?: unknown } | undefined)?.transcriptPath) } catch { transcriptPath = undefined } }
+  // $ is always spelled $.noun.event(...) at the call site: the mod compiler refuses $.session bound to a local (S8). An engine without
+  // these events throws inside the async callback, which the catch turns into a missing part, as before.
+  if (!sessionId) { try { sessionId = nonEmpty(await bounded(async () => $.session.id(), 1000)) } catch { sessionId = undefined } }
+  if (!transcriptPath) { try { transcriptPath = nonEmpty(((await bounded(async () => $.session.info(), 1000)) as { transcriptPath?: unknown } | undefined)?.transcriptPath) } catch { transcriptPath = undefined } }
   return { sessionId, transcriptPath, toolUseId }
 }
 
