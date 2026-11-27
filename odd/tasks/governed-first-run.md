@@ -24,6 +24,35 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
 - S7 (release blocker, L6): "El exec sin rol sigue fuera de alcance y queda anotado como bloqueante de release." Not implemented in this plan.
 - S8 (release-blocker finding, L8): "kairo-router register.ts fails to load under the real mod compiler ($.session used as a value)". Blocks any real run loading the plugin from this branch (step 4). Only `claude plugin test` detects this compiler failure; Kairo's own hook tests load through Node type stripping and do not enforce the mod compiler rule. Pre-existing relative to step 1, which did not touch register.ts; the Slice 1 inherited-model work is the likely origin, not a confirmed root cause.
 
+- S9 (L35, Codex regressions): Accept only the emitted governed Codex evidence argv for writable and read-only launches. Substituted trust overrides and disallowed flags still report `argv-disallowed`. Exact rollout linking is unchanged and evidence cannot earn provider credit. Reviewer and Security Reviewer use read-only for case variants; Builder and roleless launch argv remain unchanged.
+
+- S10 (L35, C2 pacing — specification only): Give eligible workloads enough runway to reach the quota reset without changing approved launch authority. See the pacing rules and open decision below.
+
+### C2 pacing
+
+**Decision input.** Collect projections per provider window with `providerPacingWindows` in `collectLaunchEvidence`. Feed the existing projection into `decideLaunch`; do not add another pacing calculation. An unavailable projection does not make a provider available, override a hard refusal, or justify a pacing-only delay.
+
+**Decision order.**
+
+| Case | Pacing action |
+| --- | --- |
+| Reviewer of already-written work, handover, or continuation | Never defer for pacing. Existing eligibility, safety, and quota gates still apply. |
+| Explicit force launch | Skip the pacing-only wait and record the override on the launch. Do not bypass authorization, reviewer independence, or hard quota limits. |
+| Eligible non-priority new work projected to run out before reset | Defer before rerouting. Return the existing `WAIT_FOR_AVAILABLE_PROVIDER` with its retry time, tied to the blocking window. |
+| Eligible priority work under pacing pressure | Try lower supported effort via pacing-aware `chooseEffort`, then a lighter qualified model in the same generation, then another eligible provider. Do not substitute an official seat. |
+
+Before admitting a new writer, use `admit` to check that an independent reviewer can fit in quota. This is a pre-start capacity check, not a new reservation mechanism; fixing the existing negotiated reservation defect is T10. For an approved official team, keep the seat fixed and use the existing wait for deferrable work if the seat cannot start. Apply the same pacing guard to legacy exec and the negotiated launch path.
+
+**Open owner decision: priority source.** No option is selected. Use one source, not a mixture:
+
+| Source | Tradeoff |
+| --- | --- |
+| Explicit per launch | Local and auditable; each launcher must pass it, and precedence must match in legacy and negotiated exec. |
+| Explicit on the task | Stable across launches and actors; needs a task metadata contract and does not cover unlinked work by itself. |
+| Derived from approved task classification | Low caller friction; requires an owner-approved deterministic mapping and can otherwise turn routine work into urgent work silently. |
+
+**Acceptance (implementation, not this spec).** Prove the current wait and retry contract; the three exemptions; the recorded force launch and unchanged hard gates; degradation order; the independent reviewer check; fixed official seats; and parity with legacy exec. Run focused RED/GREEN tests and the applicable suite, then obtain the independent Claude verifier after quota renewal. Risk item 3: the launch decision contract changes. No C2 implementation is authorized by this draft.
+
 ## Tasks
 
 - T1 (S1, L3 decision 1): minimal route gate for role launches in team exec. Route: delegated (Claude-side builder; the Codex sandbox cannot run the wrapper, L4). Status: implemented, focused checks green (L5). RED: test/exec-route-gate-repro.test.js cases 1, 2, 4, 5 and line 190 ('P15' !== 'P17'); line 189 (core evidence no_approved_team) already passed. GREEN: same file 11/11. Out-of-surface tests adapted under L6 (L7). Status: done (partial declared, L8). The single authorized plugin run passed launch-protocol.test.ts 16/16 but failed overall (87 pass, 527 fail, exit 1); no retry or adjustment. Step 1 closes under owner condition 5, not as a clean plugin verification. No commit or independent other-provider verification is claimed.
@@ -34,6 +63,10 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
 
 - T6 (S6, L6): approved official seats under linked active admission, per L3 decision 2. Required test (L6 condition 1): with the official team selected, team exec does not accept a projectTeam seat as the alternative seat; only a seat of the team that answered the route counts. Route: inline (owner decision 2 explicitly assigns code and tests to this writer). Status: committed as 9ce958d69; independent Claude verifier NOT APPROVED with one blocker; correction batch L11 written with observed RED and GREEN (24/24 in the file, 246/246 in the focused set); correction commit and recheck of that blocker remain parent-owned.
 - T7 (S7): exec without a role. Status: out of scope for this plan; release blocker.
+
+- T8 (S9, L35): Codex evidence argv and reviewer case matching. Route: inline. Status: local focused tests passed; independent verification pending after Claude quota renewal.
+- T9 (S10, L35): C2 pacing. Route: not selected for implementation. Status: specification drafted; priority source and implementation remain pending.
+- T10 (L35, separate defect): Negotiated routing passes `occupancyTaskId` where reservation admission needs `taskId` (`routing-input-cache.js:407–420`). Status: tracked, not started; outside C2 pacing.
 
 ## Log
 
@@ -534,3 +567,9 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
   5. **Measured result:** `--ignore-user-config` did not reduce the Codex child context. The global `AGENTS.md` in Codex home still accounts for about 59% of model-facing bytes in the recorded breakdown. The CLI options reviewed offered no way to skip it. Any change to that global configuration is Sam's decision.
   6. **Pending verifier scratch:** `/var/folders/31/6ktd_ddd0_76x3x8mdyhsmw40000gn/T/tmp.FkIVwI8LuP`.
   7. **Reporting rule:** Lead with what failed or was not met. The `e0b73d23e` report led with approval even though the measured token reduction did not materialize and defects remained open.
+
+- L36 (2026-11-27): Resumed in the governed-first-run worktree without invoking Claude.
+  1. Reproduced the two Codex regressions. Six assertions failed on the baseline; all 11 targeted assertions passed after the corrections. The evidence preflight now checks the trust override against the same isolation setting as the launch and accepts only the emitted read-only sandbox shape. Signature, process, and exact rollout checks remain in place.
+  2. Local Codex 0.172.0 accepts `--ignore-user-config` on `exec`, not on `app-server`. Evidence reports `check-unavailable` for isolated config inspection, not `argv-disallowed`; it neither claims equivalent config evidence nor gives provider credit. This was a local parser check, not a model call.
+  3. A malformed user config remains a roleless trust refusal. Governed launches intentionally do not read it and writable launches still get the explicit untrusted override. The supervisor passes its launch role to the same adapter, so it inherits the role-based policy; no supervisor-specific change was needed.
+  4. Drafted S10; priority source is not selected. C2 and the separate reservations fix were not implemented. The Claude verifier and old verifier scratch remain pending.
