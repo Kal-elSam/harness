@@ -434,3 +434,36 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
   7. Proposed next, not started and pending Sam's yes:
      - Isolate the Codex child. codex.js uses `--ignore-user-config` only on lines 38 and 56; it is missing on the default path.
      - Then the wiring unit, starting by reading what remains of C2 (Engram memory 5192).
+
+- L32 (2026-11-27): Codex child context diagnosis, time 1. Read-only, no model call. No code changed.
+  1. Evidence: the rollout of the pilot Reviewer, execution 72ac213f (~/.codex/sessions/2026/11/27/rollout-2026-11-27T09-30-12-01a21da0-e2a3-7571-b7e2-66a276eafdd4.jsonl).
+     - The 291406 input tokens are the sum of 6 model calls of 41513, 41723, 50902, 51091, 52221 and 53956 tokens. The context is resent on every call.
+     - Cached input was 6784 on the first call and between 41344 and 52096 afterwards.
+  2. First-call context by part:
+
+     | Part | Bytes | Source |
+     |---|---|---|
+     | AGENTS.md user message | 121829 (about 59% of the model-facing bytes) | ~/.codex/AGENTS.md, 120703 B, Sam's global Codex instructions |
+     | tool definitions (additional_tools) | 39644 | plugins enabled in ~/.codex/config.toml |
+     | skills_instructions | 15891 | |
+     | Codex base_instructions | 12392 | built in |
+     | Engram protocol developer message | 12174 | engram plugin or hook |
+     | multi_agent role/mode | about 2700 | |
+     | runtime session identity | 975 | hook |
+     | task prompt | 1244 | |
+     | Kairo pacing | 365 | hook |
+
+     - /Users/kal-el/AGENTS.md (52.8 KB) was NOT loaded, because the pilot has its own .git root.
+     - The world_state record (150825 B) is in the rollout. Whether it is sent to the model is NOT VERIFIED.
+  3. Flags, codex-cli 0.172.0, from `codex exec --help`:
+     - `--ignore-user-config`: "Do not load $CODEX_HOME/config.toml; auth still uses CODEX_HOME". It is expected to drop the plugins, their tools and skills, and features.hooks (the pacing, identity and Engram injections). Exactly which parts it removes is NOT VERIFIED until a measured call.
+     - No flag in the help disables the global ~/.codex/AGENTS.md. NOT VERIFIED whether any `-c` key does.
+     - Whether skills_instructions come from config.toml or from a skills directory: NOT VERIFIED.
+     - Do not use `--ignore-rules`: it drops the user execpolicy safety rules.
+     - Do not use `--ephemeral`: it stops writing session files, which would break the exact consumption join by rollout.
+  4. Proposal for time 2. It needs Sam's yes and must wait until after the 1:06 PM Codex renewal.
+     - For governed role launches, add `--ignore-user-config` on the default Codex path.
+     - Route the review roles through the existing read-only builder, buildCodexReadOnlyArgs (codex.js:37-39). That builder already carries `--ignore-user-config`.
+     - Expected cut: about 25-33% of the per-call context. AGENTS.md stays.
+     - What is lost: the Engram MCP and the plugins in the child, and Kairo pacing hook advice in the child. Billing gates stay in team exec.
+  5. Finding: team exec launches the review roles on the default Codex path, which writes to the workspace (`--approve-for-me`, codex.js:25-31). buildCodexReadOnlyArgs exists and is not used for Reviewer or Security Reviewer.
