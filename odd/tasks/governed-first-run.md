@@ -210,3 +210,13 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
   1. The Claude consumption join checks the transcript file name, not the sessionId inside the file. See launch-consumption.js:372-377 (claudeTranscriptBySession reads `<sessionId>.jsonl` under each project directory and never compares the sessionId recorded in its lines).
   2. When a Claude run launches subagents, their tokens are not added, even though the row says exact. That number is a floor, not a total.
   3. measuredBy `claude_subagent_transcript` also appears for main exec sessions, which is a misleading label.
+
+- L18 (2026-11-27): Finding recorded only, no code change. Sam wants it fixed after step 4 as a separate unit.
+  Finding: the project-team routing path does not apply the generation rule when it distributes by quota.
+  1. Run from this worktree, `kairo team routes --json` returns status active and teamSelection null. That is the agentic-harness project team, not the official team.
+  2. On that path the Reviewer route says, verbatim: "GPT-5.6-Sol replaces the approved GPT-6-Astra for this task (distribution)".
+  3. The quota distribution (src/global/intelligence/model-distribution.js:148) does not apply the generation rule, and drops gpt-6.2-sol and gpt-6.2-astra as unqualified.
+  4. `kairo team default --json` does apply the rule: gpt-5.6-sol is generation_superseded in all 9 roles (successor gpt-6.2-sol), and so are gpt-6.1-sol and gpt-6-astra.
+  Also recorded:
+  - Sam accepted the effort wording "requested by whoever launched or by the redirect"; no code change is needed.
+  - The route table the orchestrator first reported came from the project team, not the official team. It was corrected before any request for the step 4 approval.
