@@ -255,3 +255,5 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
   2. Snapshot coverage. The snapshot has 158 usable intelligence rows, 0 coding and 0 agentic. All 9 official seats are provisional, with 1 signal each.
   3. Approval preview. The approval preview does not show the justified_legacy reason. The preset output's excluded entries carry only provider, modelId, reason, gate, passed, detail, supersession, roles, justifiedFor and statuses.
   4. Commands A and B. These are the approval and admission commands. Both are still not run, pending Sam's decision on the approval scope.
+
+- L21 (2026-11-27): Capability wiring matrix between the official and project paths recorded in odd/analysis/capability-wiring-matrix.md; documentation only, no code change.
