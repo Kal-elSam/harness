@@ -318,16 +318,35 @@ export async function runTeamExecCli(options, deps = {}) {
     // Governed first run, step 2: a project governed only by the selected official team has no routing cache (routing refresh needs a
     // project team) and the catalog check holds no Claude access evidence, so its seats never pass the two checks above. For a role launch
     // with the official team selected, the refusal waits for the task identity: officialSeatExecutable below accepts only that role's
-    // official seat when its route answers ROUTED for the linked task. Every other launch is refused here exactly as before.
-    const officialSeatPending = !executable && typeof options.role === 'string'
+    // official seat when its route answers ROUTED for the linked task. Every other launch is refused here exactly as before, and so is a
+    // model billing does not admit (owner rule g): it never reaches the deferral, so it reads no stdin and no route. The billing gate after
+    // any directive redirect below still runs on the model actually spawned.
+    const officialSeatPending = !executable && typeof options.role === 'string' && !launchBillingGate({ provider: options.provider, model: options.model })
       && (await readTeamSelection({ homeDir, projectRoot }))?.team === TEAM_SELECTION.DEFAULT;
     if (!executable && !officialSeatPending) throw notExecutable();
+    const officialSeatCheck = async identity => {
+      if (!await officialSeatExecutable({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
+        env: deps.env ?? process.env, taskIdentity: identity, readRoute: deps.readTeamRoute ?? readTeamRoute })) throw notExecutable();
+    };
+    const readTask = async () => {
+      const chunks = [];
+      for await (const chunk of deps.stdin ?? process.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      return Buffer.concat(chunks).toString('utf8');
+    };
+    // Refusal order of a deferred launch: the deferred "not executable" keeps its place before the timeout and kairo-role refusals. With
+    // --task-id it is decided here, before stdin is read; with the task marker only, stdin is read first (the marker is in the task), then
+    // the timeout is resolved.
+    let task = null, taskIdentity = null;
+    if (officialSeatPending) {
+      const explicitTaskId = options.taskId !== undefined && options.taskId !== null;
+      if (!explicitTaskId) task = await readTask();
+      taskIdentity = await resolveTaskIdentity(projectRoot, explicitTaskId ? options.taskId : extractTaskMarker(task));
+      await officialSeatCheck(taskIdentity);
+    }
     // Resolved before any launch: an invalid KAIRO_EXEC_TIMEOUT_MS or --timeout refuses with nothing launched.
     const execEnv = deps.env ?? process.env;
     const timeoutMs = resolveExecTimeoutMs(options.timeoutMs, execEnv), killGraceMs = resolveKillGraceMs(execEnv);
-    const chunks = [];
-    for await (const chunk of deps.stdin ?? process.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    const task = Buffer.concat(chunks).toString('utf8');
+    task ??= await readTask();
     // The hook names the role the core resolved for a task-marked redirect in a kairo-role line, and a wrapper generated before that line existed
     // leaves it in the task. It is only a declared fact: the decision below runs on it exactly as on --role, so a role the team does not have is
     // still refused (P17), and a line that disagrees with --role, or with another such line, refuses the launch.
@@ -337,9 +356,7 @@ export async function runTeamExecCli(options, deps = {}) {
       if (options.role !== undefined && options.role !== roleLines[0]) throw new Error(`The task names role "${roleLines[0]}" but --role is "${options.role}"; nothing was launched.`);
       if (options.role === undefined && roleLines[0].length <= 80 && !/[\u0000-\u001f]/.test(roleLines[0])) options = { ...options, role: roleLines[0] };
     }
-    const taskIdentity = await resolveTaskIdentity(projectRoot, options.taskId ?? extractTaskMarker(task));
-    if (officialSeatPending && !await officialSeatExecutable({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
-      env: deps.env ?? process.env, taskIdentity, readRoute: deps.readTeamRoute ?? readTeamRoute })) throw notExecutable();
+    taskIdentity ??= await resolveTaskIdentity(projectRoot, options.taskId ?? extractTaskMarker(task));
     const firstExecutionId = extractTaskMarker(task, 'execution') ?? randomUUID();
     // The same predicate as `team route`, applied to the provider about to be spawned, including after a capacity switch.
     // exec is core, so the project file alone decides here; inactive or invalid configuration changes nothing, with an explicit error when invalid.

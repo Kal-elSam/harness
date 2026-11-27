@@ -2181,7 +2181,14 @@ that linked task (valid approval, active admission) and `--provider` and `--mode
 are that role's official seat. The official composition seats a model only on
 fresh access and billing evidence. An unlinked launch, another model, another
 role's seat or a launch without `--role` is still refused with the same one-line
-error, nothing spawned and no ledger row.
+error, nothing spawned and no ledger row. A model billing does not admit (an
+unknown Claude id included) is never deferred: it is refused at once, before stdin
+is read or any route is checked. A deferred refusal keeps the same precedence as
+an immediate one: "not executable" comes before an invalid `--timeout` or
+`KAIRO_EXEC_TIMEOUT_MS` and before a conflicting `kairo-role` line. With
+`--task-id` the deferred check runs before stdin is read; with only a
+`Kairo-Task-Id:` marker in the task, stdin is read first, then the check runs,
+then the timeout is resolved.
 
 Each invocation records a launch and its completed, failed or exhausted outcome
 in the existing project launch ledger. `--role` supplies the role ID; without it,

@@ -17,6 +17,11 @@ import { recordingProviderBins, isInferenceCall } from './helpers/recording-prov
 import { runAdmissionCli } from '../src/global/team/admission-contract.js';
 import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import { validateConsumptionRow } from '../src/global/team/launch-consumption.js';
+import { routingTracePath } from '../src/global/team/routing-trace.js';
+import { approvalFingerprintOf, officialTeamApprovalPath } from '../src/global/team/official-team-approval.js';
+import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
+import { runTeamExecCli } from '../src/global/team/team-exec.js';
+import { Readable } from 'node:stream';
 
 const BIN = resolve('bin/kairo.js');
 const PRELOAD = resolve('test/helpers/fixture-fetch-preload.mjs');
@@ -262,18 +267,73 @@ test('S2 fix: without a routing cache, an unlinked, off-seat or role-less launch
   } finally { process.exitCode = previous; }
   const taskId = w.run(['team', 'task', 'open', '--title', 'Fix the fixture', '--cwd', w.cwd, '--json']).json.taskId;
   const exec = (args) => w.run(['team', 'exec', '--provider', 'claude', '--effort', 'medium', '--cwd', w.cwd, ...args], { input: 'Do the fixture task.\n' });
+  const traces = async () => (await readFile(routingTracePath(w.home, w.cwd), 'utf8').catch(() => '')).split('\n').filter(Boolean);
+  // Each refused case: exit 1 with its refusal, and no spawn, no ledger row and no trace row of its own.
+  const refused = async (label, run, refusal) => {
+    const [callsBefore, rowsBefore, tracesBefore] = [answered(await w.calls()).length, (await w.ledger()).length, (await traces()).length];
+    const ran = await run();
+    assert.equal(ran.status, 1, `${label}: ${ran.stderr}`);
+    assert.match(ran.stderr, refusal, label);
+    assert.deepEqual([answered(await w.calls()).length, (await w.ledger()).length, (await traces()).length], [callsBefore, rowsBefore, tracesBefore], label);
+  };
+  const seatRun = () => exec(['--model', 'claude-opus-5-5', '--role', 'Builder', '--task-id', taskId]);
+  const seatRefusal = /Model "claude-opus-5-5" is not executable for claude/;
   for (const [label, args, refusal] of [
     ['unlinked (no --task-id)', ['--model', 'claude-opus-5-5', '--role', 'Builder'], /Model "claude-opus-5-5" is not executable for claude/],
     ['not the official seat', ['--model', 'claude-sonnet-5-5', '--role', 'Builder', '--task-id', taskId], /Model "claude-sonnet-5-5" is not executable for claude/],
     ['another role\'s seat', ['--model', 'claude-haiku-5-5', '--role', 'Builder', '--task-id', taskId], /Model "claude-haiku-5-5" is not executable for claude/],
-    ['no --role', ['--model', 'claude-opus-5-5', '--task-id', taskId], /Model "claude-opus-5-5" is not executable for claude/]
+    ['no --role', ['--model', 'claude-opus-5-5', '--task-id', taskId], /Model "claude-opus-5-5" is not executable for claude/],
+    // Billing-blocked (owner rule g) and unknown Claude ids never reach the deferred official-seat check.
+    ['billing-blocked model', ['--model', 'claude-fable-5-1', '--role', 'Builder', '--task-id', taskId], /Model "claude-fable-5-1" is not executable for claude/],
+    ['unknown Claude id', ['--model', 'claude-unknown-9-9', '--role', 'Builder', '--task-id', taskId], /Model "claude-unknown-9-9" is not executable for claude/]
   ]) {
-    const ran = exec(args);
-    assert.equal(ran.status, 1, `${label}: ${ran.stderr}`);
-    assert.match(ran.stderr, refusal, label);
+    await refused(label, async () => exec(args), refusal);
   }
+  // Inactive admission: the official seat itself is refused (the route is not execution-authorized), then admission is enabled again.
+  const disabled = w.run(['team', 'admission', 'disable', '--cwd', w.cwd, '--json']);
+  assert.equal(disabled.status, 0, disabled.stderr);
+  assert.equal(disabled.json.state, 'inactive');
+  await refused('inactive admission', async () => seatRun(), seatRefusal);
+  try {
+    await runAdmissionCli({ admissionAction: 'enable', yes: true, cwd: w.cwd, json: true }, { homeDir: w.home, isInteractive: () => true, log: () => {}, error: () => {} });
+  } finally { process.exitCode = previous; }
+  // Invalid and stale approval: the stored record is edited (invalid: the fingerprint no longer identifies the scope; stale: a re-fingerprinted
+  // scope without the Builder seat in its authorized set), the seat is refused, then the approved record is restored.
+  const approvalPath = officialTeamApprovalPath(w.home);
+  const approvedText = await readFile(approvalPath, 'utf8');
+  const approved = JSON.parse(approvedText);
+  const narrowed = { ...approved.scope, alternatives: { ...approved.scope.alternatives, Builder: approved.scope.alternatives.Builder.filter((key) => key !== 'claude::claude-opus-5-5') } };
+  assert.notDeepEqual(narrowed.alternatives.Builder, approved.scope.alternatives.Builder);
+  for (const [label, record, state] of [
+    ['invalid approval', { ...approved, scope: narrowed }, 'invalid'],
+    ['stale approval', { ...approved, scope: narrowed, approvalFingerprint: approvalFingerprintOf(narrowed) }, 'stale']
+  ]) {
+    await writeFile(approvalPath, JSON.stringify(record));
+    assert.equal(w.run(['team', 'use', 'default', '--cwd', w.cwd, '--json']).json.approval.state, state, label);
+    await refused(label, async () => seatRun(), seatRefusal);
+    await writeFile(approvalPath, approvedText);
+  }
+  // Unverifiable approval (the official team cannot be composed to check it): in process, over the same scratch HOME, project, task and
+  // stores, with only the official-team state of the route injected, as the routing tests inject it.
+  const unverifiable = { approval: { state: 'unverifiable', approvalFingerprint: approved.approvalFingerprint }, preset: null };
+  const blocked = await readTeamRoute({ role: 'Builder', cwd: w.cwd, homeDir: w.home, taskId, admissionContract: 1 }, { officialTeamState: unverifiable, env: { HOME: w.home } });
+  assert.deepEqual([blocked.decision, blocked.reasonCode], ['OFFICIAL_TEAM_BLOCKED', 'official_team_approval_unverifiable']);
+  await refused('unverifiable approval', async () => {
+    const errors = [], spawns = [], before = process.exitCode;
+    try {
+      const status = await runTeamExecCli({ provider: 'claude', model: 'claude-opus-5-5', effort: 'medium', role: 'Builder', taskId, cwd: w.cwd }, {
+        homeDir: w.home, env: { HOME: w.home, HARNESS_HOME: w.home, PATH: '/usr/bin:/bin' }, stdin: Readable.from(['Do the fixture task.\n']),
+        stdout: { write() {} }, stderr: { write: (text) => errors.push(String(text)) }, isCatalogModelExecutable: async () => false,
+        readTeamRoute: (input, routingDeps = {}) => readTeamRoute(input, { ...routingDeps, officialTeamState: unverifiable, env: { HOME: w.home } }),
+        spawn: (...args) => { spawns.push(args); throw new Error('no spawn expected'); }
+      });
+      assert.deepEqual(spawns, []);
+      return { status, stderr: errors.join('') };
+    } finally { process.exitCode = before; }
+  }, seatRefusal);
   assert.deepEqual(answered(await w.calls()), []);
   assert.deepEqual(await w.ledger(), []);
+  assert.deepEqual(await traces(), []);
   // The seat itself, linked, still runs.
   assert.equal(exec(['--model', 'claude-opus-5-5', '--role', 'Builder', '--task-id', taskId]).status, 0);
   assert.deepEqual(answered(await w.calls()).map((call) => call.bin), ['claude']);
