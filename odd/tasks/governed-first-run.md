@@ -302,3 +302,36 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
      - Claude: 5h 77% (resets 12:50 pm), week 6% (resets Nov 29).
      - Codex: 5h 96% (resets 1:06 pm), week 84% (resets Dec 3).
      - Pacing recommends claude for the next writer.
+
+- L24 (2026-11-27): The step 4 real run stopped after the Builder. Documentation only, no code change.
+  1. Launch.
+     - Pilot repo: /Users/kal-el/Desktop/kairo-pilot-runs/governed-first-run-2026-11-27.
+     - Task: 20261127145331-add-slugify-helper-with-tests-35ad7e9e.
+     - The main session ran the worktree CLI: team exec --provider claude --model claude-sonnet-5-5 --effort low --role Builder --task-id <id>.
+     - Execution id: e4abd720-08f2-48c3-8af4-21d1ae6a411e.
+  2. Result: FAILED, nothing built.
+     - The child Claude replied, verbatim excerpt: "the project's guard blocked my file writes with this message: The orchestrator does not write files. Delegate the write to the role that owns it… with the Agent tool."
+     - The prompt forbade subagents, so the child stopped.
+     - No package.json, no src/slugify.js and no test were created.
+  3. Root cause, observed.
+     - The governed claude -p child loads Sam's global ~/.claude config, including the kairo-router plugin.
+     - That plugin treats the child's main thread as an orchestrator and denies writes.
+     - The child also wrote .atl/ (the gentle-ai skill registry) into the pilot repo.
+     - git status in the pilot repo after the run shows ?? .ai/ and ?? .atl/, and no tracked changes.
+  4. Sam's one-attempt rule applied. Test Repro Runner and Reviewer were NOT launched.
+  5. Consumption, joined exactly by the step 3 Claude transcript join (claude_subagent_transcript, exact).
+     - Tokens: input 4, output 1150, cacheRead 113688, cacheWrite 114624.
+     - Duration: 17.9 s.
+     - Claude weekly quota went from 6% to 5% (observed_quota_delta, 1 point).
+     - Codex was not used by the run.
+  6. Quota (percentages are remaining).
+     - Before: Claude 5h 75%, week 6%; Codex 5h 74%, week 81%.
+     - After: Claude 5h 74%, week 5%; Codex 5h 69%, week 80%.
+     - The Codex drop is from other sessions, not this run.
+  7. Ledger findings.
+     - The launch row has selectionMode explicit and recommended.reasonCode caller_selected, although the route was ROUTED by the official team.
+     - The outcome was recorded as completed (exit 0) although nothing was built.
+     - The verdict is none, left as is.
+     - served is unknown and identity is unverified.
+  8. Worktree governed-first-run unchanged by the run: 0 status lines.
+  9. Needs Sam's decision before any retry. The governed child must not inherit the orchestrator-only guard. This requires a code change.
