@@ -366,3 +366,12 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
   4. Finding (no action): Kairo gives gpt-6.2-sol and gpt-6.2-astra low reasoning confidence and seats neither in any official-team role. The generation rule excludes gpt-6.1-sol and gpt-6-astra. As a result, both Codex lines stay out of the official team. The exact reason is NOT VERIFIED.
   5. Finding: the approved agentic-harness project team has 5 of 9 seats on models Kairo marks superseded: Technical Lead and Documenter on gpt-6.1-sol, Security Reviewer on gpt-6-astra, Reviewer on gpt-5.6-sol via distribution, and Deliverer on claude-haiku-4-5. A project team keeps the models it had on the day it was approved.
 - L27 (2026-11-27): Sam contributed an official team design proposal, stored verbatim as input in odd/analysis/official-team-design-input.md.
+
+- L28 (2026-11-27): One minimal real call, authorized by Sam ("el sí para la llamada mínima real. SI"). It verified the two points still open after fc0054c19. Documentation only, no code change.
+  1. Command: `claude --model claude-haiku-5-5 --safe-mode -p --output-format stream-json --verbose --permission-mode auto --permission-prompts none "Reply with exactly the word OK. Do not use any tools."`. It ran in the pilot repo with CLAUDECODE and HARNESS_HOME unset.
+  2. Result: exit 0. The stream had 4 lines, including both init and result. The result was "OK" with subtype success, and the model was claude-haiku-5-5.
+  3. Init line: mcp_servers 0, 25 tools, 9 plugins, permissionMode auto. The plugin names were not checked; the help says built-in plugins keep working.
+  4. Transcript: written as `~/.claude/projects/-Users-kal-el-Desktop-kairo-pilot-runs-governed-first-run-2026-11-27/49b5c4dd-021c-4427-ba78-ecb857225003.jsonl`. It has an assistant row with message.id and usage, so the step 3 exact join still works.
+  5. Cost: cache_creation 7022 plus cache_read 11837, about 18.9k tokens. The Builder launch without safe mode cost about 228k, so this is about 12 times cheaper per launch.
+  6. Status: both unverified points from L25 and L26 are now verified. claude-haiku-5-5 accepts permission mode auto.
+  7. Next: retrying step 4 still needs a new yes from Sam.
