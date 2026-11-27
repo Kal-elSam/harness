@@ -153,7 +153,9 @@ async function readQualification({ scoringTarget, cwd, homeDir, activeHost, snap
     for (const provider of providers.filter(p => p !== base.provider)) {
       try { const r = await call(provider); if (r?.decision === 'ROUTED' && r.provider === provider) qualified.push({ provider, route: r }); } catch { /* not qualified */ }
     }
-    return { state: 'ok', role, qualified: qualified.map(q => ({ provider: q.provider, modelId: q.route.model?.modelId ?? null, agent: q.route.targetAgent ?? null,
+    // officialTeam: the routed answer came from the selected official team (G5, S6). Read from the same answer, never a second selection read.
+    return { state: 'ok', role, officialTeam: base.teamSelection?.team === 'default' && base.assignmentSource === 'officialTeam',
+      qualified: qualified.map(q => ({ provider: q.provider, modelId: q.route.model?.modelId ?? null, agent: q.route.targetAgent ?? null,
       targetModel: q.route.targetModel ?? q.route.model?.modelId ?? null, effort: q.route.effort ?? null,
       // Set by the shared route only for the seat's own model under an acknowledgement that matches its role, provider and model (isCapabilityAcknowledged).
       unverifiedSeat: q.route.capability === 'unverified' && q.route.manualAssignment === true })),
@@ -295,7 +297,8 @@ export function deriveLaunchClass(facts, evidence) {
 }
 
 /**
- * The ordered matrix P3 to P17 (P17 sits after P12, before P13a; P12u sits right before P12). P1 and P2 are channel rows: the core answers P1 as an envelope before this function runs,
+ * The ordered matrix P3 to P17 (P17 sits after P12, before P13a, and also takes P7's place for a linked model outside the selected official team's pool;
+ * P12u sits right before P12). P1 and P2 are channel rows: the core answers P1 as an envelope before this function runs,
  * and P2 exists only on the hook side. Returns the first matching row with the sets that decided it.
  */
 export function decideLaunch(facts, evidence) {
@@ -317,7 +320,9 @@ export function decideLaunch(facts, evidence) {
   if (cls.gentle && !cls.admissionBound) return pick('P4');
   if (cls.admissionBound && cls.identity === 'task_unreadable') return pick('P5');
   if (cls.linkedReviewer && unrepresentable) return pick('P6');
-  if (!cls.linkedReviewer && unrepresentable && !originalExhausted) return pick('P7');
+  // L13 item 3: with the official team selected, a linked launch asking for a model outside its pool has no authorized route in that team,
+  // as team exec refuses it: P17, never a continuity keep. The project team, or no selection, keeps P7 exactly as before.
+  if (!cls.linkedReviewer && unrepresentable && !originalExhausted) return cls.identity === 'linked' && evidence.qualification.officialTeam === true ? pick('P17', { outsideOfficialPool: true }) : pick('P7');
   if (cls.linkedReviewer && unreadable && requiredSet && requiredSet.length > 0) return pick('P8');
   if (cls.linkedReviewer && sets.scorerFailed) return pick('P9');
   if (cls.linkedReviewer && (sets.qualified.every(p => sets.s5Excluded.includes(p)) || (cls.gentle && originalS5))) return pick('P10');
@@ -364,6 +369,9 @@ export function buildDirective(facts, evidence, decision) {
     identity: { state: cls.identity, taskId: evidence.identity.taskId, admissionBound: cls.admissionBound },
     qualification: decision.capabilityUnverified
       ? { state: 'scorer_failed', reason: 'capability_unverified', qualified: [], s5Excluded: [], eligible: [], candidates: [] }
+      // L13 item 3: the requested model has no route in the selected official team, so this launch has no qualified candidate; the same
+      // shape every P17 carries (the hook's row rule requires it), as before T6 when the official team never qualified.
+      : decision.outsideOfficialPool ? { state: 'scorer_failed', qualified: [], s5Excluded: [], eligible: [], candidates: [] }
       : { state: evidence.qualification.state === 'ok' ? 'ok' : 'scorer_failed', qualified: sets.qualified ?? [], s5Excluded: sets.s5Excluded, eligible: sets.eligible ?? [],
       // The scored candidate of every qualified provider: the evidence a redirect target must match exactly (a consistency check, never a recalculation).
       candidates: evidence.qualification.state === 'ok' ? evidence.qualification.qualified.map(q => ({ provider: q.provider, model: q.targetModel ?? q.modelId ?? null, agent: q.agent ?? null, effort: q.effort ?? null,

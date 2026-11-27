@@ -9,11 +9,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
-import { writeTeamSelection } from '../src/global/team/team-selection.js';
+import { readTeamSelection, writeTeamSelection } from '../src/global/team/team-selection.js';
 import { admissionContractPath } from '../src/global/team/admission-contract.js';
 import { launchLedgerPath, runRecordLaunchCli, appendOutcomeRecord, runVerdictCli } from '../src/global/team/launch-ledger.js';
 import { routingTracePath, runRecordTraceCli } from '../src/global/team/routing-trace.js';
-import { MATRIX } from '../src/global/team/launch-decision.js';
+import { MATRIX, validateLaunchDirective } from '../src/global/team/launch-decision.js';
 import { computeTaskState } from '../src/global/team/task-governance.js';
 import { runTeamExecCli } from '../src/global/team/team-exec.js';
 import { NOW, aa, seedWorld, serviceFor, terminalBenchFor } from './helpers/official-team-world.js';
@@ -28,7 +28,7 @@ const state = (approval = 'valid', held = seat) => ({ approval: { state: approva
 const rows = async path => (await readFile(path, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }))
   .split('\n').filter(Boolean).map(line => JSON.parse(line));
 
-async function world(t, { active = true, negotiated = false } = {}) {
+async function world(t, { active = true, negotiated = false, select = true } = {}) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'kairo-official-routed-')));
   t.after(() => rm(base, { recursive: true, force: true }));
   const home = join(base, 'home'), root = join(base, 'project');
@@ -46,7 +46,7 @@ async function world(t, { active = true, negotiated = false } = {}) {
     await writeFile(path, JSON.stringify({ schema: 'kairo.admission-contract/v1', contract: 1, enabled: true,
       ...(negotiated ? { activation: { protocolVersions: [V1], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } } : {}) }));
   }
-  await writeTeamSelection({ homeDir: home, projectRoot: root, scope: 'project', team: 'default' });
+  if (select) await writeTeamSelection({ homeDir: home, projectRoot: root, scope: 'project', team: 'default' });
   return { home, root };
 }
 const route = (w, officialTeamState = state(), options = {}, deps = {}) => readTeamRoute({ role: 'Builder', cwd: w.root, homeDir: w.home,
@@ -174,6 +174,24 @@ test('S6: negotiated linked launch qualifies the official model without project 
   assert.deepEqual(ran.ledger.map(row => [row.source, row.provisional, row.launchClass, row.capabilityUsed]),
     [['launch', true, 'operational', 'unverified'], ['outcome', true, 'operational', 'unverified']]);
   assert.ok(ran.ledger.every(row => row.taskIdStatus === 'linked' && row.modelId === 'gpt-official'));
+});
+
+// L13 item 3: before T6 the official team never qualified, so this launch fell to P17. With the official seat routed, a requested model
+// outside the official pool must still be refused through the hook, as team exec refuses it, never kept as continuity (P7).
+test('S6 L13: a linked Builder asking through the hook for a model outside the official pool is denied with P17', async t => {
+  const w = await world(t, { negotiated: true });
+  const answer = await route(w, state(), { launchProtocol: V1,
+    launchFacts: { role: 'Builder', originalProvider: 'codex', model: 'gpt-outside', task: { id: 'task-1' } } });
+  assert.deepEqual([answer.row, answer.action, answer.reasonCode], ['P17', 'deny', 'NO_AUTHORIZED_ROUTE'], JSON.stringify(answer));
+  assert.equal(answer.identity.state, 'linked');
+  assert.equal(answer.target, undefined);
+  assert.deepEqual(answer.credit, { selection: 'none', independence: 'none' });
+  assert.deepEqual(answer.routing, { ledger: 'none', trace: 'denied' });
+  assert.deepEqual(validateLaunchDirective(answer), { valid: true, errors: [] });
+  // The official seat's own model still takes the operational route.
+  const seated = await route(w, state(), { launchProtocol: V1,
+    launchFacts: { role: 'Builder', originalProvider: 'codex', model: 'gpt-official', task: { id: 'task-1' } } });
+  assert.deepEqual([seated.row, seated.action], ['P14', 'redirect'], JSON.stringify(seated));
 });
 
 test('S6 L6: negotiated official launch also refuses a projectTeam model', async t => {
@@ -382,6 +400,23 @@ test('S6 L12: with the official seat unreadable at trace time, a credit-bearing 
   const traced = await recordTrace(w, hookReviewTrace('exec-88888888', 'gpt-official'), { approval: { state: 'unverifiable' }, preset: null });
   assert.equal(traced.exitCode, undefined, traced.errors.join('\n'));
   assert.equal(traced.row.provisional, true);
+});
+
+// T6 advisory P3: with no team selection at all, a trace-only review row reads no official seat and carries no provisional mark.
+test('S6 L13: with no team selection, a trace-only review row is not marked provisional and still counts as before', async t => {
+  const w = await world(t, { negotiated: true, select: false });
+  assert.equal(await readTeamSelection({ homeDir: w.home, projectRoot: w.root }), null);
+  await finishedWriter(w, state());
+  const traced = await recordTrace(w, hookReviewTrace('exec-aaaaaaa1', 'gpt-official'), state('valid', reviewerSeat));
+  assert.equal(traced.exitCode, undefined, traced.errors.join('\n'));
+  assert.equal(traced.row.provisional, undefined);
+  // The trace row's ordinary default, never the official seat's 'unverified'.
+  assert.equal(traced.row.capabilityUsed, 'unknown');
+  await bindPassingVerdict(w, 'exec-aaaaaaa1', 'gpt-official');
+  const result = await computeTaskState(w.home, w.root, 'task-1');
+  assert.equal(result.state, 'REVIEWED_PENDING_PROVENANCE', JSON.stringify(result));
+  assert.equal(result.review.executionId, 'exec-aaaaaaa1');
+  assert.equal(result.provisionalReviews, undefined);
 });
 
 test('S6 L12: a non-provisional project-team review recorded through trace rows only still counts as before', async t => {

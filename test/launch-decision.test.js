@@ -9,6 +9,7 @@ import { appendLaunchRecord, appendOutcomeRecord } from '../src/global/team/laun
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
 import { collectLaunchEvidence } from '../src/global/team/launch-decision.js';
+import { readTeamSelection, writeTeamSelection } from '../src/global/team/team-selection.js';
 
 // G5 on the hook launch path: the launch directive scores the role through the shared route, so it must see the roles the task already
 // holds per model. A directive never names a model that already holds two other roles of the task.
@@ -74,6 +75,22 @@ test('the scoring target carries the task id only when the launch has a task', a
   assert.equal(seen.find(target => target.occupancyTaskId === 'task-1') !== undefined, true);
   assert.equal(seen.filter(target => 'occupancyTaskId' in target).every(target => target.occupancyTaskId === 'task-1'), true);
 });
+
+// L13 item 3: only the selected official team turns an unrepresentable linked model into P17. With the project team selected, or with no
+// selection at all, a linked Builder asking for a model outside the pool keeps P7 exactly as before.
+for (const selected of ['project', null]) {
+  test(`with ${selected ? 'the project team selected' : 'no team selection'}, a linked Builder asking for a model outside the pool keeps P7`, async t => {
+    const w = await world(t);
+    if (selected) await writeTeamSelection({ homeDir: w.home, projectRoot: w.root, scope: 'project', team: selected });
+    assert.equal((await readTeamSelection({ homeDir: w.home, projectRoot: w.root }))?.team ?? null, selected);
+    const answer = await readTeamRoute({ role: 'Builder', cwd: w.root, homeDir: w.home, launchProtocol: V1,
+      launchFacts: JSON.stringify({ originalProvider: 'alpha', model: 'zz-outside', task: { id: 'task-1' } }) }, w.deps);
+    assert.deepEqual([answer.row, answer.action, answer.reasonCode], ['P7', 'keep', 'MODEL_UNREPRESENTABLE'], JSON.stringify(answer));
+    assert.equal(answer.identity.state, 'linked');
+    assert.equal(answer.qualification.state, 'ok');
+    assert.deepEqual(answer.routing, { ledger: 'continuity', trace: 'continuity' });
+  });
+}
 
 test('with no model that has room the directive names no model at all', async t => {
   const w = await world(t, [a1]);

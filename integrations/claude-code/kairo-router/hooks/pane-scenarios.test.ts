@@ -82,6 +82,16 @@ function world(on: any, sources: Sources, now = NOW) {
 const start = ($: any, cwd = '/project') => $.session.start({ cwd, surface: null, isInteractive: false })
 const rowsOf = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((r: { text: string }) => r.text) as string[]
 const PER_PROMPT = ['verdict', 'pacing', 'prompt-context', 'routes']
+// Owner decision L13 item 2: readPlan checks the native target of every ROUTED row of the plan (register.ts readPlan, MA54, 7aefbedbb) with
+// one `kairo team route --role R --host claude-code` call per ROUTED role, after the one `kairo team routes` call. Local, parallel, bounded to
+// 2 seconds, no model tokens. The team() fixture has five ROUTED roles, so a prompt makes exactly these five calls; any increase fails.
+const PLAN_ROUTE_CHECKS = [
+  { command: 'route', argv: 'team route --role Architect --host claude-code --cwd /project --json', timeoutMs: 2000 },
+  { command: 'route', argv: 'team route --role Builder --host claude-code --cwd /project --json', timeoutMs: 2000 },
+  { command: 'route', argv: 'team route --role Tester --host claude-code --cwd /project --json', timeoutMs: 2000 },
+  { command: 'route', argv: 'team route --role Reviewer --host claude-code --cwd /project --json', timeoutMs: 2000 },
+  { command: 'route', argv: 'team route --role Documenter --host claude-code --cwd /project --json', timeoutMs: 2000 },
+]
 
 // Legibility rules for every scenario (item 2). The pane is a Box of Text rows with no `wrap` prop, so the host wraps a long row
 // onto the rows under it (default `wrap`), at the width the host gives: `bodyColumns`, the transcript column beside a docked Pane
@@ -400,11 +410,14 @@ test('j. the pane and the prompt do not read contract state: a team with no acti
   // contract: the contract is read only by the launch path (`route --launch-protocol`, `admission`, `check-agent`). So "no active
   // contract" is not distinguishable from g in the pane: g is "no team" (routes status none, rows empty); a team without an active contract
   // renders exactly like scenario a. This test pins that: a contract_inactive answer is available to any such call and none is made.
+  // L13 item 2: the prompt does make the plan's native-target route checks (PLAN_ROUTE_CHECKS), never with --launch-protocol; the envelope
+  // they read is not ROUTED, so no check-agent follows.
   const w = world(on, { pacing: pacingOf(), routes: team(), verdict: [], route: { schema: 'kairo.launch-envelope/v1', state: 'contract_inactive' }, admission: { status: 'inactive' }, 'check-agent': { allowed: true } } as any)
   await start($)
   await $.prompt.submit({ text: 'hello' })
   const ui = await $.ui.mount(pane)
-  expect(w.calls.map(c => c.command)).toEqual(PER_PROMPT)
+  expect(w.calls.map(c => c.command)).toEqual([...PER_PROMPT, 'route', 'route', 'route', 'route', 'route'])
+  expect(w.calls.slice(PER_PROMPT.length)).toEqual(PLAN_ROUTE_CHECKS)
   const rows = await rowsOf(ui)
   expect(rows).toContain('  Builder | Model Beta (codex) | routed')
   expect(rows).not.toContain('Routing information unavailable')
@@ -440,12 +453,15 @@ test('cost: rendering the pane makes no process call and no model call; a prompt
   expect(w.calls).toEqual([])
   await $.prompt.submit({ text: 'hello' })
   // The set before M17 (ef4e28508) is the same: M17 changed no process.run or spawn site (git diff ef4e28508..HEAD on register.ts).
+  // L13 item 2: since 7aefbedbb (MA54) readPlan adds one route check per ROUTED role; the count is pinned so any increase fails.
   expect(w.calls).toEqual([
     { command: 'verdict', argv: 'team verdict --pending --json --cwd /project', timeoutMs: 2000 },
     { command: 'pacing', argv: 'team pacing --json --no-wait --cwd /project', timeoutMs: 2000 },
     { command: 'prompt-context', argv: 'team prompt-context --cwd /project', timeoutMs: 2000 },
     { command: 'routes', argv: 'team routes --json --cwd /project', timeoutMs: 2000 },
+    ...PLAN_ROUTE_CHECKS,
   ])
+  expect(w.calls).toHaveLength(9)
   const afterPrompt = w.calls.length
   const ui = await $.ui.mount(pane)
   await rowsOf(ui)

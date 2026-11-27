@@ -1025,7 +1025,9 @@ for (const [name, handler, cause] of [
   ['unusable verdict', () => ok({ ok: true }), 'answered with no valid verdict'],
   ['timeout', () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true }), 'did not answer within 2 seconds'],
   ['throw', () => { throw new Error('kairo missing') }, 'could not run'],
-  ['missing executable', () => { throw Object.assign(new Error('spawn kairo ENOENT'), { code: 'ENOENT' }) }, 'could not be started'],
+  // L13 item 1: the 2.1.332 test engine skips a throwing process.run hook ("test's process.run hook was skipped") and the hook receives
+  // "no implementation for process.run" without the ENOENT code, so the deny names "could not run". The hook's ENOENT mapping is unchanged.
+  ['missing executable', () => { throw Object.assign(new Error('spawn kairo ENOENT'), { code: 'ENOENT' }) }, 'could not run'],
   ['exit 127', () => ok('', 127), 'could not be started'],
 ] as const) test(`agent enforcement denies a model-less launch when the check is ${name} (L12: no fail-open)`, async ($, on) => {
   const w = hookWorld(on, { 'check-agent': handler })
@@ -1073,7 +1075,8 @@ test('billing (L11): the check-agent call names the Claude session, its transcri
   expect(result.deny).toBeUndefined()
   expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project',
     '--session-id', 'sess-1', '--transcript-path', TRANSCRIPT, '--tool-use-id', expect.any(String), '--json'] })
-  expect(w.calls).toEqual([agent()])
+  // L13 item 1: hookWorld's default route answers ROUTED claude with targetModel sonnet, so the routed-model rewrite sets model "sonnet".
+  expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
 })
 
 test('billing (L11): without a session transcript no parent flags are passed; the core decides the inherited launch', async ($, on) => {

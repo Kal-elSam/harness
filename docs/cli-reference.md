@@ -1434,7 +1434,9 @@ task, a launch whose agent or role has no authorized route in the approved team 
 reason `NO_AUTHORIZED_ROUTE`. The same holds while the official default team is selected (`kairo team use
 default`) but its approval is not valid or its seat is not launchable: its route answers
 `OFFICIAL_TEAM_BLOCKED`, which is a no-route reason. A valid official seat for a linked task under active
-project admission may route instead, without replacing release grants. The denial also holds while the project has no
+project admission may route instead, without replacing release grants; a linked non-review launch that asks for a model
+outside the selected official team's pool is still denied with `P17` (as `kairo team exec` refuses it), never kept as
+continuity (`P7`). With the project team selected, or with no selection, such a launch keeps `P7` as before. The denial also holds while the project has no
 approved team at all (`no_approved_team`). The gentle-ai review and judgment actors (`review-*`, `jd-*`) without a
 linked task keep their continuity row (`P4`). The denial text names the agent and
 `kairo team show`; nothing is launched and no credit is given. On the service route the same denial returns `WAIT_FOR_PROJECT_TEAM`, because waiting for a
