@@ -412,3 +412,25 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
   5. The `--safe-mode` child init still lists Sam's plugins by name, including kairo-router. Whether they are loaded or only listed is NOT VERIFIED.
   6. The official route answer lists excludedProviders as [] for the Reviewer, even after a Claude Builder wrote for the task. The Reviewer was still on a different provider.
   7. Close-out pending from Sam: team admission disable in the pilot, then team use project.
+
+- L31 (2026-11-27): Step 4 verdicts and pilot close-out. No code changed.
+  1. Verdicts were recorded with `team verdict --agent --result --execution-id`. Each one targets its exact row by execution id. Afterwards `team verdict --pending` returns [].
+
+     | Role | Exec | Launched | Result | Reason |
+     |------|------|----------|--------|--------|
+     | Builder | d4996a77-509b-4abf-b931-63158fd5353b | 15:27:14Z | pass | It created the three files and node --test gives 7/7. |
+     | Test Repro Runner | 2deeb953-5e74-46f8-9345-a6ef723f142a | 15:27:33Z | pass | It ran the suite (7/7) and modified no files. |
+     | Reviewer | 72ac213f-5a65-44df-9932-4f703f3411aa | 15:30:43Z | pass | Its APPROVED verdict is consistent with the code. Separately, it left .atl/ untracked (L30 finding 1). |
+     | Builder | e4abd720-08f2-48c3-8af4-21d1ae6a411e | 14:59:05Z | fail | It produced nothing, because the inherited orchestrator guard denied its writes. |
+
+  2. The verdict rows carry admission state inactive. Sam had already disabled admission at 15:32:52Z, before the verdicts were recorded at 15:34Z.
+  3. Sam closed the pilot.
+     - `team admission status` shows "Admission contract: inactive (disabled)".
+     - The selection file ~/.harness/team-selection/projects/50ed0342306b8506.json now holds team "project", selectedAt 2026-11-27T15:32:52.363Z.
+     - `team route --role Builder` answers WAIT_FOR_PROJECT_TEAM.
+  4. The account approval stays at ~/.harness/official-team-approval.json.
+  5. The stray .atl/ was deleted from the pilot.
+  6. Step 4 is closed.
+  7. Proposed next, not started and pending Sam's yes:
+     - Isolate the Codex child. codex.js uses `--ignore-user-config` only on lines 38 and 56; it is missing on the default path.
+     - Then the wiring unit, starting by reading what remains of C2 (Engram memory 5192).
