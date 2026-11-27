@@ -11,7 +11,9 @@ import { execFileSync } from 'node:child_process';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 import { writeTeamSelection } from '../src/global/team/team-selection.js';
 import { admissionContractPath } from '../src/global/team/admission-contract.js';
-import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
+import { launchLedgerPath, runRecordLaunchCli, appendOutcomeRecord } from '../src/global/team/launch-ledger.js';
+import { routingTracePath } from '../src/global/team/routing-trace.js';
+import { computeTaskState } from '../src/global/team/task-governance.js';
 import { runTeamExecCli } from '../src/global/team/team-exec.js';
 import { NOW, aa, seedWorld, serviceFor, terminalBenchFor } from './helpers/official-team-world.js';
 import { runTeamCli } from '../src/global/team/team-cli.js';
@@ -225,4 +227,100 @@ test('S6: real fingerprint-bound approval evaluation authorizes only the linked 
     const unlinked = await readTeamRoute({ role: 'Builder', cwd: w.root, homeDir: w.home }, deps);
     assertBlocked(unlinked, 'official_team_execution_not_authorized');
   } finally { process.exitCode = previous; }
+});
+
+// L11 (verifier blocker on 9ce958d69): the hook records official launches through team record-launch, never through team exec.
+const reviewerSeat = { ...seat, role: 'Reviewer', nativeAgent: { agent: 'team-reviewer-codex' } };
+async function recordLaunch(w, options, officialTeamState) {
+  const logs = [], previous = process.exitCode;
+  try {
+    const row = await runRecordLaunchCli({ taskId: 'task-1', cwd: w.root, ...options },
+      { homeDir: w.home, env: { HOME: w.home }, log: line => logs.push(line), resolveRoot: async () => w.root, officialTeamState });
+    return { row, logs, exitCode: process.exitCode };
+  } finally { process.exitCode = previous; }
+}
+const negotiatedReviewer = w => readTeamRoute({ role: 'Reviewer', cwd: w.root, homeDir: w.home, taskId: 'task-1', admissionContract: 1, launchProtocol: V1,
+  launchFacts: { role: 'Reviewer', agent: 'team-reviewer-codex', originalProvider: 'codex', model: 'gpt-official', task: { id: 'task-1' } } },
+{ officialTeamState: state('valid', reviewerSeat), env: { HOME: w.home } });
+
+test('S6 L11: a linked official Reviewer recorded through record-launch carries the provisional mark', async t => {
+  const w = await world(t, { negotiated: true });
+  const directive = await negotiatedReviewer(w);
+  assert.notEqual(directive.action, 'deny', JSON.stringify(directive));
+  assert.equal(directive.routing.ledger, 'linked');
+  // The hook maps a linked directive to --launch-class evidence and passes no provisional flag.
+  const recorded = await recordLaunch(w, { agent: 'team-reviewer-codex', adapter: 'codex', model: 'gpt-official', launchClass: 'evidence',
+    executionId: 'exec-bbbbbbbb' }, state('valid', reviewerSeat));
+  assert.equal(recorded.exitCode, undefined, recorded.logs.join('\n'));
+  await appendOutcomeRecord(w.home, w.root, { role: 'Reviewer', agent: 'team-reviewer-codex', adapterId: 'codex', modelId: 'gpt-official',
+    taskId: 'task-1', executionId: 'exec-bbbbbbbb', status: 'completed' });
+  const ledger = await rows(launchLedgerPath(w.home, w.root));
+  assert.deepEqual(ledger.map(row => [row.source, row.role, row.provisional, row.launchClass, row.capabilityUsed]),
+    [['launch', 'Reviewer', true, 'operational', 'unverified'], ['outcome', 'Reviewer', true, 'operational', 'unverified']]);
+  assert.ok(ledger.every(row => row.taskIdStatus === 'linked' && row.modelId === 'gpt-official'));
+});
+
+test('S6 L11: task governance does not count a provisional official review as the verified review', async t => {
+  const w = await world(t, { negotiated: true });
+  const official = { ...state('valid', reviewerSeat), preset: { seats: [seat, reviewerSeat] } };
+  const writer = await recordLaunch(w, { agent: 'team-builder', adapter: 'claude', model: 'claude-x', launchClass: 'evidence',
+    executionId: 'exec-wwwwwwww' }, official);
+  assert.equal(writer.exitCode, undefined, writer.logs.join('\n'));
+  const before = await computeTaskState(w.home, w.root, 'task-1');
+  assert.deepEqual(before.reasons, ['no_review']);
+  const directive = await negotiatedReviewer(w);
+  assert.notEqual(directive.action, 'deny', JSON.stringify(directive));
+  const reviewer = await recordLaunch(w, { agent: 'team-reviewer-codex', adapter: 'codex', model: 'gpt-official', launchClass: 'evidence',
+    executionId: 'exec-cccccccc' }, official);
+  assert.equal(reviewer.exitCode, undefined, reviewer.logs.join('\n'));
+  // The hook's own trace row for the same execution declares evidence credit; the ledger's provisional mark must still win.
+  await writeFile(routingTracePath(w.home, w.root), JSON.stringify({ source: 'hook', at: new Date().toISOString(), role: 'Reviewer',
+    agent: 'team-reviewer-codex', taskId: 'task-1', taskIdStatus: 'linked', executionId: 'exec-cccccccc', routingClass: 'evidence',
+    routingDecision: { kind: 'valid' }, directive: { consistent: true, credit: 'provisional' }, effectiveLaunch: { provider: 'codex' },
+    admissionContract: 'active' }) + '\n');
+  const after = await computeTaskState(w.home, w.root, 'task-1');
+  assert.equal(after.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
+  assert.equal(after.review, null);
+  assert.deepEqual(after.reasons, ['no_review', 'provisional_review']);
+  assert.deepEqual(after.provisionalReviews.map(review => [review.executionId, review.provider, review.provisional]),
+    [['exec-cccccccc', 'codex', true]]);
+});
+
+test('S6 L11: a Builder recorded through record-launch on its provisional official seat is marked; another model is not', async t => {
+  const w = await world(t, { negotiated: true });
+  const seated = await recordLaunch(w, { agent: 'team-builder', adapter: 'codex', model: 'gpt-official', launchClass: 'operational',
+    executionId: 'exec-dddddddd' }, state());
+  assert.equal(seated.exitCode, undefined, seated.logs.join('\n'));
+  const other = await recordLaunch(w, { agent: 'team-builder', adapter: 'claude', model: 'claude-x', launchClass: 'evidence',
+    executionId: 'exec-eeeeeeee' }, state());
+  assert.equal(other.exitCode, undefined, other.logs.join('\n'));
+  assert.deepEqual((await rows(launchLedgerPath(w.home, w.root))).map(row => [row.executionId, row.provisional, row.launchClass, row.capabilityUsed]),
+    [['exec-dddddddd', true, 'operational', 'unverified'], ['exec-eeeeeeee', undefined, 'evidence', undefined]]);
+});
+
+test('S6 L11: a record-launch with the project team selected never reads or applies an official seat', async t => {
+  const w = await world(t);
+  await writeTeamSelection({ homeDir: w.home, projectRoot: w.root, scope: 'project', team: 'project' });
+  const recorded = await recordLaunch(w, { agent: 'team-builder', adapter: 'codex', model: 'gpt-official', launchClass: 'evidence',
+    executionId: 'exec-ffffffff' }, state());
+  assert.equal(recorded.exitCode, undefined, recorded.logs.join('\n'));
+  assert.deepEqual((await rows(launchLedgerPath(w.home, w.root))).map(row => [row.provisional, row.launchClass, row.capabilityUsed]),
+    [[undefined, 'evidence', undefined]]);
+});
+
+test('S6 L11: the official ROUTED case requires the caller admission declaration, as project routing does', async t => {
+  const w = await world(t);
+  assertBlocked(await route(w, state(), { admissionContract: undefined }), 'official_team_execution_not_authorized');
+  assertBlocked(await route(w, state(), { admissionContract: 0 }), 'official_team_execution_not_authorized');
+  assert.equal((await route(w, state(), { admissionContract: '1' })).decision, 'ROUTED');
+  assert.equal((await route(w)).decision, 'ROUTED');
+});
+
+test('S6 L11: with the official seat unreadable at record time, a credit-bearing launch is marked provisional (fail closed)', async t => {
+  const w = await world(t, { negotiated: true });
+  const unreadable = { approval: { state: 'unverifiable' }, preset: null };
+  await recordLaunch(w, { agent: 'team-reviewer-codex', adapter: 'codex', model: 'gpt-official', launchClass: 'evidence', executionId: 'exec-11111111' }, unreadable);
+  await recordLaunch(w, { agent: 'team-builder', adapter: 'codex', model: 'gpt-official', launchClass: 'operational', executionId: 'exec-22222222' }, unreadable);
+  assert.deepEqual((await rows(launchLedgerPath(w.home, w.root))).map(row => [row.executionId, row.provisional, row.launchClass, row.capabilityUsed]),
+    [['exec-11111111', true, 'operational', 'unverified'], ['exec-22222222', undefined, 'operational', undefined]]);
 });

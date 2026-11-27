@@ -33,7 +33,7 @@ import { builderQuotaPool } from '../intelligence/price-tier.js';
 import { withRoleCatalog, currentRegistry } from '../intelligence/role-registry.js';
 import { providersWithUnusedQuota } from '../intelligence/quota-pacing.js';
 import { evaluateReviewAdmission } from './task-governance.js';
-import { declaresAdmission, readAdmissionContract, readEffectiveActivation } from './admission-contract.js';
+import { declaresAdmission, readAdmissionContract, readEffectiveActivation, resolveAdmissionState } from './admission-contract.js';
 import { decideLaunchDirective } from './launch-decision.js';
 import { refreshReviewerSnapshot } from './reviewer-snapshot.js';
 import { catalogNoticeLine, readCatalogNotice } from '../catalog/report.js';
@@ -216,12 +216,18 @@ export async function readLaunchDirective({ role, agent, cwd, activeHost, homeDi
     try { const parsed = JSON.parse(launchFacts); rawFacts = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...(agent ? { agent } : {}), ...(role ? { role } : {}), ...parsed } : parsed; } catch { /* decideLaunchDirective reports the invalid request */ }
   } else if (launchFacts && typeof launchFacts === 'object') rawFacts = { ...(agent ? { agent } : {}), ...(role ? { role } : {}), ...launchFacts };
   let officialTeamState = deps.officialTeamState;
+  // Set only when the snapshot read found the official team selected. The negotiated offer is then this caller's admission
+  // declaration for the official route (the hook passes --admission-contract 1 only on its legacy route). Project-team scoring
+  // never receives it, so its qualification and rerank stay exactly as before.
+  let officialSelected = false;
   const answer = await (deps.decideLaunchDirective ?? decideLaunchDirective)({ offered: launchProtocol, rawFacts, cwd, homeDir, projectRoot, now: deps.now, activeHost, readers: deps.launchReaders,
-    scorer: (target, scorerDeps) => readTeamRoute({ ...target }, { ...deps, ...scorerDeps, ...(officialTeamState ? { officialTeamState } : {}) }),
+    scorer: (target, scorerDeps) => readTeamRoute({ ...target, ...(officialSelected ? { admissionContract: 1 } : {}) },
+      { ...deps, ...scorerDeps, ...(officialTeamState ? { officialTeamState } : {}) }),
     snapshotReader: async input => {
       const snapshot = await readRoutingSnapshot(input, { ...deps, resolveRoot: async () => projectRoot });
       const selection = await (deps.readTeamSelection ?? readTeamSelection)({ homeDir, projectRoot });
       if (selection?.team !== TEAM_SELECTION.DEFAULT || selection.unreadable) return snapshot;
+      officialSelected = true;
       officialTeamState ??= await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now, activeHost }, deps);
       // Qualification's model pool must belong to the selected team, not the project's cached team.
       const roles = Object.fromEntries((officialTeamState.preset?.seats ?? []).map(seat => [seat.role, {
@@ -268,7 +274,8 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   // G5 (T15): a selection of the official default team (per project, else global) governs instead of the project team. Its seats are
   // launchable only with valid approval, a linked task and active project admission. No other team stands in. Without a selection record, or with `project` selected, nothing below changes.
   const selection = await (deps.readTeamSelection ?? readTeamSelection)({ homeDir, projectRoot });
-  if (selection && selection.team !== TEAM_SELECTION.PROJECT) return officialSelectionRoute({ role, selection, homeDir, host, projectRoot, taskId: taskId ?? occupancyTaskId, provider, catalog }, deps);
+  if (selection && selection.team !== TEAM_SELECTION.PROJECT) return officialSelectionRoute({ role, selection, homeDir, host, projectRoot, taskId: taskId ?? occupancyTaskId, provider, catalog,
+    declared: declaresAdmission(admissionContract) }, deps);
   // Per-task admission (S98) applies only to a linked task, an independentReview role and an active contract: the
   // project file enabled AND this caller declaring --admission-contract 1. In every other case none of this runs
   // and the route is exactly today's. Any provider that wrote for the task can only be excluded, never credited.
@@ -449,7 +456,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
  * read-only composition `kairo team default` runs (persisted evidence only); `deps.officialTeamState` (one read for many roles) or
  * `deps.officialTeam` (tests: service, fixture evidence) may supply it. An unreadable selection never composes anything.
  */
-async function officialSelectionRoute({ role, selection, homeDir, host, projectRoot, taskId, provider, catalog }, deps) {
+async function officialSelectionRoute({ role, selection, homeDir, host, projectRoot, taskId, provider, catalog, declared = false }, deps) {
   if (!selection.team || selection.unreadable) return { ...officialTeamRoute({ role, selection }), ...(host.id ? { host } : {}) };
   const state = deps.officialTeamState ?? await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now, activeHost: host.id ? host : null }, deps);
   const held = state.preset?.seats?.find((row) => row.role === role) ?? null;
@@ -458,8 +465,9 @@ async function officialSelectionRoute({ role, selection, homeDir, host, projectR
     nativeAgent: held.nativeAgent ?? null, effort: held.configuration?.effort ?? null, ...(held.available ? {} : { reasonCode: held.reasonCode ?? null }) } : null;
   // Qualification intentionally suppresses task admission for project-team scoring. Official authorization instead reads
   // the actual project contract and canonical task identity; an occupancy-only reference is never trusted without resolving it.
+  // Active admission means what it means for project routing: the project file enabled AND this caller's declaration.
   const identity = await resolveTaskIdentity(projectRoot, taskId);
-  const contract = await readAdmissionContract(homeDir, projectRoot);
+  const contract = await resolveAdmissionState(homeDir, projectRoot, { declared });
   const linked = identity.taskIdStatus === 'linked';
   const admissionActive = contract.state === 'active';
   const gate = linked && admissionActive

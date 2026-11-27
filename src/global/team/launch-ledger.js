@@ -115,6 +115,34 @@ export async function acknowledgedSeatLaunch(homeDir, projectRoot, { role, adapt
 }
 
 /**
+ * Whether this launch runs the selected official team's provisional seat for the role (same provider and model). Read by the core at
+ * record time from the same selection and official composition the route reads (readTeamSelection, readOfficialTeamState,
+ * officialSeatOf), never from a caller flag, so a hook-recorded launch carries the same mark as a team exec launch.
+ * Returns true (the provisional seat), false (no official selection, a non-provisional seat, or another model than the seat) or
+ * null when the official team is selected but the selection or the seat cannot be read now; the caller fails closed on null for
+ * a credit-bearing launch.
+ */
+export async function officialProvisionalLaunch(homeDir, projectRoot, { role, adapterId, modelId }, deps = {}) {
+  try {
+    const { readTeamSelection, TEAM_SELECTION } = await import('./team-selection.js');
+    const selection = await (deps.readTeamSelection ?? readTeamSelection)({ homeDir, projectRoot });
+    if (!selection || selection.team === TEAM_SELECTION.PROJECT) return false;
+    if (selection.unreadable || !selection.team) return null;
+  } catch { return null; }
+  try {
+    const { readOfficialTeamState, officialSeatOf } = await import('./official-team-approval.js');
+    const { resolveActiveHost } = await import('../hosts/active-host.js');
+    const env = deps.env ?? process.env;
+    const host = resolveActiveHost({ env });
+    const state = deps.officialTeamState ?? await readOfficialTeamState({ homeDir, env, now: deps.now, activeHost: host.id ? host : null }, deps);
+    const seat = officialSeatOf(state?.preset, roleIdsOnRead(role)[0]);
+    if (!seat?.available || !seat.provider || !seat.modelId) return null;
+    if (seat.provider !== adapterId || seat.modelId !== modelId) return false;
+    return seat.tier === 'provisional';
+  } catch { return null; }
+}
+
+/**
  * The seat's capability as the route reads it: same predicate, same inputs (persistent owned evidence under the default account, the evidence
  * of the seat's decision) and the same evidence-model join over the routing cache (project-router resolveRoute). Without a readable cache the
  * seat stays an unscored candidate (the acknowledgement exists because it is one), so evidence alone can still verify it.
@@ -297,6 +325,11 @@ export async function runRecordLaunchCli(options, deps = {}) {
     // the caller. A governed launch of the evidence class never goes through such a seat (it is P12 on verified capability).
     const markers = options.launchClass !== 'evidence' && await acknowledgedSeatLaunch(homeDir, projectRoot, { role, adapterId: options.adapter, modelId: options.model })
       ? { override: true, capabilityUsed: 'unverified' } : {};
+    // S6 (L11): a launch on the selected official team's provisional seat is marked by the core here too, whatever class the caller
+    // declared: the hook records official launches through this command, not through team exec, and earns no verified credit.
+    // When the official seat cannot be read now, a launch that would otherwise count as evidence is marked too (fail closed).
+    const official = await officialProvisionalLaunch(homeDir, projectRoot, { role, adapterId: options.adapter, modelId: options.model }, deps);
+    if (official === true || (official === null && !isOperationalLedgerRow({ launchClass: options.launchClass }))) markers.provisional = true;
     return await appendLaunchRecord(homeDir, projectRoot, {
       role, agent: options.agent, adapterId: options.adapter, modelId: options.model, ...identityFromOptions(options), ...markers,
       taskId: options.taskId, executionId: options.executionId,

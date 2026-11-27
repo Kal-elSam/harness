@@ -1153,7 +1153,9 @@ Selecting is not approving, and approval alone grants no execution. The selected
 team routes its seat (`decision: "ROUTED"`, `officialTeam.launchable: true`,
 `officialTeam.execution.authorized: true`) only when its approval evaluates to `valid`,
 the task resolves to a linked Architect task, and admission is active in that project.
-For example: `kairo team route --role Builder --task-id TASK --admission-contract 1`.
+Active means what it means for project routing: the project's admission contract is
+enabled and the caller declares `--admission-contract 1` (team exec declares it
+itself; a negotiated launch-directive offer counts as the declaration). For example: `kairo team route --role Builder --task-id TASK --admission-contract 1`.
 The route names the official seat's provider, model, native agent and effort; it never
 substitutes a projectTeam seat. Team exec applies its existing routed-seat check to
 this team too: a projectTeam model is not an accepted alternative while the official
@@ -1172,13 +1174,22 @@ and `agentName` null and `officialTeam.execution.authorized: false`.
 The answer retains `teamSelection` (`team`, `scope`) and `officialTeam` (`approval`,
 the official `seat` and configuration, `launchable`, `execution`). An executed
 provisional seat retains its tier: its launch and outcome ledger rows carry
-`provisional: true`, `launchClass: "operational"`, `capabilityUsed: "unverified"`.
-They earn no verified credit. The negotiated directive qualifies against the official
+`provisional: true`, `launchClass: "operational"`, `capabilityUsed: "unverified"`,
+whether `team exec` or `team record-launch` (the kairo-router hook's path) writes them.
+`team record-launch` derives the mark itself from the selected official team's seat for
+the role (same provider and model), never from a caller flag and whatever
+`--launch-class` the caller passes; when the official seat cannot be read at record
+time, a launch that would otherwise count as evidence is marked too. They earn no
+verified credit: `team task-state` never counts a provisional execution as the task's
+review, lists it under `provisionalReviews`, and without another review reports
+`no_review` and `provisional_review`. The negotiated directive qualifies against the official
 team's models, never the project's cached pool. An unlinked launch never routes an
 official seat and keeps its existing continuity behavior without selection credit.
-`team routes`, `team show --host` and unlinked service routes still show blocked
-seats because they do not name a linked task. No command here grants write or delivery
-permissions.
+`team routes` and `team show --host` still show blocked seats because they do not
+name a linked task. The service route of governed delegation (`routeProjectExecution`)
+stays blocked for the official team even for a linked task: it reads the selection and
+answers `OFFICIAL_TEAM_BLOCKED` without the linked-task and admission inputs. No command
+here grants write or delivery permissions.
 
 `team show` names the team in effect when a selection record exists: JSON
 `teamSelection` and, for the official team, `officialTeam` (`approval`, `seats`, each

@@ -85,17 +85,23 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
   const linkedHere = row => row.taskIdStatus === 'linked' && row.taskId === taskId && validExecutionId(row.executionId);
 
   const reviews = new Map();
+  // S6 (L11): an execution whose launch row the core marked provisional (an official provisional seat) is never the task's verified
+  // review, whatever its own class or its trace rows declare. It stays visible as provisional and earns no credit.
+  const provisional = new Set(ledger.rows.filter(row => row.source === 'launch' && row.provisional === true && linkedHere(row)).map(row => row.executionId));
+  const provisionalReviews = new Map();
   const note = (row, provider) => {
     const at = ms(row.at), id = row.executionId;
-    const known = reviews.get(id) ?? { executionId: id, provider: null, providers: new Set(), startedAt: Infinity };
+    const into = provisional.has(id) ? provisionalReviews : reviews;
+    const known = into.get(id) ?? { executionId: id, provider: null, providers: new Set(), startedAt: Infinity };
     // Every provider any row of the execution names is kept: the first row never settles it (conflicts deny credit).
     known.provider ??= str(provider);
     if (str(provider)) known.providers.add(str(provider));
     if (Number.isFinite(at) && at < known.startedAt) known.startedAt = at;
-    reviews.set(id, known);
+    into.set(id, known);
   };
   // Only evidence rows can be a review (T3.3): an operational or continuity row feeds distribution and telemetry, nothing else.
-  for (const row of ledger.rows) if (row.source === 'launch' && !isOperationalLedgerRow(row) && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.adapterId);
+  // A provisional row is operational by construction, so it is read on its own to stay visible.
+  for (const row of ledger.rows) if (row.source === 'launch' && (!isOperationalLedgerRow(row) || provisional.has(row.executionId)) && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.adapterId);
   for (const row of trace.rows) {
     if (['hook', 'exec', 'architect'].includes(row.source) && row.routingDecision?.kind !== 'denied' && traceRowClass(row) !== 'operational' && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.effectiveLaunch?.provider);
   }
@@ -108,7 +114,10 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
     const start = ms(write.at), end = write.endedAt ? ms(write.endedAt) : Infinity;
     return Number.isFinite(start) && start <= intervalEnd && end >= firstWriterStart;
   });
-  if (!latest) return finish('WAIT_FOR_INDEPENDENT_REVIEW', ['no_review'], { overlappingUnattributed });
+  const provisionalList = [...provisionalReviews.values()].filter(review => Number.isFinite(review.startedAt)).sort((a, b) => a.startedAt - b.startedAt)
+    .map(review => ({ executionId: review.executionId, provider: review.provider, startedAt: new Date(review.startedAt).toISOString(), provisional: true }));
+  const withProvisional = provisionalList.length ? { provisionalReviews: provisionalList } : {};
+  if (!latest) return finish('WAIT_FOR_INDEPENDENT_REVIEW', provisionalList.length ? ['no_review', 'provisional_review'] : ['no_review'], { overlappingUnattributed, ...withProvisional });
 
   const lastOf = rows => rows.at(-1) ?? null;
   const outcome = lastOf(ledger.rows.filter(row => row.source === 'outcome' && row.executionId === latest.executionId));
@@ -145,8 +154,8 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
   if (stamp !== 'active') reasons.push(`review_admission_${stamp}`);
   const review = { executionId: latest.executionId, provider: latest.provider, startedAt: new Date(latest.startedAt).toISOString(),
     outcome: outcome?.status ?? null, verdict: verdict?.result ?? null, admissionAtLaunch: stamp };
-  if (reasons.length) return finish('WAIT_FOR_INDEPENDENT_REVIEW', reasons, { review, overlappingUnattributed });
-  return finish('REVIEWED_PENDING_PROVENANCE', ['provisional_not_acceptance'], { review, overlappingUnattributed });
+  if (reasons.length) return finish('WAIT_FOR_INDEPENDENT_REVIEW', reasons, { review, overlappingUnattributed, ...withProvisional });
+  return finish('REVIEWED_PENDING_PROVENANCE', ['provisional_not_acceptance'], { review, overlappingUnattributed, ...withProvisional });
 }
 
 /** kairo team task-state --task-id ID [--json]: read-only. */
