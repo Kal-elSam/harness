@@ -514,3 +514,23 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
        3. For priority work, extend `chooseEffort` with pace, then try a lighter same-generation model, then another provider.
        4. Before allowing a writer, check the quota of an independent reviewer with `admit`.
        5. Keep official seats fixed and defer instead of substituting; route legacy exec through the same guard.
+
+- L35 (2026-11-27): Claude quota stop; Codex defects and C2 specification remain pending.
+  1. **Stop:** Claude weekly quota reached 1% and resets November 29. Under Sam's rule, all work that spends Claude quota stops here.
+  2. **Sam's decision:** Do not implement C2 yet. Fix the two defects left by `e0b73d23e` first and write the C2 specification. C2 changes `decideLaunch` and requires an independent Claude verifier, so implementation waits for the November 29 quota renewal and verifier availability.
+  3. **Pending task 1 — Codex defects (not started).** Codex writes the fixes, with failing regression tests first (RED).
+     - Governed `verify-provider` launches report `argv-disallowed`: `--ignore-user-config` is missing from the argv allowlist checked at `codex-provider-evidence.js:242`. Recognize the governed argv without broadening the allowlist beyond what it needs. Test that genuinely disallowed argv is still rejected.
+     - Lowercase `reviewer` still receives `--approve-for-me`. Reuse role normalization from `role-registry.js`. Cover Reviewer and Security Reviewer, and verify that Builder remains on the write path.
+     - Check whether two related observations are defects: broken-trust refusal is tested only for roleless launches, and `run-supervisor` role runs now receive governed argv.
+     - Run focused tests only. The independent recheck is pending for November 29, alongside C2.
+  4. **Pending task 2 — C2 specification (not started; documentation only).** Corrected citations: `collectLaunchEvidence` starts at `launch-decision.js:191`; `providerPacingWindows` starts at `quota-pacing.js:157`. Carry forward all five L34 proposals:
+     1. Call `providerPacingWindows` from `collectLaunchEvidence`.
+     2. In `decideLaunch`, defer eligible non-priority new work before rerouting it. Reuse `WAIT_FOR_AVAILABLE_PROVIDER` and its retry time, not a new defer state. Never defer a reviewer of work already written, a handover, or a continuation. Provide an explicit way to force a launch and record its use.
+     3. For priority work, make `chooseEffort` pacing-aware, then try a lighter model in the same generation, then another provider. There is no priority field today. The spec must present two or three options for Sam to decide; none is selected.
+     4. Before allowing a writer to start, use `admit` to check quota for an independent reviewer.
+     5. Keep official seats fixed: defer eligible work rather than substituting the seat, and apply the same guard to legacy exec.
+     - **Separate reservation task:** Negotiated routing passes `occupancyTaskId` instead of the admission `taskId` (`routing-input-cache.js:407–420`). Track this separately from C2 pacing.
+     - **Planned risk and verification:** Risk item 3: `decideLaunch` changes the shared launch-decision contract's observable behavior. The spec gets structural review only. For implementation, plan focused RED/GREEN coverage of the existing wait and retry time, exemptions, recorded force launch, degradation order, independent reviewer quota, and official and legacy routing; then run the applicable suite and obtain the independent Claude verification after renewal.
+  5. **Measured result:** `--ignore-user-config` did not reduce the Codex child context. The global `AGENTS.md` in Codex home still accounts for about 59% of model-facing bytes in the recorded breakdown. The CLI options reviewed offered no way to skip it. Any change to that global configuration is Sam's decision.
+  6. **Pending verifier scratch:** `/var/folders/31/6ktd_ddd0_76x3x8mdyhsmw40000gn/T/tmp.FkIVwI8LuP`.
+  7. **Reporting rule:** Lead with what failed or was not met. The `e0b73d23e` report led with approval even though the measured token reduction did not materialize and defects remained open.

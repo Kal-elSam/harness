@@ -57,7 +57,7 @@ Three relays to Codex spent about 240,000 Claude tokens in wrappers.
 
 ## Unevaluated external candidates
 
-Recorded only. There is no decision from Sam and no implementation. Both wait until after step 4 and the wiring unit.
+Recorded only; none is approved for implementation. Candidates 1 and 2 wait until after step 4 and the wiring unit.
 
 ### 1. h4ckf0r0day/obscura
 
@@ -82,3 +82,17 @@ Recorded only. There is no decision from Sam and no implementation. Both wait un
 - They declare support for Clojure, Java, Go, TypeScript, Rust, Python and Swift. JavaScript is not listed, so whether they work on Kairo's JavaScript core is NOT VERIFIED.
 - Possible use: deterministic gates for the quality cell, without spending model reasoning.
 - Input: Sam's official team design proposal is stored verbatim in odd/analysis/official-team-design-input.md.
+
+### Optional hardened isolation mode
+
+Sam contributed these candidates on 2026-11-27. Recorded only: no evaluation or installation.
+
+- Podman rootless (one container per agent)
+- `faern/agent-sandbox` (a Podman-based reference)
+- `NVIDIA/OpenShell`
+- `apple/container`
+- Docker Sandboxes, local
+
+None of these candidates reduces tokens; they isolate execution, not model context. Subscription authentication inside a container is **NOT VERIFIED**. Claude uses the macOS Keychain.
+
+Wire Kairo's existing native containment into `team exec` before pursuing any container. `team exec` does not currently use these components: `readonly-containment.js`, `codex-delegated-sandbox.js`, `claude-write-containment.js`, and `delegated-write-admission.js`.
