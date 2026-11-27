@@ -10,7 +10,7 @@ const LOG = 'provider-calls.jsonl';
 
 // Opt-in fake answers (`answers` option, governed first run S2): `codex ... exec ...` prints a `codex exec --json` stream with a fresh
 // thread id and writes the rollout of that thread (token_count events) under `answers.codexSessionsDir`; `claude ... -p ...` prints one
-// stream-json result line. Both exit 0 and never reach a model. Without `answers` every such call is refused, as before.
+// stream-json result line carrying its session id and optionally writes its transcript. Both exit 0 and never reach a model. Without `answers` every such call is refused, as before.
 function answerer(name, answersPath) {
   if (!answersPath) return '';
   return `
@@ -37,8 +37,17 @@ if (${JSON.stringify(name)} === 'codex' && argv.includes('exec')) {
   process.exit(0);
 }
 if (${JSON.stringify(name)} === 'claude' && argv.includes('-p')) {
-  note({ kind: 'invocation', answered: true });
-  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'fake claude: done', usage: answers.claudeUsage ?? null }) + '\\n');
+  const { mkdirSync, writeFileSync } = require('node:fs');
+  const { join } = require('node:path');
+  const thread = require('node:crypto').randomUUID();
+  if (answers.claudeProjectsDir) {
+    const project = join(answers.claudeProjectsDir, process.cwd().replace(/[^a-zA-Z0-9]/g, '-'));
+    mkdirSync(project, { recursive: true });
+    const message = { type: 'assistant', sessionId: thread, message: { id: 'msg-' + thread, model: argv[argv.indexOf('--model') + 1], usage: answers.claudeUsage } };
+    writeFileSync(join(project, thread + '.jsonl'), JSON.stringify(message) + '\\n');
+  }
+  note({ kind: 'invocation', answered: true, threadId: thread });
+  process.stdout.write(JSON.stringify({ type: 'result', session_id: thread, subtype: 'success', is_error: false, result: 'fake claude: done', usage: answers.claudeUsage ?? null }) + '\\n');
   process.exit(0);
 }
 `;
@@ -86,7 +95,7 @@ process.stdin.on('end', () => process.exit(0));
 /**
  * Writes the fake binaries into `<dir>/bin`. `codexPages` are the `model/list` pages, in order: `{ data, nextCursor }`, where a page
  * after the first also names the `cursor` that requests it. `answers` (optional) turns on the fake `codex exec` and `claude -p` answers:
- * `{ codexSessionsDir, codexTokens: { input, output, cacheRead, cacheWrite, reasoning }, claudeUsage }`.
+ * `{ codexSessionsDir, codexTokens: { input, output, cacheRead, cacheWrite, reasoning }, claudeProjectsDir?, claudeUsage }`.
  * @returns {{ binDir: string, logPath: string, calls: () => Promise<object[]> }}
  */
 export async function recordingProviderBins(dir, { codexPages = [], answers = null } = {}) {

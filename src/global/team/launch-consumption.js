@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { harnessHomePaths, resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { launchLedgerPath } from './launch-ledger.js';
+import { isProviderThreadId } from '../runtime/provider-session.js';
 import { validExecutionId } from './task-identity.js';
 import { readUsageSamples } from '../observability/usage-samples.js';
 import { readCodexRolloutByThreadIds, summarizeClaudeTranscript } from '../observability/agent-session-telemetry.js';
@@ -280,6 +281,20 @@ const capturedThread = outcome => {
   return link && link.threadIdState === 'captured' && typeof link.threadId === 'string' ? link.threadId.toLowerCase() : null;
 };
 
+/** Read only the exact session basename, never a time-neighbor or a subagent transcript. Duplicate matches fail closed. */
+async function claudeTranscriptBySession(projectsDir, sessionId) {
+  if (!isProviderThreadId(sessionId)) return null;
+  const ref = `${sessionId}.jsonl`;
+  const entries = await readdir(projectsDir, { withFileTypes: true }).catch(() => []);
+  const matches = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const text = await readFile(join(projectsDir, entry.name, ref), 'utf8').catch(() => null);
+    if (text !== null) matches.push({ text, ref });
+  }
+  return matches.length === 1 ? matches[0] : null;
+}
+
 async function stalePrivateLockBreak(lock, seen) {
   const victim = `${lock}.stale-${randomBytes(6).toString('hex')}`;
   try { await rename(lock, victim); } catch { return; }
@@ -318,9 +333,9 @@ async function writePrivate(path, text) {
 /**
  * Write the missing rows (idempotent by execution id; never a duplicate) and prune rows older than the ledger's eight days.
  * `deps.claudeTranscriptFor(launchRow, outcomeRow)` may return { text, ref } for a host subagent launch whose transcript an exact
- * key identifies. The ledger records no such key today, so by default a host subagent launch has no tokens: null, never a guess.
+ * key identifies. Claude exec uses the captured session id and the existing transcript summarizer; host launches without a key stay null.
  */
-export async function collectConsumption({ homeDir = resolveHomeDir(), projectRoot, since, now = Date.now, sessionsDir, claudeTranscriptFor, pendingGraceMs = OPEN_LAUNCH_BOUND_MS, ...rest } = {}) {
+export async function collectConsumption({ homeDir = resolveHomeDir(), projectRoot, since, now = Date.now, sessionsDir, claudeProjectsDir = join(process.env.CLAUDE_CONFIG_DIR || join(homeDir, '.claude'), 'projects'), claudeTranscriptFor, pendingGraceMs = OPEN_LAUNCH_BOUND_MS, ...rest } = {}) {
   const at = now();
   const cutoff = parseSince(since, at);
   const executions = executionsOf(await readRows(launchLedgerPath(homeDir, projectRoot)));
@@ -337,7 +352,7 @@ export async function collectConsumption({ homeDir = resolveHomeDir(), projectRo
     candidates.push({ id, launchAt, ...entry });
   }
 
-  const threads = new Set(candidates.map(item => capturedThread(item.outcome)).filter(Boolean));
+  const threads = new Set(candidates.filter(item => item.launch.adapterId === 'codex').map(item => capturedThread(item.outcome)).filter(Boolean));
   const rollouts = await readCodexRolloutByThreadIds({ ...(sessionsDir ? { sessionsDir } : {}), threadIds: threads, ...rest });
   const intervals = candidates.length ? await allIntervals(homeDir) : new Map();
   const samplesBy = new Map();
@@ -351,12 +366,14 @@ export async function collectConsumption({ homeDir = resolveHomeDir(), projectRo
     const provider = item.launch.adapterId;
     let measured = null, keyed = false;
     const thread = capturedThread(item.outcome);
-    if (thread) {
+    if (provider === 'codex' && thread) {
       keyed = true;
       const found = rollouts.records.get(thread);
       if (found) measured = { source: 'codex_rollout', tokens: found.tokens, model: null, ref: found.ref };
-    } else if (claudeTranscriptFor) {
-      const transcript = await claudeTranscriptFor(item.launch, item.outcome).catch(() => null);
+    } else if (provider === 'claude' && (thread || claudeTranscriptFor)) {
+      keyed = Boolean(thread);
+      const transcript = thread ? await claudeTranscriptBySession(claudeProjectsDir, thread)
+        : await claudeTranscriptFor(item.launch, item.outcome).catch(() => null);
       if (transcript && typeof transcript.text === 'string') {
         keyed = true;
         const summary = summarizeClaudeTranscript(transcript.text);

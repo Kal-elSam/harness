@@ -2133,6 +2133,7 @@ for falls back to the static list `low`, `medium`, `high`. Any other effort is r
 before anything is spawned, exit `1`, with
 `Launch refused (effort_unsupported): <effort> is not a supported effort of <model> (supported: <levels>; source: model|provider_fallback). Nothing was launched.`
 Omitting the flag preserves the previous provider argv; Kairo does not invent an effort.
+When effort is explicit or supplied by a redirect, new launch rows retain it as optional `effort` metadata. An omitted effort stays absent; no provider default is inferred and old rows are not migrated.
 The cached route currently exposes no effort field (T4/S16 remains pending).
 
 Optional `--verify-provider` (Codex only; any other provider exits non-zero with
@@ -3495,8 +3496,8 @@ kairo team consumption [--json] [--since DURATION|ISO] [--limit N] [--cwd PATH]
 Kairo records what each launch consumed in `kairo.consumption/v1` rows, appended to
 `consumption.jsonl` beside the launch ledger (`~/.harness/sessions/<project-key>/`, under
 `HARNESS_HOME` when set). It is passive: `collect` reads data that already exists locally (the
-launch ledger, the usage samples, a Codex rollout, and a Claude subagent transcript when an exact
-key supplies it) and never spawns a provider or contacts a model. `collect` is the only writing
+launch ledger, the usage samples, a Codex rollout, a Claude exec session transcript, and a Claude
+subagent transcript when an exact key supplies it) and never spawns a provider or contacts a model. `collect` is the only writing
 mode; it appends the missing rows (idempotent by execution id, so a second run adds nothing),
 prunes rows older than the ledger's eight days, keeps the file at mode `0600` and takes a
 `consumption.jsonl.lock` directory while it writes. The view without `collect` is read-only and
@@ -3548,7 +3549,13 @@ changes quota policy, pacing, routing or composition.
 Join keys. A `team exec` Codex launch is joined by `exec.sessionRef.threadId` on the exec
 outcome row, only when `threadIdState` is `captured`, to the rollout whose file name ends in that
 thread id (never by time); only `token_count` records are read, and two files for one thread id
-are treated as missing. A host subagent launch has no exact key today: the ledger and the routing
+are treated as missing. Claude `team exec` captures `session_id` from its stream-json init/result
+events into the same optional `exec.sessionRef` shape. Invalid or conflicting ids never become a
+join key. The collector reads the exact `<session-id>.jsonl` basename in the immediate project
+directories under `CLAUDE_CONFIG_DIR/projects` (otherwise `<home>/.claude/projects`), then reuses
+the transcript reader and message-id deduplication. No time matching is used; missing or duplicate
+transcripts keep tokens null with honest confidence. This does not alter provider argv or output.
+A host subagent launch has no exact key today: the ledger and the routing
 trace carry neither the agent id nor the transcript path, so its tokens are `null` and
 `measuredBy` is `none`, and `collect` reports those launches as `unjoinable`. Kairo does not link
 them by time proximity. A later change that records the host agent id with the launch can supply

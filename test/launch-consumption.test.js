@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, readFile, readdir, stat, writeFile, rm } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseArgs, runCli } from '../src/cli.js';
-import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
+import { readLaunchLedger, launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import { usageSamplesPath } from '../src/global/observability/usage-samples.js';
 import { runTeamCli } from '../src/global/team/team-cli.js';
 import {
@@ -407,4 +407,42 @@ test('help documents team consumption and states that it is passive and changes 
   assert.match(help, /team consumption \[--json\] \[--since DURATION\|ISO\] \[--limit N\]/);
   assert.match(help, /passive/);
   assert.match(help, /nothing here changes quota policy/);
+});
+
+
+test('legacy ledger rows without effort or sessionRef keep their read projection and null consumption', async t => {
+  const launch = launched(1, 30), finished = outcome(1, 20);
+  const f = await home(t, { ledger: [launch, finished] });
+  const before = await readFile(f.ledgerPath, 'utf8');
+  assert.deepEqual(await readLaunchLedger(f.dir, f.dir, 'Builder'), [
+    { adapterId: 'claude', modelId: 'sonnet', role: 'Builder', status: 'completed', at: ms(30) }
+  ]);
+  const report = await collectConsumption(f.deps);
+  assert.equal(report.unjoinable, 1);
+  assert.equal(report.added[0].tokens, null);
+  assert.equal(report.added[0].attributionConfidence, 'none');
+  assert.equal(await readFile(f.ledgerPath, 'utf8'), before);
+});
+
+
+test('Claude exec joins only its exact session transcript; missing or duplicate artifacts keep tokens null', async t => {
+  for (const copies of [0, 1, 2]) {
+    const f = await home(t, { ledger: [launched(1, 30), outcome(1, 20, {
+      exec: { ...execOutcome(1, 20).exec, provider: 'claude' }
+    })] });
+    const projects = join(f.dir, '.claude', 'projects');
+    for (let n = 0; n < copies; n++) {
+      const dir = join(projects, `project-${n}`);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, `${THREAD}.jsonl`), JSON.stringify({ type: 'assistant', sessionId: THREAD,
+        message: { id: 'msg-1', model: 'sonnet', usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 } } }) + '\n');
+    }
+    const report = await collectConsumption({ ...f.deps, claudeProjectsDir: projects });
+    const [row] = report.added;
+    assert.equal(report.unjoinable, 0);
+    assert.equal(report.artifactMissing, copies === 1 ? 0 : 1);
+    assert.deepEqual(row.tokens, copies === 1 ? { input: 10, output: 5, cacheRead: 3, cacheWrite: 2 } : null);
+    assert.equal(row.attributionConfidence, copies === 1 ? 'exact' : 'none');
+    assert.equal(row.measuredBy, copies === 1 ? 'claude_subagent_transcript' : 'none');
+  }
 });

@@ -4,7 +4,7 @@
 // record the verdict, read the task state and collect the per-launch consumption. Every child gets a scratch HOME and HARNESS_HOME, the
 // fixture fetch preload (no URL is routed, so any fetch is refused and logged) and fake `claude` and `codex` binaries first on PATH that
 // record their argv; `codex exec` and `claude -p` answer with a fake stream (and, for codex, a rollout with token counts under the
-// scratch CODEX_HOME). No network, no real provider binary, no inference.
+// scratch CODEX_HOME, plus Claude session transcripts under the scratch home). No network, no real provider binary, no inference.
 // One step is not a CLI child: `team admission enable --yes` requires an interactive terminal on stdin and stdout, so it runs through
 // its CLI runner with the documented terminal seam (isInteractive), the way the owner runs it by hand in step 4.
 import test from 'node:test';
@@ -49,6 +49,8 @@ const WORLD = {
 // The fake `codex app-server` lists the account's Codex models (the exec executability check reads model/list).
 const CODEX_PAGES = [{ data: CODEX.map((row) => ({ ...row, isDefault: row.id === 'gpt-c1', hidden: false })) }];
 const CODEX_TOKENS = { input: 1200, output: 300, cacheRead: 200, cacheWrite: 0, reasoning: 50 };
+const CLAUDE_USAGE = { input_tokens: 800, output_tokens: 150, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 };
+const CLAUDE_TOKENS = { input: 800, output: 150, cacheRead: 100, cacheWrite: 20 };
 const PROVISIONAL = { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' };
 
 async function governedWorld(t) {
@@ -58,7 +60,7 @@ async function governedWorld(t) {
   await seedWorld(home, WORLD, { now: Date.now() });
   const codexHome = join(dir, 'codex-home');
   const bins = await recordingProviderBins(dir, { codexPages: CODEX_PAGES,
-    answers: { codexSessionsDir: join(codexHome, 'sessions'), codexTokens: CODEX_TOKENS } });
+    answers: { codexSessionsDir: join(codexHome, 'sessions'), codexTokens: CODEX_TOKENS, claudeProjectsDir: join(home, '.claude', 'projects'), claudeUsage: CLAUDE_USAGE } });
   const routes = join(dir, 'fetch-routes.json'), fetchLog = join(dir, 'fetch.jsonl');
   await writeFile(routes, '[]');
   await writeFile(fetchLog, '');
@@ -158,6 +160,8 @@ test('S2/T2+T3: approve the official preset, open a task, route and run Builder,
       assert.deepEqual(pick(row, ['provisional', 'launchClass', 'capabilityUsed']), PROVISIONAL);
       assert.equal(row.override, undefined);
     }
+    assert.equal(launch.effort, expected.effort);
+    assert.deepEqual(pick(outcome.exec.sessionRef, ['threadId', 'threadIdState']), { threadId: spawned[0].threadId, threadIdState: 'captured' });
     assert.equal(outcome.status, 'completed');
     assert.deepEqual(pick(outcome.exec, ['state', 'provider', 'requestedModel', 'confirmedModel', 'exitCode']),
       { state: 'completed', provider: expected.provider, requestedModel: expected.model, confirmedModel: null, exitCode: 0 });
@@ -209,13 +213,12 @@ test('S2/T2+T3: approve the official preset, open a task, route and run Builder,
     assert.deepEqual(state.json.provisionalReviews.map((review) => [review.executionId, review.provider, review.provisional]), [[reviewId, 'codex', true]]);
   });
 
-  await t.test('8. team consumption collect: one row per launch, joined by execution id; observed tokens or null; attribution confidence', async () => {
+  await t.test('8. team consumption collect: Claude transcripts and Codex rollouts join by exact id', async () => {
     const collected = w.run(['team', 'consumption', 'collect', '--cwd', w.cwd, '--json']);
     assert.equal(collected.status, 0, collected.stderr);
     const report = collected.json;
     assert.equal(report.added.length, 3);
-    // The two Claude execs have no exact join key (team exec captures a session link for codex only); the codex rollout is found.
-    assert.deepEqual([report.unjoinable, report.artifactMissing], [2, 0]);
+    assert.deepEqual([report.unjoinable, report.artifactMissing], [0, 0]);
     const launchRows = (await w.ledger()).filter((row) => row.source === 'launch');
     assert.deepEqual(report.added.map((row) => row.executionId).sort(), launchRows.map((row) => row.executionId).sort());
     for (const row of report.added) assert.deepEqual(validateConsumptionRow(row), [], JSON.stringify(row));
@@ -229,16 +232,16 @@ test('S2/T2+T3: approve the official preset, open a task, route and run Builder,
     assert.deepEqual(joined.Reviewer, { role: 'Reviewer', provider: 'codex', model: 'gpt-c1', reported: null, tokens: CODEX_TOKENS,
       tokenSource: 'observed_usage', measuredBy: 'codex_rollout', attributionConfidence: 'exact', durationBasis: 'process_exit' });
     assert.match(report.added.find((row) => row.executionId === launches.Reviewer.launch.executionId).evidenceRef, new RegExp(`^rollout-.+-${launches.Reviewer.spawn.threadId}\\.jsonl$`));
-    assert.deepEqual(joined.Builder, { role: 'Builder', provider: 'claude', model: 'claude-opus-5-5', reported: null, tokens: null,
-      tokenSource: 'unknown', measuredBy: 'none', attributionConfidence: 'none', durationBasis: 'process_exit' });
+    assert.deepEqual(joined.Builder, { role: 'Builder', provider: 'claude', model: 'claude-opus-5-5', reported: 'claude-opus-5-5', tokens: CLAUDE_TOKENS,
+      tokenSource: 'observed_usage', measuredBy: 'claude_subagent_transcript', attributionConfidence: 'exact', durationBasis: 'process_exit' });
     // The Test Repro Runner's quota span starts at the account sample taken before the Builder ran, so the Builder overlaps it.
-    assert.deepEqual(joined['Test Repro Runner'], { role: 'Test Repro Runner', provider: 'claude', model: 'claude-haiku-5-5', reported: null, tokens: null,
-      tokenSource: 'unknown', measuredBy: 'none', attributionConfidence: 'concurrent_ambiguous', durationBasis: 'process_exit' });
-    assert.deepEqual(report.summary, { exact: 1, concurrent_ambiguous: 1, none: 1 });
-    // Unit C finding (L3): the effort used is in the spawn argv only; neither the ledger launch row nor the consumption row records it.
+    assert.deepEqual(joined['Test Repro Runner'], { role: 'Test Repro Runner', provider: 'claude', model: 'claude-haiku-5-5', reported: 'claude-haiku-5-5', tokens: CLAUDE_TOKENS,
+      tokenSource: 'observed_usage', measuredBy: 'claude_subagent_transcript', attributionConfidence: 'exact', durationBasis: 'process_exit' });
+    assert.deepEqual(report.summary, { exact: 3, concurrent_ambiguous: 0, none: 0 });
+    // Effort is optional launch metadata, not a token estimate or a consumption schema change.
     for (const role of Object.keys(launches)) {
       assert.ok(launches[role].spawn.argv.some((arg) => arg.includes(launches[role].route.effort)));
-      assert.equal('effort' in launches[role].launch, false);
+      assert.equal(launches[role].launch.effort, launches[role].route.effort);
       assert.equal(JSON.stringify(report.added.find((row) => row.executionId === launches[role].launch.executionId)).includes('effort'), false);
     }
     const view = w.run(['team', 'consumption', '--cwd', w.cwd, '--json']);

@@ -82,7 +82,8 @@ export const isOperationalLedgerRow = row => row?.launchClass === 'operational' 
 const providerToken = value => typeof value === 'string' && /^[a-z][a-z0-9._-]{0,31}$/.test(value) ? value : null;
 function launchFacts(record) {
   const requestedProvider = providerToken(record.requestedProvider), selectedProvider = providerToken(record.selectedProvider);
-  return { ...(LAUNCH_CLASSES.includes(record.launchClass) ? { launchClass: record.launchClass } : {}),
+  return { ...(typeof record.effort === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(record.effort) ? { effort: record.effort } : {}),
+    ...(LAUNCH_CLASSES.includes(record.launchClass) ? { launchClass: record.launchClass } : {}),
     // Official provisional seats are operational evidence only, even if a caller supplied a conflicting class.
     ...(record.provisional === true ? { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' } : {}),
     // MA30-A: a launch through the user's acknowledged manual seat, capability unverified. Set only by the core, from the decision of this launch.

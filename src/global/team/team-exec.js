@@ -12,7 +12,7 @@ import { assertCodexSubscriptionSession, scrubCodexBillingEnv, SubscriptionSessi
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readRoutingInputCache, readRoutingLaunchLedger, readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA, ROUTING_INPUT_CACHE_TTL_MS } from './routing-input-cache.js';
 import { appendLaunchRecord, appendOutcomeRecord, acknowledgedSeatLaunch, assertTaskModelCapRoom, launchLedgerPath } from './launch-ledger.js';
-import { buildSessionLink, resolveProviderCliVersion } from '../runtime/provider-session.js';
+import { buildSessionLink, captureProviderSession, resolveProviderCliVersion } from '../runtime/provider-session.js';
 import { superviseChild, persistOutcome, writeRecoveryEvidence, resolveExecTimeoutMs, resolveKillGraceMs, cancelExitCode, EXEC_EXIT } from './exec-lifecycle.js';
 import { appendRoutingTrace } from './routing-trace.js';
 import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
@@ -97,6 +97,20 @@ export function lastCodexAgentMessage(stdout) {
     last = codexAgentMessageText(event) ?? last;
   }
   return last;
+}
+
+/** Capture only Claude's own session events; conflicting or invalid ids use the shared fail-closed reducer. */
+function claudeSessionFromJsonl(stdout) {
+  let session;
+  for (const line of String(stdout ?? '').split('\n')) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (!event || typeof event !== 'object') continue;
+    if ((event.type === 'system' && event.subtype === 'init') || event.type === 'result') {
+      if (Object.hasOwn(event, 'session_id')) session = captureProviderSession(session, event.session_id);
+    }
+  }
+  return session ?? null;
 }
 
 /** True for a Codex JSONL event that carries the provider thread id: `thread.started`, or a top-level or `payload` `thread_id` key. */
@@ -461,7 +475,7 @@ export async function runTeamExecCli(options, deps = {}) {
       // Markers: P12u (decided above) or, on any other path, the acknowledged seat itself, read here (the same rule the trace row of this launch follows).
       const provisional = seatRoute?.officialTeam?.seat?.tier === 'provisional';
       const seatMarked = Boolean(unverified) || (!seatRoute?.officialTeam && options.role && await acknowledgedSeatLaunch(homeDir, projectRoot, { role: options.role, adapterId: options.provider, modelId: options.model }));
-      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, timeoutMs, role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}), ...(provisional ? { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' } : {}), ...(seatMarked ? { override: true, capabilityUsed: 'unverified' } : {}) };
+      record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, timeoutMs, ...(options.effort !== undefined ? { effort: options.effort } : {}), role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}), ...(provisional ? { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' } : {}), ...(seatMarked ? { override: true, capabilityUsed: 'unverified' } : {}) };
       // The row of a --no-record launch belongs to the router, which records it without any refusal: the per-task model cap is still checked here, before the spawn.
       if (!record && options.role) await assertTaskModelCapRoom(homeDir, projectRoot, { taskIdentity, role: options.role, adapterId: options.provider, modelId: options.model }, { now: deps.now });
       if (record) {
@@ -502,11 +516,12 @@ export async function runTeamExecCli(options, deps = {}) {
         throw error;
       } finally { stderrRelay.flush(); }
       launchAttempted = false;
-      if (childResult.providerSession) {
+      const providerSession = options.provider === 'claude' ? claudeSessionFromJsonl(childResult.stdout) : childResult.providerSession;
+      if (providerSession) {
         // The version is read only after a capture; a failed probe is an unknown version, never an execution error.
         let cliVersion = null;
         try { cliVersion = (deps.resolveCliVersion ?? (id => resolveProviderCliVersion(id, { env: launch.env })))(options.provider); } catch { /* unknown version */ }
-        sessionLink = buildSessionLink(childResult.providerSession, cliVersion);
+        sessionLink = buildSessionLink(providerSession, cliVersion);
       }
       if (verifying) {
         try {
