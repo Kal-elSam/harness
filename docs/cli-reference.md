@@ -2082,8 +2082,10 @@ instead use `codex exec --json --sandbox read-only --ignore-user-config` without
 `--approve-for-me`. Neither path uses `--ephemeral` or `--ignore-rules`: session
 rollouts remain enabled for the exact consumption join, and user exec rules are not disabled.
 Roleless argv is unchanged. Kairo checks model executability and billing before spawn,
-independently of child hooks. With `--verify-provider`, the evidence allowlist reports
-this governed argv as `argv-disallowed`; this does not block launch or rollout linking.
+independently of child hooks. Reviewer role matching is case-insensitive. With
+`--verify-provider`, the evidence allowlist accepts these governed argv shapes.
+The config check reports `check-unavailable` because the app-server cannot inspect
+the isolated config. Launch and rollout linking are unaffected.
 
 Role launches need a route: without a negotiated launch protocol (no effective admission contract), a launch
 with `--role R` (or a `kairo-role:` line in the task) runs only when `kairo team route --role R` answers `ROUTED`
@@ -2168,7 +2170,7 @@ resolved absolute `codex` path on an exact environment allowlist (`PATH`, `HOME`
 or API-key variable is passed. Before the launch, one deterministic preflight per
 call checks the pinned version (`codex-cli 0.166.0`), the code signature
 (one `/usr/bin/codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"2DC432GLL2\""` on the exact resolved path that is launched: a non-zero result is `untrusted`, an unavailable or timed-out tool is `none-detected`), system proxies, the
-launch argv (a `--` separator is inserted before the task on verified launches only, so stdin text cannot parse as an option; the real parser acceptance of `--` is unproven until an authorized real run), other Codex processes (one `ps -axww -o pid= -o comm=` read, run before Kairo's own short-lived `app-server` is spawned so that one is never counted; no argument text is read or interpreted, and the check rests on process identification only). A row is a foreign Codex process when its `comm` basename is exactly `codex` or `(codex)` and its pid is not Kairo's own pid, which is excluded. A foreign Codex process, whatever its arguments (an `exec`, an `app-server`, an interactive session or the desktop app), is `none-detected` with the reason `other-codex-process`, never `untrusted`. Names such as `codex-helper` or `codex.md` and other executables have no effect. `ps` failing, timing out or listing zero rows is `check-unavailable` or `check-timeout` (`none-detected`) and is never read as the absence of processes. Config inspection still runs in every case, and the effective configuration read from one short-lived
+launch argv (a `--` separator is inserted before the task on verified launches only, so stdin text cannot parse as an option; the real parser acceptance of `--` is unproven until an authorized real run), other Codex processes (one `ps -axww -o pid= -o comm=` read, run before Kairo's own short-lived `app-server` is spawned so that one is never counted; no argument text is read or interpreted, and the check rests on process identification only). A row is a foreign Codex process when its `comm` basename is exactly `codex` or `(codex)` and its pid is not Kairo's own pid, which is excluded. A foreign Codex process, whatever its arguments (an `exec`, an `app-server`, an interactive session or the desktop app), is `none-detected` with the reason `other-codex-process`, never `untrusted`. Names such as `codex-helper` or `codex.md` and other executables have no effect. `ps` failing, timing out or listing zero rows is `check-unavailable` or `check-timeout` (`none-detected`) and is never read as the absence of processes. For accepted argv that loads the user config, Kairo reads the effective configuration from one short-lived
 `app-server` (10 second bound, always killed): provider, base URL, profile,
 `model_providers`, layers and requirements. After the child exits, the evidence is
 linked only through the single `thread.started` thread id in the child stdout to

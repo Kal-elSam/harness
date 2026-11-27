@@ -494,13 +494,26 @@ test('R2b --verify-provider launches the resolved codex path on the allowlisted 
   assert.equal(call.options.shell, false);
   const [row] = await readTrace(f);
   const rows = (await readFile(launchLedgerPath(f.home, f.home), 'utf8')).trim().split('\n').map(JSON.parse);
-  assert.deepEqual(row.providerEvidence, { provider: 'codex', status: 'untrusted', providerVerified: false, rolloutLinked: true, requestedModelId: 'gpt-test', servedModelId: null,
-    modelVerified: false, threadId: THREAD, executionId: rows[0].executionId, source: 'runtime-rollout', reasons: ['argv-disallowed'] });
+  assert.deepEqual(row.providerEvidence, { provider: 'codex', status: 'none-detected', providerVerified: false, rolloutLinked: true, requestedModelId: 'gpt-test', servedModelId: null,
+    modelVerified: false, threadId: THREAD, executionId: rows[0].executionId, source: 'runtime-rollout', reasons: ['check-unavailable'] });
+  assert.equal(f.counts.reads, 0);
   assert.equal(row.schema, 'kairo.routing-trace/v2');
   assert.ok(rows.every(r => !('providerEvidence' in r)));
   assert.deepEqual(rows.map(r => r.source), ['launch', 'outcome']);
   const raw = await readFile((await import('../src/global/team/routing-trace.js')).routingTracePath(f.home, f.home), 'utf8');
   for (const leaked of [prompt.trim(), SECRET_VALUE, 'evil.invalid', f.home, f.codexHome, f.bin]) assert.equal(raw.includes(leaked), false, leaked);
+});
+
+test('R2b verifies provenance for a lowercase governed reviewer without write access', async t => {
+  const f = await evidenceWorld(t);
+  assert.equal(await seatedExec({ provider: 'codex', model: 'gpt-test', role: 'reviewer', verifyProvider: true }, f.deps), 0);
+  assert.deepEqual(f.calls[0].args, ['exec', '--json', '--sandbox', 'read-only', '--ignore-user-config', '--model', 'gpt-test', '--', prompt]);
+  const [{ providerEvidence }] = await readTrace(f);
+  assert.equal(providerEvidence.status, 'none-detected');
+  assert.equal(providerEvidence.providerVerified, false);
+  assert.equal(providerEvidence.rolloutLinked, true);
+  assert.deepEqual(providerEvidence.reasons, ['check-unavailable']);
+  assert.equal(f.counts.reads, 0);
 });
 
 test('R2b runs the preflight once per call and a later codex attempt reuses it', async t => {
@@ -512,7 +525,8 @@ test('R2b runs the preflight once per call and a later codex attempt reuses it',
   assert.deepEqual(f.counts, { ps: 1, reads: 0 });
   // Attempt 1 failed (exit 17); attempt 2 requested another model than the shared rollout fixture recorded.
   const evidence = (await readTrace(f)).map(row => row.providerEvidence);
-  assert.deepEqual(evidence.map(row => row.status), ['untrusted', 'untrusted']);
+  assert.deepEqual(evidence.map(row => row.status), ['none-detected', 'untrusted']);
+  assert.deepEqual(evidence[0].reasons, ['check-unavailable', 'exit-nonzero']);
   assert.deepEqual(evidence.map(row => row.rolloutLinked), [true, false]);
   assert.deepEqual(evidence.map(row => row.reasons.includes('rollout-mismatch')), [false, true]);
 });
@@ -611,7 +625,8 @@ test('R2b governed verified Codex keeps exec first and roleless Codex preserves 
     '--json', '--approve-for-me', '--ignore-user-config', '--model', 'gpt-test', '-c', 'model_reasoning_effort="low"', '--', prompt]);
   const [trace] = await readTrace(verified);
   assert.equal(trace.providerEvidence.rolloutLinked, true);
-  assert.deepEqual(trace.providerEvidence.reasons, ['argv-disallowed']);
+  assert.deepEqual(trace.providerEvidence.reasons, ['check-unavailable']);
+  assert.equal(verified.counts.reads, 0);
   const plain = await evidenceWorld(t);
   assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', noRecord: true }, plain.deps), 0);
   assert.deepEqual(plain.calls[0].args, ['--model', 'gpt-test', 'exec', '--json', '--approve-for-me', prompt]);
@@ -719,8 +734,8 @@ test('trust: with --verify-provider the override travels after exec like effort 
     '--ignore-user-config', '--model', 'gpt-test', '--', prompt]);
   assert.equal(f.calls[0].args.filter(arg => arg.startsWith('projects=')).length, 1);
   const { providerEvidence } = (await readTrace(f))[0];
-  assert.equal(providerEvidence.status, 'untrusted');
-  assert.deepEqual(providerEvidence.reasons, ['argv-disallowed'], 'the isolation flag is not in the evidence allowlist');
+  assert.equal(providerEvidence.status, 'none-detected');
+  assert.deepEqual(providerEvidence.reasons, ['check-unavailable']);
 });
 
 test('trust: an unknown trust state refuses a roleless launch with one stderr line, no spawn, no ledger row and exit 1', async t => {

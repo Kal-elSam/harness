@@ -12,7 +12,9 @@ import { ROLE_REGISTRY, rolesWhere } from "../../intelligence/role-registry.js";
 
 const EXECUTABLE = "codex";
 // Independent review analysts inspect code; verification roles have separate duties.
-const REVIEW_ROLES = rolesWhere("independentReview").filter((role) => ROLE_REGISTRY[role].class === "analysis");
+const REVIEW_ROLES = new Set(rolesWhere("independentReview")
+  .filter((role) => ROLE_REGISTRY[role].class === "analysis")
+  .map((role) => role.toLowerCase()));
 
 function buildCodexPermissionsArgs(permissions = []) {
   const normalized = new Set(permissions.map((entry) => String(entry).toLowerCase()));
@@ -61,7 +63,7 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
   const explicitReadOnly = isReadOnlyPermissions(permissions);
   if (explicitReadOnly) assertReadOnlyExclusive(permissions);
   const governed = typeof role === "string" && role.trim() !== "";
-  const readOnly = explicitReadOnly || (!strictArgs && REVIEW_ROLES.includes(role));
+  const readOnly = explicitReadOnly || (!strictArgs && governed && REVIEW_ROLES.has(role.trim().toLowerCase()));
   const ignoreUserConfig = strictArgs !== undefined || readOnly || governed;
   // Billing (correction batch L8): the effective Codex model (explicit, else the Codex config model unless the launch ignores the user
   // config, else the account catalog default) is validated against the account catalog and passed explicitly. An unresolvable, hidden or

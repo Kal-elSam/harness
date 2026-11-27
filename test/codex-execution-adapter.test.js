@@ -36,7 +36,7 @@ test("roleless Codex preserves the exact default argv", () => {
     "--model", "gpt-6.2-sol", "exec", "--json", "--approve-for-me", "Implement plan"]);
 });
 
-for (const role of ["Reviewer", "Security Reviewer"]) {
+for (const role of ["Reviewer", "reviewer", "Security Reviewer", "security reviewer"]) {
   test(`governed Codex ${role} uses persistent read-only argv`, () => {
     const launch = codex.buildLaunch({ task: "Review plan", cwd: world.project, role, env: world.env });
     assert.deepEqual(launch.args, ["--model", "gpt-6.2-sol", "exec", "--json",

@@ -565,6 +565,22 @@ test('trust override: the adapter pair for this launch is accepted, alone or nex
   assert.equal(checkCodexArgv(withPair(value), MODEL), false, 'without a launch identity the pair cannot be validated, so it is refused');
 });
 
+test('only the isolated read-only sandbox is accepted alongside the existing writable shape', async t => {
+  const { checkCodexArgv } = await mod();
+  const makeArgs = (...permissions) => ['exec', '--json', ...permissions, '--model', MODEL, '--', 'the task'];
+  const { value, ctx } = await identity(t);
+  assert.equal(checkCodexArgv(makeArgs('-c', value, '--approve-for-me', '--ignore-user-config'), MODEL, ctx), true);
+  assert.equal(checkCodexArgv(makeArgs('--sandbox', 'read-only', '--ignore-user-config'), MODEL), true);
+  for (const permissions of [
+    ['--approve-for-me', '--ignore-user-config'],
+    ['--sandbox', 'read-only'],
+    ['--sandbox', 'workspace-write', '--ignore-user-config'],
+    ['--sandbox', 'read-only', '--approve-for-me', '--ignore-user-config'],
+    ['--approve-for-me', '--ignore-user-config', '--ignore-user-config'],
+    ['--approve-for-me', '--ignore-user-config', '--ephemeral'],
+  ]) assert.equal(checkCodexArgv(makeArgs(...permissions), MODEL), false, permissions.join(' '));
+});
+
 test('trust override: a path that is not the identity of this launch is rejected', async t => {
   const { checkCodexArgv } = await mod();
   const { cwd, value, ctx } = await identity(t);

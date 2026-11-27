@@ -142,10 +142,10 @@ export function readCodexEffectiveConfig({ executable, args = [], env, cwd, time
  * The only trust override this launch may carry: the value the adapter's own builder emits for the launch cwd and Codex home
  * (its canonical trust key, or the shadowing cwd key), or null when the adapter would emit nothing or cannot tell.
  */
-function expectedTrustOverride(identity) {
+function expectedTrustOverride(identity, ignoreUserConfig) {
   if (typeof identity?.cwd !== 'string' || typeof identity?.codexHome !== 'string') return null;
   try {
-    const pair = buildCodexTrustOverrideArgs({ cwd: identity.cwd, env: { CODEX_HOME: identity.codexHome } });
+    const pair = buildCodexTrustOverrideArgs({ cwd: identity.cwd, env: { CODEX_HOME: identity.codexHome }, ignoreUserConfig });
     return pair.length === 2 ? pair[1] : null;
   } catch { return null; }
 }
@@ -155,13 +155,14 @@ export function checkCodexArgv(args, model, identity) {
   if (!Array.isArray(args) || args.length < 5 || args[args.length - 2] !== '--' || args[0] !== 'exec') return false; // exec first: a verified launch never reads as an ambiguous option-first process
   const flags = args.slice(0, -2);
   const seen = new Set();
+  let trustOverride;
   for (let i = 0; i < flags.length; i++) {
     const arg = flags[i];
     if (arg === '-c') {
       const value = flags[++i];
       if (typeof value === 'string' && isCodexTrustOverrideValue(value)) { // the adapter's own untrusted projects pair (finding 10), for this launch's identity, at most once
-        if (seen.has('trust') || value !== expectedTrustOverride(identity)) return false;
-        seen.add('trust');
+        if (trustOverride !== undefined) return false;
+        trustOverride = value;
         continue;
       }
       if (typeof value !== 'string' || !/^model_reasoning_effort=.+/s.test(value) || seen.has('effort')) return false;
@@ -169,12 +170,20 @@ export function checkCodexArgv(args, model, identity) {
     } else if (arg === '--model') {
       if (flags[++i] !== model || seen.has('model')) return false;
       seen.add('model');
-    } else if (['exec', '--json', '--approve-for-me'].includes(arg)) {
+    } else if (arg === '--sandbox') {
+      if (flags[++i] !== 'read-only' || seen.has(arg)) return false;
+      seen.add(arg);
+    } else if (['exec', '--json', '--approve-for-me', '--ignore-user-config'].includes(arg)) {
       if (seen.has(arg)) return false;
       seen.add(arg);
     } else return false;
   }
-  return seen.has('exec') && seen.has('--json') && seen.has('--approve-for-me') && seen.has('model');
+  if (!seen.has('exec') || !seen.has('--json') || !seen.has('model')) return false;
+  const ignoreUserConfig = seen.has('--ignore-user-config');
+  const writable = seen.has('--approve-for-me');
+  if (seen.has('--sandbox')) return !writable && ignoreUserConfig && trustOverride === undefined;
+  if (!writable || (ignoreUserConfig && trustOverride === undefined)) return false;
+  return trustOverride === undefined || trustOverride === expectedTrustOverride(identity, ignoreUserConfig);
 }
 
 const nullish = value => value === null || value === undefined;
@@ -243,7 +252,17 @@ export async function runCodexPreflight({ executable, args, env, cwd, model }, d
     if (!argvOk) untrusted.add('argv-disallowed');
     if (argvOk) {
       const flags = [];
-      for (let i = 0; i < args.length - 2; i++) if (args[i] === '-c') flags.push('-c', args[++i]);
+      let ignoresUserConfig = false;
+      for (let i = 0; i < args.length - 2; i++) {
+        if (args[i] === '-c') flags.push('-c', args[++i]);
+        else if (args[i] === '--model' || args[i] === '--sandbox') i++;
+        else if (args[i] === '--ignore-user-config') ignoresUserConfig = true;
+      }
+      // This flag belongs to exec; app-server cannot inspect the same isolated config.
+      if (ignoresUserConfig) {
+        unavailable.add('check-unavailable');
+        return { untrusted: [...untrusted], unavailable: [...unavailable] };
+      }
       const read = await guard(() => (deps.readConfig ?? readCodexEffectiveConfig)({ executable, args: flags, env, cwd, timeoutMs: APP_SERVER_TIMEOUT_MS }));
       if (read) {
         const checked = checkCodexConfig(read);
