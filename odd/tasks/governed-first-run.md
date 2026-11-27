@@ -257,3 +257,15 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
   4. Commands A and B. These are the approval and admission commands. Both are still not run, pending Sam's decision on the approval scope.
 
 - L21 (2026-11-27): Capability wiring matrix between the official and project paths recorded in odd/analysis/capability-wiring-matrix.md; documentation only, no code change.
+
+- L22 (2026-11-27): Approval scope decision and a justified legacy finding; documentation only, no code change.
+  1. Approval scope approved. Sam approved the official-team approval scope on 2026-11-27.
+     - He approved it knowing that the scope includes claude-opus-5, gpt-5.6-luna and gpt-5.6-terra as justified_legacy alternatives for the Technical Lead.
+     - The pilot does not use the Technical Lead role.
+     - Sam runs command A (approve with fingerprint sha256:d70c139b...) and command B (admission) in his own terminal. The orchestrator does not run them.
+  2. Bug for the wiring unit, no code change now. One signal outside the role (tau-airline, a 2 to 4 point margin) is enough to justify an older-generation model as justified_legacy.
+  3. How to undo the approval: delete ~/.harness/official-team-approval.json. There is no revoke command.
+  4. Correction accepted. The generation-rule row in odd/analysis/capability-wiring-matrix.md is partial, not complete.
+     - src/global/team/service.js:1703-1704 passes generationInventory.
+     - project-router.js:556-558 does not pass it.
+     - The quota distribution does not pass it.
