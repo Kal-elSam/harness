@@ -239,3 +239,19 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
   2. `team routes --json` returns status none and no rows in the pilot repo even with the official team selected. readTeamRoutes (routing-input-cache.js:496) returns early when the project has no active project strategy, before it reads the selection (line 505). So the plural view is blind to the official team in a repo without a project team; the per-role `team route` takes the official branch (line 277).
   3. The approval scope admits older-generation models as Technical Lead alternatives (claude-opus-5, gpt-5.6-luna, gpt-5.6-terra), while the preview states "superseded generations excluded unless justified_legacy". Not checked: whether these are generation_superseded or justified_legacy.
   Close-out plan: in the pilot repo Sam runs `team admission disable`, then `team use project`. The account approval file /Users/kal-el/.harness/official-team-approval.json stays; Sam may delete it if he wants no approval left.
+
+- L20 (2026-11-27): Findings recorded only, no code change.
+  1. Justified legacy alternatives for the Technical Lead.
+     - The Technical Lead alternatives claude-opus-5, gpt-5.6-luna and gpt-5.6-terra are marked justified_legacy.
+     - A read-only call to classifyGenerations (src/global/intelligence/generation-competitiveness.js:179/321) gave basis task_signal (agenticExecution, tau-airline) against each successor:
+       - claude-opus-5: 0.779259 vs claude-opus-5-5 0.753333;
+       - gpt-5.6-luna: 0.696667 vs gpt-6-luna 0.673333;
+       - gpt-5.6-terra: 0.723334 vs gpt-6.1-terra 0.684444.
+     - The source is the OpenRouter benchmark cache: measured, not verified.
+     - The basis is not price.
+     - Each comparison rests on one matched signal.
+     - Caveat: the call simplified the team default pool and aptitude lookup, so these results are provisional and are not an exact reproduction.
+     - Conclusion: a narrow single-benchmark advantage, not a general one; it is an artifact of having one signal per model.
+  2. Snapshot coverage. The snapshot has 158 usable intelligence rows, 0 coding and 0 agentic. All 9 official seats are provisional, with 1 signal each.
+  3. Approval preview. The approval preview does not show the justified_legacy reason. The preset output's excluded entries carry only provider, modelId, reason, gate, passed, detail, supersession, roles, justifiedFor and statuses.
+  4. Commands A and B. These are the approval and admission commands. Both are still not run, pending Sam's decision on the approval scope.
