@@ -81,3 +81,4 @@ Recorded only. There is no decision from Sam and no implementation. Both wait un
   - unclebob/mutator: mutation testing.
 - They declare support for Clojure, Java, Go, TypeScript, Rust, Python and Swift. JavaScript is not listed, so whether they work on Kairo's JavaScript core is NOT VERIFIED.
 - Possible use: deterministic gates for the quality cell, without spending model reasoning.
+- Input: Sam's official team design proposal is stored verbatim in odd/analysis/official-team-design-input.md.
