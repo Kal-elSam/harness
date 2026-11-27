@@ -350,3 +350,18 @@ Out of scope (owner text verbatim): "Fuera de alcance: Unidades B y C, ranking, 
      - The child wrote `.atl` into the pilot repo (L24 evidence, not independently revisited here).
      - The ledger marks completed on exit 0 with no work, records selectionMode explicit and caller_selected although the route came from the official team, and records served model unknown (L24 evidence). No ledger changes.
   6. GREEN plan (main session only): `KAIRO_SANDBOX_MODE=network scripts/test-sandboxed.sh node --import ./test/helpers/test-isolation-preload.mjs --test test/claude-execution-adapter-safe-mode.test.js test/governed-first-run.test.js test/team-exec*.test.js test/exec-route-gate-repro.test.js test/official-team-routed.test.js`. The last two files need no argv-pin changes. Tests and runtime compatibility remain pending; no GREEN verdict. Risk: item 2 (governed-child customization isolation); independent verification remains main-session-owned.
+
+- L26 (2026-11-27): Independent verification of fc0054c19 and two findings. Documentation only, no code change.
+  1. Verdict: the Claude verifier APPROVED fc0054c19 with no blockers.
+     - Its probes found `--safe-mode` on every Claude spawn from team exec: claude-to-claude handover, codex-to-claude handover, a role taken from a kairo-role line, and the effort flag.
+     - Other adapters are unaffected.
+     - The only other buildLaunch caller is run-supervisor.js:173. Aptitude probes use read-only or strict, so they get no `--safe-mode`.
+     - The billing gate runs on every attempt (team-exec.js:417-418) and on handover candidates (team-exec.js:556). buildClaudeLaunch has its own gate (claude.js:95).
+     - Base comparison: 243 pass, 5 fail, matching the RED. HEAD: 248/248.
+  2. Advisories.
+     - `--role` with an empty value gives no role and no `--safe-mode`. This is the same as at base.
+     - The gate keys on role inside buildClaudeLaunch, so a future run-supervisor caller with a role on the default path would also get `--safe-mode`.
+     - governed-first-run.test.js lines 175 and 182 no longer check `--output-format` and `-p`. The full argv test at test/team-exec.test.js:46 covers both.
+  3. Still unverified: `--safe-mode` together with `-p`, stream-json and `--permission-mode auto` in a real run, and whether the transcript is still written. Checking this needs one real call authorized by Sam.
+  4. Finding (no action): Kairo gives gpt-6.2-sol and gpt-6.2-astra low reasoning confidence and seats neither in any official-team role. The generation rule excludes gpt-6.1-sol and gpt-6-astra. As a result, both Codex lines stay out of the official team. The exact reason is NOT VERIFIED.
+  5. Finding: the approved agentic-harness project team has 5 of 9 seats on models Kairo marks superseded: Technical Lead and Documenter on gpt-6.1-sol, Security Reviewer on gpt-6-astra, Reviewer on gpt-5.6-sol via distribution, and Deliverer on claude-haiku-4-5. A project team keeps the models it had on the day it was approved.
