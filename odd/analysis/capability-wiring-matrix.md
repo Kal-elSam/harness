@@ -8,11 +8,11 @@ Date: 2026-11-27. Documentation only; no code change. Recorded by Sam's decision
 
 | Capability | Official | Project | Citation |
 |---|---|---|---|
-| External benchmarks (Artificial Analysis, OpenRouter, terminal-bench, official snapshots) | yes | yes | official default-evidence.js:201-208; project service.js:1614-1647 |
-| Quota per provider | yes | yes | official default-preset.js:701-711; project service.js:1658-1663 |
-| Generation rule | yes | no | official default-preset.js:735-737; project-router.js:556-558 calls buildAiTeam without generationInventory, and the file never mentions it |
-| roleTelemetry | no | yes | official default-team-bootstrap.js:138-155 does not receive it; project service.js:1703-1704 |
-| Ledger verdicts | no | yes, via roleTelemetry | project service.js:1646-1656 |
+| External benchmarks (Artificial Analysis, OpenRouter, terminal-bench, official snapshots) | yes | yes | official default-evidence.js:201-208; project src/global/team/service.js:1614-1647 |
+| Quota per provider | yes | yes | official default-preset.js:701-711; project src/global/team/service.js:1658-1663 |
+| Generation rule | yes | partial | official default-preset.js:735-737; project src/global/team/service.js:1704 passes generationInventory to buildAiTeam, but src/global/team/project-router.js:556-558 calls buildAiTeam without it; which of the two calls governs the project ranking is NOT VERIFIED; quota distribution (src/global/intelligence/model-distribution.js:148) ignores the rule, per L18 |
+| roleTelemetry | no | yes | official default-team-bootstrap.js:138-155 does not receive it; project src/global/team/service.js:1703-1704 |
+| Ledger verdicts | no | yes, via roleTelemetry | project src/global/team/service.js:1646-1656 |
 | Per-role aptitude proofs | only checks whether the proof exists | reads the store | official default-preset.js:518-522; project model-intelligence.js:1548-1552, generation-competitiveness.js:81-95 |
 | Effort-evaluation results and Hugging Face | no | yes | — |
 | Observed consumption per launch (launch-consumption.js) | no | consumer in ranking NOT VERIFIED | — |
