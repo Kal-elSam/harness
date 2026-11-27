@@ -2134,6 +2134,7 @@ before anything is spawned, exit `1`, with
 `Launch refused (effort_unsupported): <effort> is not a supported effort of <model> (supported: <levels>; source: model|provider_fallback). Nothing was launched.`
 Omitting the flag preserves the previous provider argv; Kairo does not invent an effort.
 When effort is explicit or supplied by a redirect, new launch rows retain it as optional `effort` metadata. An omitted effort stays absent; no provider default is inferred and old rows are not migrated.
+The `effort` field is the requested effort: the `--effort` value passed by whoever launched (or the effort a routing redirect or capacity handover set in its place). It is not the observed effort the provider ran at; Kairo does not read that back. A row has no `effort` field when nobody passed the flag and no redirect supplied one. Nothing reads the field from the ledger: routing, review credit and `team consumption collect` ignore it.
 The cached route currently exposes no effort field (T4/S16 remains pending).
 
 Optional `--verify-provider` (Codex only; any other provider exits non-zero with
