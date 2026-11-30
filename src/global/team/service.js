@@ -646,7 +646,8 @@ export function routingCacheInputs({ strategy, teamSelectionPool, eligibility, r
  * The local `team preflight` quota through the trusted-observation rule (odd/tasks/runtime-stage-02.md S2), over the rows already read:
  * only a real observation from a source registered for the provider counts (latestObservedWindows' rule). A window without trusted
  * evidence (nothing stored, legacy, unregistered, estimated or attributed rows) is unknown: the provider is then neither available nor
- * exhausted, the window is listed in `unknownWindows` with its reason, and the trusted windows keep their own rows and validity.
+ * exhausted, the window is listed in `unknownWindows` with its reason, and the trusted windows keep their own rows and validity. The
+ * section's validity becomes `unknown` only where it would otherwise read `fresh`; an expired trusted window keeps `expired`.
  */
 function trustedPreflightQuota({ samples, provider, source, nowMs }) {
   const trusted = (samples ?? []).filter(row => {
@@ -659,7 +660,8 @@ function trustedPreflightQuota({ samples, provider, source, nowMs }) {
   const unknownWindows = states.filter(window => window.state === "unknown").map(window => ({ kind: window.window, reason: window.reason }));
   const exhausted = section.exhausted === true || states.some(window => window.state === "exhausted");
   if (!unknownWindows.length && exhausted === (section.exhausted === true)) return section;
-  return { ...section, available: false, ...(unknownWindows.length ? { validity: "unknown", unknownWindows } : {}), ...(exhausted ? { exhausted: true } : {}) };
+  const validity = unknownWindows.length && section.validity === "fresh" ? { validity: "unknown" } : {};
+  return { ...section, available: false, ...validity, ...(unknownWindows.length ? { unknownWindows } : {}), ...(exhausted ? { exhausted: true } : {}) };
 }
 
 /** Join scored evidence and explicitly unscored catalog identities for gates.

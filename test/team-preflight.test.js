@@ -461,6 +461,22 @@ test('stage 02 Unit 2: the Claude /usage probe records trusted rows; unregistere
   assert.deepEqual(unknown.unknownWindows, [{ kind: '5h', reason: 'no-trusted-evidence' }, { kind: 'weekly', reason: 'no-trusted-evidence' }]);
 });
 
+test('stage 02 Unit 2 previous behavior: an expired trusted window keeps validity expired when the other window has no evidence', async (t) => {
+  // Probes recorded three days ago: the five-hour reset is outside its window then, so only the weekly row is stored, and it is expired.
+  const { home, service } = await freshWorld(t);
+  await appendUsageSamples(home, 'codex', codexUsage(), { now: () => NOW - 3 * 24 * HOUR });
+  await appendUsageSamples(home, 'claude', claudeUsage(), { now: () => NOW - 3 * 24 * HOUR });
+  const result = await service.preflight({});
+  for (const providerId of ['claude', 'codex']) {
+    const quota = result.providers.find((p) => p.providerId === providerId).quota;
+    assert.equal(quota.validity, 'expired', providerId);
+    assert.equal(quota.available, false, providerId);
+    assert.equal('exhausted' in quota, false, providerId);
+    assert.deepEqual(quota.windows.map((w) => [w.kind, w.validity]), [['weekly', 'expired']], providerId);
+    assert.deepEqual(quota.unknownWindows, [{ kind: '5h', reason: 'no-observation' }], providerId);
+  }
+});
+
 test('an account-level denial survives the sample store: refresh then local never reports available', async (t) => {
   const home = await scratch(t, 'kairo-preflight-home-');
   const rec = recorder();
