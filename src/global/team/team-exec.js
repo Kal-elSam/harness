@@ -1,12 +1,14 @@
 import { readTeamSelection, TEAM_SELECTION } from './team-selection.js';
 import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { resolveTaskIdentity, extractTaskMarker } from './task-identity.js';
 import { spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolveExecutionAdapter } from '../runtime/execution-adapters/index.js';
 import gemini from '../runtime/execution-adapters/gemini.js';
 import { resolveCodexHomeDir } from '../runtime/execution-adapters/codex-trust.js';
 import { resolveHomeDir } from '../paths.js';
+import { assertSafeTempEnv, resolveScopedOutputFile } from '../runtime/provider-env.js';
 import { classifyCodexLoginStatus } from '../architect/architect-codex.js';
 import { assertCodexSubscriptionSession, scrubCodexBillingEnv, SubscriptionSessionError, SUBSCRIPTION_SESSION_ERRORS } from '../runtime/execution-adapters/subscription-env.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
@@ -276,6 +278,24 @@ async function decideExecV1({ options, rawTaskId, attemptKind, handover, homeDir
     launchProtocol: options.launchProtocol, deps });
 }
 
+const SANDBOX_MODES = ['read-only', 'workspace-write'];
+
+/** Real path of an explicit --cwd (or the current directory): it must exist and be a directory. Never created, never ignored. */
+async function validateExecCwd(cwd) {
+  const requested = resolve(cwd ?? process.cwd());
+  let real;
+  try { real = await realpath(requested); }
+  catch { throw new Error(`--cwd does not exist or cannot be resolved: ${requested}`); }
+  if (!(await stat(real)).isDirectory()) throw new Error(`--cwd is not a directory: ${real}`);
+  return real;
+}
+
+/** Explicit codex-only options of this launch, by flag name (the ones a capacity switch to another provider could not carry over). */
+function explicitCodexOptions(options) {
+  return [['--sandbox', options.sandbox !== undefined], ['--search', options.search === true], ['--output-file', options.outputFile !== undefined]]
+    .filter(([, present]) => present).map(([flag]) => flag);
+}
+
 /** Execute one routed task, preserving argv, output bytes, and the child's exit code. */
 export async function runTeamExecCli(options, deps = {}) {
   const stderr = deps.stderr ?? process.stderr;
@@ -320,8 +340,32 @@ export async function runTeamExecCli(options, deps = {}) {
     if (options.verifyProvider && options.provider !== 'codex') {
       throw new Error('Explicit --verify-provider is only supported for codex.');
     }
+    // Explicit adapter options: closed values, Codex only, refused before any spawn, ledger row or trace; never ignored or downgraded.
+    if (options.sandbox !== undefined && !SANDBOX_MODES.includes(options.sandbox)) {
+      throw new Error(`Invalid --sandbox ${JSON.stringify(options.sandbox)}. Use read-only or workspace-write.`);
+    }
+    for (const flag of ['search', 'noGitCheck']) {
+      if (options[flag] !== undefined && options[flag] !== true) throw new Error(`Invalid --${flag === 'search' ? 'search' : 'no-git-check'}: it takes no value.`);
+    }
+    for (const flag of explicitCodexOptions(options)) {
+      if (options.provider !== 'codex') throw new Error(`Explicit ${flag} is only supported for codex.`);
+    }
+    if (options.search === true && options.verifyProvider === true) {
+      throw new Error('--search cannot be combined with --verify-provider: the verified launch puts exec first and --search is a top-level Codex flag.');
+    }
     let adapter = options.provider === 'gemini' ? gemini : resolveExecutionAdapter(options.provider);
-    projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
+    // The validated real directory is what resolution, spawn, ledger and trace use. --no-git-check relaxes only the git requirement.
+    const workDir = await validateExecCwd(options.cwd);
+    try { projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(workDir); }
+    catch (error) {
+      if (options.noGitCheck !== true || !/^Architect requires a Git repository/.test(String(error?.message))) throw error;
+      projectRoot = workDir;
+    }
+    if (options.provider === 'codex') {
+      // Static launch validation, before any decision, ledger row or spawn: the adapter repeats it at the process boundary.
+      assertSafeTempEnv(deps.env ?? process.env, { workDir: projectRoot });
+      if (options.outputFile !== undefined) options = { ...options, outputFile: resolveScopedOutputFile(options.outputFile) };
+    }
     homeDir = deps.homeDir ?? resolveHomeDir();
     // S121: with an effective activation (read through the core's one activation reader) the protocol is mandatory for exec too; an absent
     // launchProtocol cannot opt out. MA2: a corrupt contract is negotiated as well (never collapsed into inactive). An explicit value stays accepted for tests and compatibility.
@@ -392,6 +436,9 @@ export async function runTeamExecCli(options, deps = {}) {
           if (decided.target && (decided.target.provider !== options.provider || decided.target.model !== options.model)) {
             options = { ...options, provider: decided.target.provider, model: decided.target.model, effort: decided.target.effort ?? undefined };
             adapter = resolveExecutionAdapter(options.provider);
+            // A redirect to another provider would run without the explicit codex-only options: refused, never downgraded.
+            const pinned = explicitCodexOptions(options);
+            if (options.provider !== 'codex' && pinned.length) throw new Error(`Launch redirected to ${options.provider}/${options.model}, which cannot honor the explicit codex-only options (${pinned.join(', ')}); nothing was launched.`);
           }
           return;
         }
@@ -439,7 +486,14 @@ export async function runTeamExecCli(options, deps = {}) {
         ? await checkCodexSession({ env: deps.env ?? process.env, cwd: projectRoot, deps }) : null;
       // The executability check above (or the directive / routing cache that chose an alternative) verified this exact model against the
       // account catalog, so the Codex adapter does not read the listing again; any other model is still resolved and validated there.
-      const launch = adapter.buildLaunch({ task, cwd: projectRoot, model: options.model, env: deps.env ?? process.env, catalogAdmittedModel: options.model, role: options.role });
+      // Explicit Codex options travel as adapter fields: read-only is the adapter's existing read-only permission, workspace-write and the
+      // absent option keep the existing permissions path; an absent option adds no field at all.
+      const launch = adapter.buildLaunch({ task, cwd: projectRoot, model: options.model, env: deps.env ?? process.env, catalogAdmittedModel: options.model, role: options.role,
+        ...(options.provider === 'codex' ? {
+          ...(options.sandbox === 'read-only' ? { permissions: ['read-only'] } : {}),
+          ...(options.outputFile !== undefined ? { outputFile: options.outputFile } : {}),
+          ...(options.search === true ? { search: true } : {}),
+        } : {}) });
       sessionState = session;
       // Keep effort translation at this CLI boundary; ordinary adapter callers and
       // launches without an explicit effort retain their existing argv unchanged.
@@ -454,6 +508,8 @@ export async function runTeamExecCli(options, deps = {}) {
       // then --json, the adapter flags, --model, the optional effort, and `--` before the task so stdin text never parses as an option (`--` is unproven until an authorized real run).
       if (verifying) {
         const task = launch.args.at(-1), rest = launch.args.slice(0, -1), at = rest.indexOf('--model');
+        // The adapter already put its own separator before a dash-led task; the one added below replaces it, after every flag.
+        if (rest.at(-1) === '--') rest.pop();
         if (at >= 0) rest.splice(at, 2);
         const exec = rest.indexOf('exec');
         if (exec >= 0) rest.splice(exec, 1);
@@ -549,6 +605,13 @@ export async function runTeamExecCli(options, deps = {}) {
         next = await (deps.nextExecRoute ?? nextExecRoute)({ homeDir, projectRoot, role: options.role,
           provider: options.provider, model: options.model, env: deps.env ?? process.env, taskId: taskIdentity.taskId ?? undefined });
       } catch { /* Routing is unavailable: preserve the original failure. */ }
+      // An explicit codex-only option (--sandbox, --search, --output-file) is never dropped on a replacement launch: switching to another
+      // provider would run without it, so the original failure stands. Another Codex model keeps every option.
+      const pinned = explicitCodexOptions(options);
+      if (next && next.provider !== 'codex' && pinned.length) {
+        stderr.write(`Capacity switch to ${next.provider}/${next.model?.modelId} refused: the explicit codex-only options (${pinned.join(', ')}) cannot carry over.\n`);
+        next = null;
+      }
       // An automatic alternative passes the same billing gate before it can be chosen; a refused one is no alternative.
       const nextBilling = next ? launchBillingGate({ provider: next.provider, model: next.model?.modelId }) : null;
       if (nextBilling) {

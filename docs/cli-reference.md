@@ -2058,12 +2058,45 @@ separate from `kairo team plan`, which shows quota phases.
 printf '%s\n' 'Implement the task described here.' | kairo team exec --provider codex --model MODEL --role odd-worker
 ```
 
-`kairo team exec --provider P --model M [--effort LEVEL] [--cwd PATH] [--role R] [--no-record] [--verify-provider]` reads the
+`kairo team exec --provider P --model M [--effort LEVEL] [--cwd PATH] [--role R] [--no-record] [--verify-provider] [--task-id ID] [--sandbox read-only|workspace-write] [--no-git-check] [--output-file PATH] [--search]` reads the
 whole task from stdin. Kairo calls the provider execution adapter's `buildLaunch`
 with that model, then starts a child with an argv array, never a shell. Backticks,
 dollar signs and angle brackets in the task are passed unchanged. Stdout and
 stderr stream unchanged; Kairo exits with the child's exit code. No retry or
 model substitution occurs. A signal exit uses `128 + signal number`.
+
+Codex adapter options (first cut). Each one is explicit, accepted once, built into the Codex argv only by
+the adapter from validated fields, and refused with exit code 1 before any spawn, ledger row or trace when
+invalid. None is ever ignored, downgraded or carried to another provider. They prepare the adapter only:
+they add no launch grant, admission or routing rule, and a role launch still needs its routed seat.
+
+- `--sandbox read-only|workspace-write` (codex only, closed set). `read-only` launches Codex through the
+  adapter's read-only path (`--sandbox read-only --ignore-user-config`, never `--approve-for-me`), also for a
+  roleless or writable role launch. `workspace-write` and an absent `--sandbox` keep the existing launch
+  (`--approve-for-me`, which selects the workspace-write sandbox, plus `--ignore-user-config` for a role
+  launch; Reviewer and Security Reviewer stay read-only); making a sandbox mandatory per role belongs to a
+  later grant gate.
+- `--cwd PATH` must exist and be a directory. Its real path (symlinks resolved) is used for the Git-root
+  resolution, the spawn, the ledger and the trace. A missing path, a file or a dangling link refuses.
+- `--no-git-check` lets a directory outside any Git repository run, using its real path as the project
+  root. It relaxes only that requirement; inside a repository nothing changes. The launch ledger, routing
+  trace and session directory are keyed by that path (`<harness home>/sessions/<key>/`), so running in a
+  non-project folder creates a session entry for it.
+- `--output-file PATH` (codex only) passes Codex's native `-o PATH`. The path must be absolute, without a
+  NUL byte or a `..` segment; its parent must be an existing directory whose real path lies inside a system
+  temporary root; an existing target must be a regular file owned by you and not a symbolic link. Kairo
+  never creates the file, so the mode is whatever Codex uses when it writes it.
+- `--search` (codex only, off by default) passes the top-level Codex `--search` flag before `exec`. It
+  cannot be combined with `--verify-provider`.
+- `TMPDIR`, `TMP` and `TEMP` (codex only): when set, each must be an absolute path to an existing directory
+  owned by you whose real path is inside the real `os.tmpdir()`, `/tmp`, `/private/tmp`, `/var/folders` or
+  `/private/var/folders` (a root-owned sticky `/tmp` itself is accepted), and must not be the home
+  directory, the work directory or inside it. An unset variable is fine; a valid one passes unchanged. The
+  Codex adapter checks the same rule for every caller of its launch.
+- A task text that starts with a dash is placed after `--`, so it can never become a flag; other tasks keep
+  the existing argv. A capacity switch or a launch directive redirect to a different provider is refused
+  while one of the codex-only options above is set (another Codex model keeps them all); the original
+  failure stands.
 
 Claude governed role launches add `--safe-mode` to `--model M -p --output-format stream-json --verbose`
 (after `--model M`, before `-p`). It disables customizations including CLAUDE.md, skills, installed plugins,

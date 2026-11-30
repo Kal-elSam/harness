@@ -46,6 +46,9 @@ const canaryValue = (key) => `${CANARY}:${key}`;
 async function fixture(t, { store = chatgptStore } = {}) {
   const root = await mkdtemp(join(tmpdir(), "provider-env-launch-"));
   t.after(() => rm(root, { recursive: true, force: true }));
+  // TMPDIR is a controlled temporary directory of its own: the Codex launch refuses one that is the work directory (root) or inside it.
+  const tmp = await mkdtemp(join(tmpdir(), "provider-env-launch-tmp-"));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
   const home = join(root, "home"), codexHome = join(root, "codex-home"), bin = join(root, "bin"), claudeConfig = join(root, "claude-config"), dumps = join(root, "dumps");
   await Promise.all([home, codexHome, bin, claudeConfig, dumps].map((dir) => mkdir(dir, { recursive: true })));
   if (store) await writeFile(join(codexHome, "auth.json"), JSON.stringify(store));
@@ -59,7 +62,7 @@ async function fixture(t, { store = chatgptStore } = {}) {
   for (const name of Object.values(BINARY)) { await writeFile(join(bin, name), script(name)); await chmod(join(bin, name), 0o755); }
   const errors = [], output = [];
   const env = {
-    PATH: `${bin}:${process.env.PATH}`, HOME: home, CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeConfig, TMPDIR: root,
+    PATH: `${bin}:${process.env.PATH}`, HOME: home, CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeConfig, TMPDIR: tmp,
     XDG_CONFIG_HOME: join(home, ".config"), HTTPS_PROXY: "http://proxy.invalid:3128", NO_PROXY: "localhost", LANG: "C",
     SSL_CERT_FILE: join(root, "ca.pem"), NODE_EXTRA_CA_CERTS: join(root, "extra-ca.pem"),
     UNEXPECTED_INHERITED_VAR: "should-not-be-inherited",

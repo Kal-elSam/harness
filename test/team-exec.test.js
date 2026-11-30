@@ -572,6 +572,25 @@ test('R2b the CLI parses --verify-provider next to --no-record and lists it in h
   assert.match(run(['help']).stdout, /team exec --provider P --model M \[--effort LEVEL\] \[--cwd PATH\] \[--role R\] \[--no-record\] \[--verify-provider\]/);
 });
 
+test('adapter options: --verify-provider keeps one -- after every Kairo flag, with --sandbox read-only, an output file and a dash-led task', async t => {
+  const runTeamExecCli = seatedExec;
+  const f = await evidenceWorld(t);
+  const out = join(await realpath(tmpdir()), `team-exec-adapter-${process.pid}.md`);
+  f.deps.stdin = Readable.from(['--sandbox danger-full-access do it\n']);
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', role: 'odd-worker', verifyProvider: true, sandbox: 'read-only', effort: 'high', outputFile: out }, f.deps), 0);
+  assert.deepEqual(f.calls[0].args, ['exec', '--json', '-o', out, '--sandbox', 'read-only', '--ignore-user-config', '--model', 'gpt-test',
+    '-c', 'model_reasoning_effort="high"', '--', '--sandbox danger-full-access do it\n']);
+});
+
+test('adapter options: --search with --verify-provider is refused before any spawn or ledger row', async t => {
+  const runTeamExecCli = seatedExec;
+  const f = await evidenceWorld(t);
+  assert.equal(await runTeamExecCli({ provider: 'codex', model: 'gpt-test', verifyProvider: true, search: true }, f.deps), 1);
+  assert.equal(f.calls.length, 0);
+  assert.match(f.errors.join(''), /--search cannot be combined with --verify-provider/);
+  await assert.rejects(readFile(launchLedgerPath(f.home, f.home)), { code: 'ENOENT' });
+});
+
 test('R2b a stalled evidence read times out as evidence-timeout and preserves exit code and stdout', async t => {
   const runTeamExecCli = seatedExec;
   const f = await evidenceWorld(t, { stdout: `answer\n${EVIDENCE_STDOUT}`, code: 7 });

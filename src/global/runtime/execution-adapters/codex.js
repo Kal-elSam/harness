@@ -6,7 +6,7 @@ import { isReadOnlyPermissions, verifyCodexReadOnlySandbox } from "../readonly-c
 import { buildCodexWriteProfile, verifyCodexWriteSandbox } from "../codex-write-containment.js";
 import { prepareCodexTrust } from "./codex-trust.js";
 import { assertCodexSubscriptionSession } from "./subscription-env.js";
-import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
+import { assertProviderEnv, assertSafeTempEnv, buildProviderEnv, resolveScopedOutputFile } from "../provider-env.js";
 import { codexLaunchBilling } from "../../intelligence/effective-model.js";
 import { ROLE_REGISTRY, rolesWhere } from "../../intelligence/role-registry.js";
 
@@ -46,8 +46,12 @@ function buildCodexReadOnlyArgs() {
 /**
  * `catalogAdmittedModel`: set only by team exec, to the exact model its executability check has just verified against the account
  * catalog (routing cache rows or the live model/list); the launch then skips the second listing read for that same model only.
+ * `outputFile` (Codex native `-o`, validated to a real path inside an allowed temporary root) and `search` (Codex top-level `--search`,
+ * placed before `exec`) are explicit, off by default, and built only here from validated fields: no caller string becomes a flag.
  */
-function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false, requireSubscriptionSession = false, env: launchEnv, catalogAdmittedModel = null, role }) {
+function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedWriteContainment = false, requireSubscriptionSession = false, env: launchEnv, catalogAdmittedModel = null, role, outputFile, search }) {
+  if (search !== undefined && typeof search !== "boolean") throw new Error("Invalid search option: expected true or false.");
+  const outputPath = outputFile === undefined ? null : resolveScopedOutputFile(outputFile);
   let strictArgs;
   if (requireVerifiedWriteContainment) {
     if (normalizePermissions(permissions).some((p) => ["force", "yolo", "read-only"].includes(p))) {
@@ -73,14 +77,19 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
   const billing = admitted ? { model, gate: null }
     : codexLaunchBilling({ model, env: launchEnv ?? process.env, cwd, ignoreUserConfig });
   model = billing.model;
+  // A task that starts with a dash would otherwise be read by Codex as a flag (--sandbox=..., -m ...): `--` ends option parsing.
+  // Other tasks keep the existing argv byte for byte.
   const args = [
     "exec",
     "--json",
+    ...(outputPath ? ["-o", outputPath] : []),
     ...(strictArgs ?? (readOnly ? buildCodexReadOnlyArgs()
       : [...buildCodexPermissionsArgs(permissions), ...(governed ? ["--ignore-user-config"] : [])])),
+    ...(typeof task === "string" && task.startsWith("-") ? ["--"] : []),
     task
   ];
 
+  if (search === true) args.unshift("--search");
   if (model) {
     args.unshift("--model", model);
   }
@@ -100,6 +109,8 @@ function buildCodexLaunch({ task, cwd, model, permissions = [], requireVerifiedW
   // that is not a ChatGPT session refuses the launch before any spawn. The process boundary asserts the same policy again.
   let effectiveEnv = buildProviderEnv({ provider: "codex", kind: "exec", sourceEnv: launchEnv ?? process.env });
   assertProviderEnv({ provider: "codex", kind: "exec", env: effectiveEnv });
+  // TMPDIR/TMP/TEMP must name a real directory inside an allowed temporary root (never the home or work directory); unset is fine.
+  assertSafeTempEnv(effectiveEnv, { workDir: cwd ?? process.cwd() });
   assertCodexSubscriptionSession({ env: effectiveEnv, cwd, allowMissingStore: !requireSubscriptionSession });
   if (!readOnly) {
     const trust = prepareCodexTrust({ cwd, env: effectiveEnv, ignoreUserConfig });

@@ -25,6 +25,9 @@ const chatgptStore = { auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: { acc
 async function fixture(t, { store = chatgptStore } = {}) {
   const root = await mkdtemp(join(tmpdir(), "exec-cred-iso-"));
   t.after(() => rm(root, { recursive: true, force: true }));
+  // TMPDIR is a controlled temporary directory of its own: the launch refuses one that is the work directory (root) or inside it.
+  const tmp = await mkdtemp(join(tmpdir(), "exec-cred-iso-tmp-"));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
   const home = join(root, "home"), codexHome = join(root, "codex-home"), bin = join(root, "bin"), claudeConfig = join(root, "claude-config");
   await Promise.all([home, codexHome, bin, claudeConfig].map((dir) => mkdir(dir, { recursive: true })));
   if (store) await writeFile(join(codexHome, "auth.json"), JSON.stringify(store));
@@ -39,7 +42,7 @@ async function fixture(t, { store = chatgptStore } = {}) {
   const errors = [], output = [];
   const env = {
     PATH: `${bin}:${process.env.PATH}`, HOME: home, CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeConfig,
-    TMPDIR: root, XDG_CONFIG_HOME: join(home, ".config"), HTTPS_PROXY: "http://proxy.invalid:3128", LANG: "C",
+    TMPDIR: tmp, XDG_CONFIG_HOME: join(home, ".config"), HTTPS_PROXY: "http://proxy.invalid:3128", LANG: "C",
     ...Object.fromEntries([...PAID_CODEX, ...PAID_CLAUDE].map((key) => [key, CANARY]))
   };
   const deps = {
@@ -47,7 +50,7 @@ async function fixture(t, { store = chatgptStore } = {}) {
     stdout: { write: (x) => output.push(String(x)) }, stderr: { write: (x) => errors.push(String(x)) },
     isModelExecutable: async () => true, readCatalogs: async () => []
   };
-  return { root, home, codexHome, claudeConfig, dump, env, deps, errors, output };
+  return { root, tmp, home, codexHome, claudeConfig, dump, env, deps, errors, output };
 }
 const readDump = async (path) => JSON.parse(await readFile(path, "utf8"));
 const exists = (path) => stat(path).then(() => true, () => false);
@@ -75,7 +78,7 @@ test("codex default exec path: paid-API variables never reach the child, subscri
   for (const key of PAID_CODEX) assert.equal(env[key], undefined, `${key} reached the Codex child`);
   assert.equal(env.HOME, f.home); assert.equal(env.CODEX_HOME, f.codexHome);
   assert.equal(env.XDG_CONFIG_HOME, join(f.home, ".config")); assert.equal(env.HTTPS_PROXY, "http://proxy.invalid:3128");
-  assert.ok(env.PATH.includes(join(f.root, "bin"))); assert.equal(env.TMPDIR, f.root);
+  assert.ok(env.PATH.includes(join(f.root, "bin"))); assert.equal(env.TMPDIR, f.tmp);
   await assertNoCanary(f);
 });
 

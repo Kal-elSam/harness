@@ -1,4 +1,7 @@
 import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from "node:child_process";
+import { lstatSync, realpathSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 // Canonical home of the environment a provider CLI is started with. Four concerns stay separate:
 //   1. Building the allowed environment      buildProviderEnv / providerEnvPolicy   (allowlist per provider and kind)
@@ -500,4 +503,80 @@ export function spawnProvider({ provider, kind, command, args = [], options = {}
 export function spawnProviderSync({ provider, kind, command, args = [], options = {}, sourceEnv, spawnImpl, extraEnv, keep, denylistReason, authorization, setupSecret, onRecord } = {}) {
   const launch = createProviderSpawnSync({ provider, kind, spawnImpl, extraEnv, keep, denylistReason, authorization, setupSecret, onRecord });
   return launch(command, args, sourceEnv === undefined ? options : { ...options, env: sourceEnv });
+}
+
+// ---- Controlled temporary directories (kairo team exec, Codex) ----
+// A Codex child writes its scratch under TMPDIR/TMP/TEMP and Kairo may point Codex's own `-o` file there. The launch accepts only a
+// real directory inside a system temporary tree, so a variable naming the work directory, the home directory or a link that escapes
+// cannot widen where a sandboxed child writes. Passthrough stays: a valid value reaches the child unchanged.
+const TEMP_ENV_KEYS = Object.freeze(["TMPDIR", "TMP", "TEMP"]);
+// Shared, root-owned, sticky system roots: a TMPDIR that is exactly one of these is accepted without the ownership rule.
+const SHARED_TEMP_ROOTS = Object.freeze(["/tmp", "/private/tmp"]);
+const SYSTEM_TEMP_ROOTS = Object.freeze([...SHARED_TEMP_ROOTS, "/var/folders", "/private/var/folders"]);
+const STICKY_BIT = 0o1000;
+
+const tryRealpath = (path) => { try { return realpathSync(path); } catch { return null; } };
+const isInsideOrEqual = (path, root) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+const currentUid = () => (typeof process.getuid === "function" ? process.getuid() : null);
+
+/** Real paths of the allowed temporary roots: the real os.tmpdir() and the system temporary trees that exist on this machine. */
+export function allowedTempRoots({ osTmpdir = tmpdir } = {}) {
+  const roots = new Set();
+  for (const candidate of [osTmpdir(), ...SYSTEM_TEMP_ROOTS]) {
+    const real = typeof candidate === "string" && isAbsolute(candidate) ? tryRealpath(candidate) : null;
+    if (real) roots.add(real);
+  }
+  return [...roots];
+}
+
+/**
+ * Throws when TMPDIR, TMP or TEMP is set to anything but an absolute path to an existing directory, owned by the current user, whose
+ * real path lies inside an allowed temporary root and is neither the home directory nor the work directory nor inside the work
+ * directory. An unset variable is fine; other variables are ignored. `uid` and `roots` are injectable for tests.
+ */
+export function assertSafeTempEnv(env = {}, { workDir, uid = currentUid(), roots = allowedTempRoots() } = {}) {
+  const source = env ?? {};
+  const home = typeof source.HOME === "string" && isAbsolute(source.HOME) ? tryRealpath(source.HOME) : null;
+  const work = typeof workDir === "string" && workDir ? (tryRealpath(workDir) ?? resolve(workDir)) : null;
+  for (const key of TEMP_ENV_KEYS) {
+    if (!Object.hasOwn(source, key) || source[key] === undefined) continue;
+    const refuse = (reason) => policyError(`${key} ${reason}; nothing was launched. Use an existing directory inside a system temporary root.`, { provider: "codex", kind: "exec", variables: [key], code: "unsafe_temp_dir" });
+    const value = source[key];
+    if (typeof value !== "string" || !value || value.includes("\0") || !isAbsolute(value)) throw refuse("must be an absolute path");
+    const real = tryRealpath(value);
+    if (!real) throw refuse("does not exist");
+    const info = statSync(real);
+    if (!info.isDirectory()) throw refuse("is not a directory");
+    if (!roots.some((root) => isInsideOrEqual(real, root))) throw refuse("is outside the allowed temporary roots");
+    const shared = SHARED_TEMP_ROOTS.some((root) => tryRealpath(root) === real) && (info.mode & STICKY_BIT) !== 0;
+    if (uid !== null && info.uid !== uid && !shared) throw refuse("is not owned by the current user");
+    if (home && real === home) throw refuse("is the home directory");
+    if (work && isInsideOrEqual(real, work)) throw refuse("is the work directory or inside it");
+  }
+}
+
+/**
+ * Validated real path for Codex's native `-o` file. The path must be absolute, without NUL or a `..` segment; its parent must be an
+ * existing directory whose real path lies inside an allowed temporary root; an existing target must be a regular file owned by the
+ * current user and never a symbolic link. Kairo never creates the file: Codex writes it, and the mode it uses is Codex's own.
+ */
+export function resolveScopedOutputFile(path, { uid = currentUid(), roots = allowedTempRoots() } = {}) {
+  if (typeof path !== "string" || !path || !isAbsolute(path)) throw new Error("--output-file must be an absolute path.");
+  if (path.includes("\0")) throw new Error("--output-file must not contain a NUL byte.");
+  if (path.split(/[\\/]/).includes("..")) throw new Error("--output-file must not contain a .. segment.");
+  const name = basename(path);
+  if (!name || name === "." || path.endsWith("/")) throw new Error(`--output-file must name a file: ${path}`);
+  const parent = tryRealpath(dirname(path));
+  if (!parent) throw new Error(`--output-file parent directory does not exist: ${dirname(path)}`);
+  if (!statSync(parent).isDirectory()) throw new Error(`--output-file parent is not a directory: ${dirname(path)}`);
+  if (!roots.some((root) => isInsideOrEqual(parent, root))) throw new Error(`--output-file ${path} is outside the allowed temporary roots; nothing was launched.`);
+  const target = join(parent, name);
+  let info = null;
+  try { info = lstatSync(target); } catch (error) { if (error?.code !== "ENOENT") throw new Error(`--output-file cannot be inspected: ${target}`); }
+  if (info) {
+    if (info.isSymbolicLink()) throw new Error(`--output-file is a symbolic link: ${target}`);
+    if (!info.isFile()) throw new Error(`--output-file is not a regular file: ${target}`);
+    if (uid !== null && info.uid !== uid) throw new Error(`--output-file is not owned by the current user: ${target}`);
+  }
+  return target;
 }
