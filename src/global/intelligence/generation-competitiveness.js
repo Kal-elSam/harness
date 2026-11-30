@@ -385,8 +385,13 @@ export function withPublishedLifecycle(inventory, index) {
   return (inventory ?? []).map(row => (index.has(keyOf(row)) ? { ...row, publishedLifecycle: index.get(keyOf(row)) } : row));
 }
 
-/** Why one inventory row is superseded (published lifecycle first, lineage second), or null when it is not. */
-export function supersessionOf(row, inventory = []) {
+/**
+ * Why one inventory row is superseded (published lifecycle first, lineage second), or null when it is not.
+ * `successorAccessible` (optional, stage 02 S3) is the caller's proof of access at decision time: when it is given, a lineage
+ * supersession holds only while a strictly newer generation of the same lineage on the same provider passes it (supersession needs
+ * proven access to the newer generation). Without it the catalog lifecycle decides alone, exactly as before.
+ */
+export function supersessionOf(row, inventory = [], { successorAccessible = null } = {}) {
   const published = row?.publishedLifecycle;
   if (published && (SUPERSEDED_PUBLISHED_STATES.includes(published.state) || (published.source === CODEX_UPGRADE_SOURCE && published.replacement))) {
     return { basis: "published_lifecycle", source: published.source, state: published.state ?? null, replacement: published.replacement ?? null,
@@ -394,19 +399,21 @@ export function supersessionOf(row, inventory = []) {
   }
   if (row?.lifecycle === "superseded") {
     const newer = (inventory ?? []).filter(other => other.adapterId === row.adapterId && other.lineageKey === row.lineageKey
-      && comparable(other.generation) && other.generation > row.generation && AUTOMATIC_ENTITLEMENTS.has(other.entitlement))
+      && comparable(other.generation) && other.generation > row.generation && AUTOMATIC_ENTITLEMENTS.has(other.entitlement)
+      && (typeof successorAccessible !== "function" || successorAccessible(other)))
       .sort((a, b) => b.generation - a.generation || byText(a.modelId, b.modelId));
+    if (typeof successorAccessible === "function" && !newer.length) return null;
     return { basis: "lineage", source: "catalog lineage", lineageKey: row.lineageKey, generation: row.generation, successor: newer[0]?.modelId ?? null };
   }
   return null;
 }
 
-/** Every superseded row of the inventory, keyed by `adapterId::modelId`. */
-export function supersededRows(inventory) {
+/** Every superseded row of the inventory, keyed by `adapterId::modelId` (`successorAccessible`: see supersessionOf). */
+export function supersededRows(inventory, { successorAccessible = null } = {}) {
   const out = new Map();
   for (const row of inventory ?? []) {
     if (!row?.adapterId || !row?.modelId) continue;
-    const supersession = supersessionOf(row, inventory);
+    const supersession = supersessionOf(row, inventory, { successorAccessible });
     if (supersession) out.set(keyOf(row), { row, supersession });
   }
   return out;

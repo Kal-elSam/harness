@@ -26,8 +26,10 @@ import {
   collectOwnedEvidenceCompetitors,
   formatOwnedEvidenceReason,
   rankOwnedEvidenceEfficient,
-  rankOwnedEvidenceQuality
+  rankOwnedEvidenceQuality,
+  currentProbeForRole
 } from "./role-aptitude-selection.js";
+import { identityAdmitsOperationalProof, normalizeAccountKey } from "./role-aptitude-evidence.js";
 
 // Real per-benchmark metrics worth surfacing as corroborating evidence
 // alongside a pick — never blended into the ranking itself, since
@@ -1521,7 +1523,7 @@ function withStandardDiagnosis(team, diagnosis, composition = null, generationEx
 function buildGenerationPolicy({ options, models, registry, roleCapabilities, roles, eligibility, providerCapacity, compatibilityCatalog }) {
   const inventory = options.generationInventory;
   if (!Array.isArray(inventory)) return null;
-  const superseded = supersededRows(inventory);
+  const superseded = supersededRows(inventory, { successorAccessible: options.successorAccessible ?? null });
   const lineage = hasSuccessorRelations(inventory);
   if (!lineage && !superseded.size) return null;
   const scored = inventory.filter(row => row.evidenceStatus !== "unscored");
@@ -1565,6 +1567,31 @@ function generationExcludedFor(policy, role) {
 /** The superseded keys excluded from at least one role: never a standard-list seat (a list seat carries no evidence that could justify it). */
 function generationExcludedAny(policy) {
   return new Set((policy?.exclusions?.records ?? []).map(record => `${record.adapterId}::${record.modelId}`));
+}
+
+/**
+ * Stage 02 S3: the generation exclusion of one role for a routing path (project route, distribution pool, bootstrap), built by the same
+ * policy ordinary selection uses (buildGenerationPolicy, slice 10): a superseded row is excluded unless the classification finds it
+ * justified_legacy for the role. `inventory` is every catalog row the path knows (lineage, generation, lifecycle and published lifecycle
+ * travel on the rows); `models` the executable candidates. `successorAccessible` is the path's proof of access to the newer generation
+ * (see supersessionOf). Returns the excluded keys and one record per excluded row with its reason; empty without any superseded row.
+ * @returns {{excluded: Set<string>, records: Map<string, object>}}
+ */
+export function roleGenerationExclusions({ role, models = [], inventory = models, registry = null, roleCapabilities = null, eligibility = {}, providerCapacity = {},
+  ownedEvidenceStore = null, accountKey = "default", successorAccessible = null, teamProviders = TEAM_PROVIDERS, roleCatalog = null }) {
+  return withRoleCatalog(roleCatalog, () => {
+    const empty = { excluded: new Set(), records: new Map() };
+    const rows = [...new Map([...(inventory ?? []), ...(models ?? [])].filter(row => row?.adapterId && row?.modelId).map(row => [modelKey(row), row])).values()];
+    if (!role || !rows.length) return empty;
+    const capabilities = roleCapabilities?.[role] ?? currentRegistry()[role]?.capabilities ?? { required: [] };
+    const policy = buildGenerationPolicy({ options: { generationInventory: rows, ownedEvidenceStore, accountKey, successorAccessible, teamProviders },
+      models: (models ?? []).filter(row => row?.adapterId && row?.modelId), registry, roleCapabilities: { [role]: capabilities }, roles: [role],
+      eligibility, providerCapacity, compatibilityCatalog: rows });
+    if (!policy?.exclusions) return empty;
+    const excluded = generationExcludedFor(policy, role);
+    const records = new Map(policy.exclusions.records.filter(record => record.roles.includes(role)).map(record => [`${record.adapterId}::${record.modelId}`, record]));
+    return { excluded: new Set(excluded), records };
+  });
 }
 
 /**
@@ -4132,7 +4159,9 @@ function efficientPublicRoleRanking(models, eligibility, compute, better, gaps, 
 export function cheapestQualifiedAlternative(models, eligibility, registry, { role, roleCapabilities = ROLE_CAPABILITIES, providerCapacity, accept, roleCatalog = null, priceCatalog = models, ownedEvidenceStore = null, accountKey = "default", projectDemand = null }) {
   return withRoleCatalog(roleCatalog, () => cheapestQualifiedAlternativeImpl(models, eligibility, registry, { role, roleCapabilities, providerCapacity, accept, priceCatalog, ownedEvidenceStore, accountKey, projectDemand }));
 }
-function cheapestQualifiedAlternativeImpl(models, eligibility, registry, { role, roleCapabilities, providerCapacity, accept, priceCatalog, ownedEvidenceStore, accountKey, projectDemand }) {
+// The qualification stages of one role, shared by cheapestQualifiedAlternative (which picks) and roleQualificationReasons (which explains):
+// one policy, never a second selector. Null when the role has no definition.
+function roleQualificationStages(models, eligibility, registry, { role, roleCapabilities, priceCatalog, ownedEvidenceStore, accountKey, projectDemand }) {
   const owned = collectOwnedEvidenceCompetitors({
     models: models.filter(model => isModelCompatibleWithRole(model, role, priceCatalog)),
     eligibility, store: ownedEvidenceStore, role, accountKey
@@ -4140,23 +4169,94 @@ function cheapestQualifiedAlternativeImpl(models, eligibility, registry, { role,
   if (owned.path === "owned") {
     const candidates = demandCandidates(rankOwnedEvidenceEfficient(owned.competitors), role,
       roleDemandFloor(role), { fallback: false }).pool;
-    return candidates.filter(row => accept(row.model))[0]?.model ?? null;
+    return { path: "owned", owned, qualified: candidates };
   }
   const aaModels = models.filter(model => model.evidenceStatus !== "unscored");
   const effectiveRegistry = ensureRegistry(aaModels, registry);
   // D2: qualify with the same effective capabilities seating uses, so a capability seating treats as optional
   // (no usable pool evidence) never drops a model that clears the role floor there.
   roleCapabilities = poolAwareRoleCapabilities(effectiveRegistry, aaModels, roleCapabilities, eligibility, projectDemand);
-  const { roleDefinitions, evaluationsByRole, gapValueByRole } = buildAiTeamRoleDefinitions(effectiveRegistry, aaModels, roleCapabilities);
+  const { roleDefinitions, evaluationsByRole, gapValueByRole, incompleteByRole } = buildAiTeamRoleDefinitions(effectiveRegistry, aaModels, roleCapabilities);
   const definition = roleDefinitions.find(entry => entry.role === role);
   if (!definition) return null;
   const { compute, better } = definition;
   const compatibilityCatalog = priceCatalog;
-  const { pool } = efficientPublicRoleRanking(aaModels.filter(model => isModelCompatibleWithRole(model, role, compatibilityCatalog)), null, compute, better, gapValueByRole[role], evaluationsByRole[role], role);
-  const { pool: qualified } = demandCandidates(pool.filter(entry => isModelCompatibleWithRole(entry.model, role, compatibilityCatalog)), role, roleDemandFloor(role, null, normalizeRoleCapabilities(roleCapabilities[role]).required), { fallback: false });
-  const available = qualified.filter(entry => eligibility[entry.model.adapterId]?.ok === true && accept(entry.model));
-  const weighted = withQuotaCosts(available, providerCapacity, (model, key) => resolveMetric(effectiveRegistry, model, key));
+  const { pool, eligibleRanked } = efficientPublicRoleRanking(aaModels.filter(model => isModelCompatibleWithRole(model, role, compatibilityCatalog)), null, compute, better, gapValueByRole[role], evaluationsByRole[role], role);
+  const required = normalizeRoleCapabilities(roleCapabilities[role]).required;
+  const floor = roleDemandFloor(role, null, required);
+  const { pool: qualified } = demandCandidates(pool.filter(entry => isModelCompatibleWithRole(entry.model, role, compatibilityCatalog)), role, floor, { fallback: false });
+  return { path: "public", owned, qualified, pool, eligibleRanked, floor, required, incomplete: incompleteByRole[role] ?? new Map(), effectiveRegistry };
+}
+function cheapestQualifiedAlternativeImpl(models, eligibility, registry, { role, roleCapabilities, providerCapacity, accept, priceCatalog, ownedEvidenceStore, accountKey, projectDemand }) {
+  const stages = roleQualificationStages(models, eligibility, registry, { role, roleCapabilities, priceCatalog, ownedEvidenceStore, accountKey, projectDemand });
+  if (!stages) return null;
+  if (stages.path === "owned") return stages.qualified.filter(row => accept(row.model))[0]?.model ?? null;
+  const available = stages.qualified.filter(entry => eligibility[entry.model.adapterId]?.ok === true && accept(entry.model));
+  const weighted = withQuotaCosts(available, providerCapacity, (model, key) => resolveMetric(stages.effectiveRegistry, model, key));
   return lowestCostCandidates(weighted).find(entry => Number.isFinite(entry.quotaCostWeight))?.model ?? null;
+}
+
+/** What the owned-evidence store holds for one model and the role's probe, in words: never a qualification by itself (stage 02 S3). */
+function ownedEvidenceNote(store, model, role, accountKey) {
+  const probe = currentProbeForRole(role);
+  if (!probe || !store?.getValidatedVerdict) return null;
+  const validated = store.getValidatedVerdict({ adapterId: model.adapterId, modelId: model.modelId, accountKey: normalizeAccountKey(accountKey),
+    role: probe.role, probeId: probe.probeId, probeVersion: probe.probeVersion });
+  if (!validated) return null;
+  const when = validated.finishedAt ?? validated.startedAt ?? null;
+  const ref = `${probe.probeId} v${probe.probeVersion}${when ? ` (${when})` : ""}`;
+  if (validated.verdict === "fail") return `its ${ref} validated verdict is a fail`;
+  if (validated.verdict !== "pass") return null;
+  if (!validated.identity) return `its ${ref} pass is a historical record without a served-model identity, which never certifies a new admission`;
+  if (!identityAdmitsOperationalProof(validated.identity)) {
+    return `its ${ref} pass has a served identity that is ${validated.identity.identityConfidence ?? "unconfirmed"} (requested ${validated.identity.requestedModelId ?? model.modelId}, served ${validated.identity.servedModelId ?? "unknown"}, source ${validated.identity.identitySource ?? "none"}, provider ${validated.identity.provider ?? model.adapterId}): it stays pending and never qualifies`;
+  }
+  return null;
+}
+
+/**
+ * Stage 02 S3: why each model is or is not in the role's qualified set, from the same stages cheapestQualifiedAlternative applies
+ * (owned-evidence competition first, else public evidence against the role demand floor). Evidence counts per responsibility: only the
+ * role's own probe is read. Every provider counts as eligible here, as in the router's qualification. Returns modelKey -> {qualified, code, detail}.
+ */
+export function roleQualificationReasons(models, registry, { role, roleCapabilities = ROLE_CAPABILITIES, roleCatalog = null, priceCatalog = models, ownedEvidenceStore = null, accountKey = "default", projectDemand = null }) {
+  return withRoleCatalog(roleCatalog, () => {
+    const out = new Map();
+    const eligibility = Object.fromEntries([...new Set(models.map(model => model.adapterId))].map(id => [id, { ok: true }]));
+    const stages = roleQualificationStages(models, eligibility, registry, { role, roleCapabilities, priceCatalog, ownedEvidenceStore, accountKey, projectDemand });
+    const note = model => ownedEvidenceNote(ownedEvidenceStore, model, role, accountKey);
+    const withNote = (detail, model) => { const extra = note(model); return extra ? `${detail}; ${extra}` : detail; };
+    for (const model of models) {
+      const key = modelKey(model);
+      if (!isModelCompatibleWithRole(model, role, priceCatalog)) { out.set(key, { qualified: false, code: "outside_band", detail: `${role}: the model class does not belong in this role's band` }); continue; }
+      if (!stages) { out.set(key, { qualified: false, code: "role_undefined", detail: `${role} has no capability definition` }); continue; }
+      const qualifiedEntry = stages.qualified.find(entry => modelKey(entry.model) === key);
+      if (qualifiedEntry) { out.set(key, { qualified: true, code: stages.path === "owned" ? "owned_evidence_pass" : "public_evidence", detail: null }); continue; }
+      if (stages.path === "owned") {
+        const probe = stages.owned.probe;
+        const holders = stages.owned.competitors.map(row => `${row.model.adapterId}/${row.model.modelId}`).join(", ");
+        out.set(key, { qualified: false, code: stages.owned.failed.has(key) ? "aptitude_not_qualified" : "owned_evidence_competition",
+          detail: withNote(`${role} is decided among the models holding a validated, identity-confirmed pass of ${probe.probeId} (${holders}); this model holds none`, model) });
+        continue;
+      }
+      if (model.evidenceStatus === "unscored") { out.set(key, { qualified: false, code: "no_public_evidence", detail: withNote("no public benchmark evidence", model) }); continue; }
+      const ranked = stages.eligibleRanked.find(entry => modelKey(entry.model) === key);
+      if (!ranked) {
+        out.set(key, { qualified: false, code: "capability_unmeasured", detail: withNote(`no measurement for any required capability of ${role} (${stages.required.join(", ")})`, model) });
+        continue;
+      }
+      const missing = stages.incomplete.get(key)?.missing ?? [];
+      const unmeasured = missing.length ? `; no measurement for: ${missing.join(", ")}` : "";
+      if (!stages.pool.some(entry => modelKey(entry.model) === key)) {
+        out.set(key, { qualified: false, code: "evidence_not_comparable", detail: withNote(`provisional evidence where comparable candidates of similar strength exist${unmeasured}`, model) });
+        continue;
+      }
+      const fit = roleFitScore(ranked);
+      out.set(key, { qualified: false, code: "below_role_floor",
+        detail: withNote(`role fit ${Number.isFinite(fit) ? Math.round(fit * 1000) / 1000 : "unknown"} is below the ${role} demand floor ${stages.floor}${unmeasured}`, model) });
+    }
+    return out;
+  });
 }
 
 /**

@@ -21,7 +21,7 @@ import { ROLE_REGISTRY, withRoleCatalog, isModelCompatibleWithRole, currentRegis
 // consumes. The analyst never picks the team; it only investigates.
 
 import {
-  buildAiTeam, buildEfficientTeam, cheapestQualifiedAlternative, ensureRegistry, modelIdentityKey, rankCandidatesByRequirements
+  buildAiTeam, buildEfficientTeam, cheapestQualifiedAlternative, ensureRegistry, modelIdentityKey, rankCandidatesByRequirements, roleGenerationExclusions
 } from "../intelligence/model-intelligence.js";
 
 import { TEAM_PROVIDERS, projectDemand as deriveProjectDemand, roleTier } from "../intelligence/role-demand.js";
@@ -326,12 +326,17 @@ export function computeBootstrapAnalystCatalog({
   const activeProviderScoredAll = manualSelectionScoredPool.filter((model) => (
     teamProviders.includes(model.adapterId) && !isAccessDenied(model)
   ));
-  // Lifecycle never excludes a candidate here: superseded is lineage
-  // information, and access (denied) is the only exclusion.
+  // The catalog keeps every accessible row, superseded ones included, as a manual choice (the catalog conserves historical models).
+  // Stage 02 S3: the recommendation is ordinary selection, so it applies the one generation policy: a superseded model (with proven
+  // access to its newer generation) is never starred or tagged unless justified_legacy holds; it carries `generation` with the reason.
   const activeProviderUnscored = unscoredModels.filter((model) => (
     teamProviders.includes(model.adapterId)
     && !isAccessDenied(model)
   ));
+  const analystGeneration = roleGenerationExclusions({ role: "Explorer", models: activeProviderScoredAll, inventory: [...activeProviderScoredAll, ...activeProviderUnscored],
+    registry, roleCapabilities: { Explorer: BOOTSTRAP_ANALYST_PROFILE.capabilities }, eligibility, providerCapacity: providerCapacity ?? {}, teamProviders,
+    successorAccessible: (model) => !isAccessUnverified(model) && (model.accessMode ?? "automatic") === "automatic" });
+  const analystSuperseded = (key) => analystGeneration.excluded.has(key);
 
   const roleCapabilities = { Explorer: BOOTSTRAP_ANALYST_PROFILE.capabilities };
   // ONE comparison for every route, verified or not: verification changes who
@@ -344,7 +349,8 @@ export function computeBootstrapAnalystCatalog({
   const evaluations = evaluateAnalystPool(
     [...activeProviderScoredAll, ...deniedActiveProviderScored], registry, new Set(activeProviderScoredAll.map(candidateKeyOf))
   );
-  const efficientTeam = buildEfficientTeam(activeProviderRecommended, eligibility, registry, { providerCapacity, roleCapabilities, teamProviders });
+  const efficientTeam = buildEfficientTeam(activeProviderRecommended, eligibility, registry, { providerCapacity, roleCapabilities, teamProviders,
+    ...(analystGeneration.excluded.size ? { generationInventory: [...activeProviderScoredAll, ...activeProviderUnscored] } : {}) });
   const efficient = efficientTeam.find((entry) => entry.role === "Explorer")?.primary ?? null;
   const efficientKey = efficient ? candidateKeyOf(efficient) : null;
 
@@ -382,8 +388,9 @@ export function computeBootstrapAnalystCatalog({
     // An unverified-access model is never starred or tagged, whatever the
     // caller's recommendation pool says. The "quality" tag/star is assigned
     // below, from the unified ranking (never the old Explorer/Pareto pick).
-    if (!unverified && key === efficientKey) recommendationTags.push("efficient");
+    if (!unverified && key === efficientKey && !analystSuperseded(key)) recommendationTags.push("efficient");
     const verdict = evaluations.get(key);
+    const supersession = analystGeneration.records.get(key);
     return {
       candidateKey: key, adapterId: model.adapterId, modelId: model.modelId,
       displayName: model.modelName ?? model.displayName ?? model.modelId,
@@ -404,7 +411,8 @@ export function computeBootstrapAnalystCatalog({
       // carry the same evidence, counted once.
       evidenceKey: model.slug ?? null,
       evaluation: verdict?.evaluation ?? noEvaluation(),
-      recommendationTags
+      recommendationTags,
+      ...(supersession ? { generation: { superseded: true, reason: supersession.reason, detail: supersession.detail } } : {})
     };
   });
   const unscoredEntries = activeProviderUnscored.map((model) => {
@@ -439,7 +447,7 @@ export function computeBootstrapAnalystCatalog({
   // The star: the first row of the ONE classification (same function the
   // picker curation uses) — a qualified, verified, available row, never a
   // per-provider pick and never a name/stack preference.
-  const { star } = classifyAnalystCatalog(models);
+  const { star } = classifyAnalystCatalog(models.filter((row) => !analystSuperseded(row.candidateKey)));
   if (star) star.recommendationTags = ["quality", ...star.recommendationTags.filter((tag) => tag !== "quality")];
   const recommendedModel = star;
   return { recommendedModel, models, exclusions };
@@ -475,8 +483,15 @@ export function qualifiedRolePool({ role, models, eligibility, registry, roleCap
   } catch { /* utility only breaks ties; a missing ranking leaves it at 0 */ }
   const compatible = model => withRoleCatalog(roleCatalog, () => isModelCompatibleWithRole(model, role, models));
   const withUtility = model => ({ ...model, utility: utilityByKey.get(modelIdentityKey(model)) ?? 0 });
-  const pool = qualified.filter(compatible).map(withUtility);
-  return { pool, note: null, all: pool };
+  // Stage 02 S3: the distribution pool applies the same generation exclusion as ordinary selection (a superseded model stays out unless
+  // justified_legacy holds for the role); the excluded rows are reported with their reason, never silently dropped.
+  const generation = roleGenerationExclusions({ role, models, registry, roleCapabilities, eligibility, ownedEvidenceStore, accountKey, roleCatalog,
+    successorAccessible: row => (row.accessMode ?? "automatic") === "automatic" });
+  const excludedKey = model => generation.excluded.has(`${model.adapterId}::${model.modelId}`);
+  const pool = qualified.filter(compatible).filter(model => !excludedKey(model)).map(withUtility);
+  const generationExcluded = qualified.filter(compatible).filter(excludedKey)
+    .map(model => ({ adapterId: model.adapterId, modelId: model.modelId, reason: "generation_superseded", detail: generation.records.get(`${model.adapterId}::${model.modelId}`)?.detail ?? null }));
+  return { pool, note: null, all: pool, ...(generationExcluded.length ? { generationExcluded } : {}) };
 
 }
 

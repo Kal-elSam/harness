@@ -25,7 +25,7 @@ import { resolveActiveHost, hostRouteInputs, hostAllowsProvider } from '../hosts
 // the cheapest executable, entitled alternative outside pressured providers.
 
 import { hasKnownHealthyQuota } from "../intelligence/model-cost.js";
-import { buildAiTeam, cheapestQualifiedAlternative } from "../intelligence/model-intelligence.js";
+import { buildAiTeam, cheapestQualifiedAlternative, roleGenerationExclusions, roleQualificationReasons } from "../intelligence/model-intelligence.js";
 
 import { selectDistributedModel } from "../intelligence/model-distribution.js";
 import { tierBandPool } from "../intelligence/price-tier.js";
@@ -400,14 +400,17 @@ function resolveBootstrapRoute({ assignedRoles, ...input }) {
   const hosted = hostRouteInputs({ ...input, priceCatalog: input.priceCatalog ?? input.models }, resolveActiveHost({ host: input.activeHost }));
   const eligibility = hosted.eligibility ?? {}, entitlement = input.modelEntitlement ?? {};
   const accessReason = model => accessExclusionReason(model, eligibility, entitlement) ?? true;
+  // Stage 02 S3: the provisional team applies the one generation policy (slice 10) over the same rows: a superseded candidate is excluded
+  // unless justified_legacy holds for the role, and is reported in `excluded` with gate `generation` and its reason.
+  const generationInventory = [...(input.priceCatalog ?? []), ...(hosted.models ?? [])];
   const built = buildDefaultTeamBootstrap({ models: hosted.models ?? [], eligibility, registry: input.registry ?? null, providerCapacity: input.providerCapacity,
-    teamProviders: input.teamProviders, roleCatalog: input.roleCatalog, routable: accessReason });
+    teamProviders: input.teamProviders, roleCatalog: input.roleCatalog, routable: accessReason, generationInventory });
   // `constrainProvider` (the --provider option) selects the role's seat from that provider's candidates; without one the route is unconstrained.
   const wanted = typeof input.constrainProvider === "string" && input.constrainProvider ? input.constrainProvider : null;
   let strategy = built.strategy;
   if (strategy && wanted && built.roles.includes(legacy.role) && strategy.projectTeam.find(row => row.role === legacy.role)?.model?.adapterId !== wanted) {
     const only = buildDefaultTeamBootstrap({ models: (hosted.models ?? []).filter(model => model.adapterId === wanted), eligibility, registry: input.registry ?? null,
-      providerCapacity: input.providerCapacity, teamProviders: input.teamProviders, roleCatalog: input.roleCatalog, routable: accessReason });
+      providerCapacity: input.providerCapacity, teamProviders: input.teamProviders, roleCatalog: input.roleCatalog, routable: accessReason, generationInventory });
     const swapped = only.team.find(seat => seat.role === legacy.role);
     if (swapped) strategy = { ...strategy, projectTeam: [...strategy.projectTeam.filter(row => row.role !== legacy.role), { role: legacy.role, model: swapped.model, assignmentSource: "bootstrap" }] };
   }
@@ -580,7 +583,23 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   };
   // A full model is skipped by every path below that asks bandAllowed (pool, fallback, manual, phase, replacement, quota reroute);
   // the price-band exclusions launch adapters read stay the capability facts alone.
-  const bandAllowed = candidate => bandAllowedBase(candidate) && !capped(candidate);
+  // Stage 02 S3: one generation policy for every routing path. A superseded model (published lifecycle first, catalog lineage second, with
+  // proven access to the newer generation now) is outside ordinary selection for this role unless the shared classification finds it
+  // justified_legacy here. Ordinary selection only: the user's manual pick, an explicitly assigned (override) seat and a locked
+  // acknowledged seat are the user's own choices and keep their model.
+  const generation = roleGenerationExclusions({ role, models: qualificationModels, inventory: catalog, registry, roleCapabilities, eligibility, providerCapacity,
+    ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, teamProviders, roleCatalog: { registry: currentRegistry() },
+    successorAccessible: row => isAutomatic(row) && (block => !block || block.temporary === true)(blockingEntitlement(row, modelEntitlement)) });
+  const manualKey = manualPick ? `${manualPick.adapterId}/${manualPick.model}` : null;
+  const seatChosenByUser = lockedSeat || entry.assignmentSource === 'override';
+  const generationRecord = candidate => {
+    if (!candidate || !generation.excluded.size) return null;
+    const key = `${candidate.adapterId}::${candidate.modelId}`;
+    if (!generation.excluded.has(key) || modelKey(candidate) === manualKey || (seatChosenByUser && isSeatModel(candidate))) return null;
+    return generation.records.get(key) ?? { detail: 'superseded; excluded from ordinary selection' };
+  };
+  const generationAllowed = candidate => !generationRecord(candidate);
+  const bandAllowed = candidate => bandAllowedBase(candidate) && !capped(candidate) && generationAllowed(candidate);
   trace.priceBandExclusions = [...new Map(catalog.filter(candidate => !bandAllowedBase(candidate))
     .map(candidate => [modelKey(candidate), { provider: candidate.adapterId, modelId: candidate.modelId }])).values()];
   const compatibilityReason = candidate => {
@@ -714,6 +733,8 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const rejectionCause = candidate => {
     const billing = catalogRowBillingGate(candidate);
     if (billing) return { reason: 'blocked by billing', code: BILLING_BLOCKED, detail: billing.message };
+    const superseded = generationRecord(candidate);
+    if (superseded) return { reason: 'superseded', code: 'generation_superseded', detail: superseded.detail };
     if (!isModelCompatibleWithRole(candidate, role, compatibilityCatalog) && !tierGrandfathered(candidate)) return { reason: 'outside band', code: 'outside_band' };
     if (!bandAllowedBase(candidate) || (independent && !independentAllowed(candidate)) || !qualified.has(modelKey(candidate))) {
       const code = builderProvider && candidate?.adapterId !== builderProvider ? 'provider_unity_veto'
@@ -760,12 +781,51 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const recordRejection = (candidate, reason, detail = null, code = null) => {
     trace.rejections.set(modelKey(candidate), { provider: candidate.adapterId, model: candidate.modelId, reason, ...(code ? { reasonCode: code } : {}), ...(detail ? { detail } : {}) });
   };
+  // Stage 02 S3: every refused candidate carries its own concrete reason. The provider's eligibility reason is a quota or availability
+  // fact and never explains a capability or independence refusal; each `unqualified` code states its own cause.
+  let qualificationReasons = null;
+  const qualificationReason = candidate => {
+    try {
+      qualificationReasons ??= roleQualificationReasons(qualificationModels, registry, { role, roleCapabilities, roleCatalog: { registry: currentRegistry() }, priceCatalog: catalog,
+        ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand });
+    } catch { qualificationReasons = new Map(); }
+    return qualificationReasons.get(`${candidate.adapterId}::${candidate.modelId}`)?.detail ?? `not qualified for ${role} by the role's capability evidence`;
+  };
+  const unqualifiedDetail = (candidate, code) => {
+    if (code === 'provider_unity_veto') return `All Builders must use ${builderProvider}; ${candidate.adapterId} is reserved for independent review.`;
+    if (code === 'independence_excluded') return `${candidate.adapterId} wrote for this task, so it cannot review it independently.`;
+    if (code === 'independence_veto') return `${role} needs a provider outside every Builder provider (${[...builderProviders].join(', ')}).`;
+    if (code === 'capability_unverified') return 'a validated local role probe is required for this AA-unmatched model.';
+    if (code === 'not_in_qualified_set') return qualificationReason(candidate);
+    if (code === 'not_automatic') return `${candidate.adapterId} is not executable by Kairo automatically (access mode ${candidate.accessMode ?? 'unknown'}).`;
+    return null;
+  };
   for (const candidate of alternatives) {
     const cause = rejectionCause(candidate);
-    if (cause) recordRejection(candidate, cause.reason, cause.detail ?? modelEntitlement[candidate.adapterId]?.[candidate.modelId]?.reason
+    if (cause) recordRejection(candidate, cause.reason, cause.detail ?? (cause.reason === 'unqualified' ? unqualifiedDetail(candidate, cause.code) : null)
+      ?? modelEntitlement[candidate.adapterId]?.[candidate.modelId]?.reason
       ?? (requiresEntitlementProof(candidate.adapterId) && !modelEntitlement[candidate.adapterId]?.[candidate.modelId] ? 'no access evidence' : eligibility[candidate.adapterId]?.reason), cause.code);
   }
   const allRoutable = () => alternatives.filter(candidate => !rejection(candidate));
+  // Stage 02 S3: a superseded approved seat is never selected while a newer generation of its family is accessible. It is a lasting
+  // loss of ordinary admissibility, so the existing rule for one applies: nothing is substituted, reapproval is required, and the best
+  // current candidate is a recommendation only. With no eligible current candidate the role waits and says why.
+  const seatSuperseded = generationRecord(model);
+  if (seatSuperseded && isSeatModel(model) && !manualModel) {
+    const usable = candidate => candidate && bandAllowed(candidate) && (!independent || independentAllowed(candidate)) && !rejection(candidate);
+    const recommended = [...new Map([...(pool ?? []), fallback, ...allRoutable()].filter(usable).map(candidate => [modelKey(candidate), candidate])).values()]
+      .sort((a, b) => (Number.isFinite(b.utility) ? b.utility : 0) - (Number.isFinite(a.utility) ? a.utility : 0))[0] ?? null;
+    const approvedName = approvedModel.displayName ?? approvedModel.modelId;
+    const waiting = [...trace.rejections.values()].filter(row => row.reasonCode !== 'generation_superseded')
+      .map(row => `${row.provider}/${row.model}: ${row.reason}${row.detail ? ` (${row.detail})` : ''}`);
+    return blocked(role, strategyFingerprint,
+      `${role} keeps no substitute: the approved ${approvedName} is ${seatSuperseded.detail}. Reapproval is required before another model can be used; nothing was substituted. `
+      + (recommended ? `Recommended alternative (not applied, not part of the approved team): ${recommended.displayName ?? recommended.modelId}.`
+        : `No current-generation candidate is eligible for ${role} now${waiting.length ? `: ${waiting.join('; ')}` : ''}.`),
+      { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null, reapprovalRequired: true, approvedModel: model,
+        blockedReason: 'generation_superseded', supersession: seatSuperseded.supersession ?? null,
+        ...(recommended ? { recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } } : {}) });
+  }
   // A requirement of independence applies (a Builder-provider veto or a task exclusion; a soft preference does not). When a qualified outside
   // candidate exists and is held back only by quota or a temporary entitlement limit, the review is unavailable now, which differs from absent.
   trace.independentUnavailable = () => {

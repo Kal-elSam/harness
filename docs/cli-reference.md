@@ -1531,6 +1531,32 @@ including on WAIT. Entitlement rejection can switch to an entitled alternative;
 it never authorizes the rejected model. WAIT means no compatible candidate can
 currently run; a known feasible reset is reported when available.
 
+Every `unqualified` refusal carries its own `detail` (`outside band` names its cause in the label); a provider's eligibility
+note (for example a quota message) never stands in for it. `provider_unity_veto` names the Builder
+provider, `independence_veto` the Builder providers the reviewer must avoid, `independence_excluded`
+the provider that wrote for the task, and `not_in_qualified_set`
+the role's own qualification result: owned-evidence competition (the models holding a validated,
+identity-confirmed pass of the role's probe), no public evidence, no measurement for the role's
+required capabilities, provisional evidence next to comparable candidates, or a role fit below the
+demand floor. Evidence counts per responsibility: only the role's own probe is read, and a pass whose
+served identity is unconfirmed (or a historical pass without identity) is named in the detail as
+pending, never as a qualification.
+
+**One generation policy on every routing path.** A superseded model (published lifecycle first,
+catalog lineage second) is outside ordinary selection for a role unless the shared classification
+finds it `justified_legacy` there (a demonstrated material advantage over every successor). A lineage
+supersession holds only while a newer generation of the same family is accessible now (automatic and
+not denied, temporary limits included). The project route rejects such a model with
+`reason: superseded`, `reasonCode: generation_superseded` and the successor in `detail`; the
+distribution pool (`qualifiedRolePool`) leaves it out and lists it in `generationExcluded`; the
+provisional bootstrap team reports it in `excluded` (gate `generation`); the Bootstrap Analyst
+catalog keeps it as a manual choice but never stars or tags it (`generation.superseded: true`). An
+approved seat that is superseded is never selected: the route is `WAIT_FOR_PROJECT_TEAM` with
+`blockedReason: generation_superseded`, `reapprovalRequired: true` and, when a current-generation
+candidate is eligible, a `recommendation` that is not applied; otherwise `why` lists why every
+current candidate is ineligible. The user's manual pick, an explicitly assigned (`override`) seat
+and an acknowledged locked seat are not ordinary selection and keep their model.
+
 **The approved model is kept while it stays admissible.** Admission always assesses the
 approved model of the role, even when the supplied pool does not list it, and keeps it
 (`assignmentSource` stays the approved one and `why` says "per the approved project team")

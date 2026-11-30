@@ -36,3 +36,12 @@ Changed expectations (old -> new, reason):
 - T2 quality and efficient: Quality Lead BLOCKED -> claude-opus-5-5 (`e88365d60` seated claude-haiku-5-5, `9a1b850a1` claude-opus-5-5); Technical Lead claude-fable-5-1 -> claude-opus-5-5 (`9a1b850a1`); Explorer codex gpt-6-luna -> claude-haiku-5-5 (`dae6db88c`); the team now equals C5.
 - D1 codexWeekly9 public rebuild: error reviewer_independence (Quality Lead) -> a suggested, ready team equal to C1 with the raised demand floor explanation (same commits as R1).
 - D1 codexHealthy public rebuild: Technical Lead and Quality Lead claude-fable-5-1 -> claude-opus-5-5 (`9a1b850a1`); the team is C5 with the codex gpt-6-luna Explorer, as in R2.
+
+## Re-recording for stage 02 Unit 3 (2026-11-30)
+
+Replayed on `integration/runtime-stage-02` with the Unit 3 changes (one generation and eligibility policy on every routing path,
+concrete refusal reasons). The frozen inputs (`inputs.json`) are unchanged and all 24 cases produce exactly the recorded outputs:
+there is no difference to attribute. Reason: the generation exclusion only removes a row that is superseded (published lifecycle,
+or catalog lineage `superseded` with an accessible newer generation), and no frozen model is: the nine models carry `lifecycle`
+`current`, except `claude-haiku-4-5-20251001`, which carries `unknown` and no lineage. The concrete refusal reasons are route
+output and do not reach `buildAiTeam`, `buildEfficientTeam`, `qualifiedRolePool` or the public rebuild compared here.

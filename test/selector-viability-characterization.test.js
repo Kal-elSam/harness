@@ -11,7 +11,8 @@ const defaultRoles = ['Builder', 'Technical Lead', 'Security Reviewer', 'Test Re
 const splitRoles = ['Backend Builder', 'Frontend Builder', ...defaultRoles.slice(1)];
 const balanceRoles = ['Explorer', 'Test Runner', 'Builder', 'Reviewer', 'Debugger (fix)', 'Architect'];
 // Re-recorded on base 0b88c312f (the inputs are unchanged); test/fixtures/selector-viability/README.md lists every changed
-// expectation with its old and new outcome and the commit that explains it.
+// expectation with its old and new outcome and the commit that explains it. Replayed for stage 02 Unit 3 (2026-11-30): no difference
+// (no frozen model is superseded; see the README section of that date).
 const common = [
   'Technical Lead|claude|claude-opus-5-5', 'Security Reviewer|claude|claude-fable-5-1',
   'Test Repro Runner|claude|claude-haiku-5-5', 'Quality Lead|claude|claude-opus-5-5',
