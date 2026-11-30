@@ -12,15 +12,26 @@ const owned = group => group?.hooks?.length === 1 && group.hooks[0].statusMessag
   && /[/\\]codex-guard-hook\.js['"]?$/.test(group.hooks[0].command ?? '');
 
 // Merge with pacing before applying: both registrations share one hooks.json snapshot.
-export function planCodexGuard(context, remove = false) {
+// The pacing plan and the guard registration are separate (Runtime Convergence S3): a pacing or route sync never
+// activates the guard incidentally. Without `activate`, an already registered guard is kept in its position and only
+// repointed to this runtime; an absent guard stays absent. `activate: true` is the explicit, separate registration.
+// The guard's authorization policy (guardToolCall and the core team guard) is unchanged.
+export function planCodexGuard(context, remove = false, { activate = false } = {}) {
   const plan = planCodexPacing(context, remove);
   const document = JSON.parse(plan.next || '{}');
   const groups = document.hooks?.PreToolUse ?? [];
   if (!Array.isArray(groups)) throw new Error('Codex hooks.json PreToolUse must be an array.');
-  const others = groups.filter(group => !owned(group));
   const packageRoot = context.packageRoot ?? fileURLToPath(new URL('../../../', import.meta.url));
   const handler = { type: 'command', command: `${quote(process.execPath)} ${quote(join(packageRoot, 'src/global/hosts/codex-guard-hook.js'))}`, timeout: 10, statusMessage: marker };
-  const nextGroups = remove ? others : [...others, { hooks: [handler] }];
+  const others = groups.filter(group => !owned(group));
+  const registered = others.length !== groups.length;
+  let nextGroups;
+  if (remove) nextGroups = others;
+  else if (registered) {
+    // Keep the first owned entry in place (repointed), drop duplicates.
+    let kept = false;
+    nextGroups = groups.flatMap(group => !owned(group) ? [group] : kept ? [] : (kept = true, [{ hooks: [handler] }]));
+  } else nextGroups = activate ? [...others, { hooks: [handler] }] : groups;
   if (JSON.stringify(groups) === JSON.stringify(nextGroups)) return plan;
   document.hooks ??= {};
   if (!nextGroups.length) delete document.hooks.PreToolUse;

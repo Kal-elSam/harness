@@ -485,6 +485,14 @@ session orchestrator. Prints `{ "allow": true|false, "reason": "..." }`;
 exit 0 allows, exit 1 denies, including malformed input. No policy, provider,
 filesystem state, or service initialization is needed.
 
+Codex registration: the prompt pacing hook (`UserPromptSubmit`) and this guard
+(`PreToolUse`) are planned separately in `~/.codex/hooks.json`. `kairo setup`,
+`kairo sync` and `kairo update` keep pacing current but never add the guard; a
+guard that is already registered stays in place and is only repointed to the
+current runtime, without duplicates. Registering the guard is a separate,
+explicit activation. Uninstall removes only Kairo-owned entries; other
+`PreToolUse` and third-party hooks are preserved.
+
 Registry permissions govern writes: Builder `scoped-write`, Documenter
 `docs-only` (`docs/` and root README/CHANGELOG/CONTRIBUTING/LICENSE files),
 Test Repro Runner `scratch-only` (`/tmp/`, `/private/tmp/`, `/dev/null`).
