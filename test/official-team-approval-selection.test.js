@@ -405,7 +405,13 @@ test('T15: the service route of governed delegation answers OFFICIAL_TEAM_BLOCKE
   const service = await projectService(home, project, { officialTeam });
   const before = await service.routeProjectExecution('Builder', project);
   assert.equal(before.decision, 'ROUTED', JSON.stringify(before));
-  assert.equal(before.model.modelId, 'gpt-a');
+  // Stage 02 S2 (one quota view for the service route and team route): the live snapshot gives codex a percent but no windows, so the
+  // seeded trusted codex observation (5h 43%, weekly 88%) replaces it, while the seeded Claude rows carry no registered source and leave
+  // the snapshot's 50% as it was. Per-task distribution then shares by remaining quota and picks claude-haiku-1-1 (deficit 0.538 against
+  // 0.462). Before S2 the service route ignored the trusted observation, both providers read 50% and the approved gpt-a stayed.
+  assert.equal(before.model.modelId, 'claude-haiku-1-1');
+  assert.equal(before.assignmentSource, 'distribution');
+  assert.match(before.why, /codex\/gpt-a: Admitted: 5h 43% covers/);
   await team(home, world(), { teamAction: 'use', useTarget: 'default', global: true });
   const unapproved = await service.routeProjectExecution('Builder', project);
   assert.equal(unapproved.decision, 'OFFICIAL_TEAM_BLOCKED', JSON.stringify(unapproved));
@@ -423,6 +429,23 @@ test('T15: the service route of governed delegation answers OFFICIAL_TEAM_BLOCKE
   // Returning to the project team routes it again, unchanged.
   await team(home, world(), { teamAction: 'use', useTarget: 'project', global: true });
   assert.deepEqual(await service.routeProjectExecution('Builder', project), before);
+});
+
+test('S2 previous behavior: the service route keeps a live snapshot that has windows; an older trusted observation never replaces it', async (t) => {
+  const home = await seeded(t);
+  const project = join(home, 'project');
+  await mkdir(project);
+  const service = await projectService(home, project);
+  const windows = (percent) => ({ quotaRemainingPercent: percent, quotaWindows: [
+    { kind: '5h', remainingPercent: percent, resetsAtIso: new Date(NOW + 2 * 3_600_000).toISOString() },
+    { kind: 'weekly', remainingPercent: percent, resetsAtIso: new Date(NOW + 3 * 86_400_000).toISOString() }] });
+  const snapshot = await service.snapshot();
+  service.snapshot = async () => ({ modelIntelligence: { ...snapshot.modelIntelligence, providerCapacity: { codex: windows(50), claude: windows(50) } } });
+  const route = await service.routeProjectExecution('Builder', project);
+  assert.equal(route.decision, 'ROUTED', JSON.stringify(route));
+  // The seeded trusted codex observation (43%) is older than the live snapshot (read now) and the snapshot has windows: it stands at 50%.
+  assert.match(route.why, /codex\/gpt-a: Admitted: 5h 50% covers/);
+  assert.doesNotMatch(route.why, /43%/);
 });
 
 test('T15: an unreadable selection fails closed; an unknown target is a usage error', async (t) => {

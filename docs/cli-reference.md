@@ -1512,6 +1512,10 @@ windows for a provider, or a trusted observation is newer than the cache, the
 trusted windows take its place; a trusted denial or 0% makes the provider
 exhausted until that window resets. An unknown view leaves the cached capacity
 unchanged. The history rows keep feeding the cost estimate and pacing as before.
+The conversation service route (governed delegation, `routeProjectExecution`) reads
+the same view: its live snapshot counts as read at routing time, so a trusted
+observation replaces a provider's live capacity only where that snapshot has no
+usable windows.
 
 Before waiting, routing tries every qualified, entitled, executable alternative
 across configured Claude/Codex providers within the role's capability band.

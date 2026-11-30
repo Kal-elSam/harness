@@ -3189,7 +3189,9 @@ export function createConversationService(deps = {}) {
           const records = await listRuns(homeDir);
           const launches = await readRoutingLaunchLedger(homeDir, projectRoot);
           const at = now();
-          const admission = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), at, { ...deps, projectRoot, providerCapacity });
+          // S2: the same quota view as readTeamRoute. The live snapshot was read at `at`, so a trusted observation replaces its capacity
+          // only where the snapshot has no usable windows (unknown), exactly the rule the cached route applies to its snapshot time.
+          const admission = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), at, { ...deps, projectRoot, providerCapacity, capacityGeneratedAt: at });
           // Quota-aware S26: Builders take the cheapest qualified model unless pacing projects unused quota.
           if (withRoleCatalog(roleCatalog, () => currentRegistry()[role]?.builder === true)) {
             const builder = builderQuotaPool(banded.all, pool, providersWithUnusedQuota(admission.providerCapacity ?? providerCapacity, admission.samples, at));
