@@ -709,7 +709,14 @@ the Claude catalog snapshot or the stored Anthropic published pages; files only,
 no fetch or spawn): the route never names a level the model does not list, and a
 base level the model does not list moves to the nearest listed level at or above
 it. A model with no declared list keeps the static fallback `low`, `medium`,
-`high`. Providers without effort support (and unrouted decisions) carry no effort. Generated Claude
+`high`. Providers without effort support (and unrouted decisions) carry no effort.
+With a known active host (`--host`, `KAIRO_HOST` or a session marker) the route
+also names `host` and `transport`: `kind` (`native_agent`, `provider_bridge` or
+`external_adapter`), `mechanism`, `authority`, `reason` and `declined` (native
+mechanisms skipped because they cannot enforce the routed model); `transport` is
+null when nothing is routed. `hostExcluded` lists the request's providers the host
+cannot launch, each with its reason. From Codex CLI, Claude and Codex workers run
+through `kairo team exec`; see docs/host-adaptive-delegation.md. Generated Claude
 agents hardcode no model or effort; they follow this route, and the host default
 model applies only when no route exists. Role IDs are case-sensitive. `--cwd PATH` defaults to the
 current directory; `--json` emits machine-readable output. No model is launched.
