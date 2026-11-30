@@ -502,7 +502,7 @@ test('admit takes capacity from the quota windows it is given, never from usage 
   assert.match(decision.reason, /unknown; refresh quota inputs/);
   const source = await read(new URL('../src/global/intelligence/task-admission.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /readUsageSamples|latestObservedWindows/);
-  // Thresholds are unchanged: the tier defaults stay 10, 30 and 40.
+  // Stage 02 Unit 2: the 10/30/40 tier defaults are gone; without history the amount is unknown, never a constant.
   const tiers = ['Explorer', 'Builder', 'Architect'].map(role => estimateTaskCost({ role }).defaultCost.fiveHourPercent);
-  assert.deepEqual(tiers, [10, 30, 40]);
+  assert.deepEqual(tiers, [null, null, null]);
 });

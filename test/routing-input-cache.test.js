@@ -63,7 +63,8 @@ test('the snapshot says quota unknown while trusted observations exist: the admi
   const route = await f.route();
   assert.equal(route.decision, 'ROUTED');
   assert.equal(route.model.modelId, 'x1');
-  assert.match(route.admission.reason, /Admitted: 5h 90% covers/);
+  // Stage 02 Unit 2: no task-cost history, so the observed windows admit by availability (no constant percentage is charged).
+  assert.match(route.admission.reason, /Admitted by availability: no task-cost history \(unknown amount\); 5h 90% and weekly 80% are available/);
 });
 
 test('previous behavior: a snapshot newer than the observations stands, and untrusted rows never decide availability', async t => {
@@ -73,7 +74,7 @@ test('previous behavior: a snapshot newer than the observations stands, and untr
   await f.writeCache({ codex: windows(90, 80, at) }, at);
   const route = await f.route();
   assert.equal(route.decision, 'ROUTED');
-  assert.match(route.admission.reason, /Admitted: 5h 90% covers/, 'the newer snapshot decides, not the older observation');
+  assert.match(route.admission.reason, /Admitted by availability: no task-cost history \(unknown amount\); 5h 90%/, 'the newer snapshot decides, not the older observation');
 
   // Legacy rows (no source) keep feeding history but prove nothing: a snapshot that says unknown stays unknown.
   const g = await fixture(t);

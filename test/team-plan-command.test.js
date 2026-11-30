@@ -24,9 +24,10 @@ async function waitingFixture(t, now, reset) {
   const windows = (remainingPercent, resetsAt) => [{ kind: '5h', remainingPercent, resetsAt }, { kind: 'weekly', remainingPercent: 80, resetsAt: now + 5 * 86400000 }];
   await f.cache({ generatedAt: now, roles: { Builder: { pool: [claude] } }, models: [codex, claude],
     eligibility: { codex: { ok: false, cause: 'quota_exhausted', reason: '5h quota exhausted', limit: { resetsAt: new Date(reset).toISOString() } }, claude: { ok: true } },
-    providerCapacity: { codex: { quotaRemainingPercent: 0, quotaWindows: windows(0, reset) }, claude: { quotaRemainingPercent: 25, quotaWindows: windows(25, now + 4 * 3600000) } } });
+    // Stage 02 Unit 2: without task-cost history Claude is admitted by availability, so it waits only with no Claude quota left.
+    providerCapacity: { codex: { quotaRemainingPercent: 0, quotaWindows: windows(0, reset) }, claude: { quotaRemainingPercent: 0, quotaWindows: windows(0, now + 4 * 3600000) } } });
   const readUsageSamples = async (_home, provider) => provider === 'claude'
-    ? [{ provider: 'claude', window: '5h', timestamp: now - 1000, remainingPercent: 25, resetsAt: now + 4 * 3600000 }] : [];
+    ? [{ provider: 'claude', window: '5h', timestamp: now - 1000, remainingPercent: 0, resetsAt: now + 4 * 3600000 }] : [];
   return { f, deps: { now: () => now, readUsageSamples } };
 }
 

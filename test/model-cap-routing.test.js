@@ -381,6 +381,22 @@ test('team route with --task-id: the third role of a task on one model is routed
   assert.equal((await route('Documenter')).decision, 'ROUTED');
 });
 
+// Observed per-task history (stage 02 Unit 2): three isolated runs of each [role, points] in earlier window instances, with the weekly
+// window recorded at the same readings (an observed weekly/5h ratio of 100). The estimate is the provider-tier median, never a constant.
+const historyOf = (provider, runs) => {
+  const ledger = [], samples = [];
+  runs.forEach(([role, points], r) => {
+    for (let i = 0; i < 3; i++) {
+      const start = NOW - (30 - r * 4 - i) * 3600000, reset = start + 3600000, weeklyReset = NOW + 86400000;
+      ledger.push({ adapterId: provider, modelId: 'history', role, at: start, endAt: start + 60000, status: 'completed' });
+      for (const [timestamp, remainingPercent] of [[start - 1000, 100], [start + 61000, 100 - points]]) {
+        samples.push({ provider, window: '5h', timestamp, remainingPercent, resetsAt: reset },
+          { provider, window: 'weekly', timestamp, remainingPercent: remainingPercent === 100 ? 100 : 100 - points, resetsAt: weeklyReset + r * 1000 + i });
+      }
+    }
+  });
+  return { ledger, samples };
+};
 const quotaWindows = (fiveHour, weekly, at = NOW) => ({ quotaWindows: [
   { kind: '5h', remainingPercent: fiveHour, resetsAtIso: new Date(at + 3600000).toISOString() },
   { kind: 'weekly', remainingPercent: weekly, resetsAtIso: new Date(at + 86400000).toISOString() }
@@ -394,7 +410,8 @@ test('task quota blocks a second role on the same provider even without historic
   assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(route.model, null);
   assert.equal(route.admission.decision, 'wait');
-  assert.match(route.why, /5h 35% left cannot cover 40% task cost/);
+  // Stage 02 Unit 2: without history both roles are unknown amounts, and only one unknown-amount reservation may be open per provider.
+  assert.match(route.why, /another launch with an unknown task cost is already open on alpha; at most one unknown-amount reservation per provider/);
 });
 
 test('task quota does not charge roles from another provider', () => {
@@ -409,7 +426,8 @@ test('task quota counts a canonical role only once per provider across model ret
     { role: 'Builder', adapterId: 'alpha', modelId: 'a1' },
     { role: 'Refactorer', adapterId: 'alpha', modelId: 'a2' }
   ];
-  const route = routeOf('Documenter', { pool: [a2], assigned, extra: { providerCapacity } });
+  // Observed history (stage 02 Unit 2): Builder-tier runs cost 30, Documenter-tier runs 10. Counted once, 30 + 10 = 40 fits in 40.
+  const route = routeOf('Documenter', { pool: [a2], assigned, extra: { providerCapacity, ...historyOf('alpha', [['Builder', 30], ['Documenter', 10]]) } });
   assert.equal(route.model?.modelId, 'a2');
   assert.match(route.admission.reason, /5h 40% covers 40%/);
 });
@@ -417,9 +435,12 @@ test('task quota counts a canonical role only once per provider across model ret
 test('task quota can reroute to an eligible provider with enough weekly quota', () => {
   const providerCapacity = { alpha: quotaWindows(90, 35), beta: quotaWindows(90, 35) };
   const assigned = [{ role: 'Builder', adapterId: 'alpha', modelId: 'a1' }];
-  const route = routeOf('Documenter', { pool: [a2, b1], assigned, extra: { providerCapacity } });
+  // Observed history with an observed weekly/5h ratio (stage 02 Unit 2): Builder 30 and Documenter 10, so alpha needs 40 weekly points.
+  const history = historyOf('alpha', [['Builder', 30], ['Documenter', 10]]);
+  const beta = historyOf('beta', [['Documenter', 10]]);
+  const route = routeOf('Documenter', { pool: [a2, b1], assigned, extra: { providerCapacity, ledger: [...history.ledger, ...beta.ledger], samples: [...history.samples, ...beta.samples] } });
   assert.equal(route.model?.modelId, 'b1');
-  assert.match(route.why, /weekly 35% left cannot cover 40% task cost/);
+  assert.match(route.why, /weekly 35% left cannot cover 40% task cost \(estimate: provider-tier, 3 samples\)/);
 });
 
 test('an occupancy-only scoring request does not activate aggregate task quota', () => {

@@ -65,7 +65,15 @@ test('a recommendation is never presented as part of the approved team', () => {
 
 test('a seat that admission cannot fund NOW keeps the designed quota reroute, labelled as a replacement and never as the approved team', () => {
   // Pinned elsewhere (admission quota reroute): a temporary quota shortfall is not a loss of admissibility, so no reapproval.
-  const args = base({ providerCapacity: { claude: { quotaRemainingPercent: 2, quotaWindows: windows(2) }, codex: { quotaRemainingPercent: 60, quotaWindows: windows(60) } } });
+  // Observed Claude Builder history (stage 02 Unit 2): three isolated runs costing 30 points, so 2% cannot fund the seat now.
+  const ledger = [], samples = [...base().samples];
+  for (let i = 0; i < 3; i++) {
+    const start = NOW - (10 - i) * 3600000, reset = start + 3600000;
+    ledger.push({ adapterId: 'claude', modelId: 'claude-sonnet-1-5', role: 'Builder', at: start, endAt: start + 60000, status: 'completed' });
+    samples.push({ provider: 'claude', window: '5h', timestamp: start - 1000, remainingPercent: 90, resetsAt: reset },
+      { provider: 'claude', window: '5h', timestamp: start + 61000, remainingPercent: 60, resetsAt: reset });
+  }
+  const args = base({ ledger, samples, providerCapacity: { claude: { quotaRemainingPercent: 2, quotaWindows: windows(2) }, codex: { quotaRemainingPercent: 60, quotaWindows: windows(60) } } });
   const route = resolveProjectRoute(args);
   assert.equal(route.decision, 'ROUTED');
   assert.equal(route.assignmentSource, 'admission');

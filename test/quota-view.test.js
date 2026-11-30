@@ -54,15 +54,18 @@ test('a trusted denial or a trusted 0% is exhausted', () => {
 test('the per-task estimate is reported apart from availability, with its basis', () => {
   const view = quotaViewFromRows({ provider: 'codex', rows: [trusted('5h', 70), trusted('weekly', 16)], now: NOW });
   const estimate = taskEstimate(view, { role: 'Reviewer' });
-  assert.equal(estimate.basis, 'default-tier');
+  // Stage 02 Unit 2: without history the amount is unknown (no 40% default), and the estimate names its level.
+  assert.equal(estimate.basis, 'unknown-amount');
+  assert.equal(estimate.fiveHourPercent, null);
   assert.equal(estimate.withoutHistory, true);
   assert.equal(estimate.observations, 0);
+  assert.deepEqual(estimate.provenance, { kind: 'estimate', level: 'none', samples: 0, tier: 'demanding' });
   assert.equal(view.availability, 'available', 'computing an estimate does not change availability');
 });
 
 test('reserved quota is read from live grants, read only, and nothing is created when no authority ledger exists', async t => {
   const dir = await home(t);
-  assert.deepEqual(await readReservedQuota(dir, 'codex', { now: NOW }), { state: 'none', fiveHourPercent: 0, weeklyPercent: 0, grants: 0 });
+  assert.deepEqual(await readReservedQuota(dir, 'codex', { now: NOW }), { state: 'none', fiveHourPercent: 0, weeklyPercent: 0, grants: 0, unknownAmountGrants: 0 });
   assert.equal(existsSync(join(accountLedgerPath(dir), '..')), false, 'no authority directory is created');
   assert.equal(existsSync(authorityKeyPath(dir)), false, 'no authority key is created');
 
@@ -74,10 +77,13 @@ test('reserved quota is read from live grants, read only, and nothing is created
   const reserved = await readReservedQuota(dir, 'codex', { now: NOW + MIN });
   assert.equal(reserved.state, 'held');
   assert.equal(reserved.grants, 1);
-  assert.equal(reserved.fiveHourPercent, grant.reservation.fiveHourPercent);
+  // No history: an unknown-amount reservation, counted apart and holding no points (stage 02 Unit 2).
+  assert.equal(grant.reservation.amount, 'unknown');
+  assert.equal(reserved.fiveHourPercent, 0);
+  assert.equal(reserved.unknownAmountGrants, 1);
   assert.equal(await readFile(accountLedgerPath(dir), 'utf8'), before, 'reading the reservation writes nothing');
   assert.equal(existsSync(`${accountLedgerPath(dir)}.lock`), false);
-  assert.deepEqual(await readReservedQuota(dir, 'claude', { now: NOW + MIN }), { state: 'none', grants: 0, fiveHourPercent: 0, weeklyPercent: 0 });
+  assert.deepEqual(await readReservedQuota(dir, 'claude', { now: NOW + MIN }), { state: 'none', grants: 0, fiveHourPercent: 0, weeklyPercent: 0, unknownAmountGrants: 0 });
 
   const view = await readQuotaView(dir, 'codex', { now: () => NOW + MIN, includeReserved: true });
   assert.equal(view.availability, 'available');

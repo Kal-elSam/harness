@@ -411,7 +411,8 @@ test('T15: the service route of governed delegation answers OFFICIAL_TEAM_BLOCKE
   // 0.462). Before S2 the service route ignored the trusted observation, both providers read 50% and the approved gpt-a stayed.
   assert.equal(before.model.modelId, 'claude-haiku-1-1');
   assert.equal(before.assignmentSource, 'distribution');
-  assert.match(before.why, /codex\/gpt-a: Admitted: 5h 43% covers/);
+  // Stage 02 Unit 2: no task-cost history, so the trusted observation admits by availability (no constant percentage is charged).
+  assert.match(before.why, /codex\/gpt-a: Admitted by availability: no task-cost history \(unknown amount\); 5h 43% and weekly 88% are available/);
   await team(home, world(), { teamAction: 'use', useTarget: 'default', global: true });
   const unapproved = await service.routeProjectExecution('Builder', project);
   assert.equal(unapproved.decision, 'OFFICIAL_TEAM_BLOCKED', JSON.stringify(unapproved));
@@ -444,7 +445,7 @@ test('S2 previous behavior: the service route keeps a live snapshot that has win
   const route = await service.routeProjectExecution('Builder', project);
   assert.equal(route.decision, 'ROUTED', JSON.stringify(route));
   // The seeded trusted codex observation (43%) is older than the live snapshot (read now) and the snapshot has windows: it stands at 50%.
-  assert.match(route.why, /codex\/gpt-a: Admitted: 5h 50% covers/);
+  assert.match(route.why, /codex\/gpt-a: Admitted by availability: no task-cost history \(unknown amount\); 5h 50% and weekly 50% are available/);
   assert.doesNotMatch(route.why, /43%/);
 });
 

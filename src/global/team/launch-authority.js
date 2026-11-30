@@ -20,10 +20,17 @@
 //   3. Refresh the trusted quota observation before settle where possible; the post-settle hold below only bounds the residual gap.
 //
 // Per-window holds (F1). A reservation reserves the five-hour part (fiveHourPercent) and the weekly part (fiveHourPercent/100 times the
-// weekly conversion, exactly as admit() converts it). Each part stops at ITS OWN window reset, so work still running after the five-hour
+// OBSERVED weekly conversion, exactly as admit() converts it; without an observed ratio the weekly part is zero and the weekly window is
+// checked for availability only, stage 02 Unit 2). Each part stops at ITS OWN window reset, so work still running after the five-hour
 // reset keeps holding the weekly budget. admit() takes one fiveHourPercent per reservation, so the holds are expressed by subtracting the
 // held points from the trusted windows' remainingPercent and calling admit with NO reservedCosts (see admitAgainstHolds). With one window
 // that is arithmetically identical to admit's own reservedCosts handling (a differential test pins it); thresholds stay admit's.
+//
+// Unknown amount (stage 02 Unit 2, owner decision of 2026-11-30). Without task-cost history at any estimate level the grant records an
+// unknown-amount reservation (amount 'unknown', fiveHourPercent null, costBasis 'unknown-amount'): it is admitted by trusted availability
+// only and holds no points, so it is capped instead: at most one open unknown-amount reservation per provider; a second one is refused
+// with unknown_amount_open until the first settles (see openUnknownAmount). An estimated reservation records its provenance
+// (estimate.level and estimate.samples) and is never observed consumption.
 //
 // Active holds never drop because of an observation (F2/F3). An observation taken after consume proves nothing about spend that has not
 // happened yet, and a five-hour observation says nothing about the weekly charge. A consumed (or orphaned) grant holds its full parts until
@@ -47,9 +54,10 @@ import { link, mkdir, open, readFile, realpath, rename, stat, unlink } from 'nod
 import { dirname, join, resolve } from 'node:path';
 import { harnessHomePaths } from '../paths.js';
 import { projectKeyForPath } from '../next/project-key.js';
-import { admit, estimateTaskCost } from '../intelligence/task-admission.js';
+import { admit, estimateTaskCost, isUnknownAmount, sameTierRoles } from '../intelligence/task-admission.js';
 import { latestObservedWindows, readUsageSamples } from '../observability/usage-samples.js';
 import { accountLedgerPath, readLaunchLedger, withLedgerTransaction } from './launch-ledger.js';
+import { roleIdsOnRead } from '../intelligence/role-registry.js';
 import { validExecutionId } from './task-identity.js';
 
 export { accountLedgerPath };
@@ -146,10 +154,14 @@ function verifyRow(row, key) {
 
 const isClosed = entry => Boolean(entry.settle || entry.release || entry.revoke);
 
+/** An unknown-amount reservation (no task-cost history at any estimate level): it records no points, only that its amount is unknown. */
+const unknownAmountReservation = r => r?.amount === 'unknown' && r.fiveHourPercent === null;
+
 function validGrant(row) {
   const r = row.reservation;
   return text(row.grantId) && Number.isFinite(row.issuedAt) && Number.isFinite(row.expiresAt) && row.expiresAt > row.issuedAt && r && typeof r === 'object'
-    && text(r.provider) && text(r.budgetKey) && Number.isFinite(r.fiveHourPercent) && Number.isFinite(r.fiveHourResetsAt) && Number.isFinite(r.weeklyResetsAt);
+    && text(r.provider) && text(r.budgetKey) && (Number.isFinite(r.fiveHourPercent) || unknownAmountReservation(r))
+    && Number.isFinite(r.fiveHourResetsAt) && Number.isFinite(r.weeklyResetsAt);
 }
 
 function foldRows(rows, key) {
@@ -193,8 +205,9 @@ function deriveState(entry, at) {
 // the other one). Reservations of other providers never overlap. Conservative on purpose: it can only refuse more, never over-commit.
 const budgetsOverlap = (a, b, provider) => a === b || a === provider || b === provider;
 
-/** The weekly points a reservation holds: the same conversion admit() applies (an unknown conversion charges the burst points 1:1). */
-const weeklyPoints = r => round(r.fiveHourPercent / 100 * (Number.isFinite(r.weeklyPercentPerBurst) && r.weeklyPercentPerBurst > 0 ? r.weeklyPercentPerBurst : 100));
+/** The weekly points a reservation holds: the same conversion admit() applies. Only an OBSERVED weekly/5h ratio converts; without one the
+ * reservation holds no weekly points (the weekly window is then checked for availability only, never charged the five-hour points 1:1). */
+const weeklyPoints = r => Number.isFinite(r.weeklyPercentPerBurst) && r.weeklyPercentPerBurst > 0 ? round(r.fiveHourPercent / 100 * r.weeklyPercentPerBurst) : 0;
 
 const WINDOW_PARTS = [['five', 'fiveHour', 'fiveHourResetsAt'], ['weekly', 'weekly', 'weeklyResetsAt']];
 
@@ -232,6 +245,8 @@ function computeHolds({ grants, provider, budgetKey, at, windows = {}, settleLag
     const r = entry.grant.reservation, state = deriveState(entry, at);
     const alive = { five: at < r.fiveHourResetsAt, weekly: at < r.weeklyResetsAt };
     let five = 0, weekly = 0;
+    // An unknown amount holds no points: it is capped instead (one open per provider, see openUnknownAmount).
+    if (unknownAmountReservation(r)) continue;
     if (state === 'issued' || state === 'consumed' || state === 'orphaned') {
       five = alive.five ? r.fiveHourPercent : 0;
       weekly = alive.weekly ? weeklyPoints(r) : 0;
@@ -244,6 +259,23 @@ function computeHolds({ grants, provider, budgetKey, at, windows = {}, settleLag
     if (five > 0 || weekly > 0) holds.push({ grantId: entry.grant.grantId, five, weekly });
   }
   return holds;
+}
+
+/**
+ * The open unknown-amount grants of `provider` at `at` (owner decision, 2026-11-30: one unknown reservation per provider at a time). An
+ * unknown-amount grant is open while it is issued, consumed or orphaned, and after settle until a trusted five-hour observation taken at
+ * least settleLagMs after the settle can show its spend, or maxPostSettleHoldMs passes. Released, revoked and expired grants are closed.
+ */
+function openUnknownAmount({ grants, provider, at, five, settleLagMs, maxPostSettleHoldMs, excludeGrantId }) {
+  return [...grants.values()].filter(entry => {
+    const r = entry.grant.reservation;
+    if (entry.grant.grantId === excludeGrantId || r.provider !== provider || !unknownAmountReservation(r)) return false;
+    const state = deriveState(entry, at);
+    if (state === 'issued' || state === 'consumed' || state === 'orphaned') return true;
+    if (state !== 'settled') return false;
+    const settledAt = entry.settle.settledAt;
+    return at < settledAt + maxPostSettleHoldMs && !(Number.isFinite(five?.observedAt) && five.observedAt >= settledAt + settleLagMs);
+  });
 }
 
 const totalHeld = holds => ({ five: round(holds.reduce((sum, hold) => sum + hold.five, 0)), weekly: round(holds.reduce((sum, hold) => sum + hold.weekly, 0)) });
@@ -409,18 +441,35 @@ const violation = (ctx, code, grantId, extra = {}) => ctx.row('violation', { cod
 // Operations.
 
 /**
- * The cost is derived HERE and only here (F6): estimateTaskCost over the real project-ledger history of the role plus the provider's
- * samples, falling back to the default-tier cost (10, 30, 40) when there is no history. Callers cannot supply it.
+ * The cost is derived HERE and only here (F6): estimateTaskCost over the real project-ledger history of the role's tier plus the
+ * provider's samples, in proximity order for the bound model (same model and tier, same family and tier, provider and tier). Without
+ * history at any level the amount is unknown (no default percentage): the grant records an unknown-amount reservation. Callers cannot
+ * supply it.
  */
 async function derivedCost(homeDir, bound, at, history, seams) {
   if (seams?.estimate) return seams.estimate;
   const samples = await readUsageSamples(homeDir, bound.provider, { now: () => at });
-  const { byProvider, defaultCost } = estimateTaskCost({ role: bound.role, ledger: history, samples });
+  const { byProvider, defaultCost } = estimateTaskCost({ role: bound.role, model: bound.model, ledger: history, samples });
   return byProvider[bound.provider] ?? defaultCost;
 }
 
+/** The project launch rows of every role of the bound role's tier (the estimate's levels all hold the tier). The ledger reads legacy role
+ * names under their canonical id, so each canonical id is read once (reading a legacy alias again would duplicate its rows). */
 async function projectHistory(homeDir, bound) {
-  try { return await readLaunchLedger(homeDir, bound.workspace, bound.role); } catch { return []; }
+  const rows = [];
+  for (const role of new Set(sameTierRoles(bound.role).map(role => roleIdsOnRead(role)[0] ?? role))) {
+    try { rows.push(...await readLaunchLedger(homeDir, bound.workspace, role)); } catch { /* an unreadable ledger is no history */ }
+  }
+  return rows;
+}
+
+/** What a reservation records about its amount: an estimate with its provenance, or an unknown amount. Never observed consumption. */
+function reservationAmount(cost) {
+  const provenance = cost?.provenance ?? null;
+  const estimate = { level: provenance?.level ?? null, samples: Number.isInteger(provenance?.samples) ? provenance.samples : 0 };
+  if (isUnknownAmount(cost)) return { amount: 'unknown', fiveHourPercent: null, weeklyPercentPerBurst: null, costBasis: 'unknown-amount', estimate: { ...estimate, level: 'none' } };
+  return { amount: 'estimated', fiveHourPercent: cost.fiveHourPercent,
+    weeklyPercentPerBurst: Number.isFinite(cost.weeklyPercentPerBurst) ? cost.weeklyPercentPerBurst : null, costBasis: 'estimate', estimate };
 }
 
 /**
@@ -453,16 +502,21 @@ export async function issueGrant({ homeDir, binding, now, ttlMs = DEFAULT_GRANT_
     const windows = await trustedWindows(homeDir, bound.provider, at);
     if (windows.refusal) return refuse(windows.refusal.code, windows.refusal.message, windows.refusal);
     const cost = await derivedCost(homeDir, bound, at, history, internalTestSeams);
+    if (isUnknownAmount(cost)) {
+      const open = openUnknownAmount({ grants: ctx.grants, provider: bound.provider, at, five: windows.five, settleLagMs, maxPostSettleHoldMs });
+      if (open.length) {
+        return refuse('unknown_amount_open', `Another launch with an unknown task cost is already open on ${bound.provider} (grant ${open[0].grant.grantId}); at most one unknown-amount reservation per provider, wait until it settles.`,
+          { waitUntil: null, openGrantId: open[0].grant.grantId });
+      }
+    }
     const held = totalHeld(computeHolds({ grants: ctx.grants, provider: bound.provider, budgetKey: windows.budget.budgetKey, at,
       windows: { five: windows.five, weekly: windows.weekly }, settleLagMs, maxPostSettleHoldMs }));
     const decision = admitAgainstHolds({ candidate: { adapterId: bound.provider }, cost, quotaWindows: windows.quotaWindows, held, now: at });
     if (!decision.admitted) return refuse('admit_rejected', decision.reason, { waitUntil: decision.waitUntil ?? null, reason: decision.reason });
     const grant = ctx.seal(ctx.row('grant', {
       grantId: randomUUID(), issuedAt: at, expiresAt: at + ttlMs, ...bound, ...(requestId !== undefined ? { requestId } : {}),
-      reservation: { provider: bound.provider, budgetKey: windows.budget.budgetKey, budgetScope: windows.budget.scope,
-        fiveHourPercent: cost.fiveHourPercent, weeklyPercentPerBurst: Number.isFinite(cost.weeklyPercentPerBurst) ? cost.weeklyPercentPerBurst : null,
-        fiveHourResetsAt: windows.five.resetsAt, weeklyResetsAt: windows.weekly.resetsAt, observedAt: windows.five.observedAt,
-        costBasis: cost.withoutHistory === false ? 'history' : 'default-tier', observations: Number.isInteger(cost.observations) ? cost.observations : 0 },
+      reservation: { provider: bound.provider, budgetKey: windows.budget.budgetKey, budgetScope: windows.budget.scope, ...reservationAmount(cost),
+        fiveHourResetsAt: windows.five.resetsAt, weeklyResetsAt: windows.weekly.resetsAt, observedAt: windows.five.observedAt },
       evidence: { fiveHour: evidenceOf(windows.five), weekly: evidenceOf(windows.weekly) },
     }));
     return { append: [grant], result: { value: summary(grant) } };
@@ -501,7 +555,7 @@ export async function consumeGrant({ homeDir, grantId, request, now, executionId
     if (windows.budget.budgetKey !== r.budgetKey) return { append: [violation(ctx, 'account_changed', grantId)], ...refuse('account_changed', 'The trusted quota now belongs to a different budget than the one this grant reserved.') };
     const held = totalHeld(computeHolds({ grants: ctx.grants, provider: r.provider, budgetKey: r.budgetKey, at,
       windows: { five: windows.five, weekly: windows.weekly }, settleLagMs, maxPostSettleHoldMs, excludeGrantId: grantId }));
-    const decision = admitAgainstHolds({ candidate: { adapterId: r.provider }, cost: { fiveHourPercent: r.fiveHourPercent, weeklyPercentPerBurst: r.weeklyPercentPerBurst },
+    const decision = admitAgainstHolds({ candidate: { adapterId: r.provider }, cost: { fiveHourPercent: r.fiveHourPercent, weeklyPercentPerBurst: r.weeklyPercentPerBurst, amount: r.amount ?? 'estimated' },
       quotaWindows: windows.quotaWindows, held, now: at });
     if (!decision.admitted) return refuse('admit_rejected', decision.reason, { waitUntil: decision.waitUntil ?? null, reason: decision.reason });
     const consume = ctx.seal(ctx.row('consume', { grantId, grantMac: entry.grant.mac, executionId: id, consumedAt: at, activeUntil: at + maxRunMs,
@@ -674,7 +728,10 @@ export async function readAuthorityState({ homeDir, now, settleLagMs = DEFAULT_S
       const r = entry.grant.reservation, id = `${r.provider}|${r.budgetKey}`;
       if (!holdsFor.has(id)) holdsFor.set(id, computeHolds({ grants: ctx.grants, provider: r.provider, budgetKey: r.budgetKey, at, windows: observed.get(r.provider), settleLagMs, maxPostSettleHoldMs }));
       const held = holdsFor.get(id).find(hold => hold.grantId === entry.grant.grantId);
+      const unknownOpen = unknownAmountReservation(r) && openUnknownAmount({ grants: new Map([[entry.grant.grantId, entry]]), provider: r.provider, at,
+        five: observed.get(r.provider)?.five, settleLagMs, maxPostSettleHoldMs }).length > 0;
       return { grantId: entry.grant.grantId, state: deriveState(entry, at), holds: Boolean(held), held: { fiveHourPercent: held?.five ?? 0, weeklyPercent: held?.weekly ?? 0 },
+        amount: unknownAmountReservation(r) ? 'unknown' : 'estimated', unknownAmountOpen: unknownOpen,
         ...Object.fromEntries([...BINDING_FIELDS, 'workspaceKey', 'issuedAt', 'expiresAt', 'reservation', 'requestId'].map(field => [field, entry.grant[field]])),
         executionId: entry.consume?.executionId ?? null, consumedAt: entry.consume?.consumedAt ?? null, activeUntil: entry.consume?.activeUntil ?? null,
         releaseReason: entry.release?.reason ?? null, revokeReason: entry.revoke?.reason ?? null, settle: entry.settle ?? null, baseline: entry.consume?.baseline ?? null };

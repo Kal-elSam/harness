@@ -4,7 +4,8 @@
 //               stale observation). Unknown is never reported as available and never as exhausted;
 //   reserved    the holds of live launch grants on the provider (launch authority), read only and only on request;
 //   consumption the observed consumption: the used share of each trusted window, plus the history rows the per-task estimate reads;
-//   estimate    the per-task estimate (estimateTaskCost) for one role, with its basis.
+//   estimate    the per-task estimate (estimateTaskCost) for one role and model, with its provenance (level and sample count). It is an
+//               estimate from observed deltas, never observed consumption; without history its amount is unknown (no default percentage).
 // The availability decision reads trusted observations only. The history rows keep feeding consumption deltas and pacing exactly as
 // before (estimateTaskCost keeps its own attributable-source filter).
 import { existsSync } from 'node:fs';
@@ -35,11 +36,12 @@ export function quotaViewFromRows({ provider, rows = [], now, reserved = null })
   };
 }
 
-/** The per-task estimate for `role`, kept apart from availability: basis 'history' (observed consumption deltas) or the estimator's default. */
-export function taskEstimate(view, { role, ledger = [] }) {
-  const { byProvider, defaultCost } = estimateTaskCost({ role, ledger, samples: view.consumption.history });
+/** The per-task estimate for `role` (and `model` when known), kept apart from availability: basis 'estimate' with its provenance, or
+ * 'unknown-amount' when no level has history. */
+export function taskEstimate(view, { role, model = null, ledger = [] }) {
+  const { byProvider, defaultCost } = estimateTaskCost({ role, model, ledger, samples: view.consumption.history });
   const cost = byProvider[view.provider] ?? defaultCost;
-  return { ...cost, basis: cost.withoutHistory === false ? 'history' : 'default-tier' };
+  return { ...cost, basis: cost.amount === 'unknown' ? 'unknown-amount' : 'estimate' };
 }
 
 /**
@@ -47,13 +49,15 @@ export function taskEstimate(view, { role, ledger = [] }) {
  * directory is created) when the authority ledger does not exist. A read failure is reported as unknown, never as zero.
  */
 export async function readReservedQuota(homeDir, provider, { now = Date.now } = {}) {
-  if (!existsSync(accountLedgerPath(homeDir))) return { state: 'none', fiveHourPercent: 0, weeklyPercent: 0, grants: 0 };
+  if (!existsSync(accountLedgerPath(homeDir))) return { state: 'none', fiveHourPercent: 0, weeklyPercent: 0, grants: 0, unknownAmountGrants: 0 };
   try {
     const state = await readAuthorityState({ homeDir, now });
-    const held = state.grants.filter(grant => grant.reservation?.provider === provider && grant.holds);
+    // An open unknown-amount reservation is reserved too, with no points: it is counted apart, never as zero spend.
+    const held = state.grants.filter(grant => grant.reservation?.provider === provider && (grant.holds || grant.unknownAmountOpen));
     return { state: held.length ? 'held' : 'none', grants: held.length,
       fiveHourPercent: held.reduce((sum, grant) => sum + grant.held.fiveHourPercent, 0),
-      weeklyPercent: held.reduce((sum, grant) => sum + grant.held.weeklyPercent, 0) };
+      weeklyPercent: held.reduce((sum, grant) => sum + grant.held.weeklyPercent, 0),
+      unknownAmountGrants: held.filter(grant => grant.unknownAmountOpen).length };
   } catch (error) {
     return { state: 'unknown', reason: error.code ?? error.message };
   }

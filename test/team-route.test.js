@@ -240,9 +240,13 @@ test('other-role recorded launches prevent same-role cost attribution', async t 
   assert.equal(result.status, 0, result.stderr);
   const route = JSON.parse(result.stdout);
   assert.equal(route.provider, 'claude');
-  assert.equal(route.admission.candidates[0].cost.fiveHourPercent, 30);
-  assert.equal(route.admission.candidates[0].cost.withoutHistory, true);
-  assert.match(route.why, /5h.*18.*30/);
+  // The overlapping Explorer launches prevent attribution: no history, so the amount is unknown (stage 02 Unit 2: no 30% default), the
+  // estimate names level 'none', and the codex candidate is judged by trusted availability only.
+  const codex = route.admission.candidates.find(row => row.provider === 'codex');
+  assert.equal(codex.cost.fiveHourPercent, null);
+  assert.equal(codex.cost.withoutHistory, true);
+  assert.deepEqual(codex.cost.provenance, { kind: 'estimate', level: 'none', samples: 0, tier: 'standard' });
+  assert.match(route.why, /codex\/gpt-a: Admitted by availability: no task-cost history \(unknown amount\); 5h 18% and weekly 90% are available\./);
   assert.deepEqual(await tree(f.home), before);
 });
 // S3: frontier status comes from AA intelligence evidence (cutoff 54.5), never from price; levels below mirror the frozen reference pool.

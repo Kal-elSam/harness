@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, readFile, writeFile, stat, symlink, realpath, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, readFile, writeFile, appendFile, stat, symlink, realpath, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -57,8 +57,35 @@ const weeklyTotal = async (home, now, budgetKey = 'codex') =>
   (await readAuthorityState({ homeDir: home, now })).grants.filter(g => g.reservation.budgetKey === budgetKey)
     .reduce((sum, g) => sum + g.held.weeklyPercent, 0);
 const settled = results => ({ ok: results.filter(r => r.status === 'fulfilled'), refused: results.filter(r => r.status === 'rejected') });
-async function fixture(t, observed = {}) {
+/**
+ * Real task-cost history (stage 02 Unit 2): three isolated launches of `model` as `role` in project `ws`, each with a clean before/after
+ * five-hour pair `points` apart in an earlier window instance, written through the real launch ledger and the sample store. The authority
+ * then estimates `points` at the model-tier level. With `weeklyRatio` (default 100) the same readings carry the weekly window, so the
+ * observed weekly/5h ratio is `weeklyRatio` weekly points per full five-hour window; `weeklyRatio: null` records no weekly readings (no
+ * observed ratio). The rows are attributable and carry no observedAt, so they never prove availability.
+ */
+// The registered, attributable probe sources; rows without observedAt never prove availability.
+const HISTORY_SOURCE = { codex: 'codex-app-server', claude: 'claude-usage' };
+async function seedHistory(home, ws, { provider = 'codex', model = 'gpt-test', role = 'Builder', points = 30, at = NOW, weeklyRatio = 100 } = {}) {
+  const rows = [];
+  let weekly = 100;
+  for (const start of [at - 12 * HOUR, at - 9 * HOUR, at - 6 * HOUR]) {
+    for (const [offset, remaining] of [[-MIN, 100], [MIN, 100 - points]]) {
+      rows.push({ provider, window: '5h', remainingPercent: remaining, resetsAt: start + 2 * HOUR, timestamp: start + offset, source: HISTORY_SOURCE[provider] });
+      if (weeklyRatio) {
+        if (offset > 0) weekly -= points * weeklyRatio / 100;
+        rows.push({ provider, window: 'weekly', remainingPercent: Math.max(0, weekly), resetsAt: at + 50 * HOUR, timestamp: start + offset, source: HISTORY_SOURCE[provider] });
+      }
+    }
+    await appendLaunchRecord(home, ws, { role, agent: 'kairo-history', adapterId: provider, modelId: model }, { now: () => start });
+  }
+  const path = usageSamplesPath(home, provider);
+  await mkdir(join(path, '..'), { recursive: true });
+  await appendFile(path, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+}
+async function fixture(t, observed = {}, { history = true } = {}) {
   const home = await homeFor(t), ws = await tmp(t, 'kairo-authority-ws-');
+  if (history) await seedHistory(home, ws);
   await observe(home, 'codex', observed);
   return { home, ws };
 }
@@ -138,18 +165,17 @@ test('16 appendLedgerRecord output is byte-identical to the pre-change base (lau
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Test 17: thresholds untouched.
 
-test('17 thresholds: the 10, 30, 40 defaults still come from estimateTaskCost and are what a grant reserves', async t => {
-  const { fiveHourPercent: light } = estimateTaskCost({ role: 'Explorer' }).defaultCost;
-  const { fiveHourPercent: standard } = estimateTaskCost({ role: 'Builder' }).defaultCost;
-  const { fiveHourPercent: demanding } = estimateTaskCost({ role: 'Architect' }).defaultCost;
-  assert.deepEqual([light, standard, demanding], [10, 30, 40]);
+test('17 thresholds (stage 02 Unit 2): no constant remains; a grant reserves the observed-history estimate of its role tier', async t => {
+  for (const role of ['Explorer', 'Builder', 'Architect']) assert.equal(estimateTaskCost({ role }).defaultCost.fiveHourPercent, null, role);
   const { home, ws } = await fixture(t);
+  await seedHistory(home, ws, { role: 'Explorer', points: 10, at: NOW - HOUR });
+  await seedHistory(home, ws, { role: 'Architect', points: 40, at: NOW - 2 * HOUR });
   const reserved = {};
   for (const role of ['Explorer', 'Builder', 'Architect']) {
     const grant = await issueGrant({ homeDir: home, binding: bind(ws, { role, taskId: `task-${role}` }), now: NOW });
-    reserved[role] = grant.reservation.fiveHourPercent;
+    reserved[role] = [grant.reservation.fiveHourPercent, grant.reservation.costBasis, grant.reservation.estimate.level, grant.reservation.estimate.samples];
   }
-  assert.deepEqual(reserved, { Explorer: 10, Builder: 30, Architect: 40 });
+  assert.deepEqual(reserved, { Explorer: [10, 'estimate', 'model-tier', 3], Builder: [30, 'estimate', 'model-tier', 3], Architect: [40, 'estimate', 'model-tier', 3] });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -172,7 +198,9 @@ test('D2/D3 a grant is ONE sealed row that carries its reservation, binding, wor
   assert.equal(row.workspaceKey, projectKeyForPath(ws));
   assert.deepEqual({ provider: row.reservation.provider, budgetKey: row.reservation.budgetKey, fiveHourPercent: row.reservation.fiveHourPercent,
     weeklyPercentPerBurst: row.reservation.weeklyPercentPerBurst, fiveHourResetsAt: row.reservation.fiveHourResetsAt, observedAt: row.reservation.observedAt },
-  { provider: 'codex', budgetKey: 'codex', fiveHourPercent: 30, weeklyPercentPerBurst: null, fiveHourResetsAt: FIVE_RESET, observedAt: NOW });
+  { provider: 'codex', budgetKey: 'codex', fiveHourPercent: 30, weeklyPercentPerBurst: 100, fiveHourResetsAt: FIVE_RESET, observedAt: NOW });
+  // Stage 02 Unit 2: the cost is an estimate from the seeded history, with its provenance; the weekly ratio is the observed one.
+  assert.deepEqual([row.reservation.amount, row.reservation.costBasis, row.reservation.estimate], ['estimated', 'estimate', { level: 'model-tier', samples: 3 }]);
   assert.equal(row.evidence.fiveHour.source, 'codex-app-server');
   assert.match(row.mac, /^[0-9a-f]{64}$/);
   assert.doesNotMatch(JSON.stringify(row), /secret|token|password/i);
@@ -205,6 +233,8 @@ test('D4 an incomplete binding is refused with the missing fields, before any qu
 
 test('1 two projects compete for one budget (Promise.all): exactly the grants that fit are issued, the rest refused', async t => {
   const home = await homeFor(t), projectA = await tmp(t, 'kairo-authority-a-'), projectB = await tmp(t, 'kairo-authority-b-');
+  await seedHistory(home, projectA);
+  await seedHistory(home, projectB);
   await observe(home, 'codex');
   const attempts = Array.from({ length: 8 }, (_, i) => issueGrant({ homeDir: home, binding: bind(i % 2 ? projectA : projectB, { taskId: `task-${i}` }), now: NOW }));
   const { ok, refused } = settled(await Promise.allSettled(attempts));
@@ -219,6 +249,8 @@ test('1 two projects compete for one budget (Promise.all): exactly the grants th
 
 test('1b a reservation belongs to the account budget, not the project: project B sees what project A reserved', async t => {
   const home = await homeFor(t), a = await tmp(t, 'kairo-authority-a-'), b = await tmp(t, 'kairo-authority-b-');
+  await seedHistory(home, a);
+  await seedHistory(home, b);
   await observe(home, 'codex', { five: 40 });
   await issueGrant({ homeDir: home, binding: bind(a), now: NOW });
   await assert.rejects(issueGrant({ homeDir: home, binding: bind(b, { taskId: 'task-b' }), now: NOW }), { code: 'admit_rejected' });
@@ -226,6 +258,7 @@ test('1b a reservation belongs to the account budget, not the project: project B
 
 test('2 many grants of one project issued concurrently: exactly the grants that fit, total reserved within the budget', async t => {
   const { home, ws } = await fixture(t);
+  await seedHistory(home, ws, { role: 'Explorer', points: 10, at: NOW - HOUR });
   const results = await Promise.allSettled(Array.from({ length: 15 }, (_, i) =>
     issueGrant({ homeDir: home, binding: bind(ws, { role: 'Explorer', taskId: `task-${i}` }), now: NOW })));
   const { ok, refused } = settled(results);
@@ -298,6 +331,7 @@ test('4 grant and reservation are one row: a failed write leaves no valid partia
   assert.deepEqual(await ledgerRows(home2), []);
   // (c) fsync failed AND the rollback failed: the row may survive, but nobody holds its id, so it only costs budget until it expires.
   const home3 = await homeFor(t);
+  await seedHistory(home3, ws);
   await observe(home3, 'codex');
   await assert.rejects(issueGrant({ homeDir: home3, binding: bind(ws), now: NOW, ledgerDeps: { fsOps: { open: failingOpen({ syncFails: true, rollbackFails: true }) } } }), /fsync failed/);
   assert.equal(await reservedTotal(home3, NOW), 30);
@@ -610,6 +644,8 @@ test('11d F2/F3 a clean bracketed delta shrinks the five-hour hold of its own gr
 
 test('12 provider isolation: codex reservations never reduce the claude budget and vice versa', async t => {
   const home = await homeFor(t), ws = await tmp(t, 'kairo-authority-ws-');
+  await seedHistory(home, ws);
+  await seedHistory(home, ws, { provider: 'claude', model: 'opus-test' });
   await observe(home, 'codex');
   await observe(home, 'claude');
   const codex = await Promise.allSettled([1, 2, 3, 4].map(i => issueGrant({ homeDir: home, binding: bind(ws, { taskId: `c-${i}` }), now: NOW })));
@@ -622,6 +658,7 @@ test('12 provider isolation: codex reservations never reduce the claude budget a
 
 test('12b two verified accounts have separate budgets: reservations of account one never reduce account two', async t => {
   const home = await homeFor(t), ws = await tmp(t, 'kairo-authority-ws-');
+  await seedHistory(home, ws);
   await observe(home, 'codex', { account: 'account-one' });
   const first = await issueGrant({ homeDir: home, binding: bind(ws), now: NOW, ttlMs: 4 * HOUR });
   assert.match(first.reservation.budgetKey, /^codex:/);
@@ -643,6 +680,7 @@ test('12b two verified accounts have separate budgets: reservations of account o
 
 test('12c the provider-shared key overlaps every account key of that provider (conservative)', async t => {
   const home = await homeFor(t), ws = await tmp(t, 'kairo-authority-ws-');
+  await seedHistory(home, ws);
   await observe(home, 'codex'); // unknown account: budgetKey "codex"
   for (let i = 0; i < 3; i++) await issueGrant({ homeDir: home, binding: bind(ws, { taskId: `shared-${i}` }), now: NOW, ttlMs: 4 * HOUR });
   await observe(home, 'codex', { at: NOW + 31 * MIN, account: 'account-one' });
@@ -654,6 +692,7 @@ test('12c the provider-shared key overlaps every account key of that provider (c
 
 test('13 a workspace without Git: issue and consume work, the key is stable, another directory cannot consume', async t => {
   const home = await homeFor(t), plain = await tmp(t, 'kairo-authority-plain-'), other = await tmp(t, 'kairo-authority-other-');
+  await seedHistory(home, plain);
   await observe(home, 'codex');
   const one = await issueGrant({ homeDir: home, binding: bind(plain), now: NOW });
   const two = await issueGrant({ homeDir: home, binding: bind(plain, { taskId: 'task-2' }), now: NOW });
@@ -881,7 +920,8 @@ test('F1 differential: held points subtracted from the windows decide exactly li
       const viaReserved = admit({ candidate: { adapterId: 'codex' }, cost: own, capacity: { quotaWindows: windows(five, weekly) }, now,
         reservedCosts: [{ fiveHourPercent: reserved, weeklyPercentPerBurst: reservedConv }] });
       const viaHeld = admitAgainstHolds({ candidate: { adapterId: 'codex' }, cost: own, quotaWindows: windows(five, weekly), now,
-        held: { five: reserved, weekly: reserved / 100 * (reservedConv ?? 100) } });
+        // Stage 02 Unit 2: a reservation without an observed weekly/5h ratio holds no weekly points (no 1:1 charge).
+        held: { five: reserved, weekly: reserved / 100 * (reservedConv ?? 0) } });
       assert.equal(viaHeld.admitted, viaReserved.admitted, JSON.stringify({ five, weekly, cost, conv, reserved, reservedConv }));
       compared++;
     }
@@ -1035,7 +1075,7 @@ test('F6 the cost is derived inside the authority: a caller-supplied estimate is
   const f = await fixture(t);
   const g = await issueGrant({ homeDir: f.home, binding: bind(f.ws), now: NOW, estimate: { fiveHourPercent: 1, weeklyPercentPerBurst: 1 } });
   assert.equal(g.reservation.fiveHourPercent, 30);
-  assert.equal(g.reservation.costBasis, 'default-tier');
+  assert.equal(g.reservation.costBasis, 'estimate');
   // The only way in is the clearly named test seam.
   const seam = await issueGrant({ homeDir: f.home, binding: bind(f.ws, { taskId: 'seam' }), now: NOW, internalTestSeams: { estimate: { fiveHourPercent: 5, weeklyPercentPerBurst: null } } });
   assert.equal(seam.reservation.fiveHourPercent, 5);
@@ -1054,11 +1094,13 @@ test('F6 the cost comes from the REAL project history and samples when there are
   await observe(home, 'codex');
   const g = await issueGrant({ homeDir: home, binding: bind(ws), now: NOW });
   assert.equal(g.reservation.fiveHourPercent, 10, 'median of three 10-point runs');
-  assert.equal(g.reservation.costBasis, 'history');
-  assert.equal(g.reservation.observations, 3);
-  // Another role has no history of its own and keeps the tier default.
+  assert.equal(g.reservation.costBasis, 'estimate');
+  assert.equal(g.reservation.amount, 'estimated');
+  assert.deepEqual(g.reservation.estimate, { level: 'model-tier', samples: 3 });
+  // Another tier has no history of its own: an unknown amount, never a default percentage (stage 02 Unit 2).
   const other = await issueGrant({ homeDir: home, binding: bind(ws, { role: 'Architect', taskId: 'other' }), now: NOW });
-  assert.equal(other.reservation.fiveHourPercent, 40);
+  assert.equal(other.reservation.fiveHourPercent, null);
+  assert.equal(other.reservation.amount, 'unknown');
 });
 
 test('F7 consume refuses account_changed (with a violation) instead of migrating to another budget', async t => {
@@ -1161,4 +1203,96 @@ test('F13 an unresolvable workspace fails closed on issue and on consume, with n
   // An over-long request field is compared as it is and mismatches.
   await assert.rejects(consumeGrant({ homeDir: f.home, grantId: g.grantId, request: bind(f.ws, { role: 'Builder'.padEnd(500, '!') }), now: NOW + MIN }), error => error.code === 'binding_mismatch' && error.fields.includes('role'));
   assert.ok((await consumeGrant({ homeDir: f.home, grantId: g.grantId, request: bind(`${f.ws}/./`), now: NOW + MIN })).executionId, 'a different spelling of the same real directory is the same workspace');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Stage 02 Unit 2 (odd/tasks/runtime-stage-02.md S2, owner decision of 2026-11-30): estimate provenance and unknown-amount reservations.
+
+test('U2 rule 1: the grant records the estimate level and sample count; a newer model of the family uses the family history', async t => {
+  const home = await homeFor(t), ws = await tmp(t, 'kairo-authority-ws-');
+  await seedHistory(home, ws, { model: 'gpt-6-astra', points: 12 });
+  await observe(home, 'codex');
+  const family = await issueGrant({ homeDir: home, binding: bind(ws, { model: 'gpt-6.2-astra' }), now: NOW });
+  assert.equal(family.reservation.fiveHourPercent, 12);
+  assert.deepEqual(family.reservation.estimate, { level: 'family-tier', samples: 3 });
+  assert.equal(family.reservation.costBasis, 'estimate');
+  assert.doesNotMatch(JSON.stringify(family.reservation), /observed consumption|"history"|default-tier/);
+  // Another family of the same provider: the provider and tier level, labelled as such.
+  const provider = await issueGrant({ homeDir: home, binding: bind(ws, { model: 'gpt-6-luna', taskId: 'luna' }), now: NOW });
+  assert.deepEqual([provider.reservation.fiveHourPercent, provider.reservation.estimate], [12, { level: 'provider-tier', samples: 3 }]);
+});
+
+test('U2 rule 3: an unknown-amount grant records "unknown", holds no points and is capped at one open per provider', async t => {
+  const { home, ws } = await fixture(t, {}, { history: false });
+  await observe(home, 'claude');
+  const first = await issueGrant({ homeDir: home, binding: bind(ws, { taskId: 'u-1' }), now: NOW });
+  assert.deepEqual({ amount: first.reservation.amount, fiveHourPercent: first.reservation.fiveHourPercent, costBasis: first.reservation.costBasis, estimate: first.reservation.estimate },
+    { amount: 'unknown', fiveHourPercent: null, costBasis: 'unknown-amount', estimate: { level: 'none', samples: 0 } });
+  const [state] = (await readAuthorityState({ homeDir: home, now: NOW })).grants;
+  assert.deepEqual([state.amount, state.unknownAmountOpen, state.held], ['unknown', true, { fiveHourPercent: 0, weeklyPercent: 0 }]);
+  const second = issueGrant({ homeDir: home, binding: bind(ws, { taskId: 'u-2' }), now: NOW });
+  await assert.rejects(second, error => error.code === 'unknown_amount_open' && error.openGrantId === first.grantId && error.waitUntil === null
+    && /Another launch with an unknown task cost is already open on codex .*at most one unknown-amount reservation per provider, wait until it settles\./.test(error.message));
+  assert.equal((await ledgerRows(home)).filter(row => row.source === 'grant').length, 1, 'a refused unknown-amount issue writes nothing');
+  // Another provider has its own cap.
+  const claude = await issueGrant({ homeDir: home, binding: bind(ws, { provider: 'claude', model: 'opus-test', taskId: 'u-claude' }), now: NOW });
+  assert.equal(claude.reservation.amount, 'unknown');
+  // Consume, settle, then a trusted observation taken after the settle lag shows the spend: the cap is free again.
+  await consumeGrant({ homeDir: home, grantId: first.grantId, request: bind(ws, { taskId: 'u-1' }), now: NOW + MIN });
+  await settleGrant({ homeDir: home, grantId: first.grantId, outcome: { status: 'completed' }, now: NOW + 10 * MIN });
+  await assert.rejects(issueGrant({ homeDir: home, binding: bind(ws, { taskId: 'u-3' }), now: NOW + 10 * MIN }), { code: 'unknown_amount_open' });
+  await observe(home, 'codex', { at: NOW + 12 * MIN, five: 80 });
+  const third = await issueGrant({ homeDir: home, binding: bind(ws, { taskId: 'u-3' }), now: NOW + 12 * MIN });
+  assert.equal(third.reservation.amount, 'unknown');
+  // A revoked unknown-amount grant frees the cap at once.
+  await assert.rejects(issueGrant({ homeDir: home, binding: bind(ws, { taskId: 'u-4' }), now: NOW + 13 * MIN }), { code: 'unknown_amount_open' });
+  await revokeGrant({ homeDir: home, grantId: third.grantId, now: NOW + 13 * MIN });
+  assert.equal((await issueGrant({ homeDir: home, binding: bind(ws, { taskId: 'u-4' }), now: NOW + 13 * MIN })).reservation.amount, 'unknown');
+});
+
+test('U2 rule 3: concurrent unknown-amount issues on one provider (Promise.all): exactly one is granted, the rest wait with the reason', async t => {
+  const { home, ws } = await fixture(t, {}, { history: false });
+  const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => issueGrant({ homeDir: home, binding: bind(ws, { taskId: `c-${i}` }), now: NOW })));
+  const { ok, refused } = settled(results);
+  assert.equal(ok.length, 1);
+  assert.equal(refused.length, 5);
+  assert.ok(refused.every(r => r.reason.code === 'unknown_amount_open'));
+  assert.equal((await ledgerRows(home)).filter(row => row.source === 'grant').length, 1);
+});
+
+test('U2 rule 2: an unknown amount is admitted by trusted availability only; unknown or empty quota refuses it', async t => {
+  const home = await homeFor(t), ws = await tmp(t, 'kairo-authority-ws-');
+  await assert.rejects(issueGrant({ homeDir: home, binding: bind(ws), now: NOW }), { code: 'quota_unknown' });
+  await observe(home, 'codex', { five: 0 });
+  await assert.rejects(issueGrant({ homeDir: home, binding: bind(ws), now: NOW }), error => error.code === 'admit_rejected' && /5h 0% left: no quota available/.test(error.message));
+  // A new five-hour window instance with 16% left (remaining only falls inside one instance, so it is a new instance).
+  await observe(home, 'codex', { at: NOW + MIN, five: 16, weekly: 16, fiveResetsAt: NOW + 3 * HOUR });
+  const granted = await issueGrant({ homeDir: home, binding: bind(ws, { role: 'Reviewer' }), now: NOW + MIN });
+  assert.equal(granted.reservation.amount, 'unknown');
+});
+
+test('U2 rule 4: without an observed weekly/5h ratio a grant holds no weekly points; the weekly window is checked for availability only', async t => {
+  const home = await homeFor(t), ws = await tmp(t, 'kairo-authority-ws-');
+  await seedHistory(home, ws, { weeklyRatio: null });
+  await observe(home, 'codex', { weekly: 16 });
+  // Before stage 02 the 30 five-hour points were charged 1:1 to the weekly window: "weekly 16% left cannot cover 30% task cost".
+  const grant = await issueGrant({ homeDir: home, binding: bind(ws), now: NOW });
+  assert.equal(grant.reservation.fiveHourPercent, 30);
+  assert.equal(grant.reservation.weeklyPercentPerBurst, null);
+  assert.equal(await weeklyTotal(home, NOW), 0);
+  assert.equal(await reservedTotal(home, NOW), 30);
+  await consumeGrant({ homeDir: home, grantId: grant.grantId, request: bind(ws), now: NOW + MIN });
+  // An empty weekly window still refuses (availability), with the reason.
+  const empty = await homeFor(t), ws2 = await tmp(t, 'kairo-authority-ws-');
+  await seedHistory(empty, ws2, { weeklyRatio: null });
+  await observe(empty, 'codex', { weekly: 0 });
+  await assert.rejects(issueGrant({ homeDir: empty, binding: bind(ws2), now: NOW }),
+    error => error.code === 'admit_rejected' && /no weekly quota available \(no observed weekly\/5h ratio, availability only\)/.test(error.message));
+  // With an observed ratio (25 weekly points per full five-hour window) the weekly part is the converted points: 30 x 25 / 100 = 7.5.
+  const ratio = await homeFor(t), ws3 = await tmp(t, 'kairo-authority-ws-');
+  await seedHistory(ratio, ws3, { weeklyRatio: 25 });
+  await observe(ratio, 'codex', { weekly: 16 });
+  const converted = await issueGrant({ homeDir: ratio, binding: bind(ws3), now: NOW });
+  assert.equal(converted.reservation.weeklyPercentPerBurst, 25);
+  assert.equal(await weeklyTotal(ratio, NOW), 7.5);
 });

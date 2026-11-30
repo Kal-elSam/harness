@@ -152,14 +152,26 @@ const admissionCapacity = (resetDelay = 900000) => Object.fromEntries(['codex', 
     { kind: 'weekly', remainingPercent: 90, resetsAt: NOW + 86400000 }]
 }]));
 const admissionSamples = [{ provider: 'codex', window: '5h', timestamp: NOW - 1000, remainingPercent: 18, resetsAt: NOW + 900000 }];
+// Observed Codex Builder history (stage 02 Unit 2): three isolated runs costing `points` each in earlier window instances, so the
+// per-task estimate comes from observed deltas (provider-tier level, 3 samples), never from a constant.
+const codexHistory = (points = 30) => {
+  const ledger = [], samples = [];
+  for (let i = 0; i < 3; i++) {
+    const start = NOW - (10 - i) * 3600000, reset = start + 3600000;
+    ledger.push({ adapterId: 'codex', modelId: 'gpt-a', role: 'Builder', at: start, endAt: start + 60000, status: 'completed' });
+    samples.push({ provider: 'codex', window: '5h', timestamp: start - 1000, remainingPercent: 100, resetsAt: reset },
+      { provider: 'codex', window: '5h', timestamp: start + 61000, remainingPercent: 100 - points, resetsAt: reset });
+  }
+  return { ledger, samples: [...samples, ...admissionSamples] };
+};
 
-test('admission rejects 18% Codex for a 30% Builder and chooses admitted close-quality Claude', () => {
+test('admission rejects 18% Codex for a Builder whose observed history costs 30 and chooses admitted close-quality Claude', () => {
   const candidates = [approved, model('claude', 'claude-haiku-1-1', { utility: 2.99 })];
-  const route = resolveProjectRoute({ ...base, pool: candidates, ledger: [], samples: admissionSamples, providerCapacity: admissionCapacity(), now: NOW });
+  const route = resolveProjectRoute({ ...base, pool: candidates, ...codexHistory(30), providerCapacity: admissionCapacity(), now: NOW });
   assert.equal(route.provider, 'claude');
   assert.equal(route.admission.candidates[0].admitted, false);
   assert.equal(route.admission.decision, 'admitted');
-  assert.match(route.why, /5h.*18.*30/);
+  assert.match(route.why, /codex\/gpt-a: Rejected: 5h 18% left cannot cover 30% task cost \(estimate: provider-tier, 3 samples\)/);
 });
 test('admission routes an admitted band peer instead of waiting for a higher-scored peer', () => {
   const route = resolveProjectRoute({ ...base, pool: pool.slice(0, 2), ledger: [], samples: admissionSamples, providerCapacity: admissionCapacity(), now: NOW });
@@ -170,7 +182,7 @@ test('admission routes an admitted band peer instead of waiting for a higher-sco
 test('no admitted candidate waits, never falls through legacy pressure rerouting', () => {
   const providerCapacity = admissionCapacity();
   providerCapacity.claude.quotaWindows[0].remainingPercent = 0;
-  const route = resolveProjectRoute({ ...base, pool: pool.slice(0, 2), models: pool, ledger: [], samples: admissionSamples, providerCapacity, now: NOW });
+  const route = resolveProjectRoute({ ...base, pool: pool.slice(0, 2), models: pool, ...codexHistory(30), providerCapacity, now: NOW });
   assert.equal(route.provider, null);
   assert.equal(route.admission.waitUntil, NOW + 900000);
 });
