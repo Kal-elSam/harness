@@ -3823,8 +3823,12 @@ journal; a repeated install changes nothing. `rollbackManagedRuntime` restores
 the previous state exactly. Rollback is fail-closed: unless the current state is
 valid and bound to the last committed install, or is exactly the state that
 install wrote, it is refused with the state (`corrupt` or `incompatible`, a
-missing state included, even when the damaged file still parses), the message
-says manual recovery is required, and nothing is changed. `detectManagedRuntimeDrift` (drift.js) reports
+missing state included, even when the damaged file still parses) or with
+`valid` when the state is bound to another runtime, and the message says manual
+recovery is required. Interrupted transactions are recovered first; the refusal
+says nothing was changed only when there was nothing to recover, and otherwise
+reports that the interrupted transaction was recovered and that the rollback
+itself was refused (the error's `recovered` lists the journals). `detectManagedRuntimeDrift` (drift.js) reports
 tampered runtime files, stale Codex hooks and unpinned wrappers. A router
 loaded from a managed distribution runs the bound runtime and, when the state
 is not valid, reports it and runs nothing.

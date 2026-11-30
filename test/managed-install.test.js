@@ -301,6 +301,8 @@ test('B2: rollback refuses a damaged managed state (cliPath removed, compatibili
       assert.equal(error.state, expected, `${name}: reported state`);
       assert.match(error.message, new RegExp(`is ${expected}`));
       assert.match(error.message, /manual recovery is required/i);
+      assert.match(error.message, /Rollback refused and nothing was changed/, `${name}: nothing was recovered, so nothing changed`);
+      assert.deepEqual(error.recovered, [], `${name}: no journal was recovered`);
       return true;
     });
     assert.deepEqual(treeDigest(w.homeDir, w.project, w.other), before, `${name}: no file changed`);
@@ -321,4 +323,74 @@ test('B2: rollback still accepts the exact state the last committed journal reco
     assert.equal(restored[path], original[path], `${path} back to the original`);
   }
   assert.equal(inspectManagedRuntime({ homeDir: w.homeDir }).state, 'absent');
+});
+
+/**
+ * Writes a pending journal like the one an interrupted install leaves: it changed only the owned wrapper, whose
+ * pre-image it recorded, so recovery restores that file and leaves the managed state as it is.
+ */
+async function interruptWrapperWrite(w) {
+  const paths = managedPaths(w.homeDir);
+  const preImage = readFileSync(w.wrapperPath, 'utf8');
+  const journalPath = join(paths.journalDir, '9999-12-31T00-00-00-000Z-interrupted.json');
+  writeJson(journalPath, {
+    schema: 'kairo.managed-journal/v1', status: 'pending', action: 'update', projectDir: w.project,
+    previousRuntimeRoot: null, runtimeRoot: null, createdRuntime: null, stateAfterSha256: null,
+    files: [{ path: w.wrapperPath, preImage }], native: { done: [] }
+  });
+  await writeFile(w.wrapperPath, `${preImage}partial write\n`);
+  return { journalPath, preImage };
+}
+
+test('B3: a refusal after recovering an interrupted transaction reports the recovery and never claims nothing changed', async () => {
+  const w = await world('refused-after-recovery');
+  await w.install(v1);
+  const statePath = managedPaths(w.homeDir).statePath;
+  const damaged = readFileSync(statePath, 'utf8').slice(0, 40);
+  writeFileSync(statePath, damaged);
+  const { journalPath, preImage } = await interruptWrapperWrite(w);
+  await assert.rejects(rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run }), error => {
+    assert.equal(error.name, 'ManagedRollbackRefusedError');
+    assert.equal(error.state, 'corrupt');
+    assert.deepEqual(error.recovered, [journalPath], 'the error carries the recovered journals');
+    assert.doesNotMatch(error.message, /nothing was changed/i);
+    assert.match(error.message, /1 interrupted transaction was recovered first/);
+    assert.match(error.message, /the rollback itself was refused/);
+    assert.match(error.message, /manual recovery is required/i);
+    return true;
+  });
+  assert.equal(readFileSync(w.wrapperPath, 'utf8'), preImage, 'the recovery restored the interrupted write');
+  assert.equal(readFileSync(statePath, 'utf8'), damaged, 'the refused rollback left the damaged state as it was');
+  assert.equal(JSON.parse(readFileSync(journalPath, 'utf8')).status, 'recovered');
+});
+
+test('B3: a state rebound to another runtime is refused truthfully, with and without a recovered transaction', async () => {
+  for (const pending of [false, true]) {
+    const w = await world(`rebound-${pending ? 'recovered' : 'clean'}`);
+    await w.install(v1);
+    const statePath = managedPaths(w.homeDir).statePath;
+    const v1State = readFileSync(statePath, 'utf8');
+    await w.install(v2);
+    writeFileSync(statePath, v1State); // valid, but bound to the runtime before the last committed install
+    const interrupted = pending ? await interruptWrapperWrite(w) : null;
+    const before = treeDigest(w.homeDir, w.project, w.other);
+    const calls = w.claude.calls.length;
+    await assert.rejects(rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run }), error => {
+      assert.equal(error.name, 'ManagedRollbackRefusedError');
+      assert.equal(error.state, 'valid');
+      assert.match(error.message, /the managed state changed after the last install/);
+      if (pending) {
+        assert.deepEqual(error.recovered, [interrupted.journalPath]);
+        assert.doesNotMatch(error.message, /nothing was changed/i);
+        assert.match(error.message, /1 interrupted transaction was recovered first.*the rollback itself was refused/);
+      } else {
+        assert.deepEqual(error.recovered, []);
+        assert.match(error.message, /Rollback refused and nothing was changed/);
+      }
+      return true;
+    });
+    assert.equal(w.claude.calls.length, calls, 'no native step ran');
+    if (pending) assert.equal(readFileSync(w.wrapperPath, 'utf8'), interrupted.preImage);
+    else assert.deepEqual(treeDigest(w.homeDir, w.project, w.other), before, 'no file changed');
+  }
 });

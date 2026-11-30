@@ -363,23 +363,33 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
   });
 }
 
-/** A rollback refused because the managed state is missing, corrupt or incompatible; nothing was changed. */
+/**
+ * A rollback refused because the managed state is missing, corrupt or incompatible, or no longer bound to the last
+ * committed install. `recovered` lists the interrupted (pending) journals recovered before the refusal: the message says
+ * nothing was changed only when that list is empty; otherwise it reports that the recovery restored files and that only
+ * the rollback itself was refused.
+ */
 export class ManagedRollbackRefusedError extends Error {
-  constructor(state, reason) {
-    super(`Kairo managed runtime is ${state}: ${reason}. Rollback refused and nothing was changed; manual recovery is required.`);
+  constructor(state, reason, recovered = []) {
+    const count = recovered.length;
+    const outcome = count
+      ? `${count} interrupted transaction${count === 1 ? " was" : "s were"} recovered first (${count === 1 ? "its" : "their"} files are back to their pre-images); the rollback itself was refused`
+      : "Rollback refused and nothing was changed";
+    super(`Kairo managed runtime is ${state}: ${reason}. ${outcome}; manual recovery is required.`);
     this.name = "ManagedRollbackRefusedError";
     this.state = state;
     this.reason = reason;
+    this.recovered = [...recovered];
     this.manualRecovery = true;
   }
 }
 
 /**
  * Rolls back the last committed transaction exactly: its native steps are undone and every file it changed returns to its
- * pre-image. Fail-closed: refused, with nothing changed, unless the current state is valid and bound to that transaction's
+ * pre-image. Fail-closed: the rollback is refused unless the current state is valid and bound to that transaction's
  * runtime, or is byte for byte the state that transaction committed. A missing, corrupt (even when it still parses) or
  * incompatible state is reported with its state and needs manual recovery. Interrupted (pending) transactions are
- * recovered first, exactly as install does.
+ * recovered first, exactly as install does; a refusal changes nothing beyond that recovery and reports it.
  */
 export async function rollbackManagedRuntime({ homeDir, native }) {
   const paths = managedPaths(homeDir);
@@ -391,8 +401,10 @@ export async function rollbackManagedRuntime({ homeDir, native }) {
     const recorded = nonEmpty(journal.stateAfterSha256) && stateText !== null && sha256(stateText) === journal.stateAfterSha256;
     if (!recorded) {
       const inspected = inspectManagedRuntime({ homeDir });
-      if (inspected.state !== "valid") throw new ManagedRollbackRefusedError(inspected.state, inspected.reason);
-      if (inspected.runtime.runtimeRoot !== journal.runtimeRoot) throw new Error("The managed state changed after the last install; rollback refused.");
+      if (inspected.state !== "valid") throw new ManagedRollbackRefusedError(inspected.state, inspected.reason, recovered);
+      if (inspected.runtime.runtimeRoot !== journal.runtimeRoot) {
+        throw new ManagedRollbackRefusedError("valid", "the managed state changed after the last install", recovered);
+      }
     }
     const errors = await undoTransaction(journal, native, "rolled-back-by-request");
     return { action: "rolled-back", restoredRuntimeRoot: journal.previousRuntimeRoot, journal: journal.path, recovered, undoErrors: errors };
