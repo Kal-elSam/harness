@@ -18,13 +18,14 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createReproducibleTarGz } from "../src/global/component-distribution.js";
+import {
+  MANAGED_COMPATIBILITY, MANAGED_IDENTITY_FILE as IDENTITY_FILE, MANAGED_IDENTITY_SCHEMA as IDENTITY_SCHEMA, MANAGED_MARKETPLACE
+} from "../src/global/runtime/managed-runtime.js";
 
-export const MANAGED_COMPATIBILITY = "kairo.managed-runtime/v1";
+export { MANAGED_COMPATIBILITY };
 export const RECEIPT_SCHEMA = "kairo.managed-receipt/v1";
-export const IDENTITY_SCHEMA = "kairo.managed-identity/v1";
 export const ARCHIVE_ROOT = "kairo-runtime";
 export const PLUGIN_DIR = "integrations/claude-code/kairo-router";
-export const IDENTITY_FILE = "kairo-managed.json";
 const PROFILE_ROOTS = ["global-template", "repo-template", "prompts"];
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -100,7 +101,15 @@ export async function packManagedDistribution({ repoRoot, ref = "HEAD", outDir }
   const entries = tree
     .filter((entry) => selectedByFiles(entry.path, files) || shippedPluginFile(entry.path))
     .map((entry) => ({ path: entry.path, content: blobs.get(entry.oid), executable: entry.mode === "100755" }));
-  entries.push({ path: IDENTITY_FILE, content: identityBytes }, { path: `${PLUGIN_DIR}/${IDENTITY_FILE}`, content: identityBytes });
+  // The runtime root is the separate kairo-managed marketplace: the plugin is installed from these verified bytes.
+  const marketplace = {
+    name: MANAGED_MARKETPLACE,
+    owner: { name: "Kal-elSam" },
+    plugins: [{ name: plugin.name, source: `./${PLUGIN_DIR}`, description: "Kairo router bound to this managed runtime." }],
+    description: `Kairo managed runtime ${packageJson.version} (${sourceCommit.slice(0, 12)}).`
+  };
+  entries.push({ path: IDENTITY_FILE, content: identityBytes }, { path: `${PLUGIN_DIR}/${IDENTITY_FILE}`, content: identityBytes },
+    { path: ".claude-plugin/marketplace.json", content: Buffer.from(`${JSON.stringify(marketplace, null, 2)}\n`) });
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
   const archive = createReproducibleTarGz(entries.map((entry) => ({ ...entry, path: `${ARCHIVE_ROOT}/${entry.path}` })));

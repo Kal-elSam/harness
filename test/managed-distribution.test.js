@@ -72,7 +72,7 @@ test('the receipt is detached, identifies the build and holds a digest for every
   const root = join(extracted, receipt.root);
   for (const required of ['bin/kairo.js', 'package.json', 'src/global/hosts/codex-pacing-hook.js', 'src/global/adapters/codex.js',
     'integrations/claude-code/kairo-router/hooks/register.ts', 'integrations/claude-code/kairo-router/.claude-plugin/plugin.json',
-    'integrations/claude-code/kairo-router/kairo-managed.json', 'kairo-managed.json']) {
+    'integrations/claude-code/kairo-router/kairo-managed.json', 'kairo-managed.json', '.claude-plugin/marketplace.json']) {
     assert.ok(receipt.files.some(file => file.path === required), `receipt lists ${required}`);
   }
   assert.ok(!receipt.files.some(file => file.path.endsWith('.test.ts') || file.path.startsWith('test/')), 'tests are not shipped');
@@ -91,6 +91,10 @@ test('the receipt is detached, identifies the build and holds a digest for every
     assert.equal(identity.pluginVersion, receipt.plugin.version);
     assert.doesNotMatch(JSON.stringify(identity), new RegExp(receipt.archive.sha256));
   }
+  // The runtime root is the separate kairo-managed marketplace, never the legacy kairo one.
+  const marketplace = JSON.parse(await readFile(join(root, '.claude-plugin/marketplace.json'), 'utf8'));
+  assert.equal(marketplace.name, 'kairo-managed');
+  assert.deepEqual(marketplace.plugins.map(entry => [entry.name, entry.source]), [['kairo-router', './integrations/claude-code/kairo-router']]);
   // Shipped bytes equal the committed bytes, whatever the working tree holds.
   const committed = spawnSync('git', ['show', `${receipt.sourceCommit}:bin/kairo.js`], { cwd: repoRoot }).stdout;
   assert.deepEqual(await readFile(join(root, 'bin/kairo.js')), committed);

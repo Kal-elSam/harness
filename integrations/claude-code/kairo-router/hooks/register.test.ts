@@ -1,6 +1,6 @@
 import { expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { planTable, pacingContext, pacingBand, claudeModelAlias, explicitModelVerdict, ADMISSION_STATE_TTL_MS } from './register'
+import { planTable, pacingContext, pacingBand, claudeModelAlias, explicitModelVerdict, ADMISSION_STATE_TTL_MS, managedBinding } from './register'
 
 const renderPane = async ($: any) => JSON.stringify(await $.ui.render({ component: 'Pane', requestId: 'kairo', surface: 'desktop', props: { title: 'Kairo', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} } }))
 
@@ -3068,4 +3068,75 @@ for (const tool of ['Write', 'Edit', 'MultiEdit'] as const) test(`continuity: ot
   for (const file of ['/tmp/project/other/registry.json', 'registry.json', '/tmp/project/docs/registry.json', '/tmp/project/docs/decisions/registry.json.bak', '/tmp/project/docs/decisions/OD-ONE.md']) {
     expect((await $.tool.call({ ...(registryWrite(tool, file) as object), agentId: 'sub' } as never)).deny).toBeUndefined()
   }
+})
+
+// Runtime Convergence S6/S7: a router installed from a managed distribution (kairo-managed.json next to its plugin.json) runs the
+// BOUND runtime of the managed state and never a kairo on PATH; an absent, corrupt or incompatible state is reported and runs nothing.
+const managedIdentity = JSON.stringify({ schema: 'kairo.managed-identity/v1', compatibility: 'kairo.managed-runtime/v1', packageVersion: '1.0.0', sourceCommit: 'a'.repeat(40) })
+const boundRoot = '/home/u/.harness/managed/runtimes/1.0.0-abc'
+const boundState = (over: Record<string, unknown> = {}) => JSON.stringify({ schema: 'kairo.managed-state/v1', compatibility: 'kairo.managed-runtime/v1',
+  runtimeRoot: boundRoot, nodePath: '/opt/node/bin/node', cliPath: `${boundRoot}/bin/kairo.js`, ...over })
+function managedWorld(on: On, state: string | undefined) {
+  const processes: string[][] = [], messages: string[] = []
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('fs.read', (_, e) => {
+    const path = String(e.path)
+    if (path.endsWith('/kairo-managed.json')) return { value: managedIdentity }
+    if (path === '/home/u/.harness/managed/runtime.json' && state !== undefined) return { value: state }
+    throw new Error(`not found ${path}`)
+  })
+  on('session.append', { door: 'note' }, async (_, e, next) => { messages.push((e.message.content[0] as { text: string }).text); return next(e) })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: '' }))
+  on('session.info', () => ({ value: { transcriptPath: '' } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('tool.call', () => ({ result: {} }))
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    processes.push(argv)
+    if (argv.includes('--launch-protocol')) return inactiveEnvelope(argv)
+    if (argv[3] === 'check-agent') return { value: ok({ allowed: true }) }
+    return { value: ok({ decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' }) }
+  })
+  return { processes, messages }
+}
+
+test('managed binding: legacy without identity; valid, absent, corrupt and incompatible are told apart', () => {
+  expect(managedBinding(undefined, boundState())).toEqual({ mode: 'legacy' })
+  expect(managedBinding(managedIdentity, boundState())).toEqual({ mode: 'managed', state: 'valid', command: ['/opt/node/bin/node', `${boundRoot}/bin/kairo.js`] })
+  expect(managedBinding(managedIdentity, undefined)).toMatchObject({ mode: 'managed', state: 'absent' })
+  expect(managedBinding(managedIdentity, '{bad')).toMatchObject({ mode: 'managed', state: 'corrupt' })
+  expect(managedBinding(managedIdentity, boundState({ cliPath: '/elsewhere/bin/kairo.js' }))).toMatchObject({ state: 'corrupt' })
+  expect(managedBinding(managedIdentity, boundState({ compatibility: 'kairo.managed-runtime/v0' }))).toMatchObject({ state: 'incompatible' })
+  expect(managedBinding('{bad', boundState())).toMatchObject({ mode: 'managed', state: 'corrupt' })
+})
+
+test('a managed router runs every Kairo command through the bound runtime, never a kairo on PATH', async ($, on) => {
+  const w = managedWorld(on, boundState())
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBeUndefined()
+  expect(w.processes.length).toBeGreaterThan(0)
+  for (const argv of w.processes) {
+    expect(argv.slice(0, 2)).toEqual(['/opt/node/bin/node', `${boundRoot}/bin/kairo.js`])
+    expect(argv[0]).not.toBe('kairo')
+  }
+  expect(w.messages.filter(message => message.startsWith('Kairo managed runtime'))).toEqual([])
+})
+
+for (const [state, text, reason] of [
+  ['absent', undefined, 'no managed runtime state is installed'],
+  ['corrupt', '{bad', 'the managed state is not valid JSON'],
+  ['incompatible', boundState({ compatibility: 'kairo.managed-runtime/v0' }), 'kairo.managed-runtime/v0'],
+] as const) test(`a managed router with ${state} state reports it, runs nothing and never falls back to PATH`, async ($, on) => {
+  const w = managedWorld(on, text)
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(w.processes).toEqual([])
+  expect(result.deny).toContain('Kairo is unavailable')
+  expect(w.messages.some(message => message.startsWith(`Kairo managed runtime ${state}: `) && message.includes(reason)
+    && message.includes('does not fall back to a kairo on PATH'))).toBe(true)
 })

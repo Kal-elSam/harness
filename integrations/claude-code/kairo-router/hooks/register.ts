@@ -390,7 +390,7 @@ async function bounded<T>(run: () => Promise<T>, ms = 2000): Promise<T> {
 
 async function readPacing($: EngineInterface, cwd?: string): Promise<Pacing | undefined> {
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'pacing', '--json', '--no-wait', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+    const ran = await bounded(() => runKairo($, ['team', 'pacing', '--json', '--no-wait', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
     if (ran.timedOut || ran.exitCode !== 0) return undefined
     const value = JSON.parse(ran.stdout)
     const valid = value?.ok === true && value.providers?.claude && value.providers?.codex
@@ -413,7 +413,7 @@ type PlanRead = { plan: TeamPlan, state: 'plan' } | { plan?: undefined, state: '
 async function readPlan($: EngineInterface, cwd?: string): Promise<PlanRead> {
   const unavailable = { state: 'unavailable' } as const
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'routes', '--json', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+    const ran = await bounded(() => runKairo($, ['team', 'routes', '--json', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
     if (ran.timedOut || ran.exitCode !== 0) return unavailable
     const plan = JSON.parse(ran.stdout)
     if (plan?.status === 'none' && Array.isArray(plan.rows) && plan.rows.length === 0) return { state: 'none' }
@@ -422,7 +422,7 @@ async function readPlan($: EngineInterface, cwd?: string): Promise<PlanRead> {
     // A model recommendation is not evidence that Claude Code can launch its native target.
     await Promise.all(plan.rows.filter((row: PlanRow) => row.decision === 'ROUTED').map(async (row: PlanRow) => {
       try {
-        const routed = await bounded(() => $.process.run(['kairo', 'team', 'route', '--role', row.role, '--host', 'claude-code', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
+        const routed = await bounded(() => runKairo($, ['team', 'route', '--role', row.role, '--host', 'claude-code', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
         if (routed.timedOut || routed.exitCode !== 0) return
         const route = JSON.parse(routed.stdout)
         if (route.decision !== 'ROUTED' || route.provider !== row.provider) return
@@ -573,7 +573,7 @@ async function agentLaunchVerdict($: EngineInterface, agent: string | undefined,
     ? ['--session-id', parent.sessionId, '--transcript-path', parent.transcriptPath, '--tool-use-id', parent.toolUseId] : []
   let ran: { exitCode?: number | null, stdout: string, stderr?: string, timedOut?: boolean }
   try {
-    ran = await bounded(() => $.process.run(['kairo', 'team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), ...(model ? ['--model', model] : []), ...parentArgs, '--json'], { timeoutMs: 2000 }))
+    ran = await bounded(() => runKairo($, ['team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), ...(model ? ['--model', model] : []), ...parentArgs, '--json'], { timeoutMs: 2000 }))
   } catch (error) {
     const text = String((error as { message?: unknown })?.message ?? error)
     if ((error as { code?: unknown })?.code === 'ENOENT' || /ENOENT|not found/i.test(text)) return { unavailable: { cause: 'missing', detail: oneLineReason(text) } }
@@ -610,7 +610,7 @@ export function availabilityDenial(unavailable: Unavailable): string {
 
 async function agentDenial($: EngineInterface, agent: string | undefined, cwd?: string): Promise<string | undefined> {
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
+    const ran = await bounded(() => runKairo($, ['team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 2000 }))
     if (ran.timedOut || ran.exitCode !== 0) return undefined
     const verdict = JSON.parse(ran.stdout)
     return verdict?.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined
@@ -653,7 +653,7 @@ async function decisionDenial($: EngineInterface, prompt: string | undefined, cw
   const protectedDecision = surfaces.some(surface => { const path = collapsePath(surface).toLowerCase(); return path.startsWith('docs/decisions/') || path.includes('/docs/decisions/') })
   const unverifiable = 'Cannot verify decision sources for docs/decisions/; restore verification before launching this writer.'
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'decisions', 'check', `--text=${prompt ?? ''}`,
+    const ran = await bounded(() => runKairo($, ['decisions', 'check', `--text=${prompt ?? ''}`,
       ...surfaces.flatMap(surface => ['--surface', surface]), ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
     if (!ran.timedOut && ran.exitCode === 2) return `Decision Guard: ${ran.stdout.trim()}\nAdd the remedy line from Kairo to the delegated prompt.`
     if (ran.timedOut || ran.exitCode !== 0) return protectedDecision ? unverifiable : undefined
@@ -664,7 +664,7 @@ async function decisionDenial($: EngineInterface, prompt: string | undefined, cw
 /** Dispatch instructions for an approved plan; the plan itself goes to Kairo on stdin. */
 async function dispatchContext($: EngineInterface, plan: string, cwd?: string): Promise<string | undefined> {
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'dispatch', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 3000, stdin: plan }), 3500)
+    const ran = await bounded(() => runKairo($, ['team', 'dispatch', ...(cwd ? ['--cwd', cwd] : []), '--json'], { timeoutMs: 3000, stdin: plan }), 3500)
     if (ran.timedOut || ran.exitCode !== 0) return undefined
     const value = JSON.parse(ran.stdout)
     return typeof value?.context === 'string' && value.context ? value.context : undefined
@@ -688,7 +688,7 @@ function checkpoint($: EngineInterface, gate: { busy: boolean }, trigger: 'commi
     void (async () => {
       let stdout = ''
       try {
-        for await (const piece of $.process.spawn({ argv: ['kairo', 'checkpoint', '--trigger', trigger, ...extra, ...(cwd ? ['--cwd', cwd] : [])] })) {
+        for await (const piece of spawnKairo($, ['checkpoint', '--trigger', trigger, ...extra, ...(cwd ? ['--cwd', cwd] : [])])) {
           if (onResult && piece.stream === 'stdout') stdout += piece.text
         }
       } catch { /* Checkpoints must never block or fail the host action. */ }
@@ -716,7 +716,7 @@ async function suggestFreshSession($: EngineInterface, shown: Set<string>, infli
     const usage = await bounded(() => $.session.usage())
     const percent = usage?.context?.percent
     if (typeof percent !== 'number' || !Number.isFinite(percent)) return
-    const ran = await bounded(() => $.process.run(['kairo', 'checkpoint', '--decide', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000, stdin: JSON.stringify({ ...result, contextPercent: percent }) }))
+    const ran = await bounded(() => runKairo($, ['checkpoint', '--decide', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000, stdin: JSON.stringify({ ...result, contextPercent: percent }) }))
     if (ran.timedOut || ran.exitCode !== 0) return
     const decision = JSON.parse(ran.stdout)
     if (decision?.suggest !== true || typeof decision.message !== 'string' || !decision.message) return
@@ -729,7 +729,7 @@ async function suggestFreshSession($: EngineInterface, shown: Set<string>, infli
 
 async function codegraphContext($: EngineInterface, prompt: string, cwd?: string): Promise<string | undefined> {
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'prompt-context', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000, stdin: JSON.stringify({ prompt, cwd }) }), 2500)
+    const ran = await bounded(() => runKairo($, ['team', 'prompt-context', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000, stdin: JSON.stringify({ prompt, cwd }) }), 2500)
     const text = ran.stdout.trim()
     return !ran.timedOut && ran.exitCode === 0 && text.startsWith('CodeGraph') ? text : undefined
   } catch { return undefined }
@@ -771,6 +771,75 @@ const newRandomId = () => globalThis.crypto?.randomUUID?.() ?? `id-${Date.now().
  * on the legacy path: protocol off, a contract_inactive envelope, a disabled contract (X1) or an older core. With a valid
  * directive none of them runs.
  */
+/**
+ * Runtime Convergence S6/S7: a router installed from a managed distribution carries `kairo-managed.json` next to its
+ * plugin.json and runs the BOUND runtime recorded in `<HARNESS_HOME or HOME>/.harness/managed/runtime.json`, never a `kairo`
+ * found on PATH. When that state is absent, corrupt or incompatible the router reports the state and runs nothing; it never
+ * falls back silently. A router without the identity file (the legacy marketplace install) keeps calling `kairo` as before.
+ */
+export const MANAGED_COMPATIBILITY = 'kairo.managed-runtime/v1'
+export const MANAGED_STATE_SCHEMA = 'kairo.managed-state/v1'
+export type ManagedBinding = { mode: 'legacy' }
+  | { mode: 'managed', state: 'valid', command: [string, string] }
+  | { mode: 'managed', state: 'absent' | 'corrupt' | 'incompatible', reason: string }
+const absolute = (value: unknown): value is string => typeof value === 'string' && value.startsWith('/')
+export function managedBinding(identityText: string | undefined, stateText: string | undefined): ManagedBinding {
+  if (identityText === undefined) return { mode: 'legacy' }
+  const fail = (state: 'absent' | 'corrupt' | 'incompatible', reason: string): ManagedBinding => ({ mode: 'managed', state, reason })
+  let identity: any
+  try { identity = JSON.parse(identityText) } catch { return fail('corrupt', 'the plugin identity is unreadable') }
+  if (typeof identity?.compatibility !== 'string' || !identity.compatibility) return fail('corrupt', 'the plugin identity has no compatibility')
+  if (stateText === undefined) return fail('absent', 'no managed runtime state is installed')
+  let state: any
+  try { state = JSON.parse(stateText) } catch { return fail('corrupt', 'the managed state is not valid JSON') }
+  if (typeof state?.compatibility === 'string' && state.compatibility !== identity.compatibility) {
+    return fail('incompatible', `the managed state is ${state.compatibility}, this router needs ${identity.compatibility}`)
+  }
+  if (state?.schema !== MANAGED_STATE_SCHEMA || !absolute(state.nodePath) || !absolute(state.runtimeRoot)
+    || state.cliPath !== `${state.runtimeRoot}/bin/kairo.js`) return fail('corrupt', 'the managed state is malformed')
+  return { mode: 'managed', state: 'valid', command: [state.nodePath, state.cliPath] }
+}
+export function managedBindingReport(binding: ManagedBinding): string | undefined {
+  return binding.mode === 'managed' && binding.state !== 'valid'
+    ? `Kairo managed runtime ${binding.state}: ${binding.reason}. The router does not fall back to a kairo on PATH; reinstall or roll back the managed runtime.`
+    : undefined
+}
+const managedReported = new Set<string>()
+async function readText($: EngineInterface, path: string): Promise<string | undefined> {
+  try { const text = await $.fs.read(path); return typeof text === 'string' ? text : undefined } catch { return undefined }
+}
+/** This router's binding: legacy without the identity file, else the state of the bound runtime. Both are read on every call. */
+export async function readManagedBinding($: EngineInterface): Promise<ManagedBinding> {
+  let root = ''
+  try { root = String($.plugin.root ?? '') } catch { root = '' }
+  const identityText = (await readText($, `${root}/kairo-managed.json`)) ?? (root.includes('/kairo-managed/') ? '' : undefined)
+  if (identityText === undefined) return { mode: 'legacy' }
+  let base: string | undefined
+  try { base = (await $.env.get('HARNESS_HOME')) || (await $.env.get('HOME')) } catch { base = undefined }
+  return managedBinding(identityText, base ? await readText($, `${base}/.harness/managed/runtime.json`) : undefined)
+}
+async function reportManaged($: EngineInterface, binding: ManagedBinding): Promise<string> {
+  const text = managedBindingReport(binding) ?? ''
+  if (text && !managedReported.has(text)) {
+    managedReported.add(text)
+    try { await bounded(() => $.session.append({ message: { type: 'system', content: [{ type: 'text', text }] } })) } catch { /* the failed result still carries the report */ }
+  }
+  return text
+}
+/** Runs a Kairo CLI command: `kairo ARGS` (legacy) or `NODE CLI ARGS` (managed, valid). An invalid managed state runs nothing. */
+async function runKairo($: EngineInterface, args: string[], init?: any): Promise<any> {
+  const binding = await readManagedBinding($)
+  if (binding.mode === 'legacy') return $.process.run(['kairo', ...args], init)
+  if (binding.state === 'valid') return $.process.run([...binding.command, ...args], init)
+  return { exitCode: 1, stdout: '', stderr: await reportManaged($, binding), timedOut: false }
+}
+async function* spawnKairo($: EngineInterface, args: string[]): AsyncGenerator<any> {
+  const binding = await readManagedBinding($)
+  if (binding.mode === 'legacy') { yield* $.process.spawn({ argv: ['kairo', ...args] }); return }
+  if (binding.state === 'valid') { yield* $.process.spawn({ argv: [...binding.command, ...args] }); return }
+  yield { stream: 'stderr', text: await reportManaged($, binding) }
+}
+
 export const register: Register = (on, options = {}) => {
   let pacing: Pacing | undefined
   const checkpointGate = { busy: false }
@@ -903,7 +972,7 @@ export const register: Register = (on, options = {}) => {
     let brief: string | undefined
     if (hydrationPending && (e as { agentId?: string }).agentId === undefined) {
       try {
-        const ran = await bounded(() => $.process.run(['kairo', 'context', 'hydrate', '--host', 'claude-code', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+        const ran = await bounded(() => runKairo($, ['context', 'hydrate', '--host', 'claude-code', ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
         if (!ran.timedOut && ran.exitCode === 0) {
           brief = ran.stdout.trim() || undefined
           hydrationPending = false
@@ -917,8 +986,8 @@ export const register: Register = (on, options = {}) => {
     let context: string | undefined
     let verdicts: string | null = null
     try {
-      const ran = await bounded(() => $.process.run([
-        'kairo', 'team', 'verdict', '--pending', '--json', ...(cwd ? ['--cwd', cwd] : []),
+      const ran = await bounded(() => runKairo($, [
+        'team', 'verdict', '--pending', '--json', ...(cwd ? ['--cwd', cwd] : []),
       ], { timeoutMs: 2000 }))
       if (!ran.timedOut && ran.exitCode === 0) {
         const rows = JSON.parse(ran.stdout)
@@ -937,8 +1006,8 @@ export const register: Register = (on, options = {}) => {
     let onboardingAsk: string | undefined
     if (!plan && shouldOnboard) {
       try {
-        const ran = await bounded(() => $.process.run([
-          'kairo', 'team', 'onboarding', '--json', ...(cwd ? ['--cwd', cwd] : []),
+        const ran = await bounded(() => runKairo($, [
+          'team', 'onboarding', '--json', ...(cwd ? ['--cwd', cwd] : []),
         ], { timeoutMs: 2000 }))
         if (!ran.timedOut && ran.exitCode === 0) {
           const onboarding = JSON.parse(ran.stdout)
@@ -1011,7 +1080,7 @@ export const register: Register = (on, options = {}) => {
         // Rows this session already failed to record are reported on the next row that does get through (T3, invariant D): a lost row
         // is never silence. The core stores only the count; it is a fact about loss and grants nothing.
         const reported = traceFailures > 0 ? { ...payload, persistence: { priorFailures: traceFailures } } : payload
-        void bounded(() => $.process.run(['kairo', 'team', 'record-trace', '--payload', JSON.stringify(reported), ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
+        void bounded(() => runKairo($, ['team', 'record-trace', '--payload', JSON.stringify(reported), ...(cwd ? ['--cwd', cwd] : [])], { timeoutMs: 2000 }))
           .then(result => { if (result.timedOut || result.exitCode !== 0) failed() }).catch(failed)
       } catch { failed() }
     }
@@ -1034,12 +1103,12 @@ export const register: Register = (on, options = {}) => {
         handover: extra.handover, cached: cachedRestrictions(protocol, now) })
       let reply: Reply | undefined
       try {
-        reply = await bounded(() => $.process.run(['kairo', 'team', 'route', '--agent', e.subagent_type as string, ...location, '--json', '--host', 'claude-code',
+        reply = await bounded(() => runKairo($, ['team', 'route', '--agent', e.subagent_type as string, ...location, '--json', '--host', 'claude-code',
           '--launch-protocol', LAUNCH_DIRECTIVE_V1, '--launch-facts', JSON.stringify(facts)], { timeoutMs: 2000 }))
       } catch { reply = undefined }
       // The project key is the core's, asked once per session and only when a directive needs it. Without it no directive is accepted.
       if (protocol.projectKey === undefined && claimsDirective(reply)) {
-        try { protocol.projectKey = projectKeyFromStatus(await bounded(() => $.process.run(['kairo', 'team', 'admission', 'status', '--json', ...location, '--launch-protocol', LAUNCH_DIRECTIVE_V1], { timeoutMs: 2000 }))) } catch { /* stays unknown */ }
+        try { protocol.projectKey = projectKeyFromStatus(await bounded(() => runKairo($, ['team', 'admission', 'status', '--json', ...location, '--launch-protocol', LAUNCH_DIRECTIVE_V1], { timeoutMs: 2000 }))) } catch { /* stays unknown */ }
       }
       // Freshness is judged after the reply, with the clock as it is now, not as it was before the request.
       const answeredAt = await clockNow()
@@ -1061,7 +1130,7 @@ export const register: Register = (on, options = {}) => {
       if (classified.state === 'envelope_inactive') return { kind: 'legacy' }
       const olderCore = classified.state === 'protocol_unsupported'
       let status: Reply | undefined
-      try { status = await bounded(() => $.process.run(['kairo', 'team', 'admission', 'status', '--json', ...location, ...(olderCore ? [] : ['--launch-protocol', LAUNCH_DIRECTIVE_V1])], { timeoutMs: 2000 })) } catch { status = undefined }
+      try { status = await bounded(() => runKairo($, ['team', 'admission', 'status', '--json', ...location, ...(olderCore ? [] : ['--launch-protocol', LAUNCH_DIRECTIVE_V1])], { timeoutMs: 2000 })) } catch { status = undefined }
       const state = stage1(classified.state, fileStateFromStatus(status, !olderCore), cachedDirectiveCurrent(protocol, now))
       // A launch the core already classified admission-bound for this task and agent stays a task-marked reviewer while that directive is current (it can only restrict).
       const reviewer = taskId !== undefined && ((e.subagent_type ?? '').startsWith('review-') || admissionRemembered(protocol, admissionKey, now))
@@ -1177,8 +1246,8 @@ export const register: Register = (on, options = {}) => {
     let routeError: string | undefined
     const readRoute = async (provider?: string): Promise<Route> => {
       if (!e.subagent_type) throw new Error('Agent has no subagent_type')
-      const ran = await bounded(() => $.process.run([
-        'kairo', 'team', 'route', '--agent', e.subagent_type, ...location, '--json', '--host', 'claude-code', ...(provider ? ['--provider', provider] : []),
+      const ran = await bounded(() => runKairo($, [
+        'team', 'route', '--agent', e.subagent_type, ...location, '--json', '--host', 'claude-code', ...(provider ? ['--provider', provider] : []),
         // The capability only declares that this hook can honor admission; the core decides from its own project file.
         ...taskArgs, '--admission-contract', '1',
       ], { timeoutMs: 2000 }))
@@ -1238,16 +1307,16 @@ export const register: Register = (on, options = {}) => {
             try { $.ui.toast(`kairo-router: ledger recording failed (${traceFailures} recording failures this session)`) } catch {}
           }
         }
-        void bounded(() => $.process.run([
-          'kairo', 'team', 'record-launch', '--agent', accountingAgent(route, name),
+        void bounded(() => runKairo($, [
+          'team', 'record-launch', '--agent', accountingAgent(route, name),
           '--adapter', route.provider, '--model', route.targetModel, '--track-identity',
           ...(alias ? ['--dispatched-alias', alias] : []), ...classArgs, ...taskArgs, '--execution-id', executionId, ...location,
         ], { timeoutMs: 2000 })).then(result => { if (result.timedOut || result.exitCode !== 0) lost() }).catch(lost)
       } catch { /* Synchronous process failures must also stay silent. */ }
     }
     const recordOutcome = async (route: Route, name: string, executionId: string, status: string, reason?: string, identity?: { alias?: string, observed?: string[] }) => {
-      const ran = await bounded(() => $.process.run([
-        'kairo', 'team', 'record-outcome', '--agent', accountingAgent(route, name),
+      const ran = await bounded(() => runKairo($, [
+        'team', 'record-outcome', '--agent', accountingAgent(route, name),
         '--adapter', route.provider, '--model', route.targetModel, '--status', status,
         ...(reason ? ['--reason', reason] : []), '--track-identity',
         ...(identity?.alias ? ['--dispatched-alias', identity.alias] : []),
@@ -1257,8 +1326,8 @@ export const register: Register = (on, options = {}) => {
     }
     const detectExhaustion = async (result: unknown, route: Route) => {
       const info = exitInfo(result)
-      const ran = await bounded(() => $.process.run([
-        'kairo', 'team', 'detect-exhaustion', '--text', resultText(result), '--adapter', route.provider,
+      const ran = await bounded(() => runKairo($, [
+        'team', 'detect-exhaustion', '--text', resultText(result), '--adapter', route.provider,
         ...(typeof info.exitCode === 'number' ? ['--exit-code', String(info.exitCode)] : []),
       ], { timeoutMs: 2000 }))
       if (ran.timedOut || ran.exitCode !== 0) throw new Error('exhaustion detection unavailable')
