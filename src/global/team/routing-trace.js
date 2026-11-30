@@ -10,7 +10,7 @@ import { redactText } from '../runtime/run-redact.js';
 import { FRONTIER_REFERENCE } from '../intelligence/frontier-reference.js';
 import { CODEX_EVIDENCE_REASONS, CODEX_EVIDENCE_STATES, isClassifiedCodexEvidence, isCodexThreadId } from './codex-provider-evidence.js';
 import { assessModelIdentity, compareLaunchModel, inferProvider, isClaudeAlias } from './model-identity.js';
-import { buildEffectiveLaunch, SELECTION_MODES, REASSIGNMENT_CODES } from './effective-launch.js';
+import { buildEffectiveLaunch, sanitizeLaunchFacts, SELECTION_MODES, REASSIGNMENT_CODES } from './effective-launch.js';
 import { sanitizeRouteSubstitution } from './route-substitution.js';
 
 import { loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
@@ -212,7 +212,9 @@ export function buildRoutingTrace(input, now = Date.now(), taskIdentity, catalog
     selectedProvider, selectedModel,
     rejectionReasons: Array.isArray(input.rejectionReasons) ? input.rejectionReasons.filter(c => c != null).map(c => ({ provider: text(c.provider), model: modelText(c.model), reason: text([c.reason, c.detail].filter(v => typeof v === 'string' && v).join(': ')) })) : [],
     selectionReason: text(input.selectionReason), routingDecision: { kind, code: text(decision.code), reason: text(decision.reason) },
-    effectiveLaunch: { agent: denied ? null : text(effective.agent), provider: effectiveProvider, model: effectiveModel, evidence },
+    // Stage 02 Unit 6 (carry-over of S5): the launch facts (host, transport, authorized, dispatched and reported model) are kept additively,
+    // only when valid; a row without them keeps the fixed four-key shape.
+    effectiveLaunch: { agent: denied ? null : text(effective.agent), provider: effectiveProvider, model: effectiveModel, evidence, ...(denied ? {} : sanitizeLaunchFacts(effective)) },
     requestedModelId: identity.requestedModelId, dispatchedModelAlias: identity.dispatchedModelAlias, observedModelId: identity.observedModelId,
     identityStatus: identity.identityStatus, identityDivergence: identity.divergence, ...reason,
     fallbackDetected, fallbackReason, override: input.override === true,

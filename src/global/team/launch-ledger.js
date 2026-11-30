@@ -13,7 +13,7 @@ import { isCapabilityAcknowledged, isSeatCapabilityVerified } from '../intellige
 import { createPersistentRoleAptitudeEvidenceStore } from '../intelligence/role-aptitude-evidence.js';
 import { readUsageSamples } from '../observability/usage-samples.js';
 import { hasIdentity, identityFields, identityLabel, inferProvider } from './model-identity.js';
-import { SELECTION_MODES, REASSIGNMENT_CODES } from './effective-launch.js';
+import { SELECTION_MODES, REASSIGNMENT_CODES, sanitizeLaunchFacts } from './effective-launch.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
 import { classifyCursorPool } from '../observability/cursor-entitlement.js';
 import { invalidateCursorPoolAccess, readCursorAccessCache, writeCursorAccessCache } from '../observability/cursor-entitlement-store.js';
@@ -423,7 +423,7 @@ export async function runRecordLaunchCli(options, deps = {}) {
 export const EXEC_SESSION_STATES = Object.freeze(['verified', 'unverified']);
 
 /**
- * Explicit lifecycle column of an exec outcome: only known keys, an explicit null for an unverified confirmed model, and a state that
+ * Explicit lifecycle column of an exec outcome: only known keys (the launch facts included), an explicit null for an unverified confirmed model, and a state that
  * agrees with the legacy status (a failed state can never sit on a completed row, and a completed state never on a failed one).
  */
 function execColumn(exec, status) {
@@ -439,7 +439,10 @@ function execColumn(exec, status) {
     ...(EXEC_SESSION_STATES.includes(exec.session) ? { session: exec.session } : {}),
     // Optional private link to the provider session (thread id, CLI version). Only a canonical link is kept: a malformed one is
     // dropped, never repaired, and never costs the outcome row.
-    ...(sessionLinkProblem(exec.sessionRef) === null ? { sessionRef: canonicalSessionLink(exec.sessionRef) } : {}) };
+    ...(sessionLinkProblem(exec.sessionRef) === null ? { sessionRef: canonicalSessionLink(exec.sessionRef) } : {}),
+    // Stage 02 Unit 6 (carry-over of S5): host, transport and the authorized, dispatched and client-reported model, additive and only
+    // when valid (sanitizeLaunchFacts, the same rule the trace row and the effective-launch reader apply); older rows read unchanged.
+    ...sanitizeLaunchFacts(exec) };
 }
 
 const SESSION_LINK_KEYS = ['threadId', 'threadIdState', 'providerCliVersion', 'providerCliVersionSource'];

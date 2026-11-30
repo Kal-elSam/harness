@@ -133,17 +133,32 @@ const AUTHORITY_STATES = Object.freeze(['enforced', 'not_enforced', 'unverified'
  * the explicit `launch` input (the writer's own facts) or, when a row carries them, from the exec facts of a ledger row. Only known
  * vocabularies and bounded ids are kept; anything else is absent, never guessed.
  */
-function launchFactsOf({ launch, ledger }) {
-  const sources = [launch, ...ledger.map(row => row.exec)].filter(value => value && typeof value === 'object' && !Array.isArray(value));
-  const first = pick => { for (const source of sources) { const value = pick(source); if (value != null) return value; } return null; };
-  const transport = first(source => {
-    const t = source.transport;
-    return t && typeof t === 'object' && TRANSPORT_KINDS.includes(t.kind)
-      ? { kind: t.kind, mechanism: str(t.mechanism), authority: oneOf(t.authority, AUTHORITY_STATES) } : null;
-  });
-  const reported = first(source => Array.isArray(source.reportedModels) ? source.reportedModels.map(id => str(id)).filter(Boolean) : null) ?? [];
-  return { host: first(source => str(source.host, 64)), transport, authorizedModel: first(source => str(source.authorizedModel)),
-    dispatchedModel: first(source => str(source.dispatchedModel)), reported };
+const HOST_ID = /^[a-z][a-z0-9-]{0,63}$/;
+const MAX_REPORTED = 8;
+
+/**
+ * The persisted form of the launch facts (stage 02 Unit 6, carry-over of S5): host, transport and the authorized, dispatched and reported
+ * model, each only when it is a known vocabulary or a bounded id. Anything else is absent, never repaired. One rule for the ledger's exec
+ * column, the routing trace row and this reader. Returns {} when nothing is known, so a row without facts keeps its previous shape.
+ */
+export function sanitizeLaunchFacts(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const host = typeof value.host === 'string' && HOST_ID.test(value.host) ? value.host : null;
+  const t = value.transport;
+  const transport = t && typeof t === 'object' && !Array.isArray(t) && TRANSPORT_KINDS.includes(t.kind)
+    ? { kind: t.kind, mechanism: str(t.mechanism), authority: oneOf(t.authority, AUTHORITY_STATES) } : null;
+  const reported = Array.isArray(value.reportedModels) ? [...new Set(value.reportedModels.map(id => str(id)).filter(Boolean))].slice(0, MAX_REPORTED) : [];
+  return { ...(host ? { host } : {}), ...(transport ? { transport } : {}),
+    ...(str(value.authorizedModel) ? { authorizedModel: str(value.authorizedModel) } : {}),
+    ...(str(value.dispatchedModel) ? { dispatchedModel: str(value.dispatchedModel) } : {}),
+    ...(reported.length ? { reportedModels: reported } : {}) };
+}
+
+function launchFactsOf({ launch, ledger, trace = [] }) {
+  // The writer's own facts first, then the trace rows that carry them (Unit 6), then the ledger's exec columns.
+  const sources = [launch, ...trace.map(row => row.effectiveLaunch), ...ledger.map(row => row.exec)].map(sanitizeLaunchFacts);
+  const first = key => { for (const source of sources) if (source[key] != null) return source[key]; return null; };
+  return { host: first('host'), transport: first('transport'), authorizedModel: first('authorizedModel'), dispatchedModel: first('dispatchedModel'), reported: first('reportedModels') ?? [] };
 }
 
 /**
@@ -164,7 +179,7 @@ export function buildEffectiveLaunch(input = {}) {
   const executionId = str(base?.executionId, 64) ?? str(base?.traceId, 64) ?? str(ledgerLaunch?.executionId, 64) ?? str(ledger[0]?.executionId, 64) ?? str(verdicts[0]?.executionId, 64);
 
   const requestedBase = requestedOf({ hint: input.launched, launchTrace, traceOutcomes, observations, ledgerLaunch });
-  const facts = launchFactsOf({ launch: input.launch, ledger });
+  const facts = launchFactsOf({ launch: input.launch, ledger, trace });
   const reported = reportedOf({ observations, ledgerOutcomes, extra: Array.isArray(input.reportedIds) ? input.reportedIds : [], launchReported: facts.reported });
   const recommended = recommendedOf({ selectedRow: launchTrace ?? base, ledgerLaunch, executionId });
   const declared = oneOf(ledgerLaunch?.selectionMode, SELECTION_MODES) ?? oneOf(launchTrace?.selectionMode ?? base?.selectionMode, SELECTION_MODES);

@@ -318,7 +318,7 @@ export async function runTeamExecCli(options, deps = {}) {
   const writeTrace = async (evidence, outcome) => {
     try {
       await (deps.appendRoutingTrace ?? appendRoutingTrace)(homeDir, projectRoot, {
-        ...traceInput, effectiveLaunch: { ...traceInput.effectiveLaunch, evidence }, outcome,
+        ...traceInput, effectiveLaunch: { ...traceInput.effectiveLaunch, evidence, ...launchFactsNow() }, outcome,
       });
     } catch (error) {
       try { stderr.write(`Routing trace recording failed: ${String(error?.message ?? error).replace(/[\r\n]+/g, ' ')}\n`); } catch { /* Diagnostics must not affect execution. */ }
@@ -330,6 +330,8 @@ export async function runTeamExecCli(options, deps = {}) {
   let launchHost = null;
   try { launchHost = resolveActiveHost({ env: deps.env ?? process.env }); } catch { launchHost = null; }
   let launchIdentity = {};
+  // Stage 02 Unit 6 (carry-over of S5): the launch facts known now, for the trace row (the ledger outcome carries the same through execFacts).
+  const launchFactsNow = () => ({ ...(launchHost?.id ? { host: launchHost.id } : {}), transport: execTransport(launchHost, options.provider), ...launchIdentity });
   // Explicit lifecycle facts of one execution, written beside the legacy status. The confirmed model stays an explicit null: no adapter
   // output here proves which model actually answered, so it is never guessed from the requested one.
   const execFacts = (state, reasonCode, { exitCode = null, signal = null, forced = false } = {}) => ({ state, ...(reasonCode ? { reasonCode } : {}),
