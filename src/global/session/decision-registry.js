@@ -259,6 +259,8 @@ export async function runDecisions(options, overrides = {}) {
         result = options.action === "relevant" ? { result: "ok", state: registry.state, decisions: relatedDecisions(text, options.surfaces, registry), reasons: registry.reasons ?? [] }
           : checkProposal(text, options.surfaces, registry);
       }
+      // An absent registry is reported, never hidden behind a bare "ok".
+      if (registry.state === "absent") result = { ...result, state: "absent" };
     }
   } catch { result = { result: "usage", remedy: "Cannot read input or write the registry; check paths and permissions." }; }
   return output(result);
@@ -269,6 +271,7 @@ export async function runDecisions(options, overrides = {}) {
       const entries = value.decisions ?? value.entries ?? (value.entry ? [value.entry] : []);
       stdout([value.result, ...entries.map(d => `${d.id} ${d.status} ${d.source.path}${d.sourceState && d.sourceState !== "verified" ? ` (${d.sourceState})` : ""}`),
         ...(value.unknown ?? []).map(id => `${id} (no registered source)`),
+        ...(value.state === "absent" ? ["Registry absent: no decisions are registered in " + REGISTRY + "."] : []),
         ...(value.reasons ?? []), ...(value.remedy ? [value.remedy] : [])].join("\n") + "\n");
     }
     return proposalExitCode(value.result);

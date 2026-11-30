@@ -201,3 +201,52 @@ test("a registry symlink resolving outside the project is invalid (advisory)", a
   assert.equal(loadRegistry(root).state, "invalid");
   assert.equal((await run(root, "check", { text: "x" })).code, 3);
 });
+
+// runtime-baseline U4: the repository registry stays out pending the bound runtime, so absence must be reported, never hidden.
+test("without a registry, every decisions command reports it absent and invents no decisions", async () => {
+  const { existsSync } = await import("node:fs");
+  const root = project(), home = tmp();
+  const cli = (...args) => spawnSync(process.execPath, [bin, ...args, "--cwd", root], {
+    encoding: "utf8", env: { ...process.env, HARNESS_HOME: home }
+  });
+  const commands = [["list"], ["relevant", "--text", "seat assignment"], ["check", "--text", "seat assignment"],
+    ["check", "--text", "seat assignment", "--surface", "docs/decisions/registry.json"]];
+  for (const args of commands) {
+    const json = cli("decisions", ...args, "--json");
+    assert.equal(json.status, 0, args.join(" ") + ": " + json.stderr);
+    const value = JSON.parse(json.stdout);
+    assert.equal(value.result, "ok", args.join(" "));
+    assert.equal(value.state, "absent", args.join(" "));
+    assert.deepEqual(value.entries ?? value.decisions, [], args.join(" "));
+    const text = cli("decisions", ...args);
+    assert.equal(text.status, 0, args.join(" "));
+    assert.equal(text.stderr, "", args.join(" "));
+    assert.equal(text.stdout, "ok\nRegistry absent: no decisions are registered in docs/decisions/registry.json.\n", args.join(" "));
+  }
+  assert.equal(existsSync(join(root, "docs/decisions")), false, "reading never creates the registry");
+});
+
+test("without a registry, context status reports it absent and hydration names no decision", () => {
+  const root = project(), home = tmp();
+  const cli = (...args) => spawnSync(process.execPath, [bin, ...args, "--cwd", root], {
+    encoding: "utf8", env: { ...process.env, HARNESS_HOME: home }
+  });
+  const status = cli("context", "status", "--json");
+  assert.equal(status.status, 0, status.stderr);
+  assert.deepEqual(JSON.parse(status.stdout), { state: "absent", digest: null,
+    counts: { approved: 0, proposed: 0, superseded: 0, rejected: 0 }, drift: [], reasons: [] });
+  assert.match(cli("context", "status").stdout, /^absent /);
+  // Nothing to hydrate: the brief is empty and the router injects nothing.
+  const empty = cli("context", "hydrate", "--host", "claude-code");
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.equal(empty.stdout, "");
+  assert.equal(JSON.parse(cli("context", "hydrate", "--json").stdout).state, "absent");
+  // With an active feature document the brief says there is no registry and lists no decision.
+  mkdirSync(join(root, "odd/tasks"), { recursive: true });
+  writeFileSync(join(root, "odd/tasks/feature.md"), "## Tasks\n- T1 next — pending\n## Log\n");
+  const brief = cli("context", "hydrate", "--host", "claude-code");
+  assert.equal(brief.status, 0, brief.stderr);
+  assert.match(brief.stdout, /^Host Context: no registry; proposed=0 approved=0 superseded=0 rejected=0\n/);
+  assert.match(brief.stdout, /Feature feature: /);
+  assert.doesNotMatch(brief.stdout, /^\S+ (approved|proposed) /m);
+});
