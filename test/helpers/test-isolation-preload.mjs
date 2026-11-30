@@ -10,6 +10,9 @@
 //     removed;
 //   - PATH loses every entry that holds an engram, claude or codex binary, unless the entry lies inside a test scratch
 //     directory (a test's own fake binaries);
+//   - the first git on the original PATH that actually runs (`git --version` exits 0) is exposed through a `bin` directory under
+//     the scratch root, prepended to PATH. A dropped entry may hold the only working git while the next one on PATH cannot
+//     execute (an x86_64 binary on an arm64 host fails with errno -86); the dropped entry itself is never re-added;
 //   - KAIRO_TEST_ISOLATION=1 marks the test context: src/global/paths.js then fails closed (no home inside the real user home, no
 //     real engram spawn, no default network fetch);
 //   - every child process launched with an explicit `env` that lacks HOME gets the scratch HOME, so a child cannot fall back to
@@ -17,9 +20,9 @@
 //     exact environment (the provider environment policy) keep seeing exactly what they passed. The isolation flag reaches
 //     children through `{ ...process.env }`, and node:test's own children carry NODE_TEST_CONTEXT.
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 const require = createRequire(import.meta.url);
@@ -47,6 +50,8 @@ const tmp = join(root, "tmp");
 mkdirSync(home);
 mkdirSync(tmp);
 
+const originalPath = process.env.PATH ?? "";
+
 for (const name of Object.keys(process.env)) {
   if (DERIVED_HOMES.includes(name) || name.startsWith("XDG_") || HOST_EXACT.has(name)
     || HOST_PREFIX.test(name) || CREDENTIAL_NAME.test(name)) delete process.env[name];
@@ -60,9 +65,27 @@ process.env[ISOLATION_ROOT] = root;
 const fakeRoots = [root, base];
 const holdsRealTool = (entry) => !fakeRoots.some(fake => within(fake, canonical(entry)))
   && REAL_TOOLS.some(tool => isFile(join(entry, tool)));
-const entries = (process.env.PATH ?? "").split(delimiter).filter(Boolean).filter(entry => !holdsRealTool(entry));
+const entries = originalPath.split(delimiter).filter(Boolean).filter(entry => !holdsRealTool(entry));
 const nodeDir = dirname(process.execPath);
 if (!entries.includes(nodeDir) && !holdsRealTool(nodeDir)) entries.push(nodeDir);
+
+// The first git on the original PATH that runs. Only the git binary is exposed: its directory may hold real tools.
+const workingGit = () => {
+  for (const entry of originalPath.split(delimiter).filter(Boolean)) {
+    const candidate = resolve(entry, "git");
+    if (!isFile(candidate)) continue;
+    const probe = cp.spawnSync(candidate, ["--version"], { stdio: "ignore", timeout: 10000, env: { ...process.env, PATH: entries.join(delimiter) } });
+    if (!probe.error && probe.status === 0) return canonical(candidate);
+  }
+  return null;
+};
+const git = workingGit();
+if (git !== null) {
+  const gitDir = join(root, "bin");
+  mkdirSync(gitDir);
+  symlinkSync(git, join(gitDir, "git"));
+  entries.unshift(gitDir);
+}
 process.env.PATH = entries.join(delimiter);
 
 const isolatedEnv = (env) => (env.HOME === undefined ? { ...env, HOME: home } : env);
