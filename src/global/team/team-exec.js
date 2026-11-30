@@ -5,6 +5,7 @@ import { resolveTaskIdentity, extractTaskMarker } from './task-identity.js';
 import { spawn } from 'node:child_process';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { resolveExecutionAdapter } from '../runtime/execution-adapters/index.js';
+import { claudeReportedModels } from '../runtime/execution-adapters/claude.js';
 import gemini from '../runtime/execution-adapters/gemini.js';
 import { resolveCodexHomeDir } from '../runtime/execution-adapters/codex-trust.js';
 import { resolveHomeDir } from '../paths.js';
@@ -29,7 +30,7 @@ import { readProjectStrategy } from './project-strategy-store.js';
 import { catalogRowBillingGate, launchBillingGate } from '../intelligence/billing-policy.js';
 import { resolveTeamProviders } from '../profile.js';
 import { listRunRecords } from '../runtime/run-store.js';
-import { resolveActiveHost } from '../hosts/active-host.js';
+import { resolveActiveHost, hostTransport, HOST_TRANSPORTS, GOVERNED_EXEC_PROVIDERS } from '../hosts/active-host.js';
 import { kitAgentForRole } from '../hosts/claude-kit.js';
 import { readCodexModels } from '../observability/codex-models.js';
 import { readOpenCodeModels } from '../observability/opencode-models.js';
@@ -272,10 +273,23 @@ async function officialSeatExecutable({ role, provider, model, homeDir, projectR
  *   refuse   - a denial, a corrupt or unsupported answer for a task-marked launch, or an invalid directive
  *   proceed  - keep, optionally with a target when the directive redirects
  */
-async function decideExecV1({ options, rawTaskId, attemptKind, handover, homeDir, projectRoot, deps }) {
-  // The decision itself is the shared gate (launch-gate.js); exec only supplies its facts.
+async function decideExecV1({ options, rawTaskId, attemptKind, handover, homeDir, projectRoot, deps, host }) {
+  // The decision itself is the shared gate (launch-gate.js); exec only supplies its facts. Stage 02 S5: the active host reaches the
+  // decision (the gate's route read is host-neutral by itself), so the directive answers for the host that launches.
+  const read = deps.readTeamRoute ?? readTeamRoute;
+  const hosted = host?.id ? { ...deps, readTeamRoute: (args, routeDeps) => read({ ...args, activeHost: args.activeHost ?? host }, routeDeps) } : deps;
   return decideLaunchGate({ role: options.role, provider: options.provider, model: options.model, taskId: rawTaskId, attemptKind, handover, homeDir, projectRoot,
-    launchProtocol: options.launchProtocol, deps });
+    launchProtocol: options.launchProtocol, deps: hosted });
+}
+
+/**
+ * Stage 02 S5: the transport of a launch through this command. It is the provider bridge when the host reaches the provider through its
+ * kairo-PROVIDER wrapper, otherwise the governed external adapter itself; authority is claimed only for the providers whose governed path is proven.
+ */
+function execTransport(host, provider) {
+  const routed = host?.id ? hostTransport(host, provider) : null;
+  if (routed?.supported && [HOST_TRANSPORTS.BRIDGE, HOST_TRANSPORTS.EXTERNAL].includes(routed.kind)) return { kind: routed.kind, mechanism: routed.mechanism, authority: routed.authority };
+  return { kind: HOST_TRANSPORTS.EXTERNAL, mechanism: 'kairo team exec (governed external adapter)', authority: GOVERNED_EXEC_PROVIDERS.includes(provider) ? 'enforced' : 'unverified' };
 }
 
 const SANDBOX_MODES = ['read-only', 'workspace-write'];
@@ -311,13 +325,19 @@ export async function runTeamExecCli(options, deps = {}) {
     }
   };
   let sessionLink = null;
+  // Stage 02 S5: the host that launches (session evidence only; ambiguous markers leave it unknown) and the facts of this launch that
+  // keep the requested, authorized, dispatched and client-reported model apart. Only facts that happened are written.
+  let launchHost = null;
+  try { launchHost = resolveActiveHost({ env: deps.env ?? process.env }); } catch { launchHost = null; }
+  let launchIdentity = {};
   // Explicit lifecycle facts of one execution, written beside the legacy status. The confirmed model stays an explicit null: no adapter
   // output here proves which model actually answered, so it is never guessed from the requested one.
   const execFacts = (state, reasonCode, { exitCode = null, signal = null, forced = false } = {}) => ({ state, ...(reasonCode ? { reasonCode } : {}),
     provider: options.provider, requestedModel: options.model, confirmedModel: null, exitCode, signal, forced, durationMs: Math.max(0, Date.now() - startedAt),
     ...(sessionState ? { session: sessionState } : {}),
     // Private traceability link of the codex child of this attempt (thread id, CLI version); absent when nothing was captured.
-    ...(sessionLink ? { sessionRef: sessionLink } : {}) });
+    ...(sessionLink ? { sessionRef: sessionLink } : {}),
+    ...(launchHost?.id ? { host: launchHost.id } : {}), transport: execTransport(launchHost, options.provider), ...launchIdentity });
   // True only when the row is durably in the ledger; otherwise evidence and a structured stderr line were already produced.
   const writeOutcome = async row => (await persistOutcome({ append: deps.appendOutcomeRecord ?? appendOutcomeRecord, args: [homeDir, projectRoot],
     ledgerPath: launchLedgerPath(homeDir, projectRoot), intended: row, stderr })).ok;
@@ -427,7 +447,7 @@ export async function runTeamExecCli(options, deps = {}) {
       unverified = null;
       if (options.launchProtocol !== undefined) {
         // Negotiated V1: the directive is the only decision. An explicit contract_inactive envelope falls through to the legacy gate below.
-        const decided = await decideExecV1({ options, rawTaskId, attemptKind, handover: handoverFacts, homeDir, projectRoot, deps });
+        const decided = await decideExecV1({ options, rawTaskId, attemptKind, handover: handoverFacts, homeDir, projectRoot, deps, host: launchHost });
         if (decided.kind === 'refuse') throw new Error(decided.reason);
         if (decided.kind === 'proceed') {
           governed = true;
@@ -455,9 +475,11 @@ export async function runTeamExecCli(options, deps = {}) {
         if (gate.applicable && gate.decision === ADMISSION_DECISIONS.WAIT) throw new Error(`Admission refused (WAIT_FOR_INDEPENDENT_REVIEW): ${gate.reason}`);
       }
     };
-    let switchedFrom = null, switchReason = null, verifiedCodex = null;
+    let switchedFrom = null, switchReason = null, verifiedCodex = null, routedHandover = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       const executionId = attempt === 0 ? firstExecutionId : randomUUID();
+      // Each attempt records only its own launch facts.
+      launchIdentity = {};
       await admit(attempt === 0 ? 'initial' : 'handover');
       // Billing (slice 1) on the model about to be spawned, after any directive redirect: a model billing does not admit, or a Claude
       // launch with no explicit model (it would inherit the host default), is refused before any ledger write or spawn.
@@ -495,6 +517,9 @@ export async function runTeamExecCli(options, deps = {}) {
           ...(options.search === true ? { search: true } : {}),
         } : {}) });
       sessionState = session;
+      // The authorized model: what the route (legacy seat check) or the admitted directive allowed for this role launch; a launch without
+      // a role or an admission records none. The dispatched model is read back from the argv about to be spawned.
+      launchIdentity = { ...((seatRoute || (governed && !degraded) || routedHandover) && options.role ? { authorizedModel: options.model } : {}) };
       // Keep effort translation at this CLI boundary; ordinary adapter callers and
       // launches without an explicit effort retain their existing argv unchanged.
       const verifying = options.verifyProvider === true && options.provider === 'codex';
@@ -558,6 +583,8 @@ export async function runTeamExecCli(options, deps = {}) {
       if (governed && await exhaustionState({ homeDir, projectRoot, provider: options.provider, readMarkers: deps.readExhaustionMarkers }) === 'marker') {
         throw new Error(`Launch refused (confirmed exhaustion of ${options.provider} appeared after admission): nothing was launched.`);
       }
+      const modelAt = launch.args.indexOf('--model');
+      if (modelAt >= 0 && typeof launch.args[modelAt + 1] === 'string') launchIdentity = { ...launchIdentity, dispatchedModel: launch.args[modelAt + 1] };
       launchAttempted = true;
       startedAt = Date.now();
       const stderrRelay = createStderrRelay(options.provider, chunk => stderr.write(chunk));
@@ -573,6 +600,9 @@ export async function runTeamExecCli(options, deps = {}) {
       } finally { stderrRelay.flush(); }
       launchAttempted = false;
       const providerSession = options.provider === 'claude' ? claudeSessionFromJsonl(childResult.stdout) : childResult.providerSession;
+      // Client-reported only (never the confirmed model): Claude names its model in the stream; Codex exec output names none.
+      const reportedModels = options.provider === 'claude' ? claudeReportedModels(childResult.stdout) : [];
+      if (reportedModels.length) launchIdentity = { ...launchIdentity, reportedModels };
       if (providerSession) {
         // The version is read only after a capture; a failed probe is an unknown version, never an execution error.
         let cliVersion = null;
@@ -595,7 +625,7 @@ export async function runTeamExecCli(options, deps = {}) {
         // V1: a replacement is a new decision with attempt kind handover. Keep or a non-replaceable attempt means no replacement launch.
         try {
           handoverFacts = { priorProvider: options.provider, priorModel: options.model, failureCategory: 'capacity', attempt: attempt + 1, budget: 1 };
-          const decided = await decideExecV1({ options, rawTaskId, attemptKind: 'handover', handover: handoverFacts, homeDir, projectRoot, deps });
+          const decided = await decideExecV1({ options, rawTaskId, attemptKind: 'handover', handover: handoverFacts, homeDir, projectRoot, deps, host: launchHost });
           if (decided.kind === 'proceed' && decided.answer.attempt?.replacementAllowed !== false && decided.target
               && ['codex', 'claude'].includes(decided.target.provider) && (decided.target.provider !== options.provider || decided.target.model !== options.model)) {
             next = { provider: decided.target.provider, model: { modelId: decided.target.model }, effort: decided.target.effort ?? undefined };
@@ -625,6 +655,8 @@ export async function runTeamExecCli(options, deps = {}) {
       if (record) await writeOutcome({ ...record, status: 'failed', reason: capacityReason, exec: execFacts('failed', 'provider_error', { exitCode: childResult.code }) });
       switchedFrom = { adapterId: options.provider, modelId: options.model };
       switchReason = capacityReason;
+      // The replacement came from the shared route (or the admitted directive): it is the authorized model of the next attempt.
+      routedHandover = true;
       stderr.write(`Switched ${options.provider}/${options.model} -> ${next.provider}/${next.model.modelId}: ${capacityReason.replace(/[\r\n]+/g, ' ')}\n`);
       options = { ...options, provider: next.provider, model: next.model.modelId, effort: next.effort };
       adapter = resolveExecutionAdapter(options.provider);

@@ -200,3 +200,18 @@ export default createExecutionAdapter({
   checkLaunchEvent: checkClaudeLaunchEvent,
   preflight: preflightClaude
 });
+
+/**
+ * Models the Claude process reported about itself in its stream-json output, in order of first appearance: the `system/init` event's
+ * `model` and each `assistant` message's `message.model`. Client-reported, never an attestation of the served model; other lines are ignored.
+ */
+export function claudeReportedModels(stdout) {
+  const ids = [];
+  for (const line of String(stdout ?? "").split("\n")) {
+    const event = parseNdjsonLine(line);
+    if (!event || typeof event !== "object") continue;
+    const id = event.type === "system" && event.subtype === "init" ? event.model : event.type === "assistant" ? event.message?.model : null;
+    if (typeof id === "string" && id.trim() && id.length <= 200 && !ids.includes(id.trim())) ids.push(id.trim());
+  }
+  return ids;
+}

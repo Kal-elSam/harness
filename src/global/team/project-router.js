@@ -3,7 +3,7 @@ import { isSeatCapabilityVerified, seatNeedsCapabilityAcknowledgement, isCapabil
 const FRONTIER_LABOR_REASON = "Frontier AA capability models cannot perform labor roles.";
 import { modelRoleCompatibility, tierReapprovalDocument, reapprovalSeats, formatReapprovalNotice, isModelCompatibleWithRole, withRoleCatalog, currentRegistry, roleIdsOnRead, normalizeRoleDocument, normalizeRoleCapabilities } from '../intelligence/role-registry.js';
 import { currentTeamPhase, storedProjectDemand } from './project-strategy.js';
-import { resolveActiveHost, hostRouteInputs, hostAllowsProvider } from '../hosts/active-host.js';
+import { resolveActiveHost, hostRouteInputs, hostAllowsProvider, hostTransport, hostExcludedProviders } from '../hosts/active-host.js';
 // Deterministic role -> real model resolver for Kairo's approved
 // ProjectStrategy.projectTeam. This is pure routing logic over already-
 // decided data (the human-approved team + current provider capacity) —
@@ -475,7 +475,11 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
   }
   if (trace.tierMigration) route = { ...route, reapprovalRequired: true, migration: trace.tierMigration,
     why: `${route.why} ${formatReapprovalNotice([trace.tierMigration])}` };
-  if (host.id) route = { ...route, host };
+  // Stage 02 S5: the transport that launches the routed provider from this host (or null when nothing is routed), beside the host.
+  if (host.id) {
+    const excluded = hostExcludedProviders(args, host);
+    route = { ...route, host, transport: route.provider ? hostTransport(host, route.provider) : null, ...(excluded.length ? { hostExcluded: excluded } : {}) };
+  }
   // F5: additive eligibility views for the model this route names (or, when it blocks for reapproval, the approved one).
   const eligibilitySubject = route.model ?? route.approvedModel ?? null;
   // The view is explanatory only: an exception in it never changes or breaks the route (the view is absent and a code says why).

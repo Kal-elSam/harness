@@ -60,11 +60,12 @@ function recommendedOf({ selectedRow, ledgerLaunch, executionId }) {
   return { provider: str(from?.adapterId) ?? str(ledgerLaunch?.selectedProvider), modelId: declared, reasonCode: null, evidenceRefs: [`launch-ledger:${executionId}`] };
 }
 
-/** Reported models in order of first appearance with the source of each: observed rows are transcript `message.model`; a ledger id has no recorded source. */
-function reportedOf({ observations, ledgerOutcomes, extra }) {
+/** Reported models in order of first appearance with the source of each: observed rows are transcript `message.model`; a ledger id has no recorded source; a launch's own stream report is `init`. */
+function reportedOf({ observations, ledgerOutcomes, extra, launchReported = [] }) {
   const ids = [], sources = [];
   const add = (id, source) => { const value = str(id); if (value && !ids.includes(value)) { ids.push(value); if (!sources.includes(source)) sources.push(source); } };
   for (const id of extra) add(id, 'message');
+  for (const id of launchReported) add(id, 'init');
   for (const row of observations) add(row.observedModelId, 'message');
   for (const row of ledgerOutcomes) add(row.observedModelId, 'unspecified');
   return { ids, sources };
@@ -124,6 +125,27 @@ function outcomeOf({ traceOutcomes, launchTrace, ledgerOutcomes, verdicts }) {
   return { status, quality: result ? { verdict: result.result, source: 'outcome' } : { verdict: 'none', source: null } };
 }
 
+const TRANSPORT_KINDS = Object.freeze(['native_agent', 'provider_bridge', 'external_adapter']);
+const AUTHORITY_STATES = Object.freeze(['enforced', 'not_enforced', 'unverified']);
+
+/**
+ * Stage 02 S5: the launch facts that keep host, transport and the requested, authorized, dispatched and reported model apart. They come from
+ * the explicit `launch` input (the writer's own facts) or, when a row carries them, from the exec facts of a ledger row. Only known
+ * vocabularies and bounded ids are kept; anything else is absent, never guessed.
+ */
+function launchFactsOf({ launch, ledger }) {
+  const sources = [launch, ...ledger.map(row => row.exec)].filter(value => value && typeof value === 'object' && !Array.isArray(value));
+  const first = pick => { for (const source of sources) { const value = pick(source); if (value != null) return value; } return null; };
+  const transport = first(source => {
+    const t = source.transport;
+    return t && typeof t === 'object' && TRANSPORT_KINDS.includes(t.kind)
+      ? { kind: t.kind, mechanism: str(t.mechanism), authority: oneOf(t.authority, AUTHORITY_STATES) } : null;
+  });
+  const reported = first(source => Array.isArray(source.reportedModels) ? source.reportedModels.map(id => str(id)).filter(Boolean) : null) ?? [];
+  return { host: first(source => str(source.host, 64)), transport, authorizedModel: first(source => str(source.authorizedModel)),
+    dispatchedModel: first(source => str(source.dispatchedModel)), reported };
+}
+
 /**
  * Build one record from the rows that describe one execution: routing-trace rows (launch, observation, outcome), ledger rows
  * (launch, outcome) and verdict rows. `launched` is the provider and model the launch row named, for a caller that builds the record
@@ -142,7 +164,8 @@ export function buildEffectiveLaunch(input = {}) {
   const executionId = str(base?.executionId, 64) ?? str(base?.traceId, 64) ?? str(ledgerLaunch?.executionId, 64) ?? str(ledger[0]?.executionId, 64) ?? str(verdicts[0]?.executionId, 64);
 
   const requestedBase = requestedOf({ hint: input.launched, launchTrace, traceOutcomes, observations, ledgerLaunch });
-  const reported = reportedOf({ observations, ledgerOutcomes, extra: Array.isArray(input.reportedIds) ? input.reportedIds : [] });
+  const facts = launchFactsOf({ launch: input.launch, ledger });
+  const reported = reportedOf({ observations, ledgerOutcomes, extra: Array.isArray(input.reportedIds) ? input.reportedIds : [], launchReported: facts.reported });
   const recommended = recommendedOf({ selectedRow: launchTrace ?? base, ledgerLaunch, executionId });
   const declared = oneOf(ledgerLaunch?.selectionMode, SELECTION_MODES) ?? oneOf(launchTrace?.selectionMode ?? base?.selectionMode, SELECTION_MODES);
   const declaredCode = oneOf(ledgerLaunch?.reassignmentCode, REASSIGNMENT_CODES) ?? oneOf(launchTrace?.reassignmentCode ?? base?.reassignmentCode, REASSIGNMENT_CODES);
@@ -181,6 +204,10 @@ export function buildEffectiveLaunch(input = {}) {
     at: str(launchTrace?.at, 40) ?? str(ledgerLaunch?.at, 40) ?? str(base?.at, 40) ?? str(ledger[0]?.at, 40),
     role, agent: str(base?.agent, 120) ?? str(ledgerLaunch?.agent, 120),
     selectionMode, recommended, requested,
+    // Stage 02 S5, additive and present only when known: the host that launched, the transport and the model the route authorized and argv dispatched.
+    ...(facts.host ? { host: facts.host } : {}), ...(facts.transport ? { transport: facts.transport } : {}),
+    ...(facts.authorizedModel ? { authorized: { provider: requested?.provider ?? null, modelId: facts.authorizedModel, source: 'route' } } : {}),
+    ...(facts.dispatchedModel ? { dispatched: { provider: requested?.provider ?? null, modelId: facts.dispatchedModel, source: 'argv' } } : {}),
     reported, served: { id: null, source: 'none', confidence: 'none', note: SERVED_NOTE },
     identity, warnings,
     outcome: outcomeOf({ traceOutcomes, launchTrace, ledgerOutcomes, verdicts: verdicts.filter(row => !executionId || row.executionId === executionId) }),

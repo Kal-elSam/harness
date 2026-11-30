@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { harnessHomePaths, resolveHomeDir } from '../paths.js';
-import { resolveActiveHost, hostAllowsProvider } from '../hosts/active-host.js';
+import { resolveActiveHost, hostAllowsProvider, hostTransport } from '../hosts/active-host.js';
 import { projectKeyForPath } from '../next/project-key.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
 import { readProjectStrategy, readTeamReform, unannouncedReform, reformNoticeLine, markReformAnnounced } from './project-strategy-store.js';
@@ -141,7 +141,7 @@ function approvedRole(strategy, role) {
   return entry;
 }
 export function routeErrorJson(error) {
-  return { decision: 'ERROR', code: error.code ?? 'route_failed', message: error.message };
+  return { decision: 'ERROR', code: error.code ?? 'route_failed', message: error.message, ...(error.transport ? { transport: error.transport } : {}) };
 }
 
 /** Account samples must see every recorded project role, not only the routed
@@ -257,6 +257,15 @@ export async function readLaunchDirective({ role, agent, cwd, activeHost, homeDi
   return answer;
 }
 
+/**
+ * Stage 02 S5: with a known active host, the route names the host and the transport that would launch the routed provider (null when
+ * nothing is routed). Host, provider, model, effort and transport stay separate fields; a host-neutral route carries neither.
+ */
+function hostFields(host, route) {
+  if (!host?.id) return {};
+  return { host, transport: route?.provider ? hostTransport(host, route.provider) : null };
+}
+
 export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts, occupancyTaskId, bootstrap = false, localOnly = false, reviewRisks }, deps = {}) {
   if (launchProtocol !== undefined) return readLaunchDirective({ role, agent, cwd, activeHost, homeDir, launchProtocol, launchFacts }, deps);
   role = roleIdsOnRead(role)[0];
@@ -267,7 +276,10 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     agentName: null, targetAgent: null, targetModel: null, why: 'owned by gentle-ai'
   };
   const host = resolveActiveHost({ host: activeHost });
-  if (provider && !hostAllowsProvider(host, provider)) throw routeError('host_provider_unavailable', `${provider} is not executable from active host ${host.id}.`);
+  if (provider && !hostAllowsProvider(host, provider)) {
+    // Stage 02 S5: the message is unchanged; the refused transport answer (with its reason) is an added field.
+    throw Object.assign(routeError('host_provider_unavailable', `${provider} is not executable from active host ${host.id}.`), { transport: hostTransport(host, provider) });
+  }
   // `deps.snapshot` (from readTeamRoutes) supplies strategy, cache, providers and
   // history read once for many roles; absent, every input is read here as before.
   const snapshot = deps.snapshot;
@@ -338,7 +350,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     const held = typeof taskId === 'string' && taskId ? await readTaskOccupancy(homeDir, projectRoot, taskId, { now: () => at }) : [];
     const answer = resolveProjectRoute(bootstrapRouteArgs({ role, intelligence, teamProviders: providers, roleCatalog: catalog, activeHost: host.id ? host : undefined,
       constrainProvider: provider, authors, evidenceStale, evidence, occupancy: { assignedRoles: held, now: at } }));
-    return { ...answer, ...(authors.excludedProviders.length ? { excludedProviders: authors.excludedProviders, taskId } : {}), ...(host.id ? { host } : {}) };
+    return { ...answer, ...(authors.excludedProviders.length ? { excludedProviders: authors.excludedProviders, taskId } : {}), ...hostFields(host, answer) };
   }
   const entry = approvedRole(strategy, role);
   const cache = snapshot ? snapshot.cache : await readRoutingInputCache(homeDir, projectRoot);
@@ -468,7 +480,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   const supportedEfforts = route.decision === 'ROUTED' ? await routedModelEfforts({ homeDir, provider: route.provider, model: route.model?.modelId }, deps) : null;
   const picked = route.decision === 'ROUTED' ? chooseEffort({ role, tier, provider: route.provider, risk: deps.risk,
     quotaRemainingPercent: cache?.providerCapacity?.[route.provider]?.quotaRemainingPercent, supportedEfforts }) : null;
-  return { ...route, ...(gate ? { excludedProviders, taskId } : {}), ...(contractActive ? { admissionContract: 'active', exhaustedProviders } : {}), ...(picked ? { effort: picked.effort, effortReason: picked.reason } : {}), ...(host.id ? { host } : {}), ...(requestedRole !== role ? { requestedRole } : {}), agentName: route.provider ? `team-${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${route.provider}` : null,
+  return { ...route, ...(gate ? { excludedProviders, taskId } : {}), ...(contractActive ? { admissionContract: 'active', exhaustedProviders } : {}), ...(picked ? { effort: picked.effort, effortReason: picked.reason } : {}), ...hostFields(host, route), ...(requestedRole !== role ? { requestedRole } : {}), agentName: route.provider ? `team-${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${route.provider}` : null,
     ...(names ? { targetAgent: hostTargetAgent(names.byRole.get(role)?.get(route.provider), host, { homeDir, projectRoot }), targetModel: route.model?.modelId ?? null } : {}) };
 }
 
@@ -478,7 +490,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
  * `deps.officialTeam` (tests: service, fixture evidence) may supply it. An unreadable selection never composes anything.
  */
 async function officialSelectionRoute({ role, selection, homeDir, host, projectRoot, taskId, provider, catalog, declared = false }, deps) {
-  if (!selection.team || selection.unreadable) return { ...officialTeamRoute({ role, selection }), ...(host.id ? { host } : {}) };
+  if (!selection.team || selection.unreadable) { const answer = officialTeamRoute({ role, selection }); return { ...answer, ...hostFields(host, answer) }; }
   const state = deps.officialTeamState ?? await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now, activeHost: host.id ? host : null }, deps);
   const held = state.preset?.seats?.find((row) => row.role === role) ?? null;
   const seat = held ? { role: held.role, available: held.available === true, tier: held.tier ?? null, provider: held.provider ?? null, modelId: held.modelId ?? null,
@@ -493,8 +505,9 @@ async function officialSelectionRoute({ role, selection, homeDir, host, projectR
   const admissionActive = contract.state === 'active';
   const gate = linked && admissionActive
     ? await evaluateReviewAdmission({ homeDir, projectRoot, taskId: identity.taskId, role, provider, declared: true, catalog }) : null;
-  return { ...officialTeamRoute({ role, selection, approval: state.approval, seat, linked, admissionActive, provider,
-    excludedProviders: gate?.excludedProviders ?? [], host }), ...(host.id ? { host } : {}) };
+  const answer = officialTeamRoute({ role, selection, approval: state.approval, seat, linked, admissionActive, provider,
+    excludedProviders: gate?.excludedProviders ?? [], host });
+  return { ...answer, ...hostFields(host, answer) };
 }
 
 /** The effort list a source declares for the routed model, or null (no source lists one, or it cannot be read). Reads stored files only. */
