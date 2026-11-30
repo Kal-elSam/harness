@@ -1566,11 +1566,19 @@ not denied, temporary limits included). The project route rejects such a model w
 distribution pool (`qualifiedRolePool`) leaves it out and lists it in `generationExcluded`; the
 provisional bootstrap team reports it in `excluded` (gate `generation`); the Bootstrap Analyst
 catalog keeps it as a manual choice but never stars or tags it (`generation.superseded: true`). An
-approved seat that is superseded is never selected: the route is `WAIT_FOR_PROJECT_TEAM` with
-`blockedReason: generation_superseded`, `reapprovalRequired: true` and, when a current-generation
-candidate is eligible, a `recommendation` that is not applied; otherwise `why` lists why every
-current candidate is ineligible. The user's manual pick, an explicitly assigned (`override`) seat
-and an acknowledged locked seat are not ordinary selection and keep their model.
+approved seat that is superseded is never selected. When an eligible successor or alternative (any
+approved provider) qualifies for the role with evidence of its own (the router's shared scorer
+qualified it in this route: `quality.basis: router_scored_qualified`; an approved model's aptitude is
+never inherited, a caller pool alone is no evidence, and an unconfirmed identity never qualifies),
+it serves the task as a compatible substitution: `ROUTED`, `assignmentSource: generation-succession`,
+`decisionClass: task_dynamic_selection` and a substitution record with `cause: generation_succession`,
+`reasonCode: generation_superseded`, `enablingPolicy.id: generation-succession`; no reapproval is
+needed. Without one the route is `WAIT_FOR_PROJECT_TEAM` with `blockedReason: generation_superseded`,
+`reapprovalRequired: true` and, when a current-generation candidate is eligible, a `recommendation`
+that is not applied, with `why` saying `No eligible model qualifies for <role> with evidence of its
+own: <model> has none for <role>; an approved model's aptitude is never inherited.`; otherwise `why`
+lists why every current candidate is ineligible. The user's manual pick, an explicitly assigned
+(`override`) seat and an acknowledged locked seat are not ordinary selection and keep their model.
 
 **The approved model is kept while it stays admissible.** Admission always assesses the
 approved model of the role, even when the supplied pool does not list it, and keeps it
@@ -1612,6 +1620,42 @@ named (`src/global/team/route-substitution.js`, `withRouteSubstitution`):
 A per-task replacement never changes the approved team silently: the stored team, the strategy and the model
 list stay as they are, and the next task starts again from the approved model. A need that falls outside the
 enabling policies below is an exception and asks for approval; it is never invented.
+
+**The approved team fixes scope, not models (Stage 02 S4).** The approval covers the team's roles,
+responsibilities, permissions and policies. Replacing the model of an approved seat with an eligible model
+inside that policy (same role, scope, permissions and policies) is a compatible substitution: automatic,
+recorded with its reason, and never a per-model approval. A material change keeps its approval requirement:
+a candidate on a provider outside the approved team (`structure.teamProviders`, recorded when the team was
+formed) is refused with `reason: material change`, `reasonCode: material_change` and `detail` `<provider> is not
+a provider of the approved team (<providers>); adding a provider is a material change that requires approval.`;
+a strategy without that record keeps today's providers. When quota, availability or execution capability make
+the approved configuration non-viable, every role takes the best eligible alternative across the approved
+providers through the existing mechanisms (rotation, quota re-route, availability fallback, admission); the
+vetoes V1 to V6 still apply and admission is not activated by this.
+
+**Decision stability when capacity returns (`ASSIGNMENT_HYSTERESIS`).** Every alternative is evaluated again;
+nothing forces a return to the previous provider. Without capacity rotation, a role keeps its current
+assignment (its most recent accepted launch in the last 7 days, the run-history window of distribution) while
+that assignment stays valid under every gate of the route and sits in the same price band as the re-evaluated
+pick: peers inside a price band are equivalent, so no numeric margin is used. The only sufficient reasons to
+move are `assignment_not_viable` and `different_price_band`. A kept assignment is `assignmentSource: hysteresis`
+with a substitution record `cause: assignment_hysteresis`, `reasonCode: assignment_kept`,
+`enablingPolicy.id: assignment-hysteresis` and an evidence row `{kind: "hysteresis", policy: "same_price_band",
+current, reevaluated, band, lastAssignedAt}`; `why` says `<role> keeps its current assignment <model> (<band>
+price band, last assigned <time>)`. Per-task capacity rotation keeps its own approved policy and is not damped.
+
+**Review independence levels.** For a review role the authors of the work are the providers recorded as task
+authors, or, without them, the team's Builder seats. `preferred`: another provider. `alternative`: the same
+provider as an author but a different model, accepted only where the approved policy allows it (V6 already
+refuses it for a two-provider team without an active contract) and the task risk does not require another
+provider. `insufficient`: a model that wrote the work; never accepted (`reasonCode: self_review`, detail `<model>
+wrote this work; a model never reviews its own work (independence insufficient).`). A task risk of `security`,
+`authorization` or `concurrency` (`readTeamRoute` input `reviewRisks`; there is no CLI flag yet) refuses the
+alternative level (`reasonCode: independence_required`). With no valid reviewer the route stays pending:
+`WAIT_FOR_PROJECT_TEAM`, `blockedReason: no_independent_reviewer`, and `why` starts `<role> has no eligible,
+qualified reviewer at the independence level this task requires: <reason>`. A routed review role carries
+`reviewIndependence: {level, authors, risks}`. Independent context is a property of the launch (every delegated
+reviewer starts in its own context).
 
 **Which mechanism may replace the approved model, and under which policy.** Each replacement carries one
 additive `substitution` object (`schema: "kairo.route-substitution/v1"`; absent when the approved model is used):
