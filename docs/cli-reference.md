@@ -1495,12 +1495,24 @@ same explanation in plain output. A wait returns `WAIT_FOR_PROJECT_TEAM`, no
 provider/model/agent, and launches nothing. Route again after the reset; a future
 reset is not a capacity reservation.
 
-Costs are per-provider medians from at least three isolated, same-role runs or
-launches bracketed by samples without a quota reset or overlapping recorded work.
-Otherwise `withoutHistory: true` marks conservative defaults: light roles 10%,
-standard 30%, demanding or unknown 40% of a five-hour window. Weekly cost uses
-the measured weekly-per-five-hour conversion; when unknown, it conservatively
-uses equal percentage points. Known current windows must cover the cost. Missing or expired quota observations
+The per-task cost is an estimate from observed before/after consumption deltas:
+the median of at least three isolated runs or launches bracketed by samples
+without a quota reset or overlapping recorded work, searched in proximity order:
+the same model and role tier (`model-tier`), then the same model family and tier
+(`family-tier`, the shared lineage parser's family), then the provider and tier
+(`provider-tier`). Every estimate carries `provenance` (`kind: estimate`, `level`,
+`samples`) and rejection reasons name it, for example `cannot cover 30% task cost
+(estimate: provider-tier, 3 samples)`; it is never reported as observed
+consumption. Without history at any level the amount is unknown
+(`fiveHourPercent: null`, `level: none`; there is no default percentage) and the
+task is admitted by trusted availability only: every window known with quota
+left after the known reservations, at most one open unknown-amount launch per
+provider (a second one waits with that reason). Weekly cost uses an observed
+weekly-per-five-hour ratio; without one the weekly window is checked for
+availability only, never charged the five-hour points. Known current windows must
+cover the cost. Launch grants record the same estimate (`costBasis: estimate`,
+`estimate.level`, `estimate.samples`) or an unknown amount (`amount: unknown`,
+`costBasis: unknown-amount`), capped at one open per provider. Missing or expired quota observations
 never block an otherwise qualified model: unknown quota retains the chosen
 in-band assignment, without inventing a refill or capacity measurement.
 
