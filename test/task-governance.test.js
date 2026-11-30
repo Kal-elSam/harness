@@ -433,7 +433,9 @@ test('route: a Builder launch is never admission-gated', async t => {
   assert.match(base.json.why, /All Builders must use codex; the other provider is reserved for independent review/);
   assert.doesNotMatch(rest.why, /All Builders must use/);
   // F5: the legacy fields are unchanged; `reasonCode` names the verifiable cause behind the shared 'unqualified' label.
-  assert.deepEqual(base.json.rejections, [{ provider: 'claude', model: 'claude-haiku-1-1', reason: 'unqualified', reasonCode: 'provider_unity_veto' }]);
+  // Stage 02 S3: every refusal carries its concrete reason (the Builder provider unity names the Builder provider).
+  assert.deepEqual(base.json.rejections, [{ provider: 'claude', model: 'claude-haiku-1-1', reason: 'unqualified', reasonCode: 'provider_unity_veto',
+    detail: 'All Builders must use codex; claude is reserved for independent review.' }]);
   assert.equal(rest.rejections, undefined);
   const { why: _activeWhy, rejections: _activeRejections, ...restSame } = rest;
   const { why: _baseWhy, rejections: _baseRejections, ...baseSame } = base.json;
@@ -461,7 +463,8 @@ test('route: valid-disabled, flag alone, file alone and an unlinked task all sta
       const body = Object.fromEntries(Object.entries(other.json ?? {}).filter(([key]) => !['admissionContract', 'exhaustedProviders'].includes(key)));
       // F5: `reasonCode` is the cause behind a legacy label. An active contract retires the independence veto, so the same
       // rejected candidate can carry a different (more precise) cause there; the legacy label and every other field stay equal.
-      const withoutCodes = rows => Array.isArray(rows) ? rows.map(({ reasonCode: _code, ...row }) => row) : rows;
+      // Stage 02 S3: the concrete detail states that same cause, so it moves with the code.
+      const withoutCodes = rows => Array.isArray(rows) ? rows.map(({ reasonCode: _code, detail: _detail, ...row }) => row) : rows;
       if (body.rejections) body.rejections = withoutCodes(body.rejections);
       // Slice D additive differences of an active route, listed explicitly: a Builder pool is no longer pinned to one
       // provider (a distribution trace appears) and a Reviewer carries no `independence` credit (the veto is soft).
@@ -469,6 +472,14 @@ test('route: valid-disabled, flag alone, file alone and an unlinked task all sta
       const expected = { ...(base.json ?? {}) };
       if (expected.rejections) expected.rejections = withoutCodes(expected.rejections);
       if (active && role === 'Reviewer') delete expected.independence;
+      // Stage 02 S3: `why` repeats each refusal with its detail, which follows the more precise active cause; the rest of `why` is equal.
+      if (active && role === 'Reviewer') {
+        const head = text => String(text ?? '').split(' Rejected alternatives: ')[0];
+        const named = text => [...String(text ?? '').matchAll(/(\S+\/\S+): unqualified/g)].map(match => match[1]);
+        assert.equal(head(body.why), head(expected.why), `${label} ${role} why`);
+        assert.deepEqual(named(body.why), named(expected.why), `${label} ${role} refused candidates`);
+        delete body.why; delete expected.why;
+      }
       if (active && role === 'Builder') {
         assert.equal(body.distribution?.applied, true, `${label} ${role} distribution`);
         assert.doesNotMatch(body.why, /All Builders must use/);

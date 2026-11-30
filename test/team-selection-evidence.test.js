@@ -100,15 +100,17 @@ test("dfd018 QUALITY Architect: calibrated .60 floor admits Claude while S19 rol
   assert.equal(cause("claude-sonnet-5").inBand, true);
 });
 
-test("dfd018 EFFICIENT Architect: band-first prior seats expose the actual Claude Opus cap block", () => {
+test("dfd018 EFFICIENT Architect: band-first prior seats leave the superseded Claude Opus out of the band pool", () => {
   const { strategy } = dfdWalk();
   const architect = strategy.efficientTeam.find((row) => row.role === "Architect");
-  // E1 (superseded is lineage only): the older cheaper Opus competes for Reviewer and frees claude-opus-5 for Architect.
+  // Stage 02 S3 (one generation policy, replacing E1 "superseded is lineage only"): claude-opus-4-8 is superseded by the accessible
+  // claude-opus-5, so the band-first role pools leave it out of every role. The Reviewer takes gpt-5.4 and claude-opus-4-8 is outside the
+  // Architect band pool instead of a model-cap block.
   const reviewer = strategy.efficientTeam.find((row) => row.role === "Reviewer");
   assert.equal(architect.model.modelId, "claude-opus-5");
-  assert.equal(reviewer.model.modelId, "claude-opus-4-8");
+  assert.equal(reviewer.model.modelId, "gpt-5.4");
   const opus = architect.selection.evaluated.find((row) => row.modelId === "claude-opus-4-8");
-  assert.equal(opus.blockedBy, "model_cap");
+  assert.equal(opus.blockedBy, "outside_band");
   assert.equal(architect.selection.evaluated.length >= 5, true);
 });
 
