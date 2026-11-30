@@ -50,7 +50,7 @@ import { ExecutionModeError, READ_ONLY_MODE, normalizeExecutionMode } from "./ex
 import { inspectExecutionAdapters } from "../runtime/execution-adapters/index.js";
 import { inspectEngramIntegration } from "../integrations/engram-evidence.js";
 import { hasFiniteUsage } from "./usage-summary.js";
-import { appendUsageSamples, readUsageSamples } from "../observability/usage-samples.js";
+import { OBSERVATION_SOURCES, appendUsageSamples, normalizeSampleRow, observedWindowsFromRows, readUsageSamples } from "../observability/usage-samples.js";
 import { readCodexUsage } from "../observability/codex-usage.js";
 import { readClaudeUsage } from "../observability/claude-usage.js";
 import { readOpenCodeUsage, readOpenCodeGoUsage, readOpenCodeStats } from "../observability/opencode-usage.js";
@@ -640,6 +640,26 @@ export function routingCacheInputs({ strategy, teamSelectionPool, eligibility, r
     unscoredModels: unscoredModels.map(({ adapterId, modelId, candidateKey }) => ({ adapterId, modelId, ...(candidateKey ? { candidateKey } : {}) })),
     // Additive and only present while a team provider's catalog is unavailable (see snapshot()).
     ...(Object.keys(catalogAvailability).length ? { catalogAvailability } : {}) };
+}
+
+/**
+ * The local `team preflight` quota through the trusted-observation rule (odd/tasks/runtime-stage-02.md S2), over the rows already read:
+ * only a real observation from a source registered for the provider counts (latestObservedWindows' rule). A window without trusted
+ * evidence (nothing stored, legacy, unregistered, estimated or attributed rows) is unknown: the provider is then neither available nor
+ * exhausted, the window is listed in `unknownWindows` with its reason, and the trusted windows keep their own rows and validity.
+ */
+function trustedPreflightQuota({ samples, provider, source, nowMs }) {
+  const trusted = (samples ?? []).filter(row => {
+    const normalized = normalizeSampleRow(row);
+    return normalized.kind === "observed" && OBSERVATION_SOURCES[normalized.source]?.provider === provider
+      && Number.isFinite(normalized.observedAt) && normalized.observedAt <= nowMs && Number.isFinite(normalized.validUntil);
+  });
+  const section = quotaFromSamples({ samples: trusted, source, nowMs });
+  const states = observedWindowsFromRows(samples, provider, nowMs);
+  const unknownWindows = states.filter(window => window.state === "unknown").map(window => ({ kind: window.window, reason: window.reason }));
+  const exhausted = section.exhausted === true || states.some(window => window.state === "exhausted");
+  if (!unknownWindows.length && exhausted === (section.exhausted === true)) return section;
+  return { ...section, available: false, ...(unknownWindows.length ? { validity: "unknown", unknownWindows } : {}), ...(exhausted ? { exhausted: true } : {}) };
 }
 
 /** Join scored evidence and explicitly unscored catalog identities for gates.
@@ -1776,7 +1796,7 @@ export function createConversationService(deps = {}) {
         const quota = {};
         for (const providerId of PREFLIGHT_PROVIDERS) {
           const samples = await readUsageSamplesImpl(homeDir, providerId, { now }).catch(error => { found[providerId].push(evidenceError(providerId, error)); return []; });
-          quota[providerId] = quotaFromSamples({ samples, source: `usage samples (${providerId})`, nowMs });
+          quota[providerId] = trustedPreflightQuota({ samples, provider: providerId, source: `usage samples (${providerId})`, nowMs });
         }
         const cache = await readClaudeEntitlementCacheImpl(homeDir).catch(error => { found.claude.push(evidenceError('claude', error)); return null; });
         const resolved = resolveClaudeEntitlements({ cache, subscriptionType: cache?.subscriptionType ?? null, catalogIds, now: nowMs, ...entitlementOptions });

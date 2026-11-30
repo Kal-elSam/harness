@@ -17,7 +17,7 @@ import { formatPreflight } from '../src/global/team/preflight.js';
 import { harnessHomePaths } from '../src/global/paths.js';
 import { projectKeyForPath } from '../src/global/next/project-key.js';
 import { routingInputCachePath } from '../src/global/team/routing-input-cache.js';
-import { appendUsageSamples, readUsageSamples, usageSamplesPath } from '../src/global/observability/usage-samples.js';
+import { appendUsageSamples, latestObservedWindows, readUsageSamples, usageSamplesPath } from '../src/global/observability/usage-samples.js';
 import { writeClaudeEntitlementCache } from '../src/global/observability/claude-entitlement-store.js';
 import { CLAUDE_AUTH_ERRORS } from '../src/global/runtime/execution-adapters/claude.js';
 import { activateCatalogRoles } from '../src/global/intelligence/role-registry.js';
@@ -437,6 +437,30 @@ test('unknown and expired quota are never reported as available (persisted and l
   assert.equal(exhaustedResult.providers.find((p) => p.providerId === 'codex').quota.available, false);
 });
 
+test('stage 02 Unit 2: the Claude /usage probe records trusted rows; unregistered Claude rows are unknown, never available or exhausted', async (t) => {
+  // Refresh through the service's own Claude /usage probe (a stub of its result): the rows carry the registered 'claude-usage' source.
+  const { home, service } = await freshWorld(t);
+  await service.preflight({ refresh: true });
+  const rows = await readUsageSamples(home, 'claude', { now: () => NOW });
+  assert.ok(rows.length === 2 && rows.every((row) => row.source === 'claude-usage' && row.kind === 'observed'), JSON.stringify(rows));
+  assert.deepEqual((await latestObservedWindows(home, 'claude', { now: () => NOW })).map((w) => w.state), ['observed', 'observed']);
+  const local = (await service.preflight({})).providers.find((p) => p.providerId === 'claude').quota;
+  assert.equal(local.available, true);
+  assert.equal('unknownWindows' in local, false);
+  // Rows of an older build, written as 'unregistered', prove nothing: the local preflight reports the Claude quota unknown.
+  const old = await scratch(t, 'kairo-preflight-unregistered-');
+  const path = usageSamplesPath(old, 'claude');
+  await mkdir(dirname(path), { recursive: true });
+  const row = (window, remaining, resets) => JSON.stringify({ provider: 'claude', window, remainingPercent: remaining, resetsAt: resets, timestamp: NOW - 60_000,
+    source: 'unregistered', kind: 'observed', observedAt: NOW - 60_000, validUntil: NOW + 29 * 60_000, account: { identity: 'unknown' } });
+  await writeFile(path, `${row('5h', 90, NOW + 3 * HOUR)}\n${row('weekly', 92, NOW + 4 * 24 * HOUR)}\n`);
+  const unknown = (await createConversationService(serviceDeps(old, recorder())).preflight({})).providers.find((p) => p.providerId === 'claude').quota;
+  assert.equal(unknown.available, false);
+  assert.equal(unknown.validity, 'unknown');
+  assert.equal('exhausted' in unknown, false);
+  assert.deepEqual(unknown.unknownWindows, [{ kind: '5h', reason: 'no-trusted-evidence' }, { kind: 'weekly', reason: 'no-trusted-evidence' }]);
+});
+
 test('an account-level denial survives the sample store: refresh then local never reports available', async (t) => {
   const home = await scratch(t, 'kairo-preflight-home-');
   const rec = recorder();
@@ -473,7 +497,11 @@ test('a later probe without the denial supersedes it, and samples written before
   assert.equal((await readUsageSamples(legacy, 'codex', { now: () => NOW })).length, 2);
   const old = await createConversationService(serviceDeps(legacy, recorder())).preflight({});
   const quota = old.providers.find((p) => p.providerId === 'codex').quota;
-  assert.equal(quota.available, true);
+  // Stage 02 Unit 2: legacy rows still load but prove nothing (trusted-observation rule): unknown, not available and not exhausted.
+  // Before, the local preflight reported them available.
+  assert.equal(quota.available, false);
+  assert.equal(quota.validity, 'unknown');
+  assert.deepEqual(quota.unknownWindows, [{ kind: '5h', reason: 'legacy-only' }, { kind: 'weekly', reason: 'legacy-only' }]);
   assert.equal('exhausted' in quota, false);
   // Appending next to legacy rows keeps them and the new field is only present when a denial was observed.
   const written = await appendUsageSamples(legacy, 'codex', codexUsage(), { now: () => NOW });

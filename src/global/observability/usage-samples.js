@@ -26,16 +26,21 @@ export const OBSERVATION_KINDS = ['observed', 'attributed', 'estimated'];
 // Closed provenance vocabulary. A label outside it never proves availability.
 // attributable: the row's consumption may be assigned to an agent run (estimateTaskCost). A statusline sample
 // reflects the whole interactive session, so it is observation only: a global quota change must never be
-// attributed automatically to an agent. Read side only: 'legacy' (no source on the row; attributable as before,
-// proves nothing about availability) and 'unregistered' (written for a provider without a registered source;
-// neither trusted nor attributable).
+// attributed automatically to an agent. The probe sources are point-in-time reads of the account quota, so they are
+// attributable: 'codex-app-server' (Codex app-server account/rateLimits/read) and 'claude-usage' (Claude Code's
+// zero-cost `claude -p "/usage"` local command, observability/claude-usage.js; registered in stage 02 Unit 2: before, its
+// rows were written as 'unregistered' and the Claude quota stayed unknown under the trusted rule). Read side only:
+// 'legacy' (no source on the row; attributable as before, proves nothing about availability) and 'unregistered'
+// (written for a provider without a registered source; neither trusted nor attributable).
 export const OBSERVATION_SOURCES = Object.freeze({
   'claude-statusline': Object.freeze({ provider: 'claude', attributable: false }),
+  'claude-usage': Object.freeze({ provider: 'claude', attributable: true }),
   'codex-app-server': Object.freeze({ provider: 'codex', attributable: true }),
 });
 const LEGACY_SOURCE = 'legacy';
 const UNREGISTERED_SOURCE = 'unregistered';
-const DEFAULT_SOURCE_BY_PROVIDER = { codex: 'codex-app-server' };
+// The probe each provider's appendUsageSamples rows come from (the service records its Codex and Claude usage probes through it).
+const DEFAULT_SOURCE_BY_PROVIDER = { codex: 'codex-app-server', claude: 'claude-usage' };
 
 export function usageSamplesPath(homeDir, provider) {
   if (typeof provider !== 'string' || !/^[a-z][a-z0-9-]*$/.test(provider)) throw new Error('Invalid usage sample provider.');
@@ -160,7 +165,7 @@ export async function appendUsageSamples(homeDir, provider, usage, { now = Date.
   // Additive: an account-level denial (same condition quotaFromUsage uses) is persisted so local reads never claim availability.
   const denied = usage?.status === 'exhausted' || usage?.ordinaryUsageAllowed === false;
   const observedAt = Number.isFinite(usage?.observedAt) ? Math.min(usage.observedAt, at) : at;
-  // Default source only for codex; any other provider without a registered source is recorded as 'unregistered'.
+  // Default source for the providers with a registered probe source (codex, claude); any other provider is recorded as 'unregistered'.
   const label = OBSERVATION_SOURCES[source]?.provider === provider ? source : (DEFAULT_SOURCE_BY_PROVIDER[provider] ?? UNREGISTERED_SOURCE);
   const stamp = observationStamp({ source: label, observedAt, accountIdentifier });
   const rows = paceQuotaWindows(usage, at).flatMap(window => {

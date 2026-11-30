@@ -652,6 +652,9 @@ call.
 Claude entitlement cache, the Codex model last-good file and the catalog snapshot.
 It starts no process, makes no network call and writes nothing (not even the
 harness home). Missing evidence is reported as `unknown`, never as available.
+The quota section applies the trusted-observation rule: only `observed` rows from a
+registered source count, so legacy and unregistered rows leave the window `unknown`
+(listed in `unknownWindows` with its reason), never available and never exhausted.
 
 **`--refresh`.** Invalidates the claude and codex readers and probes them: Claude
 usage (`claude -p "/usage"`, zero cost) and subscription auth (`claude auth
@@ -664,7 +667,7 @@ directory. The Codex `model/list` read follows `nextCursor` to the last page (a 
 cursor or a failed page leaves the catalog `unknown`, never partial), and each model row
 in `codex-models-last-good.json` additionally keeps `upgrade`, `supportedReasoningEfforts`,
 `defaultReasoningEffort` and `contextWindow` when Codex returns them; readers of the file
-ignore fields they do not know. Usage sample rows also carry a source from a closed list (`codex-app-server`, `claude-statusline`; rows without one are `legacy`, rows of other providers `unregistered`), a kind (`observed`; `attributed` and `estimated` never count as availability), the original observation time, a validity limit and an account identity (`verified` with a fingerprint, else `unknown`). Only `observed` rows from a registered source prove availability: `latestObservedWindows` reports each window as `observed` (the lowest percent across accounts, with its shared-budget scope), `exhausted`, `stale` or `unknown`. Statusline samples are observation only: task cost estimates ignore them, so a session-wide quota change is never attributed to an agent. It never writes a strategy or the routing-input cache, never re-forms a
+ignore fields they do not know. Usage sample rows also carry a source from a closed list (`codex-app-server` and `claude-usage` for the Codex and Claude usage probes, `claude-statusline`; rows without one are `legacy`, rows of other providers `unregistered`), a kind (`observed`; `attributed` and `estimated` never count as availability), the original observation time, a validity limit and an account identity (`verified` with a fingerprint, else `unknown`). Only `observed` rows from a registered source prove availability: `latestObservedWindows` reports each window as `observed` (the lowest percent across accounts, with its shared-budget scope), `exhausted`, `stale` or `unknown`. Statusline samples are observation only: task cost estimates ignore them, so a session-wide quota change is never attributed to an agent. It never writes a strategy or the routing-input cache, never re-forms a
 team and does not require a git repository or an approved team. It does not run the
 paid per-model Claude entitlement probe: that stays behind `team verify-access
 --refresh`, so Claude access shows the cached entitlement evidence (checked against

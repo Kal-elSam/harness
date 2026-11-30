@@ -283,7 +283,7 @@ test('previous behavior holds: legacy fields, exhausted flag and window filterin
 const verified = fingerprint => ({ identity: 'verified', fingerprint });
 
 test('the source vocabulary is closed: only registered sources for their own provider are trusted', async t => {
-  assert.deepEqual(Object.keys(OBSERVATION_SOURCES).sort(), ['claude-statusline', 'codex-app-server']);
+  assert.deepEqual(Object.keys(OBSERVATION_SOURCES).sort(), ['claude-statusline', 'claude-usage', 'codex-app-server']);
   assert.deepEqual(OBSERVATION_SOURCES['claude-statusline'], { provider: 'claude', attributable: false });
   assert.deepEqual(OBSERVATION_SOURCES['codex-app-server'], { provider: 'codex', attributable: true });
   const home = await fixture(t);
@@ -296,17 +296,21 @@ test('the source vocabulary is closed: only registered sources for their own pro
   assert.equal((await appendObservedWindows(home, 'claude', window, { now: () => now, source: 'claude-statusline' })).length, 1);
 });
 
-test('appendUsageSamples defaults the source only for codex; other providers are written as unregistered and prove nothing', async t => {
+test('appendUsageSamples records the registered probe source of codex and claude; other providers are unregistered and prove nothing', async t => {
   const home = await fixture(t);
   assert.ok((await appendUsageSamples(home, 'codex', codexUsage(), { now: () => now })).every(r => r.source === 'codex-app-server'));
-  const other = await appendUsageSamples(home, 'claude', codexUsage(), { now: () => now });
-  assert.ok(other.length === 2 && other.every(r => r.source === 'unregistered'));
-  // A registered label of another provider is not accepted either.
+  // Stage 02 Unit 2: the Claude /usage probe (claude -p "/usage", a real zero-cost read) is a registered source, exactly like the Codex
+  // app-server probe; before, its rows were written as 'unregistered' and the Claude quota stayed unknown under the trusted rule.
+  const claude = await appendUsageSamples(home, 'claude', codexUsage(), { now: () => now });
+  assert.ok(claude.length === 2 && claude.every(r => r.source === 'claude-usage' && r.kind === 'observed'));
+  assert.deepEqual(OBSERVATION_SOURCES['claude-usage'], { provider: 'claude', attributable: true });
+  const claudeStates = await latestObservedWindows(home, 'claude', { now: () => now });
+  assert.deepEqual(claudeStates.map(s => [s.window, s.state, s.source]), [['5h', 'observed', 'claude-usage'], ['weekly', 'observed', 'claude-usage']]);
+  // A registered label of another provider is not accepted either, and a provider without a registered source stays unregistered.
   assert.ok((await appendUsageSamples(home, 'opencode-go', codexUsage(), { now: () => now, source: 'codex-app-server' })).every(r => r.source === 'unregistered'));
-  for (const provider of ['claude', 'opencode-go']) {
-    const states = await latestObservedWindows(home, provider, { now: () => now });
-    assert.ok(states.every(s => s.state === 'unknown' && s.remainingPercent === null));
-  }
+  assert.ok((await appendUsageSamples(home, 'opencode-go', codexUsage(), { now: () => now + 2 * MIN, source: 'claude-usage' })).every(r => r.source === 'unregistered'));
+  const states = await latestObservedWindows(home, 'opencode-go', { now: () => now + 2 * MIN });
+  assert.ok(states.every(s => s.state === 'unknown' && s.remainingPercent === null));
 });
 
 test('unregistered, unknown-label and legacy rows are never observed', async t => {
