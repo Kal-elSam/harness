@@ -20,7 +20,7 @@ import { superviseChild, persistOutcome, writeRecoveryEvidence, resolveExecTimeo
 import { appendRoutingTrace } from './routing-trace.js';
 import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
 import { LAUNCH_DIRECTIVE_SCHEMA } from './launch-decision.js';
-import { decideLaunchGate, exhaustionState } from './launch-gate.js';
+import { authorizeLaunch, decideLaunchGate, exhaustionState, launchAuthorityRequirement } from './launch-gate.js';
 import { readNegotiationRequired } from './admission-contract.js';
 import { classifyCodexExecution, prepareVerifiedCodexLaunch } from './codex-provider-evidence.js';
 import { detectExhaustion } from './exhaustion.js';
@@ -330,6 +330,15 @@ export async function runTeamExecCli(options, deps = {}) {
   let launchHost = null;
   try { launchHost = resolveActiveHost({ env: deps.env ?? process.env }); } catch { launchHost = null; }
   let launchIdentity = {};
+  // Stage 02 Unit 6: the launch grant of the current attempt (authorizeLaunch), settled exactly once when the attempt ends.
+  let authority = null;
+  const settleAuthority = async outcome => {
+    const held = authority;
+    authority = null;
+    if (held?.kind !== 'granted') return;
+    try { await held.settle(outcome); }
+    catch (error) { try { stderr.write(`Launch authority settlement failed (${error?.code ?? 'error'}): ${oneLine(error?.message)}; the grant stays consumed until it is reconciled.\n`); } catch { /* diagnostics only */ } }
+  };
   // Stage 02 Unit 6 (carry-over of S5): the launch facts known now, for the trace row (the ledger outcome carries the same through execFacts).
   const launchFactsNow = () => ({ ...(launchHost?.id ? { host: launchHost.id } : {}), transport: execTransport(launchHost, options.provider), ...launchIdentity });
   // Explicit lifecycle facts of one execution, written beside the legacy status. The confirmed model stays an explicit null: no adapter
@@ -442,17 +451,20 @@ export async function runTeamExecCli(options, deps = {}) {
     // exec is core, so the project file alone decides here; inactive or invalid configuration changes nothing, with an explicit error when invalid.
     let reportedInvalid = false;
     const rawTaskId = options.taskId ?? extractTaskMarker(task);
-    let handoverFacts = null, degraded = null, governed = false, unverified = null;
+    let handoverFacts = null, degraded = null, governed = false, unverified = null, admittedDecision = null;
     const admit = async attemptKind => {
       degraded = null;
       governed = false;
       unverified = null;
+      admittedDecision = null;
       if (options.launchProtocol !== undefined) {
         // Negotiated V1: the directive is the only decision. An explicit contract_inactive envelope falls through to the legacy gate below.
         const decided = await decideExecV1({ options, rawTaskId, attemptKind, handover: handoverFacts, homeDir, projectRoot, deps, host: launchHost });
         if (decided.kind === 'refuse') throw new Error(decided.reason);
         if (decided.kind === 'proceed') {
           governed = true;
+          // Stage 02 Unit 6: the admitted decision the launch authority binds its grant to (the directive id is the strategy fingerprint).
+          admittedDecision = decided;
           // P12u (MA30-A): an acknowledged manual seat with capability unverified. It runs, and is recorded in the operational class with no credit.
           unverified = decided.answer?.row === 'P12u' ? decided.answer : null;
           if (decided.target && (decided.target.provider !== options.provider || decided.target.model !== options.model)) {
@@ -483,6 +495,10 @@ export async function runTeamExecCli(options, deps = {}) {
       // Each attempt records only its own launch facts.
       launchIdentity = {};
       await admit(attempt === 0 ? 'initial' : 'handover');
+      // Stage 02 Unit 6: a provider the route refuses for the active host is refused here too, on the provider about to be spawned (after any
+      // redirect or capacity switch), before any ledger row or spawn. An unknown host keeps host-neutral launching.
+      const hostAnswer = launchHost?.id ? hostTransport(launchHost, options.provider) : null;
+      if (hostAnswer && !hostAnswer.supported) throw new Error(`Launch refused (host_provider_unavailable): ${hostAnswer.reason} Nothing was launched.`);
       // Billing (slice 1) on the model about to be spawned, after any directive redirect: a model billing does not admit, or a Claude
       // launch with no explicit model (it would inherit the host default), is refused before any ledger write or spawn.
       const billing = launchBillingGate({ provider: options.provider, model: options.model });
@@ -561,6 +577,15 @@ export async function runTeamExecCli(options, deps = {}) {
       record = options.noRecord ? null : { ...taskIdentity, taskIdentity, executionId, timeoutMs, ...(options.effort !== undefined ? { effort: options.effort } : {}), role: options.role ?? 'task', agent: `kairo-${options.provider}`, adapterId: options.provider, modelId: options.model, ...(switchedFrom ? { switchedFrom, reason: switchReason } : {}), ...(unverified ? { launchClass: 'operational' } : {}), ...(provisional ? { provisional: true, launchClass: 'operational', capabilityUsed: 'unverified' } : {}), ...(seatMarked ? { override: true, capabilityUsed: 'unverified' } : {}) };
       // The row of a --no-record launch belongs to the router, which records it without any refusal: the per-task model cap is still checked here, before the spawn.
       if (!record && options.role) await assertTaskModelCapRoom(homeDir, projectRoot, { taskIdentity, role: options.role, adapterId: options.provider, modelId: options.model }, { now: deps.now });
+      // Stage 02 Unit 6: the launch authority at the effective boundary. A governed launch issues and consumes its grant here, after every
+      // refusal that does not depend on it and before the launch row (whose execution id lets a crash be reconciled) and the spawn. A launch
+      // the authority refuses writes nothing. The per-task model cap is checked first so a cap refusal never consumes a grant.
+      if (record && options.role && (await launchAuthorityRequirement({ homeDir, projectRoot, decided: admittedDecision })).required) {
+        await assertTaskModelCapRoom(homeDir, projectRoot, { taskIdentity, role: options.role, adapterId: options.provider, modelId: options.model }, { now: deps.now });
+      }
+      authority = await authorizeLaunch({ homeDir, projectRoot, decided: admittedDecision, role: options.role, agent: `kairo-${options.provider}`, provider: options.provider,
+        model: options.model, effort: options.effort, taskId: taskIdentity.taskId ?? rawTaskId ?? undefined, executionId, permissions: [options.sandbox ?? 'provider-default'] });
+      launchIdentity = { ...launchIdentity, authority: authority.kind === 'granted' ? { state: 'granted', grantId: authority.grantId } : { state: 'not_required', reason: authority.reason } };
       if (record) {
         try { await (deps.appendLaunchRecord ?? appendLaunchRecord)(homeDir, projectRoot, record); launchRecorded = true; }
         // A per-task model cap refusal (model_cap_reached) is a refused launch with a remedy, exactly like the other launch refusals: nothing was
@@ -582,6 +607,8 @@ export async function runTeamExecCli(options, deps = {}) {
       // MA2b (B1): an admitted (negotiated or degraded) launch is rechecked against a confirmed exhaustion of the provider that will run, after
       // every awaited preparation step; no await between this result and the spawn. An unreadable source does not refuse (MA1d). A legacy launch
       // (no contract, or an explicit contract_inactive) is not governed and is unchanged.
+      // Stage 02 Unit 6 (protocol point 1 of launch-authority.js): the grant must still be consumed now that the launch row exists.
+      if (authority?.kind === 'granted' && !await authority.stillConsumed()) throw new Error('Launch refused (launch authority: the grant is no longer consumed): nothing was launched.');
       if (governed && await exhaustionState({ homeDir, projectRoot, provider: options.provider, readMarkers: deps.readExhaustionMarkers }) === 'marker') {
         throw new Error(`Launch refused (confirmed exhaustion of ${options.provider} appeared after admission): nothing was launched.`);
       }
@@ -655,6 +682,7 @@ export async function runTeamExecCli(options, deps = {}) {
         break;
       }
       if (record) await writeOutcome({ ...record, status: 'failed', reason: capacityReason, exec: execFacts('failed', 'provider_error', { exitCode: childResult.code }) });
+      await settleAuthority({ status: 'failed', reason: 'provider capacity; switched', exitCode: childResult.code });
       switchedFrom = { adapterId: options.provider, modelId: options.model };
       switchReason = capacityReason;
       // The replacement came from the shared route (or the admitted directive): it is the authorized model of the next attempt.
@@ -692,6 +720,9 @@ export async function runTeamExecCli(options, deps = {}) {
     } else {
       outcome = { status: 'failed', exec: execFacts('failed', 'provider_error', { exitCode: childResult.code }) };
     }
+    // Stage 02 Unit 6: the grant is settled with the launch's real outcome once the child exited (timeouts and cancellations are failures).
+    await settleAuthority({ status: outcome.status, ...(outcome.reason ? { reason: outcome.reason } : {}), ...(Number.isInteger(childResult.code) ? { exitCode: childResult.code } : {}),
+      durationMs: Math.max(0, Date.now() - startedAt) });
     if (record) {
       const persisted = await writeOutcome({ ...record, ...outcome });
       // Completed only when the process exited 0 AND the outcome is durable: a zero exit never reads as success without the record.
@@ -699,6 +730,8 @@ export async function runTeamExecCli(options, deps = {}) {
     }
     return finalCode;
   } catch (error) {
+    // A consumed grant is never left open by a failure after the consume: it is settled as failed (the launch did not complete).
+    await settleAuthority({ status: 'failed', reason: oneLine(error?.message).slice(0, 200) || 'launch error' });
     if (launchAttempted) await writeTrace('requested', 'failed');
     // A spawn failure still terminates its recorded launch; validation failures do not count.
     if (error?.kairoPersistence) {

@@ -13,7 +13,14 @@ import { resolve } from 'node:path';
 import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { extractTaskMarker } from './task-identity.js';
-import { readAdmissionContractWithActivation } from './admission-contract.js';
+import { readAdmissionContractWithActivation, admissionContractPath, ADMISSION_CONTRACT_SCHEMA } from './admission-contract.js';
+import { AuthorityError, consumeGrant, issueGrant, readAuthorityState, reconcile, revokeGrant, settleGrant } from './launch-authority.js';
+import { launchLedgerPath } from './launch-ledger.js';
+import { LAUNCH_AUTHORITY_REASONS } from './effective-launch.js';
+import { hostTransport, HOST_TRANSPORTS } from '../hosts/active-host.js';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, realpathSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 
 /** Set while a launch decision is being computed: startRun must never be reachable from inside decideLaunch. */
 export const decisionScope = new AsyncLocalStorage();
@@ -163,9 +170,146 @@ export async function admitRunLaunch({ homeDir, cwd, agentId, model, role, task,
     role: role ?? null, originalProvider: agentId, originalModel: model ?? null, attemptId: attemptId ?? null, projectRoot } };
   const admission = decided.kind === 'proceed' ? { kind: 'proceed', directive: decided.answer, target: decided.target ?? null, role: role ?? null,
     originalProvider: reused ? originalProvider : agentId, originalModel: reused ? originalModel : model ?? null, attemptId: attemptId ?? null, projectRoot } : undefined;
+  // Stage 02 Unit 6: with launch authority active, a governed launch must carry a grant from issue to settlement. This path admits the run
+  // before it exists and cannot settle a grant when the run exits (that lifecycle lives in run-manager), so it refuses instead of running
+  // without the mandatory authority.
+  if (decided.kind === 'proceed' && (await launchAuthorityRequirement({ homeDir, projectRoot, decided })).required) {
+    throw Object.assign(new Error('Launch refused (launch_authority_unavailable): launch authority is active for this project and the run-manager path cannot settle a grant when the run exits; nothing was launched. Launch the role through kairo team exec.'),
+      { code: 'LAUNCH_REFUSED', reason: 'launch_authority_unavailable', directive: decided.answer });
+  }
   if (decided.kind === 'proceed' && decided.target && (decided.target.provider !== agentId || decided.target.model !== model)) {
     if (pinned) throw Object.assign(new Error(`Measurement incompatible: the launch directive wants ${decided.target.provider}/${decided.target.model} but this measurement is pinned to ${agentId}/${model}; nothing was launched and no result is attributed to another model.`), { code: 'MEASUREMENT_INCOMPATIBLE', directive: decided.answer });
     return { agentId: decided.target.provider, model: decided.target.model, decided, admission };
   }
   return { agentId, model, decided, admission };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Stage 02 Unit 6: launch authority on the launch path.
+//
+// The decision above (decideLaunchGate) stays free of effects on grants and reservations: it is a decision, also asked again for a handover,
+// and a launch can still be refused after it (billing, effort, seat, session). The grant is issued AND consumed at the effective launch
+// boundary (authorizeLaunch, immediately before the launch row and the spawn) and settled when the launch exits, so a refused launch never
+// leaves a grant behind. Route queries, previews and recommendations never reach this code.
+//
+// Activation: the authority governs a launch the gate admitted (kind 'proceed') only when the project's effective admission activation also
+// lists LAUNCH_AUTHORITY_PROTOCOL. Nothing writes that entry yet (setActivationRecord lists only the supported directive protocols), so in
+// real operation the authority is connected but not activated, exactly like admission itself.
+
+export const LAUNCH_AUTHORITY_PROTOCOL = 'kairo.launch-authority/v1';
+/** Why a launch needs no grant, or 'authority_active'. A closed vocabulary, persisted with the launch facts (effective-launch.js). */
+export { LAUNCH_AUTHORITY_REASONS };
+
+const activatesAuthority = ({ contract, activation }) => contract?.state === 'active' && Boolean(activation?.protocolVersions?.includes(LAUNCH_DIRECTIVE_SCHEMA)
+  && activation.protocolVersions.includes(LAUNCH_AUTHORITY_PROTOCOL) && activation.consumers?.includes('hook'));
+
+/** True when the project's effective admission activation lists the launch authority protocol. Read only; never throws. */
+export async function readLaunchAuthorityActive(homeDir, projectRoot) {
+  try { return activatesAuthority(await readAdmissionContractWithActivation(homeDir, projectRoot)); } catch { return false; }
+}
+
+/**
+ * The same answer for a synchronous host hook (the Codex guard runs synchronously). It applies the canonical reader's validity rules to one
+ * read of the same file; any read or parse problem is "not active" here because the asynchronous launch paths own the corrupt-contract rows.
+ */
+export function readLaunchAuthorityActiveSync(homeDir, projectRoot) {
+  let file;
+  try { file = JSON.parse(readFileSync(admissionContractPath(homeDir, projectRoot), 'utf8')); } catch { return false; }
+  if (!file || typeof file !== 'object' || Array.isArray(file) || file.schema !== ADMISSION_CONTRACT_SCHEMA || file.contract !== 1 || file.enabled !== true) return false;
+  const record = file.activation && typeof file.activation === 'object' && !Array.isArray(file.activation) ? file.activation : null;
+  const list = value => Array.isArray(value) ? value.filter(item => typeof item === 'string') : [];
+  return activatesAuthority({ contract: { state: 'active' }, activation: record ? { protocolVersions: list(record.protocolVersions), consumers: list(record.consumers) } : null });
+}
+
+/** Whether this launch must carry a grant: only a launch the gate admitted (proceed) under an active launch authority. Read only. */
+export async function launchAuthorityRequirement({ homeDir, projectRoot, decided }) {
+  if (decided?.kind !== 'proceed') return { required: false, reason: decided?.kind === 'degraded' ? 'degraded_continuity' : 'not_governed' };
+  return await readLaunchAuthorityActive(homeDir, projectRoot) ? { required: true, reason: 'authority_active' } : { required: false, reason: 'authority_not_activated' };
+}
+
+/** True, false, or null (unknown) for "the project ledger of `workspace` holds a launch row with this execution id". Read only. */
+async function launchRowExists(homeDir, workspace, executionId) {
+  if (typeof workspace !== 'string' || !workspace) return null;
+  let text;
+  try { text = await readFile(launchLedgerPath(homeDir, workspace), 'utf8'); } catch (error) { return error?.code === 'ENOENT' ? false : null; }
+  return text.split('\n').some(line => { try { const row = JSON.parse(line); return row?.source === 'launch' && row.executionId === executionId; } catch { return false; } });
+}
+
+/**
+ * Crash recovery: release unused expired grants, and consumed grants whose launch never happened (no launch row with the consume's execution
+ * id in the grant's project ledger, past the run allowance). A consumed grant whose launch row exists keeps holding its reservation until it is
+ * settled or its windows reset (the authority refuses more, never less). Safe to run any number of times and concurrently.
+ */
+export async function reconcileLaunchAuthority({ homeDir, now, ledgerDeps }) {
+  const state = await readAuthorityState({ homeDir, now });
+  const workspaces = new Map(state.grants.filter(grant => grant.executionId).map(grant => [grant.executionId, grant.workspace]));
+  return reconcile({ homeDir, now, ledgerDeps, hasLaunchRow: executionId => launchRowExists(homeDir, workspaces.get(executionId), executionId) });
+}
+
+const authorityRefusal = (code, message) => Object.assign(new Error(`Launch refused (launch authority: ${code}): ${String(message ?? '').replace(/[\r\n]+/g, ' ')} Nothing was launched.`),
+  { code: 'LAUNCH_AUTHORITY_REFUSED', authorityCode: code });
+
+/**
+ * Issue and consume the grant of ONE launch at its effective boundary. Returns { kind: 'not_required', reason } when the launch needs none,
+ * or { kind: 'granted', grantId, executionId, activeUntil, stillConsumed(), settle(outcome) }. Throws LAUNCH_AUTHORITY_REFUSED (nothing was
+ * launched) when the authority refuses: an issue refusal writes nothing; a consume refusal revokes the grant it just issued, so no
+ * reservation is left behind. settle() is idempotent and must run once the launch exits, whatever the outcome.
+ */
+export async function authorizeLaunch({ homeDir, projectRoot, decided, role, agent, provider, model, effort, taskId, executionId, permissions, now, ledgerDeps }) {
+  const requirement = await launchAuthorityRequirement({ homeDir, projectRoot, decided });
+  if (!requirement.required) return { kind: 'not_required', reason: requirement.reason };
+  const binding = { role: role ?? 'task', agent, provider, model, effort: effort ?? null, taskId: taskId ?? 'unlinked', scope: 'launch',
+    permissions, workspace: projectRoot, strategyFingerprint: decided.answer?.id };
+  let grantId;
+  try {
+    const state = await readAuthorityState({ homeDir, now });
+    if (state.grants.some(grant => grant.state === 'expired' || grant.state === 'orphaned')) await reconcileLaunchAuthority({ homeDir, now, ledgerDeps });
+    ({ grantId } = await issueGrant({ homeDir, binding, now, ledgerDeps }));
+    let consumed;
+    try { consumed = await consumeGrant({ homeDir, grantId, request: binding, executionId, now, ledgerDeps }); }
+    catch (error) {
+      await revokeGrant({ homeDir, grantId, reason: `consume refused (${error?.code ?? 'error'})`, now, ledgerDeps }).catch(() => {});
+      throw error;
+    }
+    let settled = null;
+    return { kind: 'granted', grantId, executionId: consumed.executionId, activeUntil: consumed.activeUntil,
+      // Protocol point 1 of launch-authority.js: immediately before the spawn, the grant must still be consumed (not released by a reconcile).
+      stillConsumed: async () => (await readAuthorityState({ homeDir, now })).grants.find(grant => grant.grantId === grantId)?.state === 'consumed',
+      settle: async outcome => (settled ??= settleGrant({ homeDir, grantId, outcome, now, ledgerDeps })) };
+  } catch (error) {
+    if (error instanceof AuthorityError) throw authorityRefusal(error.code, error.message);
+    throw authorityRefusal('unavailable', error?.message ?? error);
+  }
+}
+
+/** The project root a host hook runs in, synchronously, or null when the directory is not inside a Git repository. */
+function projectRootSync(cwd) {
+  try {
+    const requested = realpathSync(resolve(cwd ?? process.cwd()));
+    return realpathSync(String(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: requested, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })).trim());
+  } catch { return null; }
+}
+
+/**
+ * A NATIVE agent launch of a host (Claude Code Agent tool, Codex spawn_agent) under the same authority. Allowed unchanged while the authority
+ * is not active for the project. With it active, a native launch is refused with its reason: a native mechanism the host cannot verify (launch
+ * hook or per-launch model unverified) cannot enforce the routed model, and a verified one still cannot carry a grant to its settlement through
+ * the host hook; the governed external adapter (kairo team exec) issues, consumes and settles the grant. A launch without a role inherits the
+ * session model and skips the route, so it is refused too. `active` may be passed by a caller that already read it.
+ */
+export function nativeLaunchVerdict({ host, provider, role, active }) {
+  if (!active) return { allowed: true, reason: 'authority_not_activated' };
+  const transport = hostTransport({ id: host }, provider);
+  const declined = transport?.declined?.find(row => row.kind === HOST_TRANSPORTS.NATIVE)?.reason;
+  const why = declined ?? `the ${host} launch hook cannot carry a launch grant from issue to settlement yet`;
+  const remedy = role ? `Launch the role through kairo team exec --role "${role}" (governed external adapter), which issues, consumes and settles its grant.`
+    : 'A native agent without a role inherits the session model and skips the route; launch a role through kairo team exec --role ROLE.';
+  return { allowed: false, code: 'launch_authority_unavailable',
+    reason: `Native ${host} agent launch${role ? ` of role "${role}"` : ' without a role'} refused: launch authority is active for this project and ${why.replace(/\.$/, '')}. ${remedy}` };
+}
+
+/** nativeLaunchVerdict for a synchronous host hook: reads the activation of the project the hook runs in. */
+export function nativeLaunchVerdictSync({ host, provider, role, homeDir, cwd }) {
+  const root = projectRootSync(cwd);
+  return nativeLaunchVerdict({ host, provider, role, active: Boolean(root && homeDir && readLaunchAuthorityActiveSync(homeDir, root)) });
 }

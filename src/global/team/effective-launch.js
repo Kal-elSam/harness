@@ -134,11 +134,22 @@ const AUTHORITY_STATES = Object.freeze(['enforced', 'not_enforced', 'unverified'
  * vocabularies and bounded ids are kept; anything else is absent, never guessed.
  */
 const HOST_ID = /^[a-z][a-z0-9-]{0,63}$/;
+/** Why a launch carried no launch grant (stage 02 Unit 6), or 'authority_active'. Closed vocabulary shared with launch-gate.js. */
+export const LAUNCH_AUTHORITY_REASONS = Object.freeze(['authority_active', 'authority_not_activated', 'not_governed', 'degraded_continuity']);
+const GRANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The launch authority fact of a launch: the grant it consumed, or why it needed none. Anything else is absent. */
+function authorityFact(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (value.state === 'granted' && typeof value.grantId === 'string' && GRANT_ID.test(value.grantId)) return { state: 'granted', grantId: value.grantId };
+  if (value.state === 'not_required' && LAUNCH_AUTHORITY_REASONS.includes(value.reason)) return { state: 'not_required', reason: value.reason };
+  return null;
+}
 const MAX_REPORTED = 8;
 
 /**
- * The persisted form of the launch facts (stage 02 Unit 6, carry-over of S5): host, transport and the authorized, dispatched and reported
- * model, each only when it is a known vocabulary or a bounded id. Anything else is absent, never repaired. One rule for the ledger's exec
+ * The persisted form of the launch facts (stage 02 Unit 6, carry-over of S5): host, transport, the authorized, dispatched and reported
+ * model and the launch authority fact (the grant consumed, or why none was needed), each only when it is a known vocabulary or a bounded id. Anything else is absent, never repaired. One rule for the ledger's exec
  * column, the routing trace row and this reader. Returns {} when nothing is known, so a row without facts keeps its previous shape.
  */
 export function sanitizeLaunchFacts(value) {
@@ -151,7 +162,8 @@ export function sanitizeLaunchFacts(value) {
   return { ...(host ? { host } : {}), ...(transport ? { transport } : {}),
     ...(str(value.authorizedModel) ? { authorizedModel: str(value.authorizedModel) } : {}),
     ...(str(value.dispatchedModel) ? { dispatchedModel: str(value.dispatchedModel) } : {}),
-    ...(reported.length ? { reportedModels: reported } : {}) };
+    ...(reported.length ? { reportedModels: reported } : {}),
+    ...(authorityFact(value.authority) ? { authority: authorityFact(value.authority) } : {}) };
 }
 
 function launchFactsOf({ launch, ledger, trace = [] }) {

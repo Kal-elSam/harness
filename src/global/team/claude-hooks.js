@@ -185,8 +185,24 @@ export async function runTeamCheckAgentCli(options, deps = {}) {
   const userAgents = await readUserAgentNames([join(deps.userHome ?? homedir(), '.claude', 'agents'), join(root, '.claude', 'agents')]);
   const named = evaluateAgentLaunch(options.agent, catalog, userAgents);
   const billing = agentBillingVerdict(options, root, deps);
-  const verdict = !named.allowed ? { ...named, ...(billing ? { billing: { ...billing.billing, message: billing.reason } } : {}) }
+  let verdict = !named.allowed ? { ...named, ...(billing ? { billing: { ...billing.billing, message: billing.reason } } : {}) }
     : billing ? { allowed: false, reason: billing.reason, code: billing.code, billing: billing.billing, model: billing.model } : named;
+  // Stage 02 Unit 6: the same launch authority as kairo team exec. A provider bridge (kairo-PROVIDER wrapper) launches through team exec, which
+  // issues, consumes and settles its grant; any other Agent launch is native and, while the authority is active for the project, is refused
+  // with its reason (nativeLaunchVerdict). Unchanged while the authority is not activated.
+  if (verdict.allowed) {
+    const name = typeof options.agent === 'string' ? options.agent.trim() : '';
+    const bridge = name.startsWith('kairo-') && Object.hasOwn(WRAPPER_COMMANDS, name.slice('kairo-'.length));
+    if (!bridge) {
+      // Dynamic import: the gate's import graph reaches modules that import this file, so a static import would close an import cycle.
+      const { nativeLaunchVerdict, readLaunchAuthorityActive } = await import('./launch-gate.js');
+      let active = false;
+      try { active = await readLaunchAuthorityActive(deps.homeDir ?? resolveHomeDir(deps.env ?? process.env), root); } catch { active = false; }
+      const role = agentNameToRole(catalog).byAgent.get(name);
+      const native = nativeLaunchVerdict({ host: 'claude-code', provider: 'claude', role, active });
+      if (!native.allowed) verdict = { allowed: false, code: native.code, reason: native.reason };
+    }
+  }
   log(options.json ? JSON.stringify(verdict) : verdict.allowed ? 'allowed' : verdict.reason);
   return verdict;
 }
