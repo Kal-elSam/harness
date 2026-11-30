@@ -330,7 +330,7 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
     const journal = {
       path: join(paths.journalDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(4).toString("hex")}.json`),
       schema: MANAGED_JOURNAL_SCHEMA, status: "pending", action: previous ? "update" : "install", projectDir,
-      previousRuntimeRoot: previous?.runtimeRoot ?? null, runtimeRoot, createdRuntime, files, native: { done: [] }
+      previousRuntimeRoot: previous?.runtimeRoot ?? null, runtimeRoot, createdRuntime, stateAfterSha256: sha256(nextText), files, native: { done: [] }
     };
     await writeJournal(journal);
 
@@ -363,9 +363,23 @@ export async function installManagedRuntime({ homeDir, archivePath, receiptPath,
   });
 }
 
+/** A rollback refused because the managed state is missing, corrupt or incompatible; nothing was changed. */
+export class ManagedRollbackRefusedError extends Error {
+  constructor(state, reason) {
+    super(`Kairo managed runtime is ${state}: ${reason}. Rollback refused and nothing was changed; manual recovery is required.`);
+    this.name = "ManagedRollbackRefusedError";
+    this.state = state;
+    this.reason = reason;
+    this.manualRecovery = true;
+  }
+}
+
 /**
  * Rolls back the last committed transaction exactly: its native steps are undone and every file it changed returns to its
- * pre-image. Refused when one of those files changed after the transaction (nothing is overwritten blindly).
+ * pre-image. Fail-closed: refused, with nothing changed, unless the current state is valid and bound to that transaction's
+ * runtime, or is byte for byte the state that transaction committed. A missing, corrupt (even when it still parses) or
+ * incompatible state is reported with its state and needs manual recovery. Interrupted (pending) transactions are
+ * recovered first, exactly as install does.
  */
 export async function rollbackManagedRuntime({ homeDir, native }) {
   const paths = managedPaths(homeDir);
@@ -373,10 +387,13 @@ export async function rollbackManagedRuntime({ homeDir, native }) {
     const recovered = await recoverManagedRuntime({ homeDir, native });
     const journal = (await readJournals(paths)).filter((entry) => entry.status === "committed").at(-1);
     if (!journal) return { action: "nothing-to-roll-back", recovered };
-    const state = await readOrNull(paths.statePath);
-    let current;
-    try { current = JSON.parse(state ?? "null"); } catch { current = null; }
-    if (current?.runtimeRoot !== journal.runtimeRoot) throw new Error("The managed state changed after the last install; rollback refused.");
+    const stateText = await readOrNull(paths.statePath);
+    const recorded = nonEmpty(journal.stateAfterSha256) && stateText !== null && sha256(stateText) === journal.stateAfterSha256;
+    if (!recorded) {
+      const inspected = inspectManagedRuntime({ homeDir });
+      if (inspected.state !== "valid") throw new ManagedRollbackRefusedError(inspected.state, inspected.reason);
+      if (inspected.runtime.runtimeRoot !== journal.runtimeRoot) throw new Error("The managed state changed after the last install; rollback refused.");
+    }
     const errors = await undoTransaction(journal, native, "rolled-back-by-request");
     return { action: "rolled-back", restoredRuntimeRoot: journal.previousRuntimeRoot, journal: journal.path, recovered, undoErrors: errors };
   });

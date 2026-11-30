@@ -3820,7 +3820,11 @@ local scope, disabling the legacy `kairo-router@kairo` only there. The legacy
 `kairo` marketplace is never modified, and other projects are not affected. A
 failed step rolls back every host; an interrupted run is recovered from its
 journal; a repeated install changes nothing. `rollbackManagedRuntime` restores
-the previous state exactly. `detectManagedRuntimeDrift` (drift.js) reports
+the previous state exactly. Rollback is fail-closed: unless the current state is
+valid and bound to the last committed install, or is exactly the state that
+install wrote, it is refused with the state (`corrupt` or `incompatible`, a
+missing state included, even when the damaged file still parses), the message
+says manual recovery is required, and nothing is changed. `detectManagedRuntimeDrift` (drift.js) reports
 tampered runtime files, stale Codex hooks and unpinned wrappers. A router
 loaded from a managed distribution runs the bound runtime and, when the state
 is not valid, reports it and runs nothing.

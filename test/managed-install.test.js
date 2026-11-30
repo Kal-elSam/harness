@@ -4,8 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -249,6 +250,21 @@ test('managed drift reports tampered runtime files, a lost Codex hook and an unp
   assert.deepEqual(await status(), { 'managed:state': 'ok', 'managed:runtime-files': 'corrupt', 'managed:codex-hooks': 'stale', 'managed:wrappers': 'stale' });
 });
 
+/** Every file under the given roots with its sha256: a refused operation must leave this exactly as it was. */
+function treeDigest(...roots) {
+  const out = {};
+  const walk = dir => {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else out[path] = createHash('sha256').update(readFileSync(path)).digest('hex');
+    }
+  };
+  roots.forEach(walk);
+  return out;
+}
+
 test('B1: the installed bound CLI starts from its vendored dependencies, with an isolated HOME and no working tree on PATH', async () => {
   const w = await world('bound-cli');
   await w.install(v2);
@@ -264,4 +280,45 @@ test('B1: the installed bound CLI starts from its vendored dependencies, with an
   }
   const version = spawnSync(runtime.nodePath, [runtime.cliPath, '--version'], { cwd, env, encoding: 'utf8' });
   assert.match(version.stdout, new RegExp(runtime.packageVersion.replace(/\./g, '\\.')));
+});
+
+test('B2: rollback refuses a damaged managed state (cliPath removed, compatibility v0, truncated, missing) and changes nothing', async () => {
+  const cases = [
+    ['cli-removed', text => { const state = JSON.parse(text); delete state.cliPath; return JSON.stringify(state, null, 2); }, 'corrupt'],
+    ['incompatible', text => JSON.stringify({ ...JSON.parse(text), compatibility: 'kairo.managed-runtime/v0' }, null, 2), 'incompatible'],
+    ['truncated', text => text.slice(0, Math.floor(text.length / 2)), 'corrupt'],
+    ['missing', () => null, 'corrupt']
+  ];
+  for (const [name, damage, expected] of cases) {
+    const w = await world(`damaged-${name}`);
+    await w.install(v1);
+    const statePath = managedPaths(w.homeDir).statePath;
+    const damaged = damage(readFileSync(statePath, 'utf8'));
+    if (damaged === null) rmSync(statePath); else writeFileSync(statePath, damaged);
+    const before = treeDigest(w.homeDir, w.project, w.other);
+    const calls = w.claude.calls.length;
+    await assert.rejects(rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run }), error => {
+      assert.equal(error.state, expected, `${name}: reported state`);
+      assert.match(error.message, new RegExp(`is ${expected}`));
+      assert.match(error.message, /manual recovery is required/i);
+      return true;
+    });
+    assert.deepEqual(treeDigest(w.homeDir, w.project, w.other), before, `${name}: no file changed`);
+    assert.equal(w.claude.calls.length, calls, `${name}: no native step ran`);
+  }
+});
+
+test('B2: rollback still accepts the exact state the last committed journal recorded', async () => {
+  const w = await world('exact-state');
+  const original = w.snapshot();
+  const { runtimeRoot } = await w.install(v1);
+  // The recorded state text is untouched; only its bound runtime CLI went missing, which inspect reports as corrupt.
+  await rm(join(runtimeRoot, 'bin/kairo.js'));
+  assert.equal(inspectManagedRuntime({ homeDir: w.homeDir }).state, 'corrupt');
+  assert.equal((await rollbackManagedRuntime({ homeDir: w.homeDir, native: w.claude.run })).action, 'rolled-back');
+  const restored = w.snapshot();
+  for (const path of Object.keys(original).filter(path => path !== w.claude.known && path !== w.claude.installed)) {
+    assert.equal(restored[path], original[path], `${path} back to the original`);
+  }
+  assert.equal(inspectManagedRuntime({ homeDir: w.homeDir }).state, 'absent');
 });
