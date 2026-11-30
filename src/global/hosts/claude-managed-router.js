@@ -50,3 +50,52 @@ export async function applyOwnedWrappers(plans) {
     await writeAtomicText(plan.path, plan.next);
   }
 }
+
+const readJson = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+
+/** Whether the legacy plugin is installed in any scope (read-only look at the Claude plugin registry). */
+export function legacyPluginInstalled(homeDir) {
+  const entry = readJson(join(homeDir, ".claude", "plugins", "installed_plugins.json"))?.plugins?.[LEGACY_PLUGIN_ID];
+  return Array.isArray(entry) ? entry.length > 0 : Boolean(entry);
+}
+
+/** Whether the project's local scope already disables the legacy plugin. */
+export function legacyDisabledLocally(projectDir) {
+  return readJson(join(projectDir, ".claude", "settings.local.json"))?.enabledPlugins?.[LEGACY_PLUGIN_ID] === false;
+}
+
+/**
+ * The native Claude CLI steps that make `projectDir` run the kairo-router of `runtimeRoot` from the separate kairo-managed
+ * marketplace, each with its exact undo. `previous` is the Claude part of the previous managed state (or null).
+ * Nothing global is removed: the legacy kairo marketplace is never touched, the legacy plugin is only disabled in the
+ * project's local scope (so other projects keep it and one session never runs both plugins).
+ */
+export function planNativePluginSteps({ homeDir, projectDir, runtimeRoot, previous = null }) {
+  const steps = [];
+  const sameProject = previous?.projectDir === projectDir;
+  const sameSource = previous?.marketplaceSource === runtimeRoot;
+  if (previous?.marketplaceSource && !sameSource) {
+    steps.push({ argv: ["plugin", "marketplace", "remove", MANAGED_MARKETPLACE],
+      undo: [["plugin", "marketplace", "add", previous.marketplaceSource], ["plugin", "install", MANAGED_PLUGIN_ID, "--scope", "local"]] });
+  }
+  if (!sameSource) steps.push({ argv: ["plugin", "marketplace", "add", runtimeRoot], undo: [["plugin", "marketplace", "remove", MANAGED_MARKETPLACE]] });
+  if (!sameSource || !sameProject) {
+    steps.push({ argv: ["plugin", "install", MANAGED_PLUGIN_ID, "--scope", "local"], undo: [["plugin", "uninstall", MANAGED_PLUGIN_ID, "--scope", "local"]] });
+  }
+  if (legacyPluginInstalled(homeDir) && !legacyDisabledLocally(projectDir)) {
+    steps.push({ argv: ["plugin", "disable", LEGACY_PLUGIN_ID, "--scope", "local"], undo: [["plugin", "enable", LEGACY_PLUGIN_ID, "--scope", "local"]], legacyDisable: true });
+  }
+  return steps;
+}
+
+/**
+ * The default native runner: the claude CLI through the canonical provider environment policy, like `kairo setup`'s router
+ * install. Not exercised by the isolated tests (they inject a runner); S11 forbids running it against a real installation.
+ */
+export async function createClaudeCliRunner({ env = process.env } = {}) {
+  const { createProviderSpawnSync } = await import("../runtime/provider-env.js");
+  const { execFileSync } = await import("node:child_process");
+  const run = createProviderSpawnSync({ provider: "generic", kind: "probe", spawnImpl: execFileSync, keep: ["SSH_AUTH_SOCK", "SSH_AGENT_PID"],
+    denylistReason: "claude plugin management needs the git, ssh and proxy environment of the user; billing variables and secrets are removed" });
+  return (argv, { cwd }) => { run("claude", argv, { cwd, env, stdio: ["ignore", "pipe", "pipe"], timeout: 120000 }); };
+}

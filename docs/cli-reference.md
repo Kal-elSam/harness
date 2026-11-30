@@ -3776,6 +3776,44 @@ describe what the Router and the hook did, and none of them certifies who wrote 
 file or that a host stopped a launch. Rebuild a migrated legacy team to re-evaluate inherited test-role
 assignments; reading alone never rewrites the saved team.
 
+## Managed runtime distribution (isolated validation)
+
+A managed runtime binds the Codex hooks, the Claude router plugin and the
+owned Claude wrappers to one verified distribution instead of a `kairo` on
+PATH or a working tree. This is validated in isolated temporary homes only; no
+CLI command installs it yet.
+
+```bash
+node scripts/pack-managed-distribution.mjs --out DIR [--ref REV]
+```
+
+Packs the CLI and Core (the npm `files` set), the `kairo-router` plugin
+without its tests, the Codex hooks and adapters and the managed profiles
+(`global-template`, `repo-template`, `prompts`) of one commit, read from its
+git objects. Two packs of the same commit are byte-identical (sorted entries,
+fixed mtime, no owners, no host paths, no gzip time or OS). The archive carries
+its identity (`kairo-managed.json`, compatibility `kairo.managed-runtime/v1`)
+and a `kairo-managed` marketplace file, never its own digest; the detached
+receipt `kairo-managed-VERSION-COMMIT.receipt.json` next to it records the
+source commit, package and plugin versions, the archive sha256 and a sha256 per
+file. Prints the archive, receipt and both digests as JSON.
+
+`src/global/runtime/managed-runtime.js` reads the managed state
+(`~/.harness/managed/runtime.json`) and reports `valid`, `absent`, `corrupt`
+or `incompatible`; a missing state next to managed runtime files is `corrupt`,
+never a legacy install. `installManagedRuntime` verifies the receipt and every
+file, journals pre-images before its first write, repoints Codex pacing (never
+adding the guard), re-pins owned wrappers and registers the plugin from the
+verified runtime as the separate `kairo-managed` marketplace in the project's
+local scope, disabling the legacy `kairo-router@kairo` only there. The legacy
+`kairo` marketplace is never modified, and other projects are not affected. A
+failed step rolls back every host; an interrupted run is recovered from its
+journal; a repeated install changes nothing. `rollbackManagedRuntime` restores
+the previous state exactly. `detectManagedRuntimeDrift` (drift.js) reports
+tampered runtime files, stale Codex hooks and unpinned wrappers. A router
+loaded from a managed distribution runs the bound runtime and, when the state
+is not valid, reports it and runs nothing.
+
 ## Test economy
 
 - `kairo test affected [--base REF | --stdin] [--run] [--cwd ROOT]`: list affected tests and affected/total file counts; `--run` executes only that selection. CodeGraph failure reports unknown impact and recommends the full suite without running it.

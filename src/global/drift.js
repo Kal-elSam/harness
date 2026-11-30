@@ -322,3 +322,38 @@ function componentSectionDetail(status, componentId, configFile) {
 function componentSectionHeading(component) {
   return `### ${component.label}`;
 }
+
+/**
+ * Drift of a managed runtime installation (Runtime Convergence S8), read-only: the managed state itself, the bound runtime
+ * files against their detached receipt, the Codex hooks against a plan for the bound runtime, and the owned Claude
+ * wrappers against their bound rendering. Statuses: ok, stale (sync or reinstall repairs it), corrupt, or the managed state
+ * (absent, corrupt, incompatible) when there is no valid installation to compare with.
+ */
+export async function detectManagedRuntimeDrift({ homeDir }) {
+  const { inspectManagedRuntime, managedAdapterContext, verifyRuntimeFiles } = await import("./runtime/managed-runtime.js");
+  const inspected = inspectManagedRuntime({ homeDir });
+  if (inspected.state !== "valid") return [{ name: "managed:state", status: inspected.state, category: "managed", detail: inspected.reason }];
+  const runtime = inspected.runtime;
+  const checks = [{ name: "managed:state", status: "ok", category: "managed", detail: `bound to ${runtime.runtimeRoot}` }];
+  try {
+    await verifyRuntimeFiles(runtime.runtimeRoot, JSON.parse(await readFile(`${runtime.runtimeRoot}.receipt.json`, "utf8")));
+    checks.push({ name: "managed:runtime-files", status: "ok", category: "managed" });
+  } catch (error) {
+    checks.push({ name: "managed:runtime-files", status: "corrupt", category: "managed", detail: error.message });
+  }
+  try {
+    if (!existsSync(join(homeDir, ".codex"))) checks.push({ name: "managed:codex-hooks", status: "ok", category: "managed", detail: "Codex not installed" });
+    else {
+      const { planCodexGuard } = await import("./hosts/codex-guard-hook.js");
+      const stale = planCodexGuard(managedAdapterContext({ homeDir, runtime })).changed;
+      checks.push({ name: "managed:codex-hooks", status: stale ? "stale" : "ok", category: "managed" });
+    }
+  } catch (error) {
+    checks.push({ name: "managed:codex-hooks", status: "stale", category: "managed", detail: error.message });
+  }
+  const { planOwnedWrappers } = await import("./hosts/claude-managed-router.js");
+  const projectDir = runtime.claude?.projectDir;
+  const unpinned = projectDir ? planOwnedWrappers({ projectDir, runtime }).filter((plan) => plan.changed).map((plan) => plan.path) : [];
+  checks.push({ name: "managed:wrappers", status: unpinned.length ? "stale" : "ok", category: "managed", ...(unpinned.length ? { detail: unpinned.join(", ") } : {}) });
+  return checks;
+}
