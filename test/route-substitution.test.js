@@ -37,7 +37,9 @@ const reviewArgs = (over = {}) => ({
 
 test('exports the schema, the closed cause list and the three decision classes', () => {
   assert.equal(ROUTE_SUBSTITUTION_SCHEMA, 'kairo.route-substitution/v1');
-  assert.deepEqual([...ROUTE_SUBSTITUTION_CAUSES], ['independent_review', 'tier_band', 'distribution_rotation', 'availability_fallback', 'quota_reroute', 'admission', 'quota_phase', 'manual_pick', 'model_cap']);
+  // Stage 02 S4 adds the two compatible substitutions inside the approved policy: a successor with its own evidence, and a kept current assignment.
+  assert.deepEqual([...ROUTE_SUBSTITUTION_CAUSES], ['independent_review', 'tier_band', 'distribution_rotation', 'availability_fallback', 'quota_reroute', 'admission', 'quota_phase', 'manual_pick', 'model_cap',
+    'generation_succession', 'assignment_hysteresis']);
   assert.deepEqual({ ...DECISION_CLASS }, { APPROVED: 'approved_composition', TASK_DYNAMIC: 'task_dynamic_selection', STRUCTURAL: 'structural_change_requires_reapproval' });
 });
 

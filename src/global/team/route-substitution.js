@@ -14,7 +14,8 @@ import { redactText, redactString } from '../runtime/run-redact.js';
 // blocking state with an explicit reason and remedy, never an invented exception.
 
 export const ROUTE_SUBSTITUTION_SCHEMA = 'kairo.route-substitution/v1';
-export const ROUTE_SUBSTITUTION_CAUSES = Object.freeze(['independent_review', 'tier_band', 'distribution_rotation', 'availability_fallback', 'quota_reroute', 'admission', 'quota_phase', 'manual_pick', 'model_cap']);
+export const ROUTE_SUBSTITUTION_CAUSES = Object.freeze(['independent_review', 'tier_band', 'distribution_rotation', 'availability_fallback', 'quota_reroute', 'admission', 'quota_phase', 'manual_pick', 'model_cap',
+  'generation_succession', 'assignment_hysteresis']);
 export const DECISION_CLASS = Object.freeze({
   APPROVED: 'approved_composition',
   TASK_DYNAMIC: 'task_dynamic_selection',
@@ -30,14 +31,18 @@ const POLICIES = Object.freeze({
   admission: { id: 'task-admission', summary: 'Task admission funds this delegation on an admitted candidate; the approved team is unchanged.' },
   quota_phase: { id: 'quota-phase-plan', summary: "The approved strategy's current quota phase plans a different model for this role; the phase model serves this task while it is admitted, entitled and executable. The approved team is unchanged." },
   model_cap: { id: 'task-model-cap', summary: 'The approved model already holds two other roles in this task (the hard limit of two roles per model, by F7 identity), so an eligible model with room serves this role for this task; the approved team is unchanged. With no model that has room the route blocks with model_cap_reached and a remedy.' },
-  manual_pick: { id: 'manual-pick', summary: 'A manual host pick pins this role to the picked model for this task while it is eligible and admissible; the approved team is unchanged.' }
+  manual_pick: { id: 'manual-pick', summary: 'A manual host pick pins this role to the picked model for this task while it is eligible and admissible; the approved team is unchanged.' },
+  // Stage 02 S4: compatible substitutions inside the approved policy (same role, scope, permissions and policies) need no per-model approval.
+  generation_succession: { id: 'generation-succession', summary: "The approved model is superseded by an accessible newer generation; an eligible model that qualifies for the role with its own evidence (never the predecessor's) serves this task inside the approved policy: same role, scope, permissions and policies. The approved team is unchanged." },
+  assignment_hysteresis: { id: 'assignment-hysteresis', summary: 'The role keeps its current valid assignment against an equivalent peer in the same price band (decision stability): a small quota or benchmark variation is no sufficient reason to change. The approved team is unchanged.' }
 });
 export const ROUTE_SUBSTITUTION_POLICY_IDS = Object.freeze(Object.values(POLICIES).map(policy => policy.id));
 /** Every reasonCode a record may carry: the router's rejection codes and the mechanisms' own codes. Anything else is `unrecognized`. */
 export const ROUTE_SUBSTITUTION_REASON_CODES = Object.freeze([
   'independence_veto', 'independence_excluded', 'outside_band', 'provider_unity_veto', 'capability_unverified', 'not_in_qualified_set', 'not_entitled',
   'entitlement_temporary', 'entitlement_unverified', 'not_automatic', 'provider_ineligible', 'quota_exhausted', 'quota_not_admitted',
-  'outside_pool_band', 'capacity_rotation', 'approved_unavailable', 'quota_pressure', 'task_admission', 'quota_phase', 'manual_pick', 'model_cap'
+  'outside_pool_band', 'capacity_rotation', 'approved_unavailable', 'quota_pressure', 'task_admission', 'quota_phase', 'manual_pick', 'model_cap',
+  'generation_superseded', 'assignment_kept', 'self_review', 'independence_required', 'material_change'
 ]);
 const UNRECOGNIZED = 'unrecognized';
 const REASON_CODE_SET = new Set(ROUTE_SUBSTITUTION_REASON_CODES);
@@ -129,6 +134,8 @@ function mechanismOf(route, { approvedCode }) {
   if (source === 'quota-reroute') return 'quota_reroute';
   if (source === 'phase') return 'quota_phase';
   if (source === 'manual') return 'manual_pick';
+  if (source === 'generation-succession') return 'generation_succession';
+  if (source === 'hysteresis') return 'assignment_hysteresis';
   if (source === 'admission') return QUOTA_CODES.has(approvedCode) ? 'quota_reroute' : AVAILABILITY_CODES.has(approvedCode) ? 'availability_fallback' : 'admission';
   return null;
 }
@@ -139,6 +146,9 @@ function mechanismOf(route, { approvedCode }) {
 function causeOf(route, { trace, approvedCode }) {
   const mechanism = mechanismOf(route, { approvedCode });
   if (!mechanism) return { cause: null, also: [] };
+  // A superseded seat replaced by a successor with its own evidence: that is why the approved model could not serve, whichever mechanism
+  // (admission, rotation, a reroute) then picked among the successors with evidence.
+  if (trace.succession && mechanism !== 'manual_pick') return { cause: 'generation_succession', also: mechanism === 'generation_succession' ? [] : [mechanism] };
   const independenceMoved = trace.substitutionCause === 'independent_review' && ['independence_excluded', 'independence_veto'].includes(approvedCode);
   if (['tier-band', 'independent-review'].includes(route.assignmentSource) && trace.substitutionCause) return { cause: trace.substitutionCause, also: trace.bandYield ? ['tier_band'] : [] };
   if (independenceMoved && ['distribution_rotation', 'admission', 'tier_band'].includes(mechanism)) return { cause: 'independent_review', also: [mechanism] };
@@ -148,12 +158,14 @@ function causeOf(route, { trace, approvedCode }) {
 }
 
 function reasonCodeOf(cause, { approvedCode, trace }) {
-  if (cause === 'independent_review') return ['independence_veto', 'independence_excluded'].includes(approvedCode) ? approvedCode : 'independence_veto';
+  if (cause === 'independent_review') return ['independence_veto', 'independence_excluded', 'self_review', 'independence_required'].includes(approvedCode) ? approvedCode : 'independence_veto';
   if (cause === 'tier_band') return approvedCode ?? 'outside_pool_band';
   if (cause === 'distribution_rotation') return 'capacity_rotation';
   if (cause === 'availability_fallback') return trace.fallbackReason?.code ?? approvedCode ?? 'approved_unavailable';
   if (cause === 'quota_reroute') return QUOTA_CODES.has(approvedCode) ? approvedCode : 'quota_pressure';
   if (cause === 'quota_phase' || cause === 'manual_pick' || cause === 'model_cap') return cause;
+  if (cause === 'generation_succession') return 'generation_superseded';
+  if (cause === 'assignment_hysteresis') return 'assignment_kept';
   return approvedCode ?? 'task_admission';
 }
 
@@ -197,6 +209,12 @@ function evidenceOf(cause, route, { approved, approvedCode, trace, providerCapac
   } else if (cause === 'quota_phase') {
     evidence.push({ kind: 'phase_plan', planned: ref(selected), startsAt: trace.phaseWindow?.startsAt ?? null, endsAt: trace.phaseWindow?.endsAt ?? null });
     evidence.push(quota);
+  } else if (cause === 'generation_succession') {
+    evidence.push({ kind: 'generation_succession', superseded: ref(approved), detail: trace.succession?.detail ?? null, supersession: trace.succession?.supersession ?? null });
+  } else if (cause === 'assignment_hysteresis') {
+    const kept = trace.hysteresis ?? {};
+    evidence.push({ kind: 'hysteresis', policy: ASSIGNMENT_HYSTERESIS.equivalence, current: ref(selected), reevaluated: kept.reevaluated ? ref(kept.reevaluated) : null,
+      band: kept.band ?? null, lastAssignedAt: kept.at ?? null });
   } else if (cause === 'manual_pick') {
     evidence.push({ kind: 'manual_pick', source: 'host_pick', pick: ref(selected) });
   } else if (cause === 'distribution_rotation') {
@@ -247,6 +265,74 @@ export function withRouteSubstitution(route, { approvedModel = null, trace = {},
     if (contract) substitution.independence = { taskIndependent: contract.taskIndependent, teamIndependent: contract.teamIndependent, independenceBasis: contract.independenceBasis, independenceStatus: contract.independenceStatus, certification: { ...contract.certification } };
   }
   return { ...route, decisionClass: DECISION_CLASS.TASK_DYNAMIC, substitution };
+}
+
+/**
+ * Stage 02 S4, decision stability (hysteresis). Owner sources, verbatim: "Una pequeña variación de benchmark o cuota no debería provocar que
+ * Kairo sustituya continuamente los recursos." "Aplicaría histéresis: conservar una asignación válida mientras no aparezca una razón suficiente
+ * para cambiarla." (OD-KAIRO ADAPTIVE_TEAM_LIFECYCLE) and "peers inside a price band are equivalent" (Engram #6340).
+ * - The current assignment of a role is its most recent accepted launch inside `windowMs` (the run-history window of capacity distribution).
+ * - It is kept while it stays valid (every gate of the route: band, generation, independence, access, entitlement, quota and admission) and
+ *   is in the same price band as the model the re-evaluation picked: peers inside a band are equivalent, so no numeric margin is invented.
+ * - Sufficient reasons to move: the current assignment is no longer viable, or it sits in another price band than the re-evaluated pick.
+ * - Scope: routes without capacity rotation. Per-task capacity rotation (distribution) keeps its own approved policy; whether hysteresis
+ *   should also damp rotation is an open owner question (odd/tasks/runtime-stage-02.md L6).
+ */
+export const ASSIGNMENT_HYSTERESIS = Object.freeze({
+  equivalence: 'same_price_band',
+  sufficientReasons: Object.freeze(['assignment_not_viable', 'different_price_band']),
+  scope: 'routes_without_capacity_rotation',
+  windowMs: 7 * 24 * 60 * 60 * 1000
+});
+
+/**
+ * Stage 02 S4, review independence as a policy with three levels (owner, 2026-11-30: "No apruebo una degradación automática de la
+ * independencia para todos los escenarios." "Las revisiones críticas que exijan otro proveedor permanecen pendientes si no existe una
+ * alternativa válida."):
+ *   preferred     the reviewer's provider differs from every author provider (another provider, another model);
+ *   alternative   same provider as an author, different model; accepted only where the approved policy allows it and the task risk does not
+ *                 require another provider;
+ *   insufficient  the reviewer is a model that wrote the work; never accepted.
+ * Independent context is a property of the launch (every delegated reviewer starts in its own context), not of this classification.
+ */
+export const INDEPENDENCE_LEVELS = Object.freeze(['preferred', 'alternative', 'insufficient']);
+/** Task risks whose review always requires another provider: the alternative level is never accepted for them. */
+export const CROSS_PROVIDER_REVIEW_RISKS = Object.freeze(['security', 'authorization', 'concurrency']);
+
+const refOf = value => value && typeof value === 'object' ? { provider: value.provider ?? value.adapterId ?? null, modelId: value.modelId ?? null } : null;
+const authorRefs = authors => (Array.isArray(authors) ? authors : []).map(refOf).filter(author => typeof author?.provider === 'string' && author.provider);
+
+/**
+ * The independence level of `reviewer` against the authors of the work (`{provider, modelId}` or router rows; an author without a model id
+ * counts by provider only). Null when no author is recorded: no level is claimed without evidence.
+ * @returns {'preferred'|'alternative'|'insufficient'|null}
+ */
+export function reviewIndependenceLevel({ reviewer, authors } = {}) {
+  const self = refOf(reviewer), known = authorRefs(authors);
+  if (!self?.provider || !known.length) return null;
+  if (known.some(author => author.provider === self.provider && author.modelId && author.modelId === self.modelId)) return 'insufficient';
+  return known.some(author => author.provider === self.provider) ? 'alternative' : 'preferred';
+}
+
+/**
+ * Accept or refuse `reviewer` for a review of the authors' work. `risks` are the task's risk classes; `alternativeAllowed` is the approved
+ * policy's answer (true only where the approved team does not require another provider for review). Every refusal carries a reason.
+ * @returns {{level: string|null, accepted: boolean, reasonCode: string, reason: string}}
+ */
+export function reviewIndependenceDecision({ reviewer, authors, risks = [], alternativeAllowed = false } = {}) {
+  const level = reviewIndependenceLevel({ reviewer, authors });
+  const self = refOf(reviewer), known = authorRefs(authors);
+  const authorProviders = [...new Set(known.map(author => author.provider))].join(', ');
+  if (level === null) return { level, accepted: true, reasonCode: 'no_recorded_author', reason: 'No author of the work is recorded; no independence level is claimed.' };
+  if (level === 'insufficient') return { level, accepted: false, reasonCode: 'self_review',
+    reason: `${self.provider}/${self.modelId} wrote this work; a model never reviews its own work (independence insufficient).` };
+  if (level === 'preferred') return { level, accepted: true, reasonCode: 'preferred_level', reason: `${self.provider} is outside every author provider (${authorProviders}).` };
+  const crossRisk = (Array.isArray(risks) ? risks : []).find(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
+  if (crossRisk) return { level, accepted: false, reasonCode: 'independence_required',
+    reason: `a ${crossRisk} review requires a provider outside every author provider (${authorProviders}); the alternative level (same provider, different model) is not allowed for this task.` };
+  if (alternativeAllowed !== true) return { level, accepted: false, reasonCode: 'alternative_not_approved',
+    reason: `the approved policy does not allow the alternative level (same provider, different model) for this team; ${self.provider} wrote this work.` };
+  return { level, accepted: true, reasonCode: 'alternative_level', reason: `${self.provider}/${self.modelId} shares the author provider but is a different model; the approved policy allows the alternative level.` };
 }
 
 /** The explicit remedy of a review-requiring flow that no eligible, qualified independent reviewer can serve. */

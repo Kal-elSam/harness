@@ -257,7 +257,7 @@ export async function readLaunchDirective({ role, agent, cwd, activeHost, homeDi
   return answer;
 }
 
-export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts, occupancyTaskId, bootstrap = false, localOnly = false }, deps = {}) {
+export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts, occupancyTaskId, bootstrap = false, localOnly = false, reviewRisks }, deps = {}) {
   if (launchProtocol !== undefined) return readLaunchDirective({ role, agent, cwd, activeHost, homeDir, launchProtocol, launchFacts }, deps);
   role = roleIdsOnRead(role)[0];
   // Return before reading strategy/cache: even unconfigured projects must leave
@@ -431,7 +431,9 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     // S121: V5 and V6 retire only with an effective activation; an enabled file without a valid record keeps the legacy vetoes.
     const vetoRemoval = contractActive && await readEffectiveActivation(homeDir, projectRoot);
     // The hook may supply an occupancy-only task reference for the model cap. It does not opt into task quota admission.
-    const argsFor = inputs => ({ ...(occupancy.length && !taskId ? { aggregateQuota: false } : {}), ...(vetoRemoval ? { admissionActive: true } : {}), ...(occupancy.length ? { assignedRoles: occupancy, now } : {}), ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
+    // Stage 02 S4: the task's risk classes (security, authorization, concurrency) decide whether a review may take the alternative independence level.
+    const risks = Array.isArray(reviewRisks) ? reviewRisks.filter(risk => typeof risk === 'string' && risk) : [];
+    const argsFor = inputs => ({ ...(risks.length ? { reviewRisks: risks } : {}), ...(occupancy.length && !taskId ? { aggregateQuota: false } : {}), ...(vetoRemoval ? { admissionActive: true } : {}), ...(occupancy.length ? { assignedRoles: occupancy, now } : {}), ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
       modelEntitlement: cache.modelEntitlement, providerCapacity: effectiveCapacity,
       models: provider ? pool : configuredModels, priceCatalog: configuredModels, registry, ...(Array.isArray(cache.unscoredModels) ? { unscoredModels: cache.unscoredModels } : {}), ...(manualPick ? { manualPick } : {}),
       ...((provider || pool.length || inputs.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...inputs } : {}) });

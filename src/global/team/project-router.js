@@ -28,14 +28,14 @@ import { hasKnownHealthyQuota } from "../intelligence/model-cost.js";
 import { buildAiTeam, cheapestQualifiedAlternative, roleGenerationExclusions, roleQualificationReasons } from "../intelligence/model-intelligence.js";
 
 import { selectDistributedModel } from "../intelligence/model-distribution.js";
-import { tierBandPool } from "../intelligence/price-tier.js";
+import { tierBandPool, providerPriceTiers } from "../intelligence/price-tier.js";
 import { estimateTaskCost, admit } from "../intelligence/task-admission.js";
 import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
 import { requiresEntitlementProof } from "../intelligence/model-candidate-catalog.js";
 import { catalogRowBillingGate, BILLING_BLOCKED } from "../intelligence/billing-policy.js";
 import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON } from "../intelligence/eligibility-view.js";
-import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY } from "./route-substitution.js";
+import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel } from "./route-substitution.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
 import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY, BOOTSTRAP_EVIDENCE_STALE, BOOTSTRAP_EVIDENCE_STALE_REMEDY } from "./default-team-bootstrap.js";
 
@@ -273,6 +273,20 @@ function underQuotaPressure(capacity) {
       : typeof capacity?.quotaPaceFactor === "number" && capacity.quotaPaceFactor < QUOTA_REROUTE_PACE_THRESHOLD);
 }
 
+// A launch that ran or is running is an assignment; a failed, cancelled or pending row is not.
+const ASSIGNED_STATUSES = new Set(["completed", "starting", "running", "in-flight", "in_flight"]);
+/** The role's current assignment: its most recent accepted launch inside the hysteresis window, or null. */
+function currentAssignment(ledger, role, now) {
+  let latest = null;
+  for (const row of Array.isArray(ledger) ? ledger : []) {
+    if (!row?.adapterId || !row?.modelId || !ASSIGNED_STATUSES.has(row.status) || !Number.isFinite(row.at)) continue;
+    if (typeof row.role === 'string' && roleIdsOnRead(row.role)[0] !== role) continue;
+    if (row.at > now || now - row.at > ASSIGNMENT_HYSTERESIS.windowMs) continue;
+    if (!latest || row.at > latest.at) latest = row;
+  }
+  return latest;
+}
+
 /**
  * Resolves one role to the real model Kairo would delegate to right now,
  * strictly from the approved ProjectStrategy — never the global QUALITY/
@@ -481,6 +495,14 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
     }
   }
   if (trace.bandNote) route = { ...route, why: `${route.why} ${trace.bandNote}` };
+  // Stage 02 S4: a compatible substitution is never silent; the route says why the approved model does not serve and what the policy allowed.
+  const routed = route.decision === PROJECT_ROUTE_DECISION.ROUTED && route.model;
+  if (routed && trace.succession) route = { ...route, why: `${route.why} The approved ${trace.approvedModel?.displayName ?? trace.approvedModel?.modelId} is ${trace.succession.detail}; ${route.model.displayName ?? route.model.modelId} qualifies for ${args.role} with its own evidence, so it serves as a compatible substitution inside the approved policy (no per-model approval).` };
+  if (routed && trace.hysteresis && route.assignmentSource === 'hysteresis') route = { ...route, why: `${route.why} ${args.role} keeps its current assignment ${route.model.displayName ?? route.model.modelId} (${trace.hysteresis.band} price band, last assigned ${trace.hysteresis.at}): it is still valid, and peers inside a price band are equivalent, so the re-evaluated ${trace.hysteresis.reevaluated.displayName ?? trace.hysteresis.reevaluated.modelId} is no sufficient reason to change.` };
+  if (routed && trace.reviewIndependence) {
+    const level = reviewIndependenceLevel({ reviewer: route.model, authors: trace.reviewIndependence.authors });
+    if (level) route = { ...route, reviewIndependence: { level, authors: trace.reviewIndependence.authors, risks: trace.reviewIndependence.risks } };
+  }
   if (trace.manualNote) route = { ...route, manualNote: trace.manualNote, why: `${route.why} ${trace.manualNote}.` };
   if (trace.admission) route = { ...route, admission: trace.admission, why: `${route.why} ${trace.admission.reason}` };
   // Independence is claimed only when the selected provider is truly outside every Builder provider.
@@ -505,7 +527,7 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
   return hintLast(route);
 }
 
-function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false, modelCap = null, assignedRoles, aggregateQuota = true }, trace) {
+function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false, modelCap = null, assignedRoles, aggregateQuota = true, reviewRisks = [] }, trace) {
   const strategyFingerprint = strategy?.profileFingerprint ?? null;
 
   if (!strategy) {
@@ -573,6 +595,25 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const contractActive = admissionActive === true;
   // Per-task model cap: only a second pass with the task occupancy (resolveProjectRoute) supplies `modelCap`; without it nothing is capped.
   const capped = candidate => !!(modelCap && candidate && modelCap.isCapped(candidate));
+  // Stage 02 S4, material change: a provider outside the approved team (`structure.teamProviders`, recorded at formation) is never brought in
+  // automatically ("Incorporación de un nuevo proveedor": requires approval, D-OD1). A strategy without the record keeps today's providers.
+  const approvedProviders = Array.isArray(strategy.structure?.teamProviders) && strategy.structure.teamProviders.length ? new Set(strategy.structure.teamProviders) : null;
+  const withinApproval = candidate => !approvedProviders || !candidate || isSeatModel(candidate) || approvedProviders.has(candidate.adapterId);
+  const materialDetail = candidate => `${candidate.adapterId} is not a provider of the approved team (${[...approvedProviders].join(', ')}); adding a provider is a material change that requires approval.`;
+  // Stage 02 S4, review independence levels. The authors are the team's Builder seats (model level) and the providers that wrote for this task.
+  // V6 stays where it applies; this gate adds what it does not cover: a model never reviews its own work (insufficient), and a review whose task
+  // risk requires another provider never takes the alternative level (same provider, different model).
+  const reviewsRole = currentRegistry()[role]?.independentReview === true;
+  // Recorded task authors (providers) are the authors when present; otherwise the team's Builder seats are the presumed authors.
+  const reviewAuthors = !reviewsRole ? [] : excluded.size ? [...excluded].map(provider => ({ provider, modelId: null }))
+    : strategy.projectTeam.filter(row => currentRegistry()[row.role]?.builder && row.model?.adapterId).map(row => ({ provider: row.model.adapterId, modelId: row.model.modelId ?? null }));
+  const risks = (Array.isArray(reviewRisks) ? reviewRisks : []).filter(risk => typeof risk === 'string' && risk);
+  const reviewRefusal = candidate => {
+    if (!reviewsRole || !candidate || !reviewAuthors.length) return null;
+    const decision = reviewIndependenceDecision({ reviewer: candidate, authors: reviewAuthors, risks, alternativeAllowed: true });
+    return !decision.accepted && ['self_review', 'independence_required'].includes(decision.reasonCode) ? decision : null;
+  };
+  if (reviewsRole && reviewAuthors.length) trace.reviewIndependence = { authors: reviewAuthors, risks };
   const bandAllowedBase = candidate => {
     const evidenceModel = catalog.find(row => row.adapterId === candidate?.adapterId && row.modelId === candidate?.modelId && row.evidenceStatus) ?? candidate;
     return (!builderProvider || candidate?.adapterId === builderProvider)
@@ -599,10 +640,12 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     return generation.records.get(key) ?? { detail: 'superseded; excluded from ordinary selection' };
   };
   const generationAllowed = candidate => !generationRecord(candidate);
-  const bandAllowed = candidate => bandAllowedBase(candidate) && !capped(candidate) && generationAllowed(candidate);
+  const bandAllowed = candidate => bandAllowedBase(candidate) && !capped(candidate) && generationAllowed(candidate) && withinApproval(candidate) && !reviewRefusal(candidate);
   trace.priceBandExclusions = [...new Map(catalog.filter(candidate => !bandAllowedBase(candidate))
     .map(candidate => [modelKey(candidate), { provider: candidate.adapterId, modelId: candidate.modelId }])).values()];
   const compatibilityReason = candidate => {
+    if (bandAllowedBase(candidate) && reviewRefusal(candidate)) return reviewRefusal(candidate).reason;
+    if (bandAllowedBase(candidate) && !withinApproval(candidate)) return materialDetail(candidate);
     if (bandAllowedBase(candidate) && capped(candidate)) return modelCapMessage(candidate, modelCap.holders(candidate), modelCap.limit);
     if (excluded.has(candidate?.adapterId)) return `${candidate.adapterId} wrote for this task, so it cannot review it independently.`;
     if (builderProvider && candidate?.adapterId !== builderProvider) return `All Builders must use ${builderProvider}; the other provider is reserved for independent review.`;
@@ -642,8 +685,10 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const unknownAuthors = unknownWriterCount(unknownAuthorWriters);
   if (reviewsBuilders || excluded.size || unknownAuthors) trace.independenceEvidence = { mode: independent ? 'builder_provider_veto' : excluded.size || unknownAuthors ? 'task_exclusion' : 'builder_provider_preference', builderProviders: [...builderProviders], excludedProviders: [...excluded], ...(unknownAuthors ? { unknownAuthorWriters: unknownAuthors } : {}) };
   // No eligible, qualified independent reviewer: the review-requiring flow blocks with an explicit remedy. It is not a team change and never an exception.
-  const noIndependentReviewer = () => blocked(role, strategyFingerprint,
-    `${role} needs a reviewer on a provider outside every Builder (${[...builderProviders, ...excluded].join(", ") || "none"}), but no eligible, qualified candidate exists; nothing was substituted. Blocked: ${NO_INDEPENDENT_REVIEWER_REMEDY}`,
+  const noIndependentReviewer = (levelReason = null) => blocked(role, strategyFingerprint,
+    levelReason
+      ? `${role} has no eligible, qualified reviewer at the independence level this task requires: ${levelReason} Nothing was substituted; the review stays pending. Blocked: ${NO_INDEPENDENT_REVIEWER_REMEDY}`
+      : `${role} needs a reviewer on a provider outside every Builder (${[...builderProviders, ...excluded].join(", ") || "none"}), but no eligible, qualified candidate exists; nothing was substituted. Blocked: ${NO_INDEPENDENT_REVIEWER_REMEDY}`,
     { blockedAssignment: assignmentRef(approvedModel, entry.assignmentSource), suggestedAlternative: null, approvedModel,
       reapprovalRequired: false, blockedReason: 'no_independent_reviewer', remedy: NO_INDEPENDENT_REVIEWER_REMEDY });
   if (lockedSeat && independent && !independentAllowed(model)) {
@@ -735,6 +780,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     if (billing) return { reason: 'blocked by billing', code: BILLING_BLOCKED, detail: billing.message };
     const superseded = generationRecord(candidate);
     if (superseded) return { reason: 'superseded', code: 'generation_superseded', detail: superseded.detail };
+    if (!withinApproval(candidate)) return { reason: 'material change', code: 'material_change', detail: materialDetail(candidate) };
     if (!isModelCompatibleWithRole(candidate, role, compatibilityCatalog) && !tierGrandfathered(candidate)) return { reason: 'outside band', code: 'outside_band' };
     if (!bandAllowedBase(candidate) || (independent && !independentAllowed(candidate)) || !qualified.has(modelKey(candidate))) {
       const code = builderProvider && candidate?.adapterId !== builderProvider ? 'provider_unity_veto'
@@ -743,6 +789,8 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
         : !bandAllowedBase(candidate) ? 'capability_unverified' : 'not_in_qualified_set';
       return { reason: 'unqualified', code };
     }
+    const review = reviewRefusal(candidate);
+    if (review) return { reason: 'independence', code: review.reasonCode, detail: review.reason };
     if (capped(candidate)) return { reason: 'model cap', code: 'model_cap', detail: modelCapMessage(candidate, modelCap.holders(candidate), modelCap.limit) };
     const entitlement = modelEntitlement[candidate.adapterId]?.[candidate.modelId];
     if (entitlement && !ROUTABLE_ENTITLEMENTS.has(entitlement.status)) return { reason: 'not entitled', code: entitlementCode(candidate) };
@@ -806,25 +854,44 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       ?? modelEntitlement[candidate.adapterId]?.[candidate.modelId]?.reason
       ?? (requiresEntitlementProof(candidate.adapterId) && !modelEntitlement[candidate.adapterId]?.[candidate.modelId] ? 'no access evidence' : eligibility[candidate.adapterId]?.reason), cause.code);
   }
-  const allRoutable = () => alternatives.filter(candidate => !rejection(candidate));
+  // Stage 02 S4: once a superseded seat is replaced, only candidates with evidence of their own for this role (the shared scorer qualified
+  // them in this call) may serve it: an approved model's aptitude is never inherited, and a caller pool alone is no evidence.
+  let successionEvidenceOnly = false;
+  const ownEvidence = candidate => !!candidate && trace.routerQualified.has(modelKey(candidate));
+  const allRoutable = () => alternatives.filter(candidate => !rejection(candidate) && (!successionEvidenceOnly || ownEvidence(candidate)));
   // Stage 02 S3: a superseded approved seat is never selected while a newer generation of its family is accessible. It is a lasting
   // loss of ordinary admissibility, so the existing rule for one applies: nothing is substituted, reapproval is required, and the best
   // current candidate is a recommendation only. With no eligible current candidate the role waits and says why.
   const seatSuperseded = generationRecord(model);
   if (seatSuperseded && isSeatModel(model) && !manualModel) {
     const usable = candidate => candidate && bandAllowed(candidate) && (!independent || independentAllowed(candidate)) && !rejection(candidate);
-    const recommended = [...new Map([...(pool ?? []), fallback, ...allRoutable()].filter(usable).map(candidate => [modelKey(candidate), candidate])).values()]
-      .sort((a, b) => (Number.isFinite(b.utility) ? b.utility : 0) - (Number.isFinite(a.utility) ? a.utility : 0))[0] ?? null;
-    const approvedName = approvedModel.displayName ?? approvedModel.modelId;
-    const waiting = [...trace.rejections.values()].filter(row => row.reasonCode !== 'generation_superseded')
-      .map(row => `${row.provider}/${row.model}: ${row.reason}${row.detail ? ` (${row.detail})` : ''}`);
-    return blocked(role, strategyFingerprint,
-      `${role} keeps no substitute: the approved ${approvedName} is ${seatSuperseded.detail}. Reapproval is required before another model can be used; nothing was substituted. `
-      + (recommended ? `Recommended alternative (not applied, not part of the approved team): ${recommended.displayName ?? recommended.modelId}.`
-        : `No current-generation candidate is eligible for ${role} now${waiting.length ? `: ${waiting.join('; ')}` : ''}.`),
-      { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null, reapprovalRequired: true, approvedModel: model,
-        blockedReason: 'generation_superseded', supersession: seatSuperseded.supersession ?? null,
-        ...(recommended ? { recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } } : {}) });
+    const eligibleNow = [...new Map([...(pool ?? []), fallback, ...allRoutable()].filter(usable).map(candidate => [modelKey(candidate), candidate])).values()]
+      .sort((a, b) => (Number.isFinite(b.utility) ? b.utility : 0) - (Number.isFinite(a.utility) ? a.utility : 0));
+    // Stage 02 S4: a successor or alternative that qualifies for this role with its own evidence is a compatible substitution inside the
+    // approved policy (same role, scope, permissions and policies): it is taken automatically and recorded, without a per-model approval.
+    const successor = eligibleNow.find(ownEvidence) ?? null;
+    if (successor) {
+      trace.succession = { supersession: seatSuperseded.supersession ?? null, detail: seatSuperseded.detail };
+      model = successor;
+      assignmentSource = 'generation-succession';
+      successionEvidenceOnly = true;
+      if (Array.isArray(pool)) pool = pool.filter(ownEvidence).length ? pool.filter(ownEvidence) : [successor];
+      if (fallback && !ownEvidence(fallback)) fallback = null;
+    } else {
+      const recommended = eligibleNow[0] ?? null;
+      const approvedName = approvedModel.displayName ?? approvedModel.modelId;
+      const waiting = [...trace.rejections.values()].filter(row => row.reasonCode !== 'generation_superseded')
+        .map(row => `${row.provider}/${row.model}: ${row.reason}${row.detail ? ` (${row.detail})` : ''}`);
+      const withoutEvidence = eligibleNow.map(candidate => candidate.displayName ?? candidate.modelId);
+      return blocked(role, strategyFingerprint,
+        `${role} keeps no substitute: the approved ${approvedName} is ${seatSuperseded.detail}. Reapproval is required before another model can be used; nothing was substituted. `
+        + (recommended ? `Recommended alternative (not applied, not part of the approved team): ${recommended.displayName ?? recommended.modelId}. `
+          + `No eligible model qualifies for ${role} with evidence of its own: ${withoutEvidence.join(', ')} ${withoutEvidence.length === 1 ? 'has' : 'have'} none for ${role}; an approved model's aptitude is never inherited.`
+          : `No current-generation candidate is eligible for ${role} now${waiting.length ? `: ${waiting.join('; ')}` : ''}.`),
+        { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null, reapprovalRequired: true, approvedModel: model,
+          blockedReason: 'generation_superseded', supersession: seatSuperseded.supersession ?? null,
+          ...(recommended ? { recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } } : {}) });
+    }
   }
   // A requirement of independence applies (a Builder-provider veto or a task exclusion; a soft preference does not). When a qualified outside
   // candidate exists and is held back only by quota or a temporary entitlement limit, the review is unavailable now, which differs from absent.
@@ -865,14 +932,19 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // distribution pool or persisted fallback. Resolve it before rejecting the team.
   if (!bandAllowed(model)) {
     // A provider that wrote for this task cannot review it: that replacement is the independent-review contract, not a band change.
-    const independenceDriven = excluded.has(model?.adapterId);
+    const levelRefusal = reviewRefusal(model);
+    const independenceDriven = excluded.has(model?.adapterId) || !!levelRefusal;
     if (independenceDriven) trace.substitutionCause = 'independent_review';
-    model = [manualModel, ...(pool ?? []), fallback, ...allRoutable()].find(candidate => candidate && bandAllowed(candidate) && routableAlternative(candidate, eligibility, modelEntitlement))
+    // A replacement forced by the independence level tries the preferred level (another provider) before the alternative level.
+    const rank = candidate => levelRefusal && reviewIndependenceLevel({ reviewer: candidate, authors: reviewAuthors }) === 'alternative' ? 1 : 0;
+    model = [manualModel, ...(pool ?? []), fallback, ...allRoutable()].filter(Boolean).map((candidate, index) => ({ candidate, index }))
+      .sort((a, b) => rank(a.candidate) - rank(b.candidate) || a.index - b.index).map(entry => entry.candidate)
+      .find(candidate => candidate && bandAllowed(candidate) && routableAlternative(candidate, eligibility, modelEntitlement))
       ?? cheapestQualifiedAlternative(qualificationModels, eligibility, registry, { role, roleCapabilities, roleCatalog: { registry: currentRegistry() }, projectDemand,
         priceCatalog: catalog, accept: scored(candidate => bandAllowed(candidate) && (!independent || independentAllowed(candidate)) && routableAlternative(candidate, eligibility, modelEntitlement)) });
     // A replacement made to satisfy independence is the independent-review contract, not a band yield.
     assignmentSource = independenceDriven ? 'independent-review' : 'tier-band';
-    if (!model) return independenceDriven ? noIndependentReviewer() : blocked(role, strategyFingerprint, `No role-compatible model is available for ${role}.`);
+    if (!model) return independenceDriven ? noIndependentReviewer(levelRefusal?.reason ?? null) : blocked(role, strategyFingerprint, `No role-compatible model is available for ${role}.`);
   }
   let admissionApplied = false;
   // The approved model is still the one this role would use when admission starts (no earlier band or independence rule moved it).
@@ -1054,6 +1126,26 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     }
   } catch (error) {
     trace.distribution = { applied: false, reason: `Distribution skipped: ${error?.message ?? error}.` };
+  }
+
+  // Stage 02 S4, decision stability (ASSIGNMENT_HYSTERESIS): without capacity rotation, a re-evaluation that would move the role off its
+  // current assignment (its most recent accepted launch in the window) keeps that assignment while it stays valid and sits in the same price
+  // band as the re-evaluated pick. Rotation, a manual pick, a phase, a locked seat and a succession keep their own rules.
+  if (!distributed && !lockedSeat && !trace.succession) {
+    const current = currentAssignment(ledger, role, now ?? Date.now());
+    if (current && modelKey(current) !== modelKey(model)) {
+      const held = [...(Array.isArray(pool) ? pool : []), ...alternatives].find(candidate => modelKey(candidate) === modelKey(current)) ?? null;
+      const tiers = providerPriceTiers(catalog);
+      const band = held ? tiers.get(modelKey(held)) ?? null : null;
+      const valid = !!held && bandAllowed(held) && (!independent || independentAllowed(held)) && !rejection(held) && isAutomatic(held)
+        && !!routableAlternative(held, eligibility, modelEntitlement) && !underQuotaPressure(providerCapacity?.[held.adapterId]) && !exhausted(held)
+        && (!admissionApplied || (Array.isArray(pool) && pool.some(candidate => modelKey(candidate) === modelKey(held))));
+      if (valid && band && band === tiers.get(modelKey(model))) {
+        trace.hysteresis = { reevaluated: model, band, at: new Date(current.at).toISOString() };
+        model = held;
+        assignmentSource = 'hysteresis';
+      }
+    }
   }
 
   if (!isAutomatic(model)) {
