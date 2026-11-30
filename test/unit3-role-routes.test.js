@@ -67,6 +67,15 @@ async function world(t, { role, seat, pool, models = modelsFor(role, CATALOG), c
 }
 
 const ROLES = await catalogRoles();
+// Stage 02 S4 (Unit 4): a successor with evidence of its own for the role replaces a superseded seat automatically. In this world the newer
+// row's public intelligence index is such evidence only for Frontier Authority (the role's frontier rows carry it); every other role waits.
+const OWN_EVIDENCE_SUCCESSOR = new Set(['Frontier Authority']);
+const assertSuccession = route => {
+  assert.equal(route.decision, 'ROUTED', route.why);
+  assert.equal(route.model.modelId, 'fam-2');
+  assert.equal(route.substitution.cause, 'generation_succession');
+  assert.equal(route.substitution.quality.basis, 'router_scored_qualified');
+};
 
 test('the role catalog under test is the full catalog (every routable role, legacy ids included)', () => {
   assert.ok(ROLES.length >= 25, `${ROLES.length}`);
@@ -79,6 +88,7 @@ for (const { requested, role } of ROLES) {
   test(`RED ${requested}: an approved superseded seat is never selected while its newer generation is accessible; it waits for reapproval, nothing substituted`, async t => {
     const w = await world(t, { role, seat: older, pool: [older, newer] });
     const route = await w.route(requested);
+    if (OWN_EVIDENCE_SUCCESSOR.has(role)) return assertSuccession(route);
     assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM', route.why);
     assert.equal(route.provider, null);
     assert.equal(route.model, null);
@@ -146,6 +156,7 @@ for (const { requested, role } of ROLES) {
     const w = await world(t, { role, seat: older, pool: [older, newer] });
     const ran = w.cli(requested);
     assert.equal(ran.status, 0, ran.stderr);
+    if (OWN_EVIDENCE_SUCCESSOR.has(role)) return assertSuccession(ran.json);
     assert.equal(ran.json.decision, 'WAIT_FOR_PROJECT_TEAM', ran.json.why);
     assert.equal(ran.json.role, role);
     assert.equal(ran.json.model, null);
