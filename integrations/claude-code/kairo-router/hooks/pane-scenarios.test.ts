@@ -463,7 +463,8 @@ test('cost: rendering the pane makes no process call and no model call; a prompt
     { command: 'routes', argv: 'team routes --json --cwd /project', timeoutMs: 2000 },
     ...PLAN_ROUTE_CHECKS,
   ])
-  expect(w.calls).toHaveLength(9)
+  // 9 before host continuity plus the one first-prompt hydrate call.
+  expect(w.calls).toHaveLength(10)
   const afterPrompt = w.calls.length
   const ui = await $.ui.mount(pane)
   await rowsOf(ui)
