@@ -1501,6 +1501,18 @@ uses equal percentage points. Known current windows must cover the cost. Missing
 never block an otherwise qualified model: unknown quota retains the chosen
 in-band assignment, without inventing a refill or capacity measurement.
 
+The route reads each provider's usage samples once, through one quota view that
+keeps five values apart: available, unknown, reserved (live launch-grant holds,
+never read or created by a route query), observed consumption and the per-task
+estimate. Availability comes only from trusted observations (the
+`latestObservedWindows` rule: `observed` rows from a registered source, still
+valid); legacy, unregistered, estimated, attributed and stale rows are unknown,
+never available and never exhausted. When the cached capacity has no usable
+windows for a provider, or a trusted observation is newer than the cache, the
+trusted windows take its place; a trusted denial or 0% makes the provider
+exhausted until that window resets. An unknown view leaves the cached capacity
+unchanged. The history rows keep feeding the cost estimate and pacing as before.
+
 Before waiting, routing tries every qualified, entitled, executable alternative
 across configured Claude/Codex providers within the role's capability band.
 Builder-provider unity and independent-review constraints still apply. A narrowed

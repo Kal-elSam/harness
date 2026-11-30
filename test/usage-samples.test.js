@@ -193,3 +193,15 @@ test('quotaFromSamples: samples without the field behave as before, a flagged sa
   const mixed = quota([sample('5h', now - 5000, { exhausted: true }), sample('5h', now - 1000), sample('weekly', now - 1000)]);
   assert.equal(mixed.available, true);
 });
+
+test('observedWindowsFromRows applies the latestObservedWindows trust rule to rows already read', async t => {
+  const { appendUsageSamples, readUsageSamples, latestObservedWindows, observedWindowsFromRows } = await import('../src/global/observability/usage-samples.js');
+  const home = await fixture(t);
+  await appendUsageSamples(home, 'codex', usage(), { now: () => now });
+  const rows = await readUsageSamples(home, 'codex', { now: () => now + 1000 });
+  assert.deepEqual(observedWindowsFromRows(rows, 'codex', now + 1000), await latestObservedWindows(home, 'codex', { now: () => now + 1000 }));
+  assert.deepEqual(observedWindowsFromRows(rows, 'codex', now + 1000).map(w => w.state), ['observed', 'observed']);
+  // Rows of another provider never count, and no rows are unknown.
+  assert.deepEqual(observedWindowsFromRows(rows, 'claude', now + 1000).map(w => w.state), ['unknown', 'unknown']);
+  assert.deepEqual(observedWindowsFromRows(undefined, 'codex', now).map(w => w.reason), ['no-observation', 'no-observation']);
+});

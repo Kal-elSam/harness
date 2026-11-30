@@ -6,6 +6,7 @@ import { isModelCompatibleWithRole, normalizeRoleDocument, normalizeRoleCapabili
 // Persistent routing inputs: refreshed with model intelligence, consumed without
 // constructing a service (and therefore without recovery or provider probes).
 import { readUsageSamples } from '../observability/usage-samples.js';
+import { readQuotaView, trustedCapacity } from './quota-view.js';
 import { launchLedgerPath, readExhaustionMarkers, readTaskOccupancy } from './launch-ledger.js';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -165,13 +166,19 @@ export async function readRoutingLaunchLedger(homeDir, projectRoot) {
  * Other roles/projects remain visible to reject overlapping account usage.
  */
 export async function readTaskAdmissionInputs(homeDir, records, launches, providers, now, deps = {}) {
-  const samples = (await Promise.all([...new Set(providers)].map(provider =>
-    (deps.readUsageSamples ?? readUsageSamples)(homeDir, provider, { now: () => now })))).flat();
+  // One read per provider through the quota view (S2): its history rows are the samples, and its trusted windows are integrated into
+  // the capacity below. A caller that already holds the views (readTeamRoute) passes them in `deps.quotaViews`.
+  const views = deps.quotaViews ?? await readQuotaViews(homeDir, providers, now, deps);
+  const samples = [...new Set(providers)].flatMap(provider => views[provider]?.consumption.history ?? []);
   const admissionLedger = [...records.map(run => ({ adapterId: run.agentId ?? run.provider,
     modelId: run.model?.replace(/^opencode(-go)?\//, ''), role: run.role,
     status: run.state, at: Date.parse(run.startedAt), endAt: Date.parse(run.completedAt) })), ...launches];
   const markers = deps.projectRoot ? await (deps.readExhaustionMarkers ?? readExhaustionMarkers)(homeDir, deps.projectRoot, { now: () => now }) : {};
-  const providerCapacity = Object.fromEntries(Object.entries(deps.providerCapacity ?? {}).map(([provider, value]) =>
+  // The trusted windows are integrated only for a caller that names its snapshot time (readTeamRoute, the cached capacity). The service
+  // route passes a live snapshot without one and keeps its capacity as before (stage 02 S2 leaves that path to the single routing policy).
+  const trusted = deps.providerCapacity && deps.capacityGeneratedAt !== undefined
+    ? trustedCapacity(deps.providerCapacity, views, { now, generatedAt: deps.capacityGeneratedAt }) : (deps.providerCapacity ?? {});
+  const providerCapacity = Object.fromEntries(Object.entries(trusted).map(([provider, value]) =>
     [provider, markers[provider] ? { ...value, quotaRemainingPercent: 0, exhaustion: markers[provider] } : value]));
   for (const [provider, marker] of Object.entries(markers)) {
     providerCapacity[provider] = { ...providerCapacity[provider], quotaRemainingPercent: 0, exhaustion: marker };
@@ -180,6 +187,13 @@ export async function readTaskAdmissionInputs(homeDir, records, launches, provid
     samples.push({ provider, exhaustion: marker });
   }
   return { samples, admissionLedger, ...(deps.providerCapacity ? { providerCapacity, capacity: providerCapacity } : {}) };
+}
+
+/** The quota view of each provider, one usage-sample read each (deps.readUsageSamples stays the injectable reader). */
+export async function readQuotaViews(homeDir, providers, now, deps = {}) {
+  const unique = [...new Set(providers)].filter(Boolean);
+  const views = await Promise.all(unique.map(provider => readQuotaView(homeDir, provider, { now: () => now, readSamples: deps.readUsageSamples ?? readUsageSamples })));
+  return Object.fromEntries(unique.map((provider, index) => [provider, views[index]]));
 }
 
 /** Only local strategy, routing cache, run-store and launch-ledger reads; never recovers runs. */
@@ -371,6 +385,11 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     const registry = hydrateRoutingRegistry(cache.registry);
     // Local-probe evidence is read from the evidence file (already stripped), under the LIVE account, like the live path.
     const owned = { store: deps.ownedEvidenceStore ?? await createPersistentRoleAptitudeEvidenceStore({ homeDir }), accountKey: deps.ownedEvidenceAccountKey ?? 'default' };
+    // S2: every provider's usage samples are read once, through the quota view. Its trusted windows are integrated into the cached
+    // capacity (the snapshot), so a snapshot that says unknown no longer hides a trusted observation.
+    const quotaViews = await readQuotaViews(homeDir, [...Object.keys(cache.providerCapacity), ...(cache.roles[role].pool ?? []).map(row => row?.adapterId),
+      ...configuredModels.map(row => row.adapterId)], now, deps);
+    const effectiveCapacity = trustedCapacity(cache.providerCapacity, quotaViews, { now, generatedAt: cache.generatedAt });
     let bandedPool = cache.roles[role].pool.filter(row => isConfigured(row)
       && isModelCompatibleWithRole(row, role, configuredModels, catalog.registry));
     // A provider constraint can outlive its cached cohort. Requalify from
@@ -381,19 +400,18 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     }
     // Quota-aware S26: Builders take the cheapest qualified model unless pacing projects unused quota.
     if (withRoleCatalog(catalog, () => currentRegistry()[role]?.builder === true)) {
-      const samples = await Promise.all(Object.keys(cache.providerCapacity).map(name =>
-        (deps.readUsageSamples ?? readUsageSamples)(homeDir, name, { now: () => now }).catch(() => [])));
+      const samples = Object.keys(cache.providerCapacity).flatMap(name => quotaViews[name]?.consumption.history ?? []);
       const markers = await (deps.readExhaustionMarkers ?? readExhaustionMarkers)(homeDir, projectRoot, { now: () => now });
-      const capacity = Object.fromEntries(Object.entries(cache.providerCapacity).map(([name, value]) =>
+      const capacity = Object.fromEntries(Object.entries(effectiveCapacity).map(([name, value]) =>
         [name, markers[name] ? { ...value, exhaustion: markers[name] } : value]));
       const builder = builderQuotaPool(bandedPool, bandedPool,
-        providersWithUnusedQuota(capacity, samples.flat(), now));
+        providersWithUnusedQuota(capacity, samples, now));
       bandedPool = builder.pool;
       bandNote = [bandNote, builder.note].filter(Boolean).join(' ') || null;
     }
     const pool = bandedPool.filter(row => !provider || row.adapterId === provider);
     if (provider && !pool.length) throw routeError('unqualified_provider', `No ${provider} model is admitted for ${role}: none passes the role's capability, band, access and quota gates.`);
-    if (provider && (cache.providerCapacity[provider]?.exhaustion || cache.providerCapacity[provider]?.quotaRemainingPercent === 0)) {
+    if (provider && (effectiveCapacity[provider]?.exhaustion || effectiveCapacity[provider]?.quotaRemainingPercent === 0)) {
       throw routeError('exhausted_provider', `${provider} has no quota available.`);
     }
     // Constrain candidates, not approved assignments: the shared resolver
@@ -406,14 +424,15 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     // The roles this task already holds, per model: the router never puts a third role on one model identity inside one task.
     const occupancyTask = typeof taskId === 'string' && taskId ? taskId : occupancyTaskId;
     const occupancy = typeof occupancyTask === 'string' && occupancyTask ? await readTaskOccupancy(homeDir, projectRoot, occupancyTask, { now: () => now, knownRole: id => Object.hasOwn(catalog.registry ?? {}, id) }) : [];
-    const admission = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...deps, projectRoot, providerCapacity: cache.providerCapacity });
+    const admissionDeps = { ...deps, quotaViews, capacityGeneratedAt: cache.generatedAt };
+    const admission = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...admissionDeps, projectRoot, providerCapacity: cache.providerCapacity });
     // contractActive comes from the one admission reader above (file enabled and capability declared); it is the only
     // source of the router's admissionActive, so a caller option or a prompt can never switch the contract on.
     // S121: V5 and V6 retire only with an effective activation; an enabled file without a valid record keeps the legacy vetoes.
     const vetoRemoval = contractActive && await readEffectiveActivation(homeDir, projectRoot);
     // The hook may supply an occupancy-only task reference for the model cap. It does not opt into task quota admission.
     const argsFor = inputs => ({ ...(occupancy.length && !taskId ? { aggregateQuota: false } : {}), ...(vetoRemoval ? { admissionActive: true } : {}), ...(occupancy.length ? { assignedRoles: occupancy, now } : {}), ownedEvidenceStore: owned.store, ownedEvidenceAccountKey: owned.accountKey, role, roleCatalog: catalog, activeHost: host.id ? host : undefined, strategy, teamProviders, eligibility,
-      modelEntitlement: cache.modelEntitlement, providerCapacity: cache.providerCapacity,
+      modelEntitlement: cache.modelEntitlement, providerCapacity: effectiveCapacity,
       models: provider ? pool : configuredModels, priceCatalog: configuredModels, registry, ...(Array.isArray(cache.unscoredModels) ? { unscoredModels: cache.unscoredModels } : {}), ...(manualPick ? { manualPick } : {}),
       ...((provider || pool.length || inputs.samples.length) ? { pool, ledger: [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)], capacity: cache.providerCapacity, now, ...inputs } : {}) });
     const routeArgs = argsFor(admission);
@@ -428,7 +447,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     if (exhaustedProviders.length) {
       if (route.decision === PROJECT_ROUTE_DECISION.ROUTED && exhaustedProviders.includes(route.provider)) route = waitForProvider(route.strategyFingerprint);
       else if (route.decision === PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM && !capBlocked) {
-        const unmarked = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...deps, projectRoot: undefined, providerCapacity: cache.providerCapacity });
+        const unmarked = await readTaskAdmissionInputs(homeDir, records, launches, pool.map(row => row.adapterId), now, { ...admissionDeps, projectRoot: undefined, providerCapacity: cache.providerCapacity });
         const without = argsFor(unmarked);
         if (['ROUTED', 'MANUAL_HANDOFF'].includes(resolveProjectRoute(withAuthors(without)).decision)) route = waitForProvider(route.strategyFingerprint);
       }

@@ -140,7 +140,14 @@ function windowState(window, provider, rows, at) {
 export async function latestObservedWindows(homeDir, provider, { now = Date.now } = {}) {
   const at = now();
   const rows = await readUsageSamples(homeDir, provider, { now: () => at });
-  return WINDOWS.map(window => windowState(window, provider, rows, at));
+  return observedWindowsFromRows(rows, provider, at);
+}
+
+/** The same trust rule as latestObservedWindows over rows already read (readUsageSamples output), so one read can serve both the
+ * trusted windows and the consumption history. Rows of another provider or outside the retention are ignored. */
+export function observedWindowsFromRows(rows, provider, at) {
+  const own = (Array.isArray(rows) ? rows : []).filter(row => validRow(row, provider, at));
+  return WINDOWS.map(window => windowState(window, provider, own, at));
 }
 
 /** Record each fresh probe's observed windows, not repeated cache deliveries.
