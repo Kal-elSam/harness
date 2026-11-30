@@ -173,6 +173,15 @@ function modelsLine(model) {
 }
 
 /**
+ * A cheap pre-filter, never the decision: false when the project's admission contract file is absent or does not even name the launch
+ * authority protocol, so the common case loads nothing more. When it names it, the launch gate's own reader decides (readLaunchAuthorityActive).
+ */
+async function mayActivateLaunchAuthority(homeDir, root) {
+  try { return (await readFile(join(harnessHomePaths(homeDir).sessionsDir, projectKeyForPath(root), 'admission-contract.json'), 'utf8')).includes('kairo.launch-authority/v1'); }
+  catch { return false; }
+}
+
+/**
  * kairo team check-agent --agent NAME [--model MODEL] [--session-id ID --transcript-path PATH --tool-use-id ID] [--cwd PATH] [--json]:
  * always exits 0; the caller denies on allowed=false. A name the router does not recognise is denied first (with any billing block
  * attached as `billing`); a recognised one is denied with code billing_blocked when its effective model is not included in the
@@ -193,11 +202,13 @@ export async function runTeamCheckAgentCli(options, deps = {}) {
   if (verdict.allowed) {
     const name = typeof options.agent === 'string' ? options.agent.trim() : '';
     const bridge = name.startsWith('kairo-') && Object.hasOwn(WRAPPER_COMMANDS, name.slice('kairo-'.length));
-    if (!bridge) {
-      // Dynamic import: the gate's import graph reaches modules that import this file, so a static import would close an import cycle.
+    let homeDir = null;
+    try { homeDir = deps.homeDir ?? resolveHomeDir(deps.env ?? process.env); } catch { homeDir = null; }
+    if (!bridge && homeDir && await mayActivateLaunchAuthority(homeDir, root)) {
+      // Dynamic import, only when a contract names the authority: the gate's import graph reaches modules that import this file (a static
+      // import would close an import cycle) and loading it costs time inside the hook budget. The gate's own reader decides.
       const { nativeLaunchVerdict, readLaunchAuthorityActive } = await import('./launch-gate.js');
-      let active = false;
-      try { active = await readLaunchAuthorityActive(deps.homeDir ?? resolveHomeDir(deps.env ?? process.env), root); } catch { active = false; }
+      const active = await readLaunchAuthorityActive(homeDir, root);
       const role = agentNameToRole(catalog).byAgent.get(name);
       const native = nativeLaunchVerdict({ host: 'claude-code', provider: 'claude', role, active });
       if (!native.allowed) verdict = { allowed: false, code: native.code, reason: native.reason };

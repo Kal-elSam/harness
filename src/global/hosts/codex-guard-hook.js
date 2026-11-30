@@ -117,8 +117,9 @@ export function runCodexGuardHook(input, deps = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   let input;
   try { input = JSON.parse(readFileSync(0, 'utf8')); } catch { /* Invalid input denies below. */ }
-  // No top-level await: the gate's import graph reaches this entry module again (adapters/codex.js), so the gate is loaded after this module
-  // finished evaluating, then the decision is printed.
-  loadLaunchGate().then(() => false, () => true)
+  // Only a native spawn needs the gate, so every other tool call loads nothing more. No top-level await: the gate's import graph reaches this
+  // entry module again (adapters/codex.js), so the gate is loaded after this module finished evaluating, then the decision is printed.
+  const spawn = typeof input?.tool_name === 'string' && input.tool_name.replace(/^(?:functions\.|tools\.)/, '') === 'spawn_agent';
+  (spawn ? loadLaunchGate().then(() => false, () => true) : Promise.resolve(false))
     .then(gateUnavailable => { console.log(JSON.stringify(runCodexGuardHook(input, { gateUnavailable }))); });
 }
