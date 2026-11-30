@@ -2030,10 +2030,52 @@ reservation belongs to the provider account and not to a project. It reuses the 
 lock and fsync append through `withLedgerTransaction`, and each grant row carries its
 reservation, so issuing a grant and reserving its budget is one atomic row. Rows are
 sealed with an HMAC key at `~/.harness/authority.key` (mode 0600), which blocks forged
-or edited rows but not hostile code running as the same user; no command exposes the
-core yet. A lost key or an unverifiable row stops every mutation (`key_lost`,
-`ledger_unauthenticated`) until `recoverAuthority` archives the old files and freezes
-issuing for the longest run plus a grant lifetime.
+or edited rows but not hostile code running as the same user. A lost key or an
+unverifiable row stops every mutation (`key_lost`, `ledger_unauthenticated`) until
+`recoverAuthority` archives the old files and freezes issuing for the longest run plus
+a grant lifetime.
+
+#### Launch authority on the launch path
+
+The authority governs a launch the launch gate admitted (a negotiated directive that
+proceeds) only when the project's effective admission activation also lists the
+protocol `kairo.launch-authority/v1`. No command writes that entry yet (`kairo team
+admission enable` lists only the launch directive protocol), so the authority is
+connected but not activated in real operation; every launch then runs exactly as
+before and its exec outcome records `authority: {state: "not_required", reason}` with
+`reason` one of `authority_not_activated`, `not_governed` (legacy launch) or
+`degraded_continuity`. With it active:
+
+- `kairo team exec` (the governed external adapter, also behind the Claude Code
+  `kairo-PROVIDER` bridges) issues and consumes ONE grant at the launch boundary, after
+  every other refusal (billing, effort, seat, session, per-task model cap) and before
+  the launch row and the spawn. The grant binds role (`task` for a launch without a
+  role), agent, provider, model, effort, task id (`unlinked` when none), scope
+  `launch`, permissions (the `--sandbox` value or `provider-default`), workspace and
+  the admitted directive id. Immediately before the spawn the grant must still be
+  consumed. When the child exits the grant is settled with the real outcome
+  (`completed`, `failed` for an error, timeout or cancellation, `exhausted`); a capacity
+  switch settles the first attempt as failed and the replacement gets its own grant.
+  The exec outcome records `authority: {state: "granted", grantId}`. `--no-record` does
+  not skip the grant.
+- A refusal by the authority prints `Launch refused (launch authority: CODE): ...
+  Nothing was launched.` and exits 1 with no launch row and no grant row: an issue
+  refusal (for example `quota_unknown`, `admit_rejected`, `unknown_amount_open`) writes
+  nothing, and a consume refusal revokes the grant it just issued.
+- Crash recovery: before issuing, a launch reconciles expired grants and consumed
+  grants past their run allowance. A consumed grant with no launch row carrying its
+  execution id in its project ledger is released (`no-launch`); one whose launch row
+  exists keeps its reservation until it is settled or its windows reset.
+- Native agent launches cannot carry a grant to its settlement yet, so they are refused
+  with the reason while the authority is active: `kairo team check-agent` answers
+  `code: launch_authority_unavailable` for any Agent launch except a `kairo-PROVIDER`
+  bridge, and the Codex guard hook declines `spawn_agent` (the Codex launch hook and
+  per-launch model are unverified, so the requested model is not knowable at launch;
+  a spawn without a role is declined too) and names `kairo team exec`. The run-manager
+  launch gate refuses a governed run with `launch_authority_unavailable` because it
+  cannot settle a grant when the run exits.
+- Route queries, `--launch-protocol` decision previews, recommendations and `kairo team
+  preflight` never issue, consume or reserve anything.
 
 Both cached routing and service routing combine these launches with run-store
 work for the selected role, without deduplication. Routing applies its existing
@@ -2191,6 +2233,16 @@ with that model, then starts a child with an argv array, never a shell. Backtick
 dollar signs and angle brackets in the task are passed unchanged. Stdout and
 stderr stream unchanged; Kairo exits with the child's exit code. No retry or
 model substitution occurs. A signal exit uses `128 + signal number`.
+
+With a known active host (the runtime marker or `KAIRO_HOST`), a provider the route
+refuses for that host is refused here too, on the provider about to be spawned and
+before any ledger row or spawn: `Launch refused (host_provider_unavailable): REASON
+Nothing was launched.` (from Codex CLI, for example, OpenCode Go, Cursor and Gemini).
+An unknown host keeps host-neutral launching. A governed launch carries a launch grant
+when the launch authority is active; see "Launch authority on the launch path". The
+exec outcome and the exec trace row record the launch facts: `host`, `transport`, the
+`authorizedModel`, `dispatchedModel` and client-reported `reportedModels`, and
+`authority`, each only when known and valid.
 
 Codex adapter options (first cut). Each one is explicit, accepted once, built into the Codex argv only by
 the adapter from validated fields, and refused with exit code 1 before any spawn, ledger row or trace when
