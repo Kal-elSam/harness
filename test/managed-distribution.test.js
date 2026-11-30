@@ -4,12 +4,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, readdir } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { packManagedDistribution, MANAGED_COMPATIBILITY } from '../scripts/pack-managed-distribution.mjs';
+import { packManagedDistribution, parsePnpmLockfile, MANAGED_COMPATIBILITY } from '../scripts/pack-managed-distribution.mjs';
 import { extractArchive, listArchiveMembers } from '../src/global/component-distribution.js';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -75,7 +76,8 @@ test('the receipt is detached, identifies the build and holds a digest for every
     'integrations/claude-code/kairo-router/kairo-managed.json', 'kairo-managed.json', '.claude-plugin/marketplace.json']) {
     assert.ok(receipt.files.some(file => file.path === required), `receipt lists ${required}`);
   }
-  assert.ok(!receipt.files.some(file => file.path.endsWith('.test.ts') || file.path.startsWith('test/')), 'tests are not shipped');
+  // Kairo's own tests are not shipped; vendored packages keep their published files verbatim (zod publishes its tests).
+  assert.ok(!receipt.files.some(file => !file.path.startsWith('node_modules/') && (file.path.endsWith('.test.ts') || file.path.startsWith('test/'))), 'tests are not shipped');
   assert.equal(receipt.files.length, members.length);
   for (const file of receipt.files) {
     const bytes = await readFile(join(root, file.path));
@@ -122,4 +124,64 @@ test('the archive carries no host paths, owners or clock times', async () => {
     offset += Math.ceil(size / 512) * 512;
   }
   assert.deepEqual((await readdir(dirname(archivePath))).sort(), [basename(archivePath), basename(archivePath).replace(/\.tar\.gz$/, '.receipt.json')].sort());
+});
+
+// B1: the runtime ships its production dependency closure as real files, exactly as the lockfile resolves it.
+test('the pack vendors the production dependency closure the lockfile resolves, as real files with their licenses', async () => {
+  const { archivePath, receiptPath } = packs[0] ?? await pack('e');
+  const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+  const lockfile = spawnSync('git', ['show', `${receipt.sourceCommit}:pnpm-lock.yaml`], { cwd: repoRoot, encoding: 'utf8' }).stdout;
+  const packageJson = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8'));
+  assert.ok(Array.isArray(receipt.dependencies) && receipt.dependencies.length > 0, 'the receipt lists the vendored packages');
+  const names = receipt.dependencies.map(entry => entry.name);
+  assert.deepEqual(names, [...names].sort(), 'vendored packages are sorted by name');
+  assert.equal(new Set(names).size, names.length, 'one version per package');
+  for (const direct of Object.keys(packageJson.dependencies)) assert.ok(names.includes(direct), `${direct} is vendored`);
+  for (const transitive of ['@clack/core', '@modelcontextprotocol/core', 'sisteransi']) assert.ok(names.includes(transitive), `${transitive} (transitive) is vendored`);
+  const extracted = join(scratch, 'extract-deps');
+  await mkdir(extracted);
+  await extractArchive(archivePath, extracted);
+  const root = join(extracted, receipt.root);
+  for (const dependency of receipt.dependencies) {
+    assert.match(lockfile, new RegExp(`^  '?${dependency.name.replace(/[/.]/g, '\\$&')}@${dependency.version.replace(/\./g, '\\.')}'?:`, 'm'), `${dependency.name}@${dependency.version} is the lockfile version`);
+    const manifest = JSON.parse(await readFile(join(root, 'node_modules', dependency.name, 'package.json'), 'utf8'));
+    assert.equal(manifest.name, dependency.name);
+    assert.equal(manifest.version, dependency.version);
+    assert.equal(dependency.license, manifest.license ?? null, `${dependency.name} license`);
+    assert.ok(receipt.files.some(file => file.path === `node_modules/${dependency.name}/package.json`));
+  }
+  const vendored = receipt.files.filter(file => file.path.startsWith('node_modules/'));
+  assert.ok(vendored.length > receipt.dependencies.length);
+  for (const file of vendored) {
+    const rest = file.path.replace(/^node_modules\/(@[^/]+\/)?[^/]+\//, '');
+    assert.ok(!rest.split('/').includes('node_modules'), `${file.path} is not a nested node_modules entry`);
+    assert.ok(!file.path.includes('/.bin/'), `${file.path} is not a .bin link`);
+  }
+  assert.ok(!names.some(name => name.startsWith('@types/')), 'no development dependency is shipped');
+});
+
+test('the pack fails when an installed dependency differs from the lockfile version', async () => {
+  const fake = join(scratch, 'fake-node-modules');
+  for (const [name, version] of [['@clack/prompts', '1.6.0'], ['@modelcontextprotocol/server', '2.0.0'], ['zod', '4.4.3']]) {
+    await mkdir(join(fake, name), { recursive: true });
+    await writeFile(join(fake, name, 'package.json'), JSON.stringify({ name, version, license: 'MIT' }));
+  }
+  const outDir = join(scratch, 'mismatch');
+  await assert.rejects(packManagedDistribution({ repoRoot, ref: 'HEAD', outDir, nodeModulesDir: fake }), /@clack\/prompts.*1\.6\.0.*1\.7\.0/);
+  assert.ok(!existsSync(outDir) || (await readdir(outDir)).length === 0, 'nothing is written when the pack fails');
+});
+
+test('the lockfile reader keeps production dependencies only and strips peer suffixes', () => {
+  const lockfile = [
+    "lockfileVersion: '9.0'", '', 'importers:', '', '  .:', '    dependencies:', '      a:', '        specifier: ^1.0.0', '        version: 1.0.1',
+    '    optionalDependencies:', "      '@s/b':", '        specifier: 2.0.0', '        version: 2.0.0(peer@3.0.0)',
+    '    devDependencies:', '      dev-only:', '        specifier: 9.0.0', '        version: 9.0.0', '', 'snapshots:', '',
+    '  a@1.0.1:', '    dependencies:', '      c: 0.1.0', '', "  '@s/b@2.0.0(peer@3.0.0)':", '    dependencies:', "      '@s/d': 4.0.0", '',
+    '  c@0.1.0: {}', '', '  dev-only@9.0.0: {}', ''
+  ].join('\n');
+  const { direct, snapshots } = parsePnpmLockfile(lockfile);
+  assert.deepEqual([...direct], [['a', '1.0.1'], ['@s/b', '2.0.0']]);
+  assert.deepEqual([...snapshots.get('a@1.0.1')], [['c', '0.1.0']]);
+  assert.deepEqual([...snapshots.get('@s/b@2.0.0')], [['@s/d', '4.0.0']]);
+  assert.throws(() => parsePnpmLockfile("lockfileVersion: '6.0'\n"), /lockfileVersion 9/);
 });

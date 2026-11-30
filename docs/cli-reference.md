@@ -3784,7 +3784,7 @@ PATH or a working tree. This is validated in isolated temporary homes only; no
 CLI command installs it yet.
 
 ```bash
-node scripts/pack-managed-distribution.mjs --out DIR [--ref REV]
+node scripts/pack-managed-distribution.mjs --out DIR [--ref REV] [--node-modules DIR]
 ```
 
 Packs the CLI and Core (the npm `files` set), the `kairo-router` plugin
@@ -3797,6 +3797,17 @@ and a `kairo-managed` marketplace file, never its own digest; the detached
 receipt `kairo-managed-VERSION-COMMIT.receipt.json` next to it records the
 source commit, package and plugin versions, the archive sha256 and a sha256 per
 file. Prints the archive, receipt and both digests as JSON.
+
+The runtime is self-contained: the production dependency closure that the
+commit's `pnpm-lock.yaml` resolves (the root `dependencies` and
+`optionalDependencies` and everything they depend on, never
+`devDependencies`) is vendored under `node_modules/` as real files, read from
+an installed `node_modules` (`--node-modules DIR`, default the repository's
+`node_modules`; pnpm symlinks are dereferenced, `.bin` links and nested
+`node_modules` are not shipped). Nothing is installed or fetched. The pack
+fails when a locked package is not installed or when an installed version
+differs from the lockfile. The receipt lists each vendored package under
+`dependencies` with its `name`, `version` and `license` field.
 
 `src/global/runtime/managed-runtime.js` reads the managed state
 (`~/.harness/managed/runtime.json`) and reports `valid`, `absent`, `corrupt`

@@ -3,6 +3,7 @@
 // plugin registry (scopes, marketplaces). The real HOME, ~/.claude and ~/.codex are never touched.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -246,4 +247,21 @@ test('managed drift reports tampered runtime files, a lost Codex hook and an unp
   await writeFile(join(w.homeDir, '.codex/hooks.json'), JSON.stringify(hooks));
   await writeFile(w.wrapperPath, renderWrapperAgent('codex').content);
   assert.deepEqual(await status(), { 'managed:state': 'ok', 'managed:runtime-files': 'corrupt', 'managed:codex-hooks': 'stale', 'managed:wrappers': 'stale' });
+});
+
+test('B1: the installed bound CLI starts from its vendored dependencies, with an isolated HOME and no working tree on PATH', async () => {
+  const w = await world('bound-cli');
+  await w.install(v2);
+  const { runtime } = inspectManagedRuntime({ homeDir: w.homeDir });
+  const cwd = join(scratch, 'bound-cli');
+  const env = { HOME: w.homeDir, TMPDIR: cwd, PATH: '/usr/bin:/bin', KAIRO_TEST_ISOLATION: '1' };
+  assert.ok(!env.PATH.split(':').some(entry => entry.startsWith(repoRoot.replace(/\/$/, ''))), 'PATH holds no working tree');
+  assert.ok(!runtime.cliPath.startsWith(repoRoot), 'the bound CLI is outside the working tree');
+  for (const args of [['--version'], ['help']]) {
+    const result = spawnSync(runtime.nodePath, [runtime.cliPath, ...args], { cwd, env, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(result.status, 0, `kairo ${args.join(' ')} exits 0: ${result.stderr}`);
+    assert.doesNotMatch(result.stderr, /ERR_MODULE_NOT_FOUND/);
+  }
+  const version = spawnSync(runtime.nodePath, [runtime.cliPath, '--version'], { cwd, env, encoding: 'utf8' });
+  assert.match(version.stdout, new RegExp(runtime.packageVersion.replace(/\./g, '\\.')));
 });
