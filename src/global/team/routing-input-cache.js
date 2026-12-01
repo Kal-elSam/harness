@@ -81,8 +81,10 @@ export function hydrateRoutingRegistry(identities = []) {
  * again, never granted and never exhausted) and a Claude entitlement older than its own validity is unverified again. Everything here is an
  * observation made at `generatedAt`, never a guarantee of current availability. Returns the intelligence snapshot shape the shared bootstrap
  * reads, the provenance (`evidence`) and, when nothing is usable, the reason (`stale`).
+ * `acceptStale` (offline aptitude planning only, never routing) keeps a complete cache older than the TTL usable: the age is reported as
+ * `evidence.state: 'stale'` with the same `stale` reason, and the per-evidence expiry rules below still apply.
  */
-export async function readLocalBootstrapEvidence({ homeDir, projectRoot, now = Date.now(), mode = 'local-only' }) {
+export async function readLocalBootstrapEvidence({ homeDir, projectRoot, now = Date.now(), mode = 'local-only', acceptStale = false }) {
   const stored = await readRoutingInputCache(homeDir, projectRoot);
   const evidence = { mode, source: 'routing-input-cache', ttlMs: ROUTING_INPUT_CACHE_TTL_MS, state: 'missing', generatedAt: null, ageMs: null };
   if (!stored) return { intelligence: null, evidence, stale: 'no persisted routing inputs exist for this repository' };
@@ -91,9 +93,9 @@ export async function readLocalBootstrapEvidence({ homeDir, projectRoot, now = D
   if (stored.schema !== ROUTING_INPUT_CACHE_SCHEMA || generatedAt == null || generatedAt > now || !stored.eligibility || !stored.modelEntitlement || !stored.providerCapacity) {
     return { intelligence: null, evidence: { ...evidence, state: 'invalid' }, stale: 'the persisted routing inputs are incomplete or from another schema' };
   }
-  if (now - generatedAt > ROUTING_INPUT_CACHE_TTL_MS) {
-    return { intelligence: null, evidence: { ...evidence, state: 'stale' }, stale: `the persisted routing inputs are ${Math.round((now - generatedAt) / 60000)} minutes old (fresh means at most ${ROUTING_INPUT_CACHE_TTL_MS / 60000})` };
-  }
+  const staleReason = now - generatedAt > ROUTING_INPUT_CACHE_TTL_MS
+    ? `the persisted routing inputs are ${Math.round((now - generatedAt) / 60000)} minutes old (fresh means at most ${ROUTING_INPUT_CACHE_TTL_MS / 60000})` : null;
+  if (staleReason && !acceptStale) return { intelligence: null, evidence: { ...evidence, state: 'stale' }, stale: staleReason };
   const observedAt = new Date(generatedAt).toISOString();
   const resetMs = window => Number.isFinite(Date.parse(window?.resetsAtIso)) ? Date.parse(window.resetsAtIso)
     : Number.isFinite(window?.resetsAt) ? (window.resetsAt > 1e12 ? window.resetsAt : window.resetsAt * 1000)
@@ -122,7 +124,7 @@ export async function readLocalBootstrapEvidence({ homeDir, projectRoot, now = D
   return {
     intelligence: { scoredAll: stored.models ?? [], unscoredModels: stored.unscoredModels ?? [], eligibility, modelEntitlement,
       providerCapacity: stored.providerCapacity, registry: hydrateRoutingRegistry(stored.registry) },
-    evidence: { ...evidence, state: 'fresh', availability: 'observation_not_current_availability', providers, entitlementExpired: entitlementExpired.sort() }, stale: null
+    evidence: { ...evidence, state: staleReason ? 'stale' : 'fresh', availability: 'observation_not_current_availability', providers, entitlementExpired: entitlementExpired.sort() }, stale: staleReason
   };
 }
 

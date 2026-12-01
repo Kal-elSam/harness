@@ -22,6 +22,7 @@ import { servedIdentityCapabilities } from "./intelligence/role-aptitude-provide
 import { startRun } from "./runtime/run-manager.js";
 import { createPersistentRoleAptitudeEvidenceStore } from "./intelligence/role-aptitude-evidence.js";
 import { buildAptitudePlan, isAvailableAptitudeRole, readOnlyAptitudeRoles } from "./intelligence/role-aptitude-plan.js";
+import { buildAptitudeCoverage, formatOfflineCoverage, readOfflineAptitudeInputs } from "./intelligence/role-aptitude-offline.js";
 import { listRoleAptitudeProbes } from "./intelligence/role-aptitude-probes.js";
 import { createSubscriptionBridge } from "./intelligence/role-aptitude-subscription-bridge.js";
 import { assertOperationalAuthorization } from "./intelligence/role-aptitude-authorization.js";
@@ -36,6 +37,7 @@ export async function runIntelligenceCli(options, packageManifest, deps = {}) {
   const action = options.intelligenceAction ?? "status";
   // Refuse before profile, catalog, telemetry or provider discovery.
   if (action === "aptitude-run") {
+    if (options.aptitudeOffline) throw new Error("aptitude-run: --offline is a planning mode of aptitude-plan only; a run recomputes its plan from current inputs and never runs offline");
     let authorization = options.aptitudeAuthorization;
     if (typeof authorization === "string") {
       try { authorization = JSON.parse(authorization); }
@@ -469,13 +471,24 @@ function aptitudeBlockerSummary(plan) {
 }
 
 async function printAptitudePlan(options, deps, silent = false) {
-  const preflightProject = deps.preflightProject ?? (async args => {
-    const { createConversationService } = await import("./team/service.js");
-    return createConversationService().preflightProject(args);
-  });
-  const { candidates: inputs } = await preflightProject({ cwd: options.cwd, mode: "catalog" });
-  const candidates = inputs.teamSelectionPool ?? inputs.scoredAll ?? [];
   const homeDir = deps.homeDir ?? resolveHomeDir();
+  // Offline (S16): the persisted routing inputs only. The service preflight below is never called: its snapshot spawns provider CLIs,
+  // reads benchmark sources from the network and rewrites the routing-input cache.
+  if (options.aptitudeOffline && options.aptitudeAuthorization) {
+    throw new Error("aptitude-plan: --offline cannot request an authorization binding (--authorization): a binding must come from a plan of current inputs, which aptitude-run recomputes");
+  }
+  let offline = null;
+  let inputs;
+  if (options.aptitudeOffline) {
+    ({ candidates: inputs, offline } = await (deps.readOfflineAptitudeInputs ?? readOfflineAptitudeInputs)({ homeDir, cwd: options.cwd }));
+  } else {
+    const preflightProject = deps.preflightProject ?? (async args => {
+      const { createConversationService } = await import("./team/service.js");
+      return createConversationService().preflightProject(args);
+    });
+    ({ candidates: inputs } = await preflightProject({ cwd: options.cwd, mode: "catalog" }));
+  }
+  const candidates = inputs.teamSelectionPool ?? inputs.scoredAll ?? [];
   const [sessions, runs] = await Promise.all([
     Promise.resolve().then(() => (deps.readAgentSessionTelemetry ?? readAgentSessionTelemetry)({
       projectsDir: join(homeDir, ".claude", "projects"),
@@ -512,9 +525,11 @@ async function printAptitudePlan(options, deps, silent = false) {
   // What each adapter can reliably confirm about the model that served a call: the provider policy declaration (the
   // same one the invoke bridge reads), with the adapter version recorded on every row. Planning never writes it anywhere.
   const identityCapabilities = deps.identityCapabilities ?? servedIdentityCapabilities(teamProviders, { extra: { adapterVersion: ROLE_APTITUDE_INVOKE_ADAPTER_VERSION } });
-  const plan = (deps.buildAptitudePlan ?? buildAptitudePlan)({ probes, candidates, capabilityByRole, roles, evidence, experimentScope,
+  const built = (deps.buildAptitudePlan ?? buildAptitudePlan)({ probes, candidates, capabilityByRole, roles, evidence, experimentScope,
     ...(Object.keys(grantLimits).length ? { grantLimits } : {}), identityCapabilities,
     teamProviders, providerCapacity: inputs.providerCapacity, roleTelemetry });
+  // The offline block and the coverage sit beside the plan; they never enter its fingerprint.
+  const plan = offline ? { ...built, offline, coverage: buildAptitudeCoverage({ plan: built, candidates: inputs, teamProviders, identityCapabilities }) } : built;
   if (silent) return plan;
   if (options.aptitudeAuthorization === "request-stage-2") {
     // Stage 2 is resolved from stored stage-1 results before authorization is requested.
@@ -540,6 +555,7 @@ async function printAptitudePlan(options, deps, silent = false) {
   else {
     console.log("Role aptitude plan — dry run, no model invoked (Artificial Analysis prices); planning is not authorization");
     console.log(`Criteria v${plan.criteriaVersion}, fingerprint ${plan.fingerprint}`);
+    if (plan.offline) for (const line of formatOfflineCoverage(plan)) console.log(line);
     if (plan.experimentScope) console.log(`Experiment scope: providers ${plan.experimentScope.providers.join(", ")} (this plan only, never persisted); the algorithm still selects the candidate; no conditional stage 2 is planned`);
     for (const blocker of plan.blockers ?? []) {
       console.log(`Blocker (${blocker.scope} ${blocker.adapterId}): ${blocker.code} — ${blocker.detail}`);
