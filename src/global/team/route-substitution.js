@@ -15,7 +15,7 @@ import { redactText, redactString } from '../runtime/run-redact.js';
 
 export const ROUTE_SUBSTITUTION_SCHEMA = 'kairo.route-substitution/v1';
 export const ROUTE_SUBSTITUTION_CAUSES = Object.freeze(['independent_review', 'tier_band', 'distribution_rotation', 'availability_fallback', 'quota_reroute', 'admission', 'quota_phase', 'manual_pick', 'model_cap',
-  'generation_succession', 'assignment_hysteresis']);
+  'generation_succession', 'assignment_hysteresis', 'policy_substitution']);
 export const DECISION_CLASS = Object.freeze({
   APPROVED: 'approved_composition',
   TASK_DYNAMIC: 'task_dynamic_selection',
@@ -34,6 +34,8 @@ const POLICIES = Object.freeze({
   manual_pick: { id: 'manual-pick', summary: 'A manual host pick pins this role to the picked model for this task while it is eligible and admissible; the approved team is unchanged.' },
   // Stage 02 S4: compatible substitutions inside the approved policy (same role, scope, permissions and policies) need no per-model approval.
   generation_succession: { id: 'generation-succession', summary: "The approved model is superseded by an accessible newer generation; an eligible model that qualifies for the role with its own evidence (never the predecessor's) serves this task inside the approved policy: same role, scope, permissions and policies. The approved team is unchanged." },
+  // Stage 03A S25: rule 1 of the shared approval authority (approval-authority.js) for a lasting loss (access, qualification).
+  policy_substitution: { id: 'policy-substitution', summary: 'The approved model lost its access or its qualification for the role; an eligible alternative that qualifies for the role with its own evidence inside the approved policy (an authorized provider) serves this task, automatically and recorded, without reapproval. The approved team is unchanged.' },
   assignment_hysteresis: { id: 'assignment-hysteresis', summary: 'The role keeps its current valid assignment against an equivalent peer in the same price band (decision stability): a small quota or benchmark variation is no sufficient reason to change. The approved team is unchanged.' }
 });
 export const ROUTE_SUBSTITUTION_POLICY_IDS = Object.freeze(Object.values(POLICIES).map(policy => policy.id));
@@ -42,7 +44,7 @@ export const ROUTE_SUBSTITUTION_REASON_CODES = Object.freeze([
   'independence_veto', 'independence_excluded', 'outside_band', 'provider_unity_veto', 'capability_unverified', 'not_in_qualified_set', 'not_entitled',
   'entitlement_temporary', 'entitlement_unverified', 'not_automatic', 'provider_ineligible', 'quota_exhausted', 'quota_not_admitted',
   'outside_pool_band', 'capacity_rotation', 'approved_unavailable', 'quota_pressure', 'task_admission', 'quota_phase', 'manual_pick', 'model_cap',
-  'generation_superseded', 'assignment_kept', 'self_review', 'independence_required', 'material_change'
+  'generation_superseded', 'assignment_kept', 'self_review', 'independence_required', 'material_change', 'qualification_lost', 'billing_blocked'
 ]);
 const UNRECOGNIZED = 'unrecognized';
 const REASON_CODE_SET = new Set(ROUTE_SUBSTITUTION_REASON_CODES);
@@ -136,6 +138,7 @@ function mechanismOf(route, { approvedCode }) {
   if (source === 'manual') return 'manual_pick';
   if (source === 'generation-succession') return 'generation_succession';
   if (source === 'hysteresis') return 'assignment_hysteresis';
+  if (source === 'policy-substitution') return 'policy_substitution';
   if (source === 'admission') return QUOTA_CODES.has(approvedCode) ? 'quota_reroute' : AVAILABILITY_CODES.has(approvedCode) ? 'availability_fallback' : 'admission';
   return null;
 }
@@ -149,6 +152,8 @@ function causeOf(route, { trace, approvedCode }) {
   // A superseded seat replaced by a successor with its own evidence: that is why the approved model could not serve, whichever mechanism
   // (admission, rotation, a reroute) then picked among the successors with evidence.
   if (trace.succession && mechanism !== 'manual_pick') return { cause: 'generation_succession', also: mechanism === 'generation_succession' ? [] : [mechanism] };
+  // A lasting loss substituted inside the approved policy (stage 03A, rule 1): that is the cause, whichever mechanism then picked.
+  if (trace.policySubstitution && mechanism !== 'manual_pick') return { cause: 'policy_substitution', also: mechanism === 'policy_substitution' ? [] : [mechanism] };
   const independenceMoved = trace.substitutionCause === 'independent_review' && ['independence_excluded', 'independence_veto'].includes(approvedCode);
   if (['tier-band', 'independent-review'].includes(route.assignmentSource) && trace.substitutionCause) return { cause: trace.substitutionCause, also: trace.bandYield ? ['tier_band'] : [] };
   if (independenceMoved && ['distribution_rotation', 'admission', 'tier_band'].includes(mechanism)) return { cause: 'independent_review', also: [mechanism] };
@@ -166,6 +171,7 @@ function reasonCodeOf(cause, { approvedCode, trace }) {
   if (cause === 'quota_phase' || cause === 'manual_pick' || cause === 'model_cap') return cause;
   if (cause === 'generation_succession') return 'generation_superseded';
   if (cause === 'assignment_hysteresis') return 'assignment_kept';
+  if (cause === 'policy_substitution') return trace.policySubstitution?.lossCode ?? approvedCode ?? 'approved_unavailable';
   return approvedCode ?? 'task_admission';
 }
 
@@ -211,6 +217,9 @@ function evidenceOf(cause, route, { approved, approvedCode, trace, providerCapac
     evidence.push(quota);
   } else if (cause === 'generation_succession') {
     evidence.push({ kind: 'generation_succession', superseded: ref(approved), detail: trace.succession?.detail ?? null, supersession: trace.succession?.supersession ?? null });
+  } else if (cause === 'policy_substitution') {
+    const loss = trace.policySubstitution ?? {};
+    evidence.push({ kind: 'policy_substitution', rule: loss.rule ?? null, lossCode: loss.lossCode ?? approvedCode ?? null, lossDetail: loss.lossDetail ?? null });
   } else if (cause === 'assignment_hysteresis') {
     const kept = trace.hysteresis ?? {};
     evidence.push({ kind: 'hysteresis', policy: ASSIGNMENT_HYSTERESIS.equivalence, current: ref(selected), reevaluated: kept.reevaluated ? ref(kept.reevaluated) : null,

@@ -29,6 +29,7 @@ import { writeAtomicJson } from '../runtime/write-atomic-json.js';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { HARD_MODEL_ROLE_CAP } from '../intelligence/model-intelligence.js';
 import { allowedEfforts } from './effort-policy.js';
+import { policyStanding, SUBSTITUTION_RULE } from './approval-authority.js';
 
 export const OFFICIAL_TEAM_APPROVAL_SCHEMA = 'kairo.official-team-approval/v1';
 /** The composition policy the approval covers. Bump it only for a material change of the composition rules (D-OD1: needs re-approval). */
@@ -239,6 +240,7 @@ export function evaluateOfficialApproval(stored, preset) {
     }
   }
   const providers = new Set(approved.providers ?? []);
+  const policySubstitutions = [];
   for (const seat of (preset?.seats ?? []).filter((row) => row.available)) {
     const physicalKey = physicalKeyOf(seat.provider, seat.modelId);
     if (!providers.has(seat.provider)) {
@@ -246,8 +248,21 @@ export function evaluateOfficialApproval(stored, preset) {
       continue;
     }
     if (!(approved.alternatives?.[seat.role] ?? []).includes(physicalKey)) {
-      events.push({ event: 'model_outside_authorized_set', role: seat.role, physicalKey,
-        detail: `${physicalKey} is not in the authorized set of ${seat.role} (${(approved.alternatives?.[seat.role] ?? []).join(', ') || 'none'})` });
+      // Stage 03A S23 (stage 02 L15 items 1, 2 and 4): the approval covers an eligibility policy, read through the same authority as the project
+      // router. A model of an approved provider seated with its own qualifying evidence for the role (tier recommended) at an effort within its
+      // own declared levels is inside the policy: a recorded substitution, not a stale approval. Anything else is outside it and still needs
+      // reapproval (rule 2), with the gap named.
+      const effort = seat.configuration?.effort ?? null;
+      const levels = effortsFor(preset, seat.provider, seat.modelId);
+      const standing = policyStanding({ approvedProviders: approved.providers ?? [], provider: seat.provider, ownEvidence: seat.tier === 'recommended' });
+      const gap = standing.inside && effort && !levels.includes(effort) ? 'effort_outside_declared_levels' : standing.gap;
+      if (!gap) {
+        policySubstitutions.push({ role: seat.role, physicalKey, rule: SUBSTITUTION_RULE.INSIDE_POLICY,
+          detail: `${physicalKey} is not in the alternatives listed for ${seat.role} at approval, but it is inside the approved policy (an approved provider, its own qualifying evidence for the role, an effort within its own levels)` });
+        continue;
+      }
+      events.push({ event: 'model_outside_authorized_set', role: seat.role, physicalKey, substitutionRule: SUBSTITUTION_RULE.OUTSIDE_POLICY, policyGap: gap,
+        detail: `${physicalKey} is not in the authorized set of ${seat.role} (${(approved.alternatives?.[seat.role] ?? []).join(', ') || 'none'}) and is outside the approved policy (${gap})` });
       continue;
     }
     const effort = seat.configuration?.effort ?? null;
@@ -262,7 +277,8 @@ export function evaluateOfficialApproval(stored, preset) {
     state: events.length ? APPROVAL_STATE.STALE : APPROVAL_STATE.VALID, version: record.version, approvedAt: record.approvedAt ?? null,
     approvalFingerprint: record.approvalFingerprint, policyVersion: approved.policy?.version ?? null, presetVersion: record.presetVersion ?? null,
     compositionFingerprint, compositionFingerprintAtApproval: record.compositionFingerprint ?? null,
-    compositionChanged: compositionFingerprint !== record.compositionFingerprint, staleEvents: events, grants: { ...APPROVAL_GRANTS }
+    compositionChanged: compositionFingerprint !== record.compositionFingerprint, staleEvents: events, grants: { ...APPROVAL_GRANTS },
+    ...(policySubstitutions.length ? { policySubstitutions } : {})
   };
 }
 

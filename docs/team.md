@@ -1,5 +1,25 @@
 # Team formation and approval
 
+## Approval authority and substitution
+
+The project router and the official team approval read one authority (`src/global/team/approval-authority.js`). An approval
+covers an eligibility policy, never a frozen list of models: an authorized provider, evidence of its own that qualifies the model
+for the responsibility, and the constraints the approval was given under. A composition fingerprint is history. Approval never
+replaces current access, quota, billing, independence or launch authorization: every route still runs those gates.
+
+When an approved model stops serving a role (supersession, loss of access, loss of qualification, quota exhaustion, execution
+incompatibility) four rules decide, in this order of meaning:
+
+1. An eligible alternative inside the policy: automatic, recorded substitution (`policy_substitution`), no reapproval.
+2. Only an alternative outside the policy: a material change proposal that needs reapproval (`reapproval_proposal`).
+3. No eligible alternative: the responsibility is blocked and the cause is explained; reapproval is not requested, because no
+   concrete change would resolve it (`responsibility_blocked`).
+4. Access unknown: refresh the evidence through `kairo team verify-access --refresh`, with bounded retries
+   (`refresh_evidence`).
+
+The router's scorer re-evaluates an approved seat the approval recorded as qualified; a seat that lost its qualification follows
+the same rules (`qualification_lost`). See `docs/cli-reference.md` (project route, official approval) for the fields.
+
 ## Evidence gap seats
 
 Formation and activation agree on evidence. A formed team never seats a model that activation refuses for a relative

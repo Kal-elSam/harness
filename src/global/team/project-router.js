@@ -36,6 +36,7 @@ import { catalogRowBillingGate, BILLING_BLOCKED } from "../intelligence/billing-
 import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON, qualificationEvidence } from "../intelligence/eligibility-view.js";
 import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel } from "./route-substitution.js";
+import { decideSubstitution, policyStanding, SUBSTITUTION_RULE, REFRESH_EVIDENCE } from "./approval-authority.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
 import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY, BOOTSTRAP_EVIDENCE_STALE, BOOTSTRAP_EVIDENCE_STALE_REMEDY } from "./default-team-bootstrap.js";
 
@@ -509,6 +510,11 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
   // Stage 02 S4: a compatible substitution is never silent; the route says why the approved model does not serve and what the policy allowed.
   const routed = route.decision === PROJECT_ROUTE_DECISION.ROUTED && route.model;
   if (routed && trace.succession) route = { ...route, why: `${route.why} The approved ${trace.approvedModel?.displayName ?? trace.approvedModel?.modelId} is ${trace.succession.detail}; ${route.model.displayName ?? route.model.modelId} qualifies for ${args.role} with its own evidence, so it serves as a compatible substitution inside the approved policy (no per-model approval).` };
+  // Stage 03A S24: the scorer's verdict on the approved seat is never silent (additive; the route itself is decided above).
+  if (trace.seatQualification) route = { ...route, seatQualification: trace.seatQualification };
+  if (routed && trace.policySubstitution) route = { ...route, substitutionRule: trace.policySubstitution.rule,
+    why: `${route.why} The approved ${trace.approvedModel?.displayName ?? trace.approvedModel?.modelId} ${trace.policySubstitution.lossText}; ${route.model.displayName ?? route.model.modelId} qualifies for ${args.role} with its own evidence inside the approved policy, so it serves this task as a recorded substitution (no reapproval).` };
+  else if (routed && trace.succession) route = { ...route, substitutionRule: SUBSTITUTION_RULE.INSIDE_POLICY };
   if (routed && trace.hysteresis && route.assignmentSource === 'hysteresis') route = { ...route, why: `${route.why} ${args.role} keeps its current assignment ${route.model.displayName ?? route.model.modelId} (${trace.hysteresis.band} price band, last assigned ${trace.hysteresis.at}): it is still valid, and peers inside a price band are equivalent, so the re-evaluated ${trace.hysteresis.reevaluated.displayName ?? trace.hysteresis.reevaluated.modelId} is no sufficient reason to change.` };
   if (routed && trace.reviewIndependence) {
     const level = reviewIndependenceLevel({ reviewer: route.model, authors: trace.reviewIndependence.authors });
@@ -907,6 +913,47 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
           ...(recommended ? { recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } } : {}) });
     }
   }
+  // Stage 03A S24: the router's own scorer re-evaluates the approved seat instead of trusting it. The scorer's verdict on the seat is always
+  // reported (`seatQualification`). When the approval recorded the seat as qualified (its decision evidence, not provisional) and the
+  // scorer's evidence now covers the seat without qualifying it for the role, the seat has LOST its qualification and the shared authority
+  // applies the substitution rules (S25). A seat the evidence does not cover is unknown, not lost; a seat approved without recorded qualifying
+  // evidence never had a qualification to lose: both route as before, with the verdict reported. The user's own choices (a manual pick, an
+  // explicitly assigned or locked seat) and a frontier seat kept by the tier grandfathering keep their model.
+  const seatVerdict = !manualModel && !seatSuperseded && isSeatModel(model) && qualificationModels.some(isSeatModel) && !trace.routerQualified.has(modelKey(model))
+    ? qualificationReasonsMap().get(`${model.adapterId}::${model.modelId}`) ?? null : null;
+  const recordedQualified = !!entry.decisionEvidence && typeof entry.decisionEvidence === 'object' && entry.decisionEvidence.isProvisional !== true;
+  if (seatVerdict && seatVerdict.qualified === false) trace.seatQualification = { state: 'not_qualified', code: seatVerdict.code, detail: seatVerdict.detail ?? null, qualifiedAtApproval: recordedQualified };
+  const seatReason = recordedQualified && !seatChosenByUser && !tierGrandfathered(model) ? seatVerdict : null;
+  if (seatReason && seatReason.qualified === false && seatReason.code !== 'outside_band') {
+    trace.seatQualification = { ...trace.seatQualification, state: 'qualification_lost' };
+    qualified.delete(modelKey(model));
+    recordRejection(model, 'unqualified', seatReason.detail ?? qualificationReason(model), 'qualification_lost');
+    const approvedName = approvedModel.displayName ?? approvedModel.modelId;
+    const loss = { lossCode: 'qualification_lost', lossDetail: `${seatReason.code}: ${seatReason.detail ?? 'not qualified'}`,
+      lossText: `no longer qualifies for ${role} (${seatReason.code}: ${seatReason.detail ?? 'not qualified'})` };
+    const usable = candidate => candidate && !isSeatModel(candidate) && bandAllowed(candidate) && (!independent || independentAllowed(candidate)) && !rejection(candidate);
+    const eligibleNow = [...new Map([...(pool ?? []), fallback, ...allRoutable()].filter(usable).map(candidate => [modelKey(candidate), candidate])).values()]
+      .sort((a, b) => (Number.isFinite(b.utility) ? b.utility : 0) - (Number.isFinite(a.utility) ? a.utility : 0));
+    const decision = decideSubstitution({ candidates: eligibleNow.map(candidate => ({ model: candidate, ...policyStanding({ approvedProviders, provider: candidate.adapterId, ownEvidence: ownEvidence(candidate) }) })) });
+    if (decision.rule === SUBSTITUTION_RULE.INSIDE_POLICY) {
+      trace.policySubstitution = { rule: decision.rule, ...loss };
+      model = decision.alternative;
+      assignmentSource = 'policy-substitution';
+      if (Array.isArray(pool)) pool = pool.filter(candidate => !isSeatModel(candidate));
+      if (fallback && isSeatModel(fallback)) fallback = null;
+    } else {
+      const proposal = decision.proposal;
+      return blocked(role, strategyFingerprint,
+        proposal
+          ? `${role} keeps no substitute: the approved ${approvedName} ${loss.lossText}. The only eligible alternative is outside the approved policy (${decision.gap}): `
+            + `Reapproval is required before another model can be used; nothing was substituted. Recommended alternative (not applied, not part of the approved team): ${proposal.displayName ?? proposal.modelId}.`
+          : `${role} is blocked: the approved ${approvedName} ${loss.lossText}; nothing was substituted. No eligible alternative qualifies for ${role}; reapproval would not resolve it. `
+            + `Refresh the role evidence or approve a team whose ${role} seat qualifies.`,
+        { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null, reapprovalRequired: decision.reapprovalRequired, approvedModel: model,
+          blockedReason: 'qualification_lost', substitutionRule: decision.rule, qualificationLoss: { code: seatReason.code, detail: seatReason.detail ?? null },
+          ...(proposal ? { policyGap: decision.gap, recommendation: { provider: proposal.adapterId, model: proposal, assignmentSource: 'recommendation', applied: false } } : {}) });
+    }
+  }
   // A requirement of independence applies (a Builder-provider veto or a task exclusion; a soft preference does not). When a qualified outside
   // candidate exists and is held back only by quota or a temporary entitlement limit, the review is unavailable now, which differs from absent.
   trace.independentUnavailable = () => {
@@ -1145,7 +1192,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // Stage 02 S4, decision stability (ASSIGNMENT_HYSTERESIS): without capacity rotation, a re-evaluation that would move the role off its
   // current assignment (its most recent accepted launch in the window) keeps that assignment while it stays valid and sits in the same price
   // band as the re-evaluated pick. Rotation, a manual pick, a phase, a locked seat and a succession keep their own rules.
-  if (!distributed && !lockedSeat && !trace.succession) {
+  if (!distributed && !lockedSeat && !trace.succession && !trace.policySubstitution) {
     const current = currentAssignment(ledger, role, now ?? Date.now());
     if (current && modelKey(current) !== modelKey(model)) {
       const held = [...(Array.isArray(pool) ? pool : []), ...alternatives].find(candidate => modelKey(candidate) === modelKey(current)) ?? null;

@@ -1155,7 +1155,13 @@ benchmark update alone. These make it `stale`, each listed in `staleEvents`
 `safety_constraint_changed`, `role_responsibility_changed` (a role added, removed or
 with other responsibilities), `new_provider` (a seat on a provider that is not
 approved), `model_outside_authorized_set` (a seat on a model that is not an authorized
-alternative of its role), `effort_outside_authorized_limits` and
+alternative of its role AND is outside the approved policy: a model that is, an approved
+provider seated with its own qualifying evidence for the role, `tier: recommended`, at an
+effort within its own levels, is a recorded **policy substitution** in
+`approval.policySubstitutions` (`role`, `physicalKey`, `rule: "policy_substitution"`,
+`detail`) and keeps the approval `valid`; an event outside the policy carries
+`substitutionRule: "reapproval_proposal"` and `policyGap`, `evidence_insufficient` or
+`effort_outside_declared_levels`), `effort_outside_authorized_limits` and
 `declared_limits_changed` (an authorized model, still offered, whose provider sources
 now declare another effort list or context window than at approval; the event carries
 `physicalKey`, `changes` with `efforts` and/or `contextWindow` as `{approved, current}`,
