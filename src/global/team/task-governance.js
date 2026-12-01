@@ -3,7 +3,8 @@
 // it, grants no acceptance (ACCEPTED is unreachable) and writes nothing.
 import { launchLedgerPath, isOperationalLedgerRow } from './launch-ledger.js';
 import { routingTracePath, traceRowClass, traceRowDeclaresCredit } from './routing-trace.js';
-import { readTaskAuthorship, readJsonlRows } from './task-authorship.js';
+import { readTaskAuthorship, readJsonlRows, authorshipGaps } from './task-authorship.js';
+import { CROSS_PROVIDER_REVIEW_RISKS, effectiveReviewRisks } from './route-substitution.js';
 import { readAdmissionContract, resolveAdmissionState } from './admission-contract.js';
 import { validExecutionId } from './task-identity.js';
 import { resolveHomeDir } from '../paths.js';
@@ -52,9 +53,16 @@ export async function evaluateReviewAdmission({ homeDir, projectRoot, taskId, ro
   if (authorship.taskIdStatus !== 'linked') return out(`task_${authorship.taskIdStatus}`);
   const excludedProviders = authorship.excludedProviders;
   const refused = typeof provider === 'string' && excludedProviders.includes(provider);
-  return { applicable: true, decision: refused ? ADMISSION_DECISIONS.WAIT : ADMISSION_DECISIONS.ADMITTED, taskId, contract, excludedProviders,
-    unknownProviderWriters: authorship.unknownProviderWriters,
-    reason: refused ? `${provider} wrote for this task, so it cannot review it independently.` : 'admitted' };
+  // 03A L3: a role whose registry entry declares a cross-provider risk never reviews on an authorship that is not fully recorded: the
+  // caller cannot lower that risk, and no_recorded_author is not accepted for it. Any other role keeps the answer it always had.
+  const implicitRisks = effectiveReviewRisks({ role }).filter(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
+  const gaps = authorshipGaps(authorship);
+  const authorRequired = !refused && implicitRisks.length > 0 && gaps.length > 0;
+  return { applicable: true, decision: refused || authorRequired ? ADMISSION_DECISIONS.WAIT : ADMISSION_DECISIONS.ADMITTED, taskId, contract, excludedProviders,
+    unknownProviderWriters: authorship.unknownProviderWriters, implicitRisks, authorshipGaps: gaps,
+    reason: refused ? `${provider} wrote for this task, so it cannot review it independently.`
+      : authorRequired ? `${role} carries an implicit ${implicitRisks.join(', ')} risk and the authorship of this task is not fully recorded (${gaps.join(', ')}); no recorded author is not accepted for it.`
+      : 'admitted' };
 }
 
 // The admission block stored on a verdict row: the decision recomputed at verdict time. Declaration is never evidence.
@@ -70,14 +78,8 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
     anomaliesInInterval: authorship.anomaliesInInterval, unlinkedInInterval: authorship.unlinkedInInterval };
   const finish = (state, reasons, extra = {}) => ({ taskId, state, reasons, admissionContract: contract, authorship: summary, review: null, overlappingUnattributed: [], ...extra });
 
-  const holds = [];
-  if (authorship.taskIdStatus !== 'linked') holds.push('task_not_linked');
-  else {
-    if (!authorship.writers.length) holds.push('no_writers');
-    if (authorship.unknownProviderWriters > 0) holds.push('unknown_provider_writer');
-    if (authorship.coverage !== 'window') holds.push(`coverage_${authorship.coverage}`);
-    if (authorship.relatedAnomalies.length) holds.push('related_anomaly');
-  }
+  // One vocabulary of authorship gaps for the task state and the admission gate (authorshipGaps).
+  const holds = authorshipGaps(authorship);
   if (holds.length) return finish('WAIT_FOR_TASK_IDENTITY', holds);
 
   const [ledger, trace] = await Promise.all([readJsonlRows(launchLedgerPath(homeDir, projectRoot)), readJsonlRows(routingTracePath(homeDir, projectRoot))]);

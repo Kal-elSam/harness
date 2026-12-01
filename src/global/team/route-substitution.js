@@ -1,5 +1,6 @@
 import { providerPriceTiers } from '../intelligence/price-tier.js';
 import { redactText, redactString } from '../runtime/run-redact.js';
+import { implicitRoleRisks } from '../intelligence/role-registry.js';
 
 // kairo.route-substitution/v1: the one structured record for every per-task replacement of the approved model, and the
 // decision class every route carries. Pure and additive: it reads a finished route and the router's trace, and it never
@@ -308,6 +309,16 @@ export const INDEPENDENCE_LEVELS = Object.freeze(['preferred', 'alternative', 'i
 /** Task risks whose review always requires another provider: the alternative level is never accepted for them. */
 export const CROSS_PROVIDER_REVIEW_RISKS = Object.freeze(['security', 'authorization', 'concurrency']);
 
+/**
+ * 03A L3. The review risks that apply: the role's implicit risks (declared in the role registry) plus the caller's. The caller can add
+ * risks and can never remove an implicit one.
+ * @returns {string[]}
+ */
+export function effectiveReviewRisks({ role, risks } = {}) {
+  const given = (Array.isArray(risks) ? risks : []).filter(risk => typeof risk === 'string' && risk);
+  return [...new Set([...implicitRoleRisks(role), ...given])];
+}
+
 const refOf = value => value && typeof value === 'object' ? { provider: value.provider ?? value.adapterId ?? null, modelId: value.modelId ?? null } : null;
 const authorRefs = authors => (Array.isArray(authors) ? authors : []).map(refOf).filter(author => typeof author?.provider === 'string' && author.provider);
 
@@ -328,15 +339,22 @@ export function reviewIndependenceLevel({ reviewer, authors } = {}) {
  * policy's answer (true only where the approved team does not require another provider for review). Every refusal carries a reason.
  * @returns {{level: string|null, accepted: boolean, reasonCode: string, reason: string}}
  */
-export function reviewIndependenceDecision({ reviewer, authors, risks = [], alternativeAllowed = false } = {}) {
+export function reviewIndependenceDecision({ reviewer, authors, risks = [], alternativeAllowed = false, role } = {}) {
   const level = reviewIndependenceLevel({ reviewer, authors });
   const self = refOf(reviewer), known = authorRefs(authors);
   const authorProviders = [...new Set(known.map(author => author.provider))].join(', ');
+  // 03A L3: the role's own risk joins the caller's and cannot be lowered. With a cross-provider risk, an unrecorded author is never accepted.
+  const effective = effectiveReviewRisks({ role, risks });
+  if (level === null) {
+    const required = effective.find(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
+    if (required) return { level, accepted: false, reasonCode: 'author_required',
+      reason: `a ${required} review needs the author of the work to be recorded, and no author is: no_recorded_author is not accepted for it (the review stays pending).` };
+  }
   if (level === null) return { level, accepted: true, reasonCode: 'no_recorded_author', reason: 'No author of the work is recorded; no independence level is claimed.' };
   if (level === 'insufficient') return { level, accepted: false, reasonCode: 'self_review',
     reason: `${self.provider}/${self.modelId} wrote this work; a model never reviews its own work (independence insufficient).` };
   if (level === 'preferred') return { level, accepted: true, reasonCode: 'preferred_level', reason: `${self.provider} is outside every author provider (${authorProviders}).` };
-  const crossRisk = (Array.isArray(risks) ? risks : []).find(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
+  const crossRisk = effective.find(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
   if (crossRisk) return { level, accepted: false, reasonCode: 'independence_required',
     reason: `a ${crossRisk} review requires a provider outside every author provider (${authorProviders}); the alternative level (same provider, different model) is not allowed for this task.` };
   if (alternativeAllowed !== true) return { level, accepted: false, reasonCode: 'alternative_not_approved',

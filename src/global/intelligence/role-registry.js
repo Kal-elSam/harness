@@ -243,6 +243,8 @@ catalogRole("Planner", "Architect", {
 });
 catalogRole("Security Reviewer", "Reviewer", {
   independentReview: true, assessmentRaised: true,
+  // 03A L3: the risk this role carries by itself. A caller cannot lower it, and no_recorded_author is never accepted for it.
+  implicitRisks: ["security"],
   activation: { assessment: ["actionsAndSecurity", "money", "personalData"], minLevel: 4 }
 }, {
   objective: "Independently review security, financial and personal-data boundaries.",
@@ -600,6 +602,17 @@ const LEGACY_PRIORITY = Object.freeze(Object.keys(LEGACY_ROLE_IDS));
 const legacyRank = id => LEGACY_PRIORITY.indexOf(id);
 const isLegacyRole = id => typeof id === "string" && Object.hasOwn(LEGACY_ROLE_IDS, id);
 export const roleIdsOnRead = role => isLegacyRole(role) ? LEGACY_ROLE_IDS[role] : [role];
+
+/**
+ * 03A L3. The review risks a role carries by itself, declared in the registry (`implicitRisks`). A caller adds risks on top of these and
+ * can never lower them. `registry` defaults to the active one; an unknown role carries none.
+ * @returns {readonly string[]}
+ */
+export function implicitRoleRisks(role, registry = currentRegistry()) {
+  if (typeof role !== "string" || !role) return Object.freeze([]);
+  const risks = roleIdsOnRead(role).flatMap(id => Array.isArray(registry?.[id]?.implicitRisks) ? registry[id].implicitRisks : []);
+  return Object.freeze([...new Set(risks.filter(risk => typeof risk === "string" && risk))]);
+}
 /**
  * Legacy-keyed lookup tables (probes, validators, answer fields) serve v2 seats through the
  * same LEGACY_ROLE_IDS table: a v2 id resolves to the first key of its own legacy ids that
