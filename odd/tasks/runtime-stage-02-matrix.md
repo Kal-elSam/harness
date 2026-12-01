@@ -131,6 +131,20 @@ Why they wait or are refused:
   approved seat routes without the scorer qualifying it). No route reports `confirmed` aptitude: per-role accreditation is a
   stage 03 requirement (L10 point B).
 
+## Role and host pairs with evidenceKind insufficient (owner, L14)
+
+Every pair of this matrix whose route answer carries `qualificationEvidence.evidenceKind` `insufficient`, from the copy of the
+real state. The router trusts the approved seat without scoring it (src/global/team/project-router.js:762-766), so these
+routes dispatch by design; this is a blocker to activating real operation and a stage 03 requirement, not changed in stage 02.
+
+| Role | Host | Decision | Model | reasonCode | Detail |
+| --- | --- | --- | --- | --- | --- |
+| Deliverer | claude-code | ROUTED | claude/claude-haiku-5-5 (assignment source recommended) | below_role_floor | role fit 0.298 is below the Deliverer demand floor 0.35 |
+| Deliverer | codex | ROUTED | claude/claude-haiku-5-5 (assignment source recommended) | below_role_floor | role fit 0.298 is below the Deliverer demand floor 0.35 |
+
+No other pair is `insufficient`: the other 32 ROUTED answers are `indirect` (`public_evidence`), and the 22 WAIT or ERROR
+answers carry no `qualificationEvidence`.
+
 ## Findings (recorded, not fixed)
 
 - M1. Superseded rows appear as admission candidates. In Architect, Debugger (diagnosis), Planner and Technical Lead (both
