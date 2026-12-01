@@ -1142,8 +1142,24 @@ evidence reader error (`evidence_error`) or a team with no seated role
 The record is one file, `<harness home>/.harness/official-team-approval.json`
 (`kairo.official-team-approval/v1`), written atomically: `version` (1, then one more on
 each approval), `approvedAt`, `presetVersion`, `approvalFingerprint`,
-`compositionFingerprint` (at approval), `scope` and `grants` (all `false`). A record
-whose stored fingerprint does not identify its stored scope is `invalid`.
+`compositionFingerprint` (at approval), `scope`, `policy`, `compositionHistory` and `grants`
+(all `false`). A record whose stored fingerprint does not identify its stored scope is
+`invalid`.
+
+The approval registers a **policy**, not a list of models. `policy`
+(`kairo.eligibility-policy/v1`) names the authorized providers, the roles, the constraints,
+what the policy admits (a model of an authorized provider whose own evidence qualifies it
+for the responsibility, at an effort within its own levels; superseded generations stay
+outside ordinary selection unless `justified_legacy` holds) and the four substitution rules.
+It is derived from the approved scope by the shared approval authority
+(`src/global/team/approval-authority.js`), the same module the project router uses, so both
+read one definition; a `policy` that disagrees with its own scope makes the record `invalid`
+(`policy_mismatch`). The Composition Fingerprint is **history**: `compositionHistory` keeps
+the fingerprint of every approved version (`version`, `approvedAt`, `compositionFingerprint`,
+the last 20), and a change of composition inside the policy never needs a new approval. A
+record written before these fields still loads: its policy is derived from its scope on
+read (`approval.policySource: "derived_from_scope"`, `"recorded"` otherwise) and its history
+is its own version, with the same state and the same route as before.
 
 On every read (`team default`, `team show`, `team use`, `team route`) the composition is
 recomputed and checked against the approved scope (owner decision D-OD1). These keep

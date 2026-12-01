@@ -224,6 +224,8 @@ test('T14 (D-OD1 b): a changed role responsibility, safety constraint or composi
   // An approval recorded under other responsibilities, constraints or policy (as an older release would have): its own fingerprint is consistent.
   const rewrite = async (mutate) => {
     const record = structuredClone(original);
+    // An older release wrote no policy (stage 03A S26 derives it from the scope on read); a policy that disagrees with its scope is invalid.
+    delete record.policy;
     mutate(record.scope);
     record.approvalFingerprint = approvalFingerprintOf(record.scope);
     await writeFile(approvalPath(home), JSON.stringify(record));

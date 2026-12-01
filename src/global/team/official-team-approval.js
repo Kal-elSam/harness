@@ -19,6 +19,10 @@
 //   alternatives  per role, the physical models it may be seated on (its seat and its admitted alternatives at approval time)
 //   constraints   independence, billing, permissions (none granted) and limits (two roles per physical model)
 //
+// Stage 03A (S23, S26): the record also stores the eligibility policy it approves (approval-authority.js, derived from the scope) and the
+// composition fingerprint of every approved version as history. A seat outside the listed alternatives that the policy admits (an approved
+// provider, its own qualifying evidence, an effort within its own levels) is a recorded policy substitution, not a stale approval.
+//
 // Approval grants nothing operational: no launch, write or delivery permission, no project strategy. The confirmation is bound to the
 // previewed fingerprint: `--yes` requires `--fingerprint FP` and writes only when FP equals the scope recomputed at confirmation.
 import { createHash } from 'node:crypto';
@@ -29,7 +33,7 @@ import { writeAtomicJson } from '../runtime/write-atomic-json.js';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { HARD_MODEL_ROLE_CAP } from '../intelligence/model-intelligence.js';
 import { allowedEfforts } from './effort-policy.js';
-import { policyStanding, SUBSTITUTION_RULE } from './approval-authority.js';
+import { policyStanding, SUBSTITUTION_RULE, eligibilityPolicyOf } from './approval-authority.js';
 
 export const OFFICIAL_TEAM_APPROVAL_SCHEMA = 'kairo.official-team-approval/v1';
 /** The composition policy the approval covers. Bump it only for a material change of the composition rules (D-OD1: needs re-approval). */
@@ -165,6 +169,23 @@ export function officialTeamApprovalPath(homeDir) {
   return harnessHomePaths(homeDir).officialTeamApprovalPath;
 }
 
+/**
+ * Stage 03A S26: the eligibility policy an approval records, derived from its approved scope (the same definition the shared authority
+ * gives). It is stored beside the scope; the Approval Fingerprint keeps identifying the scope, so records written before this field load
+ * unchanged and their policy is derived from their scope on read.
+ */
+export function approvalPolicyOf(scope) {
+  return eligibilityPolicyOf({ providers: scope?.providers ?? [], roles: (scope?.roles ?? []).map((row) => row.role), compositionPolicyVersion: scope?.policy?.version ?? null,
+    constraints: scope?.constraints ?? null });
+}
+/** The composition fingerprints of every approved version, oldest first: history, never the authority. Bounded. */
+export const COMPOSITION_HISTORY_LIMIT = 20;
+function compositionHistoryOf(record) {
+  if (!record) return [];
+  if (Array.isArray(record.compositionHistory)) return record.compositionHistory;
+  return [{ version: record.version, approvedAt: record.approvedAt ?? null, compositionFingerprint: record.compositionFingerprint ?? null }];
+}
+
 /** The stored record: `{ state: 'none' }`, `{ state: 'invalid', reason }` or `{ state: 'present', record }`. Never throws. */
 export async function readOfficialTeamApproval(homeDir) {
   let text;
@@ -177,6 +198,8 @@ export async function readOfficialTeamApproval(homeDir) {
     || !record.scope || typeof record.scope !== 'object' || typeof record.approvalFingerprint !== 'string') return { state: APPROVAL_STATE.INVALID, reason: 'malformed' };
   // The stored fingerprint must identify the stored scope: a record edited after approval is never trusted.
   if (approvalFingerprintOf(record.scope) !== record.approvalFingerprint) return { state: APPROVAL_STATE.INVALID, reason: 'fingerprint_mismatch' };
+  // A recorded policy must be the one its approved scope defines: a policy edited after approval is never trusted.
+  if (record.policy !== undefined && stableStringify(record.policy) !== stableStringify(approvalPolicyOf(record.scope))) return { state: APPROVAL_STATE.INVALID, reason: 'policy_mismatch' };
   return { state: 'present', record };
 }
 
@@ -278,7 +301,9 @@ export function evaluateOfficialApproval(stored, preset) {
     approvalFingerprint: record.approvalFingerprint, policyVersion: approved.policy?.version ?? null, presetVersion: record.presetVersion ?? null,
     compositionFingerprint, compositionFingerprintAtApproval: record.compositionFingerprint ?? null,
     compositionChanged: compositionFingerprint !== record.compositionFingerprint, staleEvents: events, grants: { ...APPROVAL_GRANTS },
-    ...(policySubstitutions.length ? { policySubstitutions } : {})
+    ...(policySubstitutions.length ? { policySubstitutions } : {}),
+    policy: record.policy ?? approvalPolicyOf(approved), policySource: record.policy ? 'recorded' : 'derived_from_scope',
+    compositionHistory: compositionHistoryOf(record)
   };
 }
 
@@ -287,8 +312,12 @@ export async function writeOfficialTeamApproval(homeDir, { scope, approvalFinger
   if (approvalFingerprintOf(scope) !== approvalFingerprint) throw new Error('The approval fingerprint does not identify the approved scope.');
   const previous = await readOfficialTeamApproval(homeDir);
   const version = previous.state === 'present' ? previous.record.version + 1 : 1;
-  const record = { schema: OFFICIAL_TEAM_APPROVAL_SCHEMA, version, approvedAt: new Date(now()).toISOString(), presetVersion: presetVersion ?? null,
-    approvalFingerprint, compositionFingerprint, scope, grants: { ...APPROVAL_GRANTS } };
+  const approvedAt = new Date(now()).toISOString();
+  // Stage 03A S26: the record names the policy it approves; the composition fingerprint of each version is kept as history.
+  const compositionHistory = [...compositionHistoryOf(previous.state === 'present' ? previous.record : null), { version, approvedAt, compositionFingerprint }]
+    .slice(-COMPOSITION_HISTORY_LIMIT);
+  const record = { schema: OFFICIAL_TEAM_APPROVAL_SCHEMA, version, approvedAt, presetVersion: presetVersion ?? null,
+    approvalFingerprint, compositionFingerprint, scope, policy: approvalPolicyOf(scope), compositionHistory, grants: { ...APPROVAL_GRANTS } };
   const path = officialTeamApprovalPath(homeDir);
   await mkdir(dirname(path), { recursive: true });
   await writeAtomicJson(path, record);
