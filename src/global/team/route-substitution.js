@@ -320,7 +320,15 @@ export function effectiveReviewRisks({ role, risks } = {}) {
 }
 
 const refOf = value => value && typeof value === 'object' ? { provider: value.provider ?? value.adapterId ?? null, modelId: value.modelId ?? null } : null;
-const authorRefs = authors => (Array.isArray(authors) ? authors : []).map(refOf).filter(author => typeof author?.provider === 'string' && author.provider);
+// 03A L3: an author is every model its execution may have run: the model id of the row, the requested, the reported and the confirmed served one.
+// Matching any of them makes the reviewer the author; a legacy `{provider, modelId}` row has just the first.
+const authorRef = value => {
+  const base = refOf(value);
+  if (!base) return null;
+  const ids = [value.modelId, value.requestedModelId, value.reportedModelId, value.servedModelId].filter(id => typeof id === 'string' && id);
+  return { ...base, modelId: base.modelId ?? ids[0] ?? null, modelIds: new Set(ids) };
+};
+const authorRefs = authors => (Array.isArray(authors) ? authors : []).map(authorRef).filter(author => typeof author?.provider === 'string' && author.provider);
 
 /**
  * The independence level of `reviewer` against the authors of the work (`{provider, modelId}` or router rows; an author without a model id
@@ -330,7 +338,7 @@ const authorRefs = authors => (Array.isArray(authors) ? authors : []).map(refOf)
 export function reviewIndependenceLevel({ reviewer, authors } = {}) {
   const self = refOf(reviewer), known = authorRefs(authors);
   if (!self?.provider || !known.length) return null;
-  if (known.some(author => author.provider === self.provider && author.modelId && author.modelId === self.modelId)) return 'insufficient';
+  if (known.some(author => author.provider === self.provider && self.modelId && author.modelIds.has(self.modelId))) return 'insufficient';
   return known.some(author => author.provider === self.provider) ? 'alternative' : 'preferred';
 }
 
@@ -339,7 +347,7 @@ export function reviewIndependenceLevel({ reviewer, authors } = {}) {
  * policy's answer (true only where the approved team does not require another provider for review). Every refusal carries a reason.
  * @returns {{level: string|null, accepted: boolean, reasonCode: string, reason: string}}
  */
-export function reviewIndependenceDecision({ reviewer, authors, risks = [], alternativeAllowed = false, role } = {}) {
+export function reviewIndependenceDecision({ reviewer, authors, risks = [], alternativeAllowed = false, role, authorsComplete = true } = {}) {
   const level = reviewIndependenceLevel({ reviewer, authors });
   const self = refOf(reviewer), known = authorRefs(authors);
   const authorProviders = [...new Set(known.map(author => author.provider))].join(', ');
@@ -353,6 +361,10 @@ export function reviewIndependenceDecision({ reviewer, authors, risks = [], alte
   if (level === null) return { level, accepted: true, reasonCode: 'no_recorded_author', reason: 'No author of the work is recorded; no independence level is claimed.' };
   if (level === 'insufficient') return { level, accepted: false, reasonCode: 'self_review',
     reason: `${self.provider}/${self.modelId} wrote this work; a model never reviews its own work (independence insufficient).` };
+  // 03A L3: an author that is not identified may be the reviewer's provider or model, so a cross-provider review is not certified on a partial record.
+  const incompleteRisk = authorsComplete === false ? effective.find(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk)) : null;
+  if (incompleteRisk) return { level, accepted: false, reasonCode: 'authors_incomplete',
+    reason: `a ${incompleteRisk} review needs every author of the work to be identified, and the recorded authorship is incomplete (${authorProviders || 'no provider'} known): the review stays pending.` };
   if (level === 'preferred') return { level, accepted: true, reasonCode: 'preferred_level', reason: `${self.provider} is outside every author provider (${authorProviders}).` };
   const crossRisk = effective.find(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
   if (crossRisk) return { level, accepted: false, reasonCode: 'independence_required',
@@ -360,6 +372,29 @@ export function reviewIndependenceDecision({ reviewer, authors, risks = [], alte
   if (alternativeAllowed !== true) return { level, accepted: false, reasonCode: 'alternative_not_approved',
     reason: `the approved policy does not allow the alternative level (same provider, different model) for this team; ${self.provider} wrote this work.` };
   return { level, accepted: true, reasonCode: 'alternative_level', reason: `${self.provider}/${self.modelId} shares the author provider but is a different model; the approved policy allows the alternative level.` };
+}
+
+/**
+ * 03A L3, composition. Before critical writes are distributed, check that every candidate writer can be reviewed by an available,
+ * independent reviewer: a write is critical when the task risk or the role's implicit risk requires another provider. Each candidate is
+ * judged as the sole author with reviewIndependenceDecision, so the same levels and refusals apply; a reviewer with `available: false`
+ * (quota exhausted, access unknown) never counts. A write that is not critical is distributed unchecked (`reviewable: null`).
+ * @returns {{ ok: boolean, critical: boolean, writers: object[], blocked: object[] }}
+ */
+export function checkReviewerAvailability({ candidates, reviewers, risks = [], role, alternativeAllowed = false } = {}) {
+  const critical = effectiveReviewRisks({ role, risks }).some(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
+  const pool = Array.isArray(reviewers) ? reviewers.filter(row => row && typeof row === 'object') : [];
+  const writers = (Array.isArray(candidates) ? candidates : []).map(candidate => {
+    const base = { provider: refOf(candidate)?.provider ?? null, modelId: refOf(candidate)?.modelId ?? null };
+    if (!critical) return { ...base, reviewable: null, reviewers: [], refusals: [] };
+    const available = pool.filter(row => row.available === true);
+    const decisions = available.map(reviewer => ({ reviewer, decision: reviewIndependenceDecision({ reviewer, authors: [candidate], risks, role, alternativeAllowed }) }));
+    const accepted = decisions.filter(row => row.decision.accepted);
+    const refusals = accepted.length ? [] : decisions.length ? [...new Set(decisions.map(row => row.decision.reasonCode))] : ['reviewer_unavailable'];
+    return { ...base, reviewable: accepted.length > 0, reviewers: accepted.map(row => `${row.reviewer.provider ?? row.reviewer.adapterId}/${row.reviewer.modelId}`), refusals };
+  });
+  const blocked = writers.filter(row => row.reviewable === false);
+  return { ok: blocked.length === 0, critical, writers, blocked };
 }
 
 /** The explicit remedy of a review-requiring flow that no eligible, qualified independent reviewer can serve. */
