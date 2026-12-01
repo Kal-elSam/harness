@@ -9,6 +9,10 @@ import {
 } from "../review/review-exec.js";
 import { prepareClaudeStrictLaunch, verifyClaudeWriteSandbox } from "../claude-write-containment.js";
 import { claudeLaunchBillingGate } from "../../intelligence/effective-model.js";
+import { isolatedHostScope } from "../../team/isolated-scope.js";
+import { mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const EXECUTABLE = "claude";
 const AUTH_TIMEOUT_MS = 10_000;
@@ -76,6 +80,61 @@ export async function verifyClaudeSubscriptionAuth({
   };
 }
 
+// ---- Host isolation of a candidate-launched child (03A launch 1, A1) ----
+// Only inside an isolated Kairo home that `kairo team admission activate-isolated` marked (team/isolated-scope.js isolatedHostScope:
+// HARNESS_HOME set, not the real home or the real ~/.harness, outside the real home, owned by this user, not shared, marker bound to it)
+// a Claude child is started apart from the host configuration (a marked home that is no longer valid refuses the launch):
+//   - `--setting-sources project,local` leaves out the user settings (~/.claude/settings.json: its hooks, status line and enabledPlugins,
+//     among them the installed kairo-router plugin);
+//   - `--settings {"disableAllHooks":true}` turns off every hook any remaining source declares (flag settings take precedence over
+//     project and local settings);
+//   - `--strict-mcp-config` loads no MCP server (none is passed with --mcp-config);
+//   - the child keeps HARNESS_HOME (provider-env.js keeps it for claude), so anything Kairo-shaped in the child reads the isolated home,
+//     where no managed runtime is installed (the kairo-router managed binding then runs nothing and never falls back to a PATH kairo);
+//   - PATH starts with <isolated home>/.harness/candidate-bin, whose only file is a `kairo` shim that runs THIS checkout's bin/kairo.js with
+//     the running node: a `kairo` the child runs resolves to the candidate, never to an installed runtime (~/.local/bin/kairo).
+// The flags are built from the official CLI reference; whether the installed Claude CLI honors them is proven only by a real launch, which
+// 03A launch 1 does not run (recorded as pending in odd/tasks/runtime-stage-03.md). The strict write shape keeps its receipt-bound argv and
+// gets the environment part only. Auth is untouched: HOME, CLAUDE_CONFIG_DIR and the keychain session stay as provider-env.js keeps them;
+// nothing is copied. In a home that is not marked isolated the launch is byte-for-byte what it was.
+export const CANDIDATE_KAIRO_CLI = fileURLToPath(new URL("../../../../bin/kairo.js", import.meta.url));
+export const ISOLATED_CLAUDE_SETTINGS = Object.freeze({ disableAllHooks: true });
+export const ISOLATED_CLAUDE_ARGS = Object.freeze(["--setting-sources", "project,local", "--settings", JSON.stringify(ISOLATED_CLAUDE_SETTINGS), "--strict-mcp-config"]);
+export const CANDIDATE_BIN_DIR = "candidate-bin";
+
+const shellQuoted = (path) => {
+  if (path.includes("'") || /[\r\n]/.test(path)) throw new Error(`Launch refused: the candidate shim cannot quote ${JSON.stringify(path)}. Nothing was launched.`);
+  return `'${path}'`;
+};
+
+/** Writes (or keeps) the candidate `kairo` shim inside the isolated home and returns its directory. Never writes outside scope.harnessDir. */
+export function ensureCandidateShim(scope, { nodePath = process.execPath, cli = CANDIDATE_KAIRO_CLI } = {}) {
+  const dir = join(scope.harnessDir, CANDIDATE_BIN_DIR);
+  const shim = join(dir, "kairo");
+  const content = `#!/bin/sh\n# Kairo candidate runtime for an isolated home (A1): a kairo run by a child resolves here, never to an installed runtime.\nexec ${shellQuoted(nodePath)} ${shellQuoted(cli)} "$@"\n`;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let current = null;
+  try { current = readFileSync(shim, "utf8"); } catch { current = null; }
+  if (current !== content) writeFileSync(shim, content, { mode: 0o700 });
+  chmodSync(shim, 0o700);
+  return dir;
+}
+
+/**
+ * The isolation of one launch, or null in a home not marked isolated (the launch is then unchanged). A marked home whose scope is no longer
+ * valid throws (IsolatedScopeError): the launch is refused, never started unisolated.
+ */
+export function claudeHostIsolation(env = process.env, deps = {}) {
+  const scope = (deps.isolatedHostScope ?? isolatedHostScope)({ env, ...(deps.scopeOptions ?? {}) });
+  if (!scope) return null;
+  return { scope, args: [...ISOLATED_CLAUDE_ARGS], shimDir: ensureCandidateShim(scope, deps.shim) };
+}
+
+function isolatedEnv(childEnv, isolation) {
+  if (!isolation) return childEnv;
+  return { ...childEnv, PATH: [isolation.shimDir, ...(childEnv.PATH ? [childEnv.PATH] : [])].join(delimiter) };
+}
+
 // Read-only tool surface: no Edit/Write/NotebookEdit/Bash/WebFetch. `--restricted`
 // also drops code-running tools and ignores user/project settings files.
 const READ_ONLY_TOOLS = "Read,Grep,Glob";
@@ -86,12 +145,15 @@ const STREAM_ARGS = Object.freeze(["-p", "--output-format", "stream-json", "--ve
 // `containmentDeps` is a test seam for the srt profile (home, Claude's runtime directory); production never passes it.
 export function buildClaudeLaunch({
   task, cwd, model, permissions = [], env = process.env,
-  requireVerifiedWriteContainment = false, role = null, admittedWrite = null, containmentDeps = {}
+  requireVerifiedWriteContainment = false, role = null, admittedWrite = null, containmentDeps = {}, isolationDeps = {}
 }) {
+  // Host isolation (A1): decided once from the launch environment; null outside a valid isolated Kairo home.
+  const isolation = claudeHostIsolation(env, isolationDeps);
+  const isolationArgs = isolation && !requireVerifiedWriteContainment ? isolation.args : [];
   // Billing (slice 1, correction batch L8), before every launch shape, on the identity the child would really run (an alias remapped by
   // the environment or the Claude settings, background and subagent models included): a model billing does not admit, or no explicit
   // model (the launch would inherit the host default, whose billing is unknown), is refused; nothing is built, so nothing can be spawned.
-  const billing = claudeLaunchBillingGate({ model, env, cwd });
+  const billing = claudeLaunchBillingGate({ model, env, cwd, ...(isolationArgs.length ? { settingsFlag: isolationArgs[isolationArgs.indexOf("--settings") + 1] } : {}) });
   if (billing) throw new Error(`Launch refused: ${billing.message} Nothing was launched.`);
   if (requireVerifiedWriteContainment) {
     // Strict write launch: the whole Claude process runs under srt (claude-write-containment.js). Only the record that the admission
@@ -104,18 +166,18 @@ export function buildClaudeLaunch({
     // `--` ends option parsing so a task text that starts with `--` can never be read as a Claude flag. This is the commander-style
     // terminator; its live behavior with claude is verified only by the future authorized canary, and if claude did not honor it the
     // failure would be visible (a run that errors out), never unsafe: the strict flags precede it and the srt profile confines the process.
-    return { command: strict.command, args: [...strict.args, "--", task], cwd: strict.cwd, env: buildClaudeExecutionEnv(env), cleanup: strict.cleanup };
+    return { command: strict.command, args: [...strict.args, "--", task], cwd: strict.cwd, env: isolatedEnv(buildClaudeExecutionEnv(env), isolation), cleanup: strict.cleanup };
   }
   if (isReadOnlyPermissions(permissions)) {
     assertReadOnlyExclusive(permissions);
     const readOnlyArgs = [
-      ...STREAM_ARGS,
+      ...STREAM_ARGS, ...isolationArgs,
       "--restricted", "--tools", READ_ONLY_TOOLS, "--disallowedTools", READ_ONLY_DENIED_TOOLS,
       "--permission-mode", "dontAsk", "--permission-prompts", "none", task
     ];
     if (model) readOnlyArgs.unshift("--model", model);
     return wrapWithWriteSandbox(
-      { command: EXECUTABLE, args: readOnlyArgs, cwd, env: buildClaudeExecutionEnv(env) },
+      { command: EXECUTABLE, args: readOnlyArgs, cwd, env: isolatedEnv(buildClaudeExecutionEnv(env), isolation) },
       { cwd }
     );
   }
@@ -123,9 +185,9 @@ export function buildClaudeLaunch({
   const permissionArgs = unsafeArgs.length > 0
     ? unsafeArgs
     : ["--permission-mode", "auto", "--permission-prompts", "none"];
-  const args = [...(role ? ["--safe-mode"] : []), ...STREAM_ARGS, ...permissionArgs, task];
+  const args = [...(role ? ["--safe-mode"] : []), ...STREAM_ARGS, ...isolationArgs, ...permissionArgs, task];
   if (model) args.unshift("--model", model);
-  return { command: EXECUTABLE, args, cwd, env: buildClaudeExecutionEnv(env) };
+  return { command: EXECUTABLE, args, cwd, env: isolatedEnv(buildClaudeExecutionEnv(env), isolation) };
 }
 
 function parseClaudeEventLine(line) {

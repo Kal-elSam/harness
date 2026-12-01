@@ -154,6 +154,11 @@ const PROVIDER_HOME_KEYS = Object.freeze({
   opencode: [], cursor: [], gemini: [], generic: []
 });
 
+// The Kairo home a Claude or Codex child inherits (03A launch 1, A1). HARNESS_HOME is not a credential and opens no billing route; it
+// tells anything Kairo-shaped the child runs (a hook, a status line, the kairo-router plugin) which Kairo home to read. Without it, a
+// child of a candidate running under an isolated HARNESS_HOME would read the real ~/.harness. Unset stays unset (production unchanged).
+const KAIRO_HOME_KEYS = Object.freeze({ claude: ["HARNESS_HOME"], codex: ["HARNESS_HOME"], pi: [], opencode: [], cursor: [], gemini: [], generic: [] });
+
 // Subscription credentials that are not billing: variables of an official subscription login that is not stored in the provider's
 // config home. CLAUDE_CODE_OAUTH_TOKEN is produced by `claude setup-token` for the headless subscription login. It is a SECRET
 // (isSecretEnvKey) even though no billing pattern matches it, so it is kept only for Claude and only for the kinds that talk to
@@ -384,7 +389,7 @@ export function buildProviderEnv({ provider, kind, sourceEnv = process.env, keep
     }
     return env;
   }
-  const allowed = new Set([...BASELINE_KEYS, ...PROVIDER_HOME_KEYS[provider], ...subscriptionAuthKeys(provider, kind), ...admitted]);
+  const allowed = new Set([...BASELINE_KEYS, ...PROVIDER_HOME_KEYS[provider], ...KAIRO_HOME_KEYS[provider], ...subscriptionAuthKeys(provider, kind), ...admitted]);
   if (refusedKeep.length) throw policyError(`The keep list of ${provider}/${kind} names variables the policy refuses (billing without authorization, a source-host or registry token, or the Claude subscription token outside claude): ${refusedKeep.join(", ")}.`, { provider, kind, variables: refusedKeep });
   for (const key of keep) allowed.add(key);
   const env = {};
@@ -409,7 +414,7 @@ export function portableProviderEnvPolicy(provider = "pi", kind = "exec") {
   if (provider === "generic") throw policyError("The generic denylist policy has no portable allowlist form.", { provider, kind, code: "provider_env_denylist_refused" });
   return Object.freeze({
     provider, kind,
-    allowKeys: Object.freeze([...new Set([...BASELINE_KEYS, ...PROVIDER_HOME_KEYS[provider], ...subscriptionAuthKeys(provider, kind)])]),
+    allowKeys: Object.freeze([...new Set([...BASELINE_KEYS, ...PROVIDER_HOME_KEYS[provider], ...KAIRO_HOME_KEYS[provider], ...subscriptionAuthKeys(provider, kind)])]),
     localePattern: patternData(LOCALE_KEY),
     billingKeys: Object.freeze([...BILLING_ENV_KEYS]),
     billingPatterns: Object.freeze([patternData(CODEX_BILLING_ENV_PATTERN), patternData(CLAUDE_BILLING_ENV_PATTERN)]),
