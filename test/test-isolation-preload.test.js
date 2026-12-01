@@ -1,4 +1,5 @@
-// Test isolation preload, git resolution: the preload drops every PATH entry that holds a real engram, claude or codex binary.
+// Test isolation preload, git resolution: the preload drops every PATH entry that holds a real engram, claude, codex or opencode
+// binary.
 // When such an entry also holds the only working git (for example a package-manager bin directory), the next git on PATH may not
 // execute at all (an x86_64 binary on an arm64 host fails with errno -86). The preload therefore resolves the first git on the
 // original PATH that actually runs, exposes it through a scratch directory of its own, and never re-adds the dropped entry.
@@ -31,7 +32,7 @@ const PROBE = `
 const { spawnSync } = require("node:child_process");
 const run = (cmd) => { const r = spawnSync(cmd, ["--version"], { encoding: "utf8" }); return { status: r.status, error: r.error?.code ?? null, stdout: r.stdout ?? "" }; };
 require("node:fs").writeFileSync(process.env.PROBE_REPORT, JSON.stringify({
-  path: process.env.PATH, git: run("git"), engram: run("engram"), claude: run("claude"), codex: run("codex")
+  path: process.env.PATH, git: run("git"), engram: run("engram"), claude: run("claude"), codex: run("codex"), opencode: run("opencode")
 }));
 `;
 
@@ -89,4 +90,35 @@ test("git --version exits 0 in this preloaded test process", () => {
     const probe = spawnSync(tool, ["--version"], { encoding: "utf8" });
     assert.equal(probe.error?.code, "ENOENT", `${tool} must stay unreachable under the preload`);
   }
+});
+
+// F1 (odd/tasks/runtime-stage-02.md): a launcher directory that holds only a real opencode (for example a managed opencode
+// launcher script) kept the real OpenCode CLI reachable, so `kairo sync` under test ran `opencode auth list`, which starts
+// `opencode serve --service` daemons. No deterministic suite may start the real OpenCode CLI.
+test("the preload drops a PATH entry that holds only a real opencode, and keeps refusing engram, claude and codex", () => {
+  const dir = tmp("opencode");
+  const launcher = join(dir, "launcher");
+  const tools = join(dir, "tools");
+  const gitDir = join(dir, "git");
+  script(launcher, "opencode", "echo 'real opencode'");
+  for (const tool of ["engram", "claude", "codex"]) script(tools, tool, `echo 'real ${tool}'`);
+  script(gitDir, "git", "echo 'git version 9.9.9-working'");
+
+  const report = runPreloaded([launcher, tools, gitDir, SYSTEM_PATH].join(delimiter));
+
+  assert.equal(report.opencode.error, "ENOENT", "opencode must stay unreachable under the preload");
+  const entries = report.path.split(delimiter);
+  assert.equal(entries.includes(launcher), false, "the opencode launcher directory is dropped");
+  // Previous behavior still holds: the other real tools stay refused and a working git stays exposed.
+  for (const tool of ["engram", "claude", "codex"]) assert.equal(report[tool].error, "ENOENT", `${tool} must stay unreachable`);
+  assert.equal(entries.includes(tools), false);
+  assert.equal(report.git.status, 0);
+  assert.match(report.git.stdout, /git version 9\.9\.9-working/);
+  assert.equal(entries.includes(gitDir), true, "an entry without real tools is kept");
+});
+
+test("in this preloaded test process the real opencode is not on PATH, so realToolRefusal has nothing to refuse", async () => {
+  // Resolved without spawning anything: a spawn here would start the real OpenCode CLI when the preload missed it.
+  const { realToolRefusal } = await import("../src/global/paths.js");
+  assert.equal(realToolRefusal("opencode"), null, "the real opencode binary must not be reachable from the isolated PATH");
 });

@@ -8,8 +8,9 @@
 //     this process's scratch instead of the test's own home;
 //   - credentials and host-session variables (tokens, keys, secrets, Claude Code and Codex session markers, the SSH agent) are
 //     removed;
-//   - PATH loses every entry that holds an engram, claude or codex binary, unless the entry lies inside a test scratch
-//     directory (a test's own fake binaries);
+//   - PATH loses every entry that holds an engram, claude, codex or opencode binary, unless the entry lies inside a test scratch
+//     directory (a test's own fake binaries). opencode counts even alone in its directory: a launcher directory holding only
+//     opencode kept the real OpenCode CLI reachable, and `opencode auth list` starts `opencode serve --service` daemons;
 //   - the first git on the original PATH that actually runs (`git --version` exits 0) is exposed through a `bin` directory under
 //     the scratch root, prepended to PATH. A dropped entry may hold the only working git while the next one on PATH cannot
 //     execute (an x86_64 binary on an arm64 host fails with errno -86); the dropped entry itself is never re-added;
@@ -30,7 +31,7 @@ const cp = require("node:child_process");
 
 export const ISOLATION_FLAG = "KAIRO_TEST_ISOLATION";
 export const ISOLATION_ROOT = "KAIRO_TEST_ISOLATION_ROOT";
-const REAL_TOOLS = ["engram", "claude", "codex"];
+const REAL_TOOLS = ["engram", "claude", "codex", "opencode"];
 const DERIVED_HOMES = ["HARNESS_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"];
 const CREDENTIAL_NAME = /(^|_)(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?|AUTH)($|_)/i;
 const HOST_PREFIX = /^(ANTHROPIC|OPENAI|CLAUDE_CODE|CLAUDE_PLUGIN|CODEX|AWS|AZURE|GOOGLE|GCLOUD|GH|GITHUB|HF|HUGGING_FACE|OPENROUTER|ARTIFICIAL_ANALYSIS)_/;
