@@ -15,7 +15,7 @@ export default {
   additionalDriftChecks(context) {
     try {
       return [{ name: 'codex:pacing', status: planCodexGuard(context).changed ? 'stale' : 'ok',
-        category: 'adapter', adapterId: 'codex', configFile: '.codex/hooks.json', detail: 'Codex prompt pacing and team write-guard registration; sync repairs missing entries.' }];
+        category: 'adapter', adapterId: 'codex', configFile: '.codex/hooks.json', detail: 'Codex prompt pacing registration; sync repairs missing entries and repoints an already registered Kairo write guard, but never adds the write guard.' }];
     } catch (error) {
       return [{ name: 'codex:pacing', status: 'stale', category: 'adapter', adapterId: 'codex', detail: error.message }];
     }

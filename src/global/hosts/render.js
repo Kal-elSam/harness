@@ -17,10 +17,19 @@ export const contextTools = [
   "Prefer RTK-filtered output and read only the needed line ranges."
 ].join("\n");
 
+// Stage 02 Units 5-6: how a host launches the routed worker. From Codex CLI every worker (Codex or Claude) runs through the governed
+// external adapter, because the native spawn_agent cannot carry the routed model or a launch grant.
+function launchClause(host) {
+  if (host === 'codex') {
+    return "Launch every worker, Codex or Claude, through the route's transport: kairo team exec --provider PROVIDER --model MODEL [--effort EFFORT] --role ROLE with the returned values. The native Codex `spawn_agent` is declined while its launch hook and per-launch model are unverified.";
+  }
+  return "Launch through the transport the route names (`transport.kind`) with the returned role and concrete model: a declined native mechanism is never used.";
+}
+
 export function roleInstructions(role, host) {
   const description = String(role.description ?? "").trim();
   const context = ['claude-code', 'codex', 'opencode'].includes(host)
-    ? `\n\nHost: ${host}. Before further delegation, use kairo team route --host ${host} --role ${JSON.stringify(role.id)} --json. Use the host's available delegation tools with the returned role and concrete model; never substitute another provider or invent a missing tool. The orchestrator remains the current session model. If no executable route exists, report the reason instead of launching. Kairo does not claim unverified launch hooks are enforced.` : '';
+    ? `\n\nHost: ${host}. Before further delegation, use kairo team route --host ${host} --role ${JSON.stringify(role.id)} --json. ${launchClause(host)} Never substitute another provider or invent a missing tool. The orchestrator remains the current session model. If no executable route exists, report the reason instead of launching. Kairo does not claim unverified launch hooks are enforced.` : '';
   return `Kairo role "${role.id}". ${description ? `${description} ` : ""}Do the delegated task exactly as specified and return the observed results. Kairo chose this model from the approved team; regenerate with kairo team roles sync.${context}\n\n${contextTools}`;
 }
 

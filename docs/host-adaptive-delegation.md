@@ -126,9 +126,10 @@ still applies; no safety gate is weakened.
 Deterministic tests use isolated homes and fake provider processes; they prove the
 routing and launch decisions, not that a direction works in real operation. The
 Codex guard is exercised only in an isolated configuration and is never registered
-in a real one by these tests. The launch ledger keeps only its known exec columns
-today, so the host, transport and authorized, dispatched and reported model that
-`kairo team exec` hands to it are not yet persisted (see the stage 02 task log).
+in a real one by these tests. The launch ledger, the exec trace row
+(`effectiveLaunch`) and the effective-launch reader persist the host, transport
+and authorized, dispatched and reported model that `kairo team exec` hands to
+them (stage 02 Unit 5).
 
 OpenCode's generic `provider/model` syntax does not transfer a Claude or Codex
 CLI login into OpenCode. Kairo does not infer native account access from that
@@ -180,8 +181,12 @@ read-only sandbox, and do not claim OS-level containment of arbitrary effects.
 Unknown tools fail closed and require escalation; host adapters do not invent
 permissions for delegation tools absent from the core guard's recognized surface.
 
-- **Codex:** `kairo sync` installs a marker-owned `PreToolUse` entry in
-  `~/.codex/hooks.json` alongside prompt pacing. Repeated sync is idempotent;
+- **Codex:** `kairo sync` never adds the Codex `PreToolUse` guard to
+  `~/.codex/hooks.json`; it registers prompt pacing and only repoints a
+  marker-owned guard entry that is already registered (dropping duplicates).
+  Only an explicit activation (`planCodexGuard(context, false, { activate: true })`,
+  which no command calls today) registers it, and the tests exercise it only in
+  an isolated configuration. Repeated sync is idempotent;
   uninstall removes only owned entries, preserving user hooks. Codex 0.166.0's
   embedded `pre-tool-use.command.input` and `.output` JSON schemas confirm
   `tool_name`, `tool_input`, optional `agent_type`, and the denial form
