@@ -3985,8 +3985,45 @@ assignments; reading alone never rewrites the saved team.
 
 A managed runtime binds the Codex hooks, the Claude router plugin and the
 owned Claude wrappers to one verified distribution instead of a `kairo` on
-PATH or a working tree. This is validated in isolated temporary homes only; no
-CLI command installs it yet.
+PATH or a working tree. It is validated in isolated temporary homes only.
+
+```bash
+kairo runtime status [--json]
+kairo runtime install --archive PATH --receipt PATH [--project PATH] [--yes] [--json]
+kairo runtime rollback [--yes] [--json]
+```
+
+These commands are thin wrappers over `src/global/runtime/managed-runtime.js`
+(described below); every decision stays in that module.
+
+- `runtime status` is read-only: the managed state (`valid`, `absent`,
+  `corrupt` or `incompatible`, with its reason), the installation kind
+  (`managed`, `legacy`, `none` or `inconsistent`), the state file and, when
+  valid, the bound package, plugin version, source commit, archive digest,
+  runtime root and project. JSON schema `kairo.runtime-status/v1`. It writes
+  nothing and runs nothing; exit 1 when the state is `corrupt` or
+  `incompatible`.
+- `runtime install` installs or updates the managed runtime for one project
+  (`--project`, default the current directory). Without `--yes` it verifies the
+  archive against its receipt and prints what would be installed and the
+  current state (`action: preview`, `applied: false`); nothing is written and no
+  command runs. With `--yes` it calls `installManagedRuntime`: interrupted
+  transactions are recovered first, then one journaled transaction writes the
+  managed state, repoints the Codex pacing hook, re-pins the owned wrappers and
+  registers the router plugin through the `claude` CLI; a failed step is rolled
+  back (exit 1, `rolledBack: true`). A repeated install answers
+  `action: unchanged`. A tampered archive, a receipt mismatch or a corrupt or
+  incompatible current state is refused with exit 1.
+- `runtime rollback` undoes the last committed transaction with
+  `rollbackManagedRuntime`. Without `--yes` it prints the current state and
+  changes nothing. With `--yes` it answers `rolled-back` (with the restored
+  runtime root, `null` when there was no previous managed runtime) or
+  `nothing-to-roll-back`; a fail-closed refusal exits 1 with `refused: true`,
+  the state, the recovered journals and `manualRecovery: true`.
+
+Never run `install` or `rollback` against a real home to try them: they change
+the Claude plugin registration, the project's `.claude/settings.local.json`,
+the owned wrappers and the Codex hooks of that home.
 
 ```bash
 node scripts/pack-managed-distribution.mjs --out DIR [--ref REV] [--node-modules DIR]
