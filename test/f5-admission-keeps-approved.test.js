@@ -28,6 +28,12 @@ const base = (over = {}) => ({
   samples: [{ provider: 'claude', window: '5h', timestamp: NOW - 1000, remainingPercent: 60, resetsAt: NOW + 3600000 }],
   ...over
 });
+// Stage 03A (odd/tasks/runtime-stage-03.md S25): the four substitution rules replace the F5 block. An eligible alternative inside the approved
+// policy (its own evidence qualifies it for the role) is substituted automatically and recorded (rule 1, test/stage03a-substitution-rules.test.js);
+// these pins keep the reapproval block for the case the rules still send to reapproval: the only admitted alternative is outside the policy
+// (rule 2: benchmarks far below the Builder floor, so the router's scorer does not qualify it; the caller's pool alone is no evidence).
+const outsidePolicy = { ...model('claude', 'claude-opus-1-6', 3), intelligenceIndex: 5, codingIndex: 5, gpqa: .05, hle: .01 };
+const rule2 = over => base({ pool: [outsidePolicy], models: [approved, outsidePolicy], ...over });
 
 test('an admissible approved seat outside the pool is kept, assessed by admission, and described as the approved team', () => {
   // Unknown quota everywhere: per-task distribution (a separate, designed rotation among admitted peers) does not engage.
@@ -40,8 +46,8 @@ test('an admissible approved seat outside the pool is kept, assessed by admissio
   assert.equal(route.reapprovalRequired, undefined);
 });
 
-test('a non-admissible approved seat is never replaced: the route blocks, requires reapproval and only recommends', () => {
-  const route = resolveProjectRoute(base({ modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'denied', reason: 'plan lacks this model' }, 'claude-opus-1-6': { status: 'allowed' } } } }));
+test('a non-admissible approved seat whose only alternative is outside the policy is not replaced: the route blocks, requires reapproval and only recommends', () => {
+  const route = resolveProjectRoute(rule2({ modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'denied', reason: 'plan lacks this model' }, 'claude-opus-1-6': { status: 'allowed' } } } }));
   assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(route.model, null);
   assert.equal(route.provider, null);
@@ -58,7 +64,7 @@ test('a non-admissible approved seat is never replaced: the route blocks, requir
 });
 
 test('a recommendation is never presented as part of the approved team', () => {
-  const route = resolveProjectRoute(base({ modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'denied' }, 'claude-opus-1-6': { status: 'allowed' } } } }));
+  const route = resolveProjectRoute(rule2({ modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'denied' }, 'claude-opus-1-6': { status: 'allowed' } } } }));
   const sentences = route.why.split(/(?<=\.)\s+/).filter(sentence => sentence.includes(route.recommendation.model.modelId) && /per the approved project team/.test(sentence));
   assert.deepEqual(sentences, []);
 });
@@ -89,8 +95,13 @@ test('at admission only a lasting entitlement loss, a qualified-set loss or a no
   // time admission runs, outside_band, provider_unity_veto and independence_* can no longer be the reason the seat is
   // missing from the admitted pool: those substitutions happen earlier and are not blocked by this change (see docs).
   const entitled = { claude: { 'claude-opus-1-6': { status: 'allowed' } } };
-  const lasting = resolveProjectRoute(base({ modelEntitlement: { claude: { ...entitled.claude, 'claude-sonnet-1-5': { status: 'denied' } } } }));
+  const lasting = resolveProjectRoute(rule2({ modelEntitlement: { claude: { ...entitled.claude, 'claude-sonnet-1-5': { status: 'denied' } } } }));
   assert.equal(lasting.blockedReason, 'not_entitled');
+  // Stage 03A rule 1: the same lasting loss with an alternative inside the policy is substituted, recorded, without reapproval.
+  const substituted = resolveProjectRoute(base({ modelEntitlement: { claude: { ...entitled.claude, 'claude-sonnet-1-5': { status: 'denied' } } } }));
+  assert.equal(substituted.decision, 'ROUTED');
+  assert.equal(substituted.substitutionRule, 'policy_substitution');
+  assert.equal(substituted.reapprovalRequired, undefined);
   const temporary = resolveProjectRoute(base({ eligibility: { claude: { ok: false, cause: 'quota_exhausted', reason: 'week limit' }, codex: { ok: true } } }));
   assert.equal(temporary.reapprovalRequired, undefined);
   assert.equal(temporary.decision, 'ROUTED');
@@ -137,7 +148,7 @@ test('a stale or never-verified entitlement is not a lasting loss: no reapproval
 });
 
 test('a denied seat is still a lasting loss that requires reapproval (and no re-probe hint)', () => {
-  const denied = resolveProjectRoute(base({ modelEntitlement: seatEntitlement({ status: 'denied', reason: 'plan lacks this model' }) }));
+  const denied = resolveProjectRoute(rule2({ modelEntitlement: seatEntitlement({ status: 'denied', reason: 'plan lacks this model' }) }));
   assert.equal(denied.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(denied.reapprovalRequired, true);
   assert.equal(denied.blockedReason, 'not_entitled');

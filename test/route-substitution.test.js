@@ -201,7 +201,10 @@ test('a temporary admission reroute is recorded as a per-task quota substitution
 });
 
 test('a lasting loss of the approved model is a structural change that requires reapproval and substitutes nothing', () => {
-  const route = resolveProjectRoute(admissionBase({ providerCapacity: {}, samples: [{ provider: 'claude', window: '5h', timestamp: NOW - 1000, remainingPercent: 60, resetsAt: NOW + 3600000 }],
+  // Stage 03A rule 2 (odd/tasks/runtime-stage-03.md S25): a lasting loss needs reapproval only when the admitted alternative is outside the approved
+  // policy (no evidence of its own for the role: benchmarks far below the Builder floor); one inside it is substituted (rule 1).
+  const outsidePolicy = model('claude', 'claude-opus-1-6', 1, 5, { codingIndex: 5, gpqa: .05, hle: .01, utility: 3 });
+  const route = resolveProjectRoute(admissionBase({ pool: [outsidePolicy], models: [seat, outsidePolicy], providerCapacity: {}, samples: [{ provider: 'claude', window: '5h', timestamp: NOW - 1000, remainingPercent: 60, resetsAt: NOW + 3600000 }],
     modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'denied', reason: 'plan lacks this model' }, 'claude-opus-1-6': { status: 'allowed' } } } }));
   assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(route.reapprovalRequired, true);

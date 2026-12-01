@@ -151,7 +151,10 @@ test('the approved seat view reads its recorded coverage and aptitude record; no
 });
 
 test('a blocked reapproval result explains the approved model with all three views and executionEligible=false', () => {
-  const route = resolveProjectRoute({ ...base({ samples: [{ provider: 'claude', window: '5h', timestamp: NOW - 1000, remainingPercent: 60, resetsAt: NOW + 3600000 }] }),
+  // Stage 03A rule 2 (odd/tasks/runtime-stage-03.md S25): reapproval is required only when the admitted alternative is outside the approved policy
+  // (here its benchmarks are far below the Builder floor, so the router's scorer does not qualify it); with one inside it the seat is substituted.
+  const outsidePolicy = model('claude', 'claude-opus-1-6', 3, { intelligenceIndex: 5, codingIndex: 5, gpqa: .05, hle: .01 });
+  const route = resolveProjectRoute({ ...base({ pool: [seat, outsidePolicy], models: [seat, outsidePolicy], samples: [{ provider: 'claude', window: '5h', timestamp: NOW - 1000, remainingPercent: 60, resetsAt: NOW + 3600000 }] }),
     modelEntitlement: { claude: { 'claude-sonnet-1-5': { status: 'denied', reason: 'plan lacks this model' }, 'claude-opus-1-6': { status: 'allowed' } } } });
   assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(route.reapprovalRequired, true);

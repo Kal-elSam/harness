@@ -1612,11 +1612,15 @@ never inherited, a caller pool alone is no evidence, and an unconfirmed identity
 it serves the task as a compatible substitution: `ROUTED`, `assignmentSource: generation-succession`,
 `decisionClass: task_dynamic_selection` and a substitution record with `cause: generation_succession`,
 `reasonCode: generation_superseded`, `enablingPolicy.id: generation-succession`; no reapproval is
-needed. Without one the route is `WAIT_FOR_PROJECT_TEAM` with `blockedReason: generation_superseded`,
-`reapprovalRequired: true` and, when a current-generation candidate is eligible, a `recommendation`
-that is not applied, with `why` saying `No eligible model qualifies for <role> with evidence of its
-own: <model> has none for <role>; an approved model's aptitude is never inherited.`; otherwise `why`
-lists why every current candidate is ineligible. The user's manual pick, an explicitly assigned
+needed (`substitutionRule: policy_substitution`). Without one the route is `WAIT_FOR_PROJECT_TEAM`
+with `blockedReason: generation_superseded`. When a current-generation candidate is eligible but has
+no evidence of its own, the route proposes it: `substitutionRule: reapproval_proposal`,
+`reapprovalRequired: true` and a `recommendation` that is not applied, with `why` saying `No eligible
+model qualifies for <role> with evidence of its own: <model> has none for <role>; an approved model's
+aptitude is never inherited.` When no current-generation candidate is eligible, the responsibility is
+blocked with its cause and reapproval is not requested, because no concrete change would resolve it
+(`substitutionRule: responsibility_blocked`, `reapprovalRequired: false`; `why` lists why every
+current candidate is ineligible). The user's manual pick, an explicitly assigned
 (`override`) seat and an acknowledged locked seat are not ordinary selection and keep their model.
 
 **The approved model is kept while it stays admissible.** Admission always assesses the
@@ -1628,16 +1632,35 @@ rule to the role's model, so at admission time only three kinds of loss can stil
 approved seat inadmissible, and they are handled as follows:
 
 - **Lasting loss** (`not_entitled`, i.e. the entitlement is denied, `not_in_qualified_set`,
-  `not_automatic`): never substitutes another model. The route is `WAIT_FOR_PROJECT_TEAM` with
+  `not_automatic`): the four substitution rules of the shared approval authority apply (they replace the
+  former F5 block, which never substituted). An admitted alternative that qualifies for the role with its
+  own evidence inside the approved policy (an approved provider, the router's scorer qualified it) is
+  substituted automatically and recorded: `ROUTED`, `assignmentSource: policy-substitution`,
+  `substitutionRule: policy_substitution`, `decisionClass: task_dynamic_selection` and a substitution
+  record with `cause: policy_substitution`, `reasonCode` the loss code and
+  `enablingPolicy.id: policy-substitution`; no reapproval is requested and the approved team is not
+  changed. When the only admitted alternative is outside the policy (no evidence of its own) the route is
+  `WAIT_FOR_PROJECT_TEAM` with `substitutionRule: reapproval_proposal`, `policyGap`,
   `reapprovalRequired: true`, `approvedModel`, `blockedReason` (the reason code) and
-  `recommendation: {provider, model, assignmentSource: "recommendation", applied: false}`, the best
-  admitted alternative. The recommendation is deliberately not `suggestedAlternative`: the cockpit
+  `recommendation: {provider, model, assignmentSource: "recommendation", applied: false}`, a material
+  change proposal. The recommendation is deliberately not `suggestedAlternative`: the cockpit
   executes that field after one confirmation, which would be the substitution. Reapprove the team
   (or assign the role) to change the model.
+- **Lost qualification** (stage 03A): the router's scorer re-evaluates the approved seat instead of
+  trusting it. A seat the approval recorded as qualified (its decision evidence, not provisional) that
+  the scorer's evidence now covers without qualifying it for the role has lost its qualification: the same
+  rules apply with `blockedReason: qualification_lost` (a policy substitution with
+  `reasonCode: qualification_lost`; or `responsibility_blocked` with `reapprovalRequired: false` when no
+  eligible alternative qualifies; or a reapproval proposal). Every route whose seat the scorer does not
+  qualify reports the verdict in `seatQualification` (`state`, `code`, `detail`, `qualifiedAtApproval`),
+  never silently; a seat the evidence does not cover, one approved without recorded qualifying evidence and
+  an explicitly assigned seat route as before.
 - **Unverified entitlement** (`entitlement_unverified`: a stale, never-probed or missing entry, which is
   unknown rather than lost): also `WAIT_FOR_PROJECT_TEAM` with the recommendation and nothing
-  substituted, but without `reapprovalRequired`; `why` ends with the remedy, `Run kairo team
-  verify-access --refresh to re-probe.` The seat is never routable without entitlement proof.
+  substituted, but without `reapprovalRequired`; `substitutionRule: refresh_evidence` and
+  `refreshEvidence: {command, maxAttempts}` name the existing re-probe and its bound; `why` ends with
+  the remedy, `Run kairo team verify-access --refresh to re-probe.` The seat is never routable without
+  entitlement proof.
 - **Temporary cause** (the provider's quota cannot fund the task now, quota exhausted, provider
   unavailable, or an entitlement blocked only by a temporary limit such as a 429 with `retryAfterMs`,
   `entitlement_temporary`): keeps the designed per-task admission reroute, but the route says
@@ -1653,7 +1676,7 @@ named (`src/global/team/route-substitution.js`, `withRouteSubstitution`):
 1. `approved_composition`: the route uses the model the approved team names. A phase or manual route that lands on that same model is this class too.
 2. `task_dynamic_selection`: Kairo replaced the model for this task alone, inside a policy that was approved
    beforehand. No human authorization is requested for an ordinary task, and the approved team is not changed.
-3. `structural_change_requires_reapproval`: the approved model was lost for good (the lasting-loss block above).
+3. `structural_change_requires_reapproval`: the approved model was lost for good and only a reapproval proposal exists (the lasting-loss block above). A responsibility blocked with no eligible alternative (`substitutionRule: responsibility_blocked`) asks no reapproval and carries no `decisionClass`.
    Nothing is substituted until the team is reapproved.
 
 A per-task replacement never changes the approved team silently: the stored team, the strategy and the model

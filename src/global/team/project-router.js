@@ -898,18 +898,25 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       if (Array.isArray(pool)) pool = pool.filter(ownEvidence).length ? pool.filter(ownEvidence) : [successor];
       if (fallback && !ownEvidence(fallback)) fallback = null;
     } else {
-      const recommended = eligibleNow[0] ?? null;
+      // Stage 03A S25: the shared authority decides between a reapproval proposal (an eligible alternative outside the policy: no evidence of
+      // its own) and a blocked responsibility (no eligible alternative: reapproval would not resolve it, so none is requested).
+      const decision = decideSubstitution({ candidates: eligibleNow.map(candidate => ({ model: candidate, ...policyStanding({ approvedProviders, provider: candidate.adapterId, ownEvidence: ownEvidence(candidate) }) })) });
+      const recommended = decision.proposal;
       const approvedName = approvedModel.displayName ?? approvedModel.modelId;
       const waiting = [...trace.rejections.values()].filter(row => row.reasonCode !== 'generation_superseded')
         .map(row => `${row.provider}/${row.model}: ${row.reason}${row.detail ? ` (${row.detail})` : ''}`);
       const withoutEvidence = eligibleNow.map(candidate => candidate.displayName ?? candidate.modelId);
       return blocked(role, strategyFingerprint,
-        `${role} keeps no substitute: the approved ${approvedName} is ${seatSuperseded.detail}. Reapproval is required before another model can be used; nothing was substituted. `
-        + (recommended ? `Recommended alternative (not applied, not part of the approved team): ${recommended.displayName ?? recommended.modelId}. `
-          + `No eligible model qualifies for ${role} with evidence of its own: ${withoutEvidence.join(', ')} ${withoutEvidence.length === 1 ? 'has' : 'have'} none for ${role}; an approved model's aptitude is never inherited.`
-          : `No current-generation candidate is eligible for ${role} now${waiting.length ? `: ${waiting.join('; ')}` : ''}.`),
-        { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null, reapprovalRequired: true, approvedModel: model,
-          blockedReason: 'generation_superseded', supersession: seatSuperseded.supersession ?? null,
+        recommended
+          ? `${role} keeps no substitute: the approved ${approvedName} is ${seatSuperseded.detail}. Reapproval is required before another model can be used; nothing was substituted. `
+            + `Recommended alternative (not applied, not part of the approved team): ${recommended.displayName ?? recommended.modelId}. `
+            + `No eligible model qualifies for ${role} with evidence of its own: ${withoutEvidence.join(', ')} ${withoutEvidence.length === 1 ? 'has' : 'have'} none for ${role}; an approved model's aptitude is never inherited.`
+          : `${role} is blocked: the approved ${approvedName} is ${seatSuperseded.detail}; nothing was substituted. `
+            + `No current-generation candidate is eligible for ${role} now${waiting.length ? `: ${waiting.join('; ')}` : ''}. `
+            + `Reapproval would not resolve it; ${role} routes again when a current-generation candidate becomes eligible.`,
+        { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null, reapprovalRequired: decision.reapprovalRequired, approvedModel: model,
+          blockedReason: 'generation_superseded', supersession: seatSuperseded.supersession ?? null, substitutionRule: decision.rule,
+          ...(decision.gap && recommended ? { policyGap: decision.gap } : {}),
           ...(recommended ? { recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } } : {}) });
     }
   }
@@ -1123,23 +1130,35 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
           `${role} keeps no substitute: the approved ${approvedName} cannot be used until its account entitlement is verified (${detail}); nothing was substituted and reapproval is not needed yet. `
           + `Recommended alternative (not applied, not part of the approved team): ${recommended.displayName ?? recommended.modelId}. ${REPROBE_HINT}`,
           { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null,
-            approvedModel: model, blockedReason: cause.code,
+            approvedModel: model, blockedReason: cause.code, substitutionRule: SUBSTITUTION_RULE.ACCESS_UNKNOWN, refreshEvidence: { ...REFRESH_EVIDENCE },
             recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } });
       }
       if (seatHeld && !manualKept && !temporary) {
+        // Stage 03A S25 (replaces the F5 block): a lasting loss of the approved seat goes to the shared authority. An admitted alternative that
+        // qualifies for the role with its own evidence inside the approved policy is substituted automatically and recorded; an admitted
+        // alternative outside it is only a reapproval proposal.
         const blockedReason = cause.code;
-        const detail = modelEntitlement[model.adapterId]?.[model.modelId]?.reason ?? cause.reason;
+        const detail = modelEntitlement[model.adapterId]?.[model.modelId]?.reason ?? cause.detail ?? cause.reason;
         const approvedName = approvedModel.displayName ?? approvedModel.modelId;
-        const recommended = bestNow.model;
-        return blocked(role, strategyFingerprint,
-          `${role} keeps no substitute: the approved ${approvedName} is no longer admissible (${blockedReason}: ${detail}). Reapproval is required before another model can be used; nothing was substituted. `
-          + `Recommended alternative (not applied, not part of the approved team): ${recommended.displayName ?? recommended.modelId}.`,
-          { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null,
-            reapprovalRequired: true, approvedModel: model, blockedReason,
-            recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } });
+        const ranked = [...selected].sort((a, b) => score(b) - score(a)).map(row => row.model);
+        const decision = decideSubstitution({ candidates: ranked.map(candidate => ({ model: candidate, ...policyStanding({ approvedProviders, provider: candidate.adapterId, ownEvidence: ownEvidence(candidate) }) })) });
+        if (decision.rule === SUBSTITUTION_RULE.INSIDE_POLICY) {
+          trace.policySubstitution = { rule: decision.rule, lossCode: blockedReason, lossDetail: detail, lossText: `is no longer admissible (${blockedReason}: ${detail})` };
+          model = decision.alternative;
+          assignmentSource = 'policy-substitution';
+        } else {
+          const recommended = decision.proposal ?? bestNow.model;
+          return blocked(role, strategyFingerprint,
+            `${role} keeps no substitute: the approved ${approvedName} is no longer admissible (${blockedReason}: ${detail}). Reapproval is required before another model can be used; nothing was substituted. `
+            + `Recommended alternative (not applied, not part of the approved team): ${recommended.displayName ?? recommended.modelId}; it is outside the approved policy (${decision.gap ?? 'evidence_insufficient'}).`,
+            { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null,
+              reapprovalRequired: true, approvedModel: model, blockedReason, substitutionRule: SUBSTITUTION_RULE.OUTSIDE_POLICY, policyGap: decision.gap ?? 'evidence_insufficient',
+              recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } });
+        }
+      } else {
+        model = bestNow.model;
+        assignmentSource = 'admission';
       }
-      model = bestNow.model;
-      assignmentSource = 'admission';
     }
   }
 
