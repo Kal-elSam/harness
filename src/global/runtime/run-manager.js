@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createRunId, createRunMetadata, RUN_STATES } from "./run-types.js";
+import { createRunId, createRunMetadata, isTerminalRunState, RUN_STATES } from "./run-types.js";
 import { createRunEvent, transitionRunState } from "./run-events.js";
 import {
   appendRunEvent,
@@ -21,7 +21,16 @@ import { isRunAlive } from "./run-liveness.js";
 import { readSupervisorLock, writeSupervisorLock } from "./run-supervisor-lock.js";
 import { writeCancelSignal } from "./run-cancel-signal.js";
 import { isWithinStartingGrace } from "./run-starting.js";
-import { admitRunLaunch } from "../team/launch-gate.js";
+import {
+  admitRunLaunch,
+  authorityLedgerPresent,
+  authorizeRunLaunch,
+  openLaunchGrants,
+  reconcileLaunchAuthority,
+  runIdOfExecution,
+  runSettleOutcome,
+  settleLaunchGrant
+} from "../team/launch-gate.js";
 import {
   forkDetachedSupervisor,
   readSupervisorLockForRun,
@@ -66,10 +75,33 @@ async function isRunSupervisedAlive(homeDir, run) {
   return isRunAlive(homeDir, run, { readSupervisorLockImpl: readSupervisorLockForRun });
 }
 
+/**
+ * Stage 02 Unit 6: settle the launch grant of every run that has finished (completed, failed, cancelled or interrupted) while its grant is
+ * still open: a detached run exits in its own supervisor process, and a run whose process crashed is marked interrupted above. Then the
+ * authority's own reconcile releases expired grants and grants whose launch never happened (no run record). A home that never issued a
+ * grant is not read. Recovery never fails a run command: a grant it cannot settle keeps holding until it is reconciled.
+ */
+async function settleFinishedRunGrants(homeDir) {
+  if (!authorityLedgerPresent(homeDir)) return;
+  try {
+    for (const grant of await openLaunchGrants({ homeDir })) {
+      const runId = runIdOfExecution(grant.executionId);
+      if (!runId) continue;
+      const run = await readRunState(homeDir, runId).catch(() => null);
+      if (!run || !isTerminalRunState(run.state)) continue;
+      await settleLaunchGrant({ homeDir, executionId: grant.executionId, outcome: runSettleOutcome(run) }).catch(() => {});
+    }
+    await reconcileLaunchAuthority({ homeDir });
+  } catch {
+    // Diagnostics only: an unreadable authority keeps every grant holding (the authority refuses more, never less).
+  }
+}
+
 export async function recoverRuns(homeDir) {
   const interrupted = await reconcileActiveRuns(homeDir, {
     isRunAliveImpl: isRunSupervisedAlive
   });
+  await settleFinishedRunGrants(homeDir);
   await cleanupStaleHandoffs(homeDir, {
     exceptRunIds: listActiveRunIds(),
     isRunAliveImpl: isRunSupervisedAlive
@@ -253,26 +285,51 @@ export async function startRun({
     ...(originalProvider !== undefined ? { originalProvider } : {}), ...(originalModel !== undefined ? { originalModel } : {}), pinned, deps: admissionDeps });
   agentId = admitted.agentId;
   model = admitted.model;
-  const { runId, metadata } = await prepareRun({
-    homeDir,
-    agentId,
-    task,
-    cwd,
-    model,
-    permissions,
-    allowUnsafePermissions,
-    permissionSource,
-    permissionConsentType,
-    requireVerifiedWriteContainment,
-    captureTranscript,
-    cliVersion,
-    profile,
-    strategy: normalizeRunStrategy(strategy),
-    runId: requestedRunId,
-    role,
-    resolveAdapterImpl,
-    admission: admitted.admission
-  });
+  // Stage 02 Unit 6: the launch grant of this run, issued and consumed at the launch boundary (after admission, before the run record and
+  // the spawn) and settled exactly once when the run exits or fails; a detached run and a crashed one are settled by recoverRuns.
+  const runIdForLaunch = requestedRunId ?? createRunId();
+  const authority = await authorizeRunLaunch({ homeDir, admitted, runId: runIdForLaunch, role, task, taskId: taskId ?? undefined, permissions });
+  let settled = null;
+  const settleAuthority = (outcome) => {
+    if (authority.kind !== "granted") return Promise.resolve();
+    settled ??= authority.settle(outcome).catch(() => {
+      // The grant stays consumed until recoverRuns or the authority's reconcile closes it.
+    });
+    return settled;
+  };
+  let prepared;
+  try {
+    prepared = await prepareRun({
+      homeDir,
+      agentId,
+      task,
+      cwd,
+      model,
+      permissions,
+      allowUnsafePermissions,
+      permissionSource,
+      permissionConsentType,
+      requireVerifiedWriteContainment,
+      captureTranscript,
+      cliVersion,
+      profile,
+      strategy: normalizeRunStrategy(strategy),
+      runId: runIdForLaunch,
+      role,
+      resolveAdapterImpl,
+      admission: admitted.admission
+    });
+  } catch (error) {
+    await settleAuthority({ status: "failed", reason: "run not prepared" });
+    throw error;
+  }
+  const { runId, metadata } = prepared;
+  // Protocol point 1 of launch-authority.js: the grant must still be consumed now that the run record (this path's launch row) exists.
+  if (authority.kind === "granted" && !await authority.stillConsumed()) {
+    await deleteRunHandoff(homeDir, runId);
+    await writeRunState(homeDir, transitionRunState(metadata, RUN_STATES.FAILED, { error: "Launch authority grant is no longer consumed." }));
+    throw new Error("Launch refused (launch authority: the grant is no longer consumed): nothing was launched.");
+  }
 
   if (!wait) {
     const startingAt = new Date().toISOString();
@@ -309,6 +366,7 @@ export async function startRun({
         { error: error instanceof Error ? error.message : String(error) }
       );
       await writeRunState(homeDir, failed);
+      await settleAuthority({ status: "failed", reason: "supervisor not started" });
       throw error;
     }
 
@@ -326,7 +384,7 @@ export async function startRun({
     };
   }
 
-  const completion = supervisePreparedRun({
+  const supervised = supervisePreparedRun({
     homeDir,
     runId,
     follow,
@@ -336,6 +394,11 @@ export async function startRun({
     activeProcesses,
     resolveAdapterImpl
   });
+  // An ungoverned run keeps its completion promise unchanged; a granted one settles before its completion resolves or rejects.
+  const completion = authority.kind !== "granted" ? supervised : supervised.then(
+    async (final) => { await settleAuthority(runSettleOutcome(final)); return final; },
+    async (error) => { await settleAuthority({ status: "failed", reason: "run supervision failed" }); throw error; }
+  );
 
   return {
     runId,

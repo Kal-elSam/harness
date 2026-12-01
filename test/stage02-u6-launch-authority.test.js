@@ -249,12 +249,12 @@ test('U6 rule 9: route queries, the launch decision preview and preflight leave 
 
 // ---- Other launch directions: run-manager, the Claude hook verdict and the Codex guard ----
 
-test('U6 rule 10: run-manager admission refuses a governed launch while the authority is active (it cannot settle a grant on exit), with the reason', async () => {
+test('U6 rule 10: run-manager admission stays a decision free of effects on grants while the authority is active (startRun carries the grant: test/stage02-u6-run-grants.test.js)', async () => {
   const w = await governed('u6-run-manager');
   const before = await snapshot(w);
-  await assert.rejects(admitRunLaunch({ homeDir: w.dirs.harness, cwd: w.dirs.project, agentId: 'codex', model: 'sol', role: 'Builder', task: 'do the work' }),
-    error => error.code === 'LAUNCH_REFUSED' && error.reason === 'launch_authority_unavailable' && /cannot settle a grant/.test(error.message));
-  assert.deepEqual((await snapshot(w)).account, before.account);
+  const admitted = await admitRunLaunch({ homeDir: w.dirs.harness, cwd: w.dirs.project, agentId: 'codex', model: 'sol', role: 'Builder', task: 'do the work' });
+  assert.equal(admitted.decided.kind, 'proceed');
+  assert.deepEqual(await snapshot(w), before, 'admission issues, consumes and reserves nothing');
 });
 
 test('U6 previous behavior: run-manager admission is unchanged while the authority is not activated', async () => {

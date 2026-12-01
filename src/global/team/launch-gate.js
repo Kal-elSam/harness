@@ -14,12 +14,13 @@ import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { extractTaskMarker } from './task-identity.js';
 import { readAdmissionContractWithActivation, admissionContractPath, ADMISSION_CONTRACT_SCHEMA } from './admission-contract.js';
-import { AuthorityError, consumeGrant, issueGrant, readAuthorityState, reconcile, revokeGrant, settleGrant } from './launch-authority.js';
+import { AuthorityError, accountLedgerPath, consumeGrant, issueGrant, readAuthorityState, reconcile, revokeGrant, settleGrant } from './launch-authority.js';
 import { launchLedgerPath } from './launch-ledger.js';
 import { LAUNCH_AUTHORITY_REASONS } from './effective-launch.js';
 import { hostTransport, HOST_TRANSPORTS } from '../hosts/active-host.js';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { runPaths } from '../paths.js';
 import { readFile } from 'node:fs/promises';
 
 /** Set while a launch decision is being computed: startRun must never be reachable from inside decideLaunch. */
@@ -170,13 +171,8 @@ export async function admitRunLaunch({ homeDir, cwd, agentId, model, role, task,
     role: role ?? null, originalProvider: agentId, originalModel: model ?? null, attemptId: attemptId ?? null, projectRoot } };
   const admission = decided.kind === 'proceed' ? { kind: 'proceed', directive: decided.answer, target: decided.target ?? null, role: role ?? null,
     originalProvider: reused ? originalProvider : agentId, originalModel: reused ? originalModel : model ?? null, attemptId: attemptId ?? null, projectRoot } : undefined;
-  // Stage 02 Unit 6: with launch authority active, a governed launch must carry a grant from issue to settlement. This path admits the run
-  // before it exists and cannot settle a grant when the run exits (that lifecycle lives in run-manager), so it refuses instead of running
-  // without the mandatory authority.
-  if (decided.kind === 'proceed' && (await launchAuthorityRequirement({ homeDir, projectRoot, decided })).required) {
-    throw Object.assign(new Error('Launch refused (launch_authority_unavailable): launch authority is active for this project and the run-manager path cannot settle a grant when the run exits; nothing was launched. Launch the role through kairo team exec.'),
-      { code: 'LAUNCH_REFUSED', reason: 'launch_authority_unavailable', directive: decided.answer });
-  }
+  // Stage 02 Unit 6: admission stays a decision, free of effects on grants. With launch authority active, run-manager (startRun) issues and
+  // consumes the grant at the launch boundary (authorizeRunLaunch) and settles it when the run exits, fails or is recovered after a crash.
   if (decided.kind === 'proceed' && decided.target && (decided.target.provider !== agentId || decided.target.model !== model)) {
     if (pinned) throw Object.assign(new Error(`Measurement incompatible: the launch directive wants ${decided.target.provider}/${decided.target.model} but this measurement is pinned to ${agentId}/${model}; nothing was launched and no result is attributed to another model.`), { code: 'MEASUREMENT_INCOMPATIBLE', directive: decided.answer });
     return { agentId: decided.target.provider, model: decided.target.model, decided, admission };
@@ -227,8 +223,19 @@ export async function launchAuthorityRequirement({ homeDir, projectRoot, decided
   return await readLaunchAuthorityActive(homeDir, projectRoot) ? { required: true, reason: 'authority_active' } : { required: false, reason: 'authority_not_activated' };
 }
 
+/**
+ * The execution id a run-manager launch carries its grant under: the run id with its underscores as hyphens (createRunId ids are
+ * `run_<base36>_<base36>`, so the mapping is exact both ways). Null for any other run id, which cannot carry a grant.
+ */
+export const runExecutionId = runId => typeof runId === 'string' && /^run_[a-z0-9]+_[a-z0-9]+$/.test(runId) ? runId.replaceAll('_', '-') : null;
+/** The run id of a run-manager execution id (runExecutionId inverted), or null when the execution id is not one. */
+export const runIdOfExecution = executionId => typeof executionId === 'string' && /^run-[a-z0-9]+-[a-z0-9]+$/.test(executionId) ? executionId.replaceAll('-', '_') : null;
+
 /** True, false, or null (unknown) for "the project ledger of `workspace` holds a launch row with this execution id". Read only. */
 async function launchRowExists(homeDir, workspace, executionId) {
+  // A run-manager launch: its run record is the launch row (it is written after the consume and before the spawn).
+  const runId = runIdOfExecution(executionId);
+  if (runId && existsSync(runPaths(homeDir, runId).statePath)) return true;
   if (typeof workspace !== 'string' || !workspace) return null;
   let text;
   try { text = await readFile(launchLedgerPath(homeDir, workspace), 'utf8'); } catch (error) { return error?.code === 'ENOENT' ? false : null; }
@@ -280,6 +287,50 @@ export async function authorizeLaunch({ homeDir, projectRoot, decided, role, age
     if (error instanceof AuthorityError) throw authorityRefusal(error.code, error.message);
     throw authorityRefusal('unavailable', error?.message ?? error);
   }
+}
+
+/** True when the account authority ledger exists. A home that never issued a grant has nothing to settle or reconcile. Read only. */
+export const authorityLedgerPresent = homeDir => existsSync(accountLedgerPath(homeDir));
+
+/** The grants that still hold an active run (consumed, or orphaned past their run allowance), with their execution ids. Read only. */
+export async function openLaunchGrants({ homeDir, now }) {
+  return (await readAuthorityState({ homeDir, now })).grants.filter(grant => grant.executionId && ['consumed', 'orphaned'].includes(grant.state))
+    .map(grant => ({ grantId: grant.grantId, executionId: grant.executionId, state: grant.state }));
+}
+
+/**
+ * Settle the grant consumed under `executionId` from any process (a launch whose settle() closure lives in another process: a host hook,
+ * a detached run, crash recovery). { kind: 'no_grant' } when no grant was consumed under it; otherwise settleGrant's answer, which is
+ * idempotent (a second settle returns the first one, `replayed`). Throws the authority's error when it refuses (a released grant).
+ */
+export async function settleLaunchGrant({ homeDir, executionId, outcome, now, ledgerDeps }) {
+  const grant = (await readAuthorityState({ homeDir, now })).grants.find(entry => entry.executionId === executionId);
+  if (!grant) return { kind: 'no_grant' };
+  return { kind: 'settled', ...(await settleGrant({ homeDir, grantId: grant.grantId, outcome, now, ledgerDeps })) };
+}
+
+/**
+ * The grant of one run-manager launch (startRun), issued and consumed after admission and before the run record and the spawn, under the
+ * run's own execution id (runExecutionId) so crash recovery can find the run. Returns authorizeLaunch's answer; throws
+ * LAUNCH_AUTHORITY_REFUSED when the authority refuses, or when a governed run has a run id that cannot carry a grant.
+ */
+export async function authorizeRunLaunch({ homeDir, admitted, runId, role, task, taskId, permissions, now, ledgerDeps }) {
+  const decided = admitted?.decided;
+  const projectRoot = admitted?.admission?.projectRoot;
+  if (decided?.kind !== 'proceed') return { kind: 'not_required', reason: (await launchAuthorityRequirement({ homeDir, projectRoot, decided })).reason };
+  const executionId = runExecutionId(runId);
+  if (!executionId && (await launchAuthorityRequirement({ homeDir, projectRoot, decided })).required) {
+    throw authorityRefusal('execution_id_invalid', `The run id ${String(runId).slice(0, 80)} cannot carry a launch grant.`);
+  }
+  const rawTaskId = taskId ?? (typeof task === 'string' ? extractTaskMarker(task) : undefined) ?? undefined;
+  return authorizeLaunch({ homeDir, projectRoot, decided, role, agent: admitted.agentId, provider: admitted.agentId, model: admitted.model ?? undefined, taskId: rawTaskId,
+    executionId: executionId ?? undefined, permissions: permissions?.length ? permissions : ['provider-default'], now, ledgerDeps });
+}
+
+/** The settle outcome of a finished run record: completed, else failed with the run state as the reason and its exit code when known. */
+export function runSettleOutcome(run) {
+  const exitCode = Number.isInteger(run?.exitCode) ? { exitCode: run.exitCode } : {};
+  return run?.state === 'completed' ? { status: 'completed', ...exitCode } : { status: 'failed', reason: `run ${run?.state ?? 'unknown'}`, ...exitCode };
 }
 
 /** The project root a host hook runs in, synchronously, or null when the directory is not inside a Git repository. */
