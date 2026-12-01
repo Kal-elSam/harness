@@ -1381,7 +1381,19 @@ kairo team admission enable --yes --cwd /path/to/project
 kairo team admission status --cwd /path/to/project --json
 kairo team admission activate --hook-protocol kairo.launch-directive/v1 --cwd /path/to/project --json
 kairo team admission disable --cwd /path/to/project
+HARNESS_HOME=/path/to/isolated-home kairo team admission activate-isolated --hook-protocol kairo.launch-directive/v1 --yes --cwd /path/to/project --json
 ```
+
+`team admission activate-isolated` (03A, A1 environment) activates admission **and the launch authority** for the project, only for an
+isolated Kairo home. Its scope check runs first and refuses, writing nothing, when `HARNESS_HOME` is unset or relative, is not an existing
+directory, is or resolves to the real account home (from the user database, not `$HOME`), is or lies inside the real `~/.harness` or has a
+`.harness` that resolves to it, lies inside the real home or contains it, is owned by another user, or is group or world writable; a caller
+home that is not the scope's home is refused too. It is not a bypass and never activates the real home or another configuration. It then
+reuses the existing mechanisms: the same enable record as `enable` (preview without `--yes`; `--yes` needs an interactive terminal), the
+coordinated activation gate (`--hook-protocol kairo.launch-directive/v1` is required) with `kairo.launch-authority/v1` listed beside the
+directive protocol (the entry the launch gate reads), the reviewer snapshot refresh, and the isolated-home marker
+(`.harness/isolated-home.json`, see `docs/bootstrap-isolation.md`). It exits 1 unless the gate's own readers then see admission effective
+and the launch authority active. `admission disable` is the rollback; a later plain `admission activate` records the directive protocol only.
 
 Admission is **inactive** unless two independent conditions hold: the project's
 `admission-contract.json` (beside the launch ledger under the harness home,

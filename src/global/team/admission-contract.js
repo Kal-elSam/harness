@@ -5,6 +5,7 @@
 // repository, and its location comes only from the resolved project root: never
 // from a prompt, an Agent input or an environment variable.
 import { mkdir, readFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -72,7 +73,7 @@ export function evaluateActivationGate(reports, protocol = 'kairo.launch-directi
  * team-exec and service-route report what this core build supports (both honor a negotiated directive); the hook's report is the caller's
  * input and a missing or unsupported one leaves the contract configured but not effective. Never touches `enabled`.
  */
-export async function setActivationRecord(homeDir, projectRoot, { hookProtocols = [], now = () => new Date() } = {}) {
+export async function setActivationRecord(homeDir, projectRoot, { hookProtocols = [], now = () => new Date(), authority = false } = {}) {
   const { contract } = await readAdmissionContractWithActivation(homeDir, projectRoot);
   if (contract.state !== 'active') return { applied: false, effective: false, reason: `contract_${contract.reason}`, pendingConsumers: [...KNOWN_CONSUMERS] };
   const { SUPPORTED_PROTOCOLS } = await import('./launch-decision.js');
@@ -80,12 +81,20 @@ export async function setActivationRecord(homeDir, projectRoot, { hookProtocols 
   const file = JSON.parse(await readFile(path, 'utf8'));
   const gate = evaluateActivationGate({ hook: hookProtocols, 'team-exec': [...SUPPORTED_PROTOCOLS], 'service-route': [...SUPPORTED_PROTOCOLS] });
   const { [FIELD_ACTIVATION]: previous, ...rest } = file;
+  // `authority` (only `activate-isolated`, after its scope check) also lists the launch authority protocol, the entry the launch gate reads
+  // (launch-gate.js readLaunchAuthorityActive). Every other caller records the supported directive protocols only, as before.
+  const protocolVersions = authority ? [...SUPPORTED_PROTOCOLS, await launchAuthorityProtocol()] : [...SUPPORTED_PROTOCOLS];
   const next = gate.pass
-    ? { ...rest, [FIELD_ACTIVATION]: { protocolVersions: [...SUPPORTED_PROTOCOLS], consumers: [...KNOWN_CONSUMERS], activatedAt: now().toISOString() } }
+    ? { ...rest, [FIELD_ACTIVATION]: { protocolVersions, consumers: [...KNOWN_CONSUMERS], activatedAt: now().toISOString() } }
     : rest;
   const changed = gate.pass ? !previous || JSON.stringify(previous.protocolVersions) !== JSON.stringify(next[FIELD_ACTIVATION].protocolVersions) || JSON.stringify(previous.consumers) !== JSON.stringify(next[FIELD_ACTIVATION].consumers) : previous !== undefined;
   if (changed) await writeAtomicJson(path, next);
   return { applied: changed, effective: gate.pass, pendingConsumers: gate.pending, ...(gate.pass ? {} : { reason: 'consumers_pending' }), path };
+}
+
+/** The launch authority protocol, from its owner (launch-gate.js); a dynamic import keeps this module's static graph unchanged. */
+async function launchAuthorityProtocol() {
+  return (await import('./launch-gate.js')).LAUNCH_AUTHORITY_PROTOCOL;
 }
 
 /** Never throws. Absent and valid-disabled are distinct inactive reasons; anything unparseable is invalid. */
@@ -200,6 +209,67 @@ function reportSnapshot(snapshot, action, error) {
 /** Both streams must be a terminal. Injectable so tests need no pseudo-terminal. */
 const bothAreTerminals = () => process.stdin.isTTY === true && process.stdout.isTTY === true;
 
+/** The record `admission enable` writes; `activate-isolated` writes the same one. */
+async function enableRecord(deps) {
+  return { schema: ADMISSION_CONTRACT_SCHEMA, contract: 1, enabled: true, activatedAt: (deps.now ?? (() => new Date()))().toISOString(),
+    coreCommit: deps.coreCommit ?? coreCommit(), pluginVersion: deps.pluginVersion ?? await pluginVersion() };
+}
+
+const ISOLATED_REFUSAL = 'activate-isolated only activates an isolated Kairo home; nothing was written. It is not a bypass: it never activates the real home or another configuration.';
+
+/**
+ * kairo team admission activate-isolated --hook-protocol kairo.launch-directive/v1 [--yes] [--json] [--cwd PATH] (03A launch 1, A1).
+ * Activates admission AND the launch authority for this project, only in an isolated Kairo home, through the existing mechanisms: the scope
+ * rule (isolated-scope.js) runs first and refuses an unset, relative, missing, real, real-harness, inside-the-real-home, foreign or shared
+ * HARNESS_HOME (and a caller home that is not the scope's home); then the same enable record as `admission enable` (preview without --yes,
+ * --yes only in an interactive terminal), the same coordinated activation gate (setActivationRecord, with the launch authority protocol
+ * listed), the same reviewer snapshot refresh, and the isolated-home marker. It verifies through the gate's own readers
+ * (readEffectiveActivation, readLaunchAuthorityActive) and exits 1 when either is not active. Disable is still `admission disable`.
+ */
+async function activateIsolated(options, deps, { log, error }) {
+  const show = (result, text) => { log(options.json ? JSON.stringify(result) : text); return result; };
+  const { isolatedHarnessScope, writeIsolatedHomeMarker } = await import('./isolated-scope.js');
+  const scope = isolatedHarnessScope({ env: deps.env ?? process.env, ...(deps.scopeOptions ?? {}) });
+  if (!scope.ok) throw new Error(`Refusing to activate (${scope.code}): ${scope.reason}. ${ISOLATED_REFUSAL}`);
+  if (deps.homeDir !== undefined && deps.homeDir !== scope.home) {
+    let canonicalHome = null;
+    try { canonicalHome = realpathSync(deps.homeDir); } catch { canonicalHome = null; }
+    if (canonicalHome !== scope.home) throw new Error(`Refusing to activate: the Kairo home ${deps.homeDir} is not the isolated home ${scope.home}. ${ISOLATED_REFUSAL}`);
+  }
+  const hookProtocols = String(options.hookProtocol ?? '').split(',').map(v => v.trim()).filter(Boolean);
+  if (!hookProtocols.includes('kairo.launch-directive/v1')) throw new Error(`Refusing to activate: activate-isolated needs --hook-protocol kairo.launch-directive/v1 (the hook consumer's report; the coordinated gate needs every consumer). ${ISOLATED_REFUSAL}`);
+  const homeDir = scope.home;
+  const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
+  const path = admissionContractPath(homeDir, projectRoot);
+  const record = await enableRecord(deps);
+  const { SUPPORTED_PROTOCOLS } = await import('./launch-decision.js');
+  const activation = { protocolVersions: [...SUPPORTED_PROTOCOLS, await launchAuthorityProtocol()], consumers: [...KNOWN_CONSUMERS] };
+  const markerPath = join(scope.harnessDir, 'isolated-home.json');
+  if (options.yes !== true) {
+    return show({ action: 'activate-isolated', applied: false, home: homeDir, path, record, activation, marker: markerPath },
+      `Preview only. This would activate admission and the launch authority for this project in the isolated home ${homeDir} (and nowhere else).\nRun kairo team admission activate-isolated --hook-protocol kairo.launch-directive/v1 --yes to apply.`);
+  }
+  if (!(deps.isInteractive ?? bothAreTerminals)()) {
+    throw new Error('Refusing to activate here: applying needs --yes and an interactive terminal on stdin and stdout (the same rule as admission enable). This check prevents accidents; it is not a barrier against processes under the same user. Nothing was written.');
+  }
+  await mkdir(dirname(path), { recursive: true });
+  await writeAtomicJson(path, record);
+  const result = await setActivationRecord(homeDir, projectRoot, { hookProtocols, now: deps.now, authority: true });
+  const snapshot = await refreshSnapshot(homeDir, projectRoot, 'activate', deps.snapshotOptions);
+  reportSnapshot(snapshot, 'activate', error);
+  writeIsolatedHomeMarker(scope, { now: deps.now });
+  const { readLaunchAuthorityActive } = await import('./launch-gate.js');
+  const admissionEffective = await readEffectiveActivation(homeDir, projectRoot);
+  const authorityActive = await readLaunchAuthorityActive(homeDir, projectRoot);
+  if (!admissionEffective || !authorityActive) {
+    error(`Not effective: admission ${admissionEffective ? 'effective' : 'not effective'}, launch authority ${authorityActive ? 'active' : 'not active'}${result.pendingConsumers?.length ? ` (pending consumers: ${result.pendingConsumers.join(', ')})` : ''}. Run kairo team admission disable to roll back.`);
+    process.exitCode = 1;
+  }
+  return show({ action: 'activate-isolated', applied: true, home: homeDir, path, record, activation: { protocolVersions: activation.protocolVersions, consumers: activation.consumers },
+    admissionEffective, authorityActive, marker: markerPath, ...snapshotField(snapshot) },
+  admissionEffective && authorityActive ? `Admission and the launch authority are active for this project in the isolated home ${homeDir}.` : 'Isolated activation is not effective.');
+}
+
 /**
  * kairo team admission enable|disable|status. Enable previews without --yes and applies only with --yes in an interactive
  * terminal (S100): that check prevents accidents and is not a barrier against processes under the same user. Disable is the
@@ -209,7 +279,9 @@ export async function runAdmissionCli(options, deps = {}) {
   const log = deps.log ?? console.log, error = deps.error ?? console.error;
   const action = options.admissionAction;
   try {
-    if (!['enable', 'disable', 'status', 'activate'].includes(action)) throw new Error('Use kairo team admission enable [--yes], disable, activate [--hook-protocol V] or status [--json] [--cwd PATH].');
+    if (!['enable', 'disable', 'status', 'activate', 'activate-isolated'].includes(action)) throw new Error('Use kairo team admission enable [--yes], disable, activate [--hook-protocol V], activate-isolated --hook-protocol V [--yes] or status [--json] [--cwd PATH].');
+    // The isolated activation validates its scope before resolving any home or project, so a refusal reads and writes nothing.
+    if (action === 'activate-isolated') return await activateIsolated(options, deps, { log, error });
     const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
     const homeDir = deps.homeDir ?? resolveHomeDir();
     const path = admissionContractPath(homeDir, projectRoot);
@@ -236,8 +308,7 @@ export async function runAdmissionCli(options, deps = {}) {
       return show({ action, ...result, ...snapshotField(snapshot) }, result.effective ? 'Admission activation recorded: the launch directive protocol is effective for this project.' : 'Admission activation is not effective.');
     }
     if (action === 'enable') {
-      const record = { schema: ADMISSION_CONTRACT_SCHEMA, contract: 1, enabled: true, activatedAt: (deps.now ?? (() => new Date()))().toISOString(),
-        coreCommit: deps.coreCommit ?? coreCommit(), pluginVersion: deps.pluginVersion ?? await pluginVersion() };
+      const record = await enableRecord(deps);
       if (options.yes !== true) {
         return show({ action, applied: false, previous: current, record, path },
           `Preview only. This would activate task admission for this project (currently ${current.state}, ${current.reason}).\nRun kairo team admission enable --yes to apply.`);
