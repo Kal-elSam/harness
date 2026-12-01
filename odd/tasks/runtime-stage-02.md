@@ -51,6 +51,7 @@ Test runner: npm test (node --import ./test/helpers/test-isolation-preload.mjs -
     - OD-KAIRO ADAPTIVE_TEAM_LIFECYCLE (feat/host-continuity docs/decisions): "Los ajustes que permanecen dentro de una política aprobada pueden aplicarse automáticamente. Los cambios que amplían permisos, autorizan nuevos efectos o modifican restricciones de seguridad requieren aprobación." "Una pequeña variación de benchmark o cuota no debería provocar que Kairo sustituya continuamente los recursos." "Aplicaría histéresis: conservar una asignación válida mientras no aparezca una razón suficiente para cambiarla." "Las tareas en ejecución mantienen su contrato. Si cambia una condición crítica, se suspenden o cancelan según su política y se crea una transición autorizada; nunca se cambia de modelo silenciosamente a mitad del lanzamiento." Phase A table row: "Independencia | Reviewer de proveedor distinto al Builder". "Un proveedor agotó la cuota | Replanificación de tareas pendientes | Buscar composición alternativa o esperar".
     - OD-KAIRO DYNAMIC_MODEL_CATALOG_AND_CELL_COMPOSITION (same branch): "También podemos reutilizar un modelo en varios roles si cumple las condiciones. Lo que debe mantenerse independiente es el proveedor del Reviewer respecto al Builder de la misma tarea." "Y no permitiría que la actualización del catálogo cambiara silenciosamente un equipo aprobado." "Tampoco usaría el precio API como costo real de la suscripción, ni interpretaría un modelo nuevo como automáticamente calificado." "Los descubrimientos deben actualizar el conjunto de candidatos; las decisiones de ejecución deben seguir pasando por el router y el kernel."
   - Rules implemented (U4-R1..R6; grounding in parentheses): R1 compatible substitution inside the approved policy is automatic and recorded (ADAPTIVE "ajustes ... dentro de una política aprobada", D-OD1); R2 a provider outside the approved team (`structure.teamProviders`) is a material change and is never substituted in (D-OD1 "Incorporación de un nuevo proveedor | Sí."); R3 a superseded approved seat takes a successor or alternative only when it qualifies for the role with its own evidence (router-scored in this route), otherwise it waits and says why (CATALOG "ni interpretaría un modelo nuevo como automáticamente calificado", S0 Model Intelligence); R4 hysteresis `ASSIGNMENT_HYSTERESIS`: without capacity rotation a valid current assignment (last accepted launch in 7 days) is kept against a re-evaluated pick in the same price band; sufficient reasons `assignment_not_viable`, `different_price_band`; no numeric margin (ADAPTIVE hysteresis + Engram #6340 band equivalence); R5 independence levels preferred / alternative / insufficient: a model never reviews its own work; a `security`, `authorization` or `concurrency` task risk refuses the alternative level; without a valid reviewer the review stays pending; V1 to V6 unchanged (S0 "No apruebo una degradación automática ..."); R6 every substitution carries a record and a `why`, every refusal a reason code and detail.
+  - Owner-approved consolidated note (L11, verbatim there; point 6 of the first note replaced by points 6 and 6b): S4 also covers the Unit 4 rules 1-5, 6 (aptitude transfer between generations: a successor may use its predecessor's evidence only as indirect evidence and never inherits its qualification state; a higher general intelligence index alone does not accredit an aptitude) and 6b (trace and record, per role, which rule and evidence qualified the predecessor, whether that rule qualifies the successor on its own evidence, and which other current families cover the role: qualified, provisional or not eligible, with the reason; no new inference without the owner's authorization), and the verification criteria 7-12, which apply to every pending unit. The exact wording is the one in L11.
 - S5 Unit 5, host and provider independence, the four directions: transport-aware hostAllowsProvider; a direction supported only with a transport that respects Kairo authority; route answer names host, provider, model, effort and transport; Codex guard exercised only in an isolated configuration; tests per direction and per role; update docs/host-adaptive-delegation.md:99-112. Risk: items 2, 3 and 5. Own commit.
 - S6 Unit 6, launch authority on the launch path before dispatch: issueGrant, consumeGrant, settleGrant from decideLaunchGate and admitRunLaunch; Claude hook verdict path and Codex team guard through the same gate; concurrent launches, refused launch leaves state unchanged, grant consumed once, settlement on exit, crash recovery, all on isolated state. Risk: items 2 and 4. Own commit.
 - S7 Unit 7, independent verifications: stage 01 U2+U3 and U5; stage 02 Units 3, 4, 5 and 6; reviewer from another provider, pending while none is available; one correction batch, one recheck limited to the blockers.
@@ -72,6 +73,97 @@ Test runner: npm test (node --import ./test/helpers/test-isolation-preload.mjs -
 | T9 | S9 | | pending | | |
 
 Launch ledger: Stage 02 cap 14 launches including preparation; preparation used 3 (two Explorers, one Builder for the plan file); launch 4 is this delegation (setup, Unit 1, Unit 2); launch 5 is the Unit 3 and Unit 2 remainder delegation (Builder, claude-sonnet-5-5); launch 6 is the Unit 2 completion and Unit 3 leftovers delegation (Builder, claude-sonnet-5-5); launch 7 applies and commits the held rules 1-4 patches of launch 6 (Builder, claude-sonnet-5-5); launch 8 is Unit 4 (T4, Builder, claude-sonnet-5-5); launch 9 is the Unit 4 carry-over and Unit 5 (T4, T5, Builder, claude-sonnet-5-5); launch 10 is the Unit 5 carry-over and Unit 6 (T5, T6, Builder, claude-sonnet-5-5); launch 11 closes the three Unit 6 open issues outside launch 10's surface (T6, Builder, claude-sonnet-5-5). Used: 11 of 14.
+
+## Requirements for stage 03
+
+Recorded, not implemented in stage 02. Source: the owner-approved notes quoted verbatim below (block (c), points 13-18, with its references list replaced by block (d), then block (e), points 19-22). Per-role accreditation of authority roles is a stage 03 requirement (L10 point B, L12).
+
+```text
+REGISTRO PARA LA ETAPA 03 (no se implementa ahora)
+
+Registra esto textual en el Log y en una sección "Requirements for stage 03" del
+documento de la etapa. Cuando la Unidad 8 traiga docs/decisions/, agrégalo como decisión
+del owner con el formato existente. No interrumpas la implementación actual, no abras
+otra auditoría y no amplíes el presupuesto.
+
+13. La estrategia de Lauren Tan y PStack es una capacidad transversal de la metodología
+    de Agentic Engineering y del MVP de Kairo, no solo un criterio de la etapa 02.
+
+14. Ciclo de ingeniería de Kairo:
+    01 Understand & Design: problema, contratos, riesgos e invariantes (ODD, PStack)
+    02 Compose & Allocate: responsabilidades, modelos, esfuerzos y recursos (Kairo Runtime)
+    03 Implement: arquitectura y restricciones ejecutables (ECC, Gentle AI)
+    04 Verify: comportamiento real con el mecanismo más eficiente (PStack, testing)
+    05 Review: calidad, riesgos y evidencia de forma independiente (RDD, Kairo)
+    06 Learn & Prevent: errores recurrentes a restricciones estructurales (Engram, PStack)
+    07 Optimize: consumo, calidad, reintentos y eficiencia por tarea aceptada
+       (Kairo Intelligence)
+    Con retroalimentación continua hacia las tareas siguientes.
+
+15. Estrategia de testing, de mayor a menor inversión:
+    Prevenir: arquitectura, contratos, tipos y lint.
+    Comprobar: tests de comportamiento y propiedades.
+    Demostrar: ejecución real, capturas, vídeos y trazas.
+    Cuestionar: mutation testing y verificación formal selectiva.
+    Revisar: revisión independiente proporcional al riesgo.
+    Los agentes eligen las comprobaciones que dan más confianza al menor costo razonable,
+    no la mayor cantidad de tests.
+
+16. Capacidades a considerar integralmente: Poteto Trust Pyramid; corrección de causas
+    raíz; eliminación de patrones incorrectos, redundancias y código innecesario; tests
+    de comportamiento observable; evaluación de la calidad de los tests; TDD proporcional
+    al riesgo; property-based testing y verificación formal donde se justifique; skills
+    de verificación por proyecto; aprendizaje continuo con Engram y mecanismos
+    estructurales; medición de consumo y calidad por tarea aceptada.
+
+17. Benefician a todos los roles, sin crear un equipo paralelo: Master Orchestrator,
+    Technical Lead, Builder, Quality Lead, Test Runner, Reviewer, Security Reviewer,
+    Explorer y Documenter.
+
+18. Reutiliza lo que ya exista en Kairo, ECC, Gentle AI, ODD, RDD y Engram. Antes de
+    adoptar algo, comprueba qué mecanismo existente ya lo cubre. No construyas un
+    framework paralelo ni instales PStack completo.
+
+Referencias:
+Fuente única: https://github.com/cursor/plugins/tree/main/pstack, fijada a un commit.
+marketplace-labs/pstack y ahmedbenaw/pstack son copias no oficiales y desactualizadas:
+solo sirven como referencia de adaptación a Codex, no se instalan.
+```
+
+```text
+19. Decisión del owner sobre PStack. Fuente única de implementación:
+    https://github.com/cursor/plugins/tree/main/pstack, fijada a un commit verificable,
+    conservando procedencia y licencia (MIT, copyright Lauren Tan). No se instalan los
+    ports no oficiales (marketplace-labs/pstack, ahmedbenaw/pstack) ni sus servidores MCP.
+
+20. Clasificación inicial:
+    Adoptar: principios de arquitectura y calidad, TDD proporcional, prevención
+      estructural de errores.
+    Adaptar: create-verification-skill; maintain-verification-skill reduciendo
+      delegaciones; verificación formal de forma selectiva.
+    Evaluar: calidad del código, eliminación de código innecesario, gestión eficiente
+      del contexto.
+    No adoptar: orquestación, autopilots, asignación estática de modelos y esfuerzos,
+      hooks conflictivos, delegaciones masivas.
+    Solo se inspeccionaron 7 de las más de 60 skills. Las no inspeccionadas no quedan
+    aprobadas ni descartadas: se evalúan en la etapa 03, comparando primero con Kairo,
+    ECC, Gentle AI y Engram.
+
+21. Las capacidades adoptadas se adaptan a Claude Code y Codex CLI bajo una sola
+    autoridad de ejecución y selección: Kairo. PStack no es una etapa aparte; entra en
+    la etapa 03 junto con equipo oficial, inteligencia, eficiencia y contexto.
+
+22. Cuota de Codex. Prioriza la capacidad semanal restante para las revisiones
+    independientes críticas de la Unidad 7, respetando el routing automático y las
+    políticas aprobadas. No es una asignación permanente. Requisito de la etapa 03:
+    Kairo calcula qué capacidad preservar según tareas pendientes, ventanas de cuota y
+    estimaciones confiables, reutilizando las reservas existentes de launch-authority.
+
+Sin auditoría nueva, sin instalar nada, sin interrumpir la etapa 02. Alcance y
+presupuesto vigentes.
+```
+
+- Per-role accreditation (owner, L10 point B: "Requisito de la etapa 03: acreditación por rol."): authority roles qualify today on indirect evidence only (the public intelligence index, L12); stage 03 accredits each role with confirmed evidence for that responsibility.
 
 ## Log
 
@@ -187,3 +279,123 @@ Launch ledger: Stage 02 cap 14 launches including preparation; preparation used 
     | run-manager (kairo run, service, probes) | startRun: grant under the run id, settled on exit, failure and by recoverRuns | yes | yes (L9) | pending (Unit 7) | pending | pending owner decision |
   - Risk: items 2 (launch authorization on the native, run-manager and guard paths), 3 (check-agent argv gains `--execution-id`, new optional verdict field `authority`, `team guard` reads state for native launches, admitRunLaunch no longer refuses) and 4 (cross-process grants, settle and reconcile ordering, settlement by execution id from another process).
   - Open. (1) Activation of `kairo.launch-authority/v1`: owner decision. (2) The gentle-ai pass-through is denied while the authority is active (it is not routed, so it has no fixed model to bind). (3) A Codex native spawn_agent still cannot carry a grant (model not knowable at launch). (4) A detached run is settled at the next recoverRuns after it exits, not by its own supervisor (run-supervisor.js outside the surface). (5) Graphify not updated (graphify-out outside the surface). Scratch (not deleted): /private/tmp/claude-501/-Users-kal-el-Desktop-agentic-harness/25e60c78-4916-4c21-8027-1ef011f5b7b1/scratchpad/stage02/u6b/ (base copy base.JVuM, differential, latency, RED and GREEN outputs, suite outputs; diff-tmp is empty).
+- L10 (2026-11-30, owner, verbatim; the text inside the pasted_content tags of the owner's message):
+
+```text
+el reporte coincide con el worktree, pero las notas que armamos no están en el documento de la etapa.
+
+Coincide
+- La rama tiene 28 commits y las Units 1 a 6 figuran done. T7, T8 y T9 siguen pendientes.
+- El lanzamiento 11 va por la mitad: ya commiteó 6a94a6ee8 (run-manager) y 7fb31a3b6 (team guard). Quedan sin commitear launch-gate.js y un test nuevo.
+- Unit 4 hace lo que pediste en project-router.js:861-883: un asiento superseded lo toma el sucesor u otra alternativa elegible con evidencia propia, y la aptitud no se hereda.
+
+No coincide o falta
+1. Las notas no quedaron registradas. El Log tiene solo L1 a L8. No aparece nada de los puntos 1 a 22: ni PStack, ni etapa 03, ni evidencia indirecta, ni estado provisional, ni chequeo negativo.
+2. La "evidencia propia" de los roles de autoridad es el índice público de inteligencia. Lo dice L6: "the newer row's public intelligence index qualifies it for Frontier Authority with its own evidence". Es la regla que ya existía y es la misma que calificó a gpt-6-astra. Choca con tu frase "un índice general de inteligencia superior no acredita por sí solo una aptitud".
+3. La matriz real no se corrió. La evidencia de Units 4 a 6 es de mundos de test. No sé cuántos de los seis roles rutean hoy con tu estado real.
+4. Codex quedó en 1% semanal (estaba en 16%) y resetea el 3 de diciembre. Unit 7 no puede correr antes. No encontré qué lo gastó.
+5. Unit 7 no tiene presupuesto. Van 11 de 14 lanzamientos; el 12 y el 13 son Units 8 y 9, y queda uno de reserva para seis revisiones pendientes.
+6. Unit 4 dejó cuatro preguntas tuyas abiertas. La primera se cortó en tu pegado: si la histéresis también debe frenar la rotación por capacidad.
+
+Sobre el punto 2, mi recomendación: no tocar la regla en la etapa 02. Subirla deja a los roles de autoridad sin ningún modelo calificado y obliga a inferencia. Alcanza con que la ruta rotule esa evidencia como indirecta y que acreditar por rol quede como requisito de la etapa 03.
+
+Nota para la otra sesión:
+
+Antes de cerrar Unit 9, sin lanzamientos fuera del presupuesto:
+
+A. Registrá en el Log, textual, las notas del owner que todavía no figuran (puntos 1 a 22:
+   reglas de Unit 4, criterios de verificación, registro para la etapa 03, decisión PStack).
+   Te las vuelvo a pegar a continuación.
+
+B. Dejá escrito en el documento qué regla califica hoy a los roles de autoridad. L6 dice que
+   es el índice público de inteligencia. No la cambies en esta etapa. La ruta debe informar
+   esa evidencia como indirecta, no como aptitud confirmada. Requisito de la etapa 03:
+   acreditación por rol.
+
+C. Unit 9 cierra con la matriz real: kairo team route --role X --host H --json, 28 roles,
+   hosts claude-code y codex, en home aislado con copia del estado real. Reportá por rol:
+   calificado, provisional o no elegible, con su motivo. El conteo de tests no cierra la etapa.
+
+D. Un chequeo negativo por garantía de Units 4, 5 y 6: quitá la validación en una copia
+   scratch y mostrá que el test falla.
+
+E. Unit 7 queda pendiente hasta el reset de Codex del 3 de diciembre. No la reemplaces por
+   una revisión del mismo proveedor. Informá cuántos lanzamientos necesita; el presupuesto
+   lo decido yo.
+
+F. Traeme juntas las cuatro preguntas abiertas de L6, una por vez.
+
+Para el punto A pegale de nuevo los bloques anteriores: la nota consolidada, el punto 6 corregido con el 6b, y los puntos 13 a 22.
+
+Desde acá sigo sin guardar en Engram: plan mode bloquea escrituras.
+```
+
+- L11 (2026-11-30, owner-approved consolidated note, verbatim; point 6 of the first note is replaced by the corrected points 6 and 6b, as the owner approved):
+
+```text
+Continúa la etapa 02 con el plan y el presupuesto existentes. Sin plan nuevo, sin
+unidades nuevas, sin lanzamientos fuera del tope. Registra este mensaje textual como
+entrada nueva del Log y reescribe solo S4.
+
+UNIDAD 4: generaciones, familias y sustitución
+
+1. Cuando existe un sucesor accesible de la misma familia, el modelo anterior queda fuera
+   de la selección ordinaria. Única excepción: ventaja material demostrada, según la
+   política existente.
+2. Sustituir por un sucesor calificado, dentro del alcance y las restricciones ya
+   aprobadas, no exige una nueva aprobación individual. Los seis roles que hoy esperan
+   reaprobación (asiento gpt-6-astra superado) deben resolverse por esta vía.
+3. Si el sucesor no acredita la aptitud del rol, evalúa otras familias y proveedores
+   actuales elegibles. Nunca vuelvas automáticamente al modelo anterior. Si no hay
+   candidato, el rol espera con su razón explícita.
+4. Generación y familia son cosas distintas. Un sucesor solo reemplaza dentro de su
+   propio linaje y proveedor (reutiliza adapterId::lineageKey de
+   generation-competitiveness.js). Luna, Terra y Haiku compiten en todo rol donde
+   acrediten aptitud. No codifiques listas de familias por rol ni nombres de modelos.
+5. Usa toda la evidencia externa e interna válida ya almacenada y clasifícala como
+   confirmada, indirecta o insuficiente. Un benchmark general no acredita un rol. No
+   lances inferencia nueva.
+6. Transferencia de aptitud entre generaciones. Un sucesor puede aprovechar la evidencia
+   de su antecesor como evidencia indirecta, pero no hereda su estado de calificación.
+   Reutiliza los mecanismos existentes de Model Intelligence para:
+   - transferir evidencia relevante dentro de una misma familia, con procedencia y nivel
+     de confianza;
+   - combinarla con benchmarks actuales específicos de la responsabilidad;
+   - evaluar la configuración completa: modelo, adaptador y esfuerzo;
+   - no repetir pruebas cuando ya existe evidencia suficiente y válida;
+   - dejar como provisional toda configuración que no satisfaga la elegibilidad;
+   - exigir evidencia confirmada para responsabilidades críticas.
+   Un índice general de inteligencia superior no acredita por sí solo una aptitud.
+   No reduzcas los requisitos de aptitud para desbloquear el routing.
+
+6b. Antes de concluir que los seis roles necesitan inferencia nueva, rastrea y registra:
+   - qué regla y qué evidencia calificaron a gpt-6-astra para esos roles. En
+     role-aptitude-evidence.json no tiene ningún intento; ese archivo solo cubre
+     claude-haiku-4-5, gpt-6-luna y un pass de Builder de gpt-6.2-sol;
+   - si esa misma regla, aplicada a la evidencia propia del sucesor, lo califica;
+   - qué otras familias actuales elegibles cubren cada rol con evidencia válida.
+   Reporta el resultado por rol: calificado, provisional o no elegible, con su motivo.
+   No lances pruebas de inferencia sin mi autorización.
+
+Pruebas de contrato para lo anterior: equipo oficial, equipos de proyecto, distribución,
+bootstrap, redistribución por cuota y autorización efectiva de lanzamiento. Con familias
+de fixture, sin nombres reales.
+
+VERIFICACIÓN (todas las unidades pendientes)
+
+7. Cada defecto corregido queda protegido por una prueba, contrato, invariante o
+   comprobación de runtime. No lo resuelvas con instrucciones nuevas para agentes.
+8. En las Unidades 4, 5 y 6, una comprobación negativa por garantía: quita la validación
+   en una copia scratch y demuestra que el test falla. Regístralo.
+9. La etapa cierra con la matriz real de kairo team route --role X --host H --json para
+   los 28 roles y los hosts claude-code y codex, en home aislado: cuántos rutean, cuántos
+   esperan y por qué. El conteo de tests no cierra la etapa.
+10. Ningún test se debilita para obtener verde. Si cambia un contrato a propósito,
+    documenta el cambio y conserva las garantías vigentes.
+11. La eficiencia de Documenter (hoy Opus) queda abierta para la selección conjunta de
+    aptitud, complejidad, modelo y esfuerzo.
+12. No dupliques en AGENTS.md, CLAUDE.md ni skills lo que el código ya garantiza.
+
+Límites vigentes: sin instalación global, sin activar configuraciones reales, sin
+inferencia nueva, sin push.
+```
