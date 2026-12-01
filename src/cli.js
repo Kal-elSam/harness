@@ -150,9 +150,11 @@ export async function runCli(argv) {
   }
 
   // Claude Code hook helpers for the kairo-router plugin: policy-free and fail-open on the plugin side.
-  if (command === "team" && ["check-agent", "dispatch", "prompt-context"].includes(options.teamAction)) {
+  if (command === "team" && ["check-agent", "grant-agent", "settle-agent", "dispatch", "prompt-context"].includes(options.teamAction)) {
     const hooks = await import("./global/team/claude-hooks.js");
     if (options.teamAction === "check-agent") await hooks.runTeamCheckAgentCli(options);
+    else if (options.teamAction === "grant-agent") await hooks.runTeamGrantAgentCli(options);
+    else if (options.teamAction === "settle-agent") await hooks.runTeamSettleAgentCli(options);
     else if (options.teamAction === "dispatch") await hooks.runTeamDispatchCli(options);
     else await hooks.runTeamPromptContextCli(options);
     return;
@@ -839,7 +841,7 @@ export function parseArgs(argv) {
     if (teamAction === "roles") {
       options.teamAction = "roles";
       options.rolesAction = args.shift();
-    } else if (["guard", "exec", "apply", "record-trace", "record-launch", "record-outcome", "verdict", "detect-exhaustion", "onboarding", "analysts", "analyze", "show", "approve", "reject", "rebuild", "assign", "plan", "routes", "pacing", "running", "launches", "consumption", "providers", "catalog", "check-agent", "dispatch", "prompt-context", "verify-access", "preflight", "default", "use", "escalate", "task-state"].includes(teamAction)) {
+    } else if (["guard", "exec", "apply", "record-trace", "record-launch", "record-outcome", "verdict", "detect-exhaustion", "onboarding", "analysts", "analyze", "show", "approve", "reject", "rebuild", "assign", "plan", "routes", "pacing", "running", "launches", "consumption", "providers", "catalog", "check-agent", "grant-agent", "settle-agent", "dispatch", "prompt-context", "verify-access", "preflight", "default", "use", "escalate", "task-state"].includes(teamAction)) {
       options.teamAction = teamAction;
       if (teamAction === "consumption" && args[0] && !args[0].startsWith("-")) options.consumptionAction = args.shift();
       // G4 (T14): kairo team default approve; G5 (T15): kairo team use default|project (the target is checked by the command).
@@ -1114,7 +1116,7 @@ export function parseArgs(argv) {
     // Explicit inspection of the private provider session link (thread id) of pending exec outcomes; hidden otherwise.
     else if (arg === "--show-session" && command === "team" && options.teamAction === "verdict") options.showSession = true;
     else if (arg === "--retry" && command === "team" && ["record-outcome", "verdict"].includes(options.teamAction)) options.retry = true;
-    else if ((arg === "--status" || arg === "--reason" || arg === "--result") && command === "team" && (options.teamAction === "record-outcome" || (options.teamAction === "verdict" && arg === "--result"))) {
+    else if ((arg === "--status" || arg === "--reason" || arg === "--result") && command === "team" && (options.teamAction === "record-outcome" || (options.teamAction === "settle-agent" && arg !== "--result") || (options.teamAction === "verdict" && arg === "--result"))) {
       if (!args[index + 1] || args[index + 1].startsWith("--")) throw new Error(`Missing value for ${arg}.`);
       options[arg.slice(2)] = args[++index];
     }
@@ -1144,10 +1146,10 @@ export function parseArgs(argv) {
       if (!args[index + 1] || args[index + 1].startsWith("--")) throw new Error(`Missing value for ${arg}.`);
       options[arg === "--observed-model" ? "observedModel" : "dispatchedAlias"] = args[++index];
     }
-    else if (command === "team" && [undefined, "exec", "record-launch", "record-outcome", "task-state"].includes(options.teamAction) && (arg === "--task-id" || arg.startsWith("--task-id="))) {
+    else if (command === "team" && [undefined, "exec", "record-launch", "record-outcome", "task-state", "grant-agent"].includes(options.teamAction) && (arg === "--task-id" || arg.startsWith("--task-id="))) {
       options.taskId = arg === "--task-id" ? (args[index + 1] && !args[index + 1].startsWith("--") ? args[++index] : "") : arg.slice("--task-id=".length);
     }
-    else if (command === "team" && ["record-launch", "record-outcome", "verdict"].includes(options.teamAction) && (arg === "--execution-id" || arg.startsWith("--execution-id="))) {
+    else if (command === "team" && ["record-launch", "record-outcome", "verdict", "check-agent", "grant-agent", "settle-agent"].includes(options.teamAction) && (arg === "--execution-id" || arg.startsWith("--execution-id="))) {
       options.executionId = arg === "--execution-id" ? (args[index + 1] && !args[index + 1].startsWith("--") ? args[++index] : "") : arg.slice("--execution-id=".length);
     }
     else if (command === "team" && [undefined, "route"].includes(options.teamAction) && arg === "--local-only") options.localOnly = true;

@@ -1002,7 +1002,7 @@ test('a launch Kairo does not recognise is denied with the Kairo reason before a
   expect(result.deny).toBe('Blocked subagent_type general-purpose')
   expect(w.calls).toEqual([])
   expect(w.processes).toHaveLength(1)
-  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'general-purpose', '--cwd', '/tmp/project', '--json'] })
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'general-purpose', '--cwd', '/tmp/project', '--execution-id', expect.any(String), '--json'] })
 })
 
 test('enforcement also applies to launches marked no-redirect', async ($, on) => {
@@ -1050,7 +1050,7 @@ test('enforcement can be switched off', { options: { enforceAgents: false } }, a
   expect(result.deny).toBeUndefined()
   // L10: billing runs whatever enforceAgents says (the core resolves the definition or inherited model), so the check still runs once,
   // without --model; its name-only denial is not applied.
-  expect(w.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--json'] })])
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'check-agent')).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--execution-id', expect.any(String), '--json'] })])
 })
 
 // Billing (Model Intelligence slice 1, L8): the core's check-agent verdict also decides the billing of the model the launch would run.
@@ -1066,7 +1066,7 @@ test('billing: the explicit Agent model reaches check-agent and a billing_blocke
   expect(result.deny).toBe(billingDenial)
   expect(w.calls).toEqual([])
   expect(w.processes).toHaveLength(1)
-  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'fable', '--json'] })
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'fable', '--execution-id', expect.any(String), '--json'] })
 })
 
 // Slice 1 continuation, Unit B (L11): a launch that inherits runs the parent conversation model, which the core reads from the exact parent
@@ -1078,7 +1078,7 @@ test('billing (L11): the check-agent call names the Claude session, its transcri
   const result = await $.tool.call(agent())
   expect(result.deny).toBeUndefined()
   expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project',
-    '--session-id', 'sess-1', '--transcript-path', TRANSCRIPT, '--tool-use-id', expect.any(String), '--json'] })
+    '--session-id', 'sess-1', '--transcript-path', TRANSCRIPT, '--tool-use-id', expect.any(String), '--execution-id', expect.any(String), '--json'] })
   // L13 item 1: hookWorld's default route answers ROUTED claude with targetModel sonnet, so the routed-model rewrite sets model "sonnet".
   expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
 })
@@ -1087,7 +1087,7 @@ test('billing (L11): without a session transcript no parent flags are passed; th
   const w = hookWorld(on, { 'check-agent': () => ok({ allowed: true }) }, {}, { id: 'sess-1' })
   await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
   await $.tool.call(agent())
-  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--json'] })
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--execution-id', expect.any(String), '--json'] })
 })
 
 // L12 changed this expectation: an older core that rejected the parent flags used to be asked once more without them (and then allowed the
@@ -1102,7 +1102,7 @@ test('billing (L12): an older core that rejects the parent flags denies the laun
   expect(result.deny).toContain('update the Kairo core')
   const checks = w.processes.filter(p => (p.argv as string[])[2] === 'check-agent').map(p => p.argv)
   expect(checks).toEqual([
-    ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'sonnet', '--session-id', 'sess-1', '--transcript-path', TRANSCRIPT, '--tool-use-id', expect.any(String), '--json'],
+    ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'sonnet', '--session-id', 'sess-1', '--transcript-path', TRANSCRIPT, '--tool-use-id', expect.any(String), '--execution-id', expect.any(String), '--json'],
   ])
   expect(w.calls).toEqual([])
 })
@@ -1121,7 +1121,7 @@ test('billing: an allowed explicit model is checked with --model and launched as
   await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
   const result = await $.tool.call({ ...agent(), model: 'sonnet' })
   expect(result.deny).toBeUndefined()
-  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'sonnet', '--json'] })
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', 'team-builder', '--cwd', '/tmp/project', '--model', 'sonnet', '--execution-id', expect.any(String), '--json'] })
   expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
 })
 
@@ -1173,7 +1173,7 @@ test('gentle-ai actors are never name-checked: only their billing is checked, an
   const result = await $.tool.call({ ...agent(), subagent_type: 'review-risk' })
   expect(result.deny).toBeUndefined()
   // L10: the billing verdict is the one process; no route read, no ledger row.
-  expect(w.processes).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'review-risk', '--json'] })])
+  expect(w.processes).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'review-risk', '--execution-id', expect.any(String), '--json'] })])
 })
 
 // L10, second correction batch: billing runs for every Agent launch, whatever enforceAgents says and whatever the agent is.
@@ -1182,7 +1182,7 @@ test('billing: a gentle-ai actor with a blocked model is denied, with no route r
   const result = await $.tool.call({ ...agent(), subagent_type: 'jd-judge-a', model: 'fable' })
   expect(result.deny).toBe(billingDenial)
   expect(w.calls).toEqual([])
-  expect(w.processes).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'jd-judge-a', '--model', 'fable', '--json'] })])
+  expect(w.processes).toEqual([expect.objectContaining({ argv: ['kairo', 'team', 'check-agent', '--agent', 'jd-judge-a', '--model', 'fable', '--execution-id', expect.any(String), '--json'] })])
 })
 
 test('billing: a gentle-ai actor with an explicit model is denied when the check gives no usable answer', async ($, on) => {
@@ -1221,7 +1221,7 @@ test('billing: with enforcement off, a launch without subagent_type and a blocke
   const result = await $.tool.call({ tool: 'Agent', description: 'w', prompt: 'p', model: 'fable' } as never)
   expect(result.deny).toBe(billingDenial)
   expect(w.calls).toEqual([])
-  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', '', '--model', 'fable', '--json'] })
+  expect(w.processes[0]).toMatchObject({ argv: ['kairo', 'team', 'check-agent', '--agent', '', '--model', 'fable', '--execution-id', expect.any(String), '--json'] })
 })
 
 test('billing: a definition whose model field continues on the next line counts as naming a model when the check gives no usable answer', async ($, on) => {
@@ -2809,7 +2809,7 @@ for (const name of gentleNames) test(`C3 ${name}: input untouched, one name-clai
   expect(result.deny).toBeUndefined()
   expect(w.calls).toEqual([input])
   // L10: the billing verdict is the only process a gentle launch runs: no route read, no ledger row.
-  expect(w.processes).toEqual([['kairo', 'team', 'check-agent', '--agent', name, '--cwd', '/tmp/project', '--json']])
+  expect(w.processes).toEqual([['kairo', 'team', 'check-agent', '--agent', name, '--cwd', '/tmp/project', '--execution-id', expect.any(String), '--json']])
   expect(w.traces).toHaveLength(1)
   expect(w.traces[0]).toMatchObject({ source: 'hook', agent: name, taskId: 'task-1', nameClaim: true,
     routingDecision: { kind: 'caller_selected', code: 'GENTLE_NAME_CLAIM' }, effectiveLaunch: { agent: name, provider: 'claude', evidence: 'unknown' } })
@@ -3139,4 +3139,111 @@ for (const [state, text, reason] of [
   expect(result.deny).toContain('Kairo is unavailable')
   expect(w.messages.some(message => message.startsWith(`Kairo managed runtime ${state}: `) && message.includes(reason)
     && message.includes('does not fall back to a kairo on PATH'))).toBe(true)
+})
+
+// ---- Stage 02 Unit 6: a native launch carries a launch grant while the project's launch authority is active ----
+// check-agent receives the launch's execution id and answers `authority: { state: 'required' }` when the core's authority is active; the hook
+// then takes the grant (grant-agent) after every other deny check and immediately before the launch, and settles it (settle-agent) exactly
+// once when the launch stops: the foreground result, or SubagentStop for a background launch. The core is scripted here; the real commands are
+// pinned in test/stage02-u6-native-grants.test.js.
+type GrantAnswer = (argv: string[]) => unknown
+function grantWorld(on: On, { required = true, grant, result = { isError: false }, route = { decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' } }:
+  { required?: boolean, grant?: GrantAnswer, result?: Record<string, unknown>, route?: Record<string, unknown> } = {}) {
+  const processes: string[][] = [], calls: Array<Record<string, unknown>> = []
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (argv[2] === 'record-trace') return { value: ok('') }
+    if (isNegotiated(argv)) return { value: inactiveEnvelope(argv).value }
+    processes.push([...argv])
+    const id = argv[argv.indexOf('--execution-id') + 1]
+    if (argv[2] === 'check-agent') return { value: ok(required ? { allowed: true, authority: { state: 'required', executionId: id } } : { allowed: true }) }
+    if (argv[2] === 'grant-agent') return { value: (grant ?? (() => ok({ allowed: true, authority: { state: 'granted', grantId: 'g-1', executionId: id } })))(argv) as never }
+    if (argv[2] === 'settle-agent') return { value: ok({ settled: true }) }
+    if (argv[2] === 'detect-exhaustion') return { value: ok('null') }
+    if (['record-launch', 'record-outcome'].includes(argv[2])) return { value: ok('') }
+    if (argv[1] === 'context') return { value: ok('') }
+    return { value: ok(route) }
+  })
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result } })
+  return { processes, calls, of: (action: string) => processes.filter(argv => argv[2] === action) }
+}
+const idOf = (argv: string[]) => argv[argv.indexOf('--execution-id') + 1]
+
+test('U6: a native launch under an active authority takes its grant before the launch and settles it once when the foreground result returns', async ($, on) => {
+  const w = grantWorld(on)
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
+  const [check] = w.of('check-agent'), [grant] = w.of('grant-agent'), settles = w.of('settle-agent')
+  expect(grant).toEqual(['kairo', 'team', 'grant-agent', '--agent', 'team-builder', '--adapter', 'claude', '--model', 'sonnet', '--execution-id', idOf(check), '--cwd', '/tmp/project', '--json'])
+  // The grant is taken after the route and before the ledger row of the launch.
+  expect(w.processes.findIndex(argv => argv[2] === 'grant-agent')).toBeGreaterThan(w.processes.findIndex(argv => argv[2] === 'route'))
+  expect(w.processes.findIndex(argv => argv[2] === 'grant-agent')).toBeLessThan(w.processes.findIndex(argv => argv[2] === 'record-launch'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(settles).toEqual([['kairo', 'team', 'settle-agent', '--execution-id', idOf(check), '--status', 'completed', '--cwd', '/tmp/project', '--json']])
+})
+
+test('U6: a background native launch settles its grant only when the subagent stops', async ($, on) => {
+  on('classic.SubagentStop', () => ({}))
+  const w = grantWorld(on, { result: { status: 'async_launched', agentId: 'bg-u6' } })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  expect((await $.tool.call({ ...agent(), run_in_background: true })).deny).toBeUndefined()
+  expect(w.of('grant-agent')).toHaveLength(1)
+  expect(w.of('settle-agent')).toEqual([])
+  await $.classic.SubagentStop({ stop_hook_active: false, agent_id: 'bg-u6', agent_transcript_path: '/tmp/bg-u6.jsonl', agent_type: 'team-builder' })
+  expect(w.of('settle-agent').map(argv => [idOf(argv), argv[argv.indexOf('--status') + 1]])).toEqual([[idOf(w.of('grant-agent')[0]), 'completed']])
+})
+
+test('U6: a grant the core refuses denies the launch with its reason; nothing is launched, recorded or settled', async ($, on) => {
+  const reason = 'Launch refused (launch authority: quota_unknown): no trusted quota observation. Nothing was launched.'
+  const w = grantWorld(on, { grant: () => ok({ allowed: false, code: 'launch_authority_refused', reason }) })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toBe(reason)
+  expect(w.calls).toEqual([])
+  expect(w.of('record-launch')).toEqual([])
+  expect(w.of('settle-agent')).toEqual([])
+})
+
+for (const [label, answer] of [['times out', { exitCode: null, stdout: '', stderr: '', timedOut: true }], ['exits non-zero', { exitCode: 1, stdout: '', stderr: 'boom', timedOut: false }],
+  ['answers no valid verdict', ok('not json')]] as const) test(`U6: a grant-agent that ${label} denies the launch (an active authority never fails open)`, async ($, on) => {
+  const w = grantWorld(on, { grant: () => answer })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call(agent())
+  expect(result.deny).toContain('Kairo launch authority is active for this project and kairo team grant-agent')
+  expect(result.deny).toContain('nothing was launched')
+  expect(w.calls).toEqual([])
+})
+
+test('U6: a provider bridge route needs no native grant (its kairo team exec takes its own) and is never settled here', async ($, on) => {
+  const w = grantWorld(on, { route: { decision: 'ROUTED', provider: 'codex', targetModel: 'gpt-a' }, grant: () => ok({ allowed: true, authority: { state: 'not_required', reason: 'provider_bridge' } }) })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  expect((await $.tool.call(agent())).deny).toBeUndefined()
+  expect(w.calls).toEqual([expect.objectContaining({ subagent_type: 'kairo-codex' })])
+  expect(w.of('grant-agent')).toEqual([expect.arrayContaining(['--agent', 'kairo-codex', '--adapter', 'codex', '--model', 'gpt-a'])])
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(w.of('settle-agent')).toEqual([])
+})
+
+test('U6: the unrouted gentle-ai pass-through cannot carry a grant and is denied while the authority is active', async ($, on) => {
+  const w = grantWorld(on)
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  const result = await $.tool.call({ ...agent(), subagent_type: 'review-risk' })
+  expect(result.deny).toContain('Kairo launch authority is active for this project and the unchanged gentle-ai pass-through of review-risk')
+  expect(w.calls).toEqual([])
+  expect(w.of('grant-agent')).toEqual([])
+})
+
+test('U6 previous behavior: without the authority answer no grant is taken or settled and the launch is unchanged', async ($, on) => {
+  const w = grantWorld(on, { required: false })
+  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
+  expect((await $.tool.call(agent())).deny).toBeUndefined()
+  expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect([...w.of('grant-agent'), ...w.of('settle-agent')]).toEqual([])
 })

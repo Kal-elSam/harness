@@ -567,13 +567,16 @@ type Unavailable = { cause: 'timeout' | 'missing' | 'incompatible' | 'nonzero' |
  * reads from the exact parent message) and applies the central billing policy; the hook only relays the answer. `billing` is the billing
  * refusal alone, so a caller that does not enforce agent names still honors it. `unavailable` says why no usable answer came back; the
  * caller denies the launch then (L12: no fail-open, no retry that drops a flag, no silent fallback).
+ * The launch's execution id lets the core answer `authorityRequired` (Stage 02 Unit 6): the project's launch authority is active and this
+ * native launch carries a grant, taken at the launch boundary (kairo team grant-agent) and settled when it stops (kairo team settle-agent).
  */
-async function agentLaunchVerdict($: EngineInterface, agent: string | undefined, cwd: string | undefined, model: string | undefined, parent: ParentCall = {}): Promise<{ denial?: string, billing?: string, unavailable?: Unavailable }> {
+async function agentLaunchVerdict($: EngineInterface, agent: string | undefined, cwd: string | undefined, model: string | undefined, parent: ParentCall = {}, executionId?: string): Promise<{ denial?: string, billing?: string, unavailable?: Unavailable, authorityRequired?: boolean }> {
   const parentArgs = parent.sessionId && parent.transcriptPath && parent.toolUseId
     ? ['--session-id', parent.sessionId, '--transcript-path', parent.transcriptPath, '--tool-use-id', parent.toolUseId] : []
   let ran: { exitCode?: number | null, stdout: string, stderr?: string, timedOut?: boolean }
   try {
-    ran = await bounded(() => runKairo($, ['team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), ...(model ? ['--model', model] : []), ...parentArgs, '--json'], { timeoutMs: 2000 }))
+    ran = await bounded(() => runKairo($, ['team', 'check-agent', '--agent', agent ?? '', ...(cwd ? ['--cwd', cwd] : []), ...(model ? ['--model', model] : []), ...parentArgs,
+      ...(executionId ? ['--execution-id', executionId] : []), '--json'], { timeoutMs: 2000 }))
   } catch (error) {
     const text = String((error as { message?: unknown })?.message ?? error)
     if ((error as { code?: unknown })?.code === 'ENOENT' || /ENOENT|not found/i.test(text)) return { unavailable: { cause: 'missing', detail: oneLineReason(text) } }
@@ -591,7 +594,8 @@ async function agentLaunchVerdict($: EngineInterface, agent: string | undefined,
   if (!verdict || typeof verdict !== 'object' || Array.isArray(verdict) || typeof verdict.allowed !== 'boolean') return { unavailable: { cause: 'invalid' } }
   const billing = verdict.code === 'billing_blocked' && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason
     : verdict.billing?.code === 'billing_blocked' && typeof verdict.billing.message === 'string' && verdict.billing.message ? verdict.billing.message : undefined
-  return { denial: verdict.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined, billing }
+  const authorityRequired = verdict.allowed === true && verdict.authority?.state === 'required' && typeof executionId === 'string' && verdict.authority.executionId === executionId
+  return { denial: verdict.allowed === false && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : undefined, billing, ...(authorityRequired ? { authorityRequired } : {}) }
 }
 
 /** The deny text of an availability block: its cause and the fix, worded apart from a billing block ("Kairo billing denied ..."). */
@@ -1188,7 +1192,7 @@ export const register: Register = (on, options = {}) => {
     // model is denied, never replaced by another one; a launch that names a model is not started while the verdict is unusable.
     const explicitModel = typeof e.model === 'string' && e.model ? e.model : undefined
     // An inherited launch runs the parent conversation model: the core reads it from the exact parent message of this call (L11).
-    const verdict = await agentLaunchVerdict($, e.subagent_type, cwd, explicitModel, await parentCall($, e))
+    const verdict = await agentLaunchVerdict($, e.subagent_type, cwd, explicitModel, await parentCall($, e), launchTraceId)
     // The agent's own definition as the host loads it (the project's agents before the user's): the model it names, for launch labels.
     if (e.subagent_type) {
       ownModels.delete(e.subagent_type)
@@ -1217,6 +1221,8 @@ export const register: Register = (on, options = {}) => {
     // With a directive the core already applied P3 to P12g (never a redirect); the launch is still the unchanged input. Only billing
     // (above) applies to it; name enforcement does not.
     if (gentleName) {
+      // Stage 02 Unit 6: the unrouted pass-through has no route that fixes the model it runs, so it cannot carry a launch grant.
+      if (verdict.authorityRequired) return billingDeny(`Kairo launch authority is active for this project and the unchanged gentle-ai pass-through of ${e.subagent_type} is not routed, so it cannot carry a launch grant; nothing was launched.`)
       trace(() => ({ source: 'hook', agent: e.subagent_type, taskId: taskMarker(e.prompt), nameClaim: true,
         routingDecision: { kind: 'caller_selected', code: proto?.kind === 'directive' ? proto.directive.reasonCode : 'GENTLE_NAME_CLAIM',
           reason: proto?.kind === 'directive' ? `directive ${proto.directive.row}: launched unchanged, no credit` : 'unauthenticated gentle-ai name claim; launched unchanged, not routed, no credit' },
@@ -1442,6 +1448,42 @@ export const register: Register = (on, options = {}) => {
     }
     const decisionDeny = await decisionDenial($, e.prompt, cwd)
     if (decisionDeny) return { deny: decisionDeny }
+    // Stage 02 Unit 6: launch authority on the native path. When the verdict said this project's authority is active, the launch takes its
+    // grant here (kairo team grant-agent): once the route fixed the agent, provider and model that will run, after every other deny check and
+    // immediately before the launch. A provider bridge needs none (its kairo team exec takes its own). The grant is settled exactly once
+    // when the launch stops (traceOutcome: the foreground result, or SubagentStop for a background launch). No usable answer denies.
+    const grantedIds = new Set<string>()
+    const grantLaunch = async (launched: typeof e, selected: Route | undefined, executionId: string): Promise<string | undefined> => {
+      const name = launched.subagent_type ?? ''
+      const provider = selected?.provider ?? agentProvider(name)
+      const model = selected?.targetModel ?? ((typeof launched.model === 'string' && launched.model) || ownModels.get(name) || '')
+      let answer: any
+      try {
+        const ran = await bounded(() => runKairo($, ['team', 'grant-agent', '--agent', name, '--adapter', provider, '--model', model, ...taskArgs, '--execution-id', executionId, ...location, '--json'], { timeoutMs: 2000 }))
+        if (ran.timedOut) throw new Error('did not answer within 2 seconds')
+        if (ran.exitCode !== 0) throw new Error(`exited with code ${ran.exitCode}`)
+        answer = JSON.parse(ran.stdout)
+      } catch (error) {
+        return `Kairo launch authority is active for this project and kairo team grant-agent ${oneLineReason(error instanceof Error ? error.message : String(error))}, so this launch carries no grant; nothing was launched.`
+      }
+      if (answer?.allowed === true && answer.authority?.state === 'granted' && answer.authority.executionId === executionId) { grantedIds.add(executionId); return undefined }
+      if (answer?.allowed === true && answer.authority?.state === 'not_required') return undefined
+      return answer?.allowed === false && typeof answer.reason === 'string' && answer.reason ? answer.reason
+        : 'Kairo launch authority is active for this project and kairo team grant-agent gave no valid answer, so this launch carries no grant; nothing was launched.'
+    }
+    const settleLaunch = async (executionId: string, outcome: string) => {
+      grantedIds.delete(executionId)
+      const status = outcome === 'exhausted' ? 'exhausted' : outcome === 'completed' || outcome === 'stopped' ? 'completed' : 'failed'
+      // A settlement that fails leaves the grant consumed until the core reconciles it; it never changes the launch result.
+      try { await bounded(() => runKairo($, ['team', 'settle-agent', '--execution-id', executionId, '--status', status, ...location, '--json'], { timeoutMs: 2000 })) } catch { /* reconciled later */ }
+    }
+    if (verdict.authorityRequired) {
+      const refused = await grantLaunch(input, route, launchTraceId)
+      if (refused) {
+        trace(() => ({ source: 'hook', agent: e.subagent_type, taskId, routingDecision: { kind: 'denied', code: 'LAUNCH_AUTHORITY_REFUSED', reason: refused }, effectiveLaunch: { evidence: 'unknown' } }))
+        return { deny: refused }
+      }
+    }
     // Only a launch that passed every deny check is a delegation worth a checkpoint.
     checkpoint($, checkpointGate, 'delegate', cwd)
     const launchVisible = async (selected: Route | undefined, launched: typeof e, launchTraceId: string) => {
@@ -1526,6 +1568,7 @@ export const register: Register = (on, options = {}) => {
       if (tracedOutcomes.has(id)) return
       tracedOutcomes.add(id)
       trace(() => ({ ...(launchPayloads.get(id) ?? { executionId: id, taskId, agent: e.subagent_type }), source: 'outcome', outcome }))
+      if (grantedIds.has(id)) await settleLaunch(id, outcome)
       if (account) await account()
     }
     const foregroundOutcome = (result: unknown) => {
@@ -1648,6 +1691,14 @@ export const register: Register = (on, options = {}) => {
       return original
     }
     const retry = directiveRetry ?? routedInput(replacement, resumedTraceId, retryPrompt)
+    // The replacement is a new launch: under an active launch authority it takes its own grant first.
+    if (verdict.authorityRequired) {
+      const refused = await grantLaunch(retry, replacement, resumedTraceId)
+      if (refused) {
+        toast(`${stopped.provider} ${verb}; handover refused by the launch authority (${oneLineReason(refused)}); keeping original result`)
+        return original
+      }
+    }
     traceLaunch(resumedTraceId, { ...rawRoute, ...route, why: 'provider handover' }, replacement, retry, undefined, launchTraceId)
     recordLaunch(replacement, retry.subagent_type, resumedTraceId, aliasOf(replacement, retry))
     let resumed: Awaited<ReturnType<typeof launchVisible>>

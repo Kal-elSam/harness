@@ -12,7 +12,7 @@ import { realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
-import { extractTaskMarker } from './task-identity.js';
+import { extractTaskMarker, validExecutionId } from './task-identity.js';
 import { readAdmissionContractWithActivation, admissionContractPath, ADMISSION_CONTRACT_SCHEMA } from './admission-contract.js';
 import { AuthorityError, accountLedgerPath, consumeGrant, issueGrant, readAuthorityState, reconcile, revokeGrant, settleGrant } from './launch-authority.js';
 import { launchLedgerPath } from './launch-ledger.js';
@@ -331,6 +331,33 @@ export async function authorizeRunLaunch({ homeDir, admitted, runId, role, task,
 export function runSettleOutcome(run) {
   const exitCode = Number.isInteger(run?.exitCode) ? { exitCode: run.exitCode } : {};
   return run?.state === 'completed' ? { status: 'completed', ...exitCode } : { status: 'failed', reason: `run ${run?.state ?? 'unknown'}`, ...exitCode };
+}
+
+/**
+ * The grant of one NATIVE host agent launch whose host hook can carry it from issue to settlement (Claude Code's Agent tool through the
+ * kairo-router hook: the hook names the launch's execution id, takes the grant immediately before the launch and settles it when the
+ * subagent stops). The launch must be governable: a role (an agent without one inherits the session model and skips the route), a known
+ * model, and a core decision that admits exactly this pair (a fresh decideLaunchGate; a redirect elsewhere refuses: a native launch cannot
+ * change what it runs after this point). An execution id that already carries a grant is refused before anything is written, so a grant is
+ * consumed exactly once. Returns authorizeLaunch's answer; throws LAUNCH_AUTHORITY_REFUSED with the reason when the launch must not run.
+ */
+export async function authorizeNativeLaunch({ homeDir, projectRoot, host, agent, role, provider, model, taskId, executionId, now, ledgerDeps, deps = {} }) {
+  const refused = (code, message) => { throw authorityRefusal(code, message); };
+  // Nothing to carry while the authority is not activated for the project: no decision is asked and nothing is read or written.
+  if (!await readLaunchAuthorityActive(homeDir, projectRoot)) return { kind: 'not_required', reason: 'authority_not_activated' };
+  if (!validExecutionId(executionId)) refused('execution_id_invalid', 'The native launch has no valid execution id.');
+  if (!role) refused('launch_not_governable', `A native ${host} agent without a role inherits the session model and skips the route; launch a role agent.`);
+  if (typeof provider !== 'string' || !provider || typeof model !== 'string' || !model) refused('launch_not_governable', `The provider and model this native ${host} launch runs are not known before the launch.`);
+  let inUse;
+  try { inUse = (await readAuthorityState({ homeDir, now })).grants.some(grant => grant.executionId === executionId); }
+  catch (error) { refused('unavailable', error?.message ?? error); }
+  if (inUse) refused('execution_id_in_use', 'The execution id already carries a launch grant.');
+  const decided = await decideLaunchGate({ role, provider, model, taskId, homeDir, projectRoot, deps });
+  if (decided.kind === 'refuse') refused('launch_not_admitted', decided.reason);
+  if (decided.kind === 'proceed' && decided.target && (decided.target.provider !== provider || decided.target.model !== model)) {
+    refused('launch_not_admitted', `The core decided ${decided.target.provider}/${decided.target.model} for this launch, not the ${provider}/${model} the native agent would run.`);
+  }
+  return authorizeLaunch({ homeDir, projectRoot, decided, role, agent, provider, model, taskId, executionId, permissions: [`${host}-native`], now, ledgerDeps });
 }
 
 /** The project root a host hook runs in, synchronously, or null when the directory is not inside a Git repository. */
