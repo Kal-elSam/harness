@@ -4,7 +4,7 @@
 // writes nothing and never reads providerEvidence. A missing row never proves
 // that an execution did not happen.
 import { readFile } from 'node:fs/promises';
-import { launchLedgerPath, isOperationalLedgerRow } from './launch-ledger.js';
+import { launchLedgerPath, isOperationalLedgerRow, authorFacts } from './launch-ledger.js';
 import { routingTracePath, isOperationalTraceRow } from './routing-trace.js';
 import { readCanonicalTaskRecord } from '../architect/architect-store.js';
 import { assertTaskId } from '../architect/architect-types.js';
@@ -98,9 +98,11 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
 
   const observed = new Set(trace.rows.filter(row => row.source === 'observation' && str(row.executionId)).map(row => row.executionId));
   const launches = [
-    ...ledger.rows.filter(row => row.source === 'launch').map(row => ({ row, source: 'ledger', provider: str(row.adapterId), operational: isOperationalLedgerRow(row) })),
+    ...ledger.rows.filter(row => row.source === 'launch').map(row => ({ row, source: 'ledger', provider: str(row.adapterId), operational: isOperationalLedgerRow(row), facts: authorFacts(row, ledger.rows) })),
     ...trace.rows.filter(row => TRACE_LAUNCH_SOURCES.has(row.source) && row.routingDecision?.kind !== 'denied')
-      .map(row => ({ row, source: 'trace', provider: str(row.effectiveLaunch?.provider), operational: isOperationalTraceRow(row) })),
+      .map(row => ({ row, source: 'trace', provider: str(row.effectiveLaunch?.provider), operational: isOperationalTraceRow(row),
+        // A trace row names the requested model of the launch only: it never carries a reported or served one.
+        facts: { requestedModelId: str(row.effectiveLaunch?.model), effort: null, reportedModelId: null, servedModelId: null, servedIdentity: 'unconfirmed' } })),
   ];
 
   const verdicts = writingVerdicts(launches.map(entry => entry.row), catalog, byAgent);
@@ -122,7 +124,7 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
   };
   const pairs = new Map(), unknown = new Map(), seen = new Set(), related = new Map(), unattributed = new Map();
   let anomaliesInInterval = 0, unlinkedInInterval = 0, anonymous = 0;
-  for (const { row, source, provider, operational } of launches) {
+  for (const { row, source, provider, operational, facts } of launches) {
     const executionId = str(row.executionId);
     const identity = executionId ?? `anon-${anonymous++}`;
     const at = Date.parse(row.at);
@@ -163,7 +165,12 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
     if (!writing) continue;
     if (!provider) { unknown.set(identity, true); continue; }
     const key = `${identity}\0${provider}`;
-    const entry = pairs.get(key) ?? { provider, executionId, source: [], level: 'DECLARED', at: row.at, observedEvidence: executionId ? observed.has(executionId) : false };
+    // 03A L3: provider, requested model, effort, reported and served model of the effective execution. The ledger row fills first; the trace row
+    // only completes what is missing. A served model needs a confirming source (servedIdentityOf), never the requested or reported id.
+    const entry = pairs.get(key) ?? { provider, executionId, source: [], level: 'DECLARED', at: row.at, observedEvidence: executionId ? observed.has(executionId) : false,
+      requestedModelId: null, effort: null, reportedModelId: null, servedModelId: null, servedIdentity: 'unconfirmed' };
+    for (const field of ['requestedModelId', 'effort', 'reportedModelId']) entry[field] ??= facts[field] ?? null;
+    if (facts.servedModelId && !entry.servedModelId) { entry.servedModelId = facts.servedModelId; entry.servedIdentity = 'confirmed'; }
     if (!entry.source.includes(source)) entry.source.push(source);
     if (Date.parse(row.at) < Date.parse(entry.at)) entry.at = row.at;
     pairs.set(key, entry);
@@ -181,4 +188,37 @@ export async function readTaskAuthorship(homeDir, projectRoot, taskId, deps = {}
     coverage, anomaliesInInterval, unlinkedInInterval, relatedAnomalies,
     unattributedWrites: [...unattributed.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
   };
+}
+
+/**
+ * 03A L3. Why the recorded authorship of a task cannot be taken as complete, in the vocabulary the task state and the launch decision
+ * already use. An empty list means every writer is identified inside a complete window. A task that is not linked has no authorship.
+ */
+export function authorshipGaps(authorship) {
+  if (!authorship || authorship.taskIdStatus !== 'linked') return ['task_not_linked'];
+  const gaps = [];
+  if (!authorship.writers?.length) gaps.push('no_writers');
+  if (authorship.unknownProviderWriters > 0) gaps.push('unknown_provider_writer');
+  if (authorship.coverage !== 'window') gaps.push(`coverage_${authorship.coverage}`);
+  if (authorship.relatedAnomalies?.length) gaps.push('related_anomaly');
+  return gaps;
+}
+
+/**
+ * 03A L3. The effective authors of a change: every writer with the identities of its execution, plus the providers of related writing
+ * anomalies (provider only). `complete` is false whenever authorshipGaps names a reason: an unknown or lost author is never "no author".
+ * @returns {{ authors: object[], complete: boolean, gaps: string[] }}
+ */
+export function effectiveAuthors(authorship) {
+  const gaps = authorshipGaps(authorship);
+  if (!authorship || authorship.taskIdStatus !== 'linked') return { authors: [], complete: false, gaps };
+  const authors = (authorship.writers ?? []).map(writer => ({ provider: writer.provider, requestedModelId: writer.requestedModelId ?? null, effort: writer.effort ?? null,
+    reportedModelId: writer.reportedModelId ?? null, servedModelId: writer.servedModelId ?? null, executionId: writer.executionId ?? null }));
+  for (const anomaly of authorship.relatedAnomalies ?? []) {
+    if (anomaly?.writing !== true) continue;
+    for (const provider of anomaly.providers ?? []) {
+      authors.push({ provider, requestedModelId: null, effort: null, reportedModelId: null, servedModelId: null, executionId: anomaly.executionId ?? null });
+    }
+  }
+  return { authors, complete: gaps.length === 0, gaps };
 }

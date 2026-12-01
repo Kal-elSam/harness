@@ -87,6 +87,22 @@ export function compareLaunchModel({ selectedProvider, selectedModel, launchedPr
   return { fallbackDetected: true, divergence: divergenceOf(selected, launched, clean(selectedProvider), clean(launchedProvider)) };
 }
 
+// 03A L3. Where an observed model id came from. Only a provider-side or bridge-side source confirms what was served; the requested
+// configuration echoed back (requested_echo, the only evidence Codex CLI exposes) and an unlabeled client report never do.
+export const CONFIRMING_SERVED_SOURCES = Object.freeze(['provider_output', 'bridge_receipt', 'claude_stream_multi_source']);
+export const OBSERVED_SOURCES = Object.freeze([...CONFIRMING_SERVED_SOURCES, 'requested_echo']);
+
+/**
+ * The served model of a ledger row. A ledger observedModelId is what the process reported (client-declared); it becomes a served
+ * identity only with a confirming observedSource. The requested model, the dispatched alias and a requested_echo never do.
+ * @returns {{ servedModelId: string|null, servedIdentity: 'confirmed'|'unconfirmed' }}
+ */
+export function servedIdentityOf(row) {
+  const observed = clean(row?.observedModelId);
+  if (observed && CONFIRMING_SERVED_SOURCES.includes(row?.observedSource)) return { servedModelId: observed, servedIdentity: 'confirmed' };
+  return { servedModelId: null, servedIdentity: 'unconfirmed' };
+}
+
 /** Ledger fields for one record; every launch is unverified until something observes it. */
 export function identityFields({ adapterId, modelId, dispatchedModelAlias, observedModels }) {
   const result = assessModelIdentity({ requestedProvider: adapterId, requestedModel: modelId, dispatchedAlias: dispatchedModelAlias, observedModels });

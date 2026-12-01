@@ -12,7 +12,7 @@ import { readProjectStrategy } from './project-strategy-store.js';
 import { isCapabilityAcknowledged, isSeatCapabilityVerified } from '../intelligence/role-aptitude-selection.js';
 import { createPersistentRoleAptitudeEvidenceStore } from '../intelligence/role-aptitude-evidence.js';
 import { readUsageSamples } from '../observability/usage-samples.js';
-import { hasIdentity, identityFields, identityLabel, inferProvider } from './model-identity.js';
+import { hasIdentity, identityFields, identityLabel, inferProvider, servedIdentityOf, OBSERVED_SOURCES } from './model-identity.js';
 import { SELECTION_MODES, REASSIGNMENT_CODES, sanitizeLaunchFacts } from './effective-launch.js';
 import { writeAtomicText } from '../runtime/write-atomic-json.js';
 import { classifyCursorPool } from '../observability/cursor-entitlement.js';
@@ -75,6 +75,8 @@ function identityColumns(record) {
   return { ...(record.requestedModelId ? { requestedModelId: record.requestedModelId } : {}),
     ...(record.dispatchedModelAlias ? { dispatchedModelAlias: record.dispatchedModelAlias } : {}),
     ...(record.observedModelId ? { observedModelId: record.observedModelId } : {}),
+    // 03A L3: where the observed id came from (fixed vocabulary). Without it, or as requested_echo, the id is reported, never served.
+    ...(record.observedModelId && OBSERVED_SOURCES.includes(record.observedSource) ? { observedSource: record.observedSource } : {}),
     identityStatus: record.identityStatus,
     // Only observed-model evidence names an observed provider; the requested or dispatched model never does.
     ...(record.observedModelId && inferProvider(record.observedModelId) ? { observedProvider: inferProvider(record.observedModelId) } : {}) };
@@ -104,6 +106,26 @@ function launchFacts(record) {
     ...(SELECTION_MODES.includes(record.selectionMode) ? { selectionMode: record.selectionMode } : {}),
     ...(typeof record.recommendedModelId === 'string' && record.recommendedModelId.trim() ? { recommendedModelId: record.recommendedModelId.trim().slice(0, 120) } : {}),
     ...(REASSIGNMENT_CODES.includes(record.reassignmentCode) ? { reassignmentCode: record.reassignmentCode } : {}) };
+}
+
+/**
+ * 03A L3. The authorship facts of one execution, read from its ledger launch row and the rows of the same execution: the provider
+ * that was attempted, the model that was requested, the effort, the model the process reported and the model served. The served
+ * model comes only from a confirming source (servedIdentityOf); a requested model is never recorded as served. The latest outcome
+ * of the same execution is the freshest observation. Pure: it reads the rows it is given.
+ */
+export function authorFacts(launchRow, rows = []) {
+  const same = (Array.isArray(rows) ? rows : []).filter(row => row?.source === 'outcome' && launchRow?.executionId && row.executionId === launchRow.executionId);
+  const observed = [launchRow, ...same].filter(row => typeof row?.observedModelId === 'string' && row.observedModelId.trim());
+  const latest = observed.at(-1) ?? null;
+  const confirmed = [...observed].reverse().find(row => servedIdentityOf(row).servedModelId) ?? null;
+  return {
+    provider: providerToken(launchRow?.adapterId),
+    requestedModelId: launchRow?.requestedModelId ?? launchRow?.modelId ?? null,
+    effort: typeof launchRow?.effort === 'string' ? launchRow.effort : null,
+    reportedModelId: latest?.observedModelId ?? null,
+    ...servedIdentityOf(confirmed),
+  };
 }
 
 /**
