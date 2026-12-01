@@ -103,6 +103,42 @@ export function servedIdentityOf(row) {
   return { servedModelId: null, servedIdentity: 'unconfirmed' };
 }
 
+/** 03A L3. The five identities of one launch, in the order a launch produces them. They are never merged. */
+export const LAUNCH_IDENTITY_KEYS = Object.freeze(['requested', 'authorized', 'dispatched', 'reported', 'served']);
+
+/**
+ * The five identities of one launch, each from its own source: requested (the model asked for after policy), authorized (the model the
+ * route allowed), dispatched (the model put on the command line), reported (what the process said about itself, client-declared) and served
+ * (what the provider served). An equal id in two states proves nothing about a third: served is confirmed only by a confirming source;
+ * a missing piece is null or empty, never taken from another state. Each of requested, authorized and dispatched is an id or `{ modelId }`.
+ * @returns {{ requested: object, authorized: object, dispatched: object, reported: object, served: object }}
+ */
+export function launchIdentities({ requested, authorized, dispatched, reported, served } = {}) {
+  const id = value => clean(value && typeof value === 'object' ? value.modelId : value);
+  const reportedIds = [...new Set((Array.isArray(reported) ? reported : []).map(clean).filter(Boolean))];
+  const servedModel = clean(served?.modelId);
+  const confirmed = servedModel !== null && CONFIRMING_SERVED_SOURCES.includes(served?.source);
+  return {
+    requested: { modelId: id(requested) },
+    authorized: { modelId: id(authorized) },
+    dispatched: { modelId: id(dispatched) },
+    reported: { modelIds: reportedIds, basis: 'client_reported' },
+    served: confirmed ? { modelId: servedModel, state: 'confirmed', source: served.source } : { modelId: null, state: 'unconfirmed', source: null },
+  };
+}
+
+/**
+ * The five identities of a kairo.effective-launch/v1 record. The record itself never names a served model, so the served identity comes
+ * from the ledger row of the same execution, through the same confirming-source rule as servedIdentityOf.
+ */
+export function identitiesFromEffectiveLaunch(record, ledgerRow) {
+  const { servedModelId } = servedIdentityOf(ledgerRow);
+  return launchIdentities({
+    requested: record?.requested?.modelId, authorized: record?.authorized?.modelId, dispatched: record?.dispatched?.modelId, reported: record?.reported?.ids,
+    served: { modelId: servedModelId, source: ledgerRow?.observedSource },
+  });
+}
+
 /** Ledger fields for one record; every launch is unverified until something observes it. */
 export function identityFields({ adapterId, modelId, dispatchedModelAlias, observedModels }) {
   const result = assessModelIdentity({ requestedProvider: adapterId, requestedModel: modelId, dispatchedAlias: dispatchedModelAlias, observedModels });
