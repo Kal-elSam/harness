@@ -1580,7 +1580,7 @@ function generationExcludedAny(policy) {
 export function roleGenerationExclusions({ role, models = [], inventory = models, registry = null, roleCapabilities = null, eligibility = {}, providerCapacity = {},
   ownedEvidenceStore = null, accountKey = "default", successorAccessible = null, teamProviders = TEAM_PROVIDERS, roleCatalog = null }) {
   return withRoleCatalog(roleCatalog, () => {
-    const empty = { excluded: new Set(), records: new Map() };
+    const empty = { excluded: new Set(), records: new Map(), kept: new Map() };
     const rows = [...new Map([...(inventory ?? []), ...(models ?? [])].filter(row => row?.adapterId && row?.modelId).map(row => [modelKey(row), row])).values()];
     if (!role || !rows.length) return empty;
     const capabilities = roleCapabilities?.[role] ?? currentRegistry()[role]?.capabilities ?? { required: [] };
@@ -1590,7 +1590,9 @@ export function roleGenerationExclusions({ role, models = [], inventory = models
     if (!policy?.exclusions) return empty;
     const excluded = generationExcludedFor(policy, role);
     const records = new Map(policy.exclusions.records.filter(record => record.roles.includes(role)).map(record => [`${record.adapterId}::${record.modelId}`, record]));
-    return { excluded: new Set(excluded), records };
+    // Stage 03A M1: the superseded rows kept for this role by the approved exception (justified_legacy), with their status and basis.
+    const kept = new Map((policy.exclusions.kept ?? []).filter(entry => entry.role === role).map(entry => [`${entry.adapterId}::${entry.modelId}`, entry]));
+    return { excluded: new Set(excluded), records, kept };
   });
 }
 

@@ -427,6 +427,9 @@ export function supersededRows(inventory, { successorAccessible = null } = {}) {
 export function generationExclusions({ superseded, classification = null, roles = [] }) {
   const byRole = new Map(roles.map(role => [role, new Set()]));
   const records = [];
+  // Stage 03A M1: the superseded rows ordinary selection KEEPS for a role (justified_legacy, the approved exception) are listed with their
+  // status and basis, so no superseded row stays in a role's candidates unexplained.
+  const kept = [];
   for (const [key, { row, supersession }] of superseded ?? []) {
     const statuses = {};
     const excludedRoles = [];
@@ -434,7 +437,12 @@ export function generationExclusions({ superseded, classification = null, roles 
     for (const role of roles) {
       const status = classification?.byRole?.get(role)?.get(key)?.status ?? GENERATION_STATUS.NONE;
       statuses[role] = status;
-      if (status === GENERATION_STATUS.JUSTIFIED) { justifiedFor.push(role); continue; }
+      if (status === GENERATION_STATUS.JUSTIFIED) {
+        justifiedFor.push(role);
+        const result = classification?.byRole?.get(role)?.get(key);
+        kept.push({ adapterId: row.adapterId, modelId: row.modelId, role, status, basis: result?.basis ?? null, successor: result?.successor?.modelId ?? null, supersession });
+        continue;
+      }
       byRole.get(role).add(key);
       excludedRoles.push(role);
     }
@@ -447,7 +455,7 @@ export function generationExclusions({ superseded, classification = null, roles 
       detail: `superseded by ${why}; excluded from ordinary selection unless justified_legacy holds for the role`,
       supersession, roles: excludedRoles, justifiedFor, statuses });
   }
-  return { byRole, records: records.sort((a, b) => byText(keyOf(a), keyOf(b))) };
+  return { byRole, records: records.sort((a, b) => byText(keyOf(a), keyOf(b))), kept: kept.sort((a, b) => byText(keyOf(a), keyOf(b)) || byText(a.role, b.role)) };
 }
 
 /**

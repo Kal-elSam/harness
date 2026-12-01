@@ -1636,7 +1636,12 @@ model qualifies for <role> with evidence of its own: <model> has none for <role>
 aptitude is never inherited.` When no current-generation candidate is eligible, the responsibility is
 blocked with its cause and reapproval is not requested, because no concrete change would resolve it
 (`substitutionRule: responsibility_blocked`, `reapprovalRequired: false`; `why` lists why every
-current candidate is ineligible). The user's manual pick, an explicitly assigned
+current candidate is ineligible). Superseded rows that stay in ordinary selection are the approved
+exception only (`justified_legacy`): the route lists them in `generationKept` (`provider`, `modelId`,
+`status`, `basis`, `successor`, `supersession`) and each admission candidate that is one carries
+`generation: {status, basis, successor}`, so no superseded candidate appears unexplained. The lineage
+and generation of a model come from its id (any family word, never a list of families), so the newer
+generation of a family nobody has named yet retires its predecessor the same way. The user's manual pick, an explicitly assigned
 (`override`) seat and an acknowledged locked seat are not ordinary selection and keep their model.
 
 **The approved model is kept while it stays admissible.** Admission always assesses the

@@ -229,7 +229,9 @@ export function stripDisplayVariant(rawDisplayName) {
 // (null) rather than inventing a lineage split.
 const EFFORT_SUFFIX_WORDS = new Set(["low", "medium", "high", "xhigh", "max", "none", "fast", "thinking"]);
 const LINEAGE_PARSERS = [
-  { pattern: /^claude-(opus|sonnet|fable|haiku)-(\d+(?:-\d{1,2})?)(?:-\d{8})?$/, resolve: (m) => resolveClaudeLineage(m[1], m[2]) },
+  // Stage 03A S27: the family is any lowercase word of the id, never a list written here: a family nobody has named yet resolves its lineage
+  // and generation from its own id, so its newer generation retires its older one like any other (owner decision of 2026-11-30, no models in code).
+  { pattern: /^claude-([a-z][a-z0-9]*)-(\d+(?:-\d{1,2})?)(?:-\d{8})?$/, resolve: (m) => resolveClaudeLineage(m[1], m[2]) },
   // A real, separate id ordering this session's own live integration
   // verification caught: Claude's documented catalog uses
   // "claude-{tier}-{version}" (claude-sonnet-5), but Cursor's own
@@ -243,7 +245,7 @@ const LINEAGE_PARSERS = [
   // as the same lineage's generations 4 and 5 — this is what actually
   // closes the original reported bug (an old Sonnet 4 still appearing
   // as an option once Sonnet 5 is real and accessible).
-  { pattern: /^claude-(\d+(?:\.\d+)?)-(opus|sonnet|fable|haiku)$/, resolve: (m) => resolveClaudeLineage(m[2], m[1]) },
+  { pattern: /^claude-(\d+(?:\.\d+)?)-([a-z][a-z0-9]*)$/, resolve: (m) => resolveClaudeLineage(m[2], m[1]) },
   { pattern: /^glm-(\d+(?:\.\d+)?)(-[a-z0-9]+)?$/, resolve: (m) => resolveTieredVersion("glm", m[1], m[2]) },
   { pattern: /^gpt-(\d+(?:\.\d+)?)(-[a-z]+)?$/, resolve: (m) => resolveTieredVersion("gpt", m[1], m[2]) }
 ];
@@ -258,6 +260,8 @@ function resolveTieredVersion(base, versionToken, suffix) {
 /** An unseparated multi-digit token can mean either a major or a fused major/minor. */
 function resolveClaudeLineage(family, versionToken) {
   if (/^\d{2,}$/.test(versionToken)) return null;
+  // An effort or mode word is a variant of a model, never the name of a family.
+  if (EFFORT_SUFFIX_WORDS.has(family)) return null;
   return { lineageKey: `claude-${family}`, generation: parseFloat(versionToken.replace("-", ".")) };
 }
 

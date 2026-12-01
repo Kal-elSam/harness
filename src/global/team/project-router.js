@@ -470,6 +470,7 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
   // Launch adapters consume the shared predicate's exclusions rather than
   // duplicating role lists or guessing frontier models from their names.
   if (trace.priceBandExclusions?.length) route = { ...route, priceBandExclusions: trace.priceBandExclusions };
+  if (trace.generationKept?.length) route = { ...route, generationKept: trace.generationKept };
   if (trace.rejections?.size) {
     const rejections = [...trace.rejections.values()];
     route = { ...route, rejections, why: `${route.why} Rejected alternatives: ${rejections.map(row => `${row.provider}/${row.model}: ${row.reason}${row.detail ? ` (${row.detail})` : ''}`).join('; ')}.` };
@@ -657,6 +658,11 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     return generation.records.get(key) ?? { detail: 'superseded; excluded from ordinary selection' };
   };
   const generationAllowed = candidate => !generationRecord(candidate);
+  // Stage 03A M1: the superseded rows this route kept in ordinary selection by the approved exception, with their status, basis and successor.
+  const keptKeys = new Set([...qualificationModels, ...(Array.isArray(pool) ? pool : []), approvedModel, fallback].filter(Boolean).map(candidate => `${candidate.adapterId}::${candidate.modelId}`));
+  const generationKept = [...(generation.kept ?? new Map()).entries()].filter(([key]) => keptKeys.has(key)).map(([, entry]) => ({ provider: entry.adapterId, modelId: entry.modelId,
+    status: entry.status, basis: entry.basis, successor: entry.successor, supersession: entry.supersession }));
+  if (generationKept.length) trace.generationKept = generationKept;
   const bandAllowed = candidate => bandAllowedBase(candidate) && !capped(candidate) && generationAllowed(candidate) && withinApproval(candidate) && !reviewRefusal(candidate);
   trace.priceBandExclusions = [...new Map(catalog.filter(candidate => !bandAllowedBase(candidate))
     .map(candidate => [modelKey(candidate), { provider: candidate.adapterId, modelId: candidate.modelId }])).values()];
@@ -1075,9 +1081,15 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       if (seen.has(modelKey(candidate))) continue;
       const { result } = assessCost(candidate);
       const reset = Date.parse(eligibility[candidate.adapterId]?.limit?.resetsAt);
+      const waitUntil = result.waitUntil ?? (Number.isFinite(reset) ? reset : null);
+      // Stage 03A M2: the router rejects this candidate as exhausted (its provider eligibility), whatever the availability check said: the
+      // reason states that rejection, never the "Admitted ..." text of an assessment it overrides.
+      const known = eligibility[candidate.adapterId]?.reason ?? null;
       assessments.push({ ...result, admitted: false, model: candidate,
-        reason: result.reason.includes('is unknown') ? 'Rejected: provider is known exhausted; no current reset is recorded.' : result.reason,
-        waitUntil: result.waitUntil ?? (Number.isFinite(reset) ? reset : null) });
+        reason: result.reason.includes('is unknown') ? 'Rejected: provider is known exhausted; no current reset is recorded.'
+          : result.admitted ? `Rejected: provider is known exhausted${known ? ` (${known})` : ''}; the availability check alone would have admitted it${Number.isFinite(waitUntil) ? `; wait until ${new Date(waitUntil).toISOString()}` : ''}.`
+            : result.reason,
+        waitUntil });
       seen.add(modelKey(candidate));
     }
     const admitted = assessments.filter(row => row.admitted);
@@ -1096,7 +1108,11 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     const order = new Map(assessments.map((row, index) => [row, alternatives.findIndex(candidate => modelKey(candidate) === modelKey(row.model)) >= 0
       ? alternatives.findIndex(candidate => modelKey(candidate) === modelKey(row.model)) : alternatives.length + index]));
     assessments.sort((a, b) => order.get(a) - order.get(b));
-    const details = assessments.map(({ model: candidate, ...row }) => ({ ...row, modelId: candidate.modelId }));
+    // Stage 03A M1: a superseded candidate that ordinary selection kept (justified_legacy) says so on its own admission row.
+    const details = assessments.map(({ model: candidate, ...row }) => {
+      const kept = generation.kept?.get(`${candidate.adapterId}::${candidate.modelId}`);
+      return { ...row, modelId: candidate.modelId, ...(kept ? { generation: { status: kept.status, basis: kept.basis, successor: kept.successor } } : {}) };
+    });
     const reasons = details.map(row => `${row.provider}/${row.modelId}: ${row.reason}`).join(' ');
     trace.admission = { decision: !bestNow ? 'wait' : 'admitted', candidates: details,
       waitUntil: wait?.waitUntil ?? null,
