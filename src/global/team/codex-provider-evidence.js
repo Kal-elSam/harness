@@ -420,6 +420,27 @@ export async function classifyCodexExecution({ preflight, requestedModel, execut
   return frozenEvidence({ state: untrusted ? 'untrusted' : 'none-detected', reasons, requestedModelId: requestedModel, threadId, executionId, rolloutLinked });
 }
 
+/**
+ * 03A L3. How one Codex pass is read, as four facts that are never merged: provenance (was the execution linked to its own rollout),
+ * observed behavior (what the run did), identity (which model is claimed to have served it) and the aptitude attributable to the model.
+ * Codex CLI 0.172.0 exposes no served-model field: the rollout only echoes the configured model, so the identity basis is at most
+ * `requested_echo`, a served model is never named and the aptitude is never attributable to the model. A forged servedModelId or
+ * modelVerified on the evidence changes nothing; providerVerified stays false while provider credit is disabled. Pure; grants nothing.
+ * @param {object|null} evidence a classifyCodexExecution result
+ * @param {{ behavior?: 'passed'|'failed' }} [observed]
+ */
+export function describeCodexPass(evidence, { behavior } = {}) {
+  const row = evidence && typeof evidence === 'object' ? evidence : null;
+  const state = !row ? 'unlinked' : row.status === 'untrusted' ? 'untrusted' : row.rolloutLinked === true ? 'rollout_linked' : 'unlinked';
+  const echoed = state === 'rollout_linked' && typeof row.requestedModelId === 'string' && row.requestedModelId.length > 0;
+  return {
+    provenance: { state, providerVerified: false },
+    observedBehavior: behavior === 'passed' || behavior === 'failed' ? behavior : 'not_observed',
+    identity: { basis: echoed ? 'requested_echo' : 'none', servedModelId: null, confirmed: false },
+    aptitude: { attributableToModel: false, reason: 'identity_unconfirmed' },
+  };
+}
+
 /** Everything a verified launch needs, computed once per execution call. Never throws; `failure` is 'env' or 'executable' when no trusted launch can be built. */
 export async function prepareVerifiedCodexLaunch({ args, cwd, model, sourceEnv = process.env, codexHome: resolvedHome }, deps = {}) {
   let codexHome = null, env = Object.create(null), executable = null, preflight, failure;

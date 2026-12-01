@@ -9,6 +9,7 @@ import { dirname } from "node:path";
 import { harnessHomePaths, resolveHomeDir } from "../paths.js";
 import { writeAtomicJson } from "../runtime/write-atomic-json.js";
 import { sessionLinkProblem } from "../runtime/provider-session.js";
+import { implicitRoleRisks } from "./role-registry.js";
 
 /**
  * @typedef {"pending"|"pass"|"fail"|"error"} RoleAptitudeVerdict
@@ -209,6 +210,35 @@ export function identityPermitsApproval(identity) {
  */
 export function identityAdmitsOperationalProof(identity) {
   return Boolean(identity) && identityPermitsApproval(identity);
+}
+
+/** The conditions of the exceptional policy for the independent review of candidate code. The caller states them; the policy can only deny. */
+export const REVIEW_EXCEPTION_CONDITIONS = Object.freeze(["verifiedProvider", "knownAuthorship", "independentContext", "readOnlyPermissions", "exactCommit", "reproducibleFindings"]);
+const POLICY_RISKS = ["low", "medium", "high"];
+const POLICY_EFFECTS = ["read_only", "writes"];
+
+/**
+ * 03A L3. What a pass is worth, by responsibility, risk and effects. A confirmed served identity is admitted as aptitude evidence for any
+ * responsibility. A pass whose identity is not confirmed (Codex: requested_echo at most) never qualifies a model and is admitted only as
+ * read-only evidence of an independent code review of the candidate, with a linked provenance, a risk below high and every condition of
+ * REVIEW_EXCEPTION_CONDITIONS. Operational accreditation, effects beyond read-only, high risk (including the implicit risk of a role, which
+ * the caller cannot lower) and any unknown responsibility, risk or effect need the confirmed identity. Pure; it only denies.
+ * @returns {{ admitted: boolean, use: "aptitude"|"review_evidence"|"none", qualifiesModel: boolean, requiredIdentity: string, reasons: string[] }}
+ */
+export function evidencePolicy({ role, responsibility, risk, effects, identity, provenance, conditions } = {}) {
+  if (identityAdmitsOperationalProof(identity) && identity.identityConfidence === "confirmed") {
+    return { admitted: true, use: "aptitude", qualifiesModel: true, requiredIdentity: "confirmed", reasons: [] };
+  }
+  const reasons = [];
+  if (responsibility === "operational_accreditation") reasons.push("confirmed_identity_required");
+  else if (responsibility !== "independent_code_review") reasons.push("responsibility_not_covered");
+  if (!POLICY_RISKS.includes(risk)) reasons.push("risk_unknown");
+  else if (risk === "high" || implicitRoleRisks(role).length > 0) reasons.push("risk_requires_confirmed_identity");
+  if (effects !== "read_only") reasons.push(POLICY_EFFECTS.includes(effects) ? "effects_not_read_only" : "effects_unknown");
+  if (provenance !== "rollout_linked") reasons.push("provenance_not_linked");
+  for (const name of REVIEW_EXCEPTION_CONDITIONS) if (conditions?.[name] !== true) reasons.push(`condition_not_met:${name}`);
+  if (reasons.length) return { admitted: false, use: "none", qualifiesModel: false, requiredIdentity: "confirmed", reasons };
+  return { admitted: true, use: "review_evidence", qualifiesModel: false, requiredIdentity: "unconfirmed_allowed_for_review", reasons: [] };
 }
 
 /** Throws unless `identity` is a complete, self-consistent identity object (no coercion, no repair). */
