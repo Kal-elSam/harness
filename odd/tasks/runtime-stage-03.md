@@ -1,7 +1,7 @@
 # Stage 03 — 03.0 preparation and 03A governance and fundamental intelligence
 
 Objective: 03.0 prepared stage 03 without new inference (backup, A1 viability, Codex identity, baseline, aptitude-plan dry run, decisions import status, F1, requirements index); 03A (owner plan of 2026-12-01, at most three development launches) delivers launch 1 "Entorno A1" (host isolation, no real writes, isolated activation of admission and authority, offline aptitude-plan, aptitude-run help, evidence of the six A1 points, the 03.0 suite results and the bounded() inventory), then launch 2 (shared authority and substitution) and launch 3 (authorship, independence, evidence and identity). Checkpoint of 03A and stop; 03B is not authorized.
-Branch: integration/runtime-stage-03 from 8150cbfd9 (integration/runtime-stage-02 tip); 03A launch 1 starts at 17f8d0e6c. Delivery: ask-on-risk, local work-unit commits (one per high-risk unit), no push. Test runner: `node --import ./test/helpers/test-isolation-preload.mjs --test FILE` per file, `npm test` for the full suite (run by the orchestrator after each launch).
+Branch: integration/runtime-stage-03 from 8150cbfd9 (integration/runtime-stage-02 tip); 03A launch 1 starts at 17f8d0e6c; 03A launch 2 (delivered by the retry, ledger launch 3 of 4) starts at 9656c3683. Delivery: ask-on-risk, local work-unit commits (one per high-risk unit), no push. Test runner: `node --import ./test/helpers/test-isolation-preload.mjs --test FILE` per file, `npm test` for the full suite (run by the orchestrator after each launch).
 
 ## Owner decisions
 
@@ -200,13 +200,13 @@ Sources: the stage 03 plan (Claude session bc19181f, transcript line index 2150,
 | PL-10 | Plan §3 "Identidad servida Claude" | Accredit the client-reported Claude identity with a real probe | 03A model; real run 04 (mapped) | open |
 | PL-11 | Plan §3 "Identidad servida Codex" | Implement or define alternative evidence for the Codex served identity | 03A (D3) | open (T2 evidence) |
 | PL-12 | Plan §3 "Probes por rol" | Implement only the probes the evidence policy requires | 03B | open |
-| PL-13 | Plan §3 "Generaciones" | Fix findings M1 and M2 of generation-competitiveness.js | 03A | open |
+| PL-13 | Plan §3 "Generaciones" | Fix findings M1 and M2 of generation-competitiveness.js | 03A | done (deterministic, 4b9d72de7; M1 and M2 are the route-matrix findings of runtime-stage-02-matrix.md; 03A-L8 D) |
 | PL-14 | Plan §3 "Aptitud estratégica, operativa y de revisión"; Am. §3, §4 | Strategic, operational and review aptitude criteria | 03A | open |
 | PL-15 | Plan §3 "Equipo oficial (9 asientos)" | Accredit the official team; close the T16 gaps | 03B | open |
-| PL-16 | Plan §3 "Aprobación oficial" | Migrate the fixed 8-model approval list to a policy | 03A | open |
-| PL-17 | Plan §3 "Router de proyecto" | Project router and official approval read one authority | 03A | open |
-| PL-18 | Plan §3 "Confianza en asiento aprobado" | Re-evaluate the approved seat (project-router.js:762-766) | 03A | open |
-| PL-19 | Plan §3 "Regla de reaprobación F5" | Replace F5 with the four L15 rules (project-router.js:1057-1091) | 03A | open |
+| PL-16 | Plan §3 "Aprobación oficial" | Migrate the fixed 8-model approval list to a policy | 03A | partial (policy recorded and read by the evaluator, 185b44b43, cf1c78371; the listed alternatives stay in the scope: 03A-L8 pending 5) |
+| PL-17 | Plan §3 "Router de proyecto" | Project router and official approval read one authority | 03A | done (one shared module, cf1c78371; interpretation in 03A-L8 pending 1) |
+| PL-18 | Plan §3 "Confianza en asiento aprobado" | Re-evaluate the approved seat (project-router.js:762-766) | 03A | partial (seats approved with recorded qualification are re-scored; other seats report the verdict: cf1c78371, 03A-L8 pending 2) |
+| PL-19 | Plan §3 "Regla de reaprobación F5" | Replace F5 with the four L15 rules (project-router.js:1057-1091) | 03A | done (997fbe0de; rule 4 retries are data only: 03A-L8 pending 4) |
 | PL-20 | Plan §3 "Independencia" | Authors per change and per model, not per team | 03A | open |
 | PL-21 | Plan §3 "Riesgo implícito del rol" | Implicit role risk in the role registry; caller cannot lower it | 03A | open |
 | PL-22 | Plan §3 "Ledger de lanzamientos" | Launch ledger as the authorship source | 03A | open |
@@ -231,7 +231,7 @@ Sources: the stage 03 plan (Claude session bc19181f, transcript line index 2150,
 | ID | Source | Title | Delivery | Status |
 | --- | --- | --- | --- | --- |
 | AM-01 | Am. §1 | Contrast violations V1-V6 with what stage 02 already fixed | 03A (mapped) | open |
-| AM-02 | Am. §1; Plan §5 D10 | D10: the 2026-11-30 decision governs; no models or generations written in code | 03A | decided |
+| AM-02 | Am. §1; Plan §5 D10 | D10: the 2026-11-30 decision governs; no models or generations written in code | 03A | decided; lineage families read from the id (4b9d72de7); billing family list and data files left (03A-L8 pending 7) |
 | AM-03 | Am. §2 | Review points R1 (stage 01-02 pending, in 03.0 when Codex quota returns), R2 (03A diff), R3 (03B-03E diffs) | 03.0 / 03A / 03F | open (R1 not run) |
 | AM-04 | Am. §2; owner 2 | A1 environment viability without inference | 03.0 / 03A launch 1 | partial (T1; 03A launch 1 T11-T13, 03A-L5) |
 | AM-05 | Am. §3, §4 | Five-identity model (requested, authorized, dispatched, client-reported, served) | 03A | open |
@@ -264,12 +264,12 @@ Sources: the stage 03 plan (Claude session bc19181f, transcript line index 2150,
 | ST-21 | runtime-stage-02.md:152 | Adopted capabilities adapted to Claude Code and Codex CLI under Kairo | 03E | open |
 | ST-22 | runtime-stage-02.md:156 | Kairo computes the Codex capacity to preserve, reusing launch-authority reservations | 03B / 03C (mapped) | open |
 | ST-23 | runtime-stage-02.md:166 | Per-role accreditation of authority roles with confirmed evidence | 03B / 04 (mapped) | open |
-| ST-24 | runtime-stage-02.md:167 | Per-role accreditation of approved seats; insufficient evidence blocks real operation | 03A | open |
+| ST-24 | runtime-stage-02.md:167 | Per-role accreditation of approved seats; insufficient evidence blocks real operation | 03A | partial (a recorded-qualified seat that loses qualification is substituted or blocked; the other seats report seatQualification; confirmed-evidence accreditation stays with 03B) |
 | ST-25 | runtime-stage-02.md:168 | Hysteresis: a provider with no capacity is never a destination | 03C | open |
 | ST-26 | runtime-stage-02.md:169 | Efficiency: the launch ledger records no session or directory | 03C (mapped) | open |
 | ST-27 | runtime-stage-02.md:170 | Authorized set is a dynamic eligibility policy (L6-Q2, L15 item 1) | 03A | decided |
-| ST-28 | runtime-stage-02.md:171 | Four substitution and reapproval rules (L15 item 2) | 03A | decided |
-| ST-29 | runtime-stage-02.md:172 | Shared authority for router and official approval; fix F5 (L15 item 4) | 03A | decided |
+| ST-28 | runtime-stage-02.md:171 | Four substitution and reapproval rules (L15 item 2) | 03A | decided; implemented (997fbe0de, cf1c78371, 185b44b43) |
+| ST-29 | runtime-stage-02.md:172 | Shared authority for router and official approval; fix F5 (L15 item 4) | 03A | decided; implemented (cf1c78371, 997fbe0de) |
 | ST-30 | runtime-stage-02.md:173 | Continuous evaluation policy and budget for owner approval (L15 item 5) | 03B (D4) | open |
 | ST-31 | runtime-stage-02.md:174 | A CLI version bump updates default-preset.manifest.json in the same commit | 03F (mapped) | open |
 
@@ -278,7 +278,7 @@ Sources: the stage 03 plan (Claude session bc19181f, transcript line index 2150,
 | ID | Source | Title | Delivery | Status |
 | --- | --- | --- | --- | --- |
 | CAP-01 | matrix 9.1 row 1 | Dynamic model discovery (catalog adapters, Codex model/list reader) | 03A (mapped) | open |
-| CAP-02 | matrix 9.1 row 2 | Lifecycle, generations and substitution (P0; V1-V3) | 03A | open |
+| CAP-02 | matrix 9.1 row 2 | Lifecycle, generations and substitution (P0; V1-V3) | 03A | partial (substitution rules, M1, M2, lineage families in 03A launch 2; V1-V3 activation is not part of it) |
 | CAP-03 | matrix 9.1 row 3 | Joint model and effort selection; per-effort evidence | 03C | open |
 | CAP-04 | matrix 9.1 row 4 | Task and responsibility aptitude | 03A | open |
 | CAP-05 | matrix 9.1 row 5 | Dynamic team composition | 03B | open |
@@ -310,11 +310,11 @@ Sources: the stage 03 plan (Claude session bc19181f, transcript line index 2150,
 
 | Earlier | Later | Status |
 | --- | --- | --- |
-| odd/tasks/evidence-standard-team.md:38 (S24: a superseded version stays eligible while accessible and supported) | D10: owner decision of 2026-11-30 (odd/tasks/runtime-stage-02.md:39, "Mantén los modelos superseded fuera de la selección ordinaria."), resolved in Am. §1 | Decided; not implemented (03A) |
+| odd/tasks/evidence-standard-team.md:38 (S24: a superseded version stays eligible while accessible and supported) | D10: owner decision of 2026-11-30 (odd/tasks/runtime-stage-02.md:39, "Mantén los modelos superseded fuera de la selección ordinaria."), resolved in Am. §1 | Decided; ordinary selection keeps a superseded row only as justified_legacy, and lineage families come from the id (stage 02 S3 slice 10; 03A launch 2, 4b9d72de7) |
 | odd/tasks/ecc-consolidation-audit.md:39 L9 on docs/ecc-consolidation-audit ("Strategy C is not yet approved") | Owner decision 1, Estrategia C, 2026-12-01 | Decided; the audit branch is not edited |
 | Absolute prohibition of orchestrator writes (owner global rule; installed write guard) | Owner decision 4, Delegación proporcional, 2026-12-01 | Decided. The installed write guard stays unchanged during 03.0; the guard change is a security change and goes to 03A with independent review (verifier precision 2, owner acceptance unconfirmed); superseded by owner decision A5 of 15:43Z: the write guard change goes to 03D with proportional delegation |
-| official-team-readiness.md:221 point 4 (approval identifies models) | D-OD1 and L15: the authorized set is a policy (Plan §4) | Decided; not implemented (03A) |
-| Rule F5 | Four substitution rules of L15 (Plan §4) | Decided; not implemented (03A) |
+| official-team-readiness.md:221 point 4 (approval identifies models) | D-OD1 and L15: the authorized set is a policy (Plan §4) | Decided; implemented as a recorded policy plus policy-based evaluation (185b44b43, cf1c78371); the listed alternatives remain in the scope (03A-L8 pending 5) |
+| Rule F5 | Four substitution rules of L15 (Plan §4) | Decided; implemented in 03A launch 2 (997fbe0de). The F5 pins that encoded "a lasting loss always asks reapproval" now use an alternative outside the policy; the four rules are tested in test/stage03a-substitution-rules.test.js |
 | MA15 as a 50% goal | M35: non-blocking objective (Plan §4) | Task line outdated; kept non-blocking |
 
 ## Specs
@@ -347,6 +347,12 @@ Quotes from 03A-L1 (the owner's section C of 15:43Z and plan v2 of 17:09Z, verba
 - S20. Section C, launch 1: "Demostrá con evidencia: identidad del runtime candidato y ausencia de fallback; aislamiento de hooks y configuraciones; ausencia de escrituras reales; autenticación sin traslado de credenciales; admisión y autoridad efectivamente conectadas; restricciones de permisos, facturación e independencia."
 - S21. Plan v2, Paso 5: "Inventario de cada llamada a `bounded()` con `path:line`, su categoría según la política del owner y qué hace hoy ante un timeout (permite, niega o degrada). Incluí los cinco puntos "sin establecer"." "Declaración explícita: qué garantías necesita A1 para una revisión real y si alguna depende de una rama que hoy permite ante timeout." "Si corregir el fail-open es indispensable para garantizar A1, presentá el alcance mínimo de la corrección en el checkpoint antes de ampliar la implementación. No lo corrijas dentro de L1 sin autorización del owner."
 - S22. Plan v2, Paso 4: "Documento: el resultado de B, el bloqueante de seguridad, la deuda estructural y este plan entran en `odd/tasks/runtime-stage-03.md` dentro del lanzamiento 1 de 03A. Sin lanzamiento adicional." Plan v2, header: "No consumas un lanzamiento para actualizar ese archivo: el registro entra en L1 de 03A." Plan v2, "Bloqueante de seguridad y deuda estructural": "Registro, con el siguiente ID libre de la serie de hallazgos del documento".
+- S23. Section C, launch 2: "El router de proyecto y la aprobación oficial leen una sola autoridad."
+- S24. Section C, launch 2: "El scorer reevalúa los asientos aprobados."
+- S25. Section C, launch 2: "Las cuatro reglas de sustitución reemplazan el bloqueo F5." Stage 02 L15: "Alternativa elegible dentro de la política: sustitución automática y registrada." "Alternativa fuera de la política: propuesta de cambio material y reaprobación." "Ninguna alternativa elegible: bloquear la responsabilidad afectada y explicar la causa. No solicitar reaprobación si no existe una modificación concreta que resuelva el problema." "Acceso desconocido: actualizar evidencia mediante mecanismos existentes y reintentos limitados."
+- S26. Section C, launch 2: "La aprobación oficial registra una política; la huella de composición queda como historia."
+- S27. Section C, launch 2: "Generaciones según la decisión del 2026-11-30, sin modelos escritos en el código."
+- S28. Section C, launch 2: "Correcciones M1 y M2."
 - Scope (03A-L1, section C rules and E): "Un writer por lanzamiento, test primero y documentación en el mismo lanzamiento." "Commit propio para cada unidad de alto riesgo. Conventional Commits, sin atribución." "Lo que no entre se registra como pendiente. No sacrifiques calidad, cobertura ni seguridad por el presupuesto." "Sin push, instalación global, activación de configuraciones reales, desactivación de guards, bypass, traslado de credenciales, probes, revisiones ni inferencia fuera de los tres lanzamientos. Kairo selecciona modelos y esfuerzos. Sin otra auditoría y sin ampliar el alcance de 03A."
 - Assignment note (03A-L1, not owner text): M1 and M2 belong to launch 2; the aptitude-run help belongs to launch 1.
 
@@ -369,10 +375,14 @@ Quotes from 03A-L1 (the owner's section C of 15:43Z and plan v2 of 17:09Z, verba
 | T12 | S19 | delegated (03A launch 1, single writer) | done (RED then GREEN); applying needs the owner's interactive terminal | 909b99d5d; 03A-L5 F |
 | T13 | S20 | delegated (03A launch 1, single writer) | partial: five points shown by tests and isolated-home commands; hook isolation effect on a real CLI pending | 03A-L5 G |
 | T14 | S21 | delegated (03A launch 1, single writer) | done (read-only inventory; register.ts not touched; fail-open not fixed) | 03A-L4 |
+| T15 | S23, S24 | delegated (ledger launch 3 of 4, the retry of launch 2, single writer, team-builder claude-sonnet-5-5) | done (RED then GREEN; the shared module is the one authority both read; interpretation in 03A-L8 pending 1) | cf1c78371; 03A-L8 A |
+| T16 | S25 | delegated (ledger launch 3 of 4, single writer, as T15) | done (RED then GREEN); rule 4 bounded retries are data only, no persisted attempt counter (pending, 03A-L8) | 997fbe0de; 03A-L8 B |
+| T17 | S26 | delegated (ledger launch 3 of 4, single writer, as T15) | done (RED then GREEN on the previous code; additive persisted format, a pre-change file loads) | 185b44b43; 03A-L8 C |
+| T18 | S27, S28 | delegated (ledger launch 3 of 4, single writer, as T15) | done (RED then GREEN); M1 explained, not a gate leak (03A-L8 D) | 4b9d72de7; 03A-L8 D |
 
 Launch ledger for 03.0: cap 1 development launch (owner decision 6); used 1 (this launch). Review launches: 0 run.
 
-Launch ledger for 03A: cap 3 development launches (03A-L1 section C); used 1 (launch 1, this writer). Review launches: 0 run; probes: 0; inference: 0.
+Launch ledger for 03A (owner final answer, 03A-L7: "Máximo 4 lanzamientos; consumidos 2; restantes 2, para completar L2 y L3."): budget 4; used 3 after this retry (launch 1 done; launch 2 attempt by Codex stopped by the usage limit; this retry, ledger launch 3 of 4, delivers launch 2); 1 left, for launch 3 (authorship, independence, evidence and identity). Review launches: 0 run; probes: 0; inference outside the three development launches: 0. Tokens, quota, reserves and estimates are recorded separately in 03A-L9.
 
 ## Log
 
@@ -759,7 +769,7 @@ Antes de pegarlo, corré el paso 0: el respaldo sigue sin existir.
   - 03.0 suite results (S11, S14). Run 1 on 17f8d0e6c: 15 fail (the 11 known plus 1829, 1830, 1851, 2032); only the not-ok list was kept, backed up at ~/kairo-backups/2026-12-01/b-focused/suite-03.0-run1-notok.txt (sha256 cdb2ffd25c48b6db7b3360a3b5b5afc97fb003416cc0a2acb33d60665cbe9350). Run 2: 8825 tests, 8790 pass, 17 fail, 12 skipped, 6 todo, 413 s, load 3.49 at start and 17.38 at end; the 11 known (15, 2030, 2031, 5152, 5153, 5286, 5765, 5911, 6128, 6129, 6384) plus core-hook 1803, 1820, 1823, 1827, 1934, 1935; backed up at ~/kairo-backups/2026-12-01/suite-03.0-rerun-17f8d0e6c.txt (sha256 505f01824494ac536ebd5e67dedb01f40914ff7b0d0748557d077bb4798a3afa, 3994482 bytes, mode 600). Known set source: odd/tasks/runtime-stage-02.md:577. Against the earlier 21.7 minutes (1300.6 s at bf1b1b245), run 2 took 413 s.
   - B focused check (plan v2 steps 1-3). 1a: no diff in test/core-hook src bin integrations scripts package.json pnpm-lock.yaml between 8150cbfd9 and 17f8d0e6c; both worktrees symlink node_modules to /Users/kal-el/Desktop/agentic-harness-worktrees/evidence-standard-team/node_modules. 1b: the candidate preload PATH loses only ~/.gentle-ai/bin, which holds only an opencode launcher; node, git, pnpm and npm resolve to the same absolute paths; kairo, gentle-ai, engram, claude and codex resolve in neither. 1c: test/core-hook, test/core-hook-t0 and the kairo-router hooks use opencode only as provider-name strings. Indirect effect not ruled out: src/global/intelligence/backends/opencode-evidence.js (which opencode, then opencode auth list) is reachable through the intelligence registry; neither focused run started opencode (observer sampled every 100 ms).
   - Step 2, pair 1. Command `node --import ./test/helpers/test-isolation-preload.mjs --test 'test/core-hook/**/*.js'` with 5 busy-loop helpers (10 logical CPUs). Base 8150cbfd9: 521 tests, 35 fail, 279 s, load 4.22 to 68.30, worktree kairo.js processes over 1000/2000/2500/3500 ms: 577/12/3/0, same-parent overlaps 40. Candidate 17f8d0e6c: 521 tests, 6 fail, 190 s, load 6.22 to 43.39, over 1000/2000/2500/3500 ms: 71/0/0/0, overlaps 18. All 6 candidate failures also failed on the base with the same titles (hook-legacy-differential "no contract file, Reviewer team"; hook-transport-rows "bad answer, no attempt stamp" with ADMISSION_STATE_UNKNOWN X3; manual-seat-real-flow R1; t3-hook F2 crash, F2 timeout, F2 successful record-launch). No file failed only on the candidate, so pair 2 did not apply. No run was inconclusive. The opencode stats/models processes the observer saw came from the installed runtime refresh of the host session (PID 89406, ~/.local/lib/node_modules/@kal-elsam/kairo-runtime/bin/kairo.js team route --refresh), not from the tests.
-  - Step 3, decision row: "Mismo defecto reproducido en ambos árboles" -> "Cierre condicionado y deuda registrada". Association with load only; causality not shown (no assertion names a timed-out process, no correlated traces); H1 (2000 ms bound) is not even associated with the candidate failures (0 candidate processes over 2000 ms). The uncertainty about the exact cause and the core-hook stability debt are kept.
+  - Step 3, decision row: "Mismo defecto reproducido en ambos árboles" -> "Cierre condicionado y deuda registrada". Association with load only; causality not shown (no assertion names a timed-out process, no correlated traces); H1 wording corrected (owner-accepted, 03A-L9): in pair 1 the candidate had zero worktree kairo.js processes over 2000 ms and 71 over 1000 ms; the 2000 ms bound of H1 is not associated with the 6 candidate failures; the other bounds (1000 ms at register.ts:556-557, 2500 ms at :736, 3500 ms at :671) and H2 were not tested separately; the cause is unconfirmed. The uncertainty about the exact cause and the core-hook stability debt are kept.
   - Evidence: ~/kairo-backups/2026-12-01/b-focused/ with MANIFEST.sha256 (9 files, all OK; base TAP da765f0a775d78845b9adbab9dd91083eb7baca6007bc7455964aed91ca27203, candidate TAP 08af94f4db56034cd3e6208d0aa5d55909d376bb0b3206f790a2934d4908c55b). The 2026-11-24 load data ("3 y 23 fallos con carga, 109/109 en 6 de 6") is not evidence here; it is cited only by its locators: Engram observations 12888, 14855, 14874.
   - Continuity (owner decision A7). node_modules of this worktree is a symlink to /Users/kal-el/Desktop/agentic-harness-worktrees/evidence-standard-team/node_modules (identical pnpm-lock.yaml); that worktree must not be removed while this one lives.
   - MA20 (owner decision A7): 79 components and 65,243 budget bytes today versus 71 components at MA20 close. This is the static budget (test/fixtures/context-budget.json, docs/context-budget.md), distinct from the real context of a session, which this figure does not measure.
@@ -842,3 +852,167 @@ real mediante A1 que dependa de una garantía afectada. Bloquea la activación o
   - Risk: items 2 and 3. Item 2 (security): host isolation of provider children, the isolated activation of admission and the launch authority, and HARNESS_HOME now reaching Claude and Codex children. Item 3 (shared code): provider-env.js (every Claude and Codex child keeps HARNESS_HOME when it is set), readLocalBootstrapEvidence (new option, default unchanged; differential identical), setActivationRecord (new option, default unchanged), cli.js help and parsing. Item 6 for the Claude flags: no test can show a real CLI honoring them.
   - Pending (not done in launch 1, with the reason): the effect of the isolation flags on a real Claude CLI (needs a real launch and the owner's authorization); applying activate-isolated for the A1 home (needs the owner's interactive terminal); an offline plan with Claude candidates (needs a fresh read-only copy of the real routing-input-cache.json); MA59 fix (owner's authorization; minimal scope in 03A-L4); MA60; the timeout inventory of the core path; M1 and M2 (launch 2). The Engram mirror odd/runtime-stage-03/tasks and the full suite after this launch belong to the orchestrator.
 - Next step (03A): the orchestrator runs the full suite once against the known set, backs up its output, updates the Engram mirror, and continues with launch 2 (shared authority and substitution) under the same budget; checkpoint of 03A and stop.
+- 03A-L6 (2026-12-01, launch 2 handoff evidence; not owner text). Launch 1 full suite at `9656c3683`: `npm test`; 8846 tests, 8818 pass, 10 fail, 12 skipped, 6 todo, 362 s; load 3.13 at start and 25.39 at end. Every failure was within the known set of 11 (`odd/tasks/runtime-stage-02.md:577`); the F2 record-launch timeout test passed this time. Orchestrator-held output: `bt0mhrutr.output`, SHA-256 `2882bbc355f468bab3618c55f4efa021552ee639242c66e0cbf01d88218c298d`. Durable copy to the owner backups is pending with the orchestrator.
+
+- 03A-L7 (2026-12-01, owner, verbatim). Provenance: the user message at line 1886 of Claude session transcript 3457b332-28cc-43ad-a584-1fd1f7c86932 (2026-12-01T18:11:51.320Z). The message holds two pasted texts. The first opens with a verification list ("Verificado" and "Lo que falta en el texto") and then the block "RESPUESTA DEFINITIVA DEL OWNER — reintento de L2 y cierre de 03A"; the second is the owner's approval note. The `pasted_content` tags are removed; the text is otherwise as pasted. This is the owner's final answer for the retry of launch 2 and the close of 03A.
+
+```text
+Verificado
+
+- Respaldo de L1: existe, permisos 600, hash 2882bbc3…298d. Coincide.
+- "Requisito existente": es cierto. odd/tasks/cost-diversified-team.md:130 (2026-10-15) dice "every window (5h + weekly) is paced and the tightest governs". odd/tasks/team-formation-integrity.md:26 (S14) exige cambio automático entre candidatos calificados según las ventanas de 5 h y semanal.
+- Pacing se declara consultivo: src/global/hosts/pacing-context.js:33 lo rotula "advisory; never overrides explicit model choices". No tracé cómo se calcula nextWriter.
+- Worktree: sigue en 9656c3683, con el documento sin commit.
+
+Lo que falta en el texto
+
+1. Ahora mismo no hay ruta válida. El árbol de equipo de este prompt deja todos los roles en "not assigned". Builder espera porque Claude no es elegible (5 h en 1%, reset a las 13:00). Los roles de Codex esperan por la ventana semanal. La línea Pacing sigue diciendo next writer team-builder-codex.
+2. La sesión ejecutora gasta de esa misma ventana de Claude. Pegá la respuesta después de las 13:00, o puede cortarse a mitad de turno.
+
+Respuesta para la sesión ejecutora
+
+# RESPUESTA DEFINITIVA DEL OWNER — reintento de L2 y cierre de 03A
+
+Fecha: 2026-12-01. Apruebo la respuesta corregida anterior con estas precisiones finales.
+
+## Respaldo
+
+La suite posterior a L1 está respaldada en `~/kairo-backups/2026-12-01/suite-03A-L1-9656c3683.txt`,
+permisos 600, SHA-256 `2882bbc355f468bab3618c55f4efa021552ee639242c66e0cbf01d88218c298d`.
+Conservá el registro de esta verificación.
+
+## Autoridad de selección
+
+La contradicción entre Pacing, Team Routing y la admisión es un incumplimiento de un requisito
+existente de Kairo, no una funcionalidad nueva. Localizadores:
+`odd/tasks/cost-diversified-team.md:130` ("every window (5h + weekly) is paced and the tightest
+governs") y `odd/tasks/team-formation-integrity.md:26` (S14).
+
+- Una recomendación `next writer` nunca prevalece sobre las restricciones de cuota, elegibilidad,
+  permisos, facturación o independencia.
+- Excluir un proveedor con cualquiera de sus ventanas obligatorias agotada no es una asignación manual.
+
+## Antes de reintentar L2
+
+1. Verificá las observaciones actuales de todas las ventanas de cuota de cada proveedor.
+2. Excluí las configuraciones agotadas o incompatibles.
+3. Dejá que Kairo seleccione automáticamente entre las alternativas elegibles. No fuerces un modelo.
+4. Si Pacing y Routing discrepan, registrá las dos decisiones y usá la ruta solo si satisface
+   todas las restricciones obligatorias.
+5. Si no existe una ruta válida, no lances. A las 12:10 del 2026-12-01 no existía: todos los roles
+   figuraban "not assigned", Builder en espera por la ventana de 5 h de Claude (1%, reset 13:00) y
+   los roles de Codex por su ventana semanal, mientras Pacing seguía indicando
+   `next writer team-builder-codex`.
+
+Usá el consumo de L1 como referencia histórica, no como estimación del consumo de L2. Registrá por
+separado tokens, cuota observada, reservas y estimaciones.
+
+## Registro
+
+- Los 105.645 tokens reportados por Codex, con su procedencia. Los aproximadamente 480k de L1
+  quedan como dato reportado sin verificación adicional.
+- El incidente de routing, con las lecturas de las 11:20:45 y de las 12:10, como evidencia
+  obligatoria para 03C, donde se resuelve la coherencia entre Pacing, Routing y Launch Authority.
+- Las correcciones aceptadas: la redacción de H1 y las celdas T15 a T18.
+
+## Commit documental
+
+Hacelo directamente solo si la política vigente lo permite. Si el guard lo impide, incorporalo al
+siguiente writer autorizado. Sin bypass y sin consumir un lanzamiento solo para documentación.
+
+## Presupuesto y límites
+
+- Máximo 4 lanzamientos; consumidos 2; restantes 2, para completar L2 y L3.
+- No se autorizan más reintentos. Si el reintento de L2 se interrumpe, detenete, conservá el
+  trabajo y reportá.
+- MA59 y MA60 siguen abiertos.
+- No amplíes el alcance ni abras otra auditoría. Sin push, instalación global, activación de
+  configuración real, desactivación de guards, bypass, probes ni revisiones reales.
+
+Continuá cuando exista una ruta elegible con capacidad suficiente. Completá 03A y detenete antes de 03B.
+
+**Apruebo esta versión definitiva sin más modificaciones.** Puedes pegarla directamente en la sesión ejecutora cuando exista capacidad suficiente.
+
+Los localizadores recuperados confirman que la adaptación a todas las ventanas de cuota ya era un requisito de Kairo desde octubre. Por tanto, la contradicción entre `next writer`, Team Routing y admisión debe registrarse como un defecto de implementación, no como una mejora opcional.
+
+Solo debemos recordar que el reset de la ventana de cinco horas de Claude no garantiza por sí mismo capacidad suficiente: también deben comprobarse la ventana semanal, las reservas y las demás restricciones.
+
+### **Estado actual**
+
+| Elemento                       | Estado                                                 |
+| ------------------------------ | ------------------------------------------------------ |
+| B — Validación de 03.0         | Cerrado con condiciones                                |
+| L1 — Entorno A1                | Implementado y validado mediante pruebas deterministas |
+| L2 — Autoridad compartida      | Pendiente de reintento                                 |
+| L3 — Autoría e independencia   | Pendiente                                              |
+| Respaldo de evidencias         | Verificado                                             |
+| MA59 — Fail-open               | Bloqueante abierto                                     |
+| MA60 — Procesos supervivientes | Deuda estructural                                      |
+| Inconsistencia Pacing/Router   | Defecto registrado para 03C                            |
+| Revisiones independientes      | Pendientes                                             |
+
+Presupuesto autorizado de 03A
+
+# **2 de 4 consumidos**
+
+&#x20;L1 completado
+
+&#x20;L2 interrumpido por cuota
+
+&#x20;Reintento de L2
+
+&#x20;L3
+
+No necesitamos otra respuesta para Claude, otra enmienda ni más investigaciones preparatorias. El texto que compartiste ya es suficiente.
+
+La capacidad actual de los proveedores deberá verificarla la sesión ejecutora; no tengo acceso directo a esas observaciones.
+
+**El siguiente informe que debemos recibir es el checkpoint de 03A o un bloqueante concreto que impida completarlo.**
+```
+
+- 03A-L8 (2026-12-01, 03A launch 2 delivered by the retry; ledger launch 3 of 4; single writer, team-builder claude-sonnet-5-5; commits cf1c78371, 997fbe0de, 185b44b43, 4b9d72de7 on top of 9656c3683, plus this document). No provider CLI launched, no inference, no probe, no review, no push, no global install, aptitude-run not run, full suite not run, register.ts and docs/decisions/ untouched. Specs covered: S23, S24, S25, S26, S27, S28. Test runner: `node --import ./test/helpers/test-isolation-preload.mjs --test FILE`.
+  - Method note. RED was observed on the previous code: a copy of 9656c3683 (git archive) plus only the new module src/global/team/approval-authority.js, so every failure is a behavior of the old modules. The authority module existed before its own unit test, so that one test (rule decisions of the module itself) passes at RED; the other tests of each unit failed first. S27 and M1 and M2 RED: red-generations.tap; rules and authority RED: red-rules-authority.tap; approval policy RED: red-approval-policy.tap (scratch paths in 03A-L9).
+  - A (T15, S23, S24; cf1c78371). One authority: src/global/team/approval-authority.js (eligibilityPolicyOf :41, policyStanding :63, decideSubstitution :77, the four rule ids, REFRESH_EVIDENCE). The project router (src/global/team/project-router.js) and the official approval (src/global/team/official-team-approval.js evaluateOfficialApproval, `model_outside_authorized_set` block at :274) both call policyStanding. Scorer re-evaluation: project-router.js:929 (the seat the approval recorded as qualified, `decisionEvidence` present and not provisional, that the router's own scorer evidence covers without qualifying it for the role has lost its qualification: a policy substitution inside the approved policy, recorded; or a blocked responsibility with `blockedReason: qualification_lost`; or a reapproval proposal); every unqualified seat reports `seatQualification` (:514). RED: test/stage03a-shared-authority.test.js 6 tests, 2 pass at RED (the module's own decision test and the previous-behavior pin) and 4 fail (the three scorer re-evaluation tests and the seat-without-recorded-evidence test); test/stage03a-official-approval-authority.test.js fails with "expected 'valid', actual 'stale'" on the previous code. GREEN: 6/6 and 1/1. Previous-behavior pins in the same files: a seat the scorer qualifies, a seat absent from the evidence, an explicit `override` seat, a seat approved without recorded qualifying evidence or provisional, a seat on a provider the approval does not cover (new_provider stale), the unchanged composition (valid, no substitution). route-substitution gained the `policy_substitution` cause (test/route-substitution.test.js, causes list, 62/62).
+  - B (T16, S25; 997fbe0de). The four rules replace the F5 block (project-router.js:1153 and the supersession path :907): rule 1 an eligible alternative inside the policy is substituted automatically and recorded (`assignmentSource: policy-substitution`, `substitutionRule: policy_substitution`, `decisionClass: task_dynamic_selection`, substitution cause `policy_substitution`, no reapproval); rule 2 only an alternative outside the policy (no evidence of its own) is a material change proposal (`reapproval_proposal`, `policyGap`, `reapprovalRequired: true`, recommendation not applied); rule 3 no eligible alternative blocks the responsibility with its cause and asks no reapproval (`responsibility_blocked`, `reapprovalRequired: false`; this changes the supersession path, which asked reapproval with no candidate at all); rule 4 unknown access keeps the existing re-probe and now names it and its bound (`refresh_evidence`, `refreshEvidence {command, maxAttempts: 3}`). RED: test/stage03a-substitution-rules.test.js 5 tests, 1 pass at RED (the previous-behavior pin) and 4 fail (rule 1, rule 2, rule 3 and rule 4 each failed first). GREEN 5/5. Pins that encoded the old F5 block and were changed because the owner replaced it: test/f5-admission-keeps-approved.test.js (four tests now use an alternative outside the policy and one adds the rule 1 case), test/f5-eligibility.test.js (one), test/route-substitution.test.js (the causes list and "a lasting loss of the approved model is a structural change"). Neighbour files checked in the same state: stage02-u4-substitution 31/31, stage02-u4-independence 8/8, unit3-role-routes 115/115.
+  - C (T17, S26; 185b44b43). The official approval record stores `policy` (`kairo.eligibility-policy/v1`, derived from the approved scope by the shared module, `approvalPolicyOf` :177) and `compositionHistory` (every approved version, last 20); the Approval Fingerprint still identifies the scope; a recorded policy that disagrees with its scope is `invalid` (`policy_mismatch`, :202). Persisted format: additive. A pre-change file (no policy, no history) loads, derives its policy (`policySource: derived_from_scope`), and gives the same state, fingerprints, composition and the same official route for all nine seats (test "an approval file written before the policy record loads ..."). RED: test/stage03a-official-approval-policy.test.js 3 fail on the previous code (the file then also held the S23 test, now in its own file). GREEN: 2/2. test/official-team-approval-selection.test.js: the "older release" rewrite of the T14 stale test deletes `policy`, as an older release would not have written it (otherwise a policy that disagrees with its rewritten scope is now `invalid`, not `stale`; both block).
+  - D (T18, S27, S28; 4b9d72de7). S27: the Claude lineage parser (src/global/intelligence/model-candidate-catalog.js:232) read the family from a written list (opus, sonnet, fable, haiku); it now takes any lowercase word of the id (an effort word never), so a successor of a family nobody has named retires its predecessor. The generation module (src/global/intelligence/generation-competitiveness.js) already named no model. Data files that hold model ids as evidence data (frontier-reference.js, the benchmark snapshots, aa-identity.js) are not selection code and were left. M1, root cause shown by a replay (below): the rows the matrix flagged (a Claude Opus 5 row and a GPT-5.6 Terra row) are superseded by catalog lineage but classified `justified_legacy` for the reasoning roles on a `task_signal` (agenticExecution, tau-airline, variant max: 0.778 against 0.753 and 0.727 against 0.684), which is the exception the approved policy keeps; the defect was that nothing on the route said so. Now `generationKept` (project-router.js:661) lists each kept superseded row (`status`, `basis`, `successor`, `supersession`) and each admission candidate that is one carries `generation` (:1111); a superseded row that is not justified never reaches admission or distribution (pinned). M2, root cause: the loop that rejects an exhausted candidate (project-router.js:1085) kept the "Admitted by availability ..." reason of the availability check while forcing `admitted: false`; the reason now states the rejection (`Rejected: provider is known exhausted (<provider reason>); the availability check alone would have admitted it; wait until <time>.`). RED test/stage03a-generations-m1-m2.test.js: 4 of 7 fail (S27 x2, M1 kept rows, M2 reason); GREEN 7/7. Docs: docs/cli-reference.md, docs/intelligence.md, docs/team.md.
+  - Real-data replay (no inference, no network, git only, the 03.0 era copy of the stage 02 state, a fake clock set to the matrix time 2026-12-01T02:15:35Z): `kairo team route --role Architect --host claude-code --json --cwd <project>` on 9656c3683 and on this tree. Before: admission candidates claude-opus-5 and gpt-5.6-terra with no generation field, and three codex rows `admitted: false` with "Admitted by availability ...". After: `generationKept` lists claude-opus-5 and gpt-5.6-terra as justified_legacy (task_signal), those two candidates carry `generation.status: justified_legacy`, and the codex rows read "Rejected: provider is known exhausted (Codex weekly window is limited (1% left, resets 2026-12-04T04:44:40.000Z)) ...".
+  - Differential (same read-only commands against a git archive of 9656c3683 and this tree, each on its own fresh copy of the same state, same fake clock; stdout, stderr and exit code compared; 25 commands: `team route` for 9 roles x 2 hosts, `team default`, `team default approve` (preview), `team admission status`, `team show`, `team plan`, `team routes`, `team pacing`): exit codes identical in all 25; `team show`, `team plan`, `team pacing` and `team admission status` byte-identical; every other difference is one the owner asked for: the M2 reason text (and the `why` that embeds it), the added fields (`generationKept`, `substitutionRule`, `seatQualification`, `policy`, `policySource`, `compositionHistory`, `policyGap`), Reviewer and Security Reviewer (superseded GPT-6-Astra seat, nothing eligible now): `reapprovalRequired` true to false with `responsibility_blocked` (rule 3), and two seats that lost qualification on the copy of the real state: Deliverer on both hosts (the stage 02 L14 case, role fit 0.298 below the floor 0.35: Claude Haiku 5.5 becomes Claude Opus 5.5 by `policy-substitution`) and Documenter on claude-code (role fit 0.228 below the floor 0.35: the quota reroute becomes a `policy-substitution`). No unrequested difference. A `which cursor-agent` probe was refused by the trap in both trees (same two attempts), so it is not a difference. The `team route` JSON `observedAt` varies by milliseconds between runs.
+  - Neighbour files. 188 files that import the changed modules plus the 7 new files, 3635 tests: 3623 pass, 5 fail, 1 skipped, 6 todo. The 5 fail on the 9656c3683 copy too (known set of runtime-stage-02.md:577 and its 9 baseline): access-fail-closed-router "verify-access prints the cause of an inconclusive Claude probe only when present", role-aptitude-adaptive-plan "valid Builder evidence is reused ...", role-aptitude-port "buildAiTeam empty owned evidence ..." and "buildEfficientTeam empty owned evidence ...", role-registry "S41 all team and strategy outputs equal the pre-refactor golden". Required neighbours inside it: f5-admission-keeps-approved 11/11, admission-approval-active, admission-routes-active, every stage02-u4-* file, official-team-* files (16, 12, 2, 3 tests) and governed-first-run 10/10 all pass. A first version of the scorer re-evaluation that applied to every approved seat showed 153 new failures in a 95-file neighbour set: that is why it is limited to seats the approval recorded as qualified (pending 2).
+  - Risk: items 1, 2 and 3. Item 1: the official approval record gains `policy` and `compositionHistory` (additive; a record without them loads and routes as before; a mismatching policy is invalid). Item 2: the approval policy now admits a model of an approved provider with its own qualifying evidence without reapproval (a looser approval gate, still bounded by the router's own access, quota, billing, independence and launch gates, which this change does not touch), and a seat that lost its qualification is substituted or blocked. Item 3: route output fields are additive, but `reapprovalRequired` and `decisionClass` change for a superseded seat with no eligible candidate (true to false) and for a lasting loss with an alternative inside the policy (blocked to routed); shared code: resolveRoute, evaluateOfficialApproval, generationExclusions, resolveLineage. Item 6 does not apply (tests pin each rule).
+  - Pending (what did not fit, with the reason). (1) Interpretation of "una sola autoridad" (S23): both read one shared module (decisions and definitions); the project router still does not read the official approval record, because the project team and the official team are separate selections and officialTeamRoute already reads it; the owner may want a different convergence. (2) S24 is limited to seats the approval recorded as qualified; an approved seat without recorded qualifying evidence only reports `seatQualification`, and pool members the caller supplies are trusted as before. Applying the re-evaluation to every seat made 153 tests of the neighbour set fail (fixtures whose seats the scorer does not qualify), and the L14 rule "insufficient evidence on approved seats blocks real operation" is an owner decision tied to the 03B accreditation. (3) "Own evidence" is the router's scorer qualification, public intelligence index included (`evidenceKind: indirect`), the same standard stage 02 S4 uses for generation succession; the evidence policy by risk is launch 3. (4) Rule 4 bounded retries are data (`refreshEvidence.maxAttempts`) and the existing manual re-probe; no persisted attempt counter exists. (5) The official approval scope still lists the alternatives of each role next to the policy; evaluation reads the policy for a seat outside them, and the project router takes approved providers from `strategy.structure.teamProviders` (absent: not limited). (6) Quota exhaustion keeps the designed admission reroute and execution incompatibility has no input to distinguish it. (7) The billing family rule (`FRONTIER_CREDIT_FAMILIES`, the well-formed hint id in src/global/catalog/hint-policy.js) still names a family; it is billing policy, not a generation rule, and was not changed. (8) M1: read as "the superseded rows kept by the approved exception were unexplained"; if the owner meant that justified_legacy must not apply on the succession path, that is a policy change, not a correction. (9) A new-provider candidate never reaches the router's rule 2 because the router filters providers outside the approved team earlier; the official approval reports it as `new_provider` (stale). (10) MA59 and MA60 stay open; the effect on a real provider CLI of any of this is unverified (no launch); the full suite and the Engram mirror (`odd/runtime-stage-03/tasks`) belong to the orchestrator.
+
+- 03A-L9 (2026-12-01, records required by the owner in 03A-L7; evidence, not owner text unless quoted).
+  - L1 suite backup verified by the owner: ~/kairo-backups/2026-12-01/suite-03A-L1-9656c3683.txt, mode 600, SHA-256 2882bbc355f468bab3618c55f4efa021552ee639242c66e0cbf01d88218c298d (owner: "Respaldo de L1: existe, permisos 600, hash 2882bbc3…298d. Coincide."). This writer did not re-read the file (the backups directory is out of its scope); it keeps the record of the verification. This closes the "Durable copy ... pending with the orchestrator" note of 03A-L6.
+  - Launch ledger 03A. Budget 4; used 3 after this retry; 1 left, for launch 3 (authorship, independence, evidence and identity). Entries: launch 1 done (single writer, team-builder claude-sonnet-5-5; about 480k tokens as reported by the subagent harness usage, not further verified); launch 2, Codex attempt, stopped by the Codex usage limit ("You’ve hit your usage limit ... try again at Dec 3rd, 2026 10:44 PM"), 105,645 tokens as reported by the Codex CLI ("tokens used 105,645") in the wrapper output, no code, no tests, no commits, 11 lines of document (this is the uncommitted edit this retry built on); this retry, ledger launch 3 of 4, single writer team-builder claude-sonnet-5-5, delivers launch 2. Tokens of this retry: not observable from inside the session; the parent's harness usage report is the source. Observed quota: the writer received no Pacing line; the readings below are the parent's. Reserves: none observed or set by this writer. Estimates: none made; the launch 1 consumption is historical reference, not an estimate for launch 2 (owner: "Usá el consumo de L1 como referencia histórica, no como estimación del consumo de L2.").
+  - Routing incident, mandatory evidence for 03C (coherence of Pacing, Routing and Launch Authority); not fixed in 03A (it belongs to 03C). Requirement locators: odd/tasks/cost-diversified-team.md:130 ("every window (5h + weekly) is paced and the tightest governs") and odd/tasks/team-formation-integrity.md:26 (S14: automatic change between qualified candidates according to the 5 h and weekly windows); src/global/hosts/pacing-context.js:33 labels the Pacing context "advisory; never overrides explicit model choices". Owner: the contradiction between Pacing, Team Routing and admission is "un incumplimiento de un requisito existente de Kairo, no una funcionalidad nueva".
+    (a) 11:20:45 local (17:20:45Z). The Kairo prompt hook context nearest that time in transcript 3457b332 is the `hook_additional_context` attachment at line 1286, 2026-12-01T17:20:19.045Z (26 s earlier). Quoted verbatim (the second and third items of its content):
+
+```text
+Master Orchestrator (session model)
+Team tree | Model (provider) | Now
+Design
+  Technical Lead | not assigned | waiting until Dec 1 at 1:00 PM
+  Explorer | Claude Haiku 5.5 (claude) | routed
+Implementation
+  Builder | Claude Sonnet 5.5 (claude) | routed
+  Documenter | Claude Opus 4.6 (claude) | routed
+Quality
+  Quality Lead | not assigned | waiting: No role-compatible model is available for Quality Lead. R...
+  Security Reviewer | not assigned | waiting until Dec 3 at 10:44 PM
+  Test Repro Runner | Claude Haiku 5.5 (claude) | routed
+  Reviewer | not assigned | waiting until Dec 3 at 10:44 PM
+Delivery
+  Deliverer | Claude Haiku 4.5 (claude) | routed
+Inline steps run as Orchestrator (session model); delegated steps must use these rows.
+
+Pacing: claude: 5h 23% left (resets 1:00 pm), week 62% left (resets Dec 6) - would sit unused about 84h 7m | codex: 5h 100% left (resets 4:20 pm), week 1% left (resets Dec 3) - would sit unused about 57h 13m | No quota data: opencode-go; next writer team-builder-codex.
+```
+    At that reading Pacing recommended `team-builder-codex` while the Codex weekly window had 1% left (resets Dec 3) and the tree showed Reviewer and Security Reviewer waiting until Dec 3 at 10:44 PM and Builder routed to Claude Sonnet 5.5.
+    (b) 12:10 local, as the owner stated (03A-L7): "A las 12:10 del 2026-12-01 no existía: todos los roles figuraban "not assigned", Builder en espera por la ventana de 5 h de Claude (1%, reset 13:00) y los roles de Codex por su ventana semanal, mientras Pacing seguía indicando `next writer team-builder-codex`." Not re-read by this writer (it is the owner's statement).
+    (c) 13:02 local (19:02Z), quoted: "Builder | Claude Sonnet 5.5 (claude) | routed" and "Pacing: claude: 5h 100% left (Reset time unavailable), week 59% left (resets Dec 6) - would sit unused about 72h 57m | codex: 5h 95% left (resets 4:57 pm), week 0% left (resets Dec 3) - would sit unused about 57h 43m | No quota data: opencode-go; next writer team-builder-codex."
+    Decision recorded (the owner's rule: "Si Pacing y Routing discrepan, registrá las dos decisiones y usá la ruta solo si satisface todas las restricciones obligatorias."): Pacing recommended team-builder-codex; Routing assigned Builder to Claude Sonnet 5.5. The Codex weekly window is exhausted (0% left), so the Pacing recommendation fails a mandatory constraint; the Routing route satisfies them and is the one used. This retry ran on that route.
+  - Accepted corrections. (1) The wording of H1 (the "not even associated" sentence of 03A-L2) is now precise, in place: in pair 1 the candidate had zero worktree kairo.js processes over 2000 ms and 71 over 1000 ms; the 2000 ms bound of H1 is not associated with the 6 candidate failures; the other bounds (1000 ms at register.ts:556-557, 2500 ms at :736, 3500 ms at :671) and H2 were not tested separately; the cause is unconfirmed. (2) The cells T15 to T18 no longer say "No commit authorized": they carry their status and commits.
+  - Documentary commit. The owner asked for it directly only if the policy allows it; this document rides with the last commit of the retry, in the same launch (no launch spent only on documentation).
+  - Scratch (kept, not deleted; scratch directory /private/tmp/claude-501/-Users-kal-el-Desktop-agentic-harness/3457b332-28cc-43ad-a584-1fd1f7c86932/scratchpad/stage03a-l2/): owner-1886.txt, owner-1886-block.txt, owner-1886-note.txt, plan-2151.txt, hook-1286.txt, hook-1320.txt; base9656.BmPg (git archive of 9656c3683 with a node_modules symlink); state-home.TYqK (copy of the stage 02 state home, mode go-rwx), state-home-dbg.K7qc, state-home-head.XMS1, dbg.W3zV (debug copy of the base), diffhome-base.wrON and diffhome-head.Xfil (differential homes), diff-out-base and diff-out-head, red-approval.Wtgo (RED copy), finalx.* and final/ (final-state backups), hold/, finals.json, split.py, jdiff.py, run-diff.sh, fake-clock.mjs, trap-allow-git.mjs, probe-f5.mjs, probe-weak.mjs, replay-base-Architect.json, replay-head-Architect.json, red-generations.tap, red-rules-authority.tap, red-approval-policy.tap, neigh-base-1.tap, neigh-head-1.tap, neigh-head-2.tap, neigh-head-3.tap, neigh-head-final.tap, tmp/.
+- Next step (03A): the orchestrator runs the full suite once against the known set, backs it up, updates the Engram mirror and continues with launch 3 (authorship, independence, evidence and identity) under the budget (1 left); checkpoint of 03A and stop. 03B is not authorized.
