@@ -1,7 +1,7 @@
-# Stage 03.0 — Preparation and continuity
+# Stage 03 — 03.0 preparation and 03A governance and fundamental intelligence
 
-Objective: prepare stage 03 without new inference: backup of the stage 02 tip, A1 viability without inference, Codex identity evidence, available baseline, aptitude-plan dry run, decisions import status, F1 fix and this traceable requirements index; checkpoint before 03A.
-Branch: integration/runtime-stage-03 from 8150cbfd9 (integration/runtime-stage-02 tip). Delivery: ask-on-risk, local work-unit commits, no push. Test runner: npm test (node --import ./test/helpers/test-isolation-preload.mjs --test).
+Objective: 03.0 prepared stage 03 without new inference (backup, A1 viability, Codex identity, baseline, aptitude-plan dry run, decisions import status, F1, requirements index); 03A (owner plan of 2026-12-01, at most three development launches) delivers launch 1 "Entorno A1" (host isolation, no real writes, isolated activation of admission and authority, offline aptitude-plan, aptitude-run help, evidence of the six A1 points, the 03.0 suite results and the bounded() inventory), then launch 2 (shared authority and substitution) and launch 3 (authorship, independence, evidence and identity). Checkpoint of 03A and stop; 03B is not authorized.
+Branch: integration/runtime-stage-03 from 8150cbfd9 (integration/runtime-stage-02 tip); 03A launch 1 starts at 17f8d0e6c. Delivery: ask-on-risk, local work-unit commits (one per high-risk unit), no push. Test runner: `node --import ./test/helpers/test-isolation-preload.mjs --test FILE` per file, `npm test` for the full suite (run by the orchestrator after each launch).
 
 ## Owner decisions
 
@@ -113,6 +113,43 @@ Procede únicamente con 03.0 y presenta su checkpoint, resultados y bloqueantes 
 - Decision 4 (Delegación proporcional) supersedes the absolute orchestrator write prohibition. In 03.0 the installed write guard stays unchanged; see `## Substitutions`.
 - Decision 5 cites `skillevaluator tier1 ./my-skill --no-llm` and `skillevaluator harness-check ./my-skill`. These commands are not verified (verifier precision below): verify them with `--help` at the pinned version before recording them as usable.
 
+### Owner decisions of 2026-12-01 15:43Z (checkpoint of 03.0, section A)
+
+Section "A. Decisiones sobre el checkpoint de 03.0", items 1-7, verbatim (Spanish). Provenance: the user message at line 820 of Claude session transcript 3457b332-28cc-43ad-a584-1fd1f7c86932 (timestamp 2026-12-01T15:43:29.741Z), titled "DECISIONES DEL OWNER Y PLAN DE ACCIÓN — cierre de 03.0 y entrega 03A (2026-12-01)". The pasted content holds a partial earlier copy and then the line "Sam, este bloque reemplaza todo lo anterior: pegale solo esto a la otra sesión."; the text below is quoted from the block after that line.
+
+````text
+1. Acepto el checkpoint de 03.0, condicionado a la validación del paso B.
+2. D3. requested_echo es evidencia indirecta de la configuración solicitada. Nunca es
+   identidad servida confirmada ni acredita por sí sola la aptitud de un modelo.
+   Acepto diseñar una política excepcional solo para la revisión independiente del código
+   del candidato: proveedor verificado, autoría conocida, contexto independiente, permisos
+   de solo lectura, commit exacto y hallazgos con evidencia reproducible. No califica
+   modelos. No se extiende a la acreditación operativa de Security Reviewer ni satisface
+   requisitos de evidencia confirmada. De las unidades pendientes solo la Unidad 3 no es de
+   seguridad: definí el alcance por revisión y presentalo antes de revisar.
+3. Revisiones. Reservo un máximo inicial de cuatro lanzamientos: los tres grupos de R1 y
+   ECC-B aparte; ECC-A se agrupa con un grupo de Codex. No las ejecutes. Veredictos
+   separados por superficie. R1 y R2 se coordinan después de resolver A1, verificar la
+   cuota y recibir mi autorización.
+4. Probes. No autorizo ninguno. No prepares una campaña de probes de Codex mientras la
+   política de evidencia no defina qué vale un pass con identidad sin confirmar.
+5. El cambio del write guard pasa a 03D, junto con la delegación proporcional. La decisión
+   arquitectónica sigue aprobada.
+6. Veredictos. Reutilizá el contrato existente de kairo team verdict: --pending para
+   listar y --execution-id para apuntar a un resultado. Verificá que el CLI instalado lo
+   soporte. Si hay que modificarlo, va en 03C. No generes veredictos ficticios ni cierres
+   artificialmente los pendientes.
+7. Continuidad. MANIFEST.txt queda donde está. No modifiques ~/.claude/CLAUDE.md. La
+   importación de decisiones sigue bloqueada, sin bypass. Registrá que node_modules depende
+   del worktree evidence-standard-team (lockfile idéntico). Registrá MA20: 79 componentes y
+   65.243 bytes hoy, 71 al cierre de MA20; distinguí ese presupuesto estático del contexto
+   real de las sesiones.
+````
+
+- Decision A3 reserves four review launches (the three R1 groups and ECC-B apart; ECC-A grouped with a Codex group); this supersedes the open difference between owner decision 6 of 15:06Z (three) and verifier precision 4 (four) below.
+- Decision A5 moves the write guard change to 03D with proportional delegation; the `## Substitutions` row "Absolute prohibition of orchestrator writes" now reads 03D, not 03A, for the guard change.
+- Decision A7 is recorded in `## Log` 03A-L2 (node_modules dependency, MA20 static budget). MANIFEST.txt was not moved and ~/.claude/CLAUDE.md was not modified by this launch.
+
 ### Verifier precisions (not owner text)
 
 Source: assistant text of Claude session bc19181f-b7be-45b8-9a1f-87f0e94bd2ed, transcript line index 2275 (2026-12-01T15:08:20Z), a verifier pass over the owner's answer. These are verifier precisions, not owner decisions. Owner acceptance: unconfirmed. Precision 4 (4 reserved review launches) differs from owner decision 6 (three reserved review launches); the owner decides.
@@ -159,7 +196,7 @@ Sources: the stage 03 plan (Claude session bc19181f, transcript line index 2150,
 | PL-06 | Plan §3 "Presupuesto de contexto (MA20)" | Keep the MA20 context budget (tests keep passing) | 03D | kept |
 | PL-07 | Plan §3 "Diagnóstico de contexto (MA21)" | Reuse kairo doctor context diagnosis | 03D (mapped) | open |
 | PL-08 | Plan §3 "Reducción de arranque (MA15)"; Am. §5 | MA15 stays a non-blocking experimental objective | 03D | kept |
-| PL-09 | Plan §3 "Puente de probes" | Accredit the two-stage probe bridge; fix the help of src/cli.js:120 | 03A (help, Am. §7) | open |
+| PL-09 | Plan §3 "Puente de probes" | Accredit the two-stage probe bridge; fix the help of src/cli.js:120 | 03A (help, Am. §7) | partial (help fixed in 03A launch 1, T9, e8afdee54; accreditation open) |
 | PL-10 | Plan §3 "Identidad servida Claude" | Accredit the client-reported Claude identity with a real probe | 03A model; real run 04 (mapped) | open |
 | PL-11 | Plan §3 "Identidad servida Codex" | Implement or define alternative evidence for the Codex served identity | 03A (D3) | open (T2 evidence) |
 | PL-12 | Plan §3 "Probes por rol" | Implement only the probes the evidence policy requires | 03B | open |
@@ -196,7 +233,7 @@ Sources: the stage 03 plan (Claude session bc19181f, transcript line index 2150,
 | AM-01 | Am. §1 | Contrast violations V1-V6 with what stage 02 already fixed | 03A (mapped) | open |
 | AM-02 | Am. §1; Plan §5 D10 | D10: the 2026-11-30 decision governs; no models or generations written in code | 03A | decided |
 | AM-03 | Am. §2 | Review points R1 (stage 01-02 pending, in 03.0 when Codex quota returns), R2 (03A diff), R3 (03B-03E diffs) | 03.0 / 03A / 03F | open (R1 not run) |
-| AM-04 | Am. §2; owner 2 | A1 environment viability without inference | 03.0 | partial (T1) |
+| AM-04 | Am. §2; owner 2 | A1 environment viability without inference | 03.0 / 03A launch 1 | partial (T1; 03A launch 1 T11-T13, 03A-L5) |
 | AM-05 | Am. §3, §4 | Five-identity model (requested, authorized, dispatched, client-reported, served) | 03A | open |
 | AM-06 | Am. §4 | Aptitude dimensions extend the existing per-role weights; no new evaluators | 03A | open |
 | AM-07 | Am. §4 | Master Orchestrator recommended by the active host, apart from the official team (MA56, G3) | 03B | open |
@@ -275,7 +312,7 @@ Sources: the stage 03 plan (Claude session bc19181f, transcript line index 2150,
 | --- | --- | --- |
 | odd/tasks/evidence-standard-team.md:38 (S24: a superseded version stays eligible while accessible and supported) | D10: owner decision of 2026-11-30 (odd/tasks/runtime-stage-02.md:39, "Mantén los modelos superseded fuera de la selección ordinaria."), resolved in Am. §1 | Decided; not implemented (03A) |
 | odd/tasks/ecc-consolidation-audit.md:39 L9 on docs/ecc-consolidation-audit ("Strategy C is not yet approved") | Owner decision 1, Estrategia C, 2026-12-01 | Decided; the audit branch is not edited |
-| Absolute prohibition of orchestrator writes (owner global rule; installed write guard) | Owner decision 4, Delegación proporcional, 2026-12-01 | Decided. The installed write guard stays unchanged during 03.0; the guard change is a security change and goes to 03A with independent review (verifier precision 2, owner acceptance unconfirmed) |
+| Absolute prohibition of orchestrator writes (owner global rule; installed write guard) | Owner decision 4, Delegación proporcional, 2026-12-01 | Decided. The installed write guard stays unchanged during 03.0; the guard change is a security change and goes to 03A with independent review (verifier precision 2, owner acceptance unconfirmed); superseded by owner decision A5 of 15:43Z: the write guard change goes to 03D with proportional delegation |
 | official-team-readiness.md:221 point 4 (approval identifies models) | D-OD1 and L15: the authorized set is a policy (Plan §4) | Decided; not implemented (03A) |
 | Rule F5 | Four substitution rules of L15 (Plan §4) | Decided; not implemented (03A) |
 | MA15 as a 50% goal | M35: non-blocking objective (Plan §4) | Task line outdated; kept non-blocking |
@@ -299,6 +336,20 @@ Quotes from L1 (the 03.0 action plan, verbatim, Spanish).
 - S13. Paso 6: "Presentá, antes de 03A:" the checkpoint items of L1. "No empieces 03A."
 - Scope (L1): "Un lanzamiento de desarrollo como máximo. Cero revisiones, cero probes, cero inferencia fuera de ese lanzamiento. Sin push, instalación global, activación de guards ni bypass."
 
+Quotes from 03A-L1 (the owner's section C of 15:43Z and plan v2 of 17:09Z, verbatim, Spanish). 03A launch 1 specs:
+
+- S14. Section C, launch 1: "Incorporá al documento los resultados de la suite de 03.0."
+- S15. Section C, launch 1: "Ayuda desactualizada de aptitude-run (src/cli.js:120)."
+- S16. Section C, launch 1: "Modo offline de aptitude-plan: reutiliza la caché copiada, sin refrescos de red ni llamadas a proveedores. El plan debe cubrir ambos proveedores, los nueve asientos, los roles bajo demanda, el Master y la evidencia exigida por riesgo."
+- S17. Section C, launch 1: "Aislamiento de hooks y configuraciones del host. Evaluá --setting-sources como parte de la solución, no como garantía suficiente."
+- S18. Section C, launch 1: "Ninguna escritura en configuraciones reales: ~/.codex/config.toml (trust_level) ni ~/Library/LaunchAgents."
+- S19. Section C, launch 1: "Comando de activación de admisión y autoridad, solo para el home aislado. Reutiliza los mecanismos existentes, valida el alcance y falla cerrado. No es un bypass y no puede activar configuraciones reales."
+- S20. Section C, launch 1: "Demostrá con evidencia: identidad del runtime candidato y ausencia de fallback; aislamiento de hooks y configuraciones; ausencia de escrituras reales; autenticación sin traslado de credenciales; admisión y autoridad efectivamente conectadas; restricciones de permisos, facturación e independencia."
+- S21. Plan v2, Paso 5: "Inventario de cada llamada a `bounded()` con `path:line`, su categoría según la política del owner y qué hace hoy ante un timeout (permite, niega o degrada). Incluí los cinco puntos "sin establecer"." "Declaración explícita: qué garantías necesita A1 para una revisión real y si alguna depende de una rama que hoy permite ante timeout." "Si corregir el fail-open es indispensable para garantizar A1, presentá el alcance mínimo de la corrección en el checkpoint antes de ampliar la implementación. No lo corrijas dentro de L1 sin autorización del owner."
+- S22. Plan v2, Paso 4: "Documento: el resultado de B, el bloqueante de seguridad, la deuda estructural y este plan entran en `odd/tasks/runtime-stage-03.md` dentro del lanzamiento 1 de 03A. Sin lanzamiento adicional." Plan v2, header: "No consumas un lanzamiento para actualizar ese archivo: el registro entra en L1 de 03A." Plan v2, "Bloqueante de seguridad y deuda estructural": "Registro, con el siguiente ID libre de la serie de hallazgos del documento".
+- Scope (03A-L1, section C rules and E): "Un writer por lanzamiento, test primero y documentación en el mismo lanzamiento." "Commit propio para cada unidad de alto riesgo. Conventional Commits, sin atribución." "Lo que no entre se registra como pendiente. No sacrifiques calidad, cobertura ni seguridad por el presupuesto." "Sin push, instalación global, activación de configuraciones reales, desactivación de guards, bypass, traslado de credenciales, probes, revisiones ni inferencia fuera de los tres lanzamientos. Kairo selecciona modelos y esfuerzos. Sin otra auditoría y sin ampliar el alcance de 03A."
+- Assignment note (03A-L1, not owner text): M1 and M2 belong to launch 2; the aptitude-run help belongs to launch 1.
+
 ## Tasks
 
 | ID | Specs | Route | Status | Evidence |
@@ -311,8 +362,17 @@ Quotes from L1 (the 03.0 action plan, verbatim, Spanish).
 | T5 | S7, S10 | inline orchestrator | blocked (guard kept) | L2 2f |
 | T6 | S9, S11 (focused part) | delegated (this launch, team-builder, claude-sonnet-5-5) | done (RED then GREEN, focused files) | L3 Task C. Commit: the commit immediately before this document's commit. Full-suite result: pending, recorded by the parent in the checkpoint and the Engram mirror |
 | T7 | S8, S12 | delegated (this launch, team-builder, claude-sonnet-5-5) | done (document); commit and Engram mirror by the parent | this document |
+| T8 | S14, S22 | delegated (03A launch 1, single writer) | done | 03A-L2 (suite results, B focused check, node_modules, MA20), 03A-L3 (MA59, MA60), 03A-L1 (owner texts); document commit: the commit after 909b99d5d |
+| T9 | S15 | delegated (03A launch 1, single writer) | done (RED then GREEN) | e8afdee54; 03A-L5 C |
+| T10 | S16 | delegated (03A launch 1, single writer) | done (RED then GREEN); real-data coverage with Claude candidates pending | e8afdee54; 03A-L5 D |
+| T11 | S17, S18 | delegated (03A launch 1, single writer) | partial: built and tested deterministically; the effect of the Claude flags on a real Claude CLI is pending a real launch | 42e03138b; 03A-L5 E |
+| T12 | S19 | delegated (03A launch 1, single writer) | done (RED then GREEN); applying needs the owner's interactive terminal | 909b99d5d; 03A-L5 F |
+| T13 | S20 | delegated (03A launch 1, single writer) | partial: five points shown by tests and isolated-home commands; hook isolation effect on a real CLI pending | 03A-L5 G |
+| T14 | S21 | delegated (03A launch 1, single writer) | done (read-only inventory; register.ts not touched; fail-open not fixed) | 03A-L4 |
 
 Launch ledger for 03.0: cap 1 development launch (owner decision 6); used 1 (this launch). Review launches: 0 run.
+
+Launch ledger for 03A: cap 3 development launches (03A-L1 section C); used 1 (launch 1, this writer). Review launches: 0 run; probes: 0; inference: 0.
 
 ## Log
 
@@ -396,3 +456,389 @@ No empieces 03A.
   - Scratch (kept, not deleted): /private/tmp/claude-501/-Users-kal-el-Desktop-agentic-harness/3457b332-28cc-43ad-a584-1fd1f7c86932/scratchpad/stage03-0/ with restore.noS1, state-home.SWdK, extract.Ehkf, aptitude-plan.json, aptitude-plan.stderr, main-status-before.txt, main-status-after.txt, pgrep-before-B.txt, pgrep-before-C.txt, pgrep-after-C.txt, sync-test.log.
   - Risk: item 3 (shared test infrastructure: every test script loads the preload, and it now also drops any PATH entry that holds a real opencode for all test processes); no source file under src/ changed; the full suite run by the parent is the seam check.
 - Next step: the parent commits T6 then this document, runs the full suite once (S11), updates the Engram mirror odd/runtime-stage-03/tasks, and presents the checkpoint (S13). 03A does not start.
+
+### 03A log
+
+- 03A-L1 (2026-12-01, owner, verbatim; the owner said: "No consumas un lanzamiento para actualizar ese archivo: el registro entra en L1 de 03A.").
+  - (a) Sections C, D and E of the user message at line 820 of Claude session transcript 3457b332-28cc-43ad-a584-1fd1f7c86932 (2026-12-01T15:43:29.741Z), from the block after "Sam, este bloque reemplaza todo lo anterior: pegale solo esto a la otra sesión.". Section A is quoted under `## Owner decisions`; section B is the 03.0 closing step (its results are in 03A-L2). The closing line of the pasted content after section E ("Pasame dos cosas cuando lleguen ...") is addressed to the owner and is not quoted here.
+
+````text
+C. Entrega 03A: máximo tres lanzamientos de desarrollo
+
+Lanzamiento 1. Entorno A1
+- Aislamiento de hooks y configuraciones del host. Evaluá --setting-sources como parte de
+  la solución, no como garantía suficiente.
+- Ninguna escritura en configuraciones reales: ~/.codex/config.toml (trust_level) ni
+  ~/Library/LaunchAgents.
+- Comando de activación de admisión y autoridad, solo para el home aislado. Reutiliza los
+  mecanismos existentes, valida el alcance y falla cerrado. No es un bypass y no puede
+  activar configuraciones reales.
+- Modo offline de aptitude-plan: reutiliza la caché copiada, sin refrescos de red ni
+  llamadas a proveedores. El plan debe cubrir ambos proveedores, los nueve asientos, los
+  roles bajo demanda, el Master y la evidencia exigida por riesgo.
+- Ayuda desactualizada de aptitude-run (src/cli.js:120).
+- Incorporá al documento los resultados de la suite de 03.0.
+- Demostrá con evidencia: identidad del runtime candidato y ausencia de fallback;
+  aislamiento de hooks y configuraciones; ausencia de escrituras reales; autenticación sin
+  traslado de credenciales; admisión y autoridad efectivamente conectadas; restricciones
+  de permisos, facturación e independencia.
+
+Lanzamiento 2. Autoridad compartida y sustitución
+- El router de proyecto y la aprobación oficial leen una sola autoridad.
+- El scorer reevalúa los asientos aprobados.
+- Las cuatro reglas de sustitución reemplazan el bloqueo F5.
+- La aprobación oficial registra una política; la huella de composición queda como
+  historia.
+- Generaciones según la decisión del 2026-11-30, sin modelos escritos en el código.
+- Correcciones M1 y M2.
+
+Lanzamiento 3. Autoría, independencia, evidencia e identidad
+- Autoría por cambio: proveedor, modelo, esfuerzo y ejecución, desde el ledger. Un modelo
+  solicitado no se registra como servido.
+- Riesgo implícito del rol declarado en el registro de roles. El llamador no puede
+  bajarlo. Con ese riesgo, no_recorded_author no se acepta.
+- Independencia según los autores efectivos del cambio.
+- La composición comprueba la disponibilidad de revisores antes de repartir escrituras
+  críticas.
+- Política de evidencia por responsabilidad, riesgo y efectos. Debe definir el tratamiento
+  de un pass de Codex con identidad sin confirmar, distinguiendo procedencia,
+  comportamiento observado, identidad y aptitud atribuible al modelo.
+- Cinco identidades separadas: solicitada, autorizada, despachada, reportada y servida.
+
+Reglas de los tres lanzamientos
+- Un writer por lanzamiento, test primero y documentación en el mismo lanzamiento.
+- Commit propio para cada unidad de alto riesgo. Conventional Commits, sin atribución.
+- Aplicá el ciclo acordado: prevenir, comprobar, demostrar, cuestionar, revisar, aprender.
+- Después de cada lanzamiento: tests focalizados y la suite completa una vez, comparada
+  con el conjunto conocido, con la salida guardada en ubicación durable.
+- Lo que no entre se registra como pendiente. No sacrifiques calidad, cobertura ni
+  seguridad por el presupuesto.
+
+D. Checkpoint de 03A (y alto)
+
+Presentá: resultados y fallos por lanzamiento; evidencia durable; veredicto de A1 en los
+seis puntos; alcance definitivo de la excepción de revisión; condiciones de R1, R2, ECC-A
+y ECC-B; trabajo pendiente; bloqueantes; presupuesto pedido para las revisiones.
+No comiences 03B.
+
+E. Prohibiciones vigentes
+
+Sin push, instalación global, activación de configuraciones reales, desactivación de
+guards, bypass, traslado de credenciales, probes, revisiones ni inferencia fuera de los
+tres lanzamientos. Kairo selecciona modelos y esfuerzos. Sin otra auditoría y sin ampliar
+el alcance de 03A.
+````
+
+  - (b) The whole plan v2: the user message at line 1092 of the same transcript (2026-12-01T17:09:01.663Z), "PLAN DE ACCIÓN — cierre de B (03.0) con comprobación focalizada y paso a 03A", version 2. It is the current specification and supersedes version 1.
+
+````text
+# PLAN DE ACCIÓN — cierre de B (03.0) con comprobación focalizada y paso a 03A
+
+Fecha: 2026-12-01. Versión 2 con las precisiones finales del owner integradas. Es la especificación
+vigente y sustituye a la versión 1, aunque el archivo del plan todavía contenga el texto anterior.
+No consumas un lanzamiento para actualizar ese archivo: el registro entra en L1 de 03A.
+
+Entregá resultados y bloqueantes concretos. No pidas otra aprobación del plan ni presentes otra
+propuesta de planificación.
+
+## Autorizaciones
+
+| Actividad | Estado |
+| --- | --- |
+| Comprobación focalizada de B | Autorizada |
+| Desarrollo determinista de 03A | Autorizado tras cerrar B |
+| Lanzamientos de desarrollo | Máximo 3 |
+| Revisiones y acreditaciones reales | Bloqueadas |
+| Probes de modelos | No autorizados |
+| Corrección del fail-open | Pendiente de determinar alcance |
+| Instalación y activación real | No autorizadas |
+| 03B | No autorizada |
+
+## Contexto
+
+La suite completa sobre 17f8d0e6c falló 15 y luego 17 tests. Los 11 conocidos se repiten; los
+adicionales cambian de una corrida a otra y están todos en `test/core-hook/`. El owner no acepta
+"timing" sin evidencia directa, no quiere otra suite completa y no quiere investigar sin límite la
+estabilidad de los tests.
+
+Hechos verificados (solo lectura, 2026-12-01):
+
+- `bounded()` corta a 2000 ms por defecto (`integrations/claude-code/kairo-router/hooks/register.ts:381`).
+  Hay más límites en la misma ruta: 1000 ms (`:556-557`), 2500 ms (`:736`), 3500 ms (`:671`).
+- `bounded()` es un `Promise.race`: al vencer no termina el proceso hijo, que sigue corriendo.
+- `git diff --stat 8150cbfd9 17f8d0e6c -- test/core-hook src bin integrations scripts package.json pnpm-lock.yaml`
+  no da salida. Los dos worktrees usan el mismo `node_modules`. F1 cambia solo el preload de tests y su test.
+- La salida guardada existe (3.8 MB), sha256
+  `505f01824494ac536ebd5e67dedb01f40914ff7b0d0748557d077bb4798a3afa`. Sigue sin respaldo.
+- Los 6 bloques de fallo no contienen "timed out". Firmas: 1803 toast
+  `ledger recording failed ... keeping original result`; 1820 esperaba `ADMISSION_UNAVAILABLE, X2` y
+  recibió `ADMISSION_STATE_UNKNOWN, X3 ... corrupt or unreadable`; 1823 `2 !== 1`; 1827 diff del
+  arreglo `denied`; 1934 y 1935 faltan entradas en el ledger. Duraciones de 5 a 40 s.
+- El hook no deja traza propia del timeout.
+- Sin carga, los 5 archivos implicados ya pasaron 52/52 en los dos árboles. Ese es el control sin
+  carga; no se repite.
+
+Hipótesis, no hechos:
+
+- H1: con CPU ocupada, un proceso `bin/kairo.js` supera su límite y el hook toma la rama de falla.
+- H2: el hijo que sobrevive al timeout sigue escribiendo estado mientras la llamada siguiente lo lee.
+
+## Reglas de lectura de la evidencia
+
+- **Asociación.** Un proceso fuera de plazo o dos procesos solapados son asociación. El observador
+  externo, por sí solo, solo establece asociaciones.
+- **Causalidad.** Se declara únicamente con una de estas tres pruebas: el mensaje de la aserción
+  nombra el efecto de ese proceso; trazas correlacionadas; o una reproducción determinista del
+  mecanismo. En cualquier otro caso se escribe "asociado, causa sin confirmar".
+- **Regresión.** Distinguí tres cosas: diferencia funcional entre árboles; indicio de regresión;
+  regresión atribuida causalmente a F1. Una diferencia de PATH no es por sí sola un defecto funcional.
+- **Corrida inconclusa.** Lo es si alcanza el límite de tiempo, inicia un proveedor real o pierde
+  evidencia relevante. No cuenta como satisfactoria.
+
+## Bloqueante de seguridad y deuda estructural
+
+Política del owner ante un timeout:
+
+| Tipo de comprobación | Política |
+| --- | --- |
+| Telemetría, recomendaciones de eficiencia, contexto complementario | Puede degradarse |
+| Permisos y autorización, admisión de agentes, independencia obligatoria, facturación y restricciones de suscripción, decisiones obligatorias | Debe fallar cerrado |
+
+Estado actual del hook (base y candidato idénticos; no lo introdujo F1):
+
+- Incumple: `agentDenial` devuelve `undefined` ante timeout y el lanzamiento sigue (`register.ts:617-623`).
+- Cumple: admisión de revisores (niega con X3, `:1142-1151`; visto en el fallo 1820), `grant-agent`
+  con autoridad requerida, escritores sobre `docs/decisions/`.
+- Sin establecer: `agentLaunchVerdict` (facturación, `:573-590` y `:1192`); `decisionDenial` fuera de
+  `docs/decisions/`; `readRoute` para lanzamientos que no son de revisor; dónde se comprueba la
+  independencia; pérdida de registros del ledger (`lost()`), de la que depende la autoría.
+
+Registro, con el siguiente ID libre de la serie de hallazgos del documento:
+
+- Bloqueante de seguridad: fail-open de comprobaciones de autorización ante timeout. Vinculado a MA55 cuando corresponda.
+- Deuda estructural: `bounded()` no termina al hijo y el proceso continúa tras el timeout. No se
+  aumentan timeouts ni se añaden reintentos para ocultarlo.
+
+Alcance: no impide el desarrollo determinista y aislado de 03A. Bloquea toda revisión o acreditación
+real mediante A1 que dependa de una garantía afectada. Bloquea la activación operativa de la etapa 04.
+
+## Paso 0 — Respaldo (lo ejecuta el owner)
+
+```
+cp /private/tmp/claude-501/-Users-kal-el-Desktop-agentic-harness/3457b332-28cc-43ad-a584-1fd1f7c86932/tasks/bwqfuvdun.output ~/kairo-backups/2026-12-01/suite-03.0-rerun-17f8d0e6c.txt
+chmod 600 ~/kairo-backups/2026-12-01/suite-03.0-rerun-17f8d0e6c.txt
+shasum -a 256 ~/kairo-backups/2026-12-01/suite-03.0-rerun-17f8d0e6c.txt
+```
+
+Debe dar `505f01824494ac536ebd5e67dedb01f40914ff7b0d0748557d077bb4798a3afa`. B no se cierra con
+evidencia sin respaldar. El scratch no se borra mientras tenga evidencia única.
+
+## Paso 1 — Comprobaciones sin correr tests
+
+Árboles: base `~/Desktop/agentic-harness-worktrees/runtime-stage-02` (8150cbfd9), candidato
+`~/Desktop/agentic-harness-worktrees/runtime-stage-03` (17f8d0e6c). Antes de empezar, en ambos:
+`git status --porcelain` vacío y HEAD esperado.
+
+- 1a. Equivalencia: repetí el `git diff --stat` de arriba y `readlink node_modules` en los dos.
+- 1b. Efectos de F1 sobre PATH. En cada árbol:
+  `node --import ./test/helpers/test-isolation-preload.mjs -e "console.log(process.env.PATH)"`.
+  Informá: qué directorios pierde el candidato; qué otros ejecutables había en ellos; y, para cada
+  ejecutable que la ruta de core-hook resuelve por PATH (como mínimo `node`, `git`, `kairo`,
+  `gentle-ai`, `engram`), si resuelve a la misma ruta absoluta bajo los dos PATH.
+- 1c. F1 también rechaza iniciar el `opencode` real. Buscá `opencode` en `test/core-hook/`,
+  `test/core-hook-t0/` e `integrations/claude-code/kairo-router/hooks/`.
+- 1d. Firmas: tabla de los 6 fallos de la segunda corrida y, si hay salida, de los 4 de la primera.
+
+Conclusión permitida: "sin efecto funcional conocido de F1 sobre core-hook" solo si 1a, 1b y 1c no
+muestran ninguno. Listá aparte todo efecto indirecto que no hayas podido descartar. No escribas que
+F1 "solo cambia la densidad" si esa lista no está vacía.
+
+## Paso 2 — Corridas con carga moderada (máximo cuatro)
+
+Comando, idéntico en los dos árboles y desde la raíz de cada uno:
+
+```
+node --import ./test/helpers/test-isolation-preload.mjs --test 'test/core-hook/**/*.js'
+```
+
+Carga: 5 procesos auxiliares (la mitad de los núcleos lógicos), cada uno con plazo propio de 20 minutos:
+
+```
+node -e "const end=Date.now()+1200000;while(Date.now()<end){}"
+```
+
+Terminan solos aunque la prueba falle o la sesión se interrumpa. Además, terminalos por PID al
+acabar cada corrida y confirmá con `pgrep` que no queda ninguno.
+
+- Par 1: base, luego candidato. Mismas condiciones, una tras otra.
+- Par 2: solo si en el par 1 el candidato falla, fuera del conjunto conocido, un archivo que la base
+  pasó. Mismo comando y carga, orden inverso (candidato, luego base).
+- Si una corrida pasa de 20 minutos, terminala: es inconclusa. Una corrida inconclusa cuenta dentro
+  del máximo de cuatro y puede repetirse una vez dentro de ese máximo.
+
+Sin suite completa. Sin lanzar agentes.
+
+Observador externo (en scratch, fuera del repositorio): cada 100 ms lee
+`ps -axo pid=,ppid=,lstart=,command=` y guarda, por cada PID cuyo comando contiene `bin/kairo.js`,
+primera y última vez visto, `ppid` y argumentos; y lo mismo para los procesos de archivo de test.
+Informa por separado: (1) procesos fuera de plazo; (2) solapamientos entre procesos del mismo padre;
+(3) evidencia causal, si la hay, según las reglas de lectura.
+
+Por corrida guardá: salida TAP completa, JSONL del observador, `uptime` antes y después, y
+`pgrep -fl opencode` antes y después. Si una corrida inicia `opencode`, detenela y reportalo.
+
+Prohibido: cambiar timeouts, tocar tests o `src/`, añadir reintentos, usar `--test-concurrency`, excluir archivos.
+
+## Paso 3 — Decisión (criterios fijados antes de correr)
+
+Conjunto conocido: los 11 de `odd/tasks/runtime-stage-02.md:577`.
+
+| Resultado | Decisión |
+| --- | --- |
+| Mismo defecto reproducido en ambos árboles | Cierre condicionado y deuda registrada |
+| Fallos asociados a carga, sin causalidad demostrada | Cierre condicionado; hipótesis sin confirmar |
+| Ningún fallo reproducido | Cierre condicionado |
+| Indicio de regresión: el candidato falla el mismo archivo en los dos pares y la base lo pasa en los dos | Mantener bloqueo, aunque la causa no esté atribuida a F1. Reportar con la evidencia y esperar al owner. No investigar más ni correr más pruebas |
+| 1a, 1b o 1c muestran una diferencia funcional sobre core-hook | Mantener bloqueo y reportar |
+| Autorización indebida | Bloquear cualquier ejecución real afectada |
+| Sin una corrida concluyente por árbol | B sigue abierto. Reportar |
+| Evidencia no respaldada | Preservarla antes de cerrar |
+
+En todo cierre condicionado se conserva la incertidumbre sobre la causa exacta y la deuda de
+estabilidad de core-hook. No se declara causalidad no demostrada.
+
+## Paso 4 — Evidencia y registro
+
+- Todo en `<scratch de la sesión>/b-focused/`: `equivalence.txt`, `path-base.txt`, `path-candidate.txt`,
+  `path-resolution.txt`, `signatures.md`, los TAP y JSONL de cada corrida, `uptime.txt`, `pgrep.txt` y `MANIFEST.sha256`.
+- Si el guard niega copiar a `~/kairo-backups/2026-12-01/b-focused/`, pedile al owner solo esa copia
+  (`cp -R` y `shasum -a 256 -c MANIFEST.sha256`). Sin bypass.
+- Engram: actualizá `odd/runtime-stage-03/core-hook-flakes` con resultado, decisión, hashes y localizadores.
+- Documento: el resultado de B, el bloqueante de seguridad, la deuda estructural y este plan entran
+  en `odd/tasks/runtime-stage-03.md` dentro del lanzamiento 1 de 03A. Sin lanzamiento adicional.
+- El dato "2026-11-24: 3 y 23 fallos con carga, 109/109 en 6 de 6" no está en `odd/tasks/` del
+  candidato. Citá su localizador o no lo uses como evidencia.
+
+## Paso 5 — 03A
+
+Con la evidencia respaldada y B cerrado, seguí con los tres lanzamientos autorizados (sección C del
+plan del 2026-12-01: L1 entorno A1; L2 autoridad compartida y sustitución; L3 autoría, independencia,
+evidencia e identidad). Mismo presupuesto y alcance. Checkpoint de 03A y alto.
+
+Añadido al lanzamiento 1, solo lectura y registro, sin ampliar presupuesto:
+
+- Inventario de cada llamada a `bounded()` con `path:line`, su categoría según la política del owner
+  y qué hace hoy ante un timeout (permite, niega o degrada). Incluí los cinco puntos "sin establecer".
+- Declaración explícita: qué garantías necesita A1 para una revisión real y si alguna depende de una
+  rama que hoy permite ante timeout.
+- Si corregir el fail-open es indispensable para garantizar A1, presentá el alcance mínimo de la
+  corrección en el checkpoint antes de ampliar la implementación. No lo corrijas dentro de L1 sin
+  autorización del owner.
+
+Suites posteriores a cada lanzamiento: si aparecen fallos fuera del conjunto conocido, una primera
+comprobación focalizada de solo los archivos afectados, en el commit del lanzamiento y en su padre.
+Si aparece una regresión reproducible o un incumplimiento de seguridad, se investiga; el límite de
+corridas no autoriza ignorarlo.
+
+Límites vigentes: sin push, instalación global, activación de configuración real, desactivación de
+guards, bypass, probes, revisiones, otra auditoría ni 03B.
+
+## Verificación
+
+- Paso 0: el sha256 de la copia coincide con el original.
+- Paso 1: `equivalence.txt` sin diferencias; `path-resolution.txt` con la misma ruta absoluta por
+  ejecutable; lista de efectos no descartados presente, aunque esté vacía.
+- Paso 2: TAP y JSONL de cada corrida con su sha256 en el manifiesto; `pgrep` sin procesos auxiliares residuales.
+- Paso 3: la decisión cita la fila de la tabla y separa asociación, indicio y causalidad.
+- Paso 5: el checkpoint de L1 trae el inventario de timeouts y la declaración sobre A1.
+
+Antes de pegarlo, corré el paso 0: el respaldo sigue sin existir.
+````
+
+- 03A-L2 (2026-12-01, evidence handed over by the orchestrator to launch 1; not owner text).
+  - 03.0 suite results (S11, S14). Run 1 on 17f8d0e6c: 15 fail (the 11 known plus 1829, 1830, 1851, 2032); only the not-ok list was kept, backed up at ~/kairo-backups/2026-12-01/b-focused/suite-03.0-run1-notok.txt (sha256 cdb2ffd25c48b6db7b3360a3b5b5afc97fb003416cc0a2acb33d60665cbe9350). Run 2: 8825 tests, 8790 pass, 17 fail, 12 skipped, 6 todo, 413 s, load 3.49 at start and 17.38 at end; the 11 known (15, 2030, 2031, 5152, 5153, 5286, 5765, 5911, 6128, 6129, 6384) plus core-hook 1803, 1820, 1823, 1827, 1934, 1935; backed up at ~/kairo-backups/2026-12-01/suite-03.0-rerun-17f8d0e6c.txt (sha256 505f01824494ac536ebd5e67dedb01f40914ff7b0d0748557d077bb4798a3afa, 3994482 bytes, mode 600). Known set source: odd/tasks/runtime-stage-02.md:577. Against the earlier 21.7 minutes (1300.6 s at bf1b1b245), run 2 took 413 s.
+  - B focused check (plan v2 steps 1-3). 1a: no diff in test/core-hook src bin integrations scripts package.json pnpm-lock.yaml between 8150cbfd9 and 17f8d0e6c; both worktrees symlink node_modules to /Users/kal-el/Desktop/agentic-harness-worktrees/evidence-standard-team/node_modules. 1b: the candidate preload PATH loses only ~/.gentle-ai/bin, which holds only an opencode launcher; node, git, pnpm and npm resolve to the same absolute paths; kairo, gentle-ai, engram, claude and codex resolve in neither. 1c: test/core-hook, test/core-hook-t0 and the kairo-router hooks use opencode only as provider-name strings. Indirect effect not ruled out: src/global/intelligence/backends/opencode-evidence.js (which opencode, then opencode auth list) is reachable through the intelligence registry; neither focused run started opencode (observer sampled every 100 ms).
+  - Step 2, pair 1. Command `node --import ./test/helpers/test-isolation-preload.mjs --test 'test/core-hook/**/*.js'` with 5 busy-loop helpers (10 logical CPUs). Base 8150cbfd9: 521 tests, 35 fail, 279 s, load 4.22 to 68.30, worktree kairo.js processes over 1000/2000/2500/3500 ms: 577/12/3/0, same-parent overlaps 40. Candidate 17f8d0e6c: 521 tests, 6 fail, 190 s, load 6.22 to 43.39, over 1000/2000/2500/3500 ms: 71/0/0/0, overlaps 18. All 6 candidate failures also failed on the base with the same titles (hook-legacy-differential "no contract file, Reviewer team"; hook-transport-rows "bad answer, no attempt stamp" with ADMISSION_STATE_UNKNOWN X3; manual-seat-real-flow R1; t3-hook F2 crash, F2 timeout, F2 successful record-launch). No file failed only on the candidate, so pair 2 did not apply. No run was inconclusive. The opencode stats/models processes the observer saw came from the installed runtime refresh of the host session (PID 89406, ~/.local/lib/node_modules/@kal-elsam/kairo-runtime/bin/kairo.js team route --refresh), not from the tests.
+  - Step 3, decision row: "Mismo defecto reproducido en ambos árboles" -> "Cierre condicionado y deuda registrada". Association with load only; causality not shown (no assertion names a timed-out process, no correlated traces); H1 (2000 ms bound) is not even associated with the candidate failures (0 candidate processes over 2000 ms). The uncertainty about the exact cause and the core-hook stability debt are kept.
+  - Evidence: ~/kairo-backups/2026-12-01/b-focused/ with MANIFEST.sha256 (9 files, all OK; base TAP da765f0a775d78845b9adbab9dd91083eb7baca6007bc7455964aed91ca27203, candidate TAP 08af94f4db56034cd3e6208d0aa5d55909d376bb0b3206f790a2934d4908c55b). The 2026-11-24 load data ("3 y 23 fallos con carga, 109/109 en 6 de 6") is not evidence here; it is cited only by its locators: Engram observations 12888, 14855, 14874.
+  - Continuity (owner decision A7). node_modules of this worktree is a symlink to /Users/kal-el/Desktop/agentic-harness-worktrees/evidence-standard-team/node_modules (identical pnpm-lock.yaml); that worktree must not be removed while this one lives.
+  - MA20 (owner decision A7): 79 components and 65,243 budget bytes today versus 71 components at MA20 close. This is the static budget (test/fixtures/context-budget.json, docs/context-budget.md), distinct from the real context of a session, which this figure does not measure.
+- 03A-L3 (2026-12-01, findings; next free IDs of the MA series: every odd/tasks/*.md of this branch and of the sibling worktrees was checked, MA58 is the highest, so MA59 and MA60). Scope, verbatim from plan v2:
+
+````text
+## Bloqueante de seguridad y deuda estructural
+
+Política del owner ante un timeout:
+
+| Tipo de comprobación | Política |
+| --- | --- |
+| Telemetría, recomendaciones de eficiencia, contexto complementario | Puede degradarse |
+| Permisos y autorización, admisión de agentes, independencia obligatoria, facturación y restricciones de suscripción, decisiones obligatorias | Debe fallar cerrado |
+
+Estado actual del hook (base y candidato idénticos; no lo introdujo F1):
+
+- Incumple: `agentDenial` devuelve `undefined` ante timeout y el lanzamiento sigue (`register.ts:617-623`).
+- Cumple: admisión de revisores (niega con X3, `:1142-1151`; visto en el fallo 1820), `grant-agent`
+  con autoridad requerida, escritores sobre `docs/decisions/`.
+- Sin establecer: `agentLaunchVerdict` (facturación, `:573-590` y `:1192`); `decisionDenial` fuera de
+  `docs/decisions/`; `readRoute` para lanzamientos que no son de revisor; dónde se comprueba la
+  independencia; pérdida de registros del ledger (`lost()`), de la que depende la autoría.
+
+Registro, con el siguiente ID libre de la serie de hallazgos del documento:
+
+- Bloqueante de seguridad: fail-open de comprobaciones de autorización ante timeout. Vinculado a MA55 cuando corresponda.
+- Deuda estructural: `bounded()` no termina al hijo y el proceso continúa tras el timeout. No se
+  aumentan timeouts ni se añaden reintentos para ocultarlo.
+
+Alcance: no impide el desarrollo determinista y aislado de 03A. Bloquea toda revisión o acreditación
+real mediante A1 que dependa de una garantía afectada. Bloquea la activación operativa de la etapa 04.
+````
+
+  - MA59 (security blocker): "fail-open de comprobaciones de autorización ante timeout". Linked to MA55 (authorized-delivery gap in Claude Code) where the affected check is an authorization of a delegated launch. Evidence and the per-call inventory: 03A-L4. Status: open; not fixed in 03A launch 1 (S21: no fix without the owner's authorization); it blocks every real review or accreditation through A1 that depends on an affected guarantee and the operational activation of stage 04.
+  - MA60 (structural debt): "bounded() no termina al hijo y el proceso continúa tras el timeout". `bounded()` (integrations/claude-code/kairo-router/hooks/register.ts:380-389) is a Promise.race over `run()` and a timer that rejects with "accounting or route timed out"; the finally clause clears the timer and nothing cancels `run()` or the child it started; whether the engine's own `timeoutMs` passed to `$.process.run` kills the child was not established in this launch. No timeout increase and no retry was added to hide it. Status: open.
+- 03A-L4 (2026-12-01, read-only inventory, S21; register.ts not modified; lines are those of 17f8d0e6c and HEAD, identical for that file). Policy (owner): degradable = telemetry, efficiency recommendations, complementary context; must fail closed = permissions and authorization, agent admission, mandatory independence, billing and subscription restrictions, mandatory decisions.
+
+| path:line | Call | Category | On timeout today |
+| --- | --- | --- | --- |
+| register.ts:380-389 | `bounded()` itself (default 2000 ms) | (mechanism) | rejects; the child is not terminated (MA60) |
+| register.ts:393 | `team pacing` (readPacing) | efficiency recommendation | degrades: no pacing (no quota lines, no opus-to-sonnet downgrade at :1429) |
+| register.ts:416 | `team routes` (readPlan) | complementary context | degrades: plan state `unavailable` |
+| register.ts:425-432 | `team route` per ROUTED row, then agentDenial (:615-623) | complementary context (plan table, pane) | allows in the display: the row shows launchable (no `launchDenial`, :482, :1029). The Agent launch itself is not decided here: it is gated by agentLaunchVerdict (:1195, :1217), which denies on timeout. The owner text "agentDenial devuelve undefined ante timeout y el lanzamiento sigue (register.ts:617-623)" is accurate for the return value; the launch is denied by the separate billing check when check-agent times out there too |
+| register.ts:532 | session notice | telemetry | degrades (returns false) |
+| register.ts:556-557 | session id and info for the parent (1000 ms) | billing input | the missing part is left out; per the comment at :542-545 the core then cannot identify the parent and blocks an inherited launch (comment, not re-traced in this launch) |
+| register.ts:578-585 | `team check-agent` with billing (agentLaunchVerdict) | billing, authorization | denies: `unavailable {cause:'timeout'}` then :1217 `billingDeny(availabilityDenial(...))` |
+| register.ts:660-663 | `decisions check` (decisionDenial) | mandatory decisions | denies only for a surface under docs/decisions/ (:663 `unverifiable`); allows for every other surface (returns undefined). The installed kairo 0.37.0-beta.1 has no `decisions` command (L2 2f), so that same branch is taken on every call |
+| register.ts:671 | `team dispatch` (3500 ms) | complementary context | degrades: no dispatch instructions |
+| register.ts:720, :723 | session usage, `checkpoint --decide` | efficiency recommendation | degrades: no suggestion |
+| register.ts:736 | `team prompt-context` (2500 ms) | complementary context | degrades: no CodeGraph context |
+| register.ts:829 | managed-runtime report notice | telemetry | degrades |
+| register.ts:979 | `context hydrate` | complementary context | degrades: retried on the next prompt |
+| register.ts:993 | `team verdict --pending` | telemetry | degrades: no verdict count |
+| register.ts:1013 | `team onboarding` | recommendation | degrades |
+| register.ts:1087-1088 | `team record-trace` (fire and forget) | telemetry | degrades: counted, toast at 1/5/25/125, reported on the next row |
+| register.ts:1110-1111 | `team route` with launch facts (negotiated directive) | agent admission, independence | no directive; resolveNegotiation (:1132-1157): a task-marked or review-* launch is denied (X2-X5, launch-protocol.ts:271-279; observed in failure 1820 as ADMISSION_STATE_UNKNOWN X3); any other launch is kept unchanged with no credit (X7) unless a known restriction (X6) |
+| register.ts:1115 | `team admission status` for the project key | agent admission | no key: no directive is accepted (same path as above) |
+| register.ts:1128 | known-reviewer snapshot read | agent admission | a doubt is X7 (incomplete coverage, allowed); a known Reviewer is denied (XS) |
+| register.ts:1137 | `team admission status` (file state) | agent admission | read failure = `corrupt` (S2): a reviewer is denied X3; any other launch is kept (X7) |
+| register.ts:1255-1261 | `team route` (readRoute, legacy path) | routing, subscription restrictions, independence | throws "route timed out"; :1433-1447 admissionRefusal denies only a Reviewer remembered for its task (ADMISSION_UNAVAILABLE); every other launch is launched unchanged (toast "...; launching unchanged") |
+| register.ts:1316-1320 | `team record-launch` (fire and forget, lost() at :1310) | authorship (ledger) | allows: the launch proceeds, the loss is counted and reported on the next row (`persistence.priorFailures`); the row of this launch is missing |
+| register.ts:1324-1331 | `team record-outcome` | telemetry, authorship of the outcome | throws "could not record outcome" to its caller |
+| register.ts:1335-1339 | `team detect-exhaustion` | efficiency (handover) | throws "exhaustion detection unavailable": no handover |
+| register.ts:1462-1467 | `team grant-agent` (launch authority) | authorization | denies: "did not answer within 2 seconds" then :1480-1485 LAUNCH_AUTHORITY_REFUSED |
+| register.ts:1478 | `team settle-agent` | authorization bookkeeping | swallowed; the grant stays consumed until reconciled (refuses more, never less) |
+| register.ts:1590 | subagent transcript read | telemetry (observed identity) | degrades: identity unverified |
+
+  - The five points the owner listed as "sin establecer", established from the code: (1) agentLaunchVerdict (billing, :573-590 and the call at :1195; the owner cited :1192): denies on timeout (fails closed). (2) decisionDenial outside docs/decisions/: allows on timeout (fail-open under the policy "decisiones obligatorias"). (3) readRoute for launches that are not reviewers: launched unchanged on timeout, so a WAIT_FOR_AVAILABLE_PROVIDER or EXHAUSTED_PROVIDER answer is never seen (fail-open under "facturación y restricciones de suscripción"). (4) Where independence is checked: by the core, in `team route` with an active contract (excludedProviders, WAIT_FOR_INDEPENDENT_REVIEW) and in the negotiated directive; in the hook only through admissionRefusal (:1353-1374), stage 2 (X2-X5) and explicitModelVerdict `excluded-provider` (:62). On timeout a task-marked or review-* reviewer is denied under an active contract; a reviewer on the legacy path that is not remembered is launched unchanged. (5) Ledger loss (lost(), :1310-1320): the launch proceeds without its ledger row; authorship of that launch then has no record (fail-open for any decision that depends on authorship).
+  - A1 declaration. A real A1 review needs: G1 read-only reviewer permissions (claude `-p --restricted --tools Read,Grep,Glob --disallowedTools Edit,Write,NotebookEdit,Bash --permission-mode dontAsk` inside sandbox-exec, src/global/runtime/execution-adapters/claude.js:171-182; codex `exec --sandbox read-only --ignore-user-config`, codex.js:39-43); G2 billing (claudeLaunchBillingGate, claude.js:156, synchronous, throws before any launch shape); G3 agent admission and launch authority active in the isolated home (03A-L5 F); G4 independence from the writer's provider (core route with the active contract); G5 authorship of the change under review from the ledger; G6 host isolation of the reviewer child and no fallback to the installed runtime (03A-L5 E). The allow-on-timeout branches above (decisionDenial outside docs/decisions/, readRoute for non-reviewers and unremembered legacy reviewers, X7, record-launch loss, the agentDenial display) are all in the kairo-router hook, which runs only on an Agent tool call of a Claude Code session that loads the plugin. An A1 review launched through the candidate CLI (`node bin/kairo.js ...` with the isolated HARNESS_HOME) does not pass through them, provided the reviewer child does not load the installed plugin (G6; its effect on a real Claude CLI is pending a real launch). So: no A1 guarantee depends on an allow-on-timeout branch of register.ts when the review is launched through the candidate CLI and G6 is proven by a real launch; G4 and G5 do depend on such branches if an A1 review is launched as a native Agent of a host session (the installed plugin 0.9.2 path: readRoute timeout for an unremembered reviewer, record-launch loss). The timeout behavior of the core path itself (team exec, launch gate, launch authority, ledger writes) was not inventoried in this launch (the owner asked for register.ts); it stays pending for the checkpoint.
+  - Minimal fix scope, presented for the owner's decision (not implemented; register.ts not touched): (1) readRoute timeout (:1255-1261, :1433-1447): deny a task-marked or review-* launch whenever no route answer is available, not only when remembered; (2) record-launch for a launch whose authorship a review will depend on (reviewers and writers with a task marker): awaited before the launch and denied on failure or timeout instead of fire-and-forget (:1316-1320); (3) decisionDenial (:660-663): deny on timeout or non-zero exit for any surface that a registered decision covers, which needs a candidate core with `decisions check` installed (blocked today, L2 2f); (4) agentDenial (:615-623): show "unverified" instead of launchable on timeout; (5) MA60: terminate the child when `bounded()` rejects, without raising any bound and without retries. Items 1 and 2 are the minimum for an A1 review launched through a host Agent; none is needed for a review launched through the candidate CLI once G6 is proven.
+- 03A-L5 (2026-12-01, 03A launch 1 results; single writer, team-builder claude-sonnet-5-5; no provider launched, no inference, no probe, no review, aptitude-run not run, full suite not run).
+  - C (T9, S15). RED: test/aptitude-run-help.test.js, `node --import ./test/helpers/test-isolation-preload.mjs --test test/aptitude-run-help.test.js`: 2 tests, 1 fail (the line still said "fails closed until a production invoke bridge exists"). GREEN after src/cli.js (the aptitude-run line now names the grant checks before discovery, the exact plan binding and call cap, the blocker refusal, the production invoke bridge run on the subscription, the evidence persistence and the flags to repeat): 2/2. docs/cli-reference.md gained the aptitude-run line (it had none). Commit e8afdee54.
+  - D (T10, S16). `kairo intelligence aptitude-plan --offline` (src/global/intelligence/role-aptitude-offline.js; src/global/intelligence-cli.js:475-490 never calls the service preflight offline; src/global/team/routing-input-cache.js:84-98 `acceptStale` for this caller only). RED: test/aptitude-plan-offline.test.js 6 tests, 5 fail (`Unknown option "--offline"`); GREEN 7/7 (one more for the help). The CLI tests run bin/kairo.js under test/helpers/offline-network-trap.mjs, which records and refuses every fetch, http(s) and net connection and every child_process launcher: zero attempts; the copied cache hash and the home file list are unchanged; no cache gives exit 1 with no write; `--offline` is refused on aptitude-run and with `--authorization`; without `--offline` the plan has no `offline` or `coverage` key and the preflight runs in catalog mode (previous behavior). Coverage: providers claude and codex (cached candidates, eligibility, served-identity source, blocker), the nine official seats (OFFICIAL_SEAT_ROLES), the five on-demand roles (Execution Coordinator, Frontier Authority, Delivery Coordinator, Researcher, Change Verifier), the Master per host (advisory, aptitude not measured) and the evidence by risk (`own_probe_pass` for writes, delivery, gate and authority; `indirect` otherwise; `evidencePolicy.final: false`, decided in launch 3; derived from the 03.0 L3 proposal items 3-5). Real-data run on a fresh copy of the 03.0 state copy (scratch g-evidence.QDkt/home), `env -i HOME=<copy> HARNESS_HOME=<copy> CODEX_HOME=<copy>/.codex PATH=/usr/bin:/bin node --import test/helpers/offline-network-trap.mjs bin/kairo.js intelligence aptitude-plan --offline --json --cwd <this worktree>`: exit 0, stderr empty, 317001 bytes, trap log absent (no attempt), the copy's file hashes identical before and after, cacheState stale (age 9046495 ms), fingerprint 58ade54e378e158f8709ac236949c6bf63d1d0717d38c7b3efdb4b1498421d9d (the same as the 03.0 dry run, L3 Task B), blocker identity_mechanism_unavailable (codex), totals 0 calls; claude 0 cached candidates and codex 10, both `unavailable_verified` ("... is not on PATH"), because that cache was itself refreshed by the 03.0 dry run under a restricted PATH. Pending: an offline plan with Claude candidates needs a fresh read-only copy of the real routing-input-cache.json, which this launch may not take (no access to ~/.harness). Commit e8afdee54.
+  - E (T11, S17, S18). Claude children of a marked isolated home (src/global/runtime/execution-adapters/claude.js:84-131, 151-190): `--setting-sources project,local`, `--settings {"disableAllHooks":true}`, `--strict-mcp-config`, HARNESS_HOME kept (src/global/runtime/provider-env.js:157-160, 392, 417, for claude and codex only), PATH led by `<home>/.harness/candidate-bin` whose `kairo` shim runs this checkout's bin/kairo.js with the running node. The scope rule and the marker: src/global/team/isolated-scope.js:46-66 (isolatedHarnessScope), 80-86 (writeIsolatedHomeMarker), 93-109 (isolatedHostScope: a marked home that is no longer valid, a corrupt or foreign marker, refuses the launch). `--setting-sources` is one layer, not the guarantee: hooks are also off through `--settings`, the plugin and any Kairo call in the child read the isolated home (no managed runtime there: register.ts:806-810 and 834-839 run nothing and never falls back to a PATH kairo), and a PATH `kairo` is the candidate. RED on 17f8d0e6c (base copy base17f8.kYsr, probe red-probe.mjs): `{"settingSources":false,"strictMcp":false,"childHarnessHome":null,"kairoResolvesTo":"installed"}`; GREEN on HEAD (green-probe.mjs): settingSources true, strictMcp true, the child keeps the isolated HARNESS_HOME, kairo resolves to `<home>/.harness/candidate-bin`. test/a1-host-isolation.test.js 7/7: the scope rule (unset, relative, missing, real home, a link to it, the real ~/.harness, a home whose .harness links to it, inside or containing the real home, shared, foreign owner); the isolated launch (flags before the task, HOME and CLAUDE_CONFIG_DIR unchanged, the shim mode 0700, the only files written are the marker and the shim, the real-home stand-in unchanged); the refusal of a marked but invalid or foreign home (no shim written); the previous launch byte for byte outside a marked home (unset, real home, real ~/.harness, unmarked temp home); provider-env (claude and codex keep HARNESS_HOME, pi, opencode, cursor and gemini do not, the baseline without it unchanged); Codex trust preparation leaves config.toml bytes, mtime and the file list unchanged and codex-trust.js imports no fs write API; no A1 entry point (team-exec, intelligence-cli, admission-contract, launch-authority, the claude and codex adapters, isolated-scope) reaches monitor-platform.js or monitor.js, and installAutostart has one caller (monitor.js, once). Differential (scratch diff-launch.mjs, 12 launch shapes plus 4 provider envs, base versus HEAD): args identical in every shape; the only difference is HARNESS_HOME present in the child env of the 6 shapes whose source env set it. Pending (needs a real launch, which needs the owner's authorization): whether the installed Claude CLI accepts these flags with `--restricted` and honors them (no user hooks, no status line, no installed plugin); the strict write shape gets the environment part only (its argv is bound to the admission receipt). Codex children read only `--ignore-user-config` and `--sandbox read-only` for reviews (codex.js:39-43); Codex itself still writes its sessions under the real CODEX_HOME (provider behavior, not config.toml). Commit 42e03138b.
+  - F (T12, S19). `kairo team admission activate-isolated --hook-protocol kairo.launch-directive/v1 [--yes] [--cwd PATH] [--json]` (src/global/team/admission-contract.js:229-271): scope check first (:233, isolatedHarnessScope), a caller home that is not the scope's home refused (:237), the directive hook protocol required (:240), the same enable record as `enable` (enableRecord), preview without --yes, --yes only in an interactive terminal (:253), setActivationRecord with `authority: true` (:86, :257) listing kairo.launch-authority/v1 beside the directive protocol, the reviewer snapshot refresh, the marker, then verification through the gate's own readers (readEffectiveActivation, readLaunchAuthorityActive at :263; launch-gate.js:199-224); exit 1 unless both are active. RED: test/admission-isolated-activation.test.js 5/5 fail (no such action); GREEN 5/5: refusals (unset, real home, real ~/.harness, relative, shared, mismatched home; nothing written in the stand-in or the isolated home), the missing hook protocol, the preview and the non-terminal refusal write nothing, activation on an isolated temp home writes the contract (enabled, both protocols, the three consumers) and the marker, after which readEffectiveActivation and readLaunchAuthorityActive are true, launchAuthorityRequirement for a proceed decision is `{ required: true, reason: 'authority_active' }` and a Claude launch from that home carries the isolation flags; the plain `activate` keeps recording the directive protocol only (previous behavior). Isolated-home commands (scratch g-isohome.vfnV, g-repo.R1ax, `env -i HOME=<home> HARNESS_HOME=<home> PATH=/usr/bin:/bin node bin/kairo.js team admission activate-isolated --hook-protocol kairo.launch-directive/v1 ...`): preview exit 0 `"applied":false`; `--yes` without a terminal exit 1 "Refusing to activate here: applying needs --yes and an interactive terminal ..."; HARNESS_HOME unset: "Refusing to activate (harness_home_unset) ..."; mode 777: exit 1 "harness_home_shared"; no file written. Differential (scratch diff-adm-base.E0Yi, diff-adm-cand.uNZQ: admission status, enable, enable --yes, activate, disable, status, an unknown action; base versus HEAD, paths and times normalized): identical. Applying the activation for A1 needs the owner in an interactive terminal (by design; not a bypass). Commit 909b99d5d.
+  - G (T13, S20), the six points. (1) Candidate runtime identity and no fallback: the core spawns itself from its own checkout (pacing-context.js:6, background-refresh.js:12, codex-guard-hook.js:66, L2 2b); a Claude child of a marked home resolves `kairo` to the candidate shim (test 2 of a1-host-isolation; GREEN probe) and reads the isolated HARNESS_HOME, where the managed router binding runs nothing (register.ts:806-810, 834-839). Shown for PATH resolution; an absolute path to ~/.local/bin/kairo written in a host config is not covered (hooks are off through `--settings`, pending a real launch). (2) Hook and config isolation: flags and environment shown deterministically; effect on a real CLI pending. (3) No real writes: Codex trust preparation is read-only (test 5), no A1 entry point reaches the LaunchAgents writer (test 6), activation refusals and previews write nothing, the offline plan wrote nothing (hashes). (4) Authentication without credential transfer: HOME, CLAUDE_CONFIG_DIR and CODEX_HOME pass through unchanged (test 2, provider-env.js); nothing is copied; billing variables are still stripped (test 4). (5) Admission and authority effectively connected: F test 3 through the gate's own readers. (6) Permissions, billing and independence: read-only reviewer argv and sandbox wrap (claude.js:171-182; existing tests readonly-containment, readonly-claude-sandbox), billing gate before any launch shape (claude.js:156; the isolation flag is passed to it as `settingsFlag`), independence is the core's under an active contract (03A-L4 point 4) and is not exercised end to end without a launch. Not shown in this launch: any behavior of a real provider CLI.
+  - Neighbour tests (focused, observed): test/role-aptitude-plan.test.js, role-aptitude-adaptive-plan, intelligence-cli, default-team-bootstrap, role-aptitude-attempt-aware, role-aptitude-limits-binding: 168 tests, 167 pass, 1 fail ("valid Builder evidence is reused ...", role-aptitude-adaptive-plan.test.js:37), which also fails on a git archive of 17f8d0e6c. The Claude adapter and provider-env neighbours (25 files, 851 tests): 847 pass, 4 fail, each also failing on the 17f8d0e6c archive: provider-env-adoption-launch "run supervisor strips billing ..." and "run supervisor refuses an adapter ..." (`Claude Code CLI "claude" is not on PATH.` under the test preload), provider-env-spawn-inventory "every file with a spawn site ..." (scripts/pack-managed-distribution.mjs, scripts/test-sandboxed.sh, src/global/intelligence/benchmark-effort-variant.js missing from the manifest), readonly-containment "e2e claude read-only ..." (`--safe-mode`). Admission and authority neighbours (admission-contract, launch-authority, launch-authority-processes, stage02-u6-launch-authority, admission-routes-active, admission-rollback, plus the two new files): 134/134. Tests that mention activation (39 files, 710 tests): 704 pass, 1 fail (role-registry "S41 all team and strategy outputs equal the pre-refactor golden", also failing on the 17f8d0e6c archive), 5 todo. Differential of `team route --role Builder --local-only --json` (shared reader readLocalBootstrapEvidence) on fresh and stale caches, base versus HEAD: identical (scratch diff-route.2wE1).
+  - Scratch (kept, not deleted): /private/tmp/claude-501/-Users-kal-el-Desktop-agentic-harness/3457b332-28cc-43ad-a584-1fd1f7c86932/scratchpad/stage03a-l1/ with owner-820.txt, owner-1092.txt, A.txt, CDE.txt, P.txt, P-sec.txt, doc-edit.py, doc-log.py, base17f8.kYsr (git archive of 17f8d0e6c with a node_modules symlink), green-probe.mjs, diff-launch.mjs, diff-launch-base.json, diff-launch-cand.json, diff-fixture, diff-adm-base.E0Yi, diff-adm-cand.uNZQ, diff-route.2wE1, g-evidence.QDkt, g-isohome.vfnV, g-repo.R1ax; and /tmp/red-probe.mjs (a stray copy written outside the scratch directory by mistake). The test preloads create and remove their own kairo-test-* directories.
+  - Risk: items 2 and 3. Item 2 (security): host isolation of provider children, the isolated activation of admission and the launch authority, and HARNESS_HOME now reaching Claude and Codex children. Item 3 (shared code): provider-env.js (every Claude and Codex child keeps HARNESS_HOME when it is set), readLocalBootstrapEvidence (new option, default unchanged; differential identical), setActivationRecord (new option, default unchanged), cli.js help and parsing. Item 6 for the Claude flags: no test can show a real CLI honoring them.
+  - Pending (not done in launch 1, with the reason): the effect of the isolation flags on a real Claude CLI (needs a real launch and the owner's authorization); applying activate-isolated for the A1 home (needs the owner's interactive terminal); an offline plan with Claude candidates (needs a fresh read-only copy of the real routing-input-cache.json); MA59 fix (owner's authorization; minimal scope in 03A-L4); MA60; the timeout inventory of the core path; M1 and M2 (launch 2). The Engram mirror odd/runtime-stage-03/tasks and the full suite after this launch belong to the orchestrator.
+- Next step (03A): the orchestrator runs the full suite once against the known set, backs up its output, updates the Engram mirror, and continues with launch 2 (shared authority and substitution) under the same budget; checkpoint of 03A and stop.
