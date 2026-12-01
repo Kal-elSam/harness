@@ -720,7 +720,16 @@ also names `host` and `transport`: `kind` (`native_agent`, `provider_bridge` or
 `external_adapter`), `mechanism`, `authority`, `reason` and `declined` (native
 mechanisms skipped because they cannot enforce the routed model); `transport` is
 null when nothing is routed. `hostExcluded` lists the request's providers the host
-cannot launch, each with its reason. From Codex CLI, Claude and Codex workers run
+cannot launch, each with its reason. A routed answer also names the kind of evidence
+the routed model qualifies for the role on, in `qualificationEvidence`
+(`evidenceKind`, `basis`, `reasonCode`, `detail`): `confirmed` (`basis: role_probe`)
+for a validated pass of the role's own probe with a confirmed served-model identity;
+`indirect` (`basis: public_intelligence_index`) for a qualification on public
+benchmark scores against the role's demand floor, which is never confirmed aptitude;
+`insufficient` (`basis: null`) for anything else, with the scorer's reason code (for
+example a member of the approved pool the scorer does not qualify, or a probe pass
+whose served identity is unconfirmed). It is explanatory only: it never changes who
+routes. From Codex CLI, Claude and Codex workers run
 through `kairo team exec`; see docs/host-adaptive-delegation.md. Generated Claude
 agents hardcode no model or effort; they follow this route, and the host default
 model applies only when no route exists. Role IDs are case-sensitive. `--cwd PATH` defaults to the

@@ -34,7 +34,7 @@ import { ENTITLEMENT } from "../observability/claude-model-entitlement.js";
 import { requiresEntitlementProof } from "../intelligence/model-candidate-catalog.js";
 import { catalogRowBillingGate, BILLING_BLOCKED } from "../intelligence/billing-policy.js";
 import { resolveManualModel } from "./manual-picks.js";
-import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON } from "../intelligence/eligibility-view.js";
+import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON, qualificationEvidence } from "../intelligence/eligibility-view.js";
 import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel } from "./route-substitution.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
 import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY, BOOTSTRAP_EVIDENCE_STALE, BOOTSTRAP_EVIDENCE_STALE_REMEDY } from "./default-team-bootstrap.js";
@@ -487,6 +487,13 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
     try { route = { ...route, eligibility: trace.eligibilityFor(eligibilitySubject) }; }
     catch { route = { ...route, eligibilityUnavailable: { code: 'eligibility_view_failed' } }; }
   }
+  // Stage 02 L12 (additive): a routed model names the kind of evidence it qualified on: confirmed (identity-confirmed role probe), indirect
+  // (public intelligence index) or insufficient. Explanatory only: an exception in it never changes the route (the kind is then insufficient).
+  if (route.decision === PROJECT_ROUTE_DECISION.ROUTED && route.model && typeof trace.qualificationEvidenceFor === 'function') {
+    let evidence;
+    try { evidence = trace.qualificationEvidenceFor(route.model); } catch { evidence = qualificationEvidence({ qualified: false, code: 'evidence_view_failed' }); }
+    route = { ...route, qualificationEvidence: evidence };
+  }
   const seat = args.strategy?.status === 'active' ? args.strategy.projectTeam?.find(row => row.role === args.role) : null;
   if (route.decision === PROJECT_ROUTE_DECISION.ROUTED && isCapabilityAcknowledged(seat) && route.model
       && route.model.adapterId === seat.model.adapterId && route.model.modelId === seat.model.modelId) {
@@ -836,13 +843,16 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // Stage 02 S3: every refused candidate carries its own concrete reason. The provider's eligibility reason is a quota or availability
   // fact and never explains a capability or independence refusal; each `unqualified` code states its own cause.
   let qualificationReasons = null;
-  const qualificationReason = candidate => {
+  const qualificationReasonsMap = () => {
     try {
       qualificationReasons ??= roleQualificationReasons(qualificationModels, registry, { role, roleCapabilities, roleCatalog: { registry: currentRegistry() }, priceCatalog: catalog,
         ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand });
     } catch { qualificationReasons = new Map(); }
-    return qualificationReasons.get(`${candidate.adapterId}::${candidate.modelId}`)?.detail ?? `not qualified for ${role} by the role's capability evidence`;
+    return qualificationReasons;
   };
+  const qualificationReason = candidate => qualificationReasonsMap().get(`${candidate.adapterId}::${candidate.modelId}`)?.detail ?? `not qualified for ${role} by the role's capability evidence`;
+  // Stage 02 L12: the kind of evidence behind a routed model's qualification, read from the same stages (the rule itself is unchanged).
+  trace.qualificationEvidenceFor = candidate => qualificationEvidence(qualificationReasonsMap().get(`${candidate.adapterId}::${candidate.modelId}`) ?? null);
   const unqualifiedDetail = (candidate, code) => {
     if (code === 'provider_unity_veto') return `All Builders must use ${builderProvider}; ${candidate.adapterId} is reserved for independent review.`;
     if (code === 'independence_excluded') return `${candidate.adapterId} wrote for this task, so it cannot review it independently.`;

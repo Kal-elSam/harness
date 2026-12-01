@@ -168,3 +168,25 @@ export function buildEligibilityView({ role, model, capability = {}, aptitude = 
     executionEligible: executionEligibility(gates)
   };
 }
+
+// Stage 02 (odd/tasks/runtime-stage-02.md L10 point B, L12): the kind of evidence behind a role qualification, beside the unchanged rule.
+// `confirmed`: a validated pass of the role's own probe with a confirmed served-model identity (the owned-evidence path).
+// `indirect`: public benchmark scores against the role's demand floor (the public intelligence index): never confirmed aptitude.
+// `insufficient`: anything else (no measurement, an unconfirmed probe identity, a caller-supplied pool the scorer did not qualify).
+export const EVIDENCE_KIND = Object.freeze({ CONFIRMED: "confirmed", INDIRECT: "indirect", INSUFFICIENT: "insufficient" });
+
+/**
+ * Pure mapping from one roleQualificationReasons entry ({qualified, code, detail}) to the evidence kind a route reports.
+ * @returns {{evidenceKind: "confirmed"|"indirect"|"insufficient", basis: "role_probe"|"public_intelligence_index"|null, reasonCode: string, detail: string|null}}
+ */
+export function qualificationEvidence(reason = null) {
+  if (reason?.qualified === true && reason.code === "owned_evidence_pass") {
+    return { evidenceKind: EVIDENCE_KIND.CONFIRMED, basis: "role_probe", reasonCode: reason.code,
+      detail: "a validated pass of the role's own probe with a confirmed served-model identity" };
+  }
+  if (reason?.qualified === true && reason.code === "public_evidence") {
+    return { evidenceKind: EVIDENCE_KIND.INDIRECT, basis: "public_intelligence_index", reasonCode: reason.code,
+      detail: "qualified by public benchmark scores (the public intelligence index) against the role's demand floor; this is not confirmed aptitude for the role" };
+  }
+  return { evidenceKind: EVIDENCE_KIND.INSUFFICIENT, basis: null, reasonCode: reason?.code ?? "unevaluated", detail: reason?.detail ?? null };
+}
