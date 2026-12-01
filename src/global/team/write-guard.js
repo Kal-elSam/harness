@@ -244,3 +244,36 @@ export function checkToolCall(input) {
   }
   return decision(false, 'Unknown tool effects; escalate');
 }
+
+// Stage 02 Unit 6: the native agent launch tools of the hosts whose guard runs `kairo team guard`, with the provider a native agent of that
+// host runs. Claude Code's Agent tool is decided by `kairo team check-agent`, which can carry a launch grant; it is not a guard tool.
+const NATIVE_LAUNCH_TOOLS = Object.freeze({ codex: { tool: 'spawn_agent', provider: 'codex' }, opencode: { tool: 'task', provider: 'opencode-go' } });
+
+/** The native agent launch a tool call makes ({ host, provider, agent }), or null. `agent` is the requested agent name, when given. Pure. */
+export function nativeLaunchOf(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const tool = typeof input.tool === 'string' ? input.tool.replace(/^(?:functions\.|tools\.)/, '') : '';
+  const entry = Object.hasOwn(NATIVE_LAUNCH_TOOLS, input.host) ? NATIVE_LAUNCH_TOOLS[input.host] : null;
+  if (!entry || entry.tool !== tool) return null;
+  return { host: input.host, provider: entry.provider, agent: typeof input.agent === 'string' && input.agent.trim() ? input.agent.trim() : undefined };
+}
+
+/**
+ * The `kairo team guard` decision: checkToolCall, then, for a native agent launch it admits, the launch gate's native verdict for the
+ * project the guard runs in (nativeLaunchVerdictSync, the rule the Codex guard hook applies), so every direction answers from one launch
+ * authority. Only a native launch loads the gate and reads the project's admission activation; every other call stays a pure decision.
+ * A gate that cannot be loaded refuses the native launch (fail closed), exactly like the Codex guard hook.
+ */
+export async function guardDecision(input, { homeDir, cwd, loadGate = () => import('./launch-gate.js'), loadRole = async () => (await import('../hosts/codex-guard-hook.js')).guardRole } = {}) {
+  const checked = checkToolCall(input);
+  const launch = checked.allow ? nativeLaunchOf(input) : null;
+  if (!launch) return checked;
+  let verdict;
+  try {
+    const [{ nativeLaunchVerdictSync }, guardRole] = await Promise.all([loadGate(), loadRole()]);
+    verdict = nativeLaunchVerdictSync({ host: launch.host, provider: launch.provider, role: launch.agent ? guardRole(launch.agent) : undefined, homeDir, cwd });
+  } catch {
+    return decision(false, `Native ${launch.host} agent launch refused: the Kairo launch gate could not be loaded, so the launch authority cannot be checked.`);
+  }
+  return verdict.allowed ? checked : decision(false, verdict.reason);
+}

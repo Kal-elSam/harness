@@ -119,15 +119,22 @@ export async function runCli(argv) {
     return;
   }
 
-  // Guard runs before policy/service initialization; stdin is the only input.
+  // Guard runs before policy/service initialization; stdin is the only input. A native agent launch (Codex spawn_agent, OpenCode task) also
+  // passes the launch gate of the project in the working directory (Stage 02 Unit 6); nothing else reads state.
   if (command === "team" && options.teamAction === "guard") {
-    const { checkToolCall } = await import("./global/team/write-guard.js");
+    const { guardDecision } = await import("./global/team/write-guard.js");
     let decision;
+    let input;
     try {
       const { readFileSync } = await import("node:fs");
-      decision = checkToolCall(JSON.parse(readFileSync(0, "utf8")));
+      input = JSON.parse(readFileSync(0, "utf8"));
     } catch {
       decision = { allow: false, reason: "Invalid tool call JSON on stdin" };
+    }
+    if (!decision) {
+      let homeDir = null;
+      try { homeDir = resolveHomeDir(process.env); } catch { homeDir = null; }
+      decision = await guardDecision(input, { homeDir, cwd: process.cwd() });
     }
     console.log(JSON.stringify(decision));
     if (!decision.allow) process.exitCode = 1;
