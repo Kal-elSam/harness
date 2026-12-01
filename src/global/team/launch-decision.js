@@ -11,12 +11,13 @@
 import { createHash } from 'node:crypto';
 import { projectKeyForPath } from '../next/project-key.js';
 import { isGentleOwnedActor, loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
-import { roleIdsOnRead } from '../intelligence/role-registry.js';
+import { roleIdsOnRead, implicitRoleRisks } from '../intelligence/role-registry.js';
 import { readAdmissionContractWithActivation, pendingConsumers, admissionContractPath } from './admission-contract.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readExhaustionMarkers } from './launch-ledger.js';
-import { readTaskAuthorship } from './task-authorship.js';
+import { readTaskAuthorship, authorshipGaps } from './task-authorship.js';
+import { CROSS_PROVIDER_REVIEW_RISKS } from './route-substitution.js';
 
 export const LAUNCH_DIRECTIVE_SCHEMA = 'kairo.launch-directive/v1';
 export const LAUNCH_ENVELOPE_SCHEMA = 'kairo.launch-envelope/v1';
@@ -176,11 +177,19 @@ function roleFacts(facts, catalog) {
   const registry = catalog?.registry ?? {};
   const independentReview = typeof role === 'string' && !isGentleOwnedActor(role) && roleIdsOnRead(role).some(id => registry[id]?.independentReview === true);
   const reviewerRole = Object.keys(registry).find(id => !isGentleOwnedActor(id) && registry[id]?.independentReview === true) ?? null;
-  return { role, independentReview, reviewerRole };
+  // 03A L3: the risk the role declares in the registry (a cross-provider risk makes the authorship of the task mandatory for this launch).
+  const implicitRisks = typeof role === 'string' && !isGentleOwnedActor(role) ? [...implicitRoleRisks(role, registry)] : [];
+  return { role, independentReview, reviewerRole, implicitRisks };
 }
 
-function readIdentityStatus(authorship) {
-  if (authorship.taskIdStatus === 'linked') return authorship.coverage === 'unreadable' ? 'task_unreadable' : 'linked';
+function readIdentityStatus(authorship, roleFacts) {
+  if (authorship.taskIdStatus === 'linked') {
+    if (authorship.coverage === 'unreadable') return 'task_unreadable';
+    // 03A L3: a review role that declares a cross-provider risk needs the authorship fully recorded. An unknown, lost or incomplete record is a
+    // closed answer, never "no author": it reads as an unreadable task, which the matrix already answers with P5 (deny, ADMISSION_UNAVAILABLE).
+    const mandatory = roleFacts?.independentReview === true && (roleFacts.implicitRisks ?? []).some(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
+    return mandatory && authorshipGaps(authorship).length > 0 ? 'task_unreadable' : 'linked';
+  }
   return authorship.taskIdStatus === 'unreadable' ? 'task_unreadable' : 'unlinked';
 }
 
@@ -195,7 +204,7 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
   let contract, activation;
   try { ({ contract, activation } = await read.readContract(homeDir, projectRoot)); } catch { contract = { state: 'invalid', reason: 'unreadable' }; activation = null; }
   const evidence = { at, projectKey, contract: { ...contract, activation }, exhaustion: { state: 'unreadable', markers: {} }, identity: { state: 'none', taskId: null, excludedProviders: [] },
-    catalog: null, roleFacts: { role: facts.role, independentReview: false, reviewerRole: null }, qualification: { state: 'failed', reason: 'not_read', qualified: [], poolModels: [] },
+    catalog: null, roleFacts: { role: facts.role, independentReview: false, reviewerRole: null, implicitRisks: [] }, qualification: { state: 'failed', reason: 'not_read', qualified: [], poolModels: [] },
     restrictions: [], ignoredRestrictions: [], top: null, sets: null };
   // Only an effective, valid contract needs the rest of the snapshot. Anything else is the envelope path and reads nothing more.
   const effective = contract.state === 'active' && activation?.protocolVersions?.includes(LAUNCH_DIRECTIVE_SCHEMA) && activation.consumers?.includes('hook');
@@ -210,7 +219,9 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
   if (facts.task) {
     try {
       const authorship = await read.readAuthorship(homeDir, projectRoot, facts.task.id, { now: () => at, catalog: evidence.catalog ?? undefined });
-      evidence.identity = { state: readIdentityStatus(authorship), taskId: authorship.taskIdStatus === 'linked' ? facts.task.id : null, excludedProviders: [...(authorship.excludedProviders ?? [])] };
+      const state = readIdentityStatus(authorship, evidence.roleFacts);
+      // The directive validator accepts a task id only with a linked identity: a closed (task_unreadable) answer carries none.
+      evidence.identity = { state, taskId: state === 'linked' ? facts.task.id : null, excludedProviders: [...(authorship.excludedProviders ?? [])] };
     } catch { evidence.identity = { state: 'task_unreadable', taskId: null, excludedProviders: [] }; }
   }
 
