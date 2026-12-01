@@ -480,10 +480,15 @@ printf '%s' '{"host":"codex","role":"Execution Coordinator","tool":"Bash","comma
 ```
 
 Reads one JSON object from stdin: `host`, `role`, `tool`, optional `command`
-(shell calls), and `paths` (actual write targets). A missing role denotes the
-session orchestrator. Prints `{ "allow": true|false, "reason": "..." }`;
-exit 0 allows, exit 1 denies, including malformed input. No policy, provider,
-filesystem state, or service initialization is needed.
+(shell calls), `paths` (actual write targets) and `agent` (the agent a native
+launch requests). A missing role denotes the session orchestrator. Prints
+`{ "allow": true|false, "reason": "..." }`; exit 0 allows, exit 1 denies, including
+malformed input. No policy, provider, or service initialization is needed. A native
+agent launch it admits (Codex `spawn_agent`, OpenCode `task`) also passes the launch
+gate of the project in the working directory, the same rule as the Codex guard hook:
+while that project's launch authority is active the launch is denied with the reason
+(see "Launch authority on the launch path"). Only such a launch reads the project's
+admission activation; every other call reads no state.
 
 Codex registration: the prompt pacing hook (`UserPromptSubmit`) and this guard
 (`PreToolUse`) are planned separately in `~/.codex/hooks.json`. `kairo setup`,
@@ -2066,14 +2071,33 @@ before and its exec outcome records `authority: {state: "not_required", reason}`
   grants past their run allowance. A consumed grant with no launch row carrying its
   execution id in its project ledger is released (`no-launch`); one whose launch row
   exists keeps its reservation until it is settled or its windows reset.
-- Native agent launches cannot carry a grant to its settlement yet, so they are refused
-  with the reason while the authority is active: `kairo team check-agent` answers
-  `code: launch_authority_unavailable` for any Agent launch except a `kairo-PROVIDER`
-  bridge, and the Codex guard hook declines `spawn_agent` (the Codex launch hook and
-  per-launch model are unverified, so the requested model is not knowable at launch;
-  a spawn without a role is declined too) and names `kairo team exec`. The run-manager
-  launch gate refuses a governed run with `launch_authority_unavailable` because it
-  cannot settle a grant when the run exits.
+- Native Claude Code Agent launches carry a grant through the `kairo-router` hook. The
+  hook passes the launch's execution id to `kairo team check-agent --execution-id ID`;
+  with the authority active the verdict is `{"allowed":true,"authority":{"state":
+  "required","executionId":ID}}` (nothing is issued yet). Once the route fixed the agent,
+  provider and model that will run, and after every other deny check, the hook runs
+  `kairo team grant-agent`, which issues and consumes the grant under that execution id
+  (permissions `claude-code-native`), and `kairo team settle-agent` settles it when the
+  launch stops: the foreground result, or `SubagentStop` for a background launch. A
+  handover replacement takes its own grant. A launch without a role, without a known
+  model, or whose pair the core does not admit as is, is refused; an execution id that
+  already carries a grant is refused before anything is written, so a grant is consumed
+  exactly once. A `kairo-PROVIDER` bridge needs no native grant (its `kairo team exec`
+  takes its own), the unrouted gentle-ai pass-through is denied, and a `grant-agent`
+  that does not answer usably denies the launch. A `check-agent` call without
+  `--execution-id` still answers `code: launch_authority_unavailable` for a native launch.
+- Other native agent launches cannot carry a grant to its settlement, so they are
+  refused with the reason: the Codex guard hook and `kairo team guard` decline Codex
+  `spawn_agent` (the Codex launch hook and per-launch model are unverified, so the
+  requested model is not knowable at launch; a spawn without a role is declined too)
+  and OpenCode `task`, and name `kairo team exec`.
+- The run-manager path (`startRun`: `kairo run`, the service, probes) issues and
+  consumes the run's grant after admission and before the run record and the spawn,
+  under the run id as its execution id (`run_a_b` as `run-a-b`), and settles it when the
+  run completes or fails. A detached run, and a run whose process crashed, is settled
+  by the next run recovery (`recoverRuns`) once its record is terminal; the run record
+  counts as the launch row, so a late reconcile never releases a run that may still be
+  running. Admission itself (`admitRunLaunch`) issues and reserves nothing.
 - Route queries, `--launch-protocol` decision previews, recommendations and `kairo team
   preflight` never issue, consume or reserve anything.
 
@@ -2474,7 +2498,9 @@ a prompt. Agent launches are the exception: without a usable `check-agent`
 verdict a governed Agent launch is denied (see below).
 
 ```bash
-kairo team check-agent --agent NAME [--model MODEL] [--session-id ID --transcript-path PATH --tool-use-id ID] [--cwd PATH] [--json]
+kairo team check-agent --agent NAME [--model MODEL] [--session-id ID --transcript-path PATH --tool-use-id ID] [--execution-id ID] [--cwd PATH] [--json]
+kairo team grant-agent --agent NAME --adapter PROVIDER --model MODEL --execution-id ID [--task-id ID] [--cwd PATH] [--json]
+kairo team settle-agent --execution-id ID --status completed|failed|exhausted [--reason TEXT] [--json]
 kairo team dispatch [--cwd PATH] [--json] < plan.md
 kairo team prompt-context [--cwd PATH] < '{"prompt":"...","cwd":"..."}'
 ```
@@ -2489,7 +2515,17 @@ agent, is denied with a reason that lists the Kairo agents per role, because
 generic agents inherit the orchestrator's model and skip routing. `--json`
 prints `{"allowed":true}` or `{"allowed":false,"reason":"..."}`; the exit code is
 always 0. The plugin denies the launch only
-on `allowed: false`. Set the plugin option `enforceAgents` to `false` to turn
+on `allowed: false`. `--execution-id` names the launch about to start; it changes
+the answer only while the project's launch authority is active (see "Launch
+authority on the launch path"): a native launch is then allowed with
+`"authority":{"state":"required","executionId":ID}`. `grant-agent` takes that
+launch's grant (`{"allowed":true,"authority":{"state":"granted","grantId":...,
+"executionId":ID}}`, `{"allowed":true,"authority":{"state":"not_required","reason":
+"provider_bridge"|"authority_not_activated"}}`, or `{"allowed":false,"code":
+"launch_authority_refused","reason":"..."}` with nothing issued or reserved), and
+`settle-agent` settles it (`{"settled":true}`, also for a repeated settle, which
+writes nothing; `{"settled":false,"reason":"no_grant"}` when no grant was consumed
+under the id). Both always exit 0. Set the plugin option `enforceAgents` to `false` to turn
 enforcement off. gentle-ai review and judge actors are never checked.
 
 `check-agent` also applies the billing policy to the model the launch would
