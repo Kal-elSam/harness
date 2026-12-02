@@ -3190,7 +3190,7 @@ export function createConversationService(deps = {}) {
       const resolveRoute = routeArgs => resolveProjectRoute({ ...(excludedProviders.length || unknownAuthorWriters ? { ...routeArgs, excludedProviders, unknownAuthorWriters } : routeArgs), ...(taskAuthorship ? { effectiveAuthors: taskAuthorship } : {}), ...(occupancy.length ? { assignedRoles: occupancy, now: routeArgs.now ?? occupancyAt } : {}) });
       const waitForReview = fingerprint => ({ decision: "WAIT_FOR_INDEPENDENT_REVIEW", role, provider: null, model: null, assignmentSource: null,
         strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
-        why: `Independent review of task ${context.taskId} has no eligible provider: ${excludedProviders.join(", ")} wrote for it.` });
+        why: `Independent review of task ${context.taskId} has no eligible provider: ${excludedProviders.join(", ")} wrote for it.${taskAuthorship && taskAuthorship.complete !== true ? ` The recorded authorship of the task is incomplete (${taskAuthorship.gaps.join(", ") || "unknown"}): no review is certified on it.` : ""}` });
       // No candidate remains because of the exclusion (and only because of it): wait. An earlier unroutable route keeps its decision.
       const guard = (route, without) => {
         if (!excludedProviders.length || route.blockedReason === "model_cap_reached") return route;

@@ -26,6 +26,7 @@ import { readTeamSelection, TEAM_SELECTION } from './team-selection.js';
 import { readOfficialTeamState } from './official-team-approval.js';
 import { resolveTaskIdentity } from './task-identity.js';
 import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
+import { effectiveReviewRisks, CROSS_PROVIDER_REVIEW_RISKS } from './route-substitution.js';
 import { readBootstrapAuthors, readEffectiveTaskAuthors, bootstrapRouteArgs, findLocalProjectRoot, specificGitError } from './default-team-bootstrap.js';
 import { DEFAULT_ENTITLEMENT_TTL_MS } from '../observability/claude-entitlement-store.js';
 import { qualifiedRolePool, storedProjectDemand } from './project-strategy.js';
@@ -322,12 +323,13 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   const unknownAuthorWriters = Number.isFinite(gate?.unknownProviderWriters) ? gate.unknownProviderWriters : 0;
   // 03A L4: the effective authorship of the linked task (provider, models, effort, execution, provenance), read for a task under an active gate. The route
   // decides independence from it and carries it when the authors matter; with no task, or no gate, nothing is read and the route is what it was.
-  const taskAuthorship = typeof taskId === 'string' && taskId && gate ? await readEffectiveTaskAuthors({ homeDir, projectRoot, taskId, role, catalog }, deps) : null;
+  const taskAuthorship = typeof taskId === 'string' && taskId && (gate || effectiveReviewRisks({ role, risks: reviewRisks }).some(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk))) ? await readEffectiveTaskAuthors({ homeDir, projectRoot, taskId, role, catalog }, deps) : null;
+  const incompleteNote = authorship => authorship && authorship.complete !== true ? ` The recorded authorship of the task is incomplete (${authorship.gaps.join(', ') || 'unknown'}): no review is certified on it.` : '';
   const withAuthors = args => ({ ...(excludedProviders.length || unknownAuthorWriters ? { ...args, excludedProviders, unknownAuthorWriters } : args), ...(taskAuthorship ? { effectiveAuthors: taskAuthorship } : {}) });
   const strategy = snapshot ? snapshot.strategy : await (deps.readProjectStrategy ?? readProjectStrategy)(homeDir, projectRoot);
   const waitForReview = fingerprint => ({ decision: 'WAIT_FOR_INDEPENDENT_REVIEW', role, provider: null, model: null, assignmentSource: null,
     strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
-    why: `Independent review of task ${taskId} has no eligible provider: ${excludedProviders.join(', ')} wrote for it.` });
+    why: `Independent review of task ${taskId} has no eligible provider: ${excludedProviders.join(', ')} wrote for it.${incompleteNote(taskAuthorship)}` });
   // Work aliases follow their base when only that base was approved. A split
   // builder team supplies the generic Builder launch from its first approved
   // implementation role; exact approved assignments always take precedence.

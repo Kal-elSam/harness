@@ -45,7 +45,7 @@ export const ROUTE_SUBSTITUTION_REASON_CODES = Object.freeze([
   'independence_veto', 'independence_excluded', 'outside_band', 'provider_unity_veto', 'capability_unverified', 'not_in_qualified_set', 'not_entitled',
   'entitlement_temporary', 'entitlement_unverified', 'not_automatic', 'provider_ineligible', 'quota_exhausted', 'quota_not_admitted',
   'outside_pool_band', 'capacity_rotation', 'approved_unavailable', 'quota_pressure', 'task_admission', 'quota_phase', 'manual_pick', 'model_cap',
-  'generation_superseded', 'assignment_kept', 'self_review', 'independence_required', 'material_change', 'qualification_lost', 'billing_blocked'
+  'generation_superseded', 'assignment_kept', 'self_review', 'independence_required', 'authors_incomplete', 'author_required', 'material_change', 'qualification_lost', 'billing_blocked'
 ]);
 const UNRECOGNIZED = 'unrecognized';
 const REASON_CODE_SET = new Set(ROUTE_SUBSTITUTION_REASON_CODES);
@@ -164,7 +164,7 @@ function causeOf(route, { trace, approvedCode }) {
 }
 
 function reasonCodeOf(cause, { approvedCode, trace }) {
-  if (cause === 'independent_review') return ['independence_veto', 'independence_excluded', 'self_review', 'independence_required'].includes(approvedCode) ? approvedCode : 'independence_veto';
+  if (cause === 'independent_review') return ['independence_veto', 'independence_excluded', 'self_review', 'independence_required', 'authors_incomplete', 'author_required'].includes(approvedCode) ? approvedCode : 'independence_veto';
   if (cause === 'tier_band') return approvedCode ?? 'outside_pool_band';
   if (cause === 'distribution_rotation') return 'capacity_rotation';
   if (cause === 'availability_fallback') return trace.fallbackReason?.code ?? approvedCode ?? 'approved_unavailable';
@@ -344,10 +344,12 @@ export function reviewIndependenceLevel({ reviewer, authors } = {}) {
 
 /**
  * Accept or refuse `reviewer` for a review of the authors' work. `risks` are the task's risk classes; `alternativeAllowed` is the approved
- * policy's answer (true only where the approved team does not require another provider for review). Every refusal carries a reason.
+ * policy's answer (true only where the approved team does not require another provider for review). `authorsComplete` is true only when the
+ * caller states that every author of the work is identified; with no information the authorship is NOT complete (03A L4), so a cross-provider
+ * risk never certifies a review on it. Every refusal carries a reason.
  * @returns {{level: string|null, accepted: boolean, reasonCode: string, reason: string}}
  */
-export function reviewIndependenceDecision({ reviewer, authors, risks = [], alternativeAllowed = false, role, authorsComplete = true } = {}) {
+export function reviewIndependenceDecision({ reviewer, authors, risks = [], alternativeAllowed = false, role, authorsComplete = false } = {}) {
   const level = reviewIndependenceLevel({ reviewer, authors });
   const self = refOf(reviewer), known = authorRefs(authors);
   const authorProviders = [...new Set(known.map(author => author.provider))].join(', ');
@@ -361,14 +363,15 @@ export function reviewIndependenceDecision({ reviewer, authors, risks = [], alte
   if (level === null) return { level, accepted: true, reasonCode: 'no_recorded_author', reason: 'No author of the work is recorded; no independence level is claimed.' };
   if (level === 'insufficient') return { level, accepted: false, reasonCode: 'self_review',
     reason: `${self.provider}/${self.modelId} wrote this work; a model never reviews its own work (independence insufficient).` };
+  const crossRisk = effective.find(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
+  // The alternative level never serves a cross-provider risk, whatever the completeness: the stricter fact is the reason given.
+  if (level === 'alternative' && crossRisk) return { level, accepted: false, reasonCode: 'independence_required',
+    reason: `a ${crossRisk} review requires a provider outside every author provider (${authorProviders}); the alternative level (same provider, different model) is not allowed for this task.` };
   // 03A L3: an author that is not identified may be the reviewer's provider or model, so a cross-provider review is not certified on a partial record.
-  const incompleteRisk = authorsComplete === false ? effective.find(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk)) : null;
+  const incompleteRisk = authorsComplete === true ? null : crossRisk;
   if (incompleteRisk) return { level, accepted: false, reasonCode: 'authors_incomplete',
     reason: `a ${incompleteRisk} review needs every author of the work to be identified, and the recorded authorship is incomplete (${authorProviders || 'no provider'} known): the review stays pending.` };
   if (level === 'preferred') return { level, accepted: true, reasonCode: 'preferred_level', reason: `${self.provider} is outside every author provider (${authorProviders}).` };
-  const crossRisk = effective.find(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
-  if (crossRisk) return { level, accepted: false, reasonCode: 'independence_required',
-    reason: `a ${crossRisk} review requires a provider outside every author provider (${authorProviders}); the alternative level (same provider, different model) is not allowed for this task.` };
   if (alternativeAllowed !== true) return { level, accepted: false, reasonCode: 'alternative_not_approved',
     reason: `the approved policy does not allow the alternative level (same provider, different model) for this team; ${self.provider} wrote this work.` };
   return { level, accepted: true, reasonCode: 'alternative_level', reason: `${self.provider}/${self.modelId} shares the author provider but is a different model; the approved policy allows the alternative level.` };
@@ -388,7 +391,8 @@ export function checkReviewerAvailability({ candidates, reviewers, risks = [], r
     const base = { provider: refOf(candidate)?.provider ?? null, modelId: refOf(candidate)?.modelId ?? null };
     if (!critical) return { ...base, reviewable: null, reviewers: [], refusals: [] };
     const available = pool.filter(row => row.available === true);
-    const decisions = available.map(reviewer => ({ reviewer, decision: reviewIndependenceDecision({ reviewer, authors: [candidate], risks, role, alternativeAllowed }) }));
+    // The planned writer is the sole author of the write it is about to receive: that record is complete by construction.
+    const decisions = available.map(reviewer => ({ reviewer, decision: reviewIndependenceDecision({ reviewer, authors: [candidate], risks, role, alternativeAllowed, authorsComplete: true }) }));
     const accepted = decisions.filter(row => row.decision.accepted);
     const refusals = accepted.length ? [] : decisions.length ? [...new Set(decisions.map(row => row.decision.reasonCode))] : ['reviewer_unavailable'];
     return { ...base, reviewable: accepted.length > 0, reviewers: accepted.map(row => `${row.reviewer.provider ?? row.reviewer.adapterId}/${row.reviewer.modelId}`), refusals };

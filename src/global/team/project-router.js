@@ -35,7 +35,7 @@ import { requiresEntitlementProof } from "../intelligence/model-candidate-catalo
 import { catalogRowBillingGate, BILLING_BLOCKED } from "../intelligence/billing-policy.js";
 import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON, qualificationEvidence } from "../intelligence/eligibility-view.js";
-import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel, CROSS_PROVIDER_REVIEW_RISKS } from "./route-substitution.js";
+import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel, effectiveReviewRisks, CROSS_PROVIDER_REVIEW_RISKS } from "./route-substitution.js";
 import { decideSubstitution, policyStanding, SUBSTITUTION_RULE, REFRESH_EVIDENCE } from "./approval-authority.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
 import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY, BOOTSTRAP_EVIDENCE_STALE, BOOTSTRAP_EVIDENCE_STALE_REMEDY } from "./default-team-bootstrap.js";
@@ -631,14 +631,19 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // provenance) decides the independence when a caller supplies it; the presumed Builder seats and the provider exclusions stay as they were.
   const taskAuthorship = reviewsRole && effectiveAuthors && Array.isArray(effectiveAuthors.authors) ? effectiveAuthors : null;
   const decisionAuthors = taskAuthorship?.authors.length ? taskAuthorship.authors : reviewAuthors;
+  // 03A L4: the role's own risk joins the caller's and cannot be lowered (effectiveReviewRisks), and completeness is a fact of the authorship, never a
+  // caller parameter: the supplied effective authorship states it; recorded provider authors are complete when no writer is unidentified; the presumed
+  // Builder seats are the composition's own authors (no change is identified yet), and the launch decision closes on the real authorship at launch.
+  const criticalRisk = effectiveReviewRisks({ role, risks }).some(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
+  const authorsComplete = taskAuthorship ? taskAuthorship.complete === true : excluded.size ? unknownWriterCount(unknownAuthorWriters) === 0 : true;
   const reviewRefusal = candidate => {
-    if (!reviewsRole || !candidate || !decisionAuthors.length) return null;
-    const decision = reviewIndependenceDecision({ reviewer: candidate, authors: decisionAuthors, risks, alternativeAllowed: true });
-    return !decision.accepted && ['self_review', 'independence_required'].includes(decision.reasonCode) ? decision : null;
+    if (!reviewsRole || !candidate || (!decisionAuthors.length && !criticalRisk)) return null;
+    const decision = reviewIndependenceDecision({ reviewer: candidate, authors: decisionAuthors, risks, alternativeAllowed: true, role, authorsComplete });
+    return !decision.accepted && ['self_review', 'independence_required', 'authors_incomplete', 'author_required'].includes(decision.reasonCode) ? decision : null;
   };
   if (reviewsRole && reviewAuthors.length) trace.reviewIndependence = { authors: reviewAuthors, risks, levelAuthors: decisionAuthors };
   // The record the route carries when the authors matter: a cross-provider risk, or an authorship that is not complete.
-  if (taskAuthorship && (risks.some(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk)) || taskAuthorship.complete !== true)) {
+  if (taskAuthorship && (criticalRisk || taskAuthorship.complete !== true)) {
     trace.authorship = { complete: taskAuthorship.complete === true, gaps: [...(taskAuthorship.gaps ?? [])], authors: taskAuthorship.authors };
   }
   const bandAllowedBase = candidate => {
