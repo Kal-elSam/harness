@@ -1106,3 +1106,117 @@ Pacing: claude: 5h 23% left (resets 1:00 pm), week 62% left (resets Dec 6) - wou
   The 15 tests that failed on 5b7e69e80 and pass now, by file: admission-contract 1; core-hook/exec-v1 1; core-hook/launch-matrix 1; core-hook/t4-ma2 5; core-hook/t4-ma2b 4; task-governance 1; team-exec 1; team-verdict 1. Results: first command 673 tests, 672 pass, 0 fail, 1 skipped (a claude executable absent, as on the base: 666 tests, 650 pass, 15 fail); isolated-launch-entry 49 of 49 (38 of 49 on 5b7e69e80); second command 228 of 231, the three known environmental failures (provider-env-adoption-launch.test.js:216 and :234, readonly-containment.test.js:320).
   Residual, stated and not closed: a home whose marker was removed and whose only claim was corrupted or deleted reads as an ordinary home; a same-user process racing the check; an activation naming an isolated home inside the real account home is never read. Open and explicit: route-level host isolation (Architect, quick-ask, direct review, entitlement probe, provider-connections, continue, and every Codex session) stays an open blocker of the isolated activation; MA59 and MA60 stay open.
 - Next step (03A): recheck of 03A-L16 (and of the R4 blocker F1 of 03A-L15); no isolated activation and no 03B before it passes.
+
+- 03B-L1 (2026-12-02, Owner text for 03B unit B1 and B2, verbatim, Spanish; quoted from the unit instruction, not paraphrased).
+  - "Limitar los pools del MVP a Claude y Codex mediante la política existente de proveedores autorizados."
+  - "Unificar aprobación, calificación, composición y routing."
+  - "Aplicar S24 estrictamente: aprobación de un puesto no equivale a calificación del modelo."
+  - "Respetar el máximo de dos responsabilidades persistentes por modelo físico."
+  - "Aplicar sustituciones dinámicas justificadas."
+  - "Eliminar contradicciones entre los mecanismos que seleccionan candidatos, forman equipos y autorizan rutas."
+  - "Preparar la integración de B3 para la adopción automática del equipo oficial global."
+  - "La aprobación, la calificación, la disponibilidad y la elegibilidad son estados diferentes."
+  - "Un modelo sin evidencia suficiente debe permanecer con calificación desconocida. La continuidad provisional solo puede existir cuando una política vigente la autorice expresamente y no puede otorgar crédito de calificación ni eludir los requisitos de una ejecución gobernada."
+  - "Una selección manual u override tampoco puede eludir proveedores autorizados, facturación, independencia, capacidad ni los requisitos de calificación aplicables."
+  - "Los aliases y niveles de esfuerzo no crean identidades adicionales."
+  - "B3 debe poder resolver el equipo oficial global sin fabricar calificaciones ni conceder permisos implícitos."
+- 03B-L2 (2026-12-02, Analyst decisions; technical, not Owner authorizations).
+  - A1. Keep qualification unknown distinct from not_qualified. Provisional continuity cannot invalidate negative evidence (a model with negative scorer evidence stays not_qualified) and cannot allow a responsibility whose qualification requirements are not met.
+  - A2. The maximum of two persistent responsibilities per physical model includes the persistent assignments that already exist. The count is not reset when each substitution is evaluated.
+  - A3. Billing, independence, capacity and admission policies hold on every path, overrides and manual picks included.
+  - A4. In the B1 commit, V4 contains and runs only the B1 tests (P1 to P5). The B2 tests (Q1 to Q8) are added in the B2 commit.
+  - A5. If B2 stops partial: keep the complete patch, new files included, in durable storage (~/kairo-backups/2026-12-02/b2-partial/); do not declare B2 finished and do not start B3.
+- 03B-L3 (2026-12-02, 03B units B1 and B2 delivered by one writer, no retry, base c2eb55ddd). Status: B1 DONE (commit d8ec7d33c); B2 PARTIAL (stopped at the gate after rules 5 to 7; no B2 commit; B3 not started). No provider process, probe, activation, review or push; no change to the installed runtime or to any file under the real home. Test runner: `node --import ./test/helpers/test-isolation-preload.mjs --test FILE`.
+  - Baseline on the clean base (V1, V2, V3; known failures). V1 76 of 76; V2 263 of 263; V3 185 tests, 4 failures: test/access-fail-closed-router.test.js "verify-access prints the cause of an inconclusive Claude probe only when present"; test/role-aptitude-port.test.js "buildAiTeam empty owned evidence equals absent options with a catalog-only identity" and "buildEfficientTeam empty owned evidence equals absent options with a catalog-only identity"; test/role-registry.test.js "S41 all team and strategy outputs equal the pre-refactor golden".
+  - B1 delivered (d8ec7d33c, files: approval-authority.js, project-router.js, service.js, official-team-approval.js, test/stage03b-pool-authority.test.js). 1. One helper `authorizedRolePool(args, teamProviders)` in service.js removes the candidates of a provider outside teamProviders (default: the existing policy TEAM_PROVIDERS) before qualifiedRolePool, so before qualification and before the price band, the way buildProjectStrategy filters; used by routingCacheInputs (new optional argument `teamProviders`, passed by the snapshot) and by the per-task distribution (routeArgs.teamProviders). A standard seat's own model is no longer added to the cache pool when its provider is not authorized. 2. A removed candidate is reported in `excluded` rows (candidateKey, adapterId, modelId, role, gate `provider_authorization`, passed false, reason `provider_not_in_team`, detail) on the cache role entry (`roles[role].excluded`, present only when something was removed). The reason is the existing code `provider_not_in_team` of the generation diagnostics (model-intelligence.js generationFilter), so no new reason code was added; the gate name is new because no authorization gate existed. 3. The router asks `providerAuthority` for every candidate (pool, fallback, manual pick, alternatives, the approved seat itself, a locked or override seat included); a rejected candidate appears in the route `rejections` with reason `provider not authorized` and code `provider_not_in_team`; an approved seat on an unauthorized provider goes through the four substitution rules (shared `replaceLostSeat`, the same one the qualification loss uses). 4. approval-authority.js `providerAuthority({provider, teamProviders, approvedProviders})` returns authorized and approved as separate facts; `policyStanding` and `splitByAuthorizedProvider` read it; the router and evaluateOfficialApproval call it (the official approval keeps its `new_provider` event and text for an authorized but unapproved provider).
+  - Callers of qualifiedRolePool, and what each passes. project-strategy.js buildProjectStrategy: `activeProviderScored` (already filtered by teamProviders). project-strategy.js roleShape (structural snapshot): `activeProviderScored` (filtered). service.js routingCacheInputs: now through authorizedRolePool with the resolved teamProviders. service.js per-task distribution: now through authorizedRolePool with routeArgs.teamProviders. routing-input-cache.js line 417 (requalification when a provider constraint outlives its cached cohort): `configuredModels` read from the cache (`cache.models`, the scored catalog, unfiltered), no teamProviders; the file is outside the allowed surfaces and was not edited; the router that consumes that pool now rejects an unauthorized provider (rejections), so it cannot route there, but that pool itself is not filtered. Tests only: owned-evidence-identity, model-intelligence, unit3-eligibility-policy and others call project-strategy.js qualifiedRolePool directly (unchanged).
+  - Decision D1 (writer, technical): the router limits by the teamProviders argument when the caller states it (every production caller does: the service route and the routing input cache pass the resolved teamProviders). A caller that omits it keeps the scorer's existing default and no authorization gate. The strict reading (apply TEAM_PROVIDERS also when the argument is absent) was implemented first and failed 28 existing tests (4 in V1, 23 in V2, 1 in V3) whose fixtures use synthetic providers (alpha, beta, cursor, opencode-go) without passing teamProviders, which no allowed edit surface can repair. It is recorded as a deviation from "never not limited" for an omitted argument; the owner or analyst decides whether those fixtures should pass teamProviders so the strict reading can stand.
+  - B1 tests (test/stage03b-pool-authority.test.js, 6 tests). RED on c2eb55ddd with the real assertions (a probe copy of the file, outside the worktree, without the exports that did not exist): P1 FAIL (pool holds claude, codex, ext-one, ext-two); P2 FAIL (ext-two enters although not authorized; ext-one entering already held); P4 FAIL (a down seat falls back to an external provider; a seat on an external provider is routed); P5 FAIL (the pool and the router contain external providers). P3 and the providerAuthority test: RED because the exports (`authorizedRolePool`, `PROVIDER_AUTHORIZATION_GATE`, `PROVIDER_NOT_IN_TEAM`, `providerAuthority`) did not exist. GREEN after: 6 of 6. P1 records one reproduced filtering defect (the role pool built from the cache inputs held providers outside the authorized ones); it does not close MA61.
+  - B1 checks before the commit. V1 76 of 76; V2 263 of 263; V3 185 tests, 4 failures, the same four as the baseline; V4 6 of 6; V5 `git diff --stat c2eb55ddd -- src`: approval-authority.js, official-team-approval.js, project-router.js, service.js (132 insertions, 41 deletions). The P4 fixture goes through `teamProviders` explicitly; the distribution site has no test of its own (the helper is shared with the cache site and tested through P1 and P3).
+  - B2 work done before the gate (not committed; patch in ~/kairo-backups/2026-12-02/b2-partial/b2.patch, whole files in files/, base commit in base-commit.txt, gate rows and the three result files next to them). approval-authority.js: `qualificationOf` (qualification from the scorer verdict alone; no verdict or a verdict that says the evidence does not cover the model is `unknown`; negative evidence is `not_qualified`), `capStanding` (modelIdentityKey, approved cap never above HARD_MODEL_ROLE_CAP, the candidate's own role not counted), `seatStanding` (the four separate states, the cap standing, the continuity policy and grants all false; eligibility derived with the first failing reason), `seatNeedsSubstitution` (an approved seat that is not qualified and has no continuity policy goes to the four rules, whether or not the approval recorded decision evidence), the codes `qualification_unknown` (added: no existing code means "the evidence does not cover the seat"; `capability_unverified` is tied to the acknowledgement of an AA-unmatched model) and the three continuity policies (standard_seat, acknowledged_manual_assignment, official_provisional_tier). project-router.js: the approved seat is judged through seatStanding; rule 7 replaced the recorded-evidence condition; the persistent cap (rule 9) filters the replacement candidates of the loss flow. NOT done: the router call for the official seat in officialTeamRoute (rule 5), rules 8 and 10 beyond what existing code already does, the cap on the succession and admission substitutions, the tests Q1 to Q8 and the rewrite of the two authorized pins (the unit stopped at the gate).
+  - Gate after rules 5 to 7 (V1, V2, V3 on the B2 work): V1 76 tests, 70 pass, 6 fail; V2 263 tests, 216 pass, 47 fail; V3 185 tests, 161 pass, 24 fail; the four baseline failures remain. Failures beyond the baseline: 73. Two are the authorized pins in test/stage03a-shared-authority.test.js, left unedited because B2 was not committed: "previous behavior: a seat the scorer qualifies, a seat absent from the evidence and an explicitly assigned seat route as before" (owner text that supersedes it: "Un modelo sin evidencia suficiente debe permanecer con calificación desconocida..." and "Una selección manual u override tampoco puede eludir ... los requisitos de calificación aplicables.") and "a seat approved without recorded qualifying evidence had no qualification to lose: it routes as before and the verdict is reported, never silent" (superseded by "Aplicar S24 estrictamente: aprobación de un puesto no equivale a calificación del modelo."). The other 71 are the gate list below. Cause proven: with rule 7 disabled by a temporary switch (removed), V2 is 263 of 263 and V3 returns to the four baseline failures, so every one of them is caused by rule 7. Evidence (a temporary log of every seat that rule 7 sent to the four rules, removed): 149 seat evaluations; 82 had scorer code `capability_unmeasured`, 59 had no scorer verdict at all (the fixture's `models` does not contain the seat), 8 `below_role_floor`, none had a continuity policy. Class of every row: fixture (the test is about something else, for example an access gate, the distribution, the band, an assignmentSource or an exec retry, and its fixture seats a model with no evidence covering it and no continuity policy). Repair for every row: give the fixture `models` rows with benchmark evidence that qualifies the seat for its role, or an express continuity record (a standard seat or an acknowledged override). Two rows are the nearest to a contract and were still classified fixture: test/project-router.test.js "an override assignmentSource passes through untouched — the router never rewrites who decided the pick" (asserts assignmentSource only) and "S4 legacy-keyed roleCapabilities passed to the router are normalized without mutating the caller" (asserts the role mapping only). The list is not empty, so the rule applies: no test was edited, B2 was not committed, the tree was restored to the B1 commit, and the unit returns partial.
+  - Gate list (file, title; class fixture for all):
+      - test/route-substitution.test.js (4):
+        - distribution rotation records capacity rotation, the candidates and the observed quota
+        - distribution rotation that lands on the approved model records no substitution
+        - distribution never rotates to an ineligible, unentitled or exhausted candidate
+        - independent review: a rotation or admission after a task-exclusion replacement still records independence as the cause and the mechanism next to it
+      - test/official-team-approval-selection.test.js (1):
+        - T15: use default --global selects the official team; the route blocks with no fallback to the project team; selecting is not approving
+      - test/project-router-distribution.test.js (16):
+        - every qualified model of every provider receives work, providers share by remaining quota
+        - distribution explanation is added without removing existing fields
+        - non-entitled, ineligible or manual pool members are never chosen despite a large deficit
+        - a distribution error keeps today's result and states the reason
+        - distribution excludes a pressured alternative despite its larger deficit
+        - no pressure-safe candidate preserves the pre-change quota reroute result
+        - admission rejects 18% Codex for a Builder whose observed history costs 30 and chooses admitted close-quality Claude
+        - admission routes an admitted band peer instead of waiting for a higher-scored peer
+        - no admitted candidate waits, never falls through legacy pressure rerouting
+        - light role fits 18%; absent samples or ledger leaves old route byte-equivalent
+        - distribution may choose any admitted band peer
+        - distribution may retain an admitted approved band peer
+        - an approved model outside the role's pool is replaced by the best pool member
+        - standard band peers Sol and Terra share a role by model identity
+        - a demanding role pool of Astra alone still routes to Astra
+        - light roles on Luna keep routing to Luna
+      - test/project-router-light-band.test.js (1):
+        - without a priced catalog the bands come from the pool and the approved model
+      - test/project-router.test.js (18):
+        - Cursor assigned to a role is ROUTED, not a manual handoff — Cursor's own execution adapter makes it a real automatic candidate now
+        - OpenCode Go assigned to a role is also MANUAL_HANDOFF (launchable:false today)
+        - a real, currently-eligible Claude/Codex assignment is ROUTED
+        - lost quota/availability on the assigned provider blocks execution instead of silently substituting another model
+        - an availability block with a real, currently-eligible persisted fallback routes to it automatically, naming what it replaced
+        - an entitlement block routes an entitled qualified fallback before waiting
+        - a normal ROUTED result and MANUAL_HANDOFF never carry a blockedAssignment or suggestedAlternative — those only apply to a block or an availability substitution
+        - REGRESSION: routing depends on the real model.accessMode, never a hardcoded adapterId list — a manual-mode Claude/Codex model is MANUAL_HANDOFF too
+        - REGRESSION: an opencode-go model with a real accessMode of 'automatic' would be ROUTED, not MANUAL_HANDOFF — proving the check reads accessMode, not the adapter's name
+        - REGRESSION: with no real automatic alternative available, the why message says so honestly instead of promising a confirmation step that doesn't exist
+        - an override assignmentSource passes through untouched — the router never rewrites who decided the pick
+        - REGRESSION: resolveProjectRoute blocks ACTIVE strategy when live modelEntitlement says denied, naming the real CLI reason
+        - REGRESSION: resolveProjectRoute also blocks when live modelEntitlement says unverified, even if provider eligibility is ok
+        - REGRESSION: resolveProjectRoute blocks a real, active Cursor (Fable-via-Cursor) assignment when the real per-pool probe projects it as denied — the exact same generic modelEntitlement gate Claude already used, now also fed by Cursor's real access
+        - empty modelEntitlement {} gates a Claude model (no access evidence) but not adapters proven another way
+        - REGRESSION: a Claude model and a Cursor-proxied model sharing the same raw modelId never collide — each adapter's entitlement is independent
+        - entitlement replacement requires fallback entitlement allowed/not_applicable (or missing key)
+        - S4 legacy-keyed roleCapabilities passed to the router are normalized without mutating the caller
+      - test/role-pool-band.test.js (10):
+        - Builder fallback cannot reintroduce frontier at runtime
+        - Backend Builder fallback cannot reintroduce frontier at runtime
+        - Frontend Builder fallback cannot reintroduce frontier at runtime
+        - Refactorer fallback cannot reintroduce frontier at runtime
+        - Test Runner fallback cannot reintroduce frontier at runtime
+        - B4 Builder exposes frontier exclusions to launch adapters
+        - B4 Backend Builder exposes frontier exclusions to launch adapters
+        - B4 Frontend Builder exposes frontier exclusions to launch adapters
+        - B4 Refactorer exposes frontier exclusions to launch adapters
+        - B4 Test Runner exposes frontier exclusions to launch adapters
+      - test/team-providers-config.test.js (1):
+        - readTeamRoute never routes to a provider the user disabled
+      - test/access-fail-closed-router.test.js (5):
+        - access unknown: an absent Claude entry is not executable and names the refresh command
+        - access inconclusive: an unverified Claude entry is not executable with its own reason text
+        - access denied blocks and access confirmed routes
+        - access proven by another mechanism: Codex and Cursor with an empty map behave as before
+        - a seat whose absent-evidence Claude model is blocked is replaced only by an allowed alternative
+      - test/task-governance.test.js (11):
+        - route: a Codex-written task routes Reviewers only to Claude and lists excludedProviders
+        - route: a Claude-written task routes Reviewers only to Codex
+        - route: both providers writing gives WAIT_FOR_INDEPENDENT_REVIEW and lists both exclusions
+        - route: with the veto retired, a task written by the non-Builder provider is reviewed by the other provider when one qualifies
+        - route: a Reviewer on the same provider as the effective author is never routed; the other provider reviews and the record is task-independent
+        - route (CLI path): a writer whose provider is unidentified downgrades the independence to unverified, exactly like the service path
+        - route: a Builder launch is never admission-gated
+        - route: valid-disabled, flag alone, file alone and an unlinked task all stay byte-identical
+        - C2 route: an active contract exposes only current Router markers as exhaustedProviders
+        - C2 route: no eligible alternative because of exhaustion gives WAIT_FOR_AVAILABLE_PROVIDER and names no provider to launch
+        - C2 route: an unroutable role that exhaustion does not explain keeps today's decision, and one eligible provider still routes
+      - test/team-exec.test.js (4):
+        - exec CLI retries provider capacity and rate-limit errors with the next routed model
+        - exec CLI reports no alternative and preserves the original capacity error
+        - exec CLI leaves ordinary task failures unchanged
+        - exec CLI successful run is unchanged
+  - Open, not closed by this unit: B2 (rules 5 to 10 and tests Q1 to Q8), B3 (not started), R5, route-level isolation, MA59 and MA60. P1 records one reproduced filtering defect and does not close MA61. The decision on the 71 fixtures (repair them with evidence, or narrow what rule 7 means for an uncovered seat) belongs to the analyst and the owner; the rule was not narrowed.
+  - Scratch (created by this writer, outside the worktree, left for the parent): /private/tmp/claude-501/-Users-kal-el-Desktop-agentic-harness/867c9907-9c07-4f43-9968-73ce3515c48a/scratchpad/b (runner script, baseline, gate and final outputs, the P1 probe copy, gate list). The durable copy of the B2 evidence is ~/kairo-backups/2026-12-02/b2-partial/. No mktemp directory was created.
+- Next step (03B): analyst and owner decide the 71 gate fixtures; then B2 resumes from the saved patch (apply b2.patch on d8ec7d33c), rules 8 to 10 and the tests Q1 to Q8. B3 is not started.
