@@ -3,12 +3,12 @@
 // Nothing here starts a provider: launches are built, never spawned; the real home is a temporary stand-in passed as `realHome`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ISOLATED_SCOPE_CODES, isolatedHarnessScope, writeIsolatedHomeMarker } from "../src/global/team/isolated-scope.js";
-import { buildClaudeLaunch, CANDIDATE_KAIRO_CLI, ISOLATED_CLAUDE_ARGS } from "../src/global/runtime/execution-adapters/claude.js";
+import { ISOLATED_SCOPE_CODES, IsolatedScopeError, isolatedHarnessScope, isolatedHostScope, writeIsolatedHomeMarker } from "../src/global/team/isolated-scope.js";
+import { buildClaudeLaunch, CANDIDATE_KAIRO_CLI, ensureCandidateShim, ISOLATED_CLAUDE_ARGS } from "../src/global/runtime/execution-adapters/claude.js";
 import { buildProviderEnv } from "../src/global/runtime/provider-env.js";
 import { prepareCodexTrust, formatCodexTrustOverride } from "../src/global/runtime/execution-adapters/codex-trust.js";
 
@@ -71,6 +71,108 @@ test("isolated scope: refuses unset, relative, missing, the real home, the real 
   assert.equal(isolatedHarnessScope({ env: { HARNESS_HOME: w.isolated }, realHome: w.realHome, uid: -1 }).code, ISOLATED_SCOPE_CODES.FOREIGN_OWNER);
   const ok = isolatedHarnessScope({ env: { HARNESS_HOME: w.isolated }, realHome: w.realHome });
   assert.deepEqual(ok, { ok: true, home: w.isolated, harnessDir: join(w.isolated, ".harness") });
+});
+
+// ---- links inside the isolated home (R2 isolation correction): no write follows a symlink or a hard link out of it ----------------
+
+/** An outside directory holding one file, and a snapshot to prove a refusal left it exactly as it was (bytes, mode, listing). */
+function outsideTarget() {
+  const dir = fresh("a1-outside-");
+  const file = join(dir, "target");
+  writeFileSync(file, "OUTSIDE\n", { mode: 0o644 });
+  chmodSync(file, 0o644);
+  const snapshot = () => ({ files: listFiles(dir), bytes: readFileSync(file, "utf8"), mode: statSync(file).mode & 0o777 });
+  return { dir, file, before: snapshot(), snapshot };
+}
+const launchIn = w => () => buildClaudeLaunch({ task: "t", cwd: w.cwd, model: "claude-sonnet-1-2", permissions: ["read-only"],
+  env: { HOME: w.realHome, PATH: "/usr/bin", HARNESS_HOME: w.isolated }, isolationDeps: { scopeOptions: scopeOptions(w) } });
+const scopeOf = w => isolatedHarnessScope({ env: { HARNESS_HOME: w.isolated }, realHome: w.realHome });
+const refused = /Launch refused|harness_|hard link|symlink|not a plain/i;
+
+test("isolated scope: a .harness that is a symlink to an outside directory is refused (harness_dir_not_plain)", () => {
+  const w = world({ marked: false });
+  const out = outsideTarget();
+  symlinkSync(out.dir, join(w.isolated, ".harness"));
+  const scope = scopeOf(w);
+  assert.equal(scope.ok, false);
+  assert.equal(scope.code, "harness_dir_not_plain");
+  assert.equal(scope.code, ISOLATED_SCOPE_CODES.HARNESS_DIR_LINKED);
+  assert.deepEqual(out.snapshot(), out.before);
+  assert.throws(() => writeIsolatedHomeMarker(scope), /not a valid isolated scope/);
+  assert.deepEqual(out.snapshot(), out.before);
+});
+
+test("a candidate-bin that is a symlink to an outside directory refuses the launch and writes nothing outside", () => {
+  const w = world();
+  const out = outsideTarget();
+  symlinkSync(out.dir, join(w.isolated, ".harness", "candidate-bin"));
+  assert.throws(launchIn(w), refused);
+  assert.throws(() => ensureCandidateShim(scopeOf(w)), refused);
+  assert.deepEqual(out.snapshot(), out.before);
+  assert.equal(existsSync(join(out.dir, "kairo")), false);
+});
+
+test("a shim that is a symlink to an outside file refuses the launch and leaves the file unchanged", () => {
+  const w = world();
+  const out = outsideTarget();
+  const bin = join(w.isolated, ".harness", "candidate-bin");
+  mkdirSync(bin, { mode: 0o700 });
+  symlinkSync(out.file, join(bin, "kairo"));
+  assert.throws(launchIn(w), refused);
+  assert.throws(() => ensureCandidateShim(scopeOf(w)), refused);
+  assert.deepEqual(out.snapshot(), out.before);
+});
+
+test("a shim that is a hard link to an outside file refuses the launch and leaves bytes and mode unchanged", () => {
+  const w = world();
+  const out = outsideTarget();
+  const bin = join(w.isolated, ".harness", "candidate-bin");
+  mkdirSync(bin, { mode: 0o700 });
+  linkSync(out.file, join(bin, "kairo"));
+  assert.throws(launchIn(w), refused);
+  assert.throws(() => ensureCandidateShim(scopeOf(w)), refused);
+  assert.deepEqual(out.snapshot(), out.before);
+});
+
+test("an isolated-home marker that is a symlink, and separately a hard link, to an outside file is refused and the file stays unchanged", () => {
+  for (const kind of ["symlink", "hard link"]) {
+    const w = world();
+    const out = outsideTarget();
+    const marker = join(w.isolated, ".harness", "isolated-home.json");
+    rmSync(marker);
+    if (kind === "symlink") symlinkSync(out.file, marker); else linkSync(out.file, marker);
+    assert.throws(() => writeIsolatedHomeMarker(scopeOf(w)), refused, kind);
+    assert.deepEqual(out.snapshot(), out.before, kind);
+  }
+});
+
+test("a symlink deep under a marked home (.harness/x/y) makes isolatedHostScope throw before any launch", () => {
+  const w = world();
+  const out = outsideTarget();
+  mkdirSync(join(w.isolated, ".harness", "x"));
+  symlinkSync(out.dir, join(w.isolated, ".harness", "x", "y"));
+  assert.throws(() => isolatedHostScope({ env: { HARNESS_HOME: w.isolated }, realHome: w.realHome }), IsolatedScopeError);
+  assert.throws(launchIn(w), IsolatedScopeError);
+  assert.deepEqual(out.snapshot(), out.before);
+});
+
+test("a plain isolated home keeps the shim content, the three modes and the return values", () => {
+  const w = world({ marked: false });
+  const scope = scopeOf(w);
+  const markerPath = writeIsolatedHomeMarker(scope);
+  assert.equal(markerPath, join(w.isolated, ".harness", "isolated-home.json"));
+  const dir = ensureCandidateShim(scope);
+  assert.equal(dir, join(w.isolated, ".harness", "candidate-bin"));
+  const shim = join(dir, "kairo");
+  assert.equal(readFileSync(shim, "utf8"),
+    `#!/bin/sh\n# Kairo candidate runtime for an isolated home (A1): a kairo run by a child resolves here, never to an installed runtime.\nexec '${process.execPath}' '${CANDIDATE_KAIRO_CLI}' "$@"\n`);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(shim).mode & 0o777, 0o700);
+  assert.equal(statSync(markerPath).mode & 0o777, 0o600);
+  assert.equal(statSync(scope.harnessDir).mode & 0o777, 0o700);
+  assert.deepEqual(listFiles(w.isolated), [".harness/candidate-bin/kairo", ".harness/isolated-home.json"], "no temporary file is left behind");
+  assert.equal(ensureCandidateShim(scope), dir, "a second call keeps the same shim");
+  assert.equal(statSync(shim).mode & 0o777, 0o700);
 });
 
 // ---- Claude child: hooks, settings, plugins, MCP and the installed runtime ------------------------------------------------------

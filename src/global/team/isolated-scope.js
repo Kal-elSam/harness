@@ -8,11 +8,13 @@
 //     execution-adapters/claude.js). A home without the marker keeps today's launch byte for byte (a relocated HARNESS_HOME is not A1); a
 //     marked home whose scope is no longer valid, or whose marker names another home, refuses the launch instead of launching unisolated.
 // The real home is the account's home from the user database (os.userInfo), never $HOME, which a caller can set. Fail closed: anything
-// that cannot be proven isolated is refused with a stable code; nothing here writes.
-import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+// that cannot be proven isolated is refused with a stable code. The writers here (writeIsolatedHomeMarker, writeFileInScope) and the tree
+// walk (assertHarnessTreeSafe) keep every write of the isolated home from following a symlink or a hard link out of it.
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { HARNESS_DIR_NAME } from "../paths.js";
+import { writeAtomicFileSync } from "../runtime/write-atomic-json.js";
 
 export const ISOLATED_SCOPE_CODES = Object.freeze({
   UNSET: "harness_home_unset",
@@ -23,8 +25,19 @@ export const ISOLATED_SCOPE_CODES = Object.freeze({
   INSIDE_REAL_HOME: "harness_home_inside_real_home",
   CONTAINS_REAL_HOME: "harness_home_contains_real_home",
   FOREIGN_OWNER: "harness_home_foreign_owner",
-  SHARED: "harness_home_shared"
+  SHARED: "harness_home_shared",
+  HARNESS_DIR_LINKED: "harness_dir_not_plain"
 });
+
+export const ISOLATED_TREE_CODES = Object.freeze({
+  SYMLINK: "harness_tree_symlink",
+  HARD_LINK: "harness_tree_hard_link",
+  TOO_LARGE: "harness_tree_too_large",
+  UNREADABLE: "harness_tree_unreadable",
+  OUTSIDE_SCOPE: "harness_write_outside_scope",
+  TARGET_NOT_PLAIN: "harness_write_target_not_plain"
+});
+export const HARNESS_TREE_WALK_LIMIT = 20000;
 
 export function realAccountHome() {
   try { return userInfo().homedir || homedir(); } catch { return homedir(); }
@@ -39,7 +52,7 @@ const refuse = (code, reason, home = null) => ({ ok: false, code, reason, home }
 
 /**
  * Whether `env.HARNESS_HOME` names an isolated Kairo home. Refused when it is unset or relative, is not an existing directory, is (or
- * resolves to) the real account home, is or lies inside the real ~/.harness, has a `.harness` that resolves to the real one, lies inside
+ * resolves to) the real account home, is or lies inside the real ~/.harness, has a `.harness` that resolves to the real one or is not a plain directory (a symlink or a file), lies inside
  * the real home or contains it, is owned by another user, or is group or world writable. `realHome` and `uid` are test seams.
  * @returns {{ ok: true, home: string, harnessDir: string } | { ok: false, code: string, reason: string, home: string|null }}
  */
@@ -62,6 +75,12 @@ export function isolatedHarnessScope({ env = process.env, realHome = realAccount
   const own = statSync(home);
   if (uid != null && own.uid !== uid) return refuse(ISOLATED_SCOPE_CODES.FOREIGN_OWNER, `HARNESS_HOME is owned by another user (uid ${own.uid})`, value);
   if ((own.mode & 0o022) !== 0) return refuse(ISOLATED_SCOPE_CODES.SHARED, `HARNESS_HOME is group or world writable (mode ${(own.mode & 0o777).toString(8)})`, value);
+  // The .harness entry itself must be a plain directory: a link to anywhere else would carry every later write out of the home.
+  try {
+    if (!lstatSync(harnessDir).isDirectory()) return refuse(ISOLATED_SCOPE_CODES.HARNESS_DIR_LINKED, `HARNESS_HOME/${HARNESS_DIR_NAME} is not a plain directory (a symlink or a file)`, value);
+  } catch (error) {
+    if (error?.code !== "ENOENT") return refuse(ISOLATED_SCOPE_CODES.HARNESS_DIR_LINKED, `HARNESS_HOME/${HARNESS_DIR_NAME} cannot be inspected (${error?.code ?? "error"})`, value);
+  }
   return { ok: true, home, harnessDir };
 }
 
@@ -73,21 +92,79 @@ export class IsolatedScopeError extends Error {
     super(`Launch refused: the isolated Kairo home is not valid (${code}): ${reason}. Nothing was launched; fix HARNESS_HOME or run kairo team admission activate-isolated again.`);
     this.name = "IsolatedScopeError";
     this.code = code;
+    this.reason = reason;
   }
+}
+
+/**
+ * Walks everything under scope.harnessDir with lstat and throws IsolatedScopeError on any symlink or any regular file with more than one
+ * link (a hard link can carry a write to a file outside the home). Fails closed over HARNESS_TREE_WALK_LIMIT entries and on any entry it
+ * cannot inspect. A missing harnessDir is an empty tree. Reads only.
+ */
+export function assertHarnessTreeSafe(scope) {
+  let entries = 0;
+  const stack = [scope.harnessDir];
+  while (stack.length) {
+    const dir = stack.pop();
+    let names;
+    try { names = readdirSync(dir); } catch (error) {
+      if (error?.code === "ENOENT" && dir === scope.harnessDir) return;
+      throw new IsolatedScopeError(ISOLATED_TREE_CODES.UNREADABLE, `${dir} cannot be read (${error?.code ?? "error"})`);
+    }
+    for (const name of names) {
+      if (++entries > HARNESS_TREE_WALK_LIMIT) throw new IsolatedScopeError(ISOLATED_TREE_CODES.TOO_LARGE, `${scope.harnessDir} holds more than ${HARNESS_TREE_WALK_LIMIT} entries`);
+      const path = join(dir, name);
+      let info;
+      try { info = lstatSync(path); } catch (error) { throw new IsolatedScopeError(ISOLATED_TREE_CODES.UNREADABLE, `${path} cannot be inspected (${error?.code ?? "error"})`); }
+      if (info.isSymbolicLink()) throw new IsolatedScopeError(ISOLATED_TREE_CODES.SYMLINK, `${path} is a symlink`);
+      if (info.isDirectory()) stack.push(path);
+      else if (info.isFile() && info.nlink > 1) throw new IsolatedScopeError(ISOLATED_TREE_CODES.HARD_LINK, `${path} is a hard link (${info.nlink} links)`);
+    }
+  }
+}
+
+/**
+ * Writes `content` to `target` (inside scope.harnessDir) with `mode`: every directory between harnessDir and the target must be a plain
+ * directory (a missing one is created 0700); an existing target that is a symlink, a directory or has more than one link is refused
+ * (IsolatedScopeError). The file is published by writeAtomicFileSync (temp file O_EXCL, mode set on the descriptor, then rename), never by
+ * writing or chmod-ing the path, so even a link that appears later is replaced, not written through. Residual, not closed here: a process
+ * of the same user that swaps a directory for a symlink between the check and the write wins that race (Node has no openat).
+ */
+export function writeFileInScope(scope, target, content, mode) {
+  if (!scope?.ok) throw new Error("Refusing to write: not a valid isolated scope.");
+  const path = resolve(target);
+  const rel = relative(scope.harnessDir, path);
+  if (rel === "" || rel.split(sep)[0] === ".." || isAbsolute(rel)) throw new IsolatedScopeError(ISOLATED_TREE_CODES.OUTSIDE_SCOPE, `${path} is not inside ${scope.harnessDir}`);
+  const plainDirectory = dir => {
+    let info = null;
+    try { info = lstatSync(dir); } catch (error) { if (error?.code !== "ENOENT") throw new IsolatedScopeError(ISOLATED_TREE_CODES.UNREADABLE, `${dir} cannot be inspected (${error?.code ?? "error"})`); }
+    if (info === null) { mkdirSync(dir, { mode: 0o700 }); return; }
+    if (!info.isDirectory()) throw new IsolatedScopeError(ISOLATED_TREE_CODES.SYMLINK, `${dir} is not a plain directory (a symlink or a file)`);
+  };
+  let dir = scope.harnessDir;
+  plainDirectory(dir);
+  for (const part of dirname(rel).split(sep).filter(part => part !== "" && part !== ".")) { dir = join(dir, part); plainDirectory(dir); }
+  try {
+    const info = lstatSync(path);
+    if (info.isSymbolicLink() || !info.isFile()) throw new IsolatedScopeError(ISOLATED_TREE_CODES.TARGET_NOT_PLAIN, `${path} is a symlink or not a regular file`);
+    if (info.nlink > 1) throw new IsolatedScopeError(ISOLATED_TREE_CODES.HARD_LINK, `${path} is a hard link (${info.nlink} links)`);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  writeAtomicFileSync(path, content, { mode });
+  return path;
 }
 
 /** Marks a valid isolated scope (written only by the isolated activation command). The marker binds the canonical home path. */
 export function writeIsolatedHomeMarker(scope, { now = () => new Date() } = {}) {
   if (!scope?.ok) throw new Error("Refusing to mark a home that is not a valid isolated scope.");
-  mkdirSync(scope.harnessDir, { recursive: true, mode: 0o700 });
   const path = join(scope.harnessDir, ISOLATED_HOME_MARKER);
-  writeFileSync(path, `${JSON.stringify({ schema: ISOLATED_HOME_SCHEMA, home: scope.home, markedAt: now().toISOString() })}\n`, { mode: 0o600 });
-  return path;
+  return writeFileInScope(scope, path, `${JSON.stringify({ schema: ISOLATED_HOME_SCHEMA, home: scope.home, markedAt: now().toISOString() })}\n`, 0o600);
 }
 
 /**
  * The isolated scope a provider child must be launched in, or null. Null when HARNESS_HOME is unset or its home carries no marker (today's
- * launch). A marker present with an invalid scope, an unreadable or foreign marker, throws IsolatedScopeError (fail closed: never a silent
+ * launch). A marker present with an invalid scope, an unreadable or foreign marker, or a link under .harness (assertHarnessTreeSafe), throws IsolatedScopeError (fail closed: never a silent
  * unisolated launch from a home that was marked isolated).
  */
 export function isolatedHostScope({ env = process.env, ...options } = {}) {
@@ -105,5 +182,7 @@ export function isolatedHostScope({ env = process.env, ...options } = {}) {
   const scope = isolatedHarnessScope({ env, ...options });
   if (!scope.ok) throw new IsolatedScopeError(scope.code, scope.reason);
   if (marker.home !== scope.home) throw new IsolatedScopeError("marker_foreign", `the marker names ${marker.home}, not this home (${scope.home})`);
+  // Every isolated launch walks the tree before it spawns: a symlink or a hard link anywhere under .harness refuses it.
+  assertHarnessTreeSafe(scope);
   return scope;
 }

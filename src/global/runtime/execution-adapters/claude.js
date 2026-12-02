@@ -9,8 +9,8 @@ import {
 } from "../review/review-exec.js";
 import { prepareClaudeStrictLaunch, verifyClaudeWriteSandbox } from "../claude-write-containment.js";
 import { claudeLaunchBillingGate } from "../../intelligence/effective-model.js";
-import { isolatedHostScope } from "../../team/isolated-scope.js";
-import { mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { isolatedHostScope, writeFileInScope } from "../../team/isolated-scope.js";
+import { lstatSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -107,16 +107,22 @@ const shellQuoted = (path) => {
   return `'${path}'`;
 };
 
-/** Writes (or keeps) the candidate `kairo` shim inside the isolated home and returns its directory. Never writes outside scope.harnessDir. */
+/**
+ * Writes (or keeps) the candidate `kairo` shim inside the isolated home and returns its directory. Never writes outside scope.harnessDir:
+ * the write goes through writeFileInScope (plain directories only, no symlink or hard link target, temp file then rename, mode 0700 set on
+ * the descriptor), so a link planted in the home is refused instead of followed.
+ */
 export function ensureCandidateShim(scope, { nodePath = process.execPath, cli = CANDIDATE_KAIRO_CLI } = {}) {
   const dir = join(scope.harnessDir, CANDIDATE_BIN_DIR);
   const shim = join(dir, "kairo");
   const content = `#!/bin/sh\n# Kairo candidate runtime for an isolated home (A1): a kairo run by a child resolves here, never to an installed runtime.\nexec ${shellQuoted(nodePath)} ${shellQuoted(cli)} "$@"\n`;
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  let current = null;
-  try { current = readFileSync(shim, "utf8"); } catch { current = null; }
-  if (current !== content) writeFileSync(shim, content, { mode: 0o700 });
-  chmodSync(shim, 0o700);
+  // Kept as is only when it is already the plain, single-link, 0700 file with this content; anything else goes through the checked write.
+  let keep = false;
+  try {
+    const info = lstatSync(shim);
+    keep = info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && (info.mode & 0o777) === 0o700 && readFileSync(shim, "utf8") === content;
+  } catch { keep = false; }
+  if (!keep) writeFileInScope(scope, shim, content, 0o700);
   return dir;
 }
 

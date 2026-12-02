@@ -228,9 +228,14 @@ const ISOLATED_REFUSAL = 'activate-isolated only activates an isolated Kairo hom
  */
 async function activateIsolated(options, deps, { log, error }) {
   const show = (result, text) => { log(options.json ? JSON.stringify(result) : text); return result; };
-  const { isolatedHarnessScope, writeIsolatedHomeMarker } = await import('./isolated-scope.js');
+  const { IsolatedScopeError, assertHarnessTreeSafe, isolatedHarnessScope, writeIsolatedHomeMarker } = await import('./isolated-scope.js');
   const scope = isolatedHarnessScope({ env: deps.env ?? process.env, ...(deps.scopeOptions ?? {}) });
   if (!scope.ok) throw new Error(`Refusing to activate (${scope.code}): ${scope.reason}. ${ISOLATED_REFUSAL}`);
+  // No symlink and no hard link anywhere under the isolated .harness: every write below (contract, ledger, marker) stays inside the home.
+  try { assertHarnessTreeSafe(scope); } catch (failure) {
+    if (failure instanceof IsolatedScopeError) throw new Error(`Refusing to activate (${failure.code}): ${failure.reason}. ${ISOLATED_REFUSAL}`);
+    throw failure;
+  }
   if (deps.homeDir !== undefined && deps.homeDir !== scope.home) {
     let canonicalHome = null;
     try { canonicalHome = realpathSync(deps.homeDir); } catch { canonicalHome = null; }

@@ -4,7 +4,7 @@
 // closed. The real home is a temporary stand-in passed as `realHome`; nothing here starts a provider.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -144,4 +144,46 @@ test('the CLI parses activate-isolated and help documents it; an unset HARNESS_H
   const help = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'help'], { encoding: 'utf8' }).stdout;
   assert.ok(help.includes('team admission activate-isolated --hook-protocol kairo.launch-directive/v1 [--yes]'), 'help names the command');
   assert.match(help, /only for an isolated Kairo home/);
+});
+
+// ---- links inside the isolated home (R2 isolation correction): activation never writes through a symlink out of the home ----------
+
+const outsideDir = () => fresh('iso-act-outside-');
+const activate = (f, extra = {}) => f.run({ yes: true, hookProtocol: DIRECTIVE, json: true, ...extra });
+
+test('activate-isolated refuses a .harness that is a symlink to an outside directory and writes nothing outside', async () => {
+  const f = fixture();
+  const outside = outsideDir();
+  symlinkSync(outside, join(f.isolated, '.harness'));
+  const ran = await activate(f);
+  assert.equal(ran.exitCode, 1);
+  assert.equal(ran.result, null);
+  assert.match(ran.errors.join('\n'), /harness_dir_not_plain/);
+  assert.deepEqual(listFiles(outside), []);
+});
+
+test('activate-isolated refuses a .harness/sessions that is a symlink to an outside directory and writes nothing outside', async () => {
+  const f = fixture();
+  const outside = outsideDir();
+  mkdirSync(join(f.isolated, '.harness'), { mode: 0o700 });
+  symlinkSync(outside, join(f.isolated, '.harness', 'sessions'));
+  const ran = await activate(f);
+  assert.equal(ran.exitCode, 1);
+  assert.equal(ran.result, null);
+  assert.match(ran.errors.join('\n'), /harness_tree_symlink/);
+  assert.deepEqual(listFiles(outside), []);
+  assert.equal(existsSync(join(f.isolated, '.harness', 'isolated-home.json')), false, 'no marker either');
+});
+
+test('activate-isolated refuses a project session directory that is a symlink to an outside directory', async () => {
+  const f = fixture();
+  const outside = outsideDir();
+  const projectDir = dirname(admissionContractPath(f.isolated, f.root));
+  mkdirSync(dirname(projectDir), { recursive: true });
+  symlinkSync(outside, projectDir);
+  const ran = await activate(f);
+  assert.equal(ran.exitCode, 1);
+  assert.equal(ran.result, null);
+  assert.match(ran.errors.join('\n'), /harness_tree_symlink/);
+  assert.deepEqual(listFiles(outside), []);
 });

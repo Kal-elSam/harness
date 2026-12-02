@@ -1,7 +1,9 @@
 import {
   open as fsOpen, rename as fsRename, unlink as fsUnlink, link as fsLink
 } from "node:fs/promises";
-import { constants } from "node:fs";
+import {
+  constants, closeSync, fchmodSync, fsyncSync, openSync, renameSync, unlinkSync, writeFileSync
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -32,7 +34,8 @@ export async function writeAtomicFile(targetPath, payload, deps = {}) {
   let committed = false;
 
   try {
-    handle = await open(tempPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o644);
+    handle = await open(tempPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, deps.mode ?? 0o644);
+    if (deps.mode !== undefined) await handle.chmod(deps.mode);
     await handle.writeFile(payload, "utf8");
     await handle.sync();
     await handle.close();
@@ -49,6 +52,28 @@ export async function writeAtomicFile(targetPath, payload, deps = {}) {
     if (committed) return;
     if (handle) await bestEffort(() => handle.close());
     await bestEffort(() => unlink(tempPath));
+    throw error;
+  }
+}
+
+/**
+ * Synchronous twin of writeAtomicFile for callers that cannot await (the isolated-home writers): temp file created O_EXCL with `mode`
+ * (set on the descriptor, never on a path), fsync, then rename-replace. The temp file is removed on failure.
+ */
+export function writeAtomicFileSync(targetPath, payload, { mode = 0o644, createTempPath = defaultTempPath } = {}) {
+  const tempPath = createTempPath(targetPath);
+  let fd;
+  try {
+    fd = openSync(tempPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
+    fchmodSync(fd, mode);
+    writeFileSync(fd, payload, "utf8");
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = undefined;
+    renameSync(tempPath, targetPath);
+  } catch (error) {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
+    try { unlinkSync(tempPath); } catch { /* ignore */ }
     throw error;
   }
 }
