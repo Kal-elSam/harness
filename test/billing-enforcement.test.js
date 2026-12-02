@@ -18,6 +18,7 @@ import { writeProjectStrategy } from "../src/global/team/project-strategy-store.
 import { scoreAvailableModels } from "../src/global/intelligence/model-intelligence.js";
 import { buildSingleCallAuthorization } from "../src/global/intelligence/role-aptitude-authorization.js";
 import { createScriptedOperationalBridge, scriptedReceiptsForClaim } from "../src/global/intelligence/role-aptitude-bridge.js";
+import { EVIDENCE } from "./helpers/synthetic-evidence.js";
 import { createRoleAptitudeEvidenceStore } from "../src/global/intelligence/role-aptitude-evidence.js";
 import { asTestDoubleInvokeAdapter, runOperationalProbe } from "../src/global/intelligence/role-aptitude-runner.js";
 import { billingWorld } from "./helpers/billing-world.js";
@@ -136,11 +137,12 @@ test("default bootstrap (official preset formation) excludes Fable as blocked by
 });
 
 test("project router: an approved Fable seat with a cached allowed entitlement is never routed, fallbacks exclude it", () => {
-  const fable = candidate("claude", FABLE, { displayName: "Fable 5.1" });
+  // The seat carries benchmark evidence the scorer qualifies, so the block under test is the billing one (03B: an approved seat is not a qualified model).
+  const fable = candidate("claude", FABLE, { displayName: "Fable 5.1", ...EVIDENCE.qualified });
   assert.equal(accessExclusionReason(fable, { claude: { ok: true } }, { claude: { [FABLE]: allowed } }), "billing_blocked");
   assert.equal(accessExclusionReason(candidate("claude", SONNET), { claude: { ok: true } }, { claude: { [SONNET]: allowed } }), null);
   const route = resolveProjectRoute({ role: "Builder", strategy: { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Builder", model: fable, assignmentSource: "recommended" }] },
-    eligibility: { claude: { ok: true } }, modelEntitlement: { claude: { [FABLE]: allowed } } });
+    eligibility: { claude: { ok: true } }, models: [fable], modelEntitlement: { claude: { [FABLE]: allowed } } });
   assert.notEqual(route.model?.modelId, FABLE);
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
   assert.match(route.why, /blocked by billing \(conditional_subscription\)/);

@@ -10,25 +10,32 @@ import { writeProjectStrategy } from '../src/global/team/project-strategy-store.
 import { resolveProjectRoute } from '../src/global/team/project-router.js';
 import { createConversationService } from '../src/global/team/service.js';
 import { appendLaunchRecord, appendOutcomeRecord } from '../src/global/team/launch-ledger.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 
 // Slice D1 (S101): the router's one new input, admissionActive, and every caller that supplies it. Split teams and the
 // independence of Reviewers are the two things that change when the contract is active; nothing else does.
 const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0', activation: { protocolVersions: ['kairo.launch-directive/v1'], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } };
 const PROVIDERS = ['codex', 'claude'];
-const model = (adapterId, modelId, price, score = 90) => ({ adapterId, modelId, displayName: modelId, accessMode: 'automatic', intelligenceIndex: 40, codingIndex: score, agenticIndex: score, priceInputPerMTok: price, priceOutputPerMTok: price, utility: 1 });
+// The rows carry the benchmark values the real scorer needs to qualify them (03B: an approved seat is not a qualified model); the indices below keep their values.
+const model = (adapterId, modelId, price, score = 90) => ({ adapterId, modelId, displayName: modelId, accessMode: 'automatic', ...EVIDENCE.qualified, intelligenceIndex: 40, codingIndex: score, agenticIndex: score, priceInputPerMTok: price, priceOutputPerMTok: price, utility: 1 });
 const sol = model('codex', 'sol', 3), luna = model('codex', 'luna', 1);
 const sonnet = model('claude', 'sonnet', 3), haiku = model('claude', 'haiku', 1);
 const FLEET = [luna, sol, haiku, sonnet];
 const deps = (extra = {}) => ({ teamProviders: PROVIDERS, readUsageSamples: async () => [], readManualPicks: async () => ({}), ...extra });
 
 /** A project whose roles.json adds a second Builder, so a team can be split across providers. */
-async function world(t, { team, pools, contract = null }) {
+// `unmeasuredCodex`: the Codex rows keep no benchmark evidence for the scorer (it answers unknown) and the Codex seats are standard seats, an existing continuity
+// policy, so the scenario "no other candidate qualifies for the role" holds while the seat of the other role still routes.
+const STANDARD = { version: 'kairo.standard-team/v1', generatedAt: '2026-10-22T10:00:00Z' };
+const unmeasured = ({ gpqa, hle, ...row }) => row;
+async function world(t, { team, pools, contract = null, unmeasuredCodex = false }) {
   const f = await fixture(t);
   await mkdir(join(f.cwd, '.kairo'), { recursive: true });
   await writeFile(join(f.cwd, '.kairo', 'roles.json'), JSON.stringify({ roles: [{ id: 'Data Builder', description: 'Builds data pipelines', extends: 'Builder' }] }));
-  const strategy = { ...f.strategy, projectTeam: team.map(([role, m]) => ({ role, model: m, assignmentSource: 'recommended' })) };
+  // A real strategy carries the capability requirement of every role of its team, the custom one included (03B: the scorer needs a role definition to qualify a seat).
+  const strategy = { ...f.strategy, projectTeam: team.map(([role, m]) => ({ role, model: m, assignmentSource: 'recommended', ...(unmeasuredCodex && m.adapterId === 'codex' ? { standard: STANDARD } : {}) })), roleCapabilities: Object.fromEntries(team.map(([role]) => [role, { required: ['reasoning'] }])) };
   await writeProjectStrategy(f.home, f.cwd, strategy);
-  await f.cache({ roles: Object.fromEntries(team.map(([role]) => [role, { pool: pools?.[role] ?? [team.find(([r]) => r === role)[1]] }])), models: FLEET,
+  await f.cache({ roles: Object.fromEntries(team.map(([role]) => [role, { pool: pools?.[role] ?? [team.find(([r]) => r === role)[1]] }])), models: unmeasuredCodex ? FLEET.map(m => m.adapterId === 'codex' ? unmeasured(m) : m) : FLEET,
     eligibility: { codex: { ok: true }, claude: { ok: true } }, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } } });
   const contractPath = admissionContractPath(f.home, f.cwd);
   const setContract = async value => {
@@ -61,7 +68,7 @@ test('Activation: an enabled file with a hook that does not declare the capabili
 });
 
 test('Activation: an exhausted provider is redirected when another qualifies and waits when none does', async t => {
-  const w = await world(t, { team: SPLIT, pools: { Builder: [sol, sonnet], 'Data Builder': [sonnet] }, contract: CONTRACT });
+  const w = await world(t, { team: SPLIT, pools: { Builder: [sol, sonnet], 'Data Builder': [sonnet] }, contract: CONTRACT, unmeasuredCodex: true });
   await appendOutcomeRecord(w.home, w.cwd, { role: 'Builder', agent: 'team-builder', adapterId: 'claude', modelId: 'sonnet', status: 'exhausted', reason: 'usage limit' });
   const only = await w.route('Data Builder');
   assert.equal(only.decision, 'WAIT_FOR_AVAILABLE_PROVIDER');

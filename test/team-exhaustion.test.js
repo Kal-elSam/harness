@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fixture, tree } from './team-route-fixture.test.js';
 import { admit } from '../src/global/intelligence/task-admission.js';
+import { withEvidence } from './helpers/synthetic-evidence.js';
 
 const now = Date.parse('2026-10-22T12:00:00Z');
 const reset = now + 900000;
@@ -115,8 +116,9 @@ test('route excludes all exhausted provider models even without samples; no writ
     { kind: '5h', remainingPercent: 100, resetsAtIso: new Date(reset).toISOString() },
     { kind: 'weekly', remainingPercent: 100, resetsAtIso: new Date(now + 86400000).toISOString() },
   ] };
-  const models = f.inputs.models.map(model => ({ ...model, utility: 1 }));
-  await f.cache({ generatedAt: now, roles: { Builder: { pool: models } }, providerCapacity: { codex: healthy, claude: healthy } });
+  // The rows carry benchmark evidence the scorer qualifies (03B: an approved seat is not a qualified model).
+  const models = f.inputs.models.map(model => ({ ...withEvidence(model), utility: 1 }));
+  await f.cache({ generatedAt: now, models, roles: { Builder: { pool: models } }, providerCapacity: { codex: healthy, claude: healthy } });
   await appendOutcomeRecord(f.home, f.cwd, record, { now: () => now });
   const before = await tree(f.home);
   const route = await readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: 'Builder' }, { now: () => now });

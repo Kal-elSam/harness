@@ -10,14 +10,16 @@ import { writeProjectStrategy } from '../src/global/team/project-strategy-store.
 import { readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
 import { collectLaunchEvidence } from '../src/global/team/launch-decision.js';
 import { readTeamSelection, writeTeamSelection } from '../src/global/team/team-selection.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 
 // G5 on the hook launch path: the launch directive scores the role through the shared route, so it must see the roles the task already
 // holds per model. A directive never names a model that already holds two other roles of the task.
 const V1 = 'kairo.launch-directive/v1';
 const ACTIVE = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'fixture', pluginVersion: 'fixture',
   activation: { protocolVersions: [V1], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } };
+// The rows carry the benchmark values the real scorer needs to qualify them for every role of this world (03B: an approved seat is not a qualified model).
 const model = (adapterId, modelId) => ({ candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: 'automatic', utility: 1,
-  intelligenceIndex: 50, gpqa: 1, hle: 1, priceInputPerMTok: 3, priceOutputPerMTok: 3 });
+  ...EVIDENCE.qualified, intelligenceIndex: 50, gpqa: 1, hle: 1, priceInputPerMTok: 3, priceOutputPerMTok: 3 });
 const a1 = model('alpha', 'a1'), a2 = model('alpha', 'a2');
 const ID = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const ROLES = ['Builder', 'Test Repro Runner', 'Documenter'];

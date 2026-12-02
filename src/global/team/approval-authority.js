@@ -16,6 +16,7 @@
 //   refresh_evidence      access is unknown: refresh the evidence through the existing mechanisms with bounded retries.
 // Pure: no I/O, no clock, no model names.
 import { TEAM_PROVIDERS } from '../intelligence/role-demand.js';
+import { HARD_MODEL_ROLE_CAP, modelIdentityKey } from '../intelligence/model-intelligence.js';
 
 export const APPROVAL_AUTHORITY_SCHEMA = 'kairo.approval-authority/v1';
 
@@ -133,4 +134,114 @@ export function decideSubstitution({ accessUnknown = false, candidates = [] } = 
   const outside = list[0];
   if (outside) return { rule: SUBSTITUTION_RULE.OUTSIDE_POLICY, reapprovalRequired: true, alternative: null, proposal: outside.model, gap: outside.gap ?? null };
   return { rule: SUBSTITUTION_RULE.NO_ELIGIBLE, reapprovalRequired: false, alternative: null, proposal: null, gap: POLICY_GAP.NO_CANDIDATE };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// 03B B2: approval, qualification, availability and eligibility are different states of one candidate for one role (owner text 03B-L1). One pure
+// function states all four, with the cap standing and the continuity policy. Nothing here reads a file or a project strategy: every fact is passed in.
+
+/** The qualification states. Only the scorer's verdict sets one (never a seat, an approval record, a cached pool row or a manual pick). */
+export const QUALIFICATION = Object.freeze({ QUALIFIED: 'qualified', NOT_QUALIFIED: 'not_qualified', UNKNOWN: 'unknown' });
+/** Loss codes of an approved seat: `qualification_lost` (the evidence covers the seat and does not qualify it), `qualification_unknown` (it does not cover it). */
+export const QUALIFICATION_LOST = 'qualification_lost';
+export const QUALIFICATION_UNKNOWN = 'qualification_unknown';
+/** The existing express policies under which a seat that is not qualified still routes (continuity). A continuity answer gives no qualification credit. */
+export const CONTINUITY_POLICY = Object.freeze({
+  STANDARD_SEAT: 'standard_seat', ACKNOWLEDGED_MANUAL: 'acknowledged_manual_assignment', OFFICIAL_PROVISIONAL: 'official_provisional_tier'
+});
+export const CONTINUITY_POLICIES = Object.freeze(Object.values(CONTINUITY_POLICY));
+/** Why a candidate would take a seat beyond the physical model's cap. */
+export const MODEL_CAP_REASON = 'model_cap';
+
+// The scorer's own codes that say the evidence does not cover the model (absence), as opposed to evidence that says it does not qualify.
+const EVIDENCE_ABSENT_CODES = new Set(['no_public_evidence', 'capability_unmeasured', 'evidence_not_comparable', 'owned_evidence_competition', 'role_undefined']);
+
+/**
+ * The qualification of one candidate from the scorer's verdict alone. No verdict, or a verdict that says the evidence does not cover the model,
+ * is `unknown` (never a guessed `qualified`, never `not_qualified`); a verdict with negative evidence is `not_qualified`.
+ * @param {{qualified?: boolean, code?: string|null, detail?: string|null}|null} verdict
+ * @returns {{state: string, code: string|null, detail: string|null, source: string}}
+ */
+export function qualificationOf(verdict) {
+  if (!verdict || typeof verdict !== 'object' || typeof verdict.qualified !== 'boolean') {
+    return { state: QUALIFICATION.UNKNOWN, code: QUALIFICATION_UNKNOWN, detail: 'the scorer evidence does not cover this model', source: 'none' };
+  }
+  if (verdict.qualified === true) return { state: QUALIFICATION.QUALIFIED, code: verdict.code ?? null, detail: null, source: 'scorer' };
+  if (EVIDENCE_ABSENT_CODES.has(verdict.code)) return { state: QUALIFICATION.UNKNOWN, code: verdict.code, detail: verdict.detail ?? null, source: 'scorer' };
+  return { state: QUALIFICATION.NOT_QUALIFIED, code: verdict.code ?? null, detail: verdict.detail ?? null, source: 'scorer' };
+}
+
+const refOf = (candidate) => ({ provider: candidate?.provider ?? candidate?.adapterId ?? null, modelId: candidate?.modelId ?? null });
+
+/**
+ * The cap standing of one candidate for one role: how many persistent seats the physical model (modelIdentityKey: an alias and an effort level
+ * are the same model) already holds in the other roles, against the approved cap (default HARD_MODEL_ROLE_CAP, never above it).
+ * @param {{candidate: object, role?: string|null, seats?: Array<{role?: string, model?: object|null}>, limit?: number|null}} input
+ *   seats: the persistent assignments that exist; the candidate's own role is not counted (it is the seat being replaced).
+ */
+export function capStanding({ candidate, role = null, seats = [], limit = null } = {}) {
+  const cap = Number.isFinite(limit) && limit > 0 ? Math.min(HARD_MODEL_ROLE_CAP, Math.floor(limit)) : HARD_MODEL_ROLE_CAP;
+  if (!candidate?.modelId) return { limit: cap, identity: null, held: 0, within: true };
+  const identity = modelIdentityKey(candidate);
+  const held = (Array.isArray(seats) ? seats : []).filter((seat) => seat?.model?.modelId && seat.role !== role && modelIdentityKey(seat.model) === identity).length;
+  return { limit: cap, identity, held, within: held < cap };
+}
+
+/**
+ * The four states of one candidate for one role, never one derived from another:
+ *   approval       whether the candidate is the approved seat and the policy standing (policyStanding) of its provider and evidence;
+ *   qualification  qualified | not_qualified | unknown, from the scorer's verdict only (qualificationOf);
+ *   availability   available | unavailable | unknown, the existing access, quota and entitlement answer passed in (null reason: available);
+ *   eligibility    derived: the first failing reason, in the order authorization, qualification, billing, independence, availability, cap.
+ * A seat that is not qualified is eligible only under an existing express continuity policy: it names the policy, gives no qualification credit, and
+ * is not eligible for a responsibility whose own requirements are not met (`requirementsMet: false`). Negative evidence stays `not_qualified`.
+ * No field grants a launch, a write or a delivery: the grants are false.
+ * @param {{role?: string|null, candidate: {provider?: string, adapterId?: string, modelId?: string},
+ *   teamProviders?: Set<string>|string[]|null, approvedProviders?: Set<string>|string[]|null, approvedSeat?: boolean,
+ *   verdict?: object|null, continuity?: string|null, requirementsMet?: boolean,
+ *   accessReason?: string|null, accessDetail?: string|null, accessUnknown?: boolean,
+ *   billing?: {ok: boolean, code?: string, detail?: string}|null, independence?: {ok: boolean, code?: string, detail?: string}|null,
+ *   cap?: {seats?: object[], limit?: number|null}|null}} input
+ */
+export function seatStanding({ role = null, candidate = null, teamProviders = null, approvedProviders = null, approvedSeat = false, verdict = null, continuity = null,
+  requirementsMet = true, accessReason = null, accessDetail = null, accessUnknown = false, billing = null, independence = null, cap = null } = {}) {
+  const ref = refOf(candidate);
+  const provider = providerAuthority({ provider: ref.provider, teamProviders, approvedProviders });
+  const qualification = qualificationOf(verdict);
+  const standing = policyStanding({ approvedProviders, teamProviders, provider: ref.provider, ownEvidence: qualification.state === QUALIFICATION.QUALIFIED });
+  const availability = accessUnknown ? { state: 'unknown', code: accessReason ?? 'access_unknown', detail: accessDetail ?? null }
+    : accessReason ? { state: 'unavailable', code: accessReason, detail: accessDetail ?? null } : { state: 'available', code: null, detail: null };
+  const capState = capStanding({ candidate, role, seats: cap?.seats ?? [], limit: cap?.limit ?? null });
+  const policy = CONTINUITY_POLICIES.includes(continuity) ? continuity : null;
+  const continuityState = policy ? { policy, allowed: requirementsMet === true, qualificationCredit: false } : null;
+  let reason = null;
+  if (!provider.authorized) reason = PROVIDER_NOT_IN_TEAM;
+  else if (qualification.state !== QUALIFICATION.QUALIFIED && !(continuityState?.allowed)) {
+    reason = qualification.state === QUALIFICATION.NOT_QUALIFIED ? QUALIFICATION_LOST : QUALIFICATION_UNKNOWN;
+  } else if (billing && billing.ok === false) reason = billing.code ?? 'billing_blocked';
+  else if (independence && independence.ok === false) reason = independence.code ?? 'independence_required';
+  else if (availability.state !== 'available') reason = availability.code;
+  else if (!capState.within) reason = MODEL_CAP_REASON;
+  return {
+    schema: APPROVAL_AUTHORITY_SCHEMA, role, provider: ref.provider, modelId: ref.modelId,
+    approval: { approvedSeat: approvedSeat === true, provider: { authorized: provider.authorized, approved: provider.approved, approvalRecorded: provider.approvalRecorded }, standing },
+    qualification,
+    availability,
+    eligibility: { eligible: reason === null, reason, viaContinuity: reason === null && qualification.state !== QUALIFICATION.QUALIFIED ? policy : null },
+    cap: capState,
+    continuity: continuityState,
+    grants: { launch: false, write: false, delivery: false }
+  };
+}
+
+/**
+ * Whether an approved seat must go through the four substitution rules: it is the approved seat, it is not qualified (not_qualified or unknown, whether or
+ * not the approval recorded decision evidence) and no continuity policy routes it.
+ * @returns {{required: boolean, code: string|null}}
+ */
+export function seatNeedsSubstitution(standing) {
+  const approvedSeat = standing?.approval?.approvedSeat === true;
+  const state = standing?.qualification?.state;
+  if (!approvedSeat || !state || state === QUALIFICATION.QUALIFIED || standing?.continuity?.allowed === true) return { required: false, code: null };
+  return { required: true, code: state === QUALIFICATION.NOT_QUALIFIED ? QUALIFICATION_LOST : QUALIFICATION_UNKNOWN };
 }

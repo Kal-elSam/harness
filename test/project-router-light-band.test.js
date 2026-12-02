@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { resolveProjectRoute } from "../src/global/team/project-router.js";
+import { scoredSeats } from "./helpers/synthetic-evidence.js";
 
 // S19: a light role distributes inside each provider's light price band. Synthetic models, explicit list prices.
 const NOW = Date.parse("2026-11-16T12:00:00Z");
@@ -156,8 +157,10 @@ test("narrowing never empties the pool: without a priced catalog the pool stays 
 });
 
 // Advisories left by the native review of the light-band distribution (T21). Both are pins on the observed behavior.
+// The scored models are only the approved model and its fallback (03B: a seat has no qualification without scorer evidence). The price catalog is still
+// derived from the pool: the seat and fallback rows are the ones the derivation already adds to it.
 const bareRoute = (role, { pool, seat, ledger = [], entry = {} }) => resolveProjectRoute({
-  role, strategy: strategyFor(role, seat, entry), eligibility, providerCapacity, pool, teamProviders: ["alpha", "beta"],
+  role, strategy: strategyFor(role, seat, entry), eligibility, providerCapacity, pool, models: scoredSeats(strategyFor(role, seat, entry)), teamProviders: ["alpha", "beta"],
   roleCapabilities: { [role]: { required: ["reasoning"] } }, ledger, now: NOW
 });
 function simulateBare(role, runs, options) {

@@ -170,6 +170,14 @@ test('R2 on the real state through team exec: a manual seat with no acknowledgem
   const strategy = await w.strategy();
   const { writeProjectStrategy } = await import('../../src/global/team/project-strategy-store.js');
   await writeProjectStrategy(w.h.home, w.h.root, { ...strategy, projectTeam: strategy.projectTeam.map(seat => seat.role === 'Quality Lead' ? { ...seat, overrideEvidence: { ...seat.overrideEvidence, capabilityAcknowledged: false } } : seat) });
+  // 03B (rule 7, 03B-L1 "Aplicar S24 estrictamente: aprobación de un puesto no equivale a calificación del modelo."): a manual seat that nobody acknowledged and
+  // that no evidence qualifies has no continuity policy, so it no longer launches (it did before 03B). Nothing is claimed and nothing is launched.
+  const refused = await execQualityLead(w);
+  assert.notEqual(refused.code, 0);
+  assert.equal(refused.spawns, 0);
+  assert.equal((await execLaunchRows(w)).length, 0);
+  // Once real owned evidence qualifies the model (data: the same persistent store the route reads), the seat routes as before: claimed by nobody, no markers.
+  await verifyQualityLeadModel(w);
   const ran = await execQualityLead(w);
   assert.equal(ran.code, 0, JSON.stringify(ran));
   assert.equal(ran.spawns, 1);

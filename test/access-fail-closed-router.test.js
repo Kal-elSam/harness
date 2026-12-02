@@ -7,6 +7,7 @@ import { resolveProjectRoute, PROJECT_ROUTE_DECISION } from "../src/global/team/
 import { resolveAssignmentAvailability } from "../src/global/team/assignment-availability.js";
 import { isCatalogModelExecutable, isTeamModelExecutable } from "../src/global/team/team-exec.js";
 import { routingInputCachePath } from "../src/global/team/routing-input-cache.js";
+import { scoredModels } from "./helpers/synthetic-evidence.js";
 
 // Access policy: an absent entitlement entry is NO EVIDENCE, never granted access, for adapters whose
 // access proof is the entitlement map (Claude). Adapters proven another way behave as before.
@@ -21,6 +22,8 @@ function route(model, modelEntitlement) {
     eligibility: { [model.adapterId]: { ok: true } },
     // The fixture declares the provider of its seat as authorized (03B: a route without teamProviders is limited by the central default).
     teamProviders: [model.adapterId],
+    // The seat carries benchmark evidence the scorer qualifies: the subject is access, not qualification (03B: an approved seat is not a qualified model).
+    models: scoredModels([model]),
     modelEntitlement
   });
 }
@@ -60,6 +63,7 @@ test("a seat whose absent-evidence Claude model is blocked is replaced only by a
     role: "Builder",
     strategy: { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Builder", model: claude, fallback: allowedAlt, assignmentSource: "recommended" }] },
     eligibility: { claude: { ok: true } },
+    models: scoredModels([claude, allowedAlt]),
     modelEntitlement: { claude: { "claude-sonnet-4-1": { status: "allowed" } } }
   });
   assert.equal(result.decision, PROJECT_ROUTE_DECISION.ROUTED);

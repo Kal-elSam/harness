@@ -77,7 +77,8 @@ test('S3 custom roles inherit Architect and Security Reviewer restrictions throu
     const pool = qualifiedRolePool({ role, models, eligibility, roleCapabilities: requirements([role]), roleCatalog });
     assert.ok(pool.pool.length);
     assert.ok(pool.pool.every(model => isModelCompatibleWithRole(model, role, null, roleCatalog.registry)));
-    const result = route(role, [{ role, model: models[0] }], { roleCatalog, pool: models });
+    // The custom role carries the capability requirement a real strategy gives it (03B: the scorer needs a role definition to qualify a seat).
+    const result = route(role, [{ role, model: models[0] }], { roleCatalog, pool: models, roleCapabilities: requirements([role]) });
     assert.equal(result.decision, 'ROUTED');
     assert.equal(isModelCompatibleWithRole(result.model, role, models, roleCatalog.registry), true);
   }
@@ -219,7 +220,9 @@ test('S5 automatic reform cannot carry an old same-provider review override into
 for (const role of ['Architect', 'Security Reviewer', 'Explorer', 'DevOps', 'Documenter', 'Deliverer']) {
   test(`routes preserve compatible ${role} explanation without unrelated build warnings`, () => {
     const model = ['Architect', 'Security Reviewer'].includes(role) ? models[2] : models[0];
-    const result = route(role, [{ role, model }]);
+    // The Deliverer's own definition asks for terminal, instruction and response-time measurements that this synthetic catalog does not carry; its strategy-level
+    // requirement is declared like the other roles' (03B: the scorer needs evidence covering the role to qualify a seat). The explanation under test is unchanged.
+    const result = route(role, [{ role, model }], role === 'Deliverer' ? { roleCapabilities: requirements([role]) } : {});
     assert.equal(result.decision, 'ROUTED');
     assert.equal(result.model.modelId, model.modelId);
     assert.doesNotMatch(result.why, /Build roles exclude/);

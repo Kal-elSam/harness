@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { resolveProjectRoute } from "./helpers/claude-access.js";
+import { EVIDENCE } from "./helpers/synthetic-evidence.js";
 
 const NOW = Date.parse("2026-10-22T12:00:00Z");
+// Every fixture row carries benchmark evidence the real scorer qualifies (03B: an approved seat is not a qualified model).
 const model = (adapterId, modelId, extra = {}) => ({
-  candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: "automatic", utility: 1, ...extra
+  candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: "automatic", utility: 1, ...EVIDENCE.qualified, ...extra
 });
 const approved = model("codex", "gpt-a", { utility: 3 });
 const pool = [approved, model("claude", "claude-haiku-1-1", { utility: 2 }), model("claude", "claude-opus-1-2"), model("opencode-go", "go-a")];
@@ -13,7 +15,7 @@ const capacity = { codex: { quotaRemainingPercent: 50 }, claude: { quotaRemainin
 const strategy = { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Builder", model: approved, assignmentSource: "recommended", fallback: pool[1] }] };
 // The providers this fixture declares as authorized (03B: a route without teamProviders is limited by the central default, claude and codex).
 const teamProviders = ["codex", "claude", "opencode-go"];
-const base = { role: "Builder", strategy, eligibility, providerCapacity: capacity, teamProviders };
+const base = { role: "Builder", strategy, eligibility, providerCapacity: capacity, teamProviders, models: pool };
 
 function simulate(runs, extra = {}) {
   const ledger = [];
@@ -185,7 +187,8 @@ test('admission routes an admitted band peer instead of waiting for a higher-sco
 test('no admitted candidate waits, never falls through legacy pressure rerouting', () => {
   const providerCapacity = admissionCapacity();
   providerCapacity.claude.quotaWindows[0].remainingPercent = 0;
-  const route = resolveProjectRoute({ ...base, pool: pool.slice(0, 2), models: pool, ...codexHistory(30), providerCapacity, now: NOW });
+  // The scored models are the two pool members (codex and claude): a third scored candidate (opencode-go, no quota data) would be an admitted alternative, a different scenario.
+  const route = resolveProjectRoute({ ...base, pool: pool.slice(0, 2), models: pool.slice(0, 2), ...codexHistory(30), providerCapacity, now: NOW });
   assert.equal(route.provider, null);
   assert.equal(route.admission.waitUntil, NOW + 900000);
 });
@@ -209,7 +212,7 @@ test('distribution may choose any admitted band peer', () => {
   const high = model('codex', 'best-waiting', { utility: 3 });
   const close = model('claude', 'claude-opus-1-6', { utility: 2.99 });
   const s = { ...strategy, projectTeam: [{ role: 'Builder', model: low, assignmentSource: 'recommended' }] };
-  const r = resolveProjectRoute({ ...base, strategy: s, pool: [low, high, close], ledger: [], samples: admissionSamples, providerCapacity: admissionCapacity(), now: NOW });
+  const r = resolveProjectRoute({ ...base, strategy: s, pool: [low, high, close], models: [low, high, close], ledger: [], samples: admissionSamples, providerCapacity: admissionCapacity(), now: NOW });
   assert.equal(r.admission.decision, 'admitted');
   // Deficit tie on an empty ledger: the admitted approved model wins over a higher-utility peer.
   assert.equal(r.model.modelId, 'claude-haiku-1-5', JSON.stringify(r));
@@ -219,17 +222,17 @@ test('distribution may choose any admitted band peer', () => {
 test("an approved model outside the role's pool is replaced by the best pool member", () => {
   const opus = model("claude", "opus", { utility: 5 });
   const cheap = [model("claude", "haiku", { utility: 2 }), model("codex", "luna", { utility: 1 })];
-  const route = resolveProjectRoute({ role: "Test Runner", eligibility, providerCapacity: capacity, pool: [cheap[0]], ledger: [], now: NOW,
+  const route = resolveProjectRoute({ role: "Test Runner", eligibility, providerCapacity: capacity, pool: [cheap[0]], models: [opus, ...cheap], ledger: [], now: NOW,
     strategy: { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Test Runner", model: opus, assignmentSource: "recommended" }] } });
   assert.equal(route.model.modelId, "haiku");
   assert.equal(route.assignmentSource, "tier-band");
-  const rotated = resolveProjectRoute({ role: "Test Runner", eligibility, providerCapacity: capacity, pool: cheap, ledger: [], now: NOW,
+  const rotated = resolveProjectRoute({ role: "Test Runner", eligibility, providerCapacity: capacity, pool: cheap, models: [opus, ...cheap], ledger: [], now: NOW,
     strategy: { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Test Runner", model: opus, assignmentSource: "recommended" }] } });
   assert.ok(["haiku", "luna"].includes(rotated.model.modelId));
 });
 
 // Real Codex bands: Luna light, Sol and Terra standard, Astra demanding.
-const bandPeers = (role, ...models) => ({ ...base, role, strategy: { ...strategy, projectTeam: [{ role, model: models[0], assignmentSource: 'recommended' }] }, pool: models });
+const bandPeers = (role, ...models) => ({ ...base, role, strategy: { ...strategy, projectTeam: [{ role, model: models[0], assignmentSource: 'recommended' }] }, pool: models, models });
 const codexOnly = { codex: { ok: true } };
 
 test('standard band peers Sol and Terra share a role by model identity', () => {

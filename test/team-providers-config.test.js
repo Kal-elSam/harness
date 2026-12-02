@@ -162,7 +162,9 @@ test("readTeamRoute never routes to a provider the user disabled", async t => {
   const { fixture } = await import("./team-route-fixture.test.js");
   const { readTeamRoute } = await import("../src/global/team/routing-input-cache.js");
   const f = await fixture(t);
-  await f.cache();
+  // The cached models carry benchmark evidence the scorer qualifies (03B: an approved seat is not a qualified model).
+  const { scoredModels } = await import("./helpers/synthetic-evidence.js");
+  await f.cache({ models: scoredModels(f.inputs.models), roles: { Builder: { pool: scoredModels(f.inputs.roles.Builder.pool) } } });
   const before = await readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: "Builder" }, { teamProviders: ["claude", "codex"] });
   assert.equal(before.provider, "codex");
   const after = await readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: "Builder" }, { teamProviders: ["claude"] });

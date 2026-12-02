@@ -131,7 +131,11 @@ test('empty quota providers collapse into one trailing plain line and remain in 
 test('forced provider selects only qualified models without changing approval or bypassing exhaustion', async t => {
   const { fixture, tree } = await import('./team-route-fixture.test.js');
   const { readTeamRoute } = await import('../src/global/team/routing-input-cache.js');
-  const f = await fixture(t); await f.cache();
+  const f = await fixture(t);
+  // The cached models carry benchmark evidence the scorer qualifies (03B: an approved seat is not a qualified model).
+  const { scoredModels } = await import('./helpers/synthetic-evidence.js');
+  const cacheScored = () => f.cache({ models: scoredModels(f.inputs.models), roles: { Builder: { pool: scoredModels(f.inputs.roles.Builder.pool) } } });
+  await cacheScored();
   const before = await tree(f.home);
   const forced = f.cli('--role', 'Builder', '--provider', 'claude');
   assert.equal(forced.status, 0, forced.stderr);
@@ -143,7 +147,7 @@ test('forced provider selects only qualified models without changing approval or
   assert.notEqual(JSON.parse(missing.stdout).decision, 'ROUTED');
   assert.deepEqual(await tree(f.home), before);
   f.inputs.providerCapacity.claude = { quotaRemainingPercent: 0, exhaustion: { reason: 'usage limit' } };
-  await f.cache();
+  await cacheScored();
   const exhausted = f.cli('--role', 'Builder', '--provider', 'claude');
   assert.notEqual(JSON.parse(exhausted.stdout).decision, 'ROUTED');
 });

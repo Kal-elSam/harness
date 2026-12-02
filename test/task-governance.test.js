@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fixture as routeFixture } from './team-route-fixture.test.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
 import { appendLaunchRecord, appendOutcomeRecord, runVerdictCli } from '../src/global/team/launch-ledger.js';
@@ -328,11 +329,15 @@ const CODEX = { adapterId: 'codex', modelId: 'gpt-a', accessMode: 'automatic', u
 const CLAUDE = { adapterId: 'claude', modelId: 'claude-haiku-1-1', accessMode: 'automatic', utility: 1 };
 
 // A team whose Builder uses `builder` and whose Reviewer uses the other provider, plus an Architect task on disk.
-async function routeWorld(t, { builder = CODEX, reviewer = CLAUDE, contract = CONTRACT, taskId = 'task-1' } = {}) {
+// `continuityBuilder`: the Builder seat is a standard seat (an existing continuity policy) whose model has no benchmark evidence, so it stays an unmeasured
+// candidate of the Reviewer pool as the fixture always had it; every other model carries evidence the scorer qualifies.
+async function routeWorld(t, { builder = CODEX, reviewer = CLAUDE, contract = CONTRACT, taskId = 'task-1', continuityBuilder = false } = {}) {
   const f = await routeFixture(t);
-  const strategy = { ...f.strategy, projectTeam: [{ role: 'Builder', model: builder, assignmentSource: 'recommended' }, { role: 'Reviewer', model: reviewer, assignmentSource: 'recommended' }] };
+  const standard = { version: 'kairo.standard-team/v1', generatedAt: '2026-10-22T10:00:00Z' };
+  const strategy = { ...f.strategy, projectTeam: [{ role: 'Builder', model: builder, assignmentSource: 'recommended', ...(continuityBuilder ? { standard } : {}) }, { role: 'Reviewer', model: reviewer, assignmentSource: 'recommended' }] };
   await writeProjectStrategy(f.home, f.cwd, strategy);
-  await f.cache({ approvedAt: strategy.approvedAt, roles: { Builder: { pool: [CODEX, CLAUDE] }, Reviewer: { pool: [reviewer, builder] } } });
+  // The cached models carry benchmark evidence the scorer qualifies: the subject is task governance, not qualification (03B: an approved seat is not a qualified model).
+  await f.cache({ approvedAt: strategy.approvedAt, models: continuityBuilder ? [CODEX, ...scoredModels([CLAUDE, reviewer])] : scoredModels([CODEX, CLAUDE, builder, reviewer]), roles: { Builder: { pool: [CODEX, CLAUDE] }, Reviewer: { pool: [reviewer, builder] } } });
   const dir = join(f.cwd, '.ai', 'tasks', taskId);
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'task.md'), '# Task\n\nTask\n');
@@ -453,7 +458,7 @@ test('route: inactive, byte-identical to the plain route across the whole role c
 });
 
 test('route: valid-disabled, flag alone, file alone and an unlinked task all stay byte-identical', async t => {
-  const w = await routeWorld(t, { contract: { ...CONTRACT, enabled: false } });
+  const w = await routeWorld(t, { contract: { ...CONTRACT, enabled: false }, continuityBuilder: true });
   await w.wrote('codex');
   const same = (extra, label) => {
     for (const role of ['Reviewer', 'Builder', 'Test Runner']) {

@@ -45,7 +45,9 @@ export const ROUTE_SUBSTITUTION_REASON_CODES = Object.freeze([
   'independence_veto', 'independence_excluded', 'outside_band', 'provider_unity_veto', 'capability_unverified', 'not_in_qualified_set', 'not_entitled',
   'entitlement_temporary', 'entitlement_unverified', 'not_automatic', 'provider_ineligible', 'quota_exhausted', 'quota_not_admitted',
   'outside_pool_band', 'capacity_rotation', 'approved_unavailable', 'quota_pressure', 'task_admission', 'quota_phase', 'manual_pick', 'model_cap',
-  'generation_superseded', 'assignment_kept', 'self_review', 'independence_required', 'authors_incomplete', 'author_required', 'material_change', 'qualification_lost', 'billing_blocked'
+  'generation_superseded', 'assignment_kept', 'self_review', 'independence_required', 'authors_incomplete', 'author_required', 'material_change', 'qualification_lost', 'billing_blocked',
+  // 03B: a seat whose qualification is unknown, and a provider outside teamProviders, are recorded causes of a substitution.
+  'qualification_unknown', 'provider_not_in_team'
 ]);
 const UNRECOGNIZED = 'unrecognized';
 const REASON_CODE_SET = new Set(ROUTE_SUBSTITUTION_REASON_CODES);

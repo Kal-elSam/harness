@@ -14,9 +14,12 @@ import { collectRolePicks } from '../src/global/hosts/picks.js';
 import { createConversationService } from '../src/global/team/service.js';
 import { getHost } from '../src/global/hosts/registry.js';
 import { applyRoleFiles, retireRoleFiles } from '../src/global/hosts/plan.js';
+import { EVIDENCE, scoredModels } from './helpers/synthetic-evidence.js';
 
-const codex = { adapterId: 'codex', modelId: 'gpt-a', accessMode: 'automatic', utility: 1 };
-const claude = { adapterId: 'claude', modelId: 'claude-haiku-1-1', accessMode: 'automatic', utility: 5 };
+// The rows carry benchmark evidence the real scorer qualifies (03B: an approved seat is not a qualified model); the cached-CLI worlds use `cacheScored` for the same reason.
+const codex = { adapterId: 'codex', modelId: 'gpt-a', accessMode: 'automatic', utility: 1, ...EVIDENCE.qualified };
+const claude = { adapterId: 'claude', modelId: 'claude-haiku-1-1', accessMode: 'automatic', utility: 5, ...EVIDENCE.qualified };
+const cacheScored = f => f.cache({ models: scoredModels(f.inputs.models), roles: { Builder: { pool: scoredModels(f.inputs.roles.Builder.pool) } } });
 const strategy = { status: 'active', profileFingerprint: 'fp', projectTeam: [{ role: 'Builder', model: claude }] };
 const inputs = { role: 'Builder', strategy, eligibility: { claude: { ok: true }, codex: { ok: true } },
   models: [claude, codex], pool: [claude, codex], ledger: [], providerCapacity: {
@@ -75,7 +78,7 @@ test('G1: cached CLI accepts Gentle Shell bindings but never launches or writes'
 
 // Stage 02 S5 (Unit 5): Codex CLI reaches Claude through the governed external adapter (kairo team exec), never a native Codex agent;
 // the host boundary still excludes a provider no admitted transport reaches (OpenCode Go from Codex).
-const go = { adapterId: 'opencode-go', modelId: 'glm-a', accessMode: 'automatic', utility: 5 };
+const go = { adapterId: 'opencode-go', modelId: 'glm-a', accessMode: 'automatic', utility: 5, ...EVIDENCE.qualified };
 const goInputs = { ...inputs, strategy: { ...strategy, projectTeam: [{ role: 'Builder', model: go }] }, models: [go, codex], pool: [go, codex],
   teamProviders: ['opencode-go', 'codex'],
   eligibility: { 'opencode-go': { ok: true }, codex: { ok: true } }, providerCapacity: { 'opencode-go': { quotaRemainingPercent: 80 }, codex: { quotaRemainingPercent: 80 } } };
@@ -101,9 +104,12 @@ test('S1/S3: Codex host excludes a provider no admitted transport reaches withou
 });
 
 test('S2/S3: no compatible or entitled model waits rather than crossing the host boundary', () => {
+  // The seat (Go) carries evidence, so only the host boundary refuses it; the Codex row keeps no evidence, as the fixture always had it, so no other model qualifies
+  // to be routed instead (03B: an approved seat is not a qualified model).
+  const { gpqa, hle, intelligenceIndex, codingIndex, ...unmeasuredCodex } = codex;
   for (const extra of [{ pool: [go] }, { modelEntitlement: { codex: { 'gpt-a': { status: 'denied' } } } },
     { eligibility: { 'opencode-go': { ok: true }, codex: { ok: false, reason: 'no quota' } } }]) {
-    const route = resolveProjectRoute({ ...goInputs, ...extra, activeHost: 'codex' });
+    const route = resolveProjectRoute({ ...goInputs, models: [go, unmeasuredCodex], ...extra, activeHost: 'codex' });
     assert.equal(route.decision, 'WAIT_FOR_PROJECT_TEAM');
     assert.equal(route.provider, null);
     assert.equal(route.suggestedAlternative, null);
@@ -121,7 +127,7 @@ test('S1/S2: Claude bridges and host-neutral routes retain prior behavior', () =
 });
 
 test('S1: OpenCode retains existing eligibility gates, not installed-provider assumptions', () => {
-  const native = { adapterId: 'opencode-go', modelId: 'glm-a', accessMode: 'automatic', utility: 1 };
+  const native = { adapterId: 'opencode-go', modelId: 'glm-a', accessMode: 'automatic', utility: 1, ...EVIDENCE.qualified };
   const world = { ...inputs, pool: [...inputs.pool, native], models: [...inputs.models, native],
     teamProviders: ['claude', 'codex', 'opencode-go'],
     eligibility: { ...inputs.eligibility, 'opencode-go': { ok: true } },
@@ -137,7 +143,7 @@ test('S1: OpenCode retains existing eligibility gates, not installed-provider as
 test('S1/S3: cached CLI honors explicit and runtime Codex host identity without writes', async t => {
   const f = await fixture(t);
   await writeProjectStrategy(f.home, f.cwd, { ...f.strategy, projectTeam: [{ role: 'Builder', model: claude }] });
-  await f.cache();
+  await cacheScored(f);
   const before = await tree(f.home);
   const result = f.cli('--role', 'Builder', '--host', 'codex');
   assert.equal(result.status, 0, result.stderr);
@@ -158,7 +164,7 @@ test('S1/S3: cached CLI honors explicit and runtime Codex host identity without 
 test('S2/S3: public Codex route never keeps an exhausted native model: it takes the eligible Claude alternative, or waits when none has quota', async t => {
   const f = await fixture(t);
   f.inputs.providerCapacity.codex.quotaRemainingPercent = 0;
-  await f.cache();
+  await cacheScored(f);
   const before = await tree(f.home);
   const result = f.cli('--role', 'Builder', '--host', 'codex');
   assert.equal(result.status, 0, result.stderr);
@@ -168,7 +174,7 @@ test('S2/S3: public Codex route never keeps an exhausted native model: it takes 
   assert.equal(route.transport.kind, 'external_adapter');
   assert.deepEqual(await tree(f.home), before);
   f.inputs.providerCapacity.claude.quotaRemainingPercent = 0;
-  await f.cache();
+  await cacheScored(f);
   const none = JSON.parse(f.cli('--role', 'Builder', '--host', 'codex').stdout);
   assert.equal(none.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(none.provider, null);
@@ -211,7 +217,7 @@ test('S1/S3: host-incompatible stale assignments are not presented as executable
 test('S3: team show projects the active host without changing approved assignments', async t => {
   const f = await fixture(t);
   await writeProjectStrategy(f.home, f.cwd, { ...f.strategy, projectTeam: [{ role: 'Builder', model: claude }] });
-  await f.cache();
+  await cacheScored(f);
   const before = await tree(f.home);
   const result = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'team', 'show', '--host', 'codex', '--cwd', f.cwd, '--json'], {
     env: { ...process.env, HARNESS_HOME: f.home }, encoding: 'utf8' });
@@ -237,7 +243,7 @@ test('S1: identity uses explicit bindings or session evidence, never configured 
 test('S1/S3: runtime Codex marker and MCP server binding constrain cached routes', async t => {
   const f = await fixture(t);
   await writeProjectStrategy(f.home, f.cwd, { ...f.strategy, projectTeam: [{ role: 'Builder', model: claude }] });
-  await f.cache();
+  await cacheScored(f);
   const env = { ...process.env, HARNESS_HOME: f.home, CODEX_THREAD_ID: 'session', CLAUDECODE: '', KAIRO_HOST: '' };
   delete env.KAIRO_HOST;
   const cli = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'team', 'route', '--role', 'Builder', '--cwd', f.cwd, '--json'], { env, encoding: 'utf8' });
@@ -275,7 +281,7 @@ test('S3: effective team view in Codex presents a Claude assignment as runnable 
   const f = await fixture(t);
   const shared = { ...f.strategy, projectTeam: [{ role: 'Builder', model: claude }] };
   await writeProjectStrategy(f.home, f.cwd, shared);
-  await f.cache();
+  await cacheScored(f);
   const service = createConversationService({ homeDir: f.home, activeHost: 'codex',
     inspectExecutionAdapters: () => ['claude', 'codex'].map(id => ({ id, available: true, launchable: true })) });
   service.snapshot = async () => ({ projectRoot: f.cwd, projectStrategy: shared, modelIntelligence: {

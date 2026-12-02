@@ -19,6 +19,7 @@ import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 import { harnessHomePaths } from '../src/global/paths.js';
 import { appendUsageSamples } from '../src/global/observability/usage-samples.js';
 import { approvalFingerprintOf } from '../src/global/team/official-team-approval.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 
 const PUBLISHED = { entries: [{ id: 'claude-opus-8-2', displayName: 'Claude Opus 8.2', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'high', contextWindow: 1000000 }], lifecycle: [] };
 const world = (changes = {}) => ({
@@ -259,7 +260,8 @@ const strategyBytes = async (f) => readFile(join(f.home, '.harness', 'sessions',
 
 test('T15: use default --global selects the official team; the route blocks with no fallback to the project team; selecting is not approving', async (t) => {
   const f = await fixture(t);
-  await f.cache();
+  // The cached models carry benchmark evidence the scorer qualifies: the project team's seat routes before the selection (03B: an approved seat is not a qualified model).
+  await f.cache({ models: scoredModels(f.inputs.models), roles: { Builder: { pool: scoredModels(f.inputs.roles.Builder.pool) } } });
   const routedBefore = f.cli('--role', 'Builder');
   assert.equal(JSON.parse(routedBefore.stdout).decision, 'ROUTED');
   const strategyBefore = await strategyBytes(f);

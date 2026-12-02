@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { resolveProjectRoute as routeWithEvidence, PROJECT_ROUTE_DECISION } from "../src/global/team/project-router.js";
+import { scoredSeats, scoredModels, withEvidence } from "./helpers/synthetic-evidence.js";
 
 // Access policy: an absent Claude entitlement entry is no evidence, so fixtures that do not exercise access
 // supply confirmed access for every Claude model they mention. Tests of the access policy itself pass their own map.
@@ -131,7 +132,7 @@ test("a role whose real entry has a null model (no real candidate ever covered i
 test("Cursor assigned to a role is ROUTED, not a manual handoff — Cursor's own execution adapter makes it a real automatic candidate now", () => {
   const model = { candidateKey: "cursor::sol", adapterId: "cursor", modelId: "sol", displayName: "GPT-5.6 Sol", accessMode: "automatic" };
   const strategy = activeStrategy([{ role: "Builder", model, assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({ role: "Builder", strategy, eligibility: { cursor: { ok: true } }, teamProviders: ["cursor"] });
+  const route = resolveProjectRoute({ models: scoredSeats(strategy), role: "Builder", strategy, eligibility: { cursor: { ok: true } }, teamProviders: ["cursor"] });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED);
   assert.equal(route.provider, "cursor");
   assert.equal(route.model.displayName, "GPT-5.6 Sol");
@@ -140,13 +141,13 @@ test("Cursor assigned to a role is ROUTED, not a manual handoff — Cursor's own
 test("OpenCode Go assigned to a role is also MANUAL_HANDOFF (launchable:false today)", () => {
   const model = { candidateKey: "opencode-go::glm", adapterId: "opencode-go", modelId: "glm-5-3", displayName: "GLM-5.3", accessMode: "manual" };
   const strategy = activeStrategy([{ role: "Test Runner", model, assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({ role: "Test Runner", strategy, eligibility: { "opencode-go": { ok: true } }, teamProviders: ["opencode-go"] });
+  const route = resolveProjectRoute({ models: scoredSeats(strategy), role: "Test Runner", strategy, eligibility: { "opencode-go": { ok: true } }, teamProviders: ["opencode-go"] });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.MANUAL_HANDOFF);
 });
 
 test("a real, currently-eligible Claude/Codex assignment is ROUTED", () => {
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel(), assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({ role: "Builder", strategy, eligibility: { claude: { ok: true } } });
+  const route = resolveProjectRoute({ models: scoredSeats(strategy), role: "Builder", strategy, eligibility: { claude: { ok: true } } });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED);
   assert.equal(route.provider, "claude");
   assert.equal(route.model.modelId, "claude-opus-5-1");
@@ -156,7 +157,7 @@ test("a real, currently-eligible Claude/Codex assignment is ROUTED", () => {
 
 test("lost quota/availability on the assigned provider blocks execution instead of silently substituting another model", () => {
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel(), assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({ role: "Builder", strategy, eligibility: { claude: { ok: false, reason: "Claude quota nearly exhausted (1% left)" } } });
+  const route = resolveProjectRoute({ models: scoredSeats(strategy), role: "Builder", strategy, eligibility: { claude: { ok: false, reason: "Claude quota nearly exhausted (1% left)" } } });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
   assert.equal(route.provider, null, "the top-level provider/model fields stay null — the blocked assignment moves to its own field");
   assert.equal(route.model, null);
@@ -169,7 +170,7 @@ test("lost quota/availability on the assigned provider blocks execution instead 
 test("an availability block with a real, currently-eligible persisted fallback routes to it automatically, naming what it replaced", () => {
   const codexFallback = { candidateKey: "codex::sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" };
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel(), fallback: codexFallback, assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({
+  const route = resolveProjectRoute({ models: scoredSeats(strategy),
     role: "Builder", strategy,
     eligibility: { claude: { ok: false, reason: "Claude Current session window is limited (1% left)" }, codex: { ok: true } }
   });
@@ -187,9 +188,9 @@ test("an availability block with a real, currently-eligible persisted fallback r
 });
 
 test("an entitlement block routes an entitled qualified fallback before waiting", () => {
-  const codexFallback = { candidateKey: "codex::sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" };
+  const codexFallback = withEvidence({ candidateKey: "codex::sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" });
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel(), fallback: codexFallback, assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({
+  const route = resolveProjectRoute({ models: scoredSeats(strategy),
     role: "Builder", strategy,
     eligibility: { claude: { ok: true }, codex: { ok: true } },
     modelEntitlement: { claude: { "claude-opus-5-1": { status: "unverified", reason: "probe timed out" } } }
@@ -232,12 +233,12 @@ test("no persisted fallback at all means an honest null suggestedAlternative, ne
 });
 
 test("a normal ROUTED result and MANUAL_HANDOFF never carry a blockedAssignment or suggestedAlternative — those only apply to a block or an availability substitution", () => {
-  const routed = resolveProjectRoute({ role: "Builder", strategy: activeStrategy([{ role: "Builder", model: claudeModel(), assignmentSource: "recommended" }]), eligibility: { claude: { ok: true } } });
+  const routed = resolveProjectRoute({ models: scoredModels([claudeModel()]), role: "Builder", strategy: activeStrategy([{ role: "Builder", model: claudeModel(), assignmentSource: "recommended" }]), eligibility: { claude: { ok: true } } });
   assert.equal(routed.blockedAssignment, null);
   assert.equal(routed.suggestedAlternative, null);
 
   const goModel = { candidateKey: "opencode-go::glm", adapterId: "opencode-go", modelId: "glm-5-3", displayName: "GLM-5.3", accessMode: "manual" };
-  const manual = resolveProjectRoute({ role: "Builder", strategy: activeStrategy([{ role: "Builder", model: goModel, assignmentSource: "recommended" }]), eligibility: { "opencode-go": { ok: true } }, teamProviders: ["opencode-go"] });
+  const manual = resolveProjectRoute({ models: scoredModels([goModel]), role: "Builder", strategy: activeStrategy([{ role: "Builder", model: goModel, assignmentSource: "recommended" }]), eligibility: { "opencode-go": { ok: true } }, teamProviders: ["opencode-go"] });
   assert.equal(manual.blockedAssignment, null);
   assert.equal(manual.suggestedAlternative, null);
 });
@@ -245,20 +246,20 @@ test("a normal ROUTED result and MANUAL_HANDOFF never carry a blockedAssignment 
 test("REGRESSION: routing depends on the real model.accessMode, never a hardcoded adapterId list — a manual-mode Claude/Codex model is MANUAL_HANDOFF too", () => {
   const model = claudeModel({ accessMode: "manual" });
   const strategy = activeStrategy([{ role: "Builder", model, assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({ role: "Builder", strategy, eligibility: { claude: { ok: true } } });
+  const route = resolveProjectRoute({ models: scoredSeats(strategy), role: "Builder", strategy, eligibility: { claude: { ok: true } } });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.MANUAL_HANDOFF, "accessMode says manual, so this must be a handoff even though claude isn't in any hardcoded manual-only list");
 });
 
 test("REGRESSION: an opencode-go model with a real accessMode of 'automatic' would be ROUTED, not MANUAL_HANDOFF — proving the check reads accessMode, not the adapter's name", () => {
   const model = { candidateKey: "opencode-go::glm", adapterId: "opencode-go", modelId: "glm-5-3", displayName: "GLM-5.3", accessMode: "automatic" };
   const strategy = activeStrategy([{ role: "Test Runner", model, assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({ role: "Test Runner", strategy, eligibility: { "opencode-go": { ok: true } }, teamProviders: ["opencode-go"] });
+  const route = resolveProjectRoute({ models: scoredSeats(strategy), role: "Test Runner", strategy, eligibility: { "opencode-go": { ok: true } }, teamProviders: ["opencode-go"] });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED, "once resolveAccessMode ever marks opencode-go automatic, the router must pick that up with no code change here");
 });
 
 test("REGRESSION: with no real automatic alternative available, the why message says so honestly instead of promising a confirmation step that doesn't exist", () => {
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel(), fallback: null, assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({ role: "Builder", strategy, eligibility: { claude: { ok: false, reason: "quota" } } });
+  const route = resolveProjectRoute({ models: scoredSeats(strategy), role: "Builder", strategy, eligibility: { claude: { ok: false, reason: "quota" } } });
   assert.equal(route.suggestedAlternative, null);
   assert.match(route.why, /no automatic alternative is available/);
   assert.doesNotMatch(route.why, /confirm the suggested alternative/, "must never promise a confirmation step when there is nothing to confirm");
@@ -267,7 +268,7 @@ test("REGRESSION: with no real automatic alternative available, the why message 
 test("an override assignmentSource passes through untouched — the router never rewrites who decided the pick", () => {
   const model = claudeModel({ modelId: "claude-opus-4-1" });
   const strategy = activeStrategy([{ role: "Builder", model, assignmentSource: "override" }]);
-  const route = resolveProjectRoute({ role: "Builder", strategy, eligibility: { claude: { ok: true } } });
+  const route = resolveProjectRoute({ models: scoredSeats(strategy), role: "Builder", strategy, eligibility: { claude: { ok: true } } });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED);
   assert.equal(route.assignmentSource, "override");
 });
@@ -280,7 +281,7 @@ test("missing eligibility argument defaults to blocking every provider, never as
 
 test("REGRESSION: resolveProjectRoute blocks ACTIVE strategy when live modelEntitlement says denied, naming the real CLI reason", () => {
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel({ modelId: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5" }), assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({
+  const route = resolveProjectRoute({ models: scoredSeats(strategy),
     role: "Builder",
     strategy,
     eligibility: { claude: { ok: true } },
@@ -301,7 +302,7 @@ test("REGRESSION: resolveProjectRoute blocks ACTIVE strategy when live modelEnti
 
 test("REGRESSION: resolveProjectRoute also blocks when live modelEntitlement says unverified, even if provider eligibility is ok", () => {
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel(), assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({
+  const route = resolveProjectRoute({ models: scoredSeats(strategy),
     role: "Builder",
     strategy,
     eligibility: { claude: { ok: true } },
@@ -313,7 +314,7 @@ test("REGRESSION: resolveProjectRoute also blocks when live modelEntitlement say
 
 test("REGRESSION: resolveProjectRoute blocks a real, active Cursor (Fable-via-Cursor) assignment when the real per-pool probe projects it as denied — the exact same generic modelEntitlement gate Claude already used, now also fed by Cursor's real access", () => {
   const strategy = activeStrategy([{ role: "Builder", model: cursorModel(), assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({
+  const route = resolveProjectRoute({ models: scoredSeats(strategy),
     role: "Builder",
     strategy,
     eligibility: { cursor: { ok: true } },
@@ -329,12 +330,12 @@ test("REGRESSION: resolveProjectRoute blocks a real, active Cursor (Fable-via-Cu
 
 test("empty modelEntitlement {} gates a Claude model (no access evidence) but not adapters proven another way", () => {
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel(), assignmentSource: "recommended" }]);
-  const route = routeWithEvidence({
+  const route = routeWithEvidence({ models: scoredSeats(strategy),
     role: "Builder", strategy, eligibility: { claude: { ok: true } }, modelEntitlement: {}
   });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.WAIT_FOR_PROJECT_TEAM);
   assert.match(route.why, /no access evidence/);
-  const cursor = routeWithEvidence({
+  const cursor = routeWithEvidence({ models: scoredModels([cursorModel()]),
     role: "Builder", strategy: activeStrategy([{ role: "Builder", model: cursorModel(), assignmentSource: "recommended" }]),
     eligibility: { cursor: { ok: true } }, modelEntitlement: {}, teamProviders: ["cursor"]
   });
@@ -346,7 +347,7 @@ test("REGRESSION: a Claude model and a Cursor-proxied model sharing the same raw
   // uses (e.g. "claude-sonnet-5-5"). A flat modelId -> entitlement map would
   // let one adapter's entry silently overwrite the other's.
   const strategy = activeStrategy([{ role: "Builder", model: claudeModel({ modelId: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5" }), assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({
+  const route = resolveProjectRoute({ models: scoredSeats(strategy),
     role: "Builder",
     strategy,
     eligibility: { claude: { ok: true } },
@@ -367,7 +368,7 @@ test("entitlement replacement requires fallback entitlement allowed/not_applicab
     fallback: deniedClaudeFallback,
     assignmentSource: "recommended"
   }]);
-  const blockedFallback = resolveProjectRoute({
+  const blockedFallback = resolveProjectRoute({ models: scoredSeats(strategyDeniedFallback),
     role: "Builder",
     strategy: strategyDeniedFallback,
     eligibility: { claude: { ok: true } },
@@ -386,7 +387,7 @@ test("entitlement replacement requires fallback entitlement allowed/not_applicab
     fallback: codexFallback,
     assignmentSource: "recommended"
   }]);
-  const withCodex = resolveProjectRoute({
+  const withCodex = resolveProjectRoute({ models: scoredSeats(strategyCodexFallback),
     role: "Builder",
     strategy: strategyCodexFallback,
     eligibility: { claude: { ok: true }, codex: { ok: true } },
@@ -403,7 +404,7 @@ test("S4 legacy-keyed roleCapabilities passed to the router are normalized witho
   const roleCapabilities = { Architect: { required: ["reasoning"] } };
   const snapshot = JSON.stringify(roleCapabilities);
   const strategy = activeStrategy([{ role: "Technical Lead", model: claudeModel(), assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({ role: "Architect", strategy, roleCapabilities, eligibility: { claude: { ok: true } } });
+  const route = resolveProjectRoute({ models: scoredSeats(strategy), role: "Architect", strategy, roleCapabilities, eligibility: { claude: { ok: true } } });
   assert.equal(route.role, "Technical Lead");
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED);
   assert.equal(JSON.stringify(roleCapabilities), snapshot);

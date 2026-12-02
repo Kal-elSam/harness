@@ -77,28 +77,58 @@ test('the scorer re-evaluates an approved seat: an alternative without its own e
   assert.equal(route.blockedReason, 'qualification_lost');
 });
 
-test('previous behavior: a seat the scorer qualifies, a seat absent from the evidence and an explicitly assigned seat route as before', () => {
+// 03B-L1, superseding "a seat absent from the evidence and an explicitly assigned seat route as before":
+//   "Un modelo sin evidencia suficiente debe permanecer con calificación desconocida. La continuidad provisional solo puede existir cuando una política
+//   vigente la autorice expresamente y no puede otorgar crédito de calificación ni eludir los requisitos de una ejecución gobernada." (a seat the scorer
+//   does not cover is unknown and, with no continuity policy, goes through the four rules)
+//   "Una selección manual u override tampoco puede eludir proveedores autorizados, facturación, independencia, capacidad ni los requisitos de calificación
+//   aplicables." (an override seat whose evidence is negative and that carries no acknowledgement is not routed as it was)
+test('a seat the scorer qualifies routes as before; a seat absent from the evidence and an unacknowledged override seat with negative evidence go through the four rules (03B-L1)', () => {
   const qualified = resolveProjectRoute(scorerBase({ strategy: strategyOf(better) }));
   assert.equal(qualified.model.modelId, 'claude-opus-1-6');
   assert.equal(qualified.decisionClass, 'approved_composition');
-  // Not in the scorer's evidence at all: unknown, not lost; the route keeps today's answer (its evidence kind stays insufficient).
+  // Not in the scorer's evidence at all: its qualification is unknown, never qualified. With no continuity policy it is replaced inside the policy, recorded.
   const unknown = resolveProjectRoute(scorerBase({ models: [better], pool: [weakSeat, better] }));
-  assert.equal(unknown.decision, 'ROUTED');
-  assert.equal(unknown.substitutionRule, undefined);
+  assert.equal(unknown.decision, 'ROUTED', unknown.why);
+  assert.equal(unknown.model.modelId, 'claude-opus-1-6');
+  assert.equal(unknown.substitutionRule, 'policy_substitution');
+  assert.equal(unknown.assignmentSource, 'policy-substitution');
+  assert.equal(unknown.substitution.reasonCode, 'qualification_unknown');
+  assert.equal(unknown.seatQualification.state, 'qualification_unknown');
+  assert.equal(unknown.seatQualification.code, 'qualification_unknown');
+  // An override seat with negative scorer evidence and no capability acknowledgement keeps no exemption from the qualification requirement.
   const override = resolveProjectRoute(scorerBase({ strategy: { ...strategyOf(weakSeat), projectTeam: [{ role: 'Builder', model: weakSeat, assignmentSource: 'override', decisionEvidence: RECORDED }] } }));
-  assert.equal(override.decision, 'ROUTED');
-  assert.notEqual(override.assignmentSource, 'policy-substitution', 'an explicit owner assignment is not re-scored away');
+  assert.equal(override.decision, 'ROUTED', override.why);
+  assert.equal(override.model.modelId, 'claude-opus-1-6');
+  assert.equal(override.assignmentSource, 'policy-substitution');
+  assert.equal(override.substitution.reasonCode, 'qualification_lost');
+  assert.equal(override.seatQualification.state, 'qualification_lost');
 });
 
-test('a seat approved without recorded qualifying evidence had no qualification to lose: it routes as before and the verdict is reported, never silent', () => {
+// 03B-L1, superseding "a seat approved without recorded qualifying evidence had no qualification to lose: it routes as before":
+//   "Aplicar S24 estrictamente: aprobación de un puesto no equivale a calificación del modelo." (the approval record, with or without decision evidence,
+//   gives the seat no qualification: negative scorer evidence is not_qualified and, with no continuity policy, the seat goes through the four rules)
+test('a seat approved without recorded qualifying evidence is not qualified by its approval: negative scorer evidence sends it through the four rules, reported, never silent (03B-L1)', () => {
   for (const strategy of [strategyOf(weakSeat), { ...strategyOf(weakSeat), projectTeam: [{ role: 'Builder', model: weakSeat, assignmentSource: 'recommended', decisionEvidence: { ...RECORDED, isProvisional: true } }] }]) {
     const route = resolveProjectRoute(scorerBase({ strategy }));
     assert.equal(route.decision, 'ROUTED', route.why);
-    assert.equal(route.model.modelId, 'claude-sonnet-1-4');
-    assert.equal(route.decisionClass, 'approved_composition');
-    assert.equal(route.substitutionRule, undefined);
-    assert.deepEqual(route.seatQualification, { state: 'not_qualified', code: 'below_role_floor', detail: route.qualificationEvidence.detail, qualifiedAtApproval: false });
-    assert.equal(route.qualificationEvidence.evidenceKind, 'insufficient');
+    assert.equal(route.model.modelId, 'claude-opus-1-6');
+    assert.equal(route.decisionClass, 'task_dynamic_selection');
+    assert.equal(route.substitutionRule, 'policy_substitution');
+    assert.equal(route.substitution.reasonCode, 'qualification_lost');
+    assert.deepEqual([route.seatQualification.state, route.seatQualification.code, route.seatQualification.qualifiedAtApproval], ['qualification_lost', 'below_role_floor', false]);
+    assert.equal(route.qualificationEvidence.evidenceKind, 'indirect');
+    // Nothing else is left to route to: the responsibility is blocked with its cause, never routed on the approval alone.
+    const alone = resolveProjectRoute(scorerBase({ strategy, models: [weakSeat], pool: [weakSeat] }));
+    assert.equal(alone.decision, 'WAIT_FOR_PROJECT_TEAM', alone.why);
+    assert.equal(alone.blockedReason, 'qualification_lost');
   }
+  // A standard seat is the existing continuity policy: it routes as before, says it is not qualified, names the policy and gets no qualification credit.
+  const standard = resolveProjectRoute(scorerBase({ strategy: { ...strategyOf(weakSeat), projectTeam: [{ role: 'Builder', model: weakSeat, assignmentSource: 'recommended', standard: { version: 'v1' } }] } }));
+  assert.equal(standard.decision, 'ROUTED', standard.why);
+  assert.equal(standard.model.modelId, 'claude-sonnet-1-4');
+  assert.equal(standard.seatQualification.state, 'not_qualified');
+  assert.deepEqual(standard.seatQualification.continuity, { policy: 'standard_seat', allowed: true, qualificationCredit: false });
+  assert.equal(standard.qualificationEvidence.evidenceKind, 'insufficient');
 });
 

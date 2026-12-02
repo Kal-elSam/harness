@@ -16,6 +16,7 @@ import { modelRoleCompatibility, roleIdsOnRead } from '../src/global/intelligenc
 import { createRoleAptitudeEvidenceStore } from '../src/global/intelligence/role-aptitude-evidence.js';
 import { currentProbeForRole } from '../src/global/intelligence/role-aptitude-selection.js';
 import { ASSIGNMENT_HYSTERESIS } from '../src/global/team/route-substitution.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 
 const HOUR = 3_600_000;
 const approvedAt = '2026-11-30T10:00:00Z';
@@ -24,10 +25,12 @@ const row = (adapterId, modelId, extra = {}) => ({ candidateKey: `${adapterId}::
 // Each provider offers the same three price levels; the role class comes from price position inside the provider, never from a name.
 // Claude rows use recognized model lines (billing verifies the line); codex rows are synthetic ids.
 const NAMES = { codex: { s: 'codex-s', d: 'codex-d', l: 'codex-l' }, claude: { s: 'claude-sonnet-5-5', d: 'claude-opus-5-5', l: 'claude-haiku-5-5' } };
+// The catalog rows carry benchmark values in every capability a role definition asks for, so the real scorer qualifies them for every role (03B: an approved seat
+// is not a qualified model); the price levels and the indices keep their values. The superseded-family rows below stay without evidence on purpose.
 const tiers = provider => [
-  row(provider, NAMES[provider].s, { priceInputPerMTok: 2, priceOutputPerMTok: 10, intelligenceIndex: 40 }),
-  row(provider, NAMES[provider].d, { priceInputPerMTok: 100, priceOutputPerMTok: 500, intelligenceIndex: 60 }),
-  row(provider, NAMES[provider].l, { priceInputPerMTok: 0.1, priceOutputPerMTok: 0.5, intelligenceIndex: 20 })];
+  row(provider, NAMES[provider].s, { ...EVIDENCE.measured, priceInputPerMTok: 2, priceOutputPerMTok: 10, intelligenceIndex: 40 }),
+  row(provider, NAMES[provider].d, { ...EVIDENCE.measured, priceInputPerMTok: 100, priceOutputPerMTok: 500, intelligenceIndex: 60 }),
+  row(provider, NAMES[provider].l, { ...EVIDENCE.measured, priceInputPerMTok: 0.1, priceOutputPerMTok: 0.5, intelligenceIndex: 20 })];
 const CATALOG_ROWS = [...tiers('codex'), ...tiers('claude')];
 const allowed = Object.fromEntries(tiers('claude').map(model => [model.modelId, { status: 'allowed', reason: null }]));
 const windows = (at, percent) => ({ quotaRemainingPercent: percent, quotaWindows: [
@@ -62,7 +65,10 @@ async function world(t, { team, roles, models = CATALOG_ROWS, capacity, eligibil
   const root = join(base, 'project'), home = join(base, 'home');
   await mkdir(root); await mkdir(home);
   execFileSync('git', ['init', '-q', root]);
-  await writeProjectStrategy(home, root, { status: 'active', approvedAt, profileFingerprint: 'fp', projectTeam: team, ...(structure ? { structure } : {}) });
+  // A real strategy carries the capability requirement of every role of its team: here the role's own definition from the catalog, unchanged (03B: the scorer needs a
+  // role definition to qualify a seat; the catalog's gentle workflow roles take theirs from their source role).
+  const roleCapabilities = Object.fromEntries(team.map(seat => [seat.role, REGISTRY[seat.role]?.capabilities]).filter(([, capabilities]) => capabilities));
+  await writeProjectStrategy(home, root, { status: 'active', approvedAt, profileFingerprint: 'fp', projectTeam: team, roleCapabilities, ...(structure ? { structure } : {}) });
   const at = Date.now();
   const path = routingInputCachePath(home, root);
   await mkdir(dirname(path), { recursive: true });

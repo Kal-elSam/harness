@@ -12,6 +12,7 @@ import { ROLE_CAPABILITIES } from "../src/global/intelligence/role-profiles.js";
 import { qualifiedRolePool } from "../src/global/team/service.js";
 import { buildAiTeam as buildAiTeamPolicy, buildEfficientTeam as buildEfficientTeamPolicy } from '../src/global/intelligence/model-intelligence.js';
 import { LEGACY_DEFAULT_ROLE_CAPABILITIES } from './helpers/legacy-default-team.js';
+import { EVIDENCE, withEvidence } from './helpers/synthetic-evidence.js';
 // S4 flipped the default team to the v2 roles; these fixtures pin the legacy role set so the selection mechanics they assert stay unchanged.
 const buildAiTeam = (models, eligibility, registry, capabilities = LEGACY_DEFAULT_ROLE_CAPABILITIES, options) => buildAiTeamPolicy(models, eligibility, registry, capabilities, options);
 const buildEfficientTeam = (models, eligibility, registry, options = {}) => buildEfficientTeamPolicy(models, eligibility, registry, { roleCapabilities: LEGACY_DEFAULT_ROLE_CAPABILITIES, ...options });
@@ -136,7 +137,8 @@ for (const role of buildRoles) {
       const now = Date.now();
       const model = mode === 'fallback' ? { ...middle, adapterId: 'claude', modelId: 'claude-sonnet-1-4' } : top;
       const strategy = { status: 'active', projectTeam: [{ role, model, fallback: top }] };
-      const result = resolveProjectRoute({ role, strategy, models: weakStandard,
+      // The approved seat of the fallback mode is a Claude row that the scorer qualifies (the subject is its unavailability, not its qualification).
+      const result = resolveProjectRoute({ role, strategy, models: mode === 'fallback' ? [...weakStandard, withEvidence(model)] : weakStandard,
         pool: mode === 'fallback' ? [top] : [top, middle],
         eligibility: { codex: { ok: true }, claude: { ok: false } },
         ...(mode === 'manual' ? { manualPick: { adapterId: 'codex', model: top.modelId } } : {}),
@@ -201,7 +203,7 @@ for (const role of buildRoles) {
   });
   test(`B4 ${role} exposes frontier exclusions to launch adapters`, () => {
     // S9: the known higher-priced generation makes this catalog's former index-frontier resource non-frontier.
-    const models = CATALOG.map(model => ({ ...model, accessMode: 'automatic',
+    const models = CATALOG.map(model => ({ ...model, ...EVIDENCE.qualified, accessMode: 'automatic',
       intelligenceIndex: [astra.modelId, opus.modelId].includes(model.modelId) ? 60 : 50 }));
     const result = resolveProjectRoute({ role, models,
       strategy: { status: 'active', projectTeam: [{ role, model: models.find(model => model.modelId === sonnet.modelId) }] },

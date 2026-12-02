@@ -10,6 +10,7 @@ import { fixture } from './team-route-fixture.test.js';
 import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 import { launchBillingGate } from '../src/global/intelligence/billing-policy.js';
+import { withEvidence } from './helpers/synthetic-evidence.js';
 
 const prompt = 'Keep `code`, $HOME and <tag> intact.\n';
 // Governed first run, step 1: a legacy (non-negotiated) role launch needs a ROUTED route on its own provider and model
@@ -269,9 +270,10 @@ async function execBinaryFixture(t, { provider = 'codex', error = '', alternativ
   const f = await fixture(t);
   // Claude ids are real included lines (billing slice 1 refuses an unrecognized Claude line); Codex ids stay synthetic.
   const idOf = (adapterId, base) => adapterId !== 'claude' ? base : { first: 'claude-sonnet-5-5', next: 'claude-opus-5-5', 'cross-provider': 'claude-haiku-5-5' }[base];
-  const first = { ...f.model, adapterId: provider, modelId: idOf(provider, 'first') };
+  // Every row carries benchmark evidence the scorer qualifies: the subject is the retry, not qualification (03B: an approved seat is not a qualified model).
+  const first = withEvidence({ ...f.model, adapterId: provider, modelId: idOf(provider, 'first') });
   const nextAdapter = sameProvider ? provider : provider === 'codex' ? 'claude' : 'codex';
-  const next = { ...first, adapterId: nextAdapter, modelId: idOf(nextAdapter, 'next') };
+  const next = withEvidence({ ...first, adapterId: nextAdapter, modelId: idOf(nextAdapter, 'next') });
   const models = [first, ...(alternatives ? [next] : [])];
   if (sameProvider) models.push({ ...next, adapterId: 'claude', modelId: idOf('claude', 'cross-provider') });
   const { writeProjectStrategy } = await import('../src/global/team/project-strategy-store.js');

@@ -25,6 +25,7 @@ import { claudeReportedModels } from '../src/global/runtime/execution-adapters/c
 import { planCodexGuard, runCodexGuardHook } from '../src/global/hosts/codex-guard-hook.js';
 import { applyCodexPacing } from '../src/global/hosts/codex-pacing-config.js';
 import { buildAdapterContext } from '../src/global/adapter-context.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 
 const HOUR = 3_600_000;
 const approvedAt = '2026-11-30T10:00:00Z';
@@ -124,10 +125,12 @@ const ROLES = await catalogRoles();
 /** The provider's models for a role: one current row, plus a cheap row when the role needs a frontier-class model (the class comes from price position). */
 function modelsFor(provider, role) {
   const id = provider === 'claude' ? CLAUDE_MODEL : CODEX_MODEL;
-  const main = row(provider, id);
+  // The rows carry benchmark values in every capability a role definition asks for, so the real scorer qualifies them for every role (03B: an approved seat is not a
+  // qualified model); the price levels and the indices keep their values.
+  const main = row(provider, id, EVIDENCE.measured);
   if (modelRoleCompatibility(main, role, [main], CATALOG).compatible) return { seat: main, models: [main] };
-  const frontier = row(provider, id, { intelligenceIndex: 60, priceInputPerMTok: 100, priceOutputPerMTok: 500 });
-  const cheap = row(provider, provider === 'claude' ? 'claude-haiku-5-5' : 'gpt-u5-mini', { intelligenceIndex: 20, priceInputPerMTok: 0.1, priceOutputPerMTok: 0.5 });
+  const frontier = row(provider, id, { ...EVIDENCE.measured, intelligenceIndex: 60, priceInputPerMTok: 100, priceOutputPerMTok: 500 });
+  const cheap = row(provider, provider === 'claude' ? 'claude-haiku-5-5' : 'gpt-u5-mini', { ...EVIDENCE.measured, intelligenceIndex: 20, priceInputPerMTok: 0.1, priceOutputPerMTok: 0.5 });
   return { seat: frontier, models: [frontier, cheap] };
 }
 
@@ -138,7 +141,9 @@ async function world(t, { role, provider, extraModels = [], extraEligibility = {
   const root = join(base, 'project'), home = join(base, 'home');
   await mkdir(root); await mkdir(home);
   execFileSync('git', ['init', '-q', root]);
-  await writeProjectStrategy(home, root, { status: 'active', approvedAt, profileFingerprint: 'fp', projectTeam: [{ role, model: seat, assignmentSource: 'recommended' }] });
+  // A real strategy carries the capability requirement of every role of its team: the role's own definition from the catalog, unchanged (03B).
+  const roleCapabilities = CATALOG[role]?.capabilities ? { [role]: CATALOG[role].capabilities } : {};
+  await writeProjectStrategy(home, root, { status: 'active', approvedAt, profileFingerprint: 'fp', projectTeam: [{ role, model: seat, assignmentSource: 'recommended' }], roleCapabilities });
   const at = Date.now();
   const path = routingInputCachePath(home, root);
   await mkdir(dirname(path), { recursive: true });

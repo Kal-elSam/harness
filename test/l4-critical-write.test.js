@@ -10,6 +10,12 @@ import { resolveProjectRoute } from '../src/global/team/project-router.js';
 import { checkReviewerAvailability } from '../src/global/team/route-substitution.js';
 import { mk, sonnet, codexS, base, cacheWorld, linkedAuthorship } from './l4-world.test.js';
 
+// The cached rows of the shared world carry no benchmark evidence, so the seats of this world are standard seats (an existing continuity policy, 03B: an approved
+// seat is not a qualified model): the cache-backed route keeps routing them, and the subject of the test stays the authorship, not the qualification.
+const STANDARD = { version: 'kairo.standard-team/v1', generatedAt: '2026-10-22T10:00:00Z' };
+const STANDARD_TEAM = [{ role: 'Builder', model: codexS, assignmentSource: 'recommended', standard: STANDARD }, { role: 'Reviewer', model: sonnet, assignmentSource: 'recommended', standard: STANDARD },
+  { role: 'Security Reviewer', model: sonnet, assignmentSource: 'recommended', standard: STANDARD }];
+
 const codexS2 = mk('codex', 'codex-s2');
 const writer = { provider: 'codex', requestedModelId: 'codex-s', effort: 'high', reportedModelId: null, servedModelId: null, executionId: 'exec-1', provenance: { source: ['ledger'], servedIdentity: 'unconfirmed' } };
 const withTeam = (rows, extra = {}) => ({ ...base(), strategy: { status: 'active', profileFingerprint: 'fp', projectTeam: rows }, ...extra });
@@ -49,7 +55,7 @@ test('the write is checked against every effective author of the change: an inco
 });
 
 test('team route closes a critical write on a task whose authorship cannot be read, and routes it when the authorship is whole', async t => {
-  const route = await cacheWorld(t);
+  const route = await cacheWorld(t, { team: STANDARD_TEAM });
   const whole = linkedAuthorship();
   const open = await route({ role: 'Builder', taskId: 'task-1', reviewRisks: ['security'] }, { readTaskAuthorship: async () => whole });
   assert.equal(open.decision, 'ROUTED', open.why);

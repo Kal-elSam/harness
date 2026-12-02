@@ -12,13 +12,15 @@ import { appendObservedWindows, readUsageSamples, usageSamplesPath } from '../sr
 import { accountLedgerPath, authorityKeyPath, issueGrant } from '../src/global/team/launch-authority.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { readTaskAdmissionInputs, readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 
 const MIN = 60000;
 const HOUR = 3600000;
 const ROLE = 'Documenter';
 const approvedAt = '2026-11-30T10:00:00Z';
+// The row carries the benchmark values the real scorer needs to qualify it for the role (03B: an approved seat is not a qualified model); the other values keep their data.
 const model = (adapterId, modelId) => ({ candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: 'automatic',
-  utility: 1, intelligenceIndex: 50, gpqa: 1, hle: 1, priceInputPerMTok: 3, priceOutputPerMTok: 3 });
+  utility: 1, ...EVIDENCE.qualified, intelligenceIndex: 50, gpqa: 1, hle: 1, priceInputPerMTok: 3, priceOutputPerMTok: 3 });
 const seat = model('codex', 'x1');
 const windows = (fiveHour, weekly, at) => ({ quotaRemainingPercent: Math.min(fiveHour, weekly), quotaWindows: [
   { kind: '5h', remainingPercent: fiveHour, resetsAtIso: new Date(at + 2 * HOUR).toISOString() },

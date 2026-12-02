@@ -29,14 +29,16 @@ const windows = at => ({ quotaRemainingPercent: 90, quotaWindows: [
   { kind: '5h', remainingPercent: 90, resetsAtIso: new Date(at + 2 * HOUR).toISOString() },
   { kind: 'weekly', remainingPercent: 90, resetsAtIso: new Date(at + 100 * HOUR).toISOString() }] });
 
-async function world(t, { role, seat, pool, models }) {
+// `continuity`: the seat is a standard seat, an existing continuity policy (03B: an approved seat is not a qualified model, so a seat the scorer cannot qualify routes only under a policy).
+const STANDARD = { version: 'kairo.standard-team/v1', generatedAt: '2026-10-22T10:00:00Z' };
+async function world(t, { role, seat, pool, models, continuity = false }) {
   const same = candidate => models.find(model => model.modelId === candidate.modelId) ?? candidate;
   const base = await realpath(await mkdtemp(join(tmpdir(), 'kairo-evidence-kind-')));
   t.after(() => rm(base, { recursive: true, force: true }));
   const root = join(base, 'project'), home = join(base, 'home');
   await mkdir(root); await mkdir(home);
   execFileSync('git', ['init', '-q', root]);
-  await writeProjectStrategy(home, root, { status: 'active', approvedAt, profileFingerprint: 'fp', projectTeam: [{ role, model: same(seat), assignmentSource: 'recommended' }] });
+  await writeProjectStrategy(home, root, { status: 'active', approvedAt, profileFingerprint: 'fp', projectTeam: [{ role, model: same(seat), assignmentSource: 'recommended', ...(continuity ? { standard: STANDARD } : {}) }] });
   const at = Date.now();
   const path = routingInputCachePath(home, root);
   await mkdir(dirname(path), { recursive: true });
@@ -111,7 +113,7 @@ test('RED a role probe pass with a confirmed identity reports confirmed evidence
 });
 
 test('RED a routed approved seat without measured evidence, or with only an unconfirmed probe identity, reports insufficient evidence', async t => {
-  const w = await world(t, { role: 'Builder', seat: newer, pool: [newer], models: [older, newer] });
+  const w = await world(t, { role: 'Builder', seat: newer, pool: [newer], models: [older, newer], continuity: true });
   for (const store of [createRoleAptitudeEvidenceStore(), storeWithPass(newer, 'Builder', 'unconfirmed')]) {
     const route = await w.route({ ownedEvidenceStore: store });
     assert.equal(route.decision, 'ROUTED', route.why);

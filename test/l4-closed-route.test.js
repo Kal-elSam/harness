@@ -8,7 +8,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveProjectRoute } from '../src/global/team/project-router.js';
 import { reviewIndependenceDecision } from '../src/global/team/route-substitution.js';
-import { base, sonnet, cacheWorld, linkedAuthorship, activeGate } from './l4-world.test.js';
+import { base, sonnet, codexS, cacheWorld, linkedAuthorship, activeGate } from './l4-world.test.js';
+
+// The cached rows of the shared world carry no benchmark evidence, so the seats of this world are standard seats (an existing continuity policy, 03B: an approved
+// seat is not a qualified model): the cache-backed route keeps routing them, and the subject of the test stays the authorship, not the qualification.
+const STANDARD = { version: 'kairo.standard-team/v1', generatedAt: '2026-10-22T10:00:00Z' };
+const STANDARD_TEAM = [{ role: 'Builder', model: codexS, assignmentSource: 'recommended', standard: STANDARD }, { role: 'Reviewer', model: sonnet, assignmentSource: 'recommended', standard: STANDARD },
+  { role: 'Security Reviewer', model: sonnet, assignmentSource: 'recommended', standard: STANDARD }];
 
 const writer = { provider: 'codex', requestedModelId: 'codex-s', effort: 'high', reportedModelId: null, servedModelId: null, executionId: 'exec-1', provenance: { source: ['ledger'], servedIdentity: 'unconfirmed' } };
 const lost = { authors: [writer], complete: false, gaps: ['unknown_provider_writer'] };
@@ -42,7 +48,7 @@ test('the Security Reviewer carries its implicit risk: incomplete or empty autho
 });
 
 test('team route closes the Security Reviewer when the authorship of the linked task is lost, and routes it when the authorship is whole', async t => {
-  const route = await cacheWorld(t);
+  const route = await cacheWorld(t, { team: STANDARD_TEAM });
   const lostAuthorship = linkedAuthorship({ coverage: 'truncated' });
   const closed = await route({ role: 'Security Reviewer', taskId: 'task-1', admissionContract: 1 }, { evaluateReviewAdmission: activeGate(lostAuthorship), readTaskAuthorship: async () => lostAuthorship });
   assert.equal(closed.model, null, closed.why);

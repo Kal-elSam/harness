@@ -15,13 +15,15 @@ import { ROUTE_SUBSTITUTION_SCHEMA, ROUTE_SUBSTITUTION_CAUSES, DECISION_CLASS, R
 import { attachRouteSubstitution } from '../src/global/team/project-router.js';
 import { buildRoutingTrace } from '../src/global/team/routing-trace.js';
 import { createConversationService } from '../src/global/team/service.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 
 // kairo.route-substitution/v1: every per-task replacement of the approved model carries one structured record, and the route
 // says which of the three decision classes it is. A per-task replacement never changes the approved team.
 const NOW = Date.parse('2026-11-19T12:00:00Z');
 const model = (adapterId, modelId, price = 3, score = 100, extra = {}) => ({
   candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: 'automatic', utility: 1,
-  intelligenceIndex: score, codingIndex: score, agenticIndex: score, priceInputPerMTok: price, priceOutputPerMTok: price, ...extra
+  // The benchmark values (gpqa, hle) the scorer needs to qualify the row; the score still sets the indices (03B: an approved seat is not a qualified model).
+  ...EVIDENCE.qualified, intelligenceIndex: score, codingIndex: score, agenticIndex: score, priceInputPerMTok: price, priceOutputPerMTok: price, ...extra
 });
 const strategyOf = (rows, extra = {}) => ({ status: 'active', profileFingerprint: 'fp', projectTeam: rows.map(([role, m, more = {}]) => ({ role, model: m, assignmentSource: 'recommended', ...more })), ...extra });
 const key = m => `${m.provider ?? m.adapterId}/${m.modelId}`;

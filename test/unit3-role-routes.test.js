@@ -11,6 +11,7 @@ import { writeProjectStrategy } from '../src/global/team/project-strategy-store.
 import { readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
 import { loadProjectRoleCatalog, isGentleOwnedActor } from '../src/global/intelligence/role-catalog.js';
 import { modelRoleCompatibility, roleIdsOnRead } from '../src/global/intelligence/role-registry.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 
 const HOUR = 3_600_000;
 const approvedAt = '2026-11-30T10:00:00Z';
@@ -50,7 +51,10 @@ async function world(t, { role, seat, pool, models = modelsFor(role, CATALOG), c
   const root = join(base, 'project'), home = join(base, 'home');
   await mkdir(root); await mkdir(home);
   execFileSync('git', ['init', '-q', root]);
-  await writeProjectStrategy(home, root, { status: 'active', approvedAt, profileFingerprint: 'fp', projectTeam: [{ role, model: seat, assignmentSource: 'recommended' }] });
+  // A real strategy carries the capability requirement of every role of its team: the role's own definition from the catalog, unchanged (03B: the scorer needs a role
+  // definition to qualify a seat; the catalog's gentle workflow roles take theirs from their source role).
+  const roleCapabilities = CATALOG[role]?.capabilities ? { [role]: CATALOG[role].capabilities } : {};
+  await writeProjectStrategy(home, root, { status: 'active', approvedAt, profileFingerprint: 'fp', projectTeam: [{ role, model: seat, assignmentSource: 'recommended' }], roleCapabilities });
   const at = Date.now();
   const path = routingInputCachePath(home, root);
   await mkdir(dirname(path), { recursive: true });
@@ -104,7 +108,10 @@ for (const { requested, role } of ROLES) {
   });
 
   test(`${requested}: a current-generation seat routes and the superseded peer is excluded from the distribution pool with its reason`, async t => {
-    const w = await world(t, { role, seat: newer, pool: [older, newer] });
+    // The rows carry benchmark values in every capability a role definition asks for (the row's own indices win), so the real scorer qualifies the seat for every role
+    // (03B: an approved seat is not a qualified model). The superseded-seat tests around this one keep their rows without evidence: that is their subject.
+    const models = modelsFor(role, CATALOG).map(model => ({ ...EVIDENCE.measured, ...model }));
+    const w = await world(t, { role, seat: newer, pool: [older, newer], models });
     for (let i = 0; i < 3; i += 1) {
       const route = await w.route(requested);
       assert.equal(route.decision, 'ROUTED', route.why);
@@ -130,8 +137,9 @@ for (const { requested, role } of ROLES) {
 
 test('previous behavior: without proven access to the newer generation the older model is not superseded and still routes', async t => {
   // A Claude model needs entitlement proof: the newer generation has none, so the catalog lineage alone never retires the older one.
-  const old = row('claude', 'claude-sonnet-4-6', { lineageKey: 'claude-sonnet', generation: 4.6, lifecycle: 'superseded' });
-  const next = row('claude', 'claude-sonnet-5-5', { lineageKey: 'claude-sonnet', generation: 5.5, lifecycle: 'current' });
+  // The rows carry benchmark evidence the scorer qualifies (03B: an approved seat is not a qualified model); the lineage, the prices and the access proof are unchanged.
+  const old = row('claude', 'claude-sonnet-4-6', { ...EVIDENCE.measured, lineageKey: 'claude-sonnet', generation: 4.6, lifecycle: 'superseded' });
+  const next = row('claude', 'claude-sonnet-5-5', { ...EVIDENCE.measured, lineageKey: 'claude-sonnet', generation: 5.5, lifecycle: 'current' });
   const at = Date.now();
   const w = await world(t, { role: 'Documenter', seat: old, pool: [old], models: [old, next], eligibility: { claude: { ok: true } },
     modelEntitlement: { claude: { 'claude-sonnet-4-6': { status: 'allowed', reason: null } } }, capacity: healthy(at) });
@@ -144,7 +152,9 @@ test('previous behavior: without proven access to the newer generation the older
 test('the approved exception only: a superseded model justified_legacy for the role (a material efficiency advantage) stays selectable', async t => {
   // The newer generation costs four times the list price: a material advantage of the older one over every successor (justified_legacy).
   const costly = { ...newer, priceInputPerMTok: 8, priceOutputPerMTok: 40 };
-  const w = await world(t, { role: 'Builder', seat: older, pool: [older, costly], models: [older, costly] });
+  // The seat and the successor carry benchmark evidence the scorer qualifies (03B: an approved seat is not a qualified model).
+  const measured = model => ({ ...EVIDENCE.measured, ...model });
+  const w = await world(t, { role: 'Builder', seat: measured(older), pool: [measured(older), measured(costly)], models: [measured(older), measured(costly)] });
   const route = await w.route('Builder');
   assert.equal(route.decision, 'ROUTED', route.why);
   assert.notEqual(route.blockedReason, 'generation_superseded');

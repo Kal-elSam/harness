@@ -7,6 +7,7 @@ import { writeProjectStrategy } from '../src/global/team/project-strategy-store.
 import { fixture, tree } from './team-route-fixture.test.js';
 import { harness } from './helpers/setup-harness.js';
 import { parseArgs } from '../src/cli.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 
 const now = Date.now();
 const iso = offset => new Date(now + offset).toISOString();
@@ -21,6 +22,8 @@ const plan = {
     { startsAt: iso(7200000), endsAt: null, team: [{ role: 'Builder', model: a }, { role: 'Explorer', model: a }] }
   ]
 };
+// The cached models carry benchmark evidence the scorer qualifies (03B: an approved seat is not a qualified model).
+const cacheScored = f => f.cache({ models: scoredModels(f.inputs.models), roles: { Builder: { pool: scoredModels(f.inputs.roles.Builder.pool) } } });
 const local = value => new Date(value).toLocaleString();
 async function cli(t, phasePlan = plan) {
   const f = await fixture(t);
@@ -169,14 +172,14 @@ for (const exists of [true, false]) test(`show phase summary exists=${exists}`, 
 for (const mode of ['changed', 'unchanged', 'ineligible', 'outside-pool']) test(`route phase preference: ${mode}`, async t => {
   const f = await fixture(t);
   const baseline = f.cli('--role', 'Builder');
-  await f.cache();
+  await cacheScored(f);
   const baselineRoute = JSON.parse(f.cli('--role', 'Builder').stdout);
   const target = mode === 'outside-pool' ? { ...b, modelId: 'not-qualified' } : mode === 'unchanged' ? f.model : f.inputs.roles.Builder.pool[1];
   await writeProjectStrategy(f.home, f.cwd, { ...f.strategy, phasePlan: {
     ...plan, idealTeam: f.strategy.projectTeam,
     phases: [{ startsAt: iso(-60000), endsAt: null, team: [{ role: 'Builder', model: target }] }]
   } });
-  if (mode === 'ineligible') { f.inputs.eligibility.claude.ok = false; await f.cache(); }
+  if (mode === 'ineligible') { f.inputs.eligibility.claude.ok = false; await cacheScored(f); }
   const before = await tree(f.home), lines = [];
   await runTeamRouteCli({ cwd: f.cwd, role: 'Builder', json: true }, { homeDir: f.home, env: {}, log: line => lines.push(line) });
   const route = JSON.parse(lines[0]);

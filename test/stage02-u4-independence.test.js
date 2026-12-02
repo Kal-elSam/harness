@@ -10,12 +10,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 import { CROSS_PROVIDER_REVIEW_RISKS, INDEPENDENCE_LEVELS, reviewIndependenceDecision, reviewIndependenceLevel } from '../src/global/team/route-substitution.js';
 
 const HOUR = 3_600_000;
 const approvedAt = '2026-11-30T10:00:00Z';
+// The rows carry the benchmark values the real scorer needs to qualify them (03B: an approved seat is not a qualified model); the indices below keep their values.
 const row = (adapterId, modelId, extra = {}) => ({ candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: 'automatic',
-  entitlement: adapterId === 'claude' ? 'allowed' : 'not_applicable', evidenceStatus: 'scored', priceInputPerMTok: 2, priceOutputPerMTok: 10, utility: 1, intelligenceIndex: 40, ...extra });
+  entitlement: adapterId === 'claude' ? 'allowed' : 'not_applicable', evidenceStatus: 'scored', priceInputPerMTok: 2, priceOutputPerMTok: 10, utility: 1, ...EVIDENCE.qualified, intelligenceIndex: 40, ...extra });
 const codexS = row('codex', 'codex-s'), codexS2 = row('codex', 'codex-s2', { utility: 0.9 });
 const codexD = row('codex', 'codex-d', { priceInputPerMTok: 100, priceOutputPerMTok: 500, intelligenceIndex: 60 });
 const codexL = row('codex', 'codex-l', { priceInputPerMTok: 0.1, priceOutputPerMTok: 0.5, intelligenceIndex: 20 });

@@ -6,12 +6,15 @@ import { spawnSync } from 'node:child_process';
 import { parseArgs } from '../src/cli.js';
 import { readOutcomeRecords } from '../src/global/team/launch-ledger.js';
 import { fixture, tree } from './team-route-fixture.test.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 
 const ledgerPath = f => join(dirname(f.path), 'launch-ledger.jsonl');
 const record = (f, agent = 'team-builder-codex') => spawnSync(process.execPath, [
   resolve('bin/kairo.js'), 'team', 'record-launch', '--agent', agent,
   '--adapter', 'codex', '--model', 'gpt-a', '--cwd', f.cwd,
 ], { env: { ...process.env, HARNESS_HOME: f.home }, encoding: 'utf8' });
+// The cached models carry benchmark evidence the scorer qualifies (03B: an approved seat is not a qualified model).
+const cacheScored = f => f.cache({ models: scoredModels(f.inputs.models), roles: { Builder: { pool: scoredModels(f.inputs.roles.Builder.pool) } } });
 async function setup(t) {
   const f = await fixture(t);
   await mkdir(join(f.cwd, '.kairo'));
@@ -52,7 +55,7 @@ test('unknown agent exits nonzero, explains error and writes nothing', async t =
 
 test('recorded launches shift route toward under-served model without route writes', async t => {
   const f = await setup(t);
-  await f.cache();
+  await cacheScored(f);
   assert.equal(JSON.parse(f.cli('--role', 'Builder').stdout).provider, 'codex');
   assert.equal(record(f).status, 0);
   const before = await tree(f.home);
@@ -64,7 +67,7 @@ test('recorded launches shift route toward under-served model without route writ
 
 test('readTeamRoute merges run and launch work and scopes launches by role', async t => {
   const f = await setup(t);
-  await f.cache();
+  await cacheScored(f);
   const { createRunRecord } = await import('../src/global/runtime/run-store.js');
   await createRunRecord(f.home, { runId: 'run_launch_merge', cwd: f.cwd, role: 'Builder', agentId: 'claude', model: 'claude-haiku-1-1', state: 'completed', startedAt: new Date().toISOString() });
   const { readTeamRoute } = await import('../src/global/team/routing-input-cache.js');

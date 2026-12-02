@@ -11,6 +11,7 @@ import { appendLaunchRecord, appendOutcomeRecord, readTaskOccupancy, launchLedge
 import { resolveTaskIdentity } from '../src/global/team/task-identity.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 
 // G5: the hard limit of two roles per model holds while a task routes and activates roles, not only when the team is formed.
 // The router counts the DISTINCT roles a task already holds per F7 model identity (assignedRoles) and never selects a model that
@@ -339,7 +340,9 @@ test('team route with --task-id: the third role of a task on one model is routed
   const approvedAt = '2026-10-22T10:00:00Z';
   const strategy = { status: 'active', approvedAt, profileFingerprint: 'fp', projectTeam: roles.map(role => ({ role, model: a1, assignmentSource: 'recommended' })) };
   await writeProjectStrategy(home, root, strategy);
-  const writeCache = async (models, capacity = {}) => {
+  // The cached rows carry benchmark evidence the scorer qualifies for the default role definitions of this world (03B: an approved seat is not a qualified model).
+  const writeCache = async (rows, capacity = {}) => {
+    const models = scoredModels(rows);
     const path = routingInputCachePath(home, root);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, JSON.stringify({ schema: ROUTING_INPUT_CACHE_SCHEMA, generatedAt: Date.now(), approvedAt, models,
