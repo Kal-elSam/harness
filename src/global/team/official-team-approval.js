@@ -33,6 +33,7 @@ import { writeAtomicJson } from '../runtime/write-atomic-json.js';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { HARD_MODEL_ROLE_CAP } from '../intelligence/model-intelligence.js';
 import { allowedEfforts } from './effort-policy.js';
+import { loadGlobalProfile, loadProjectProfile, validateTeamProviders } from '../profile.js';
 import { policyStanding, providerAuthority, authorizedProviderSet, SUBSTITUTION_RULE, eligibilityPolicyOf } from './approval-authority.js';
 
 export const OFFICIAL_TEAM_APPROVAL_SCHEMA = 'kairo.official-team-approval/v1';
@@ -157,17 +158,43 @@ export function approvalScopeOf(preset) {
 }
 
 /**
- * The providers the official team route may use for a project (03B correction): the intersection of the policy that applies to the project
- * (`resolved`: the project profile, else the global profile, else the central default, as resolveTeamProviders answers) and the official team's
- * own providers (`preset.teamProviders` when the composition states them, else the central policy). Each side is read through authorizedProviderSet
- * and providerAuthority, the one provider policy; no provider id is named here. The answer is a list that is a limit even when empty: an empty
- * intersection authorizes nothing, and officialTeamRoute reads an empty list as "nothing authorized", never as the central default.
- * @param {{resolved?: string[]|Set<string>|null, preset?: {teamProviders?: string[]}|null}} input
+ * The providers the official team route may use for a project (03B corrective batch 2): the INTERSECTION of the applicable limits, not the precedence of
+ * resolveTeamProviders. The limits are `resolved` (the project-level list: an injected or snapshotted list, else the explicit list of the project profile),
+ * `global` (the explicit list of the global profile) and the official team's own providers (`preset.teamProviders` when the composition states them). A limit
+ * that is not stated (null) adds no restriction; the central policy applies only when no limit at all is stated (authorizedProviderSet). Each side is read
+ * through authorizedProviderSet and providerAuthority, the one provider policy; no provider id is named here. The answer is a list that is a limit even when
+ * empty: an empty limit or an empty intersection authorizes nothing, and officialTeamRoute reads an empty list as "nothing authorized", never as the central default.
+ * @param {{resolved?: string[]|Set<string>|null, global?: string[]|Set<string>|null, preset?: {teamProviders?: string[]}|null}} input
  * @returns {string[]}
  */
-export function officialRouteProviders({ resolved = null, preset = null } = {}) {
+export function officialRouteProviders({ resolved = null, global = null, preset = null } = {}) {
+  const stated = [resolved, global].filter((limit) => limit instanceof Set || Array.isArray(limit));
   const official = authorizedProviderSet(Array.isArray(preset?.teamProviders) ? preset.teamProviders : null);
-  return [...authorizedProviderSet(resolved)].filter((provider) => providerAuthority({ provider, teamProviders: official }).authorized);
+  const [first = null, ...rest] = stated;
+  return [...authorizedProviderSet(first)].filter((provider) => [...rest, official].every((limit) => providerAuthority({ provider, teamProviders: limit }).authorized));
+}
+
+/** The explicit teamProviders limit one profile states, or null when the profile or its teamProviders is absent (an unreadable profile counts as absent, as
+ * resolveTeamProvidersWithSource reads it). A present value is validated: an empty or invalid list throws (fail closed), it is never read as absent. */
+async function explicitProfileLimit(load) {
+  const raw = await load().catch(() => null);
+  if (raw?.teamProviders == null) return null;
+  validateTeamProviders(raw.teamProviders);
+  return [...new Set(raw.teamProviders)];
+}
+
+/**
+ * The one resolution of the official route's provider limits, shared by the cache route (routing-input-cache.js officialSelectionRoute) and the service route
+ * (service.js routeProjectExecution) so their parity is structural. The project-level limit is `injected` when a caller states one (the dependency override, then
+ * the routing snapshot; [] stays an explicit empty limit), else the explicit teamProviders of the project profile. The explicit global limit is always read and
+ * intersected: a project may restrict a global authority, never widen it. An invalid value in either profile throws.
+ * @param {{homeDir: string, workspaceRoot?: string|null, injected?: string[]|Set<string>|null, preset?: object|null}} input
+ * @returns {Promise<string[]>}
+ */
+export async function resolveOfficialRouteProviders({ homeDir, workspaceRoot = null, injected = null, preset = null }) {
+  const global = homeDir ? await explicitProfileLimit(() => loadGlobalProfile(homeDir)) : null;
+  const resolved = injected != null ? injected : workspaceRoot ? await explicitProfileLimit(() => loadProjectProfile(workspaceRoot)) : null;
+  return officialRouteProviders({ resolved, global, preset });
 }
 
 /** The official seat of `role` in a composed preset, for information only (never a launch target), or null. */

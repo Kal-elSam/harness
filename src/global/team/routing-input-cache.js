@@ -23,7 +23,7 @@ import { createCapabilityRegistry } from '../intelligence/model-capability-regis
 import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
 import { resolveProjectRoute, PROJECT_ROUTE_DECISION, officialTeamRoute } from './project-router.js';
 import { readTeamSelection, TEAM_SELECTION } from './team-selection.js';
-import { readOfficialTeamState, officialRouteProviders } from './official-team-approval.js';
+import { readOfficialTeamState, resolveOfficialRouteProviders } from './official-team-approval.js';
 import { resolveTaskIdentity } from './task-identity.js';
 import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 import { effectiveReviewRisks, CROSS_PROVIDER_REVIEW_RISKS } from './route-substitution.js';
@@ -520,9 +520,10 @@ async function officialSelectionRoute({ role, selection, homeDir, host, projectR
   const admissionActive = contract.state === 'active';
   const gate = linked && admissionActive
     ? await evaluateReviewAdmission({ homeDir, projectRoot, taskId: identity.taskId, role, provider, declared: true, catalog }) : null;
-  // 03B correction: the provider policy of the project applies before the seat is judged: the resolved policy (the snapshot's, else the profile) intersected with the
-  // official team's own providers. An empty intersection authorizes nothing; the router is never left to its default.
-  const teamProviders = officialRouteProviders({ resolved: deps.teamProviders ?? deps.snapshot?.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: projectRoot }), preset: state.preset });
+  // 03B corrective batch 2: the provider limits apply before the seat is judged, as an intersection (resolveOfficialRouteProviders, shared with the service route): the
+  // project-level list (the override, else the snapshot's, else the project profile), the explicit global list and the official team's own providers. An empty
+  // limit or intersection authorizes nothing; the router is never left to its default.
+  const teamProviders = await resolveOfficialRouteProviders({ homeDir, workspaceRoot: projectRoot, injected: deps.teamProviders ?? deps.snapshot?.teamProviders ?? null, preset: state.preset });
   const answer = officialTeamRoute({ role, selection, approval: state.approval, seat, linked, admissionActive, provider,
     excludedProviders: gate?.excludedProviders ?? [], host, teamProviders });
   return { ...answer, ...hostFields(host, answer) };

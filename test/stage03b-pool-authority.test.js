@@ -1045,3 +1045,204 @@ test('T6: no implicit grants: the approval grants and the standing grants stay f
     assert.equal(await readFile(approvalFile(w.home), 'utf8'), before, 'a route never writes the approval');
   }
 });
+
+// 03B corrective batch 2 (odd/tasks/runtime-stage-03.md 03B-L10 to 03B-L14): on the official route the providers a project may use are the INTERSECTION of the
+// applicable limits (the explicit global list, the explicit project list, the official team's own list), never the precedence of resolveTeamProviders (the project
+// profile wins over the global one). A project may restrict an explicit global authority, never widen it. An absent limit adds no restriction; an explicitly empty
+// limit authorizes nothing; an invalid one is an error (fail closed). The cache route and the service route answer the same.
+import { getGlobalProfilePath, getProjectProfilePath } from '../src/global/profile.js';
+
+/** `officialProject` plus profile files written as plain JSON at the paths the profile module gives, so any value (empty, invalid) can be stated. */
+async function limitedProject(t, { project, global } = {}) {
+  const w = await officialProject(t, {});
+  if (project !== undefined) {
+    await mkdirOfficial(join(w.project, '.harness'), { recursive: true });
+    await writeOfficial(getProjectProfilePath(w.project), JSON.stringify({ teamProviders: project }));
+  }
+  if (global !== undefined) {
+    await mkdirOfficial(harnessHomePaths(w.home).root, { recursive: true });
+    const current = await readFile(getGlobalProfilePath(w.home), 'utf8').then(JSON.parse, () => ({}));
+    await writeOfficial(getGlobalProfilePath(w.home), JSON.stringify({ ...current, teamProviders: global }));
+  }
+  return w;
+}
+const serviceRouteWith = (w, role, deps = {}) => createConversationService({ homeDir: w.home, resolveRoot: async () => w.project, now: () => APPROVAL_NOW, readProjectStrategy: async () => null,
+  listRunRecords: async () => [], officialTeam: OFFICIAL_TEAM_DEPS(w.home), ...deps }).routeProjectExecution(role, w.project);
+const SEAT_PROVIDERS = { Builder: BUILDER_SEAT_PROVIDER, Reviewer: REVIEWER_SEAT_PROVIDER };
+const authorizedOf = answer => answer.officialTeam.standing.provider.authorized;
+const isAuthorized = (answer, label) => {
+  assert.equal(authorizedOf(answer), true, label);
+  assert.equal(answer.officialTeam.standing.eligibility.eligible, true, label);
+};
+/** One scenario through both routes (cache: no task link, so the answers compare with the service route's). `expect` is { Builder, Reviewer } booleans, or 'error'. */
+async function runScenario(t, scenario, { routes = ['cache', 'service'] } = {}) {
+  const w = await limitedProject(t, scenario.profiles);
+  const deps = scenario.deps ?? {};
+  let narrowed = null;
+  if (scenario.preset) {
+    const state = await readOfficialTeamState({ homeDir: w.home, env: {}, now: APPROVAL_NOW }, { officialTeam: OFFICIAL_TEAM_DEPS(w.home) });
+    narrowed = { ...state, preset: { ...state.preset, teamProviders: scenario.preset } };
+  }
+  const answers = {};
+  for (const role of Object.keys(SEAT_PROVIDERS)) {
+    const calls = {
+      cache: () => cacheRouteOf(w, role, { linked: false, deps: { ...deps, ...(scenario.snapshot ? { snapshot: scenario.snapshot } : {}), ...(narrowed ? { officialTeamState: narrowed } : {}) } }),
+      service: () => serviceRouteWith(w, role, deps)
+    };
+    for (const route of routes) {
+      const label = `${scenario.id} ${route} ${role}`;
+      if (scenario.expect === 'error') { await assert.rejects(calls[route](), /teamProviders/, label); continue; }
+      const answer = await calls[route]();
+      answers[`${route}:${role}`] = answer;
+      if (scenario.expect[role]) isAuthorized(answer, label);
+      else notRouted(answer, label);
+    }
+  }
+  return { w, answers };
+}
+const bothRoutes = async (t, scenarios) => { for (const scenario of scenarios) await runScenario(t, scenario); };
+
+test('U1: global claude and project codex: the official codex seat is not authorized on either route (the project cannot widen the global authority)', async t => {
+  await bothRoutes(t, [{ id: 'U1', profiles: { global: ['claude'], project: ['codex'] }, expect: { Builder: false, Reviewer: false } }]);
+});
+
+test('U2: global codex and project claude: the official claude seat is not authorized on either route', async t => {
+  await bothRoutes(t, [{ id: 'U2', profiles: { global: ['codex'], project: ['claude'] }, expect: { Builder: false, Reviewer: false } }]);
+});
+
+test('U3: a project restricts a broader global: the codex seat is not authorized and the claude seat is; a project listing more than the global gains nothing', async t => {
+  await bothRoutes(t, [
+    { id: 'U3 restrict', profiles: { global: ['claude', 'codex'], project: ['claude'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'U3 restrict codex', profiles: { global: ['claude', 'codex'], project: ['codex'] }, expect: { Builder: false, Reviewer: true } },
+    { id: 'U3 no widening', profiles: { global: ['claude'], project: ['claude', 'codex'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'U3 no widening codex', profiles: { global: ['codex'], project: ['claude', 'codex'] }, expect: { Builder: false, Reviewer: true } }
+  ]);
+});
+
+test('U4: no additional restriction: the official seats route as before (pin)', async t => {
+  const { w } = await runScenario(t, { id: 'U4', profiles: {}, expect: { Builder: true, Reviewer: true } });
+  assert.equal((await cacheRouteOf(w, 'Builder')).decision, 'ROUTED');
+  assert.equal((await cacheRouteOf(w, 'Reviewer')).decision, 'ROUTED');
+  // A project alone, or a global alone, is still the only stated limit (pin).
+  await bothRoutes(t, [
+    { id: 'U4 project only', profiles: { project: ['claude'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'U4 global only', profiles: { global: ['codex'] }, expect: { Builder: false, Reviewer: true } }
+  ]);
+});
+
+test('U5: a global limit that is explicitly empty authorizes nothing: it is an error, never the central default and never the project list', async t => {
+  await bothRoutes(t, [
+    { id: 'U5 global empty', profiles: { global: [] }, expect: 'error' },
+    { id: 'U5 global empty, project codex', profiles: { global: [], project: ['codex'] }, expect: 'error' },
+    { id: 'U5 global empty, project claude', profiles: { global: [], project: ['claude'] }, expect: 'error' }
+  ]);
+});
+
+test('U6: a project limit that is explicitly empty authorizes nothing: it is an error, never the central default and never the global list', async t => {
+  await bothRoutes(t, [
+    { id: 'U6 project empty', profiles: { project: [] }, expect: 'error' },
+    { id: 'U6 project empty, global claude', profiles: { project: [], global: ['claude'] }, expect: 'error' },
+    { id: 'U6 project empty, global codex', profiles: { project: [], global: ['codex'] }, expect: 'error' }
+  ]);
+});
+
+test('U7: the official team own providers intersect with both profile limits (cache route, the route that carries the composed official team)', async t => {
+  const cases = [
+    { id: 'U7 narrower than both', profiles: { global: ['claude', 'codex'], project: ['claude', 'codex'] }, preset: ['codex'], expect: { Builder: false, Reviewer: true } },
+    { id: 'U7 narrower than both, claude', profiles: { global: ['claude', 'codex'], project: ['claude', 'codex'] }, preset: ['claude'], expect: { Builder: true, Reviewer: false } },
+    { id: 'U7 three limits', profiles: { global: ['claude'], project: ['claude', 'codex'] }, preset: ['claude', 'codex'], expect: { Builder: true, Reviewer: false } },
+    { id: 'U7 disjoint from the profiles', profiles: { global: ['claude'], project: ['claude'] }, preset: ['codex'], expect: { Builder: false, Reviewer: false } },
+    { id: 'U7 preset empty', profiles: { global: ['claude', 'codex'] }, preset: [], expect: { Builder: false, Reviewer: false } }
+  ];
+  for (const scenario of cases) await runScenario(t, scenario, { routes: ['cache'] });
+  // The same standing through the helper signature c267d7383 already had.
+  assert.deepEqual(officialRouteProviders({ resolved: ['claude', 'codex'], preset: { teamProviders: ['codex'] } }), ['codex']);
+});
+
+test('U8: a dependency override stands for the project-level value, [] included, and the explicit global limit still applies', async t => {
+  await bothRoutes(t, [
+    { id: 'U8 override empty, global claude+codex', profiles: { global: ['claude', 'codex'] }, deps: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'U8 override empty, no profile', profiles: {}, deps: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'U8 override codex, global claude', profiles: { global: ['claude'] }, deps: { teamProviders: ['codex'] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'U8 override claude+codex, global claude', profiles: { global: ['claude'] }, deps: { teamProviders: ['claude', 'codex'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'U8 override claude, global claude+codex', profiles: { global: ['claude', 'codex'] }, deps: { teamProviders: ['claude'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'U8 override codex, no global', profiles: {}, deps: { teamProviders: ['codex'] }, expect: { Builder: false, Reviewer: true } },
+    { id: 'U8 override beats the project profile', profiles: { project: ['codex'] }, deps: { teamProviders: ['claude'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'U8 override with an explicitly empty global', profiles: { global: [] }, deps: { teamProviders: ['claude'] }, expect: 'error' }
+  ]);
+});
+
+test('U9: the snapshot value stands for the project-level value on the cache route, [] included; an override beats the snapshot; the explicit global limit still applies', async t => {
+  const cases = [
+    { id: 'U9 snapshot empty', profiles: {}, snapshot: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'U9 snapshot empty, global claude+codex', profiles: { global: ['claude', 'codex'] }, snapshot: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'U9 snapshot codex, global claude', profiles: { global: ['claude'] }, snapshot: { teamProviders: ['codex'] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'U9 snapshot claude beats the project profile', profiles: { project: ['codex'] }, snapshot: { teamProviders: ['claude'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'U9 override beats the snapshot', profiles: {}, deps: { teamProviders: ['claude'] }, snapshot: { teamProviders: ['codex'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'U9 override empty beats the snapshot', profiles: {}, deps: { teamProviders: [] }, snapshot: { teamProviders: ['claude', 'codex'] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'U9 snapshot without a list', profiles: { global: ['codex'] }, snapshot: {}, expect: { Builder: false, Reviewer: true } }
+  ];
+  for (const scenario of cases) await runScenario(t, scenario, { routes: ['cache'] });
+});
+
+test('U10: parity: the service route and the cache route give the same standing, reason code and answer for the same home, profiles, dependencies and seat', async t => {
+  const scenarios = [
+    { id: 'p1', profiles: { global: ['claude'], project: ['codex'] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'p2', profiles: { global: ['codex'], project: ['claude'] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'p3', profiles: { global: ['claude', 'codex'], project: ['claude'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'p4', profiles: {}, expect: { Builder: true, Reviewer: true } },
+    { id: 'p5', profiles: { global: ['claude'], project: ['claude', 'codex'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'p6', profiles: { global: ['claude', 'codex'] }, deps: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'p7', profiles: { global: ['claude'] }, deps: { teamProviders: ['codex'] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'p8', profiles: { global: ['claude', 'codex'] }, deps: { teamProviders: ['codex'] }, expect: { Builder: false, Reviewer: true } },
+    { id: 'p9', profiles: { global: [], project: ['codex'] }, expect: 'error' },
+    { id: 'p10', profiles: { project: [] }, expect: 'error' }
+  ];
+  for (const scenario of scenarios) {
+    const { answers } = await runScenario(t, scenario);
+    if (scenario.expect === 'error') continue;
+    for (const role of Object.keys(SEAT_PROVIDERS)) {
+      const cached = answers[`cache:${role}`], served = answers[`service:${role}`];
+      assert.deepEqual(shape(cached), shape(served), `${scenario.id} ${role}`);
+      assert.equal(cached.reasonCode, served.reasonCode, `${scenario.id} ${role}`);
+      assert.equal(authorizedOf(served), scenario.expect[role], `${scenario.id} ${role}`);
+      assert.equal(authorizedOf(cached), authorizedOf(served), `${scenario.id} ${role}`);
+    }
+  }
+  // An error on one route is an error on the other, with the same message.
+  const w = await limitedProject(t, { global: ['claude'], project: ['nonsense'] });
+  const messages = [];
+  for (const call of [() => cacheRouteOf(w, 'Builder', { linked: false }), () => serviceRouteWith(w, 'Builder')]) {
+    messages.push(await call().then(() => null, error => error.message));
+  }
+  assert.ok(messages[0] && messages[0] === messages[1], `both routes fail the same way: ${messages}`);
+});
+
+test('U11: no implicit grants: the grants stay false, and the approval file bytes do not change, in the intersection scenarios', async t => {
+  const approvalFile = home => harnessHomePaths(home).officialTeamApprovalPath;
+  for (const profiles of [{ global: ['claude'], project: ['codex'] }, { global: ['claude', 'codex'], project: ['claude'] }, { global: ['codex'], project: ['claude', 'codex'] }, {}]) {
+    const w = await limitedProject(t, profiles);
+    const before = await readFile(approvalFile(w.home), 'utf8');
+    for (const role of Object.keys(SEAT_PROVIDERS)) {
+      for (const answer of [await cacheRouteOf(w, role), await cacheRouteOf(w, role, { linked: false }), await serviceRouteWith(w, role)]) {
+        noGrants(answer.officialTeam.standing.grants);
+        assert.equal(answer.officialTeam.approval.state, 'valid');
+      }
+    }
+    const state = await readOfficialTeamState({ homeDir: w.home, env: {}, now: APPROVAL_NOW }, { officialTeam: OFFICIAL_TEAM_DEPS(w.home) });
+    for (const [key, value] of Object.entries(state.approval.grants)) assert.equal(value, false, `approval grant ${key} for ${JSON.stringify(profiles)}`);
+    assert.equal(await readFile(approvalFile(w.home), 'utf8'), before, `the approval file is unchanged for ${JSON.stringify(profiles)}`);
+  }
+});
+
+test('U12: invalid configuration stays fail closed: an invalid teamProviders in either profile is an error on both routes, never a permissive answer', async t => {
+  for (const invalid of [['opencode'], ['nonsense'], 'claude', [], { claude: true }]) {
+    await bothRoutes(t, [
+      { id: `U12 project ${JSON.stringify(invalid)}`, profiles: { project: invalid }, expect: 'error' },
+      { id: `U12 global ${JSON.stringify(invalid)}`, profiles: { global: invalid }, expect: 'error' },
+      // The profile that the precedence would have ignored is still a limit: it cannot be skipped to a permissive answer.
+      { id: `U12 global ${JSON.stringify(invalid)} under a valid project`, profiles: { global: invalid, project: ['claude'] }, expect: 'error' },
+      { id: `U12 project ${JSON.stringify(invalid)} over a valid global`, profiles: { project: invalid, global: ['claude'] }, expect: 'error' }
+    ]);
+  }
+});
