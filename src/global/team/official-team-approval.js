@@ -33,7 +33,7 @@ import { writeAtomicJson } from '../runtime/write-atomic-json.js';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { HARD_MODEL_ROLE_CAP } from '../intelligence/model-intelligence.js';
 import { allowedEfforts } from './effort-policy.js';
-import { policyStanding, providerAuthority, SUBSTITUTION_RULE, eligibilityPolicyOf } from './approval-authority.js';
+import { policyStanding, providerAuthority, authorizedProviderSet, SUBSTITUTION_RULE, eligibilityPolicyOf } from './approval-authority.js';
 
 export const OFFICIAL_TEAM_APPROVAL_SCHEMA = 'kairo.official-team-approval/v1';
 /** The composition policy the approval covers. Bump it only for a material change of the composition rules (D-OD1: needs re-approval). */
@@ -154,6 +154,20 @@ export function approvalScopeOf(preset) {
     roles: roles.map((role) => ({ role, responsibilities: responsibilitiesOf(role) })),
     efforts, declared, alternatives, constraints: constraintsOf()
   };
+}
+
+/**
+ * The providers the official team route may use for a project (03B correction): the intersection of the policy that applies to the project
+ * (`resolved`: the project profile, else the global profile, else the central default, as resolveTeamProviders answers) and the official team's
+ * own providers (`preset.teamProviders` when the composition states them, else the central policy). Each side is read through authorizedProviderSet
+ * and providerAuthority, the one provider policy; no provider id is named here. The answer is a list that is a limit even when empty: an empty
+ * intersection authorizes nothing, and officialTeamRoute reads an empty list as "nothing authorized", never as the central default.
+ * @param {{resolved?: string[]|Set<string>|null, preset?: {teamProviders?: string[]}|null}} input
+ * @returns {string[]}
+ */
+export function officialRouteProviders({ resolved = null, preset = null } = {}) {
+  const official = authorizedProviderSet(Array.isArray(preset?.teamProviders) ? preset.teamProviders : null);
+  return [...authorizedProviderSet(resolved)].filter((provider) => providerAuthority({ provider, teamProviders: official }).authorized);
 }
 
 /** The official seat of `role` in a composed preset, for information only (never a launch target), or null. */

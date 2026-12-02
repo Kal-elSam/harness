@@ -884,3 +884,164 @@ test('Q8: seatStanding agrees with the router and with evaluateOfficialApproval 
   const routerForeign = qRoute(qStrategy([qSeat('Builder', qModel('opencode-go', 'go-official'))]), [qModel('opencode-go', 'go-official'), ALT], { eligibility: { ...qOpen, 'opencode-go': { ok: true } } });
   assert.equal(rejected(routerForeign, 'go-official').reasonCode, foreignRoute.reasonCode);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// 03B correction: the official team route applies the provider policy of the project before it judges the seat. The policy that applies is the
+// intersection of the resolved policy (project profile, else global profile, else the central default) and the official team's own providers; an
+// empty intersection authorizes nothing and never falls back to the central default. The cache route and the service route answer the same.
+import { mkdir as mkdirOfficial, writeFile as writeOfficial, realpath, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { writeTeamSelection } from '../src/global/team/team-selection.js';
+import { admissionContractPath } from '../src/global/team/admission-contract.js';
+import { saveGlobalTeamProviders } from '../src/global/profile.js';
+import { officialRouteProviders } from '../src/global/team/official-team-approval.js';
+
+const BUILDER_SEAT_PROVIDER = 'claude';   // official fixture: the Builder seat is on claude (team-builder), the Reviewer seat on codex (team-reviewer-codex)
+const REVIEWER_SEAT_PROVIDER = 'codex';
+const OFFICIAL_TEAM_DEPS = home => ({ getService: async () => serviceFor(home, approvalWorld().claude), env: {}, userHome: home, evidence: approvalEvidence(approvalWorld()) });
+
+/** An approved official team on a scratch home, a project that selects it, a linked task with active admission, and optionally a policy. */
+async function officialProject(t, { project: projectProviders = null, global: globalProviders = null } = {}) {
+  const { home } = await approvedWorld(t);
+  const base = join(home, 'project');
+  await mkdirOfficial(base);
+  const project = await realpath(base);
+  execFileSync('git', ['init', '-q', project], { env: { HOME: home, PATH: '/usr/bin:/bin' } });
+  const taskDir = join(project, '.ai', 'tasks', 'task-1');
+  await mkdirOfficial(taskDir, { recursive: true });
+  await writeOfficial(join(taskDir, 'task.md'), '# Task\n\nImplement the fixture.\n');
+  await writeOfficial(join(taskDir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: 'task-1', projectRoot: project,
+    baseHead: 'a'.repeat(40), state: 'draft', createdAt: new Date().toISOString(), artifacts: { task: '.ai/tasks/task-1/task.md', plan: '.ai/tasks/task-1/plan.md' } }));
+  const contract = admissionContractPath(home, project);
+  await mkdirOfficial(join(contract, '..'), { recursive: true });
+  await writeOfficial(contract, JSON.stringify({ schema: 'kairo.admission-contract/v1', contract: 1, enabled: true }));
+  await writeTeamSelection({ homeDir: home, projectRoot: project, scope: 'project', team: 'default' });
+  if (projectProviders) { await mkdirOfficial(join(project, '.harness')); await writeOfficial(join(project, '.harness', 'kairo.json'), JSON.stringify({ teamProviders: projectProviders })); }
+  if (globalProviders) await saveGlobalTeamProviders(home, globalProviders);
+  return { home, project };
+}
+const cacheRouteOf = (w, role, { linked = true, deps = {} } = {}) => readTeamRoute({ role, cwd: w.project, homeDir: w.home, ...(linked ? { taskId: 'task-1', admissionContract: 1 } : {}) },
+  { resolveRoot: async () => w.project, now: () => APPROVAL_NOW, env: { HOME: w.home }, officialTeam: OFFICIAL_TEAM_DEPS(w.home), ...deps });
+const serviceRouteOf = (w, role) => createConversationService({ homeDir: w.home, resolveRoot: async () => w.project, now: () => APPROVAL_NOW, readProjectStrategy: async () => null,
+  listRunRecords: async () => [], officialTeam: OFFICIAL_TEAM_DEPS(w.home) }).routeProjectExecution(role, w.project);
+const shape = answer => ({ decision: answer.decision, provider: answer.provider, model: answer.model, launchable: answer.officialTeam?.launchable, execution: answer.officialTeam?.execution,
+  standing: answer.officialTeam?.standing });
+const notRouted = (answer, label) => {
+  assert.equal(answer.decision, 'OFFICIAL_TEAM_BLOCKED', `${label}: ${JSON.stringify(answer.why)}`);
+  assert.deepEqual([answer.provider, answer.model, answer.agentName], [null, null, null], label);
+  assert.equal(answer.officialTeam.launchable, false, label);
+  assert.equal(answer.officialTeam.standing.provider.authorized, false, label);
+  assert.equal(answer.officialTeam.standing.eligibility.eligible, false, label);
+  assert.equal(answer.officialTeam.standing.eligibility.reason, PROVIDER_NOT_IN_TEAM, label);
+};
+const namesCause = (answer, label) => {
+  assert.equal(answer.reasonCode, PROVIDER_NOT_IN_TEAM, label);
+  assert.match(answer.why, /not an authorized team provider.*no other team stands in/, label);
+};
+
+test('T1: a project restricted to claude does not route an official codex seat, on the cache route and the service route; the blocked answer names the cause', async t => {
+  for (const scope of ['project', 'global']) {
+    const w = await officialProject(t, { [scope]: ['claude'] });
+    const cached = await cacheRouteOf(w, 'Reviewer');
+    notRouted(cached, `${scope} cache`);
+    namesCause(cached, `${scope} cache`);
+    assert.match(cached.why, new RegExp(`${REVIEWER_SEAT_PROVIDER}, which is not an authorized team provider \\(claude\\)`), scope);
+    const served = await serviceRouteOf(w, 'Reviewer');
+    notRouted(served, `${scope} service`);
+    // The seat the policy allows still routes on the cache route: the restriction is the provider, not the team.
+    assert.equal((await cacheRouteOf(w, 'Builder')).decision, 'ROUTED', `${scope}: the claude seat is inside the policy`);
+  }
+});
+
+test('T2: a project restricted to codex does not route an official claude seat, on the cache route and the service route', async t => {
+  for (const scope of ['project', 'global']) {
+    const w = await officialProject(t, { [scope]: ['codex'] });
+    const cached = await cacheRouteOf(w, 'Builder');
+    notRouted(cached, `${scope} cache`);
+    namesCause(cached, `${scope} cache`);
+    assert.match(cached.why, new RegExp(`${BUILDER_SEAT_PROVIDER}, which is not an authorized team provider \\(codex\\)`), scope);
+    notRouted(await serviceRouteOf(w, 'Builder'), `${scope} service`);
+    assert.equal((await cacheRouteOf(w, 'Reviewer')).decision, 'ROUTED', `${scope}: the codex seat is inside the policy`);
+  }
+});
+
+test('T3: without an additional restriction the official seats route as before (pin), and an explicit claude and codex policy changes nothing', async t => {
+  for (const providers of [null, ['claude', 'codex']]) {
+    const w = await officialProject(t, providers ? { project: providers } : {});
+    for (const [role, provider] of [['Builder', BUILDER_SEAT_PROVIDER], ['Reviewer', REVIEWER_SEAT_PROVIDER]]) {
+      const cached = await cacheRouteOf(w, role);
+      assert.equal(cached.decision, 'ROUTED', `${providers}: ${role}: ${cached.why}`);
+      assert.equal(cached.provider, provider);
+      assert.equal(cached.assignmentSource, 'officialTeam');
+      const served = await serviceRouteOf(w, role);
+      assert.equal(served.decision, 'OFFICIAL_TEAM_BLOCKED', 'the service route has no linked task: it never launched, and still does not');
+      assert.equal(served.reasonCode, 'official_team_execution_not_authorized');
+      assert.deepEqual([served.officialTeam.standing.provider.authorized, served.officialTeam.standing.eligibility.eligible], [true, true], `${providers}: ${role}`);
+    }
+  }
+});
+
+test('T4: an empty intersection of the policies authorizes nothing and never falls back to the central default', async t => {
+  // The project allows a provider the official team does not use: the intersection is empty.
+  const w = await officialProject(t, { project: ['cursor'] });
+  for (const role of ['Builder', 'Reviewer']) {
+    const cached = await cacheRouteOf(w, role);
+    notRouted(cached, `${role} cache`);
+    namesCause(cached, `${role} cache`);
+    assert.doesNotMatch(cached.why, /\(claude|codex\)|claude, codex/, 'the answer does not name the central default as the authorized list');
+    notRouted(await serviceRouteOf(w, role), `${role} service`);
+  }
+  // The helper that forms the policy: the intersection, empty stays empty, the central default is used only when nothing restricts.
+  assert.deepEqual(officialRouteProviders({ resolved: ['cursor'], preset: null }), []);
+  assert.deepEqual(officialRouteProviders({ resolved: [], preset: null }), []);
+  assert.deepEqual(officialRouteProviders({ resolved: ['claude', 'codex', 'cursor'], preset: { teamProviders: ['cursor'] } }), ['cursor']);
+  assert.deepEqual(officialRouteProviders({ resolved: ['claude'], preset: { teamProviders: ['codex'] } }), []);
+  assert.deepEqual(officialRouteProviders({ resolved: ['claude', 'codex'], preset: { teamProviders: ['codex'] } }), ['codex']);
+  assert.deepEqual(officialRouteProviders({ resolved: [...TEAM_PROVIDERS], preset: null }).sort(), [...TEAM_PROVIDERS].sort());
+  // The preset's own providers limit the route too (the official team states them on the cache route through an injected state).
+  const state = await readOfficialTeamState({ homeDir: w.home, env: {}, now: APPROVAL_NOW }, { officialTeam: OFFICIAL_TEAM_DEPS(w.home) });
+  const narrowed = { ...state, preset: { ...state.preset, teamProviders: [BUILDER_SEAT_PROVIDER] } };
+  const open = await officialProject(t, {});
+  const viaPreset = await cacheRouteOf(open, 'Reviewer', { deps: { officialTeamState: narrowed } });
+  notRouted(viaPreset, 'preset limited to claude');
+  assert.equal((await cacheRouteOf(open, 'Builder', { deps: { officialTeamState: narrowed } })).decision, 'ROUTED');
+  // No path to the empty policy falls to the central one: the router itself reads [] as "nothing authorized".
+  assert.equal(officialTeamRoute({ role: 'Builder', selection: O_SELECTION, approval: O_VALID, seat: { ...O_SEAT, provider: 'claude', modelId: 'm', tier: 'recommended' }, linked: true, admissionActive: true, teamProviders: [] }).decision, 'OFFICIAL_TEAM_BLOCKED');
+});
+
+test('T5: parity: the cache route and the service route answer the same for the same home, policy and selection', async t => {
+  const scenarios = [{}, { project: ['claude'] }, { project: ['codex'] }, { project: ['cursor'] }, { global: ['claude'] }, { global: ['codex'] }, { project: ['claude', 'codex'] }];
+  for (const policy of scenarios) {
+    const w = await officialProject(t, policy);
+    for (const role of ['Builder', 'Reviewer']) {
+      // Same inputs on both routes: no task link (the service route never carries one), so the answers must be equal field by field that matters.
+      const cached = await cacheRouteOf(w, role, { linked: false });
+      const served = await serviceRouteOf(w, role);
+      assert.deepEqual(shape(cached), shape(served), `${JSON.stringify(policy)} ${role}`);
+      assert.equal(cached.reasonCode, served.reasonCode, `${JSON.stringify(policy)} ${role}`);
+      // Equal is not enough (both could be wrong together): the answer is also the one the policy of the project states.
+      const allowed = policy.project ?? policy.global ?? AUTHORIZED;
+      const seatProvider = role === 'Builder' ? BUILDER_SEAT_PROVIDER : REVIEWER_SEAT_PROVIDER;
+      assert.equal(served.officialTeam.standing.provider.authorized, allowed.includes(seatProvider), `${JSON.stringify(policy)} ${role}`);
+    }
+  }
+});
+
+test('T6: no implicit grants: the approval grants and the standing grants stay false in every case, and a route writes no approval', async t => {
+  const approvalFile = home => harnessHomePaths(home).officialTeamApprovalPath;
+  for (const policy of [{}, { project: ['claude'] }, { project: ['codex'] }, { project: ['cursor'] }]) {
+    const w = await officialProject(t, policy);
+    const before = await readFile(approvalFile(w.home), 'utf8');
+    for (const role of ['Builder', 'Reviewer']) {
+      for (const answer of [await cacheRouteOf(w, role), await cacheRouteOf(w, role, { linked: false }), await serviceRouteOf(w, role)]) {
+        noGrants(answer.officialTeam.standing.grants);
+        assert.equal(answer.officialTeam.approval.state, 'valid');
+      }
+    }
+    const state = await readOfficialTeamState({ homeDir: w.home, env: {}, now: APPROVAL_NOW }, { officialTeam: OFFICIAL_TEAM_DEPS(w.home) });
+    assert.equal(state.approval.state, 'valid');
+    for (const [key, value] of Object.entries(state.approval.grants)) assert.equal(value, false, `approval grant ${key} for ${JSON.stringify(policy)}`);
+    assert.equal(await readFile(approvalFile(w.home), 'utf8'), before, 'a route never writes the approval');
+  }
+});

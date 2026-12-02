@@ -187,8 +187,8 @@ test('admission routes an admitted band peer instead of waiting for a higher-sco
 test('no admitted candidate waits, never falls through legacy pressure rerouting', () => {
   const providerCapacity = admissionCapacity();
   providerCapacity.claude.quotaWindows[0].remainingPercent = 0;
-  // The scored models are the two pool members (codex and claude): a third scored candidate (opencode-go, no quota data) would be an admitted alternative, a different scenario.
-  const route = resolveProjectRoute({ ...base, pool: pool.slice(0, 2), models: pool.slice(0, 2), ...codexHistory(30), providerCapacity, now: NOW });
+  // The full catalog stays scored. The third candidate (opencode-go) is made inadmissible with the existing provider eligibility gate, so it is no admitted alternative and the wait is proved in its presence.
+  const route = resolveProjectRoute({ ...base, pool: pool.slice(0, 2), models: pool, eligibility: { ...eligibility, "opencode-go": { ok: false, reason: "not eligible for this scenario" } }, ...codexHistory(30), providerCapacity, now: NOW });
   assert.equal(route.provider, null);
   assert.equal(route.admission.waitUntil, NOW + 900000);
 });

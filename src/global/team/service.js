@@ -84,7 +84,7 @@ import { readAvailabilityRecovery, writeAvailabilityRecovery } from "./availabil
 import { approveRecoveryProposal, carryOverOverrides, decideStructuralReform, recoveryProposalId, rejectRecoveryProposal, runStructuralReform, runTeamRecovery, structuralSnapshot } from "./team-recovery.js";
 import { resolveProjectRoute, officialTeamRoute } from "./project-router.js";
 import { readTeamSelection, TEAM_SELECTION } from "./team-selection.js";
-import { readOfficialTeamState, officialSeatOf } from "./official-team-approval.js";
+import { readOfficialTeamState, officialSeatOf, officialRouteProviders } from "./official-team-approval.js";
 import { readOpenRouterBenchmarks } from "../observability/openrouter-benchmarks.js";
 import { readArtificialAnalysisModels } from "../observability/artificial-analysis-models.js";
 import { readHuggingFaceLeaderboard } from "../observability/huggingface-leaderboard.js";
@@ -3150,7 +3150,9 @@ export function createConversationService(deps = {}) {
       if (selection && selection.team !== TEAM_SELECTION.PROJECT) {
         if (!selection.team) return officialTeamRoute({ role, selection });
         const official = await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now, activeHost: context.activeHost ?? null }, { officialTeam: deps.officialTeam });
-        return officialTeamRoute({ role, selection, approval: official.approval, seat: officialSeatOf(official.preset, role), ...(Array.isArray(official.preset?.teamProviders) ? { teamProviders: official.preset.teamProviders } : {}) });
+        // 03B correction: the same policy as the cached route (routing-input-cache.js officialSelectionRoute): the resolved policy of the project intersected with the official team's own providers.
+        const teamProviders = officialRouteProviders({ resolved: await teamProvidersFor(projectRoot), preset: official.preset });
+        return officialTeamRoute({ role, selection, approval: official.approval, seat: officialSeatOf(official.preset, role), teamProviders });
       }
       const strategy = await readProjectStrategyImpl(homeDir, projectRoot);
       // 03B C3a: the owned evidence of this route is read once per call, from the one persistent evidence store (the same loader the cached team route calls), for the
