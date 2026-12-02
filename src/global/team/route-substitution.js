@@ -1,6 +1,7 @@
 import { providerPriceTiers } from '../intelligence/price-tier.js';
 import { redactText, redactString } from '../runtime/run-redact.js';
 import { implicitRoleRisks } from '../intelligence/role-registry.js';
+import { SUBSTITUTION_RULE, SUBSTITUTION_RULES } from './approval-authority.js';
 
 // kairo.route-substitution/v1: the one structured record for every per-task replacement of the approved model, and the
 // decision class every route carries. Pure and additive: it reads a finished route and the router's trace, and it never
@@ -261,10 +262,14 @@ export function withRouteSubstitution(route, { approvedModel = null, trace = {},
   if (!cause) return route;
   const retryAfterMs = cause === 'availability_fallback' && Number.isFinite(trace.fallbackReason?.retryAfterMs) ? trace.fallbackReason.retryAfterMs : null;
   const reasonCode = reasonCodeOf(cause, { approvedCode, trace });
+  // 03B rule 10: a persistent substitution (a recorded policy substitution or a generation succession) names the rule of the shared authority that allowed it, next to
+  // its cause and the seat it leaves (approvedModel) and takes (selectedModel).
+  const rule = cause === 'policy_substitution' ? trace.policySubstitution?.rule ?? null : cause === 'generation_succession' ? SUBSTITUTION_RULE.INSIDE_POLICY : null;
   const substitution = {
     schema: ROUTE_SUBSTITUTION_SCHEMA,
     approvedModel: ref(approvedModel), selectedModel: ref(route.model),
     cause, class: 'task_dynamic',
+    ...(rule ? { rule } : {}),
     enablingPolicy: { ...POLICIES[cause] },
     quality: qualityOf(route.model, trace),
     scope: { kind: 'this_task', persisted: false, ...(retryAfterMs != null ? { retryAfterMs } : {}) },
@@ -438,6 +443,7 @@ export function sanitizeRouteSubstitution(value) {
   return {
     schema: ROUTE_SUBSTITUTION_SCHEMA, approvedModel, selectedModel, cause: value.cause, class: 'task_dynamic',
     enablingPolicy: { id: known(value.enablingPolicy?.id, POLICY_ID_SET) }, scope: { kind: 'this_task', persisted: false }, reasonCode: known(value.reasonCode, REASON_CODE_SET),
+    ...(value.rule != null ? { rule: known(value.rule, new Set(SUBSTITUTION_RULES)) } : {}),
     ...(independence ? { independence } : {})
   };
 }

@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { buildAiTeam, buildEfficientTeam, cheapestQualifiedAlternative, scoreAvailableModels } from '../src/global/intelligence/model-intelligence.js';
 import { buildCompleteCandidateCatalog, buildTeamSelectionPool } from '../src/global/intelligence/model-candidate-catalog.js';
 import { providerPriceTiers } from '../src/global/intelligence/price-tier.js';
-import { isModelCompatibleWithRole, normalizeRoleDocument } from '../src/global/intelligence/role-registry.js';
+import { isModelCompatibleWithRole, normalizeRoleDocument, ROLE_REGISTRY, roleIdsOnRead } from '../src/global/intelligence/role-registry.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 import { loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
 import { buildProjectStrategy, qualifiedRolePool, assertCompatibleProjectTeam } from '../src/global/team/project-strategy.js';
 import { resolveProjectRoute } from './helpers/claude-access.js';
@@ -24,12 +25,14 @@ const eligibility = { codex: { ok: true }, claude: { ok: true } };
 const models = ['codex', 'claude'].flatMap(adapterId => [1, 4, 100].map((price, index) => ({
   // Claude rows are included lines (billing slice 1 blocks an unrecognized Claude line); the display names are unchanged.
   adapterId, modelId: adapterId === 'claude' ? ['claude-haiku-1-0', 'claude-opus-1-1', 'claude-sonnet-1-2'][index] : `${adapterId}-${index}`, displayName: `${adapterId}-${index}`, accessMode: 'automatic',
-  intelligenceIndex: [40, 50, 60][index], codingIndex: 90 + index,
+  ...EVIDENCE.measured, intelligenceIndex: [40, 50, 60][index], codingIndex: 90 + index,
   gpqa: .80 + index * .03, hle: .70 + index * .03,
   priceInputPerMTok: price, priceOutputPerMTok: price
 })));
 for (let index = 0; index < 4; index++) models.push({ ...models[0], modelId: `low-reference-${index}`, intelligenceIndex: 10 + index, codingIndex: 10 + index });
-const requirements = roles => Object.fromEntries(roles.map(role => [role, { required: ['reasoning'] }]));
+// Each role states the capability requirement of its own registry definition (a custom role takes its source role's), like a real strategy; the rows carry measured evidence.
+const SOURCE_ROLE = { 'Custom Architect': 'Architect', 'Custom Security': 'Security Reviewer' };
+const requirements = roles => Object.fromEntries(roles.map(role => [role, ROLE_REGISTRY[roleIdsOnRead(SOURCE_ROLE[role] ?? role)[0]].capabilities]));
 const build = (mode, rows, roles, options = {}) => mode === 'quality'
   ? buildAiTeam(rows, eligibility, null, requirements(roles), options)
   : buildEfficientTeam(rows, eligibility, null, { roleCapabilities: requirements(roles), ...options });
@@ -220,9 +223,7 @@ test('S5 automatic reform cannot carry an old same-provider review override into
 for (const role of ['Architect', 'Security Reviewer', 'Explorer', 'DevOps', 'Documenter', 'Deliverer']) {
   test(`routes preserve compatible ${role} explanation without unrelated build warnings`, () => {
     const model = ['Architect', 'Security Reviewer'].includes(role) ? models[2] : models[0];
-    // The Deliverer's own definition asks for terminal, instruction and response-time measurements that this synthetic catalog does not carry; its strategy-level
-    // requirement is declared like the other roles' (03B: the scorer needs evidence covering the role to qualify a seat). The explanation under test is unchanged.
-    const result = route(role, [{ role, model }], role === 'Deliverer' ? { roleCapabilities: requirements([role]) } : {});
+    const result = route(role, [{ role, model }]);
     assert.equal(result.decision, 'ROUTED');
     assert.equal(result.model.modelId, model.modelId);
     assert.doesNotMatch(result.why, /Build roles exclude/);
@@ -419,7 +420,8 @@ test('S15 cached routing cannot resurrect a below-floor price peer', async () =>
   const now = Date.now();
   const strategy = { ...active([{ role: 'Builder', model: models[2] }]), approvedAt: new Date(now).toISOString(),
     roleCapabilities: requirements(['Builder']) };
-  const weak = { ...models[0], gpqa: null, hle: null, intelligenceIndex: 30, codingIndex: 30 };
+  // The below-floor peer carries none of the measured values the other rows have (it is the row this test is about).
+  const weak = { ...models[0], ...Object.fromEntries(Object.keys(EVIDENCE.measured).map(key => [key, null])), gpqa: null, hle: null, intelligenceIndex: 30, codingIndex: 30 };
   const cache = { schema: ROUTING_INPUT_CACHE_SCHEMA, generatedAt: now, approvedAt: strategy.approvedAt,
     models: [weak, models[2]], roles: { Builder: { pool: [] } }, eligibility,
     modelEntitlement: {}, providerCapacity: {} };

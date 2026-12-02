@@ -8,11 +8,12 @@ import { admissionContractPath, runAdmissionCli } from '../src/global/team/admis
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { EVIDENCE } from './helpers/synthetic-evidence.js';
+import { ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
 
 // Slice D3 (S101): rollback restores today's routes, never edits or deletes an approved split team, and says so.
 const PROVIDERS = ['codex', 'claude'];
 // The rows carry the benchmark values the real scorer needs to qualify them (03B: an approved seat is not a qualified model); the indices below keep their values.
-const model = (adapterId, modelId, price) => ({ adapterId, modelId, displayName: modelId, accessMode: 'automatic', ...EVIDENCE.qualified, intelligenceIndex: 40, codingIndex: 90, agenticIndex: 90, priceInputPerMTok: price, priceOutputPerMTok: price, utility: 1 });
+const model = (adapterId, modelId, price) => ({ adapterId, modelId, displayName: modelId, accessMode: 'automatic', ...EVIDENCE.measured, intelligenceIndex: 40, codingIndex: 90, agenticIndex: 90, priceInputPerMTok: price, priceOutputPerMTok: price, utility: 1 });
 const sol = model('codex', 'sol', 3), sonnet = model('claude', 'sonnet', 3);
 const SPLIT = [['Builder', sol], ['Data Builder', sonnet]];
 
@@ -20,8 +21,8 @@ async function world(t, team = SPLIT) {
   const f = await fixture(t);
   await mkdir(join(f.cwd, '.kairo'), { recursive: true });
   await writeFile(join(f.cwd, '.kairo', 'roles.json'), JSON.stringify({ roles: [{ id: 'Data Builder', description: 'Builds data pipelines', extends: 'Builder' }] }));
-  // A real strategy carries the capability requirement of every role of its team, the custom one included (03B: the scorer needs a role definition to qualify a seat).
-  const strategy = { ...f.strategy, projectTeam: team.map(([role, m]) => ({ role, model: m, assignmentSource: 'recommended' })), roleCapabilities: Object.fromEntries(team.map(([role]) => [role, { required: ['reasoning'] }])) };
+  // A real strategy carries the capability requirement of every role of its team, the custom one included (03B: the scorer needs a role definition to qualify a seat): the role's own registry definition, a custom role takes its source role's.
+  const strategy = { ...f.strategy, projectTeam: team.map(([role, m]) => ({ role, model: m, assignmentSource: 'recommended' })), roleCapabilities: Object.fromEntries(team.map(([role]) => [role, ROLE_REGISTRY[role === 'Data Builder' ? 'Builder' : role].capabilities])) };
   await writeProjectStrategy(f.home, f.cwd, strategy);
   await f.cache({ roles: Object.fromEntries(team.map(([role, m]) => [role, { pool: [m] }])), models: [sol, sonnet],
     eligibility: { codex: { ok: true }, claude: { ok: true } }, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } } });

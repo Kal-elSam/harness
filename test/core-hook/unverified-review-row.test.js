@@ -7,6 +7,10 @@ import { matrixWorld, SONNET } from './helpers.js';
 import { guardActiveCheckouts } from '../core-hook-t0/guard.js';
 import { writeProjectStrategy, readProjectStrategy } from '../../src/global/team/project-strategy-store.js';
 import { currentProbeForRole } from '../../src/global/intelligence/role-aptitude-selection.js';
+import { createPersistentRoleAptitudeEvidenceStore } from '../../src/global/intelligence/role-aptitude-evidence.js';
+import { confirmedIdentity } from '../helpers/confirmed-identity.js';
+import { rm } from 'node:fs/promises';
+import { harnessHomePaths } from '../../src/global/paths.js';
 
 guardActiveCheckouts();
 
@@ -274,6 +278,15 @@ test('N4: the shared launch gate (team exec, run launches) declares P12u: the sa
 // proves neither the bridge nor the served model and no longer certifies a seat (see test/legacy-evidence-policy.test.js).
 const probeEvidence = (model = QL) => { const probe = currentProbeForRole(ROLE); return { adapterId: model.adapterId, modelId: model.modelId, executionKind: 'real-bridge', probeId: probe.probeId,
   probeVersion: probe.probeVersion, validatorId: probe.validatorId, validatorVersion: probe.validatorVersion, accountKey: 'default', verdict: 'pass', origin: 'operational' }; };
+// 03B C3a: the qualifying proof is the validated verdict of the evidence file (the one store every route reads), written the way a real probe records it: an
+// identity-bound operational pass. The seat keeps the approval-time copy above, which gives no qualification.
+const seedEvidenceFile = async (w, model = QL) => {
+  const attempt = { ...probeEvidence(model), role: currentProbeForRole(ROLE).role, identity: confirmedIdentity({ adapterId: model.adapterId, modelId: model.modelId, probe: currentProbeForRole(ROLE) }) };
+  const store = await createPersistentRoleAptitudeEvidenceStore({ homeDir: w.dirs.harness });
+  store.recordAttempt(attempt);
+  await store.flush();
+};
+const removeEvidenceFile = w => rm(harnessHomePaths(w.dirs.harness).roleAptitudeEvidencePath, { force: true });
 const setSeat = async (w, changes) => {
   const strategy = await readProjectStrategy(w.dirs.harness, w.dirs.project);
   await writeProjectStrategy(w.dirs.harness, w.dirs.project, { ...strategy, projectTeam: strategy.projectTeam.map(entry => ({ ...entry, ...changes })) });
@@ -283,11 +296,13 @@ test('F1: an acknowledged seat whose model now has valid owned probe evidence is
   const w = await seatWorld('p12u-f1');
   await w.writer('claude', 'sonnet');
   assert.equal(decide(w).row, 'P12u', 'acknowledged, no evidence yet');
+  await seedEvidenceFile(w);
   await setSeat(w, { decisionEvidence: { ownedEvidence: probeEvidence() } });
   for (const [label, d] of [['declared', decide(w)], ['undeclared', undeclared(w)]]) {
     assert.equal(d.row, 'P12', `${label}: ${JSON.stringify(d)}`);
     assert.deepEqual(d.credit, { selection: 'provisional', independence: 'provisional' }, label);
   }
+  await removeEvidenceFile(w);
   await setSeat(w, { decisionEvidence: null });
   assert.equal(decide(w).row, 'P12u', 'evidence removed again');
   assert.equal(undeclared(w).row, 'P9');
@@ -298,6 +313,7 @@ test('F1: the route answer labels the seat unverified only while its capability 
   const { readTeamRoute } = await import('../../src/global/team/routing-input-cache.js');
   const route = () => readTeamRoute({ role: ROLE, cwd: w.dirs.project, homeDir: w.dirs.harness, admissionContract: 1 });
   assert.equal((await route()).capability, 'unverified');
+  await seedEvidenceFile(w);
   await setSeat(w, { decisionEvidence: { ownedEvidence: probeEvidence() } });
   const verified = await route();
   assert.equal(verified.decision, 'ROUTED');

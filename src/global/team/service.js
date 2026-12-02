@@ -20,7 +20,7 @@ import {
   PREFLIGHT_ERROR, PREFLIGHT_PROVIDERS, assemblePreflight, catalogSection, claudeAccess, codexAccess, emptyAccess, evidenceError,
   providerError, quotaFromSamples, quotaFromUsage
 } from "./preflight.js";
-import { createRoleAptitudeEvidenceStore } from "../intelligence/role-aptitude-evidence.js";
+import { createRoleAptitudeEvidenceStore, createPersistentRoleAptitudeEvidenceStore } from "../intelligence/role-aptitude-evidence.js";
 import { createProviderConnections } from "../provider-connections/service.js";
 import { PROVIDER_IDS } from "../provider-connections/allowlist.js";
 import { readCursorAccountIdentifier } from "../provider-connections/readers.js";
@@ -3153,6 +3153,24 @@ export function createConversationService(deps = {}) {
         return officialTeamRoute({ role, selection, approval: official.approval, seat: officialSeatOf(official.preset, role) });
       }
       const strategy = await readProjectStrategyImpl(homeDir, projectRoot);
+      // 03B C3a: the owned evidence of this route is read once per call, from the one persistent evidence store (the same loader the cached team route calls), for the
+      // service's own account key. An injected store is used as it is; the opened one is dropped when the call ends, so a later call sees what another store
+      // recorded since. A missing, unreadable or corrupt evidence file grants no qualification (the store holds no rows) and never throws; the route never writes evidence.
+      // The two causes stay apart: an absent file is the ordinary case and adds nothing to the answer, a failed open or read adds `ownedEvidenceRead` (additive, below).
+      let evidenceReadFailure = null;
+      let routeEvidenceStore = deps.ownedEvidenceStore ?? null;
+      if (!routeEvidenceStore) {
+        try { routeEvidenceStore = await createPersistentRoleAptitudeEvidenceStore({ homeDir }); }
+        catch (error) {
+          routeEvidenceStore = createRoleAptitudeEvidenceStore();
+          evidenceReadFailure = { code: "open_failed", detail: typeof error?.code === "string" ? error.code : "store_open_failed" };
+        }
+      }
+      try {
+        const status = typeof routeEvidenceStore.readStatus === "function" ? routeEvidenceStore.readStatus() : null;
+        if (status && status.ok === false) evidenceReadFailure = { code: status.code, detail: status.detail };
+      } catch { evidenceReadFailure = { code: "status_failed", detail: "readStatus threw" }; }
+      const withEvidenceRead = route => evidenceReadFailure ? { ...route, ownedEvidenceRead: { ok: false, ...evidenceReadFailure, qualificationGranted: false } } : route;
       const snap = await this.snapshot({ cwd: projectRoot });
       const eligibility = snap.modelIntelligence?.eligibility ?? {};
       // Combined claude+cursor per-model entitlement — the real gate that
@@ -3213,7 +3231,7 @@ export function createConversationService(deps = {}) {
         return route;
       };
       const bootstrapArgs = strategy ? null : bootstrapRouteArgs({ role, intelligence: snap.modelIntelligence, teamProviders: await teamProvidersFor(projectRoot), roleCatalog, activeHost: host });
-      const routeArgs = { ...(vetoRemoval ? { admissionActive: true } : {}), role, roleCatalog, strategy, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders: await teamProvidersFor(projectRoot), eligibility, modelEntitlement, models, registry, providerCapacity, ...(host ? { activeHost: host } : {}), ...(manualPick ? { manualPick } : {}) };
+      const routeArgs = { ...(vetoRemoval ? { admissionActive: true } : {}), role, roleCatalog, strategy, ownedEvidenceStore: routeEvidenceStore, ownedEvidenceAccountKey, teamProviders: await teamProvidersFor(projectRoot), eligibility, modelEntitlement, models, registry, providerCapacity, ...(host ? { activeHost: host } : {}), ...(manualPick ? { manualPick } : {}) };
       // With no strategy the bootstrap request comes from the one shared builder, so the service and `team route` form it identically.
       // Only the shared request reaches the bootstrap router, exactly what `team route` builds (authors and occupancy join below, as they do there).
       const args = bootstrapArgs ?? routeArgs;
@@ -3225,7 +3243,7 @@ export function createConversationService(deps = {}) {
       if (strategy?.status === "active" && Array.isArray(strategy.projectTeam)) {
         try {
           const roleCatalog = loadProjectRoleCatalogImpl({ projectRoot });
-          const banded = authorizedRolePool({ role, models, eligibility, registry, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCapabilities: strategy.roleCapabilities,
+          const banded = authorizedRolePool({ role, models, eligibility, registry, ownedEvidenceStore: routeEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCapabilities: strategy.roleCapabilities,
             roleCatalog, projectDemand: storedProjectDemand(strategy) }, routeArgs.teamProviders);
           let { pool, note: bandNote } = banded;
           const records = await listRuns(homeDir);
@@ -3244,14 +3262,14 @@ export function createConversationService(deps = {}) {
             const ledger = [...runRecordsToLedger(records, { projectRoot, role }), ...launches.filter(row => row.role === role)];
             const routeInputs = { ...args, pool, ledger, capacity: providerCapacity, now: at, ...admission };
             const route = guard(resolveRoute(routeInputs), () => resolveProjectRoute(routeInputs));
-            return bandNote ? { ...route, why: `${route.why} ${bandNote}` } : route;
+            return withEvidenceRead(bandNote ? { ...route, why: `${route.why} ${bandNote}` } : route);
           }
         } catch (error) {
           distributionFailure = `Distribution skipped: ${error?.message ?? error}.`;
         }
       }
       const route = guard(resolveRoute(args), () => resolveProjectRoute(args));
-      return distributionFailure ? { ...route, distribution: { applied: false, reason: distributionFailure } } : route;
+      return withEvidenceRead(distributionFailure ? { ...route, distribution: { applied: false, reason: distributionFailure } } : route);
     },
     /**
      * Read-only preview of what executePlan would do right now.

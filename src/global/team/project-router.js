@@ -807,6 +807,43 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
 
   if (lockedSeat && Array.isArray(pool)) pool = [model];
 
+  // Stage 02 S3: every refused candidate carries its own concrete reason. The provider's eligibility reason is a quota or availability
+  // fact and never explains a capability or independence refusal; each `unqualified` code states its own cause.
+  let qualificationReasons = null;
+  const qualificationReasonsMap = () => {
+    try {
+      qualificationReasons ??= roleQualificationReasons(qualificationModels, registry, { role, roleCapabilities, roleCatalog: { registry: currentRegistry() }, priceCatalog: catalog,
+        ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand });
+    } catch { qualificationReasons = new Map(); }
+    return qualificationReasons;
+  };
+  const qualificationReason = candidate => qualificationReasonsMap().get(`${candidate.adapterId}::${candidate.modelId}`)?.detail ?? `not qualified for ${role} by the role's capability evidence`;
+  // The scorer's verdict on the public evidence alone (no owned evidence store): the shared scorer lets a validated local proof qualify a model whatever its public evidence
+  // says, so the negative public evidence is read here, where the proof cannot hide it (03B-L6: local evidence never invalidates current negative evidence).
+  let publicVerdicts = null;
+  const publicVerdictsMap = () => {
+    try {
+      publicVerdicts ??= roleQualificationReasons(qualificationModels, registry, { role, roleCapabilities, roleCatalog: { registry: currentRegistry() }, priceCatalog: catalog,
+        ownedEvidenceStore: null, accountKey: ownedEvidenceAccountKey, projectDemand });
+    } catch { publicVerdicts = new Map(); }
+    return publicVerdicts;
+  };
+  const scorerVerdictFor = candidate => {
+    if (!candidate) return null;
+    const listed = qualificationModels.some(row => row.adapterId === candidate.adapterId && row.modelId === candidate.modelId);
+    const verdict = listed ? publicVerdictsMap().get(`${candidate.adapterId}::${candidate.modelId}`) ?? null : null;
+    const state = qualificationOf(verdict).state;
+    if (state === QUALIFICATION.NOT_QUALIFIED) return verdict;
+    if (state === QUALIFICATION.QUALIFIED) return trace.routerQualified?.has(modelKey(candidate)) ? { ...verdict, code: 'scorer_qualified' } : verdict;
+    // The evidence does not cover the model: only the store's validated verdict (the one persistent evidence store of the call, read for this account) qualifies it, the same
+    // function and inputs as the capability gate. The copy the approval stored on the seat (decisionEvidence.ownedEvidence) is a record of the approval, never qualifying
+    // evidence; absent, corrupt or other-account evidence grants nothing and keeps the scorer's verdict (unknown).
+    if (isSeatCapabilityVerified(isSeatModel(candidate) ? entry : null, { ...candidate, evidenceStatus: 'unscored' }, role,
+      { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: null })) {
+      return { qualified: true, code: 'owned_evidence_pass', source: 'owned_evidence', detail: 'a validated local role proof covers this model' };
+    }
+    return verdict;
+  };
   // A manual gentle-ai pick pins this role: it joins the pool so admission assesses
   // it, and it is kept unless admission rejects it for quota.
   let manualModel = null;
@@ -818,6 +855,8 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     if (independent && !independentAllowed(known ?? manualPick)) trace.manualNote = `manual pick ${manualPick.adapterId}/${manualPick.model} dropped: ${role} must stay independent of the Builder providers ${[...builderProviders].join(", ")}`;
     else if (!known && unresolved) trace.manualNote = unresolved;
     else if (!bandAllowed(known)) trace.manualNote = compatibilityReason(known);
+    // 03B rule 8: a manual pick is judged like any candidate: only the scorer's verdict (or a validated local role proof) qualifies it, and it gets no credit for being picked.
+    else if (qualificationOf(scorerVerdictFor(known)).state !== QUALIFICATION.QUALIFIED) trace.manualNote = `manual pick ${manualPick.adapterId}/${manualPick.model} is not qualified for ${role} (${qualificationOf(scorerVerdictFor(known)).code ?? 'no qualifying evidence'}); a manual pick gives no qualification`;
     else if (unresolved) trace.manualNote = unresolved;
     else if (!routableAlternative(known, eligibility, modelEntitlement)) trace.manualNote = `manual pick ${manualPick.adapterId}/${manualPick.model} is not routable now`;
     else {
@@ -912,17 +951,6 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const recordRejection = (candidate, reason, detail = null, code = null) => {
     trace.rejections.set(modelKey(candidate), { provider: candidate.adapterId, model: candidate.modelId, reason, ...(code ? { reasonCode: code } : {}), ...(detail ? { detail } : {}) });
   };
-  // Stage 02 S3: every refused candidate carries its own concrete reason. The provider's eligibility reason is a quota or availability
-  // fact and never explains a capability or independence refusal; each `unqualified` code states its own cause.
-  let qualificationReasons = null;
-  const qualificationReasonsMap = () => {
-    try {
-      qualificationReasons ??= roleQualificationReasons(qualificationModels, registry, { role, roleCapabilities, roleCatalog: { registry: currentRegistry() }, priceCatalog: catalog,
-        ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand });
-    } catch { qualificationReasons = new Map(); }
-    return qualificationReasons;
-  };
-  const qualificationReason = candidate => qualificationReasonsMap().get(`${candidate.adapterId}::${candidate.modelId}`)?.detail ?? `not qualified for ${role} by the role's capability evidence`;
   // Stage 02 L12: the kind of evidence behind a routed model's qualification, read from the same stages (the rule itself is unchanged).
   trace.qualificationEvidenceFor = candidate => qualificationEvidence(qualificationReasonsMap().get(`${candidate.adapterId}::${candidate.modelId}`) ?? null);
   const unqualifiedDetail = (candidate, code) => {
@@ -940,6 +968,28 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       ?? modelEntitlement[candidate.adapterId]?.[candidate.modelId]?.reason
       ?? (requiresEntitlementProof(candidate.adapterId) && !modelEntitlement[candidate.adapterId]?.[candidate.modelId] ? 'no access evidence' : eligibility[candidate.adapterId]?.reason), cause.code);
   }
+  const persistentSeats = strategy.projectTeam;
+  const approvedCap = [strategy.modelRoleCap, ...persistentSeats.map(row => row?.selection?.modelRoleCap)].filter(value => Number.isFinite(value) && value > 0);
+  const capLimit = approvedCap.length ? Math.min(...approvedCap) : null;
+  // Rule 9: every persistent substitution (the four rules and the generation succession) never gives one physical model (modelIdentityKey: an alias and an effort
+  // level are the same model) more seats than the approved cap. The seats counted are the persistent assignments that exist in the other roles (a substitution does
+  // not reset the count; a Master seat of the team counts like any other); a per-task distribution pick is not a seat.
+  const persistentCapRefusal = candidate => {
+    const standing = capStanding({ candidate, role, seats: persistentSeats, limit: capLimit });
+    return standing.within ? null : { reason: 'model cap', code: MODEL_CAP_REASON,
+      detail: `${candidate.adapterId}/${candidate.modelId} already holds ${standing.held} persistent seat${standing.held === 1 ? '' : 's'} of the approved team (the cap is ${standing.limit} per physical model)` };
+  };
+  // The candidates a persistent substitution refused for the cap: the blocked answers carry them (cause model_cap) so a refusal is never silent.
+  const capRefused = new Map();
+  const withinPersistentCap = candidate => {
+    const refusal = persistentCapRefusal(candidate);
+    if (refusal) {
+      recordRejection(candidate, refusal.reason, refusal.detail, refusal.code);
+      capRefused.set(modelKey(candidate), { provider: candidate.adapterId, modelId: candidate.modelId, reasonCode: refusal.code, detail: refusal.detail });
+    }
+    return !refusal;
+  };
+  const capRefusedExtra = () => capRefused.size ? { substitutionRefused: { cause: MODEL_CAP_REASON, candidates: [...capRefused.values()] } } : {};
   // Stage 02 S4: once a superseded seat is replaced, only candidates with evidence of their own for this role (the shared scorer qualified
   // them in this call) may serve it: an approved model's aptitude is never inherited, and a caller pool alone is no evidence.
   let successionEvidenceOnly = false;
@@ -950,7 +1000,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // current candidate is a recommendation only. With no eligible current candidate the role waits and says why.
   const seatSuperseded = generationRecord(model);
   if (seatSuperseded && isSeatModel(model) && !manualModel) {
-    const usable = candidate => candidate && bandAllowed(candidate) && (!independent || independentAllowed(candidate)) && !rejection(candidate);
+    const usable = candidate => candidate && bandAllowed(candidate) && (!independent || independentAllowed(candidate)) && !rejection(candidate) && withinPersistentCap(candidate);
     const eligibleNow = [...new Map([...(pool ?? []), fallback, ...allRoutable()].filter(usable).map(candidate => [modelKey(candidate), candidate])).values()]
       .sort((a, b) => (Number.isFinite(b.utility) ? b.utility : 0) - (Number.isFinite(a.utility) ? a.utility : 0));
     // Stage 02 S4: a successor or alternative that qualifies for this role with its own evidence is a compatible substitution inside the
@@ -981,7 +1031,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
             + `No current-generation candidate is eligible for ${role} now${waiting.length ? `: ${waiting.join('; ')}` : ''}. `
             + `Reapproval would not resolve it; ${role} routes again when a current-generation candidate becomes eligible.`,
         { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null, reapprovalRequired: decision.reapprovalRequired, approvedModel: model,
-          blockedReason: 'generation_superseded', supersession: seatSuperseded.supersession ?? null, substitutionRule: decision.rule,
+          blockedReason: 'generation_superseded', supersession: seatSuperseded.supersession ?? null, substitutionRule: decision.rule, ...capRefusedExtra(),
           ...(decision.gap && recommended ? { policyGap: decision.gap } : {}),
           ...(recommended ? { recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } } : {}) });
     }
@@ -997,24 +1047,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // under an existing express continuity policy (a standard seat, an acknowledged manual assignment), which names itself and gives no credit; otherwise
   // the four rules apply, whether or not the approval recorded decision evidence. A user's own choice keeps its model preference and the band and
   // generation exemptions already decided, nothing else.
-  const scorerVerdictFor = candidate => {
-    if (!candidate) return null;
-    if (trace.routerQualified.has(modelKey(candidate))) return { qualified: true, code: 'scorer_qualified' };
-    const listed = qualificationModels.some(row => row.adapterId === candidate.adapterId && row.modelId === candidate.modelId);
-    const verdict = listed ? qualificationReasonsMap().get(`${candidate.adapterId}::${candidate.modelId}`) ?? null : null;
-    // A seat the evidence does not cover (no verdict, or a verdict that says the evidence is absent) is qualified by the owned evidence the capability gate already
-    // reads: a validated local role proof, the same function and inputs as `seatCapabilityVerified`. Negative evidence is never overridden here.
-    if (isSeatModel(candidate) && qualificationOf(verdict).state === QUALIFICATION.UNKNOWN
-      && isSeatCapabilityVerified(entry, { ...candidate, evidenceStatus: 'unscored' }, role,
-        { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })) {
-      return { qualified: true, code: 'owned_evidence_pass', detail: 'a validated local role proof covers this model' };
-    }
-    return verdict;
-  };
   const seatContinuity = isStandardSeat(entry) ? CONTINUITY_POLICY.STANDARD_SEAT : lockedSeat ? CONTINUITY_POLICY.ACKNOWLEDGED_MANUAL : null;
-  const persistentSeats = strategy.projectTeam;
-  const approvedCap = [strategy.modelRoleCap, ...persistentSeats.map(row => row?.selection?.modelRoleCap)].filter(value => Number.isFinite(value) && value > 0);
-  const capLimit = approvedCap.length ? Math.min(...approvedCap) : null;
   const seatStandingNow = !manualModel && !seatSuperseded && isSeatModel(model) ? seatStanding({ role, candidate: model, teamProviders,
     approvedProviders, approvedSeat: true, verdict: scorerVerdictFor(model), continuity: seatContinuity,
     requirementsMet: isModelCompatibleWithRole(model, role, compatibilityCatalog) || tierGrandfathered(model), cap: { seats: persistentSeats, limit: capLimit } }) : null;
@@ -1024,19 +1057,11 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     const { qualification, continuity } = seatStandingNow;
     trace.seatQualification = { state: seatLoss.required ? seatLoss.code : qualification.state, code: qualification.code, detail: qualification.detail, qualifiedAtApproval: recordedQualified,
       ...(continuity ? { continuity: { policy: continuity.policy, allowed: continuity.allowed, qualificationCredit: false } } : {}) };
+  } else if (seatStandingNow?.qualification.source === 'owned_evidence') {
+    // A seat qualified by the owned evidence (not the scorer) says so: the qualification, its code and its source (additive).
+    const { qualification } = seatStandingNow;
+    trace.seatQualification = { state: qualification.state, code: qualification.code, source: qualification.source, detail: null, qualifiedAtApproval: recordedQualified };
   }
-  // Rule 9: a persistent substitution never gives one physical model (modelIdentityKey: an alias and an effort level are the same model) more seats than the
-  // approved cap. The seats counted are the persistent assignments that exist in the other roles; a per-task distribution pick is not a seat.
-  const persistentCapRefusal = candidate => {
-    const standing = capStanding({ candidate, role, seats: persistentSeats, limit: capLimit });
-    return standing.within ? null : { reason: 'model cap', code: MODEL_CAP_REASON,
-      detail: `${candidate.adapterId}/${candidate.modelId} already holds ${standing.held} persistent seat${standing.held === 1 ? '' : 's'} of the approved team (the cap is ${standing.limit} per physical model)` };
-  };
-  const withinPersistentCap = candidate => {
-    const refusal = persistentCapRefusal(candidate);
-    if (refusal) recordRejection(candidate, refusal.reason, refusal.detail, refusal.code);
-    return !refusal;
-  };
   // One replacement of a seat that cannot serve the role (a lost qualification, a provider that is not authorized): the four rules of the shared authority.
   // `loss` states the cause; the answer is a recorded policy substitution (an eligible alternative inside the policy), a reapproval proposal or a blocked
   // responsibility. Returns the blocked route, or null once the substitution is applied.
@@ -1061,7 +1086,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
           + `Reapproval is required before another model can be used; nothing was substituted. Recommended alternative (not applied, not part of the approved team): ${proposal.displayName ?? proposal.modelId}.`
         : `${role} is blocked: the approved ${approvedName} ${loss.lossText}; nothing was substituted. No eligible alternative qualifies for ${role}; reapproval would not resolve it. ${remedy}`,
       { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null, reapprovalRequired: decision.reapprovalRequired, approvedModel: model,
-        blockedReason, substitutionRule: decision.rule, ...extra,
+        blockedReason, substitutionRule: decision.rule, ...extra, ...capRefusedExtra(),
         ...(proposal ? { policyGap: decision.gap, recommendation: { provider: proposal.adapterId, model: proposal, assignmentSource: 'recommendation', applied: false } } : {}) });
   };
   // 03B B1: an approved seat whose provider is not an authorized team provider never routes (a locked or explicitly assigned seat included: a user's own
@@ -1273,19 +1298,26 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
         const blockedReason = cause.code;
         const detail = modelEntitlement[model.adapterId]?.[model.modelId]?.reason ?? cause.detail ?? cause.reason;
         const approvedName = approvedModel.displayName ?? approvedModel.modelId;
-        const ranked = [...selected].sort((a, b) => score(b) - score(a)).map(row => row.model);
+        const ranked = [...selected].sort((a, b) => score(b) - score(a)).map(row => row.model).filter(candidate => isSeatModel(candidate) || withinPersistentCap(candidate));
         const decision = decideSubstitution({ candidates: ranked.map(candidate => ({ model: candidate, ...standingOf(candidate) })) });
         if (decision.rule === SUBSTITUTION_RULE.INSIDE_POLICY) {
           trace.policySubstitution = { rule: decision.rule, lossCode: blockedReason, lossDetail: detail, lossText: `is no longer admissible (${blockedReason}: ${detail})` };
           model = decision.alternative;
           assignmentSource = 'policy-substitution';
+        } else if (decision.rule === SUBSTITUTION_RULE.NO_ELIGIBLE) {
+          // Every admitted alternative was refused by the persistent cap (rule 9): nothing may take the seat, so no alternative is recommended (a recommendation
+          // would be a model that cannot hold it) and reapproval would not resolve it.
+          return blocked(role, strategyFingerprint,
+            `${role} is blocked: the approved ${approvedName} is no longer admissible (${blockedReason}: ${detail}); nothing was substituted. No admitted alternative may take the seat within the cap of two persistent seats per physical model; reapproval would not resolve it.`,
+            { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null, reapprovalRequired: false, approvedModel: model, blockedReason,
+              substitutionRule: decision.rule, ...capRefusedExtra() });
         } else {
           const recommended = decision.proposal ?? bestNow.model;
           return blocked(role, strategyFingerprint,
             `${role} keeps no substitute: the approved ${approvedName} is no longer admissible (${blockedReason}: ${detail}). Reapproval is required before another model can be used; nothing was substituted. `
             + `Recommended alternative (not applied, not part of the approved team): ${recommended.displayName ?? recommended.modelId}; it is outside the approved policy (${decision.gap ?? 'evidence_insufficient'}).`,
             { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null,
-              reapprovalRequired: true, approvedModel: model, blockedReason, substitutionRule: SUBSTITUTION_RULE.OUTSIDE_POLICY, policyGap: decision.gap ?? 'evidence_insufficient',
+              reapprovalRequired: true, approvedModel: model, blockedReason, substitutionRule: SUBSTITUTION_RULE.OUTSIDE_POLICY, policyGap: decision.gap ?? 'evidence_insufficient', ...capRefusedExtra(),
               recommendation: { provider: recommended.adapterId, model: recommended, assignmentSource: 'recommendation', applied: false } });
         }
       } else {

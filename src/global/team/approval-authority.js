@@ -157,7 +157,7 @@ export const MODEL_CAP_REASON = 'model_cap';
 const EVIDENCE_ABSENT_CODES = new Set(['no_public_evidence', 'capability_unmeasured', 'evidence_not_comparable', 'owned_evidence_competition', 'role_undefined']);
 
 /**
- * The qualification of one candidate from the scorer's verdict alone. No verdict, or a verdict that says the evidence does not cover the model,
+ * The qualification of one candidate from a verdict: the scorer's, or the validated owned evidence of the store (`source: 'owned_evidence'`, named as such). No verdict, or a verdict that says the evidence does not cover the model,
  * is `unknown` (never a guessed `qualified`, never `not_qualified`); a verdict with negative evidence is `not_qualified`.
  * @param {{qualified?: boolean, code?: string|null, detail?: string|null}|null} verdict
  * @returns {{state: string, code: string|null, detail: string|null, source: string}}
@@ -166,7 +166,7 @@ export function qualificationOf(verdict) {
   if (!verdict || typeof verdict !== 'object' || typeof verdict.qualified !== 'boolean') {
     return { state: QUALIFICATION.UNKNOWN, code: QUALIFICATION_UNKNOWN, detail: 'the scorer evidence does not cover this model', source: 'none' };
   }
-  if (verdict.qualified === true) return { state: QUALIFICATION.QUALIFIED, code: verdict.code ?? null, detail: null, source: 'scorer' };
+  if (verdict.qualified === true) return { state: QUALIFICATION.QUALIFIED, code: verdict.code ?? null, detail: null, source: verdict.source === 'owned_evidence' ? 'owned_evidence' : 'scorer' };
   if (EVIDENCE_ABSENT_CODES.has(verdict.code)) return { state: QUALIFICATION.UNKNOWN, code: verdict.code, detail: verdict.detail ?? null, source: 'scorer' };
   return { state: QUALIFICATION.NOT_QUALIFIED, code: verdict.code ?? null, detail: verdict.detail ?? null, source: 'scorer' };
 }

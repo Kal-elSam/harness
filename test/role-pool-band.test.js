@@ -192,7 +192,8 @@ test('high assessment raises demanding analysts, never a catalog-promoted Builde
 for (const role of buildRoles) {
   test(`B2 ${role} accepts a manual standard replacement without a pool or fallback`, () => {
     const [, middle, , top] = weakStandard;
-    const result = resolveProjectRoute({ role, models: weakStandard,
+    // A manual pick is judged like any candidate (03B rule 8): the picked model carries the evidence that qualifies it; the other rows stay as they were.
+    const result = resolveProjectRoute({ role, models: weakStandard.map(row => row === middle ? { ...row, ...EVIDENCE.measured } : row),
       strategy: { status: 'active', projectTeam: [{ role, model: top }] },
       eligibility: { codex: { ok: true } },
       manualPick: { adapterId: 'codex', model: middle.modelId } });

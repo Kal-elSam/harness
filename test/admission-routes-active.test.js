@@ -11,13 +11,14 @@ import { resolveProjectRoute } from '../src/global/team/project-router.js';
 import { createConversationService } from '../src/global/team/service.js';
 import { appendLaunchRecord, appendOutcomeRecord } from '../src/global/team/launch-ledger.js';
 import { EVIDENCE } from './helpers/synthetic-evidence.js';
+import { ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
 
 // Slice D1 (S101): the router's one new input, admissionActive, and every caller that supplies it. Split teams and the
 // independence of Reviewers are the two things that change when the contract is active; nothing else does.
 const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0', activation: { protocolVersions: ['kairo.launch-directive/v1'], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } };
 const PROVIDERS = ['codex', 'claude'];
 // The rows carry the benchmark values the real scorer needs to qualify them (03B: an approved seat is not a qualified model); the indices below keep their values.
-const model = (adapterId, modelId, price, score = 90) => ({ adapterId, modelId, displayName: modelId, accessMode: 'automatic', ...EVIDENCE.qualified, intelligenceIndex: 40, codingIndex: score, agenticIndex: score, priceInputPerMTok: price, priceOutputPerMTok: price, utility: 1 });
+const model = (adapterId, modelId, price, score = 90) => ({ adapterId, modelId, displayName: modelId, accessMode: 'automatic', ...EVIDENCE.measured, intelligenceIndex: 40, codingIndex: score, agenticIndex: score, priceInputPerMTok: price, priceOutputPerMTok: price, utility: 1 });
 const sol = model('codex', 'sol', 3), luna = model('codex', 'luna', 1);
 const sonnet = model('claude', 'sonnet', 3), haiku = model('claude', 'haiku', 1);
 const FLEET = [luna, sol, haiku, sonnet];
@@ -27,13 +28,13 @@ const deps = (extra = {}) => ({ teamProviders: PROVIDERS, readUsageSamples: asyn
 // `unmeasuredCodex`: the Codex rows keep no benchmark evidence for the scorer (it answers unknown) and the Codex seats are standard seats, an existing continuity
 // policy, so the scenario "no other candidate qualifies for the role" holds while the seat of the other role still routes.
 const STANDARD = { version: 'kairo.standard-team/v1', generatedAt: '2026-10-22T10:00:00Z' };
-const unmeasured = ({ gpqa, hle, ...row }) => row;
+const unmeasured = row => Object.fromEntries(Object.entries(row).filter(([key]) => !(key in EVIDENCE.measured)));
 async function world(t, { team, pools, contract = null, unmeasuredCodex = false }) {
   const f = await fixture(t);
   await mkdir(join(f.cwd, '.kairo'), { recursive: true });
   await writeFile(join(f.cwd, '.kairo', 'roles.json'), JSON.stringify({ roles: [{ id: 'Data Builder', description: 'Builds data pipelines', extends: 'Builder' }] }));
-  // A real strategy carries the capability requirement of every role of its team, the custom one included (03B: the scorer needs a role definition to qualify a seat).
-  const strategy = { ...f.strategy, projectTeam: team.map(([role, m]) => ({ role, model: m, assignmentSource: 'recommended', ...(unmeasuredCodex && m.adapterId === 'codex' ? { standard: STANDARD } : {}) })), roleCapabilities: Object.fromEntries(team.map(([role]) => [role, { required: ['reasoning'] }])) };
+  // A real strategy carries the capability requirement of every role of its team, the custom one included (03B: the scorer needs a role definition to qualify a seat): the role's own registry definition, a custom role takes its source role's.
+  const strategy = { ...f.strategy, projectTeam: team.map(([role, m]) => ({ role, model: m, assignmentSource: 'recommended', ...(unmeasuredCodex && m.adapterId === 'codex' ? { standard: STANDARD } : {}) })), roleCapabilities: Object.fromEntries(team.map(([role]) => [role, ROLE_REGISTRY[role === 'Data Builder' ? 'Builder' : role].capabilities])) };
   await writeProjectStrategy(f.home, f.cwd, strategy);
   await f.cache({ roles: Object.fromEntries(team.map(([role]) => [role, { pool: pools?.[role] ?? [team.find(([r]) => r === role)[1]] }])), models: unmeasuredCodex ? FLEET.map(m => m.adapterId === 'codex' ? unmeasured(m) : m) : FLEET,
     eligibility: { codex: { ok: true }, claude: { ok: true } }, providerCapacity: { codex: { quotaRemainingPercent: 60 }, claude: { quotaRemainingPercent: 60 } } });

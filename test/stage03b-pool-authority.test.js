@@ -225,3 +225,529 @@ test('P9: a STALE route may keep the historical identity of a seat but never aut
   assert.equal(open.model?.modelId, 'ext-one-cheap');
   assert.equal(open.blockedAssignment, null);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// 03B C3a (03B-L6): where qualifying evidence comes from. The team route (routing-input-cache) and the service route (routeProjectExecution) read the owned
+// evidence from the same persistent evidence file, for the same account key; the copy an approval stored on the seat qualifies nothing.
+import { createPersistentRoleAptitudeEvidenceStore, createRoleAptitudeEvidenceStore } from '../src/global/intelligence/role-aptitude-evidence.js';
+import { currentProbeForRole, isSeatCapabilityVerified } from '../src/global/intelligence/role-aptitude-selection.js';
+import { harnessHomePaths } from '../src/global/paths.js';
+import { confirmedIdentity } from './helpers/confirmed-identity.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
+import { writeFile, mkdir } from 'node:fs/promises';
+
+const E_PROBE = currentProbeForRole('Builder');
+const E_SEAT = { adapterId: 'codex', modelId: 'local-seat', displayName: 'local-seat', accessMode: 'automatic', utility: 1 };
+const attemptOf = (over = {}) => ({ adapterId: 'codex', modelId: E_SEAT.modelId, accountKey: 'default', role: E_PROBE.role, probeId: E_PROBE.probeId, probeVersion: E_PROBE.probeVersion,
+  validatorId: E_PROBE.validatorId, validatorVersion: E_PROBE.validatorVersion, verdict: 'pass', origin: 'operational', executionKind: 'real-bridge',
+  identity: confirmedIdentity({ adapterId: 'codex', modelId: E_SEAT.modelId, probe: E_PROBE }), ...over });
+async function seedFile(home, ...rows) {
+  const store = await createPersistentRoleAptitudeEvidenceStore({ homeDir: home });
+  for (const attempt of rows) store.recordAttempt(attempt);
+  await store.flush();
+}
+const summary = route => ({ decision: route.decision, provider: route.provider ?? null, model: route.model?.modelId ?? null, blockedReason: route.blockedReason ?? null, seatQualification: route.seatQualification ?? null });
+/** One home, one strategy, one cache: the team route and the service route read exactly the same inputs. */
+async function evidenceWorld(t, { row = E_SEAT, seat = {}, deps = {} } = {}) {
+  const f = await fixture(t);
+  const strategy = { ...f.strategy, projectTeam: [{ role: 'Builder', model: row, assignmentSource: 'recommended', ...seat }], roleCapabilities };
+  await writeProjectStrategy(f.home, f.cwd, strategy);
+  const providerCapacity = { codex: { quotaRemainingPercent: 50 } };
+  await f.cache({ roles: { Builder: { pool: [row] } }, models: [row], eligibility: { codex: { ok: true } }, providerCapacity, modelEntitlement: {} });
+  const team = (extra = {}) => readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: 'Builder' }, { teamProviders: ['codex'], readUsageSamples: async () => [], readManualPicks: async () => ({}), ...deps, ...extra });
+  const svc = createConversationService({ homeDir: f.home, resolveRoot: async () => f.cwd, readProjectStrategy: async () => strategy, listRunRecords: async () => [],
+    readUsageSamples: async () => [], readManualPicks: async () => ({}), now: () => Date.now(), teamProviders: ['codex'], ...deps });
+  svc.snapshot = async () => ({ modelIntelligence: { scoredAll: [row], eligibility: { codex: { ok: true } }, providerCapacity } });
+  const service = () => svc.routeProjectExecution('Builder', f.cwd);
+  const both = async () => ({ team: await team(), service: await service() });
+  return { f, strategy, team, service, both, svc, file: harnessHomePaths(f.home).roleAptitudeEvidencePath };
+}
+const QUALIFIED_BY_PROOF = { state: 'qualified', code: 'owned_evidence_pass', source: 'owned_evidence' };
+
+test('E1: parity: a pass with confirmed identity qualifies the seat on both routes, with the same state and code', async t => {
+  const w = await evidenceWorld(t);
+  await seedFile(w.f.home, attemptOf());
+  const { team, service } = await w.both();
+  assert.equal(team.decision, 'ROUTED', team.why);
+  assert.equal(service.decision, 'ROUTED', service.why);
+  for (const route of [team, service]) assert.deepEqual({ state: route.seatQualification.state, code: route.seatQualification.code, source: route.seatQualification.source }, QUALIFIED_BY_PROOF);
+  assert.deepEqual(summary(team), summary(service));
+});
+
+test('E2: absence: no evidence file leaves the seat unknown on both routes; the copy on the seat qualifies nothing and still clears the acknowledgement flag', async t => {
+  const copy = attemptOf();
+  const seat = { assignmentSource: 'override', overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Builder', adapterId: 'codex', modelId: E_SEAT.modelId } }, decisionEvidence: { ownedEvidence: copy } };
+  const w = await evidenceWorld(t, { seat });
+  assert.equal(isSeatCapabilityVerified(w.strategy.projectTeam[0], { ...E_SEAT, evidenceStatus: 'unscored' }, 'Builder', { store: createRoleAptitudeEvidenceStore(), evidence: copy }), true, 'the copy clears the acknowledgement flag');
+  const { team, service } = await w.both();
+  for (const route of [team, service]) {
+    assert.notEqual(route.decision, 'ROUTED', route.why);
+    assert.equal(route.blockedReason, 'qualification_unknown');
+    assert.equal(route.seatQualification.state, 'qualification_unknown');
+    assert.notEqual(route.seatQualification.source, 'owned_evidence');
+  }
+  assert.deepEqual(summary(team), summary(service));
+});
+
+test('E3: negative: a validated fail in the file with a copy that says pass is never qualified; negative scorer evidence with a store pass stays not_qualified', async t => {
+  const seat = { decisionEvidence: { ownedEvidence: attemptOf() } };
+  const w = await evidenceWorld(t, { seat });
+  await seedFile(w.f.home, attemptOf({ verdict: 'fail' }));
+  const failed = await w.both();
+  for (const route of [failed.team, failed.service]) { assert.notEqual(route.decision, 'ROUTED', route.why); assert.notEqual(route.seatQualification?.state, 'qualified'); }
+  assert.deepEqual(summary(failed.team), summary(failed.service));
+  const negative = { ...E_SEAT, ...EVIDENCE.negative };
+  const n = await evidenceWorld(t, { row: negative });
+  await seedFile(n.f.home, attemptOf());
+  const both = await n.both();
+  for (const route of [both.team, both.service]) { assert.equal(route.blockedReason, 'qualification_lost', route.why); assert.equal(route.seatQualification.state, 'qualification_lost'); }
+  assert.deepEqual(summary(both.team), summary(both.service));
+});
+
+test('E4: account: a row under another account key qualifies nothing under default; an injected account key reads only its own rows', async t => {
+  const w = await evidenceWorld(t);
+  await seedFile(w.f.home, attemptOf({ accountKey: 'other-account' }));
+  const underDefault = await w.both();
+  for (const route of [underDefault.team, underDefault.service]) assert.equal(route.blockedReason, 'qualification_unknown', route.why);
+  const keyed = await evidenceWorld(t, { deps: { ownedEvidenceAccountKey: 'other-account' } });
+  await seedFile(keyed.f.home, attemptOf({ accountKey: 'other-account' }));
+  const own = await keyed.both();
+  for (const route of [own.team, own.service]) assert.equal(route.decision, 'ROUTED', route.why);
+  const wrong = await evidenceWorld(t, { deps: { ownedEvidenceAccountKey: 'other-account' } });
+  await seedFile(wrong.f.home, attemptOf());
+  const foreign = await wrong.both();
+  for (const route of [foreign.team, foreign.service]) assert.equal(route.blockedReason, 'qualification_unknown', route.why);
+});
+
+test('E5: injection: an injected store is used as it is and the file is not consulted', async t => {
+  const passing = createRoleAptitudeEvidenceStore(); passing.recordAttempt(attemptOf());
+  const w = await evidenceWorld(t, { deps: { ownedEvidenceStore: passing } });
+  const injected = await w.both();
+  for (const route of [injected.team, injected.service]) assert.equal(route.decision, 'ROUTED', route.why);
+  const empty = await evidenceWorld(t, { deps: { ownedEvidenceStore: createRoleAptitudeEvidenceStore() } });
+  await seedFile(empty.f.home, attemptOf());
+  const ignored = await empty.both();
+  for (const route of [ignored.team, ignored.service]) assert.equal(route.blockedReason, 'qualification_unknown', 'the file holds a pass the injected store does not');
+});
+
+test('E6: freshness: one service instance routes, a fail is recorded and flushed by another store instance, and the next route of the same service sees it', async t => {
+  const w = await evidenceWorld(t);
+  await seedFile(w.f.home, attemptOf());
+  assert.equal((await w.service()).decision, 'ROUTED');
+  await seedFile(w.f.home, attemptOf({ verdict: 'fail' }));
+  const after = await w.service();
+  assert.notEqual(after.decision, 'ROUTED', after.why);
+  assert.equal(after.blockedReason, 'qualification_unknown');
+});
+
+test('E7: unreadable file: corrupt content leaves the seat unknown on both routes, no throw', async t => {
+  const w = await evidenceWorld(t);
+  await writeFile(w.file, '{not json');
+  const { team, service } = await w.both();
+  for (const route of [team, service]) assert.equal(route.blockedReason, 'qualification_unknown', route.why);
+  assert.deepEqual(summary(team), summary(service));
+});
+
+test('E9: store load failure: a read failure is told apart from absence on the service route, grants nothing, keeps the scorer verdicts and never throws', async t => {
+  const status = route => route.ownedEvidenceRead ?? null;
+  // Absence is the ordinary case: nothing is added to the answer.
+  const absent = await (await evidenceWorld(t)).service();
+  assert.equal(absent.blockedReason, 'qualification_unknown');
+  assert.equal(status(absent), null, 'an absent file adds no read-failure record');
+  // A failed read adds one, with the store's own code, and the seat stays unknown.
+  const corrupt = await evidenceWorld(t);
+  await writeFile(corrupt.file, '{not json');
+  const corruptRoute = await corrupt.service();
+  assert.deepEqual(status(corruptRoute), { ok: false, code: 'corrupt', detail: 'evidence file is not valid JSON', qualificationGranted: false });
+  assert.equal(corruptRoute.blockedReason, 'qualification_unknown');
+  assert.notEqual(corruptRoute.decision, 'ROUTED');
+  const schema = await evidenceWorld(t);
+  await writeFile(schema.file, JSON.stringify({ schemaVersion: 2, attempts: [] }));
+  assert.equal(status(await schema.service())?.code, 'schema_mismatch');
+  const unreadable = await evidenceWorld(t);
+  await mkdir(unreadable.file, { recursive: true });
+  const unreadableRoute = await unreadable.service();
+  assert.equal(status(unreadableRoute)?.code, 'unreadable');
+  assert.equal(status(unreadableRoute)?.qualificationGranted, false);
+  assert.equal(unreadableRoute.blockedReason, 'qualification_unknown');
+  // The distinction is observable: absent, corrupt and unreadable are three different answers.
+  assert.equal(new Set([status(absent)?.code ?? 'absent', status(corruptRoute).code, status(unreadableRoute).code]).size, 3);
+  // A store that cannot report its status (or reports a failure) is read as a failure; it still grants nothing and never throws.
+  const reports = await evidenceWorld(t, { deps: { ownedEvidenceStore: Object.assign(createRoleAptitudeEvidenceStore(), { readStatus: () => ({ ok: false, code: 'unreadable', detail: 'EACCES' }) }) } });
+  assert.deepEqual(status(await reports.service()), { ok: false, code: 'unreadable', detail: 'EACCES', qualificationGranted: false });
+  const throws = await evidenceWorld(t, { deps: { ownedEvidenceStore: Object.assign(createRoleAptitudeEvidenceStore(), { readStatus: () => { throw new Error('boom'); } }) } });
+  assert.equal(status(await throws.service())?.code, 'status_failed');
+  // Other valid verdicts survive a failed read: a seat the scorer qualifies still routes, says so, and carries the failure record next to it.
+  const scored = { ...E_SEAT, ...EVIDENCE.measured };
+  const kept = await evidenceWorld(t, { row: scored });
+  await writeFile(kept.file, '{not json');
+  const keptRoute = await kept.service();
+  assert.equal(keptRoute.decision, 'ROUTED', keptRoute.why);
+  assert.equal(status(keptRoute)?.code, 'corrupt');
+  // A store pass is never credited while the file cannot be read: the seat qualified only by the pass of an earlier, readable file loses it.
+  const lost = await evidenceWorld(t);
+  await seedFile(lost.f.home, attemptOf());
+  assert.equal((await lost.service()).decision, 'ROUTED');
+  await writeFile(lost.file, '{not json');
+  const lostRoute = await lost.service();
+  assert.notEqual(lostRoute.decision, 'ROUTED');
+  assert.equal(status(lostRoute)?.code, 'corrupt');
+  // A qualified seat of a readable file carries no record.
+  const fine = await evidenceWorld(t);
+  await seedFile(fine.f.home, attemptOf());
+  assert.equal(status(await fine.service()), null);
+});
+
+test('E8: never qualified: an acknowledgement alone, a synthetic origin, another role probe, another probe version', async t => {
+  const other = currentProbeForRole('Reviewer');
+  const cases = [
+    ['an acknowledgement alone', { seat: { assignmentSource: 'override', overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Builder', adapterId: 'codex', modelId: E_SEAT.modelId } } } }, null],
+    ['a synthetic origin', {}, attemptOf({ origin: 'synthetic', executionKind: 'synthetic' })],
+    ['another role probe', {}, attemptOf({ role: other.role, probeId: other.probeId, probeVersion: other.probeVersion, validatorId: other.validatorId, validatorVersion: other.validatorVersion })],
+    ['another probe version', {}, attemptOf({ probeVersion: `${E_PROBE.probeVersion}-other` })]
+  ];
+  for (const [label, options, row] of cases) {
+    const w = await evidenceWorld(t, options);
+    if (row) await seedFile(w.f.home, row);
+    const { team, service } = await w.both();
+    for (const route of [team, service]) assert.notEqual(route.seatQualification?.state, 'qualified', label);
+    for (const route of [team, service]) assert.notEqual(route.decision, 'ROUTED', `${label}: ${route.why}`);
+    assert.deepEqual(summary(team), summary(service), label);
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// 03B C3a: seatStanding, the continuity policies, the four rules for an unqualified seat, overrides and manual picks, and the cap of two persistent seats per
+// physical model. Through the router's public API and the shared authority; fixtures go through the real scorer (EVIDENCE rows).
+import { seatStanding, seatNeedsSubstitution, capStanding, CONTINUITY_POLICY, MODEL_CAP_REASON, SUBSTITUTION_RULE } from '../src/global/team/approval-authority.js';
+import { scorerVerdict } from './helpers/synthetic-evidence.js';
+
+// The evidence kind of a row replaces the benchmark values (an absent value is how a row says the scorer does not cover it).
+const qModel = (adapterId, modelId, utility = 1, kind = 'measured', extra = {}) => ({ candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: 'automatic', utility,
+  priceInputPerMTok: 1, priceOutputPerMTok: 1, ...EVIDENCE[kind], ...extra });
+const qSeat = (role, model, extra = {}) => ({ role, model, assignmentSource: 'recommended', ...extra });
+const qStrategy = (seats, extra = {}) => ({ status: 'active', profileFingerprint: 'fp', projectTeam: seats, ...extra });
+const qOpen = { claude: { ok: true }, codex: { ok: true } };
+const qRoute = (strategy, rows, over = {}) => resolveProjectRoute({ role: 'Builder', strategy, models: rows, pool: rows, ledger: [], now: NOW, eligibility: qOpen, providerCapacity: {},
+  teamProviders: AUTHORIZED, ...over });
+const SEAT = qModel('claude', 'claude-sonnet-1-4', 1);          // the approved Builder seat
+const ALT = qModel('claude', 'claude-opus-1-6', 3);             // a qualified alternative of the same provider
+const SEAT_NEG = qModel('claude', 'claude-sonnet-1-4', 1, 'negative');   // the scorer covers the seat and does not qualify it
+const SEAT_UNK = qModel('claude', 'claude-sonnet-1-4', 1, 'unknown');    // the scorer does not cover the seat
+const PEER_UNK = qModel('claude', 'claude-haiku-1-4', 2, 'unknown');     // an alternative with no evidence of its own
+const rejected = (route, modelId) => route.rejections?.find(entry => entry.model === modelId);
+const NOGRANT = { launch: false, write: false, delivery: false };
+
+test('Q1: seatStanding states each value of each state independently; nothing qualifies without the scorer or the store, and no field grants a launch, a write or a delivery', () => {
+  const verdicts = { qualified: scorerVerdict([SEAT], SEAT, 'Builder'), not_qualified: scorerVerdict([SEAT_NEG], SEAT_NEG, 'Builder'), unknown: scorerVerdict([SEAT_UNK], SEAT_UNK, 'Builder') };
+  assert.equal(verdicts.qualified.qualified, true);
+  assert.equal(verdicts.not_qualified.qualified, false);
+  const accesses = { available: {}, unavailable: { accessReason: 'quota_exhausted', accessDetail: 'x' }, unknown: { accessUnknown: true, accessReason: 'access_unknown' } };
+  for (const [qualification, verdict] of Object.entries(verdicts)) {
+    for (const [availability, access] of Object.entries(accesses)) {
+      for (const approvedSeat of [true, false]) {
+        const standing = seatStanding({ role: 'Builder', candidate: SEAT, teamProviders: AUTHORIZED, approvedProviders: ['claude'], approvedSeat, verdict, ...access });
+        const label = `${qualification}/${availability}/${approvedSeat ? 'approved' : 'candidate'}`;
+        assert.equal(standing.qualification.state, qualification, label);                 // not changed by the access or the approval
+        assert.equal(standing.availability.state, availability, label);                   // not changed by the qualification or the approval
+        assert.equal(standing.approval.approvedSeat, approvedSeat, label);                // not changed by the qualification or the access
+        assert.deepEqual(standing.grants, NOGRANT, label);
+        assert.equal(standing.eligibility.viaContinuity, null, `${label}: no policy, no continuity`);
+        const expectedReason = qualification === 'unknown' ? 'qualification_unknown' : qualification === 'not_qualified' ? 'qualification_lost'
+          : availability === 'available' ? null : standing.availability.code;
+        assert.equal(standing.eligibility.reason, expectedReason, label);
+        assert.equal(standing.eligibility.eligible, expectedReason === null, label);
+      }
+    }
+  }
+  // The provider facts are their own state too: an unauthorized provider is refused whatever the qualification says.
+  const outside = seatStanding({ role: 'Builder', candidate: qModel('ext-one', 'x'), teamProviders: AUTHORIZED, approvedProviders: ['claude'], approvedSeat: true, verdict: verdicts.qualified });
+  assert.equal(outside.qualification.state, 'qualified');
+  assert.equal(outside.approval.provider.authorized, false);
+  assert.equal(outside.eligibility.reason, PROVIDER_NOT_IN_TEAM);
+  // Never qualified without the scorer or a store pass: no verdict, a verdict without a boolean, an approved seat, a continuity policy and a recorded proof copy.
+  for (const verdict of [null, undefined, {}, { code: 'owned_evidence_pass' }, { qualified: 'yes' }]) {
+    for (const continuity of [null, ...Object.values(CONTINUITY_POLICY)]) {
+      const standing = seatStanding({ role: 'Builder', candidate: SEAT, teamProviders: AUTHORIZED, approvedSeat: true, verdict, continuity });
+      assert.equal(standing.qualification.state, 'unknown', `${JSON.stringify(verdict)}/${continuity}`);
+      assert.notEqual(standing.qualification.source, 'scorer');
+      assert.deepEqual(standing.grants, NOGRANT);
+    }
+  }
+  // A store pass is named as such; the scorer's pass is named as the scorer's.
+  assert.equal(seatStanding({ role: 'Builder', candidate: SEAT, teamProviders: AUTHORIZED, verdict: { qualified: true, code: 'owned_evidence_pass', source: 'owned_evidence' } }).qualification.source, 'owned_evidence');
+  assert.equal(seatStanding({ role: 'Builder', candidate: SEAT, teamProviders: AUTHORIZED, verdict: verdicts.qualified }).qualification.source, 'scorer');
+  assert.deepEqual(seatNeedsSubstitution(seatStanding({ role: 'Builder', candidate: SEAT, teamProviders: AUTHORIZED, approvedSeat: true, verdict: verdicts.unknown })), { required: true, code: 'qualification_unknown' });
+  assert.deepEqual(seatNeedsSubstitution(seatStanding({ role: 'Builder', candidate: SEAT, teamProviders: AUTHORIZED, approvedSeat: true, verdict: verdicts.qualified })), { required: false, code: null });
+});
+
+// A justified substitution carries the rule that allowed it, its cause, the seat it leaves and the model it takes (Q7). A routed answer states them on the
+// record (`substitution`); a blocked answer states them on the answer itself (rule, cause, blockedAssignment and the recommendation, when there is one).
+import { sanitizeRouteSubstitution } from '../src/global/team/route-substitution.js';
+function assertJustified(route, { rule, cause, from, to = null, reasonCode = cause }, label) {
+  if (route.decision === 'ROUTED') {
+    assert.equal(route.substitution?.rule, rule, `${label}: rule id`);
+    assert.equal(route.substitution?.reasonCode, reasonCode, `${label}: cause`);
+    assert.equal(route.substitution?.approvedModel?.modelId, from, `${label}: from`);
+    assert.equal(route.substitution?.selectedModel?.modelId, to, `${label}: to`);
+    assert.equal(route.model?.modelId, to, `${label}: the route takes it`);
+    assert.equal(sanitizeRouteSubstitution(route.substitution)?.rule, rule, `${label}: the sanitized record keeps the rule id`);
+  } else {
+    assert.equal(route.substitutionRule, rule, `${label}: rule id`);
+    assert.equal(route.blockedReason, cause, `${label}: cause`);
+    assert.equal(route.blockedAssignment?.model?.modelId, from, `${label}: from`);
+    assert.equal(route.recommendation?.model?.modelId ?? null, to, `${label}: to`);
+    assert.equal(route.model, null, `${label}: nothing is routed`);
+    if (to) assert.equal(route.recommendation.applied, false, `${label}: a recommendation is never applied`);
+  }
+}
+
+test('Q2: a seat under each continuity policy routes as on the base, says it is not qualified or unknown and names the policy; an acknowledgement turns nothing into qualified', () => {
+  const standard = seat => qStrategy([qSeat('Builder', seat, { standard: { version: 'v1' } })]);
+  const acknowledged = seat => qStrategy([qSeat('Builder', seat, { assignmentSource: 'override',
+    overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Builder', adapterId: seat.adapterId, modelId: seat.modelId }, evidenceStatus: 'unscored' } })]);
+  for (const [policy, strategyOf, source] of [[CONTINUITY_POLICY.STANDARD_SEAT, standard, 'recommended'], [CONTINUITY_POLICY.ACKNOWLEDGED_MANUAL, acknowledged, 'override']]) {
+    for (const [state, seat, rows] of [['not_qualified', SEAT_NEG, [SEAT_NEG, ALT]], ['unknown', SEAT_UNK, [SEAT_UNK]]]) {
+      const route = qRoute(strategyOf(seat), rows);
+      const label = `${policy}/${state}`;
+      assert.equal(route.decision, 'ROUTED', `${label}: ${route.why}`);
+      assert.equal(route.model.modelId, seat.modelId, `${label}: routes as on the base, no substitution`);
+      assert.equal(route.assignmentSource, source, label);
+      assert.equal(route.substitution, undefined, label);
+      assert.equal(route.seatQualification.state, state, label);
+      assert.notEqual(route.seatQualification.state, 'qualified', label);
+      assert.notEqual(route.seatQualification.source, 'owned_evidence', label);
+      assert.deepEqual(route.seatQualification.continuity, { policy, allowed: true, qualificationCredit: false }, label);
+    }
+  }
+  // The third policy is the official provisional tier: only the authority names it (the official route reads it in C3b); it gives no credit either, and a responsibility
+  // whose own requirements are not met is not served through it.
+  for (const verdict of [scorerVerdict([SEAT_NEG], SEAT_NEG, 'Builder'), scorerVerdict([SEAT_UNK], SEAT_UNK, 'Builder')]) {
+    const served = seatStanding({ role: 'Builder', candidate: SEAT, teamProviders: AUTHORIZED, approvedSeat: true, verdict, continuity: CONTINUITY_POLICY.OFFICIAL_PROVISIONAL });
+    assert.notEqual(served.qualification.state, 'qualified');
+    assert.deepEqual(served.continuity, { policy: 'official_provisional_tier', allowed: true, qualificationCredit: false });
+    assert.equal(served.eligibility.eligible, true);
+    assert.equal(served.eligibility.viaContinuity, 'official_provisional_tier');
+    assert.deepEqual(seatNeedsSubstitution(served), { required: false, code: null });
+    for (const policy of Object.values(CONTINUITY_POLICY)) {
+      const unmet = seatStanding({ role: 'Builder', candidate: SEAT, teamProviders: AUTHORIZED, approvedSeat: true, verdict, continuity: policy, requirementsMet: false });
+      assert.equal(unmet.continuity.allowed, false, `${policy}: the policy skips no mandatory requirement`);
+      assert.equal(unmet.eligibility.eligible, false, policy);
+      assert.equal(seatNeedsSubstitution(unmet).required, true, policy);
+    }
+  }
+  // An acknowledgement skips no other requirement: an acknowledged seat on an unauthorized provider is replaced, never routed.
+  const outside = qModel('ext-one', 'ext-one-m');
+  const route = qRoute(qStrategy([qSeat('Builder', outside, { assignmentSource: 'override', overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Builder', adapterId: 'ext-one', modelId: 'ext-one-m' } } })]),
+    [outside, ALT], { eligibility: { ...qOpen, 'ext-one': { ok: true } } });
+  assert.notEqual(route.provider, 'ext-one');
+  assert.equal(route.substitution?.reasonCode, PROVIDER_NOT_IN_TEAM);
+});
+
+test('Q3: an approved seat with unknown qualification and no policy: rule 1 substitutes inside the policy, rule 2 proposes a reapproval, rule 3 blocks the responsibility', () => {
+  const strategy = qStrategy([qSeat('Builder', SEAT_UNK)]);
+  // Rule 1: the scorer does not list the seat; a qualified alternative takes it, recorded.
+  const inside = qRoute(strategy, [ALT]);
+  assert.equal(inside.decision, 'ROUTED', inside.why);
+  assert.equal(inside.assignmentSource, 'policy-substitution');
+  assert.equal(inside.seatQualification.state, 'qualification_unknown');
+  assert.equal(rejected(inside, SEAT_UNK.modelId).reasonCode, 'qualification_unknown');
+  assertJustified(inside, { rule: SUBSTITUTION_RULE.INSIDE_POLICY, cause: 'policy_substitution', reasonCode: 'qualification_unknown', from: SEAT_UNK.modelId, to: ALT.modelId }, 'Q3 rule 1');
+  assert.equal(inside.reapprovalRequired, undefined);
+  // Rule 2: the only alternative has no evidence of its own, so it is outside the policy: a proposal, never applied.
+  const proposal = qRoute(strategy, [SEAT_UNK, PEER_UNK]);
+  assert.equal(proposal.decision, 'WAIT_FOR_PROJECT_TEAM', proposal.why);
+  assert.equal(proposal.reapprovalRequired, true);
+  assert.equal(proposal.policyGap, 'evidence_insufficient');
+  assertJustified(proposal, { rule: SUBSTITUTION_RULE.OUTSIDE_POLICY, cause: 'qualification_unknown', from: SEAT_UNK.modelId, to: PEER_UNK.modelId }, 'Q3 rule 2');
+  // Rule 3: nothing else can take the seat: the responsibility is blocked and names its cause; reapproval would not resolve it.
+  const blockedRoute = qRoute(strategy, [SEAT_UNK]);
+  assert.equal(blockedRoute.decision, 'WAIT_FOR_PROJECT_TEAM', blockedRoute.why);
+  assert.equal(blockedRoute.reapprovalRequired, false);
+  assert.equal(blockedRoute.recommendation, undefined);
+  assertJustified(blockedRoute, { rule: SUBSTITUTION_RULE.NO_ELIGIBLE, cause: 'qualification_unknown', from: SEAT_UNK.modelId }, 'Q3 rule 3');
+  // The approval qualifies nothing: the same three answers whether or not the approval recorded decision evidence.
+  const recorded = qStrategy([qSeat('Builder', SEAT_UNK, { decisionEvidence: { decisionType: 'quality', isProvisional: false, requiredFloor: 0.55, retention: 0.7, confidence: 'medium' } })]);
+  assert.equal(qRoute(recorded, [SEAT_UNK]).substitutionRule, SUBSTITUTION_RULE.NO_ELIGIBLE);
+  assert.equal(qRoute(recorded, [ALT]).substitution.rule, SUBSTITUTION_RULE.INSIDE_POLICY);
+});
+
+test('Q4: an approved seat covered by evidence that does not qualify it, with no recorded decision evidence: the four rules', () => {
+  const PEER_NEG = qModel('claude', 'claude-haiku-1-4', 2, 'negative');
+  const strategy = qStrategy([qSeat('Builder', SEAT_NEG)]);
+  assert.equal(strategy.projectTeam[0].decisionEvidence, undefined);
+  const inside = qRoute(strategy, [SEAT_NEG, ALT]);
+  assert.equal(inside.decision, 'ROUTED', inside.why);
+  assert.equal(inside.seatQualification.state, 'qualification_lost');
+  assert.equal(inside.seatQualification.qualifiedAtApproval, false);
+  assertJustified(inside, { rule: SUBSTITUTION_RULE.INSIDE_POLICY, cause: 'policy_substitution', reasonCode: 'qualification_lost', from: SEAT_NEG.modelId, to: ALT.modelId }, 'Q4 rule 1');
+  const proposal = qRoute(strategy, [SEAT_NEG, PEER_NEG]);
+  assert.equal(proposal.reapprovalRequired, true);
+  assertJustified(proposal, { rule: SUBSTITUTION_RULE.OUTSIDE_POLICY, cause: 'qualification_lost', from: SEAT_NEG.modelId, to: PEER_NEG.modelId }, 'Q4 rule 2');
+  const blockedRoute = qRoute(strategy, [SEAT_NEG]);
+  assert.equal(blockedRoute.reapprovalRequired, false);
+  assertJustified(blockedRoute, { rule: SUBSTITUTION_RULE.NO_ELIGIBLE, cause: 'qualification_lost', from: SEAT_NEG.modelId }, 'Q4 rule 3');
+  // Negative evidence is never read as unknown: the code is the loss of qualification.
+  for (const route of [inside, proposal, blockedRoute]) assert.equal(route.seatQualification.state, 'qualification_lost');
+});
+
+test('Q5: an override seat gets the answer an ordinary seat gets: unauthorized provider, billing-gated model, reviewer not independent, no capacity, not qualified without acknowledgement', () => {
+  const EXT = qModel('ext-one', 'ext-one-m'), FABLE = qModel('claude', 'claude-fable-5-1'), CDX = qModel('codex', 'codex-a', 2), CDX_C = qModel('codex', 'codex-c', 1);
+  const open = { ...qOpen, 'ext-one': { ok: true } };
+  const answer = route => ({ decision: route.decision, provider: route.provider ?? null, model: route.model?.modelId ?? null, blockedReason: route.blockedReason ?? null, rule: route.substitutionRule ?? null,
+    cause: route.substitution?.cause ?? null, reasonCode: route.substitution?.reasonCode ?? null, from: route.substitution?.approvedModel?.modelId ?? null,
+    refused: (route.rejections ?? []).map(entry => `${entry.model}:${entry.reasonCode ?? entry.reason}`).sort() });
+  const cases = [
+    ['unauthorized provider', 'Builder', EXT, [EXT, ALT], { eligibility: open }, 'provider_not_in_team'],
+    ['billing-gated model', 'Builder', FABLE, [FABLE, ALT], {}, 'billing_blocked'],
+    ['reviewer not independent', 'Reviewer', CDX_C, [SEAT, CDX, CDX_C, ALT], { role: 'Reviewer' }, 'independence_veto'],
+    ['no capacity', 'Builder', SEAT, [SEAT, CDX], { eligibility: { claude: { ok: false, reason: 'quota exhausted' }, codex: { ok: true } } }, 'provider_ineligible'],
+    ['not qualified without acknowledgement', 'Builder', SEAT_NEG, [SEAT_NEG, ALT], {}, 'qualification_lost']
+  ];
+  for (const [label, role, seat, rows, over, reasonCode] of cases) {
+    const team = extra => qStrategy([...(role === 'Reviewer' ? [qSeat('Builder', CDX)] : []), qSeat(role, seat, extra)]);
+    const ordinary = qRoute(team({}), rows, { role, ...over });
+    const override = qRoute(team({ assignmentSource: 'override' }), rows, { role, ...over });
+    assert.deepEqual(answer(override), answer(ordinary), label);
+    assert.notEqual(override.model?.modelId, seat.modelId, `${label}: the override seat is not routed`);
+    assert.equal(rejected(override, seat.modelId)?.reasonCode, reasonCode, label);
+  }
+});
+
+test('Q5: a manual pick gets the answer an ordinary candidate gets: unauthorized provider, billing-gated model, reviewer not independent, no capacity, not qualified; an unknown pick does not bypass qualification', () => {
+  const EXT = qModel('ext-one', 'ext-one-m'), FABLE = qModel('claude', 'claude-fable-5-1'), CDX = qModel('codex', 'codex-a', 2), CDX_C = qModel('codex', 'codex-c', 1);
+  const open = { ...qOpen, 'ext-one': { ok: true } };
+  const summaryOf = route => ({ decision: route.decision, provider: route.provider ?? null, model: route.model?.modelId ?? null, source: route.assignmentSource ?? null, blockedReason: route.blockedReason ?? null });
+  const pick = model => ({ adapterId: model.adapterId, model: model.modelId });
+  const builder = qStrategy([qSeat('Builder', SEAT)]);
+  const reviewer = qStrategy([qSeat('Builder', CDX), qSeat('Reviewer', ALT)]);
+  const unknownPick = qModel('codex', 'codex-u', 2, 'unknown'), negativePick = qModel('codex', 'codex-n', 2, 'negative');
+  const cases = [
+    ['unauthorized provider', builder, [SEAT, EXT], {}, EXT, { eligibility: open }, /manual pick ext-one\/ext-one-m/],
+    ['billing-gated model', builder, [SEAT, FABLE], {}, FABLE, {}, /manual pick claude\/claude-fable-5-1 is not routable now/],
+    ['reviewer not independent', reviewer, [SEAT, CDX, ALT, CDX_C], { role: 'Reviewer' }, CDX_C, {}, /dropped: Reviewer must stay independent/],
+    ['no capacity', builder, [SEAT, CDX], {}, CDX, { eligibility: { claude: { ok: true }, codex: { ok: false, reason: 'quota exhausted' } } }, /manual pick codex\/codex-a is not routable now/],
+    ['unknown qualification (known to the pool only)', builder, [SEAT], { pool: [SEAT, unknownPick] }, unknownPick, {}, /manual pick codex\/codex-u is not qualified for Builder .*a manual pick gives no qualification/],
+    ['negative evidence', builder, [SEAT, negativePick], {}, negativePick, {}, /manual pick codex\/codex-n is not qualified for Builder \(below_role_floor\).*a manual pick gives no qualification/]
+  ];
+  for (const [label, strategy, rows, over, model, extra, note] of cases) {
+    const without = qRoute(strategy, rows, { ...over, ...extra });
+    const withPick = qRoute(strategy, rows, { ...over, ...extra, manualPick: pick(model) });
+    assert.notEqual(withPick.assignmentSource, 'manual', label);
+    assert.notEqual(withPick.model?.modelId, model.modelId, `${label}: the pick is not routed`);
+    assert.match(withPick.manualNote ?? '', note, label);
+    assert.deepEqual(summaryOf(withPick), summaryOf(without), `${label}: the answer is the one the route gives without the pick`);
+  }
+  // A pick the scorer qualifies is routed as a pick (the requirement is a gate, not a ban).
+  const good = qRoute(builder, [SEAT, CDX], { manualPick: pick(CDX) });
+  assert.equal(good.assignmentSource, 'manual');
+  assert.equal(good.model.modelId, 'codex-a');
+});
+
+// The cap of two persistent seats per physical model (rule 9): every persistent substitution counts the seats that already exist, the Master's included.
+const HOUR = 3_600_000;
+const capOf = (...holders) => holders.map(([role, model]) => qSeat(role, model));
+const M = qModel('codex', 'gpt-m', 5), FREE = qModel('codex', 'gpt-f', 1);
+const LOST = qModel('claude', 'claude-sonnet-1-4', 1, 'negative');
+const capRoute = (seats, rows, over = {}) => qRoute(qStrategy([qSeat('Builder', LOST), ...capOf(...seats)]), [LOST, ...rows], over);
+const refusedBy = route => (route.substitutionRefused?.candidates ?? []).map(entry => `${entry.modelId}:${entry.reasonCode}`);
+
+test('Q6: a substitution that would give a model a third seat is refused with model_cap; a model with a free seat is taken', () => {
+  // The model already holds two seats before it.
+  const full = capRoute([['Explorer', M], ['Documenter', M]], [M]);
+  assert.equal(full.decision, 'WAIT_FOR_PROJECT_TEAM', full.why);
+  assert.deepEqual(refusedBy(full), ['gpt-m:model_cap']);
+  assert.equal(full.substitutionRefused.cause, MODEL_CAP_REASON);
+  assert.equal(rejected(full, 'gpt-m').reasonCode, MODEL_CAP_REASON);
+  assert.equal(full.reapprovalRequired, false, 'a refused cap is not a reapproval proposal');
+  assertJustified(full, { rule: SUBSTITUTION_RULE.NO_ELIGIBLE, cause: 'qualification_lost', from: LOST.modelId }, 'Q6 full');
+  // With a free model in the pool the free one is taken, recorded; the full one is still refused.
+  const free = capRoute([['Explorer', M], ['Documenter', M]], [M, FREE]);
+  assertJustified(free, { rule: SUBSTITUTION_RULE.INSIDE_POLICY, cause: 'policy_substitution', reasonCode: 'qualification_lost', from: LOST.modelId, to: 'gpt-f' }, 'Q6 free');
+  assert.equal(rejected(free, 'gpt-m').reasonCode, MODEL_CAP_REASON);
+  // A model that holds one seat takes the second.
+  const one = capRoute([['Explorer', M]], [M]);
+  assertJustified(one, { rule: SUBSTITUTION_RULE.INSIDE_POLICY, cause: 'policy_substitution', reasonCode: 'qualification_lost', from: LOST.modelId, to: 'gpt-m' }, 'Q6 one');
+  assert.equal(one.substitutionRefused, undefined);
+});
+
+test('Q6: an alias or another effort level of a model is the same physical model, also across adapters', () => {
+  const variants = [
+    ['effort level', [['Explorer', qModel('codex', 'gpt-m-high', 5)], ['Documenter', qModel('codex', 'gpt-m-fast', 5)]]],
+    ['alias through another adapter', [['Explorer', qModel('cursor', 'gpt-m', 5)], ['Documenter', qModel('cursor', 'gpt-m-high', 5)]]],
+    ['one seat under the exact id and one under an effort level', [['Explorer', M], ['Documenter', qModel('codex', 'gpt-m-xhigh', 5)]]]
+  ];
+  for (const [label, seats] of variants) {
+    const refused = capRoute(seats, [M]);
+    assert.equal(refused.decision, 'WAIT_FOR_PROJECT_TEAM', `${label}: ${refused.why}`);
+    assert.deepEqual(refusedBy(refused), ['gpt-m:model_cap'], label);
+    assert.equal(capRoute(seats, [M, FREE]).model?.modelId, 'gpt-f', label);
+  }
+  // Authority view of the same identity.
+  const standing = capStanding({ candidate: M, role: 'Builder', seats: [{ role: 'Explorer', model: qModel('codex', 'gpt-m-high', 5) }, { role: 'Documenter', model: qModel('cursor', 'gpt-m', 5) }], limit: 9 });
+  assert.deepEqual([standing.held, standing.limit, standing.within], [2, 2, false], 'the limit is never above the hard cap of two');
+});
+
+test('Q6: the Master seat counts like any other persistent seat', () => {
+  const withMaster = capRoute([['Explorer', M], ['Master', M]], [M]);
+  assert.equal(withMaster.decision, 'WAIT_FOR_PROJECT_TEAM', withMaster.why);
+  assert.deepEqual(refusedBy(withMaster), ['gpt-m:model_cap']);
+  const masterOnly = capRoute([['Master', M]], [M]);
+  assert.equal(masterOnly.model?.modelId, 'gpt-m', 'one Master seat leaves a free seat');
+  assert.equal(capRoute([['Explorer', M], ['Master', M]], [M, FREE]).model?.modelId, 'gpt-f');
+  // The seat being replaced is not counted against its own candidate: a Master seat that holds the model is judged for another role, not for itself.
+  assert.deepEqual(capStanding({ candidate: M, role: 'Master', seats: [{ role: 'Master', model: M }, { role: 'Explorer', model: M }] }), { limit: 2, identity: 'gpt-m', held: 1, within: true });
+});
+
+test('Q6: the generation succession and an unauthorized provider ask the cap too; a successor that holds two seats is refused', () => {
+  const HEALTHY = { codex: { quotaRemainingPercent: 90, quotaWindows: [{ kind: '5h', remainingPercent: 90, resetsAtIso: new Date(NOW + 2 * HOUR).toISOString() }, { kind: 'weekly', remainingPercent: 90, resetsAtIso: new Date(NOW + 100 * HOUR).toISOString() }] } };
+  const old = qModel('codex', 'fam-1', 1, 'measured', { lineageKey: 'fam', generation: 1, lifecycle: 'superseded', entitlement: 'not_applicable' });
+  const next = qModel('codex', 'fam-2', 2, 'measured', { lineageKey: 'fam', generation: 2, lifecycle: 'current', entitlement: 'not_applicable' });
+  const free = qModel('codex', 'fam-free', 1);
+  const world = (holders, rows) => qRoute(qStrategy([qSeat('Builder', old), ...capOf(...holders)]), rows, { teamProviders: ['codex'], eligibility: { codex: { ok: true } }, providerCapacity: HEALTHY });
+  const succession = world([], [old, next]);
+  assertJustified(succession, { rule: SUBSTITUTION_RULE.INSIDE_POLICY, cause: 'generation_succession', reasonCode: 'generation_superseded', from: 'fam-1', to: 'fam-2' }, 'succession, free successor');
+  const refused = world([['Explorer', next], ['Master', next]], [old, next]);
+  assert.equal(refused.decision, 'WAIT_FOR_PROJECT_TEAM', refused.why);
+  assert.equal(refused.blockedReason, 'generation_superseded');
+  assert.deepEqual(refusedBy(refused), ['fam-2:model_cap']);
+  assert.equal(refused.model, null);
+  const alias = world([['Explorer', qModel('codex', 'fam-2-high', 2)], ['Master', qModel('codex', 'fam-2-fast', 2)]], [old, next]);
+  assert.deepEqual(refusedBy(alias), ['fam-2:model_cap'], 'an effort level of the successor counts');
+  const other = world([['Explorer', next], ['Master', next]], [old, next, free]);
+  assertJustified(other, { rule: SUBSTITUTION_RULE.INSIDE_POLICY, cause: 'generation_succession', reasonCode: 'generation_superseded', from: 'fam-1', to: 'fam-free' }, 'succession, free model');
+  // The four rules for a provider that is not authorized.
+  const EXT = qModel('ext-one', 'ext-one-m');
+  const outside = (holders, rows) => qRoute(qStrategy([qSeat('Builder', EXT), ...capOf(...holders)]), [EXT, ...rows], { eligibility: { ...qOpen, 'ext-one': { ok: true } } });
+  const heldTwice = outside([['Explorer', ALT], ['Master', ALT]], [ALT]);
+  assert.equal(heldTwice.decision, 'WAIT_FOR_PROJECT_TEAM', heldTwice.why);
+  assert.deepEqual(refusedBy(heldTwice), ['claude-opus-1-6:model_cap']);
+  assertJustified(heldTwice, { rule: SUBSTITUTION_RULE.NO_ELIGIBLE, cause: PROVIDER_NOT_IN_TEAM, from: 'ext-one-m' }, 'unauthorized, held twice');
+  assertJustified(outside([['Explorer', ALT]], [ALT]), { rule: SUBSTITUTION_RULE.INSIDE_POLICY, cause: 'policy_substitution', reasonCode: PROVIDER_NOT_IN_TEAM, from: 'ext-one-m', to: 'claude-opus-1-6' }, 'unauthorized, held once');
+});
+
+test('Q6: the post-admission path (a lasting loss found when the task is admitted) asks the cap too', () => {
+  const approved = qModel('claude', 'claude-sonnet-1-5', 1), better = qModel('claude', 'claude-opus-1-6', 3), spare = qModel('claude', 'claude-haiku-1-5', 2);
+  const windows = remaining => [{ kind: '5h', remainingPercent: remaining, resetsAt: NOW + HOUR }, { kind: 'weekly', remainingPercent: 80, resetsAt: NOW + 5 * 86400000 }];
+  const denied = { claude: { 'claude-sonnet-1-5': { status: 'denied', reason: 'plan lacks this model' }, 'claude-opus-1-6': { status: 'allowed' }, 'claude-haiku-1-5': { status: 'allowed' } } };
+  const admission = (holders, rows) => resolveProjectRoute({ role: 'Builder', strategy: qStrategy([qSeat('Builder', approved), ...capOf(...holders)]), pool: rows, models: [approved, ...rows], ledger: [], now: NOW,
+    eligibility: qOpen, providerCapacity: { claude: { quotaRemainingPercent: 60, quotaWindows: windows(60) } }, teamProviders: AUTHORIZED, modelEntitlement: denied,
+    samples: [{ provider: 'claude', window: '5h', timestamp: NOW - 1000, remainingPercent: 60, resetsAt: NOW + HOUR }] });
+  const free = admission([], [better]);
+  assertJustified(free, { rule: SUBSTITUTION_RULE.INSIDE_POLICY, cause: 'policy_substitution', reasonCode: 'not_entitled', from: 'claude-sonnet-1-5', to: 'claude-opus-1-6' }, 'post-admission, free');
+  const full = admission([['Explorer', better], ['Master', better]], [better]);
+  assert.equal(full.decision, 'WAIT_FOR_PROJECT_TEAM', full.why);
+  assert.deepEqual(refusedBy(full), ['claude-opus-1-6:model_cap']);
+  assert.equal(full.recommendation, undefined, 'no recommendation of a model that cannot hold the seat');
+  assertJustified(full, { rule: SUBSTITUTION_RULE.NO_ELIGIBLE, cause: 'not_entitled', from: 'claude-sonnet-1-5' }, 'post-admission, full');
+  const other = admission([['Explorer', better], ['Master', better]], [better, spare]);
+  assertJustified(other, { rule: SUBSTITUTION_RULE.INSIDE_POLICY, cause: 'policy_substitution', reasonCode: 'not_entitled', from: 'claude-sonnet-1-5', to: 'claude-haiku-1-5' }, 'post-admission, free model');
+});
+
+test('Q7: every substitution carries its rule id, cause, from and to, and the rule ids are the four of the shared authority', () => {
+  assert.deepEqual([...Object.values(SUBSTITUTION_RULE)].sort(), ['policy_substitution', 'refresh_evidence', 'reapproval_proposal', 'responsibility_blocked'].sort());
+  // The routed substitutions of Q3, Q4 and Q6 are asserted through assertJustified; here the sanitized record keeps a known rule id and marks an unknown one as unrecognized.
+  const record = qRoute(qStrategy([qSeat('Builder', SEAT_NEG)]), [SEAT_NEG, ALT]).substitution;
+  assert.equal(sanitizeRouteSubstitution(record)?.rule, 'policy_substitution');
+  assert.equal(sanitizeRouteSubstitution({ ...record, rule: 'made_up_rule' })?.rule, 'unrecognized');
+});
