@@ -67,6 +67,7 @@ import {
   BLOCKED_ENTITLEMENTS, buildProjectStrategy, computeBootstrapAnalystCatalog, qualifiedRolePool, storedProjectDemand, assertCompatibleProjectTeam,
   isStrategyStale, computeProjectTeamEditCatalog, applyProjectTeamOverride, resetProjectTeamAssignment
 } from "./project-strategy.js";
+import { providerAuthority, splitByAuthorizedProvider } from "./approval-authority.js";
 
 import { buildAnalystPrompt, deriveRoleRequirements, parseProjectAnalysis, verifyDemandAssessment, stabilizeDemandAssessment } from "./project-analysis.js";
 import { buildSanitizedSnapshot } from "./sanitized-snapshot.js";
@@ -622,19 +623,32 @@ function teamRole(role, model, providers, intelligence) {
 }
 
 /**
+ * qualifiedRolePool over the authorized providers only (03B B1): the candidates of a provider outside `teamProviders` (default: the existing policy) are
+ * removed before qualification and before the price band, the way buildProjectStrategy filters, and reported as excluded rows with the authorization gate
+ * and reason. One helper for every pool site of this module (the routing input cache and the per-task distribution).
+ */
+export function authorizedRolePool(args, teamProviders = null) {
+  const { authorized, excluded } = splitByAuthorizedProvider(args.models, { teamProviders, role: args.role });
+  const built = qualifiedRolePool({ ...args, models: authorized });
+  return excluded.length ? { ...built, excluded } : built;
+}
+
+/**
  * The inputs the routing input cache is written from, for an approved team. One function for the snapshot that writes it and for tests that
  * need the same document. The cache holds scored models only; the identities of the unscored ones travel in `unscoredModels`, so a cached
  * route can join the evidence catalog the way the gates do (a saved team's model reference carries no evidence status).
  */
-export function routingCacheInputs({ strategy, teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCatalog, modelEntitlement, providerCapacity, scoredAll, unscoredModels = [], catalogAvailability = {}, now }) {
+export function routingCacheInputs({ strategy, teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCatalog, modelEntitlement, providerCapacity, scoredAll, unscoredModels = [], catalogAvailability = {}, teamProviders = null, now }) {
   const roles = Object.fromEntries((strategy.projectTeam ?? []).map(seat => {
-    const pool = qualifiedRolePool({ role: seat.role, models: teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCapabilities: strategy.roleCapabilities, roleCatalog, projectDemand: storedProjectDemand(strategy) }).all;
+    // 03B B1: the pool is computed over the authorized providers only (the resolved teamProviders, else the existing policy), before qualification and the price band.
+    const built = authorizedRolePool({ role: seat.role, models: teamSelectionPool, eligibility, registry, ownedEvidenceStore, accountKey, roleCapabilities: strategy.roleCapabilities, roleCatalog, projectDemand: storedProjectDemand(strategy) }, teamProviders);
+    const pool = built.all;
     // S6: a standard seat has no evidence-qualified pool by definition. Its own model, and only that one, stays qualified through the
     // cache, so a cached route and the launch decision can represent it; no other unscored model is admitted by this.
-    const own = isStandardSeat(seat) && seat.model?.adapterId && seat.model?.modelId
+    const own = isStandardSeat(seat) && seat.model?.adapterId && seat.model?.modelId && providerAuthority({ provider: seat.model.adapterId, teamProviders }).authorized
       && !pool.some(row => row.adapterId === seat.model.adapterId && row.modelId === seat.model.modelId)
       ? [{ adapterId: seat.model.adapterId, modelId: seat.model.modelId, displayName: seat.model.displayName ?? null, accessMode: seat.model.accessMode ?? 'automatic', utility: 0 }] : [];
-    return [seat.role, { pool: [...pool, ...own] }];
+    return [seat.role, { pool: [...pool, ...own], ...(built.excluded?.length ? { excluded: built.excluded } : {}) }];
   }));
   return { generatedAt: now, approvedAt: strategy.approvedAt, roles, eligibility, modelEntitlement, providerCapacity, models: scoredAll, registry,
     unscoredModels: unscoredModels.map(({ adapterId, modelId, candidateKey }) => ({ adapterId, modelId, ...(candidateKey ? { candidateKey } : {}) })),
@@ -1764,7 +1778,7 @@ export function createConversationService(deps = {}) {
         if (projectStrategyResult?.status === "active" && projectStrategyResult.approvedAt) {
           try {
             await (deps.writeRoutingInputCache ?? writeRoutingInputCache)(homeDir, projectRoot, routingCacheInputs({ strategy: projectStrategyResult, teamSelectionPool, eligibility, registry,
-              ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCatalog: loadProjectRoleCatalogImpl({ projectRoot }), modelEntitlement, providerCapacity, scoredAll, unscoredModels, catalogAvailability, now: now() }));
+              ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCatalog: loadProjectRoleCatalogImpl({ projectRoot }), modelEntitlement, providerCapacity, scoredAll, unscoredModels, catalogAvailability, teamProviders, now: now() }));
           } catch (error) {
             // A cache failure must not interrupt normal project use. Explicit
             // refresh reports it rather than claiming the cache was rebuilt.
@@ -3211,8 +3225,8 @@ export function createConversationService(deps = {}) {
       if (strategy?.status === "active" && Array.isArray(strategy.projectTeam)) {
         try {
           const roleCatalog = loadProjectRoleCatalogImpl({ projectRoot });
-          const banded = qualifiedRolePool({ role, models, eligibility, registry, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCapabilities: strategy.roleCapabilities,
-            roleCatalog, projectDemand: storedProjectDemand(strategy) });
+          const banded = authorizedRolePool({ role, models, eligibility, registry, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleCapabilities: strategy.roleCapabilities,
+            roleCatalog, projectDemand: storedProjectDemand(strategy) }, routeArgs.teamProviders);
           let { pool, note: bandNote } = banded;
           const records = await listRuns(homeDir);
           const launches = await readRoutingLaunchLedger(homeDir, projectRoot);

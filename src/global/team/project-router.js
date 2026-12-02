@@ -36,7 +36,7 @@ import { catalogRowBillingGate, BILLING_BLOCKED } from "../intelligence/billing-
 import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON, qualificationEvidence } from "../intelligence/eligibility-view.js";
 import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel, effectiveReviewRisks, checkReviewerAvailability, CROSS_PROVIDER_REVIEW_RISKS } from "./route-substitution.js";
-import { decideSubstitution, policyStanding, SUBSTITUTION_RULE, REFRESH_EVIDENCE } from "./approval-authority.js";
+import { decideSubstitution, policyStanding, providerAuthority, PROVIDER_NOT_IN_TEAM, SUBSTITUTION_RULE, REFRESH_EVIDENCE } from "./approval-authority.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
 import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY, BOOTSTRAP_EVIDENCE_STALE, BOOTSTRAP_EVIDENCE_STALE_REMEDY } from "./default-team-bootstrap.js";
 
@@ -577,8 +577,12 @@ function guardCriticalWrite(route, { role, strategy, eligibility = {}, modelEnti
       reapprovalRequired: false, blockedReason: 'no_independent_reviewer', remedy: NO_INDEPENDENT_REVIEWER_REMEDY, reviewAvailability });
 }
 
-function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false, modelCap = null, assignedRoles, aggregateQuota = true, reviewRisks = [], effectiveAuthors = null }, trace) {
+function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders: suppliedTeamProviders, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false, modelCap = null, assignedRoles, aggregateQuota = true, reviewRisks = [], effectiveAuthors = null }, trace) {
   const strategyFingerprint = strategy?.profileFingerprint ?? null;
+  // The authorized providers (the resolved teamProviders policy). Every caller that routes for a project supplies it; a caller that does not keeps the
+  // scorer's existing default (TEAM_PROVIDERS) and no authorization gate (03B-L2 D1: the gate applies to the policy the caller states).
+  const teamProviders = suppliedTeamProviders ?? TEAM_PROVIDERS;
+  const authorizationLimited = suppliedTeamProviders != null;
 
   if (!strategy) {
     return blocked(role, strategyFingerprint, "No project strategy exists yet — run /project to analyze and approve one.");
@@ -648,7 +652,14 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // Stage 02 S4, material change: a provider outside the approved team (`structure.teamProviders`, recorded at formation) is never brought in
   // automatically ("Incorporación de un nuevo proveedor": requires approval, D-OD1). A strategy without the record keeps today's providers.
   const approvedProviders = Array.isArray(strategy.structure?.teamProviders) && strategy.structure.teamProviders.length ? new Set(strategy.structure.teamProviders) : null;
-  const withinApproval = candidate => !approvedProviders || !candidate || isSeatModel(candidate) || approvedProviders.has(candidate.adapterId);
+  // 03B B1: the provider question has one answer (approval-authority.js providerAuthority): authorized (the resolved teamProviders, never "not limited": a
+  // strategy without `structure.teamProviders` is limited by the teamProviders argument) and approved (the strategy record). Every candidate path below
+  // asks it, the approved seat and a user's own choice included.
+  const authorizedProvider = candidate => !!candidate && (!authorizationLimited || providerAuthority({ provider: candidate.adapterId, teamProviders }).authorized);
+  const authorizationDetail = candidate => `${candidate?.adapterId} is not an authorized team provider (${[...teamProviders].join(', ')}); it is never used for ${role}.`;
+  // The standing of one candidate in the approved policy. A caller that stated no teamProviders has no authorization limit to apply (see above).
+  const standingOf = candidate => policyStanding({ approvedProviders, teamProviders: authorizationLimited ? teamProviders : [candidate.adapterId], provider: candidate.adapterId, ownEvidence: ownEvidence(candidate) });
+  const withinApproval = candidate => !approvedProviders || !candidate || isSeatModel(candidate) || providerAuthority({ provider: candidate.adapterId, teamProviders, approvedProviders }).approved;
   const materialDetail = candidate => `${candidate.adapterId} is not a provider of the approved team (${[...approvedProviders].join(', ')}); adding a provider is a material change that requires approval.`;
   // Stage 02 S4, review independence levels. The authors are the team's Builder seats (model level) and the providers that wrote for this task.
   // V6 stays where it applies; this gate adds what it does not cover: a model never reviews its own work (insufficient), and a review whose task
@@ -710,10 +721,11 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const generationKept = [...(generation.kept ?? new Map()).entries()].filter(([key]) => keptKeys.has(key)).map(([, entry]) => ({ provider: entry.adapterId, modelId: entry.modelId,
     status: entry.status, basis: entry.basis, successor: entry.successor, supersession: entry.supersession }));
   if (generationKept.length) trace.generationKept = generationKept;
-  const bandAllowed = candidate => bandAllowedBase(candidate) && !capped(candidate) && generationAllowed(candidate) && withinApproval(candidate) && !reviewRefusal(candidate);
+  const bandAllowed = candidate => bandAllowedBase(candidate) && authorizedProvider(candidate) && !capped(candidate) && generationAllowed(candidate) && withinApproval(candidate) && !reviewRefusal(candidate);
   trace.priceBandExclusions = [...new Map(catalog.filter(candidate => !bandAllowedBase(candidate))
     .map(candidate => [modelKey(candidate), { provider: candidate.adapterId, modelId: candidate.modelId }])).values()];
   const compatibilityReason = candidate => {
+    if (bandAllowedBase(candidate) && !authorizedProvider(candidate)) return authorizationDetail(candidate);
     if (bandAllowedBase(candidate) && reviewRefusal(candidate)) return reviewRefusal(candidate).reason;
     if (bandAllowedBase(candidate) && !withinApproval(candidate)) return materialDetail(candidate);
     if (bandAllowedBase(candidate) && capped(candidate)) return modelCapMessage(candidate, modelCap.holders(candidate), modelCap.limit);
@@ -847,6 +859,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   };
   // The legacy `reason` string is unchanged; `code` is the verifiable cause behind it (four different causes share 'unqualified').
   const rejectionCause = candidate => {
+    if (!authorizedProvider(candidate)) return { reason: 'provider not authorized', code: PROVIDER_NOT_IN_TEAM, detail: authorizationDetail(candidate) };
     const billing = catalogRowBillingGate(candidate);
     if (billing) return { reason: 'blocked by billing', code: BILLING_BLOCKED, detail: billing.message };
     const superseded = generationRecord(candidate);
@@ -954,7 +967,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     } else {
       // Stage 03A S25: the shared authority decides between a reapproval proposal (an eligible alternative outside the policy: no evidence of
       // its own) and a blocked responsibility (no eligible alternative: reapproval would not resolve it, so none is requested).
-      const decision = decideSubstitution({ candidates: eligibleNow.map(candidate => ({ model: candidate, ...policyStanding({ approvedProviders, provider: candidate.adapterId, ownEvidence: ownEvidence(candidate) }) })) });
+      const decision = decideSubstitution({ candidates: eligibleNow.map(candidate => ({ model: candidate, ...standingOf(candidate) })) });
       const recommended = decision.proposal;
       const approvedName = approvedModel.displayName ?? approvedModel.modelId;
       const waiting = [...trace.rejections.values()].filter(row => row.reasonCode !== 'generation_superseded')
@@ -984,36 +997,52 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     ? qualificationReasonsMap().get(`${model.adapterId}::${model.modelId}`) ?? null : null;
   const recordedQualified = !!entry.decisionEvidence && typeof entry.decisionEvidence === 'object' && entry.decisionEvidence.isProvisional !== true;
   if (seatVerdict && seatVerdict.qualified === false) trace.seatQualification = { state: 'not_qualified', code: seatVerdict.code, detail: seatVerdict.detail ?? null, qualifiedAtApproval: recordedQualified };
-  const seatReason = recordedQualified && !seatChosenByUser && !tierGrandfathered(model) ? seatVerdict : null;
-  if (seatReason && seatReason.qualified === false && seatReason.code !== 'outside_band') {
-    trace.seatQualification = { ...trace.seatQualification, state: 'qualification_lost' };
-    qualified.delete(modelKey(model));
-    recordRejection(model, 'unqualified', seatReason.detail ?? qualificationReason(model), 'qualification_lost');
+  // One replacement of a seat that cannot serve the role (a lost qualification, a provider that is not authorized): the four rules of the shared authority.
+  // `loss` states the cause; the answer is a recorded policy substitution (an eligible alternative inside the policy), a reapproval proposal or a blocked
+  // responsibility. Returns the blocked route, or null once the substitution is applied.
+  const replaceLostSeat = ({ loss, blockedReason, remedy, extra = {} }) => {
     const approvedName = approvedModel.displayName ?? approvedModel.modelId;
-    const loss = { lossCode: 'qualification_lost', lossDetail: `${seatReason.code}: ${seatReason.detail ?? 'not qualified'}`,
-      lossText: `no longer qualifies for ${role} (${seatReason.code}: ${seatReason.detail ?? 'not qualified'})` };
     const usable = candidate => candidate && !isSeatModel(candidate) && bandAllowed(candidate) && (!independent || independentAllowed(candidate)) && !rejection(candidate);
     const eligibleNow = [...new Map([...(pool ?? []), fallback, ...allRoutable()].filter(usable).map(candidate => [modelKey(candidate), candidate])).values()]
       .sort((a, b) => (Number.isFinite(b.utility) ? b.utility : 0) - (Number.isFinite(a.utility) ? a.utility : 0));
-    const decision = decideSubstitution({ candidates: eligibleNow.map(candidate => ({ model: candidate, ...policyStanding({ approvedProviders, provider: candidate.adapterId, ownEvidence: ownEvidence(candidate) }) })) });
+    const decision = decideSubstitution({ candidates: eligibleNow.map(candidate => ({ model: candidate, ...standingOf(candidate) })) });
     if (decision.rule === SUBSTITUTION_RULE.INSIDE_POLICY) {
       trace.policySubstitution = { rule: decision.rule, ...loss };
       model = decision.alternative;
       assignmentSource = 'policy-substitution';
       if (Array.isArray(pool)) pool = pool.filter(candidate => !isSeatModel(candidate));
       if (fallback && isSeatModel(fallback)) fallback = null;
-    } else {
-      const proposal = decision.proposal;
-      return blocked(role, strategyFingerprint,
-        proposal
-          ? `${role} keeps no substitute: the approved ${approvedName} ${loss.lossText}. The only eligible alternative is outside the approved policy (${decision.gap}): `
-            + `Reapproval is required before another model can be used; nothing was substituted. Recommended alternative (not applied, not part of the approved team): ${proposal.displayName ?? proposal.modelId}.`
-          : `${role} is blocked: the approved ${approvedName} ${loss.lossText}; nothing was substituted. No eligible alternative qualifies for ${role}; reapproval would not resolve it. `
-            + `Refresh the role evidence or approve a team whose ${role} seat qualifies.`,
-        { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null, reapprovalRequired: decision.reapprovalRequired, approvedModel: model,
-          blockedReason: 'qualification_lost', substitutionRule: decision.rule, qualificationLoss: { code: seatReason.code, detail: seatReason.detail ?? null },
-          ...(proposal ? { policyGap: decision.gap, recommendation: { provider: proposal.adapterId, model: proposal, assignmentSource: 'recommendation', applied: false } } : {}) });
+      return null;
     }
+    const proposal = decision.proposal;
+    return blocked(role, strategyFingerprint,
+      proposal
+        ? `${role} keeps no substitute: the approved ${approvedName} ${loss.lossText}. The only eligible alternative is outside the approved policy (${decision.gap}): `
+          + `Reapproval is required before another model can be used; nothing was substituted. Recommended alternative (not applied, not part of the approved team): ${proposal.displayName ?? proposal.modelId}.`
+        : `${role} is blocked: the approved ${approvedName} ${loss.lossText}; nothing was substituted. No eligible alternative qualifies for ${role}; reapproval would not resolve it. ${remedy}`,
+      { blockedAssignment: assignmentRef(model, assignmentSource), suggestedAlternative: null, reapprovalRequired: decision.reapprovalRequired, approvedModel: model,
+        blockedReason, substitutionRule: decision.rule, ...extra,
+        ...(proposal ? { policyGap: decision.gap, recommendation: { provider: proposal.adapterId, model: proposal, assignmentSource: 'recommendation', applied: false } } : {}) });
+  };
+  // 03B B1: an approved seat whose provider is not an authorized team provider never routes (a locked or explicitly assigned seat included: a user's own
+  // choice keeps its model preference, never the authorization). The same four rules decide; the cause is the existing reason code `provider_not_in_team`.
+  if (!manualModel && !seatSuperseded && isSeatModel(model) && !authorizedProvider(model)) {
+    const detail = authorizationDetail(model);
+    qualified.delete(modelKey(model));
+    const refused = replaceLostSeat({ loss: { lossCode: PROVIDER_NOT_IN_TEAM, lossDetail: detail, lossText: `is on a provider that is not authorized (${detail})` },
+      blockedReason: PROVIDER_NOT_IN_TEAM, remedy: `Authorize the provider or approve a team whose ${role} seat is on an authorized provider.` });
+    if (refused) return refused;
+  }
+  const seatReason = recordedQualified && !seatChosenByUser && !tierGrandfathered(model) ? seatVerdict : null;
+  if (seatReason && seatReason.qualified === false && seatReason.code !== 'outside_band') {
+    trace.seatQualification = { ...trace.seatQualification, state: 'qualification_lost' };
+    qualified.delete(modelKey(model));
+    recordRejection(model, 'unqualified', seatReason.detail ?? qualificationReason(model), 'qualification_lost');
+    const lossDetail = `${seatReason.code}: ${seatReason.detail ?? 'not qualified'}`;
+    const refused = replaceLostSeat({ loss: { lossCode: 'qualification_lost', lossDetail, lossText: `no longer qualifies for ${role} (${lossDetail})` },
+      blockedReason: 'qualification_lost', remedy: `Refresh the role evidence or approve a team whose ${role} seat qualifies.`,
+      extra: { qualificationLoss: { code: seatReason.code, detail: seatReason.detail ?? null } } });
+    if (refused) return refused;
   }
   // A requirement of independence applies (a Builder-provider veto or a task exclusion; a soft preference does not). When a qualified outside
   // candidate exists and is held back only by quota or a temporary entitlement limit, the review is unavailable now, which differs from absent.
@@ -1205,7 +1234,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
         const detail = modelEntitlement[model.adapterId]?.[model.modelId]?.reason ?? cause.detail ?? cause.reason;
         const approvedName = approvedModel.displayName ?? approvedModel.modelId;
         const ranked = [...selected].sort((a, b) => score(b) - score(a)).map(row => row.model);
-        const decision = decideSubstitution({ candidates: ranked.map(candidate => ({ model: candidate, ...policyStanding({ approvedProviders, provider: candidate.adapterId, ownEvidence: ownEvidence(candidate) }) })) });
+        const decision = decideSubstitution({ candidates: ranked.map(candidate => ({ model: candidate, ...standingOf(candidate) })) });
         if (decision.rule === SUBSTITUTION_RULE.INSIDE_POLICY) {
           trace.policySubstitution = { rule: decision.rule, lossCode: blockedReason, lossDetail: detail, lossText: `is no longer admissible (${blockedReason}: ${detail})` };
           model = decision.alternative;

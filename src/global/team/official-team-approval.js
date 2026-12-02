@@ -33,7 +33,7 @@ import { writeAtomicJson } from '../runtime/write-atomic-json.js';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { HARD_MODEL_ROLE_CAP } from '../intelligence/model-intelligence.js';
 import { allowedEfforts } from './effort-policy.js';
-import { policyStanding, SUBSTITUTION_RULE, eligibilityPolicyOf } from './approval-authority.js';
+import { policyStanding, providerAuthority, SUBSTITUTION_RULE, eligibilityPolicyOf } from './approval-authority.js';
 
 export const OFFICIAL_TEAM_APPROVAL_SCHEMA = 'kairo.official-team-approval/v1';
 /** The composition policy the approval covers. Bump it only for a material change of the composition rules (D-OD1: needs re-approval). */
@@ -263,11 +263,15 @@ export function evaluateOfficialApproval(stored, preset) {
     }
   }
   const providers = new Set(approved.providers ?? []);
+  const teamProviders = Array.isArray(preset?.teamProviders) ? preset.teamProviders : null;
   const policySubstitutions = [];
   for (const seat of (preset?.seats ?? []).filter((row) => row.available)) {
     const physicalKey = physicalKeyOf(seat.provider, seat.modelId);
-    if (!providers.has(seat.provider)) {
-      events.push({ event: 'new_provider', role: seat.role, provider: seat.provider, physicalKey, detail: `${seat.provider} is not an approved provider` });
+    // The provider question has one answer (approval-authority.js providerAuthority): authorized (the team providers) and approved (this record).
+    const provider = providerAuthority({ provider: seat.provider, teamProviders, approvedProviders: providers });
+    if (!provider.inside) {
+      events.push({ event: 'new_provider', role: seat.role, provider: seat.provider, physicalKey,
+        detail: `${seat.provider} is not ${provider.authorized ? 'an approved provider' : 'an authorized team provider'}` });
       continue;
     }
     if (!(approved.alternatives?.[seat.role] ?? []).includes(physicalKey)) {
@@ -277,7 +281,7 @@ export function evaluateOfficialApproval(stored, preset) {
       // reapproval (rule 2), with the gap named.
       const effort = seat.configuration?.effort ?? null;
       const levels = effortsFor(preset, seat.provider, seat.modelId);
-      const standing = policyStanding({ approvedProviders: approved.providers ?? [], provider: seat.provider, ownEvidence: seat.tier === 'recommended' });
+      const standing = policyStanding({ approvedProviders: approved.providers ?? [], teamProviders, provider: seat.provider, ownEvidence: seat.tier === 'recommended' });
       const gap = standing.inside && effort && !levels.includes(effort) ? 'effort_outside_declared_levels' : standing.gap;
       if (!gap) {
         policySubstitutions.push({ role: seat.role, physicalKey, rule: SUBSTITUTION_RULE.INSIDE_POLICY,

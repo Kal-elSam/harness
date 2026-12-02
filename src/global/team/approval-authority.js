@@ -15,6 +15,7 @@
 //                          because no concrete change would resolve it;
 //   refresh_evidence      access is unknown: refresh the evidence through the existing mechanisms with bounded retries.
 // Pure: no I/O, no clock, no model names.
+import { TEAM_PROVIDERS } from '../intelligence/role-demand.js';
 
 export const APPROVAL_AUTHORITY_SCHEMA = 'kairo.approval-authority/v1';
 
@@ -53,17 +54,60 @@ export function eligibilityPolicyOf({ providers = [], roles = [], compositionPol
   };
 }
 
+/** The gate and reason of a candidate removed because its provider is not an authorized team provider (the existing excluded-row shape; the reason is the
+ * diagnostics' existing code `provider_not_in_team`). */
+export const PROVIDER_AUTHORIZATION_GATE = 'provider_authorization';
+export const PROVIDER_NOT_IN_TEAM = 'provider_not_in_team';
+
+const providerSet = (value) => (value instanceof Set ? value : Array.isArray(value) ? new Set(value) : null);
+
+/**
+ * The one answer to the provider question, for the pool builders, the project router and the official approval. Two separate facts:
+ * authorized (the resolved teamProviders policy: the providers Kairo may use at all) and approved (the approval or strategy record: the providers
+ * this approval covers). Never one for the other. A recorded list is a limit even when empty; without a record (null) the approval dimension does not limit (`approvalRecorded: false`);
+ * the authorization always does, and without a teamProviders argument it is the existing policy (TEAM_PROVIDERS), never "not limited".
+ * @param {{provider?: string|null, teamProviders?: Set<string>|string[]|null, approvedProviders?: Set<string>|string[]|null}} input
+ * @returns {{provider: string|null, authorized: boolean, approved: boolean, approvalRecorded: boolean, inside: boolean}}
+ */
+export function providerAuthority({ provider = null, teamProviders = null, approvedProviders = null } = {}) {
+  const team = providerSet(teamProviders) ?? new Set(TEAM_PROVIDERS);
+  const recorded = providerSet(approvedProviders);
+  const approvalRecorded = recorded !== null;
+  const authorized = !!provider && team.has(provider);
+  const approved = !approvalRecorded || (!!provider && recorded.has(provider));
+  return { provider: provider ?? null, authorized, approved, approvalRecorded, inside: authorized && approved };
+}
+
+/**
+ * Splits a candidate list by authorized provider. The removed candidates come back as excluded rows (gate, passed false, reason, detail), one per
+ * identity, so a pool that dropped them says so instead of silently shrinking.
+ * @returns {{authorized: object[], excluded: object[]}}
+ */
+export function splitByAuthorizedProvider(models, { teamProviders = null, role = null } = {}) {
+  const authorized = [];
+  const excluded = new Map();
+  for (const model of Array.isArray(models) ? models : []) {
+    if (providerAuthority({ provider: model?.adapterId, teamProviders }).authorized) { authorized.push(model); continue; }
+    const key = `${model?.adapterId}::${model?.modelId}`;
+    if (!excluded.has(key)) excluded.set(key, { candidateKey: key, adapterId: model?.adapterId ?? null, modelId: model?.modelId ?? null,
+      ...(role ? { role } : {}), gate: PROVIDER_AUTHORIZATION_GATE, passed: false, reason: PROVIDER_NOT_IN_TEAM,
+      detail: `${model?.adapterId ?? 'unknown'} is not an authorized team provider (${[...(providerSet(teamProviders) ?? new Set(TEAM_PROVIDERS))].join(', ')})` });
+  }
+  return { authorized, excluded: [...excluded.values()] };
+}
+
 /**
  * Whether one candidate is inside the approved policy.
- * @param {{approvedProviders?: Set<string>|string[]|null, provider?: string|null, ownEvidence?: boolean}} input
- *   approvedProviders: the providers the approval authorizes (null: the approval records none, so the provider dimension is not limited).
+ * @param {{approvedProviders?: Set<string>|string[]|null, teamProviders?: Set<string>|string[]|null, provider?: string|null, ownEvidence?: boolean}} input
+ *   approvedProviders: the providers the approval authorizes (null: the approval records none, so the approval dimension is not limited).
+ *   teamProviders: the authorized providers (providerAuthority); a provider outside them is never inside the policy. Absent: the existing policy.
  *   ownEvidence: the candidate qualifies for the role with evidence of its own, established by the caller's scorer.
  * @returns {{inside: boolean, gap: string|null}}
  */
-export function policyStanding({ approvedProviders = null, provider = null, ownEvidence = false } = {}) {
+export function policyStanding({ approvedProviders = null, teamProviders = null, provider = null, ownEvidence = false } = {}) {
   if (!provider) return { inside: false, gap: POLICY_GAP.NO_CANDIDATE };
-  const providers = approvedProviders instanceof Set ? approvedProviders : Array.isArray(approvedProviders) ? new Set(approvedProviders) : null;
-  if (providers && providers.size && !providers.has(provider)) return { inside: false, gap: POLICY_GAP.NEW_PROVIDER };
+  const standing = providerAuthority({ provider, teamProviders, approvedProviders });
+  if (!standing.inside) return { inside: false, gap: POLICY_GAP.NEW_PROVIDER };
   if (ownEvidence !== true) return { inside: false, gap: POLICY_GAP.EVIDENCE_INSUFFICIENT };
   return { inside: true, gap: null };
 }
