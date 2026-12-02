@@ -3150,7 +3150,7 @@ export function createConversationService(deps = {}) {
       if (selection && selection.team !== TEAM_SELECTION.PROJECT) {
         if (!selection.team) return officialTeamRoute({ role, selection });
         const official = await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now, activeHost: context.activeHost ?? null }, { officialTeam: deps.officialTeam });
-        return officialTeamRoute({ role, selection, approval: official.approval, seat: officialSeatOf(official.preset, role) });
+        return officialTeamRoute({ role, selection, approval: official.approval, seat: officialSeatOf(official.preset, role), ...(Array.isArray(official.preset?.teamProviders) ? { teamProviders: official.preset.teamProviders } : {}) });
       }
       const strategy = await readProjectStrategyImpl(homeDir, projectRoot);
       // 03B C3a: the owned evidence of this route is read once per call, from the one persistent evidence store (the same loader the cached team route calls), for the

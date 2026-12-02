@@ -78,10 +78,20 @@ const OFFICIAL_TEAM_BLOCK_REASON = Object.freeze({
  * The selected official seat may route only with valid approval, a linked task and active project admission.
  * All blocked answers keep provider, model and agentName null; no project seat stands in.
  */
-export function officialTeamRoute({ role, selection, approval = null, seat = null, linked = false, admissionActive = false, provider, excludedProviders = [], host }) {
+export function officialTeamRoute({ role, selection, approval = null, seat = null, linked = false, admissionActive = false, provider, excludedProviders = [], host, teamProviders = null }) {
   const state = approval?.state ?? "none";
+  // 03B C3b: the standing of the selected seat comes from the shared authority (approval-authority.js), the one the project router and the official approval read.
+  // The qualification is what the composition recorded for the seat (tier `recommended`: the shared selector qualified it for the role, as evaluateOfficialApproval
+  // reads it); a seat of any other tier is unknown and routes only under the official provisional tier, which names itself and gives no credit. The approval, the
+  // selection and the seat's availability qualify nothing, and no grant is made. `teamProviders` (optional; absent: the existing provider policy) limits the provider.
+  const seatRef = seat?.available && seat?.provider && seat?.modelId ? { adapterId: seat.provider, modelId: seat.modelId } : null;
+  const standing = seatRef ? seatStanding({ role, candidate: seatRef, teamProviders, approvedSeat: true,
+    verdict: seat.tier === "recommended" ? { qualified: true, code: "official_composition_recommended" } : null,
+    continuity: seat.tier === "recommended" ? null : CONTINUITY_POLICY.OFFICIAL_PROVISIONAL, requirementsMet: true }) : null;
+  const standingReason = standing && !standing.eligibility.eligible ? standing.eligibility.reason : null;
   const authorized = selection?.team === "default" && !selection?.unreadable && state === "valid" && linked && admissionActive;
   const seatReason = !seat?.available || !seat?.provider || !seat?.modelId ? (seat?.reasonCode ?? "no_seat")
+    : standingReason ? standingReason
     : !seat.nativeAgent?.agent ? "no_native_agent"
       : provider && provider !== seat.provider ? "official_team_provider_mismatch"
         : host && !hostAllowsProvider(host, seat.provider) ? "host_provider_unavailable"
@@ -94,6 +104,7 @@ export function officialTeamRoute({ role, selection, approval = null, seat = nul
           : state === "valid" ? (authorized ? seatReason : "official_team_execution_not_authorized") : "official_team_approval_unverifiable";
   const staleEvents = Array.isArray(approval?.staleEvents) ? approval.staleEvents : [];
   const why = (launchable ? "The approved official seat is routed for a linked task under active project admission; release grants remain separate."
+    : reasonCode === PROVIDER_NOT_IN_TEAM ? `The official seat is on ${seat.provider}, which is not an authorized team provider (${[...authorizedProviderSet(teamProviders)].join(", ")}); nothing is launched and no other team stands in.`
     : OFFICIAL_TEAM_BLOCK_REASON[reasonCode] ?? `The official seat cannot launch (${reasonCode}); no other team stands in.`) + (reasonCode === "official_team_approval_stale" && staleEvents.length
     ? ` Events: ${[...new Set(staleEvents.map((event) => event.event))].join(", ")}.` : "");
   return {
@@ -106,7 +117,10 @@ export function officialTeamRoute({ role, selection, approval = null, seat = nul
     officialTeam: selection?.team ? {
       approval: approval ? { state, version: approval.version ?? null, approvalFingerprint: approval.approvalFingerprint ?? null,
         compositionFingerprint: approval.compositionFingerprint ?? null, staleEvents, ...(approval.reason ? { reason: approval.reason } : {}) } : { state },
-      seat, launchable, execution: { authorized: launchable, reasonCode: launchable ? null : authorized ? reasonCode : "official_team_execution_not_authorized" }
+      seat, launchable, execution: { authorized: launchable, reasonCode: launchable ? null : authorized ? reasonCode : "official_team_execution_not_authorized" },
+      // Additive: the four separate states of the seat (never one derived from another) and the grants, all false.
+      ...(standing ? { standing: { provider: standing.approval.provider, qualification: { state: standing.qualification.state, code: standing.qualification.code, source: standing.qualification.source },
+        availability: standing.availability.state, eligibility: standing.eligibility, continuity: standing.continuity, grants: standing.grants } } : {})
     } : null
   };
 }

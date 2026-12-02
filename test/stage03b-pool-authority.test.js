@@ -751,3 +751,136 @@ test('Q7: every substitution carries its rule id, cause, from and to, and the ru
   assert.equal(sanitizeRouteSubstitution(record)?.rule, 'policy_substitution');
   assert.equal(sanitizeRouteSubstitution({ ...record, rule: 'made_up_rule' })?.rule, 'unrecognized');
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// 03B C3b: the official team route asks the shared authority for the seat's standing. It fabricates no qualification, stands in no other team, and the
+// approval grants stay false.
+import { officialTeamRoute } from '../src/global/team/project-router.js';
+import { approved as approvedWorld, evidence as approvalEvidence, NOW as APPROVAL_NOW, serviceFor, world as approvalWorld } from './helpers/official-approval-fixture.js';
+import { evaluateOfficialApproval, readOfficialTeamApproval, readOfficialTeamState, officialSeatOf } from '../src/global/team/official-team-approval.js';
+
+const O_SELECTION = { team: 'default', scope: 'project' };
+const O_SEAT = { role: 'Builder', available: true, tier: 'provisional', provider: 'codex', modelId: 'gpt-official', physicalKey: 'codex::gpt-official',
+  configurationKey: 'codex::gpt-official::medium', effort: 'medium', nativeAgent: { agent: 'team-builder' } };
+const O_VALID = { state: 'valid', approvalFingerprint: 'approved-fixture' };
+const officialRoute = (seat, over = {}) => officialTeamRoute({ role: 'Builder', selection: O_SELECTION, approval: O_VALID, seat, linked: true, admissionActive: true, ...over });
+const noGrants = value => assert.deepEqual(value, { launch: false, write: false, delivery: false });
+
+test('C3b: the official route reads the seat standing from the shared authority: a recommended seat is qualified, a provisional seat is unknown under the official provisional tier and gets no credit', () => {
+  const recommended = officialRoute({ ...O_SEAT, tier: 'recommended' });
+  assert.equal(recommended.decision, 'ROUTED');
+  assert.equal(recommended.provisional, false);
+  const standing = recommended.officialTeam.standing;
+  assert.deepEqual([standing.qualification.state, standing.eligibility.eligible, standing.eligibility.viaContinuity, standing.continuity], ['qualified', true, null, null]);
+  assert.equal(standing.provider.authorized, true);
+  noGrants(standing.grants);
+  const provisional = officialRoute(O_SEAT);
+  assert.equal(provisional.decision, 'ROUTED', 'a provisional official seat routes as it did');
+  assert.equal(provisional.provisional, true);
+  const unknown = provisional.officialTeam.standing;
+  assert.deepEqual([unknown.qualification.state, unknown.qualification.code], ['unknown', 'qualification_unknown']);
+  assert.deepEqual(unknown.continuity, { policy: 'official_provisional_tier', allowed: true, qualificationCredit: false });
+  assert.equal(unknown.eligibility.viaContinuity, 'official_provisional_tier');
+  noGrants(unknown.grants);
+  // Nothing grants a qualification: not the approval, the selection, a linked task or the admission; a seat of no tier is unknown too.
+  for (const seat of [{ ...O_SEAT, tier: null }, { ...O_SEAT, tier: 'standard' }, { ...O_SEAT, tier: undefined }]) {
+    const answer = officialRoute(seat);
+    assert.notEqual(answer.officialTeam.standing.qualification.state, 'qualified', String(seat.tier));
+    assert.equal(answer.officialTeam.standing.qualification.source, 'none', String(seat.tier));
+  }
+});
+
+test('C3b: the blocked answer names the cause and no other team stands in; a provider outside the authorized ones never launches', () => {
+  const outside = { ...O_SEAT, tier: 'recommended', provider: 'opencode-go', modelId: 'go-official', physicalKey: 'opencode-go::go-official' };
+  for (const teamProviders of [undefined, ['claude', 'codex']]) {
+    const answer = officialRoute(outside, teamProviders ? { teamProviders } : {});
+    assert.equal(answer.decision, 'OFFICIAL_TEAM_BLOCKED');
+    assert.equal(answer.reasonCode, PROVIDER_NOT_IN_TEAM);
+    assert.deepEqual([answer.provider, answer.model, answer.agentName], [null, null, null]);
+    assert.equal(answer.blockedAssignment, null);
+    assert.equal(answer.suggestedAlternative, null);
+    assert.match(answer.why, /opencode-go, which is not an authorized team provider \(claude, codex\).*no other team stands in/);
+    assert.equal(answer.officialTeam.launchable, false);
+    assert.equal(answer.officialTeam.standing.provider.authorized, false);
+    assert.equal(answer.officialTeam.standing.eligibility.reason, PROVIDER_NOT_IN_TEAM);
+    assert.equal(answer.officialTeam.standing.qualification.state, 'qualified', 'the qualification is its own state: it does not authorize the provider');
+    noGrants(answer.officialTeam.standing.grants);
+  }
+  // The same seat launches when the provider is authorized (the limit is the provider policy, not the seat), and the other causes keep their own codes.
+  assert.equal(officialRoute(outside, { teamProviders: ['claude', 'codex', 'opencode-go'] }).decision, 'ROUTED');
+  assert.equal(officialRoute(O_SEAT, { approval: { state: 'stale', staleEvents: [] } }).reasonCode, 'official_team_approval_stale');
+  assert.equal(officialRoute(O_SEAT, { linked: false }).reasonCode, 'official_team_execution_not_authorized');
+  assert.equal(officialRoute({ ...O_SEAT, nativeAgent: null }).reasonCode, 'no_native_agent');
+  assert.equal(officialRoute({ ...O_SEAT, available: false, reasonCode: 'seat_unavailable' }).reasonCode, 'seat_unavailable');
+  assert.equal(officialRoute({ ...O_SEAT, available: false, reasonCode: 'seat_unavailable' }).officialTeam.standing, undefined, 'an unavailable seat has no standing to read');
+  assert.equal(officialRoute(O_SEAT, { provider: 'claude' }).reasonCode, 'official_team_provider_mismatch');
+});
+
+test('Q8: seatStanding agrees with the router and with evaluateOfficialApproval on the official fixture; the grants stay false', async t => {
+  const { home } = await approvedWorld(t);
+  const stored = await readOfficialTeamApproval(home);
+  const { preset } = await readOfficialTeamState({ homeDir: home, env: {}, now: APPROVAL_NOW }, { officialTeam: { getService: async () => serviceFor(home, approvalWorld().claude), env: {}, userHome: home, evidence: approvalEvidence(approvalWorld()) } });
+  const newcomer = 'claude-opus-9-0';
+  const moved = (tier, provider = 'claude') => ({ ...preset, candidates: [...preset.candidates, { provider, modelId: newcomer, efforts: { listed: [] } }],
+    seats: preset.seats.map(seat => (seat.role !== 'Builder' ? seat : { ...seat, provider, modelId: newcomer, physicalKey: `${provider}::${newcomer}`,
+      configurationKey: `${provider}::${newcomer}::medium`, tier, configuration: { ...seat.configuration, effort: 'medium' } })) });
+  const approvedProviders = stored.record.scope.providers;
+  const standingOf = variant => {
+    const seat = officialSeatOf(variant, 'Builder');
+    return seatStanding({ role: 'Builder', candidate: { adapterId: seat.provider, modelId: seat.modelId }, teamProviders: variant.teamProviders ?? null, approvedProviders, approvedSeat: true,
+      verdict: seat.tier === 'recommended' ? { qualified: true, code: 'official_composition_recommended' } : null,
+      continuity: seat.tier === 'recommended' ? null : CONTINUITY_POLICY.OFFICIAL_PROVISIONAL });
+  };
+  // The unchanged official fixture: the approval is valid and every seat of the composition stands inside the approved policy.
+  const same = evaluateOfficialApproval(stored, preset);
+  assert.equal(same.state, 'valid');
+  assert.ok(Object.keys(same.grants ?? {}).length > 0, 'the approval states its grants');
+  for (const [key, value] of Object.entries(same.grants)) assert.equal(value, false, `approval grant ${key}`);
+  for (const seat of preset.seats.filter(row => row.available)) {
+    const standing = seatStanding({ role: seat.role, candidate: { adapterId: seat.provider, modelId: seat.modelId }, teamProviders: preset.teamProviders ?? null, approvedProviders, approvedSeat: true,
+      verdict: seat.tier === 'recommended' ? { qualified: true, code: 'official_composition_recommended' } : null, continuity: seat.tier === 'recommended' ? null : CONTINUITY_POLICY.OFFICIAL_PROVISIONAL });
+    assert.equal(standing.approval.provider.authorized && standing.approval.provider.approved, true, `${seat.role}: inside the approved providers`);
+    noGrants(standing.grants);
+  }
+  // Inside the policy (recommended): the approval stays valid with a recorded substitution; the standing is qualified and eligible; the route launches.
+  const inside = moved('recommended');
+  const insideApproval = evaluateOfficialApproval(stored, inside);
+  assert.equal(insideApproval.state, 'valid');
+  assert.equal(insideApproval.policySubstitutions?.[0]?.rule, SUBSTITUTION_RULE.INSIDE_POLICY);
+  const insideStanding = standingOf(inside);
+  assert.deepEqual([insideStanding.approval.standing.inside, insideStanding.qualification.state, insideStanding.eligibility.eligible], [true, 'qualified', true]);
+  const insideRoute = officialTeamRoute({ role: 'Builder', selection: O_SELECTION, approval: insideApproval, seat: { ...officialSeatOf(inside, 'Builder'), nativeAgent: { agent: 'team-builder' } }, linked: true, admissionActive: true });
+  assert.equal(insideRoute.decision, 'ROUTED');
+  assert.deepEqual([insideRoute.officialTeam.standing.qualification.state, insideRoute.officialTeam.standing.eligibility.eligible], ['qualified', true]);
+  // Outside the policy (provisional, no evidence of its own): the approval is stale with the gap the standing names; the standing is unknown, not qualified.
+  const outside = moved('provisional');
+  const outsideApproval = evaluateOfficialApproval(stored, outside);
+  assert.equal(outsideApproval.state, 'stale');
+  const gap = outsideApproval.staleEvents.find(row => row.event === 'model_outside_authorized_set').policyGap;
+  const outsideStanding = standingOf(outside);
+  assert.equal(outsideStanding.approval.standing.gap, gap);
+  assert.equal(outsideStanding.approval.standing.inside, false);
+  assert.equal(outsideStanding.qualification.state, 'unknown');
+  assert.equal(officialTeamRoute({ role: 'Builder', selection: O_SELECTION, approval: outsideApproval, seat: { ...officialSeatOf(outside, 'Builder'), nativeAgent: { agent: 'team-builder' } }, linked: true, admissionActive: true }).reasonCode, 'official_team_approval_stale');
+  // A provider outside the authorized ones: the approval says new_provider, the standing says unauthorized, the route says provider_not_in_team.
+  const foreign = moved('recommended', 'opencode-go');
+  const foreignApproval = evaluateOfficialApproval(stored, foreign);
+  assert.ok(foreignApproval.staleEvents.some(row => row.event === 'new_provider' && row.provider === 'opencode-go'));
+  const foreignStanding = standingOf(foreign);
+  assert.equal(foreignStanding.approval.provider.authorized, false);
+  assert.equal(foreignStanding.eligibility.reason, PROVIDER_NOT_IN_TEAM);
+  const foreignRoute = officialRoute({ ...officialSeatOf(foreign, 'Builder'), nativeAgent: { agent: 'team-builder' } });
+  assert.equal(foreignRoute.reasonCode, PROVIDER_NOT_IN_TEAM);
+  assert.equal(foreignRoute.officialTeam.standing.provider.authorized, foreignStanding.approval.provider.authorized);
+  assert.equal(foreignRoute.officialTeam.standing.provider.approvalRecorded, false, 'the route states no approved provider list: only the authorization limits it');
+  // The router reads the same facts for the same candidates: an unauthorized provider is refused, an unknown qualification is unknown, a qualified model is not replaced.
+  const onRouter = (seat, rows, over = {}) => qRoute(qStrategy([qSeat('Builder', seat, over)]), rows);
+  const routerQualified = onRouter(ALT, [ALT]);
+  assert.equal(routerQualified.seatQualification, undefined);
+  assert.equal(routerQualified.model.modelId, ALT.modelId);
+  assert.equal(insideStanding.qualification.state, 'qualified');
+  const routerUnknown = onRouter(SEAT_UNK, [SEAT_UNK], { standard: { version: 'v1' } });
+  assert.equal(routerUnknown.seatQualification.state, outsideStanding.qualification.state);
+  const routerForeign = qRoute(qStrategy([qSeat('Builder', qModel('opencode-go', 'go-official'))]), [qModel('opencode-go', 'go-official'), ALT], { eligibility: { ...qOpen, 'opencode-go': { ok: true } } });
+  assert.equal(rejected(routerForeign, 'go-official').reasonCode, foreignRoute.reasonCode);
+});
