@@ -19,7 +19,7 @@ import { spawnSync } from "node:child_process";
 import * as scopeModule from "../src/global/team/isolated-scope.js";
 import * as gateModule from "../src/global/team/launch-gate.js";
 import { IsolatedScopeError, isolatedHarnessScope, isolatedHostScope, writeIsolatedHomeMarker, assertHarnessTreeSafe } from "../src/global/team/isolated-scope.js";
-import { runAdmissionCli } from "../src/global/team/admission-contract.js";
+import { admissionContractPath, readAdmissionContract, runAdmissionCli } from "../src/global/team/admission-contract.js";
 import { runTeamExecCli } from "../src/global/team/team-exec.js";
 import { startRun } from "../src/global/runtime/run-manager.js";
 import { supervisePreparedRun } from "../src/global/runtime/run-supervisor.js";
@@ -541,7 +541,10 @@ test("T5 a valid marker and the activation of another project naming a different
   untouched(s.calls);
 });
 
-const T6_CASES = {
+// MA2 stays current design: a relocated home WITHOUT a marker reads a claim only from an admission contract that reads as a JSON object (links
+// followed, read only, the way readAdmissionContract reads it). Anything else is no claim and never throws, so a corrupt contract degrades an
+// unmarked launch instead of refusing every command of the home.
+const UNMARKED_CASES = {
   "a contract that is not JSON": (w, key) => writeContract(w.home, key, "{ not json"),
   "a contract that is a JSON array": (w, key) => writeContract(w.home, key, "[]"),
   "a contract that is a JSON number": (w, key) => writeContract(w.home, key, "7"),
@@ -552,10 +555,51 @@ const T6_CASES = {
   "a project directory that is a symlink": (w, key) => { mkdirSync(join(harness(w), "sessions"), { recursive: true }); symlinkSync(w.outside, join(harness(w), "sessions", key)); },
   ".harness/sessions as a symlink": w => { symlinkSync(w.outside, join(harness(w), "sessions")); }
 };
-for (const [label, make] of Object.entries(T6_CASES)) {
-  test(`T6 a relocated home without a marker and ${label}: startRun refuses with isolation_requirement_unknown, nothing written, no seam reached`, async () => {
-    const w = world({ marked: false });
-    mkdirSync(harness(w), { recursive: true });
+async function seedSolCatalog() {
+  const catalogPath = harnessHomePaths(resolveHomeDir(process.env)).codexModelsLastGoodPath;
+  await mkdir(dirname(catalogPath), { recursive: true });
+  await writeFile(catalogPath, JSON.stringify({ savedAt: Date.now(), models: [...CODEX_CATALOG, { id: "sol", displayName: "Sol", isDefault: false, hidden: false }] }));
+}
+for (const [label, make] of Object.entries(UNMARKED_CASES)) {
+  test(`U1 a relocated home without a marker and ${label}: startRun launches, the run record is written and every outside target keeps its bytes`, async () => {
+    await seedSolCatalog();
+    await withStubExecutables(["codex"], async () => {
+      const w = world({ marked: false });
+      mkdirSync(harness(w), { recursive: true });
+      make(w, "proj-key");
+      const before = tree(w.outside);
+      const s = seams("codex");
+      const { runId, completion } = await launch(w, s, "codex");
+      assert.equal((await completion).state, "completed");
+      assert.equal(s.calls.spawn, 1, "the seam was reached");
+      assert.equal(existsSync(join(w.home, ".harness", "runs", runId, "state.json")), true, "the run record was written");
+      const after = tree(w.outside);
+      for (const [key, entry] of Object.entries(before)) assert.deepEqual(after[key], entry, `${key} keeps its type, mode and bytes`);
+    });
+  });
+}
+
+test("U2 a relocated home without a marker and a contract that is a symlink to a valid contract naming isolatedHome: startRun refuses with isolation_required_unmet, nothing written", async () => {
+  const w = world({ marked: false });
+  mkdirSync(join(harness(w), "sessions", "proj-key"), { recursive: true });
+  writeFileSync(join(w.outside, "claim.json"), JSON.stringify(bareContract({ isolatedHome: w.home })));
+  symlinkSync(join(w.outside, "claim.json"), contractFile(w.home, "proj-key"));
+  const before = snapshot(w);
+  const s = seams("codex");
+  await refused(launch(w, s, "codex"), "isolation_required_unmet");
+  assertNothingHappened(w, before, s.calls);
+});
+
+// A valid marker: an activation record that exists but is not a plain single-link file holding a JSON object stays a refusal.
+const MARKED_CASES = {
+  "not JSON": (w, key) => writeContract(w.home, key, "{ not json"),
+  "a JSON array": (w, key) => writeContract(w.home, key, "[]"),
+  "a JSON number": (w, key) => writeContract(w.home, key, "7"),
+  "a directory": (w, key) => mkdirSync(contractFile(w.home, key), { recursive: true })
+};
+for (const [label, make] of Object.entries(MARKED_CASES)) {
+  test(`S1 a marked home and a contract that is ${label}: startRun refuses with isolation_requirement_unknown, nothing written, no seam reached`, async () => {
+    const w = world();
     make(w, "proj-key");
     const before = snapshot(w);
     const s = seams("codex");
@@ -639,4 +683,53 @@ test("K4 a relocated home without a marker and a valid contract without isolated
       assert.equal(existsSync(join(w.home, ".harness", "runs", runId, "state.json")), true);
     }
   });
+});
+
+// ---- MA2 in a marked home: a corrupt contract refuses the launch commands, but admission status and admission disable keep working -----
+
+/** A marked home, a git project and a contract that is not JSON at the project's own contract path. */
+function corruptContractWorld() {
+  const w = world();
+  const project = fresh("iel-project-");
+  assert.equal(spawnSync("git", ["init", "-q", project]).status, 0);
+  const path = admissionContractPath(w.home, project);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "{ not json");
+  return { ...w, project, path };
+}
+const markedEnv = w => ({ ...process.env, HARNESS_HOME: w.home });
+
+test("S2 a marked home and a contract that is not JSON: team default --json and team admission activate exit 1 with the code on stderr, team guard --json prints one deny object", () => {
+  const w = corruptContractWorld();
+  const before = tree(w.home);
+  for (const args of [["team", "default", "--json"], ["team", "admission", "activate", "--json", "--cwd", w.project]]) {
+    const child = kairo(args, markedEnv(w), w.project);
+    assert.equal(child.status, 1, `${args.join(" ")}: ${child.stderr}`);
+    assert.match(child.stderr, /isolation_requirement_unknown/, args.join(" "));
+    assert.equal(child.stdout, "", args.join(" "));
+  }
+  const guard = kairo(["team", "guard", "--json"], markedEnv(w), w.project, { input: "{}" });
+  assert.equal(guard.status, 1, guard.stderr);
+  const answer = JSON.parse(guard.stdout);
+  assert.equal(answer.allow, false);
+  assert.match(answer.reason, /isolation_requirement_unknown/);
+  assert.equal(guard.stdout.trim().split("\n").length, 1, "stdout is one JSON object");
+  assert.deepEqual(tree(w.home), before, "no refused command wrote anything");
+});
+
+test("R1 a marked home and a contract that is not JSON, kairo as a child process: admission status reports invalid and corrupt, admission disable repairs it, a later team default runs", async () => {
+  const w = corruptContractWorld();
+  const status = kairo(["team", "admission", "status", "--json", "--cwd", w.project], markedEnv(w), w.project);
+  assert.equal(status.status, 1, status.stderr);
+  assert.doesNotMatch(status.stderr, /isolation_requirement_unknown/);
+  const report = JSON.parse(status.stdout);
+  assert.deepEqual([report.state, report.reason], ["invalid", "corrupt"]);
+  const disable = kairo(["team", "admission", "disable", "--cwd", w.project], markedEnv(w), w.project);
+  assert.equal(disable.status, 0, disable.stderr);
+  assert.doesNotMatch(disable.stderr, /isolation_requirement_unknown/);
+  const read = await readAdmissionContract(w.home, w.project);
+  assert.deepEqual([read.state, read.reason], ["inactive", "disabled"]);
+  const next = kairo(["team", "default", "--json"], markedEnv(w), w.project);
+  assert.doesNotMatch(next.stderr, /isolation_/, next.stderr);
+  assert.doesNotThrow(() => JSON.parse(next.stdout), next.stdout);
 });

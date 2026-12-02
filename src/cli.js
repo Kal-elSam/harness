@@ -93,11 +93,20 @@ async function runClaudeKitStep(options, { strict = false } = {}) {
 export async function runCli(argv) {
   // 03A: an isolated home with a link under .harness (or a marker that is not a plain file) refuses every command before any parsing or write.
   // Only `team guard` answers the refusal as its deny answer (the hook that calls it reads one JSON object); every other command throws.
+  // MA2 stays current design: `team admission status` and `team admission disable` keep working when the only problem is an admission contract
+  // that cannot be read (isolation_requirement_unknown), because they are how that contract is inspected and repaired. This is safe only because
+  // isolatedHostScope throws that code only after the marker was validated and the tree walk passed (no symlink and no hard link anywhere
+  // under .harness): the code never stands for a link or an invalid marker, which keep their own codes. Both commands only read or rewrite the
+  // admission contract of the project and launch nothing. Every other command still throws.
   try { isolatedLaunchScope(resolveHomeDir()); } catch (error) {
-    if (!(error instanceof IsolatedScopeError) || argv[0] !== "team" || argv[1] !== "guard") throw error;
-    console.log(JSON.stringify({ allow: false, reason: error.message }));
-    process.exitCode = 1;
-    return;
+    if (error instanceof IsolatedScopeError && error.code === "isolation_requirement_unknown" && argv[0] === "team" && argv[1] === "admission" && (argv[2] === "status" || argv[2] === "disable")) {
+      // fall through to the command
+    } else {
+      if (!(error instanceof IsolatedScopeError) || argv[0] !== "team" || argv[1] !== "guard") throw error;
+      console.log(JSON.stringify({ allow: false, reason: error.message }));
+      process.exitCode = 1;
+      return;
+    }
   }
   // Keep the additive test command isolated from legacy command/option parsing.
   if (argv[0] === "test") {
