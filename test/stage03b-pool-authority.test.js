@@ -1374,3 +1374,205 @@ test('V10: a linked launch on the cache route is denied for a provider the proje
     assert.equal(answers['cache:Builder'].decision, 'ROUTED', scenario.id);
   }
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// 03B corrective batch 4 (odd/tasks/runtime-stage-03.md 03B-L19): the READ and VALIDATION contract of the authorization limits. Only a genuinely missing profile
+// file (ENOENT) or a valid profile without teamProviders means "no additional limit"; any other way of failing to read a profile (EACCES, EPERM, ENOTDIR, an
+// unexpected stat or read error, a parse error, a non-object, an invalid or empty teamProviders) is an error and the official route authorizes nothing. An injected
+// or preset limit that is not a valid limit (an Array or a Set of known provider ids) is an error, never ignored as absent. Each test says whether the operating
+// system condition is REAL or SIMULATED (an injected stat error: it proves the code path, not the operating-system behavior).
+import { chmod as chmodOfficial, access as accessOfficial, mkdtemp as mkdtempOfficial, stat as statOfficial } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { tmpdir as tmpdirOfficial } from 'node:os';
+import { resolveOfficialRouteProviders } from '../src/global/team/official-team-approval.js';
+
+/** Whether chmod 000 on a directory really denies traversal for this process (false for root and for filesystems that ignore the mode). The scratch is removed. */
+async function permissionDeniesTraversal() {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return { denied: false, why: 'the process runs as root (uid 0)' };
+  const base = await mkdtempOfficial(join(tmpdirOfficial(), 'kairo-perm-probe-'));
+  const dir = join(base, 'd');
+  try {
+    await mkdirOfficial(dir); await writeOfficial(join(dir, 'f'), 'x');
+    await chmodOfficial(dir, 0o000);
+    const denied = await accessOfficial(join(dir, 'f'), fsConstants.R_OK).then(() => false, () => true);
+    return { denied, why: denied ? '' : 'chmod 000 does not deny traversal here (fs.access still succeeds)' };
+  } finally {
+    await chmodOfficial(dir, 0o755).catch(() => {});
+    await rmOfficial(base, { recursive: true, force: true });
+  }
+}
+const scratchDir = async (t, label) => {
+  const dir = await realpath(await mkdtempOfficial(join(tmpdirOfficial(), `kairo-${label}-`)));
+  t.after(() => rmOfficial(dir, { recursive: true, force: true }));
+  return dir;
+};
+/** An injected stat that fails with `code` for exactly `target` and is the real stat for every other path. */
+const statFailingAt = (target, code, message = `${code}: simulated`) => async (path, ...rest) => {
+  if (path === target) throw Object.assign(new Error(message), { code });
+  return statOfficial(path, ...rest);
+};
+const ACCESS_ERROR = /EACCES|EPERM|ENOTDIR|permission denied|not a directory/i;
+
+test('M1 (REAL): genuinely missing profile files and a valid profile without teamProviders add no limit: the official seats route as before (pin)', async t => {
+  await liveScenario(t, { id: 'M1 neither file exists', profiles: {}, setup: async w => { await rmOfficial(globalPath(w), { force: true }); await rmOfficial(projectPath(w), { force: true }); },
+    expect: { Builder: true, Reviewer: true } });
+  await liveScenario(t, { id: 'M1 project .harness directory absent', profiles: {}, setup: async w => { await rmOfficial(join(w.project, '.harness'), { recursive: true, force: true }); },
+    expect: { Builder: true, Reviewer: true } });
+  await liveScenario(t, { id: 'M1 valid profiles without teamProviders', profiles: {}, setup: async w => { await rawProfile(globalPath(w), JSON.stringify({ other: 1 })); await rawProfile(projectPath(w), JSON.stringify({ other: 2 })); },
+    expect: { Builder: true, Reviewer: true } });
+});
+
+test('M2 (REAL): a project profile that states teamProviders codex under a .harness directory the process cannot traverse (chmod 000) rejects both routes; the denied provider is not authorized', async t => {
+  const probe = await permissionDeniesTraversal();
+  if (!probe.denied) { t.skip(`M2 skipped: ${probe.why}`); return; }
+  let dir = null;
+  try {
+    const { errors } = await liveScenario(t, { id: 'M2', profiles: { project: ['codex'] }, error: ACCESS_ERROR,
+      setup: async w => { dir = join(w.project, '.harness'); await chmodOfficial(dir, 0o000); }, expect: 'error' });
+    for (const [key, message] of Object.entries(errors)) assert.ok(message.includes('kairo.json'), `M2 ${key}: the error names the profile path: ${message}`);
+  } finally {
+    if (dir) await chmodOfficial(dir, 0o755);
+  }
+});
+
+test('M3 (REAL): .harness is a regular file, so the project profile path raises ENOTDIR: both routes reject', async t => {
+  await liveScenario(t, { id: 'M3', profiles: { project: ['codex'] }, error: /ENOTDIR/,
+    setup: async w => { await rmOfficial(join(w.project, '.harness'), { recursive: true, force: true }); await writeOfficial(join(w.project, '.harness'), 'not a directory'); }, expect: 'error' });
+});
+
+test('M4 (SIMULATED through the injected stat): EACCES and EPERM on the project profile and on the global profile reject; the error names the path and keeps the code and the cause', async t => {
+  for (const code of ['EACCES', 'EPERM']) {
+    for (const which of ['project', 'global']) {
+      const home = await scratchDir(t, 'm4h'); const workspaceRoot = await scratchDir(t, 'm4w');
+      const target = which === 'project' ? getProjectProfilePath(workspaceRoot) : getGlobalProfilePath(home);
+      await mkdirOfficial(join(target, '..'), { recursive: true });
+      await writeOfficial(target, JSON.stringify({ teamProviders: ['codex'] }));
+      const label = `M4 ${which} ${code}`;
+      await assert.rejects(resolveOfficialRouteProviders({ homeDir: home, workspaceRoot, stat: statFailingAt(target, code) }), error => {
+        assert.ok(error instanceof Error, label);
+        assert.ok(error.message.includes(target), `${label}: names the path: ${error.message}`);
+        assert.ok(error.message.includes(code), `${label}: names the code: ${error.message}`);
+        assert.equal(error.code, code, label);
+        assert.equal(error.cause?.code, code, `${label}: keeps the original error as the cause`);
+        return true;
+      }, label);
+    }
+  }
+});
+
+test('M5 (REAL and SIMULATED): a directory in place of the file rejects with a loader message that names the path (REAL); an unexpected stat error EIO rejects (SIMULATED)', async t => {
+  for (const [kind, pathOf] of [['global', globalPath], ['project', projectPath]]) {
+    const { w, errors } = await liveScenario(t, { id: `M5 REAL ${kind}`, profiles: {}, setup: w => directoryAt(pathOf(w)), expect: 'error', error: /Invalid profile file at/ });
+    for (const [key, message] of Object.entries(errors)) assert.ok(message.includes(pathOf(w)), `M5 ${kind} ${key}: the loader message names the path: ${message}`);
+  }
+  const home = await scratchDir(t, 'm5h'); const workspaceRoot = await scratchDir(t, 'm5w');
+  const target = getProjectProfilePath(workspaceRoot);
+  await assert.rejects(resolveOfficialRouteProviders({ homeDir: home, workspaceRoot, stat: statFailingAt(target, 'EIO') }), error => error.code === 'EIO' && error.message.includes(target) && error.message.includes('EIO'), 'M5 SIMULATED EIO');
+});
+
+test('M6 (REAL): a malformed profile still rejects and a profile without a restriction still adds none (pin)', async t => {
+  for (const [kind, pathOf] of [['global', globalPath], ['project', projectPath]]) {
+    await liveScenario(t, { id: `M6 malformed ${kind}`, profiles: {}, setup: w => rawProfile(pathOf(w), RAW_BAD), expect: 'error' });
+    await liveScenario(t, { id: `M6 non-object ${kind}`, profiles: {}, setup: w => rawProfile(pathOf(w), '[]'), expect: 'error' });
+    await liveScenario(t, { id: `M6 no restriction ${kind}`, profiles: {}, setup: w => rawProfile(pathOf(w), JSON.stringify({ applyMode: 'prompt' })), expect: { Builder: true, Reviewer: true } });
+  }
+});
+
+const INVALID_LIMITS = [['a string', 'claude'], ['an object', { claude: true }], ['a number', 7], ['zero', 0], ['an Array with a non-string', ['claude', 42]], ['an Array with an unknown id', ['claude', 'nonsense']],
+  ['an Array with the legacy id opencode', ['opencode']]];
+const namesBad = value => new RegExp(JSON.stringify(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+
+test('M7: an injected limit that is not a valid limit rejects both routes (override, snapshot) and the pure helper (resolved, global, project, preset), naming the bad value; it is never ignored as absent', async t => {
+  for (const [kind, value] of INVALID_LIMITS) {
+    const bad = namesBad(Array.isArray(value) ? value.find(item => typeof item !== 'string' || item === 'nonsense' || item === 'opencode') : value);
+    await liveScenario(t, { id: `M7 override ${kind}`, profiles: {}, deps: { teamProviders: value }, expect: 'error', error: bad });
+    await liveScenario(t, { id: `M7 snapshot ${kind}`, profiles: {}, snapshot: { teamProviders: value }, expect: 'error', error: bad }, { routes: ['cache'] });
+    await liveScenario(t, { id: `M7 override ${kind} over a live project limit`, profiles: { project: ['claude'] }, deps: { teamProviders: value }, expect: 'error', error: bad });
+    for (const key of ['resolved', 'global', 'project']) {
+      assert.throws(() => officialRouteProviders({ [key]: value }), bad, `M7 pure ${key} ${kind}`);
+    }
+    const home = await scratchDir(t, 'm7h');
+    await assert.rejects(resolveOfficialRouteProviders({ homeDir: home, injected: value }), bad, `M7 resolve injected ${kind}`);
+  }
+  for (const [kind, value] of INVALID_LIMITS.filter(([, v]) => !Array.isArray(v))) {
+    assert.throws(() => officialRouteProviders({ preset: { teamProviders: value } }), namesBad(value), `M7 pure preset ${kind}`);
+    const home = await scratchDir(t, 'm7p');
+    await assert.rejects(resolveOfficialRouteProviders({ homeDir: home, preset: { teamProviders: value } }), namesBad(value), `M7 resolve preset ${kind}`);
+  }
+  assert.throws(() => officialRouteProviders({ preset: { teamProviders: ['claude', 'nonsense'] } }), /nonsense/, 'M7 pure preset Array with an unknown id');
+});
+
+test('M8: valid injected inputs keep their meaning: null or undefined is no limit, an empty Array or Set authorizes nothing and is not an error, a valid Set limits like an Array, the override beats the snapshot (pin)', async t => {
+  assert.deepEqual(officialRouteProviders({ resolved: [] }), []);
+  assert.deepEqual(officialRouteProviders({ resolved: new Set() }), []);
+  assert.deepEqual(officialRouteProviders({ resolved: new Set(['claude']) }), ['claude']);
+  assert.deepEqual(officialRouteProviders({ resolved: new Set(['claude', 'codex']), global: ['claude'] }), ['claude']);
+  assert.deepEqual(officialRouteProviders({ resolved: ['claude'], project: ['codex'] }), []);
+  assert.deepEqual(officialRouteProviders({ resolved: undefined, global: null, project: undefined, preset: { teamProviders: ['codex'] } }), ['codex']);
+  assert.deepEqual(officialRouteProviders({ preset: { teamProviders: [] } }), []);
+  const home = await scratchDir(t, 'm8');
+  assert.deepEqual(await resolveOfficialRouteProviders({ homeDir: home, injected: new Set() }), []);
+  assert.deepEqual(await resolveOfficialRouteProviders({ homeDir: home, injected: [] }), []);
+  assert.deepEqual(await resolveOfficialRouteProviders({ homeDir: home, injected: new Set(['claude']) }), ['claude']);
+  assert.deepEqual(await resolveOfficialRouteProviders({ homeDir: home, injected: undefined }), await resolveOfficialRouteProviders({ homeDir: home, injected: null }));
+  await liveScenario(t, { id: 'M8 empty Set override', profiles: {}, deps: { teamProviders: new Set() }, expect: { Builder: false, Reviewer: false } });
+  await liveScenario(t, { id: 'M8 empty Array override', profiles: {}, deps: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } });
+  await liveScenario(t, { id: 'M8 Set claude', profiles: {}, deps: { teamProviders: new Set(['claude']) }, expect: { Builder: true, Reviewer: false } });
+  await liveScenario(t, { id: 'M8 Set claude over a live codex project', profiles: { project: ['codex'] }, deps: { teamProviders: new Set(['claude']) }, expect: { Builder: false, Reviewer: false } });
+  await liveScenario(t, { id: 'M8 empty Set snapshot', profiles: {}, snapshot: { teamProviders: new Set() }, expect: { Builder: false, Reviewer: false } }, { routes: ['cache'] });
+  await liveScenario(t, { id: 'M8 override beats an invalid-free snapshot', profiles: {}, deps: { teamProviders: ['claude'] }, snapshot: { teamProviders: ['codex'] }, expect: { Builder: true, Reviewer: false } }, { routes: ['cache'] });
+});
+
+test('M10: parity: for M1 to M8 the service route and the cache route give the same standing, reason code and error', async t => {
+  const probe = await permissionDeniesTraversal();
+  const none = async w => { await rmOfficial(globalPath(w), { force: true }); await rmOfficial(projectPath(w), { force: true }); };
+  const scenarios = [
+    { id: 'm1 missing', profiles: {}, setup: none, expect: { Builder: true, Reviewer: true } },
+    { id: 'm3 enotdir', profiles: { project: ['codex'] }, error: /ENOTDIR/, expect: 'error',
+      setup: async w => { await rmOfficial(join(w.project, '.harness'), { recursive: true, force: true }); await writeOfficial(join(w.project, '.harness'), 'x'); } },
+    { id: 'm5 directory', profiles: {}, setup: w => directoryAt(projectPath(w)), expect: 'error', error: /Invalid profile file at/ },
+    { id: 'm7 string', profiles: {}, deps: { teamProviders: 'claude' }, expect: 'error', error: /"claude"/ },
+    { id: 'm7 unknown id', profiles: {}, deps: { teamProviders: ['claude', 'nonsense'] }, expect: 'error', error: /nonsense/ },
+    { id: 'm8 empty Set', profiles: {}, deps: { teamProviders: new Set() }, expect: { Builder: false, Reviewer: false } },
+    { id: 'm8 Set', profiles: { global: ['claude', 'codex'] }, deps: { teamProviders: new Set(['claude']) }, expect: { Builder: true, Reviewer: false } }
+  ];
+  let dir = null;
+  try {
+    if (probe.denied) scenarios.push({ id: 'm2 eacces', profiles: { project: ['codex'] }, error: ACCESS_ERROR, expect: 'error', setup: async w => { dir = join(w.project, '.harness'); await chmodOfficial(dir, 0o000); } });
+    for (const scenario of scenarios) {
+      const { answers, errors } = await liveScenario(t, scenario);
+      for (const role of Object.keys(SEAT_PROVIDERS)) {
+        if (scenario.expect === 'error') { assert.equal(errors[`cache:${role}`], errors[`service:${role}`], `${scenario.id} ${role}: same error`); continue; }
+        const cached = answers[`cache:${role}`], served = answers[`service:${role}`];
+        assert.deepEqual(shape(cached), shape(served), `${scenario.id} ${role}`);
+        assert.equal(cached.reasonCode, served.reasonCode, `${scenario.id} ${role}`);
+        assert.equal(authorizedOf(served), scenario.expect[role], `${scenario.id} ${role}`);
+      }
+    }
+  } finally {
+    if (dir) await chmodOfficial(dir, 0o755);
+  }
+  if (!probe.denied) t.diagnostic(`M10 m2 row skipped: ${probe.why}`);
+});
+
+test('M11 (REAL): a linked launch on the cache route is not ROUTED for the seat the unreachable project profile would have revoked; the permitted seat is the positive control', async t => {
+  const probe = await permissionDeniesTraversal();
+  if (!probe.denied) { t.skip(`M11 skipped: ${probe.why}`); return; }
+  // Positive control first: the same linked project with a readable profile that permits claude only routes the Builder and refuses the Reviewer.
+  const control = await liveScenario(t, { id: 'M11 control', profiles: { project: ['claude'] }, expect: { Builder: true, Reviewer: false } }, { routes: ['cache'], linked: true });
+  assert.equal(control.answers['cache:Builder'].decision, 'ROUTED', 'M11 control Builder is routed');
+  namesCause(control.answers['cache:Reviewer'], 'M11 control Reviewer');
+  // Inaccessible ancestor: the linked cache route must not route either seat (the error propagates; no launchable answer exists).
+  const w = await limitedProject(t, { project: ['claude'] });
+  const dir = join(w.project, '.harness');
+  await chmodOfficial(dir, 0o000);
+  try {
+    for (const role of Object.keys(SEAT_PROVIDERS)) {
+      const outcome = await cacheRouteOf(w, role, { linked: true }).then(answer => ({ answer }), error => ({ error }));
+      assert.ok(outcome.error, `M11 ${role}: the linked route rejects instead of answering (${JSON.stringify(outcome.answer?.decision)})`);
+      assert.match(outcome.error.message, ACCESS_ERROR, `M11 ${role}`);
+    }
+  } finally {
+    await chmodOfficial(dir, 0o755);
+  }
+});

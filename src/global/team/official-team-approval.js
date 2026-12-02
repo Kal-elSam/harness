@@ -26,14 +26,14 @@
 // Approval grants nothing operational: no launch, write or delivery permission, no project strategy. The confirmation is bound to the
 // previewed fingerprint: `--yes` requires `--fingerprint FP` and writes only when FP equals the scope recomputed at confirmation.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, stat as fsStat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { harnessHomePaths } from '../paths.js';
 import { writeAtomicJson } from '../runtime/write-atomic-json.js';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { HARD_MODEL_ROLE_CAP } from '../intelligence/model-intelligence.js';
 import { allowedEfforts } from './effort-policy.js';
-import { loadGlobalProfile, loadProjectProfile, validateTeamProviders } from '../profile.js';
+import { loadGlobalProfile, loadProjectProfile, getGlobalProfilePath, getProjectProfilePath, validateTeamProviders, KNOWN_TEAM_PROVIDER_IDS } from '../profile.js';
 import { policyStanding, providerAuthority, authorizedProviderSet, SUBSTITUTION_RULE, eligibilityPolicyOf } from './approval-authority.js';
 
 export const OFFICIAL_TEAM_APPROVAL_SCHEMA = 'kairo.official-team-approval/v1';
@@ -157,29 +157,77 @@ export function approvalScopeOf(preset) {
   };
 }
 
+/** How a bad value is named in an error: its JSON form when it has one, else its string form. */
+function describeValue(value) {
+  if (typeof value === 'symbol' || typeof value === 'function') return String(value);
+  try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
+}
+
 /**
- * The providers the official team route may use for a project (03B corrective batches 2 and 3): the INTERSECTION of every limit that is stated, not the
+ * Throws unless `limit` is absent (null or undefined: no limit) or a valid limit: an Array or a Set whose elements are strings that are KNOWN provider ids. An empty
+ * Array or Set is a valid limit (it authorizes nothing). This is deliberately not validateTeamProviders, which rejects an empty list: a profile may not state an empty
+ * list, an injected list may. An invalid limit is never ignored as absent, because that would silently drop a restriction.
+ * @param {unknown} limit
+ * @param {string} label what the limit is, for the error message
+ */
+function assertValidLimit(limit, label) {
+  if (limit == null) return;
+  if (!(limit instanceof Set) && !Array.isArray(limit)) {
+    throw new Error(`Invalid ${label} provider limit ${describeValue(limit)}: expected an Array or a Set of provider ids (${KNOWN_TEAM_PROVIDER_IDS.join(', ')}).`);
+  }
+  for (const id of limit) {
+    if (typeof id !== 'string' || !KNOWN_TEAM_PROVIDER_IDS.includes(id)) {
+      throw new Error(`Invalid ${label} provider limit ${describeValue([...limit])}: ${describeValue(id)} is not a known provider id (${KNOWN_TEAM_PROVIDER_IDS.join(', ')}).`);
+    }
+  }
+}
+
+/**
+ * The providers the official team route may use for a project (03B corrective batches 2 to 4): the INTERSECTION of every limit that is stated, not the
  * precedence of resolveTeamProviders. The limits are `global` (the explicit list of the global profile), `project` (the explicit list of the project profile),
  * `resolved` (an injected list: an override or a snapshot; it can only narrow the others, never replace or widen them) and the official team's own providers
- * (`preset.teamProviders` when the composition states them). A limit that is not stated (null) adds no restriction; the central policy applies only when no
+ * (`preset.teamProviders` when the composition states them). A limit that is not stated (null or undefined) adds no restriction; the central policy applies only when no
  * limit at all is stated (authorizedProviderSet). Each side is read through authorizedProviderSet and providerAuthority, the one provider policy; no provider
  * id is named here. The answer is a list that is a limit even when empty: an empty limit or an empty intersection authorizes nothing, and officialTeamRoute
- * reads an empty list as "nothing authorized", never as the central default.
+ * reads an empty list as "nothing authorized", never as the central default. A stated limit that is not a valid limit (not an Array or a Set of known provider ids,
+ * the preset's not an Array) THROWS: it is never ignored as absent.
  * @param {{resolved?: string[]|Set<string>|null, global?: string[]|Set<string>|null, project?: string[]|Set<string>|null, preset?: {teamProviders?: string[]}|null}} input
  * @returns {string[]}
  */
 export function officialRouteProviders({ resolved = null, global = null, project = null, preset = null } = {}) {
-  const stated = [resolved, global, project].filter((limit) => limit instanceof Set || Array.isArray(limit));
-  const official = authorizedProviderSet(Array.isArray(preset?.teamProviders) ? preset.teamProviders : null);
+  assertValidLimit(resolved, 'injected');
+  assertValidLimit(global, 'global profile');
+  assertValidLimit(project, 'project profile');
+  if (preset?.teamProviders != null && !Array.isArray(preset.teamProviders)) {
+    throw new Error(`Invalid official team provider limit ${describeValue(preset.teamProviders)}: expected an Array of provider ids (${KNOWN_TEAM_PROVIDER_IDS.join(', ')}).`);
+  }
+  assertValidLimit(preset?.teamProviders, 'official team');
+  const stated = [resolved, global, project].filter((limit) => limit != null);
+  const official = authorizedProviderSet(preset?.teamProviders ?? null);
   const [first = null, ...rest] = stated;
   return [...authorizedProviderSet(first)].filter((provider) => [...rest, official].every((limit) => providerAuthority({ provider, teamProviders: limit }).authorized));
 }
 
-/** The explicit teamProviders limit one profile states. A profile file that does not exist, or a valid profile without teamProviders, states no limit (null).
- * A profile that cannot be read, is not valid JSON, is not an object, or states an empty or invalid teamProviders is an ERROR: the loader's error (which names the
- * path) propagates, so the official route authorizes nothing. It is never read as absent. (The loader tests existsSync, so an unreadable parent directory reads
- * as a missing file: a known limit of the loader, not changed here.) */
-async function explicitProfileLimit(load) {
+/** Whether the profile file at `path` exists, asked of the filesystem. ONLY a genuinely missing file (ENOENT) means absent. Any other stat error (EACCES, EPERM, ENOTDIR,
+ * EIO, ...) means the profile may exist and cannot be seen, so its limit is unknown: it is rethrown as an Error that names the path and the code and keeps the original as the
+ * cause, and the official route authorizes nothing. existsSync is no evidence of absence: it answers false for every stat error. */
+async function profileFileExists(path, stat) {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    const code = error?.code ?? 'unknown error';
+    throw Object.assign(new Error(`Cannot determine whether the profile file at ${path} exists (${code}): ${error?.message ?? error}`, { cause: error }), { code: error?.code });
+  }
+}
+
+/** The explicit teamProviders limit one profile states. A profile file that does not exist (ENOENT), or a valid profile without teamProviders, states no limit (null).
+ * A profile whose path cannot be checked (any stat error but ENOENT), that cannot be read, is not valid JSON, is not an object, or states an empty or invalid
+ * teamProviders is an ERROR: the error (which names the path) propagates, so the official route authorizes nothing. It is never read as absent. The existing
+ * loader does the reading, parsing and shape check; a file removed between the stat and the load reads as absent, which is what it is. */
+async function explicitProfileLimit(path, load, stat) {
+  if (!(await profileFileExists(path, stat))) return null;
   const raw = await load();
   if (raw?.teamProviders == null) return null;
   validateTeamProviders(raw.teamProviders);
@@ -190,14 +238,17 @@ async function explicitProfileLimit(load) {
  * The one resolution of the official route's provider limits, shared by the cache route (routing-input-cache.js officialSelectionRoute) and the service route
  * (service.js routeProjectExecution) so their parity is structural. Both profiles are read live on every resolution: the explicit global limit and the explicit
  * project limit are always intersected, and `injected` (the dependency override, then the routing snapshot on the cache route; [] stays an explicit empty limit)
- * is an additional restriction on top of them: a snapshot or an override captured before a profile narrowed its list cannot keep what the profile revoked, and
- * cannot widen what it states. An unreadable, malformed or invalid profile throws.
- * @param {{homeDir: string, workspaceRoot?: string|null, injected?: string[]|Set<string>|null, preset?: object|null}} input
+ * is an ADDITIONAL restriction on top of them: a snapshot or an override captured before a profile narrowed its list cannot keep what the profile revoked, and
+ * cannot widen what it states. Only a missing file or a profile without teamProviders adds no limit; an inaccessible path (any stat error but ENOENT), an unreadable,
+ * malformed or invalid profile, and an injected or preset limit that is not a valid limit all throw. `stat` is the one injectable filesystem check (default fs.promises.stat),
+ * used by tests to simulate operating-system errors; the two routes do not pass it.
+ * @param {{homeDir: string, workspaceRoot?: string|null, injected?: string[]|Set<string>|null, preset?: object|null, stat?: (path: string) => Promise<unknown>}} input
  * @returns {Promise<string[]>}
  */
-export async function resolveOfficialRouteProviders({ homeDir, workspaceRoot = null, injected = null, preset = null }) {
-  const global = homeDir ? await explicitProfileLimit(() => loadGlobalProfile(homeDir)) : null;
-  const project = workspaceRoot ? await explicitProfileLimit(() => loadProjectProfile(workspaceRoot)) : null;
+export async function resolveOfficialRouteProviders({ homeDir, workspaceRoot = null, injected = null, preset = null, stat = fsStat }) {
+  assertValidLimit(injected, 'injected');
+  const global = homeDir ? await explicitProfileLimit(getGlobalProfilePath(homeDir), () => loadGlobalProfile(homeDir), stat) : null;
+  const project = workspaceRoot ? await explicitProfileLimit(getProjectProfilePath(workspaceRoot), () => loadProjectProfile(workspaceRoot), stat) : null;
   return officialRouteProviders({ resolved: injected, global, project, preset });
 }
 

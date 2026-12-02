@@ -3150,8 +3150,9 @@ export function createConversationService(deps = {}) {
       if (selection && selection.team !== TEAM_SELECTION.PROJECT) {
         if (!selection.team) return officialTeamRoute({ role, selection });
         const official = await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now, activeHost: context.activeHost ?? null }, { officialTeam: deps.officialTeam });
-        // 03B corrective batch 2: the same limits as the cached route (routing-input-cache.js officialSelectionRoute), through the one shared resolution: the project-level list
-        // (the override, else the project profile), the explicit global list and the official team's own providers, intersected.
+        // 03B corrective batches 2 to 4: the same limits as the cached route (routing-input-cache.js officialSelectionRoute), through the one shared resolution: the LIVE explicit
+        // global list, the LIVE explicit project list and the official team's own providers, intersected. The injected override is an ADDITIONAL restriction subordinate to those
+        // (it can only narrow, never replace or widen them). An inaccessible or invalid profile and an invalid override reject: nothing is authorized.
         const teamProviders = await resolveOfficialRouteProviders({ homeDir, workspaceRoot: projectRoot, injected: deps.teamProviders ?? null, preset: official.preset });
         return officialTeamRoute({ role, selection, approval: official.approval, seat: officialSeatOf(official.preset, role), teamProviders });
       }

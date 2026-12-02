@@ -520,9 +520,10 @@ async function officialSelectionRoute({ role, selection, homeDir, host, projectR
   const admissionActive = contract.state === 'active';
   const gate = linked && admissionActive
     ? await evaluateReviewAdmission({ homeDir, projectRoot, taskId: identity.taskId, role, provider, declared: true, catalog }) : null;
-  // 03B corrective batch 2: the provider limits apply before the seat is judged, as an intersection (resolveOfficialRouteProviders, shared with the service route): the
-  // project-level list (the override, else the snapshot's, else the project profile), the explicit global list and the official team's own providers. An empty
-  // limit or intersection authorizes nothing; the router is never left to its default.
+  // 03B corrective batches 2 to 4: the provider limits apply before the seat is judged, as an intersection (resolveOfficialRouteProviders, shared with the service route): the
+  // LIVE explicit global list, the LIVE explicit project list and the official team's own providers. The injected list (the override, else the snapshot's) is an ADDITIONAL
+  // restriction subordinate to those: it can only narrow, never replace or widen them. An empty limit or intersection authorizes nothing; the router is never left to its default.
+  // An inaccessible profile path, an unreadable or invalid profile and an invalid injected list reject: nothing is authorized.
   const teamProviders = await resolveOfficialRouteProviders({ homeDir, workspaceRoot: projectRoot, injected: deps.teamProviders ?? deps.snapshot?.teamProviders ?? null, preset: state.preset });
   const answer = officialTeamRoute({ role, selection, approval: state.approval, seat, linked, admissionActive, provider,
     excludedProviders: gate?.excludedProviders ?? [], host, teamProviders });
