@@ -668,7 +668,9 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const criticalRisk = effectiveReviewRisks({ role, risks }).some(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
   const authorsComplete = taskAuthorship ? taskAuthorship.complete === true : excluded.size ? unknownWriterCount(unknownAuthorWriters) === 0 : true;
   const reviewRefusal = candidate => {
-    if (!reviewsRole || !candidate || (!decisionAuthors.length && !criticalRisk)) return null;
+    // With no author at all, a review is refused only for a change that is identified (an effective authorship was supplied) and a cross-provider risk: a route
+    // asked with no task describes the composition, which has no change to be authored.
+    if (!reviewsRole || !candidate || (!decisionAuthors.length && !(criticalRisk && taskAuthorship))) return null;
     const decision = reviewIndependenceDecision({ reviewer: candidate, authors: decisionAuthors, risks, alternativeAllowed: true, role, authorsComplete });
     return !decision.accepted && ['self_review', 'independence_required', 'authors_incomplete', 'author_required'].includes(decision.reasonCode) ? decision : null;
   };

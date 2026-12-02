@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveProjectRoute } from '../src/global/team/project-router.js';
 import { reviewIndependenceDecision } from '../src/global/team/route-substitution.js';
-import { base, cacheWorld, linkedAuthorship, activeGate } from './l4-world.test.js';
+import { base, sonnet, cacheWorld, linkedAuthorship, activeGate } from './l4-world.test.js';
 
 const writer = { provider: 'codex', requestedModelId: 'codex-s', effort: 'high', reportedModelId: null, servedModelId: null, executionId: 'exec-1', provenance: { source: ['ledger'], servedIdentity: 'unconfirmed' } };
 const lost = { authors: [writer], complete: false, gaps: ['unknown_provider_writer'] };
@@ -70,4 +70,14 @@ test('previous behavior: the presumed Builder seats and the recorded provider au
   assert.equal(recorded.decision, 'ROUTED', recorded.why);
   const unidentified = resolveProjectRoute({ ...base(), role: 'Reviewer', reviewRisks: ['security'], excludedProviders: ['codex'], unknownAuthorWriters: 1 });
   assert.equal(unidentified.decision, 'WAIT_FOR_PROJECT_TEAM', 'a recorded provider with an unidentified writer is an incomplete authorship');
+});
+
+test('previous behavior: a route asked with no task describes the composition: the Security Reviewer with no Builder seat and no authorship still routes', () => {
+  const rows = [{ role: 'Security Reviewer', model: sonnet, assignmentSource: 'recommended' }];
+  const route = resolveProjectRoute({ ...base(), strategy: { status: 'active', profileFingerprint: 'fp', projectTeam: rows }, role: 'Security Reviewer' });
+  assert.equal(route.decision, 'ROUTED', route.why);
+  assert.equal(route.model.modelId, 'claude-sonnet-5-5');
+  const identified = resolveProjectRoute({ ...base(), strategy: { status: 'active', profileFingerprint: 'fp', projectTeam: rows }, role: 'Security Reviewer',
+    effectiveAuthors: { authors: [], complete: false, gaps: ['no_writers'] } });
+  assert.equal(identified.decision, 'WAIT_FOR_PROJECT_TEAM', 'a change that is identified and has no recorded author closes the route (author_required)');
 });
