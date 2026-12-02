@@ -11,13 +11,16 @@
 // (the advisory section of `kairo team default`/`team show`, recomputed over the cached pool) and the evidence each role requires by risk.
 // The evidence requirement is derived from the registry traits (permission, class) with the proportional-evidence proposal of the 03.0
 // dry run (odd/tasks/runtime-stage-03.md, L3 "Minimal evaluation proposal" items 3 to 5). It is a planning statement, not the final
-// evidence policy (03A launch 3 decides it; `evidencePolicy.final` is false), and it never authorizes, promotes or lowers anything.
+// evidence policy (`evidencePolicy.final` is false), and it never authorizes, promotes or lowers anything. Since 03A launch 4 each role also carries
+// the statement of the one evidence policy (role-aptitude-evidence.js evidencePolicy, read on the facts of the role registry): what an unconfirmed pass
+// (Codex requested_echo) could be worth for that role. It is information; no probe is run and no tier, seat or route changes because of it.
 import { findLocalProjectRoot } from "../team/default-team-bootstrap.js";
 import { readLocalBootstrapEvidence, routingInputCachePath } from "../team/routing-input-cache.js";
 import { masterOrchestratorSection } from "../team/default-preset.js";
 import { OFFICIAL_SEAT_ROLES } from "../team/native-agent-map.js";
 import { DEFAULT_CATALOG_ROLES, ROLE_REGISTRY } from "./role-registry.js";
 import { probeForRole } from "./role-aptitude-probes.js";
+import { aptitudeEvidenceStatement } from "./role-aptitude-evidence.js";
 
 export const OFFLINE_PLAN_SOURCE = "routing-input-cache";
 
@@ -76,7 +79,7 @@ function roleCoverage(role, kind, plan) {
   const requiredEvidence = REQUIRED_EVIDENCE[riskClass];
   const status = !probe ? "no_probe" : planned ? "planned" : entry.catalog === "available" ? "planned_only_on_request" : "not_planned";
   return {
-    role, kind, catalog: entry.catalog, probe: probe?.probeId ?? null, probeRole: probe?.role ?? null, status,
+    role, kind, catalog: entry.catalog, probe: probe?.probeId ?? null, probeRole: probe?.role ?? null, status, evidence: aptitudeEvidenceStatement(role),
     ...(planned ? { plan: { stage1: planned.stage1.map(model => `${model.adapterId}::${model.modelId}`),
       stage2: planned.stage2.map(item => `${item.model.adapterId}::${item.model.modelId}`), excluded: planned.excluded.length } } : {}),
     risk: { class: riskClass, permission: entry.permission, roleClass: entry.class, cell: entry.cell, tier: entry.tier, requiredEvidence,
@@ -117,7 +120,7 @@ export function buildAptitudeCoverage({ plan, candidates = {}, teamProviders = [
   return {
     providers, seats, onDemand, master,
     evidencePolicy: { final: false, source: "odd/tasks/runtime-stage-03.md L3, minimal evaluation proposal items 3 to 5 (03.0 dry run)",
-      decidedIn: "03A launch 3 (evidence policy by responsibility, risk and effects)", requiredEvidence: { ...REQUIRED_EVIDENCE } }
+      decidedIn: "03A launch 3 (evidence policy by responsibility, risk and effects)", policy: "role-aptitude-evidence.evidencePolicy", requiredEvidence: { ...REQUIRED_EVIDENCE } }
   };
 }
 
