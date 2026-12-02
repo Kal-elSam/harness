@@ -34,7 +34,10 @@ function parseActivation(file) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) return null;
   const versions = Array.isArray(record.protocolVersions) ? record.protocolVersions.filter(v => typeof v === 'string') : [];
   const consumers = Array.isArray(record.consumers) ? record.consumers.filter(c => typeof c === 'string') : [];
-  return { protocolVersions: versions, consumers, activatedAt: typeof record.activatedAt === 'string' ? record.activatedAt : null };
+  // `isolatedHome` (03A, only activate-isolated writes it) is optional: a record without it reads exactly as before. A present value is kept
+  // as written, so the launch gate (launch-gate.js assertIsolationRequired) can refuse one that is not an absolute path string.
+  return { protocolVersions: versions, consumers, activatedAt: typeof record.activatedAt === 'string' ? record.activatedAt : null,
+    ...(Object.hasOwn(record, 'isolatedHome') ? { isolatedHome: record.isolatedHome } : {}) };
 }
 
 /** The contract read plus the activation record, from ONE file read. Never throws. */
@@ -73,7 +76,7 @@ export function evaluateActivationGate(reports, protocol = 'kairo.launch-directi
  * team-exec and service-route report what this core build supports (both honor a negotiated directive); the hook's report is the caller's
  * input and a missing or unsupported one leaves the contract configured but not effective. Never touches `enabled`.
  */
-export async function setActivationRecord(homeDir, projectRoot, { hookProtocols = [], now = () => new Date(), authority = false } = {}) {
+export async function setActivationRecord(homeDir, projectRoot, { hookProtocols = [], now = () => new Date(), authority = false, isolatedHome } = {}) {
   const { contract } = await readAdmissionContractWithActivation(homeDir, projectRoot);
   if (contract.state !== 'active') return { applied: false, effective: false, reason: `contract_${contract.reason}`, pendingConsumers: [...KNOWN_CONSUMERS] };
   const { SUPPORTED_PROTOCOLS } = await import('./launch-decision.js');
@@ -83,11 +86,13 @@ export async function setActivationRecord(homeDir, projectRoot, { hookProtocols 
   const { [FIELD_ACTIVATION]: previous, ...rest } = file;
   // `authority` (only `activate-isolated`, after its scope check) also lists the launch authority protocol, the entry the launch gate reads
   // (launch-gate.js readLaunchAuthorityActive). Every other caller records the supported directive protocols only, as before.
+  // `isolatedHome` (only activate-isolated, the canonical isolated home) is stored beside them: from then on a launch of this project must
+  // find this home marked isolated (launch-gate.js assertIsolationRequired).
   const protocolVersions = authority ? [...SUPPORTED_PROTOCOLS, await launchAuthorityProtocol()] : [...SUPPORTED_PROTOCOLS];
   const next = gate.pass
-    ? { ...rest, [FIELD_ACTIVATION]: { protocolVersions, consumers: [...KNOWN_CONSUMERS], activatedAt: now().toISOString() } }
+    ? { ...rest, [FIELD_ACTIVATION]: { protocolVersions, consumers: [...KNOWN_CONSUMERS], activatedAt: now().toISOString(), ...(isolatedHome !== undefined ? { isolatedHome } : {}) } }
     : rest;
-  const changed = gate.pass ? !previous || JSON.stringify(previous.protocolVersions) !== JSON.stringify(next[FIELD_ACTIVATION].protocolVersions) || JSON.stringify(previous.consumers) !== JSON.stringify(next[FIELD_ACTIVATION].consumers) : previous !== undefined;
+  const changed = gate.pass ? !previous || JSON.stringify(previous.protocolVersions) !== JSON.stringify(next[FIELD_ACTIVATION].protocolVersions) || JSON.stringify(previous.consumers) !== JSON.stringify(next[FIELD_ACTIVATION].consumers) || previous.isolatedHome !== next[FIELD_ACTIVATION].isolatedHome : previous !== undefined;
   if (changed) await writeAtomicJson(path, next);
   return { applied: changed, effective: gate.pass, pendingConsumers: gate.pending, ...(gate.pass ? {} : { reason: 'consumers_pending' }), path };
 }
@@ -259,7 +264,7 @@ async function activateIsolated(options, deps, { log, error }) {
   }
   await mkdir(dirname(path), { recursive: true });
   await writeAtomicJson(path, record);
-  const result = await setActivationRecord(homeDir, projectRoot, { hookProtocols, now: deps.now, authority: true });
+  const result = await setActivationRecord(homeDir, projectRoot, { hookProtocols, now: deps.now, authority: true, isolatedHome: scope.home });
   const snapshot = await refreshSnapshot(homeDir, projectRoot, 'activate', deps.snapshotOptions);
   reportSnapshot(snapshot, 'activate', error);
   writeIsolatedHomeMarker(scope, { now: deps.now });

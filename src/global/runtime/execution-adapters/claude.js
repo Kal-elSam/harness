@@ -116,11 +116,13 @@ export function ensureCandidateShim(scope, { nodePath = process.execPath, cli = 
   const dir = join(scope.harnessDir, CANDIDATE_BIN_DIR);
   const shim = join(dir, "kairo");
   const content = `#!/bin/sh\n# Kairo candidate runtime for an isolated home (A1): a kairo run by a child resolves here, never to an installed runtime.\nexec ${shellQuoted(nodePath)} ${shellQuoted(cli)} "$@"\n`;
-  // Kept as is only when it is already the plain, single-link, 0700 file with this content; anything else goes through the checked write.
+  // Kept as is only when its directory is a plain directory and it is already the plain, single-link file with all permission bits 0700
+  // and this content; anything else (a linked directory, other mode bits) goes through the checked write.
   let keep = false;
   try {
+    const dirInfo = lstatSync(dir);
     const info = lstatSync(shim);
-    keep = info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && (info.mode & 0o777) === 0o700 && readFileSync(shim, "utf8") === content;
+    keep = dirInfo.isDirectory() && !dirInfo.isSymbolicLink() && info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && (info.mode & 0o7777) === 0o700 && readFileSync(shim, "utf8") === content;
   } catch { keep = false; }
   if (!keep) writeFileInScope(scope, shim, content, 0o700);
   return dir;

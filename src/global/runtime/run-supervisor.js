@@ -1,5 +1,6 @@
 import { assertDelegatedWriteAdmission } from "./delegated-write-admission.js";
 import { spawn } from "node:child_process";
+import { isolatedLaunchScope } from "../team/isolated-scope.js";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { RUN_STATES } from "./run-types.js";
@@ -80,6 +81,8 @@ export async function supervisePreparedRun({
   activeProcesses = null,
   resolveAdapterImpl = resolveExecutionAdapter
 }) {
+  // 03A: the isolated-home guard comes first, so a refusal leaves the handoff in place.
+  isolatedLaunchScope(homeDir);
   const handoff = await consumeRunHandoff(homeDir, runId);
   const adapter = resolveAdapterImpl(handoff.agentId);
   // A caller-supplied timeoutMs always wins; otherwise the adapter's own

@@ -32,9 +32,11 @@ export async function writeAtomicFile(targetPath, payload, deps = {}) {
   const tempPath = createTempPath(targetPath);
   let handle;
   let committed = false;
+  let created = false;
 
   try {
     handle = await open(tempPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, deps.mode ?? 0o644);
+    created = true;
     if (deps.mode !== undefined) await handle.chmod(deps.mode);
     await handle.writeFile(payload, "utf8");
     await handle.sync();
@@ -51,7 +53,8 @@ export async function writeAtomicFile(targetPath, payload, deps = {}) {
   } catch (error) {
     if (committed) return;
     if (handle) await bestEffort(() => handle.close());
-    await bestEffort(() => unlink(tempPath));
+    // Only a temp file this invocation created is removed: a failed O_EXCL open (EEXIST) names a file that is not ours.
+    if (created) await bestEffort(() => unlink(tempPath));
     throw error;
   }
 }
@@ -63,8 +66,10 @@ export async function writeAtomicFile(targetPath, payload, deps = {}) {
 export function writeAtomicFileSync(targetPath, payload, { mode = 0o644, createTempPath = defaultTempPath } = {}) {
   const tempPath = createTempPath(targetPath);
   let fd;
+  let created = false;
   try {
     fd = openSync(tempPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
+    created = true;
     fchmodSync(fd, mode);
     writeFileSync(fd, payload, "utf8");
     fsyncSync(fd);
@@ -73,7 +78,8 @@ export function writeAtomicFileSync(targetPath, payload, { mode = 0o644, createT
     renameSync(tempPath, targetPath);
   } catch (error) {
     if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
-    try { unlinkSync(tempPath); } catch { /* ignore */ }
+    // Only a temp file this invocation created is removed: a failed O_EXCL open (EEXIST) names a file that is not ours.
+    if (created) { try { unlinkSync(tempPath); } catch { /* ignore */ } }
     throw error;
   }
 }

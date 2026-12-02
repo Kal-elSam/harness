@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { isolatedLaunchScope } from "../team/isolated-scope.js";
 import { createRunId, createRunMetadata, isTerminalRunState, RUN_STATES } from "./run-types.js";
 import { createRunEvent, transitionRunState } from "./run-events.js";
 import {
@@ -281,6 +282,8 @@ export async function startRun({
   pinned = false,
   admissionDeps = {}
 }) {
+  // 03A: the isolated-home guard comes first, before the admission decision and every write of this run (grant, run record, events, handoff, lock).
+  isolatedLaunchScope(homeDir);
   const admitted = await admitRunLaunch({ homeDir, cwd, agentId, model, role, task, taskId: taskId ?? undefined, launchDirective, attemptId,
     ...(originalProvider !== undefined ? { originalProvider } : {}), ...(originalModel !== undefined ? { originalModel } : {}), pinned, deps: admissionDeps });
   agentId = admitted.agentId;

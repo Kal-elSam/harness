@@ -9,7 +9,7 @@ import { readExhaustionMarkers } from './launch-ledger.js';
 import { LAUNCH_ENVELOPE_SCHEMA, LAUNCH_DIRECTIVE_SCHEMA, DECLARABLE_ROWS, validateLaunchDirective, stampBindingError } from './launch-decision.js';
 import { spawnSync } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { extractTaskMarker, validExecutionId } from './task-identity.js';
@@ -21,6 +21,7 @@ import { hostTransport, HOST_TRANSPORTS } from '../hosts/active-host.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { runPaths } from '../paths.js';
+import { ISOLATED_SCOPE_CODES, IsolatedScopeError, isolatedLaunchScope } from './isolated-scope.js';
 import { readFile } from 'node:fs/promises';
 
 /** Set while a launch decision is being computed: startRun must never be reachable from inside decideLaunch. */
@@ -257,6 +258,24 @@ const authorityRefusal = (code, message) => Object.assign(new Error(`Launch refu
   { code: 'LAUNCH_AUTHORITY_REFUSED', authorityCode: code });
 
 /**
+ * Isolation required by the project's activation (03A): when the activation record names an isolated home (activate-isolated), a launch
+ * from this home needs that home to still be marked isolated (a valid marker, checked by the one guard isolatedLaunchScope). A missing marker,
+ * another home named by the record, or an `isolatedHome` that is not an absolute path string throws IsolatedScopeError with
+ * isolation_required_unmet. A record without the field requires nothing. Read only. Residual: a home whose marker and activation record were
+ * both removed reads as an ordinary home; this rejects static links and a removed marker, it is not a sandbox.
+ */
+export async function assertIsolationRequired(homeDir, projectRoot) {
+  const { activation } = await readAdmissionContractWithActivation(homeDir, projectRoot);
+  if (!activation || !Object.hasOwn(activation, 'isolatedHome')) return;
+  const required = activation.isolatedHome;
+  const unmet = reason => new IsolatedScopeError(ISOLATED_SCOPE_CODES.ISOLATION_REQUIRED, reason);
+  if (typeof required !== 'string' || !isAbsolute(required)) throw unmet('the activation record names an isolated home that is not an absolute path');
+  const scope = isolatedLaunchScope(homeDir);
+  if (!scope) throw unmet(`the activation of this project requires the isolated home ${required}, but ${homeDir} carries no valid isolated marker`);
+  if (scope.home !== required) throw unmet(`the activation of this project names the isolated home ${required}, not this home (${scope.home})`);
+}
+
+/**
  * Issue and consume the grant of ONE launch at its effective boundary. Returns { kind: 'not_required', reason } when the launch needs none,
  * or { kind: 'granted', grantId, executionId, activeUntil, stillConsumed(), settle(outcome) }. Throws LAUNCH_AUTHORITY_REFUSED (nothing was
  * launched) when the authority refuses: an issue refusal writes nothing; a consume refusal revokes the grant it just issued, so no
@@ -265,6 +284,8 @@ const authorityRefusal = (code, message) => Object.assign(new Error(`Launch refu
 export async function authorizeLaunch({ homeDir, projectRoot, decided, role, agent, provider, model, effort, taskId, executionId, permissions, now, ledgerDeps }) {
   const requirement = await launchAuthorityRequirement({ homeDir, projectRoot, decided });
   if (!requirement.required) return { kind: 'not_required', reason: requirement.reason };
+  // Before the try block, so the refusal is never wrapped as "authority unavailable", and before any grant is issued.
+  await assertIsolationRequired(homeDir, projectRoot);
   const binding = { role: role ?? 'task', agent, provider, model, effort: effort ?? null, taskId: taskId ?? 'unlinked', scope: 'launch',
     permissions, workspace: projectRoot, strategyFingerprint: decided.answer?.id };
   let grantId;
