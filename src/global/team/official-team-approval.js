@@ -158,26 +158,29 @@ export function approvalScopeOf(preset) {
 }
 
 /**
- * The providers the official team route may use for a project (03B corrective batch 2): the INTERSECTION of the applicable limits, not the precedence of
- * resolveTeamProviders. The limits are `resolved` (the project-level list: an injected or snapshotted list, else the explicit list of the project profile),
- * `global` (the explicit list of the global profile) and the official team's own providers (`preset.teamProviders` when the composition states them). A limit
- * that is not stated (null) adds no restriction; the central policy applies only when no limit at all is stated (authorizedProviderSet). Each side is read
- * through authorizedProviderSet and providerAuthority, the one provider policy; no provider id is named here. The answer is a list that is a limit even when
- * empty: an empty limit or an empty intersection authorizes nothing, and officialTeamRoute reads an empty list as "nothing authorized", never as the central default.
- * @param {{resolved?: string[]|Set<string>|null, global?: string[]|Set<string>|null, preset?: {teamProviders?: string[]}|null}} input
+ * The providers the official team route may use for a project (03B corrective batches 2 and 3): the INTERSECTION of every limit that is stated, not the
+ * precedence of resolveTeamProviders. The limits are `global` (the explicit list of the global profile), `project` (the explicit list of the project profile),
+ * `resolved` (an injected list: an override or a snapshot; it can only narrow the others, never replace or widen them) and the official team's own providers
+ * (`preset.teamProviders` when the composition states them). A limit that is not stated (null) adds no restriction; the central policy applies only when no
+ * limit at all is stated (authorizedProviderSet). Each side is read through authorizedProviderSet and providerAuthority, the one provider policy; no provider
+ * id is named here. The answer is a list that is a limit even when empty: an empty limit or an empty intersection authorizes nothing, and officialTeamRoute
+ * reads an empty list as "nothing authorized", never as the central default.
+ * @param {{resolved?: string[]|Set<string>|null, global?: string[]|Set<string>|null, project?: string[]|Set<string>|null, preset?: {teamProviders?: string[]}|null}} input
  * @returns {string[]}
  */
-export function officialRouteProviders({ resolved = null, global = null, preset = null } = {}) {
-  const stated = [resolved, global].filter((limit) => limit instanceof Set || Array.isArray(limit));
+export function officialRouteProviders({ resolved = null, global = null, project = null, preset = null } = {}) {
+  const stated = [resolved, global, project].filter((limit) => limit instanceof Set || Array.isArray(limit));
   const official = authorizedProviderSet(Array.isArray(preset?.teamProviders) ? preset.teamProviders : null);
   const [first = null, ...rest] = stated;
   return [...authorizedProviderSet(first)].filter((provider) => [...rest, official].every((limit) => providerAuthority({ provider, teamProviders: limit }).authorized));
 }
 
-/** The explicit teamProviders limit one profile states, or null when the profile or its teamProviders is absent (an unreadable profile counts as absent, as
- * resolveTeamProvidersWithSource reads it). A present value is validated: an empty or invalid list throws (fail closed), it is never read as absent. */
+/** The explicit teamProviders limit one profile states. A profile file that does not exist, or a valid profile without teamProviders, states no limit (null).
+ * A profile that cannot be read, is not valid JSON, is not an object, or states an empty or invalid teamProviders is an ERROR: the loader's error (which names the
+ * path) propagates, so the official route authorizes nothing. It is never read as absent. (The loader tests existsSync, so an unreadable parent directory reads
+ * as a missing file: a known limit of the loader, not changed here.) */
 async function explicitProfileLimit(load) {
-  const raw = await load().catch(() => null);
+  const raw = await load();
   if (raw?.teamProviders == null) return null;
   validateTeamProviders(raw.teamProviders);
   return [...new Set(raw.teamProviders)];
@@ -185,16 +188,17 @@ async function explicitProfileLimit(load) {
 
 /**
  * The one resolution of the official route's provider limits, shared by the cache route (routing-input-cache.js officialSelectionRoute) and the service route
- * (service.js routeProjectExecution) so their parity is structural. The project-level limit is `injected` when a caller states one (the dependency override, then
- * the routing snapshot; [] stays an explicit empty limit), else the explicit teamProviders of the project profile. The explicit global limit is always read and
- * intersected: a project may restrict a global authority, never widen it. An invalid value in either profile throws.
+ * (service.js routeProjectExecution) so their parity is structural. Both profiles are read live on every resolution: the explicit global limit and the explicit
+ * project limit are always intersected, and `injected` (the dependency override, then the routing snapshot on the cache route; [] stays an explicit empty limit)
+ * is an additional restriction on top of them: a snapshot or an override captured before a profile narrowed its list cannot keep what the profile revoked, and
+ * cannot widen what it states. An unreadable, malformed or invalid profile throws.
  * @param {{homeDir: string, workspaceRoot?: string|null, injected?: string[]|Set<string>|null, preset?: object|null}} input
  * @returns {Promise<string[]>}
  */
 export async function resolveOfficialRouteProviders({ homeDir, workspaceRoot = null, injected = null, preset = null }) {
   const global = homeDir ? await explicitProfileLimit(() => loadGlobalProfile(homeDir)) : null;
-  const resolved = injected != null ? injected : workspaceRoot ? await explicitProfileLimit(() => loadProjectProfile(workspaceRoot)) : null;
-  return officialRouteProviders({ resolved, global, preset });
+  const project = workspaceRoot ? await explicitProfileLimit(() => loadProjectProfile(workspaceRoot)) : null;
+  return officialRouteProviders({ resolved: injected, global, project, preset });
 }
 
 /** The official seat of `role` in a composed preset, for information only (never a launch target), or null. */

@@ -1159,7 +1159,7 @@ test('U7: the official team own providers intersect with both profile limits (ca
   assert.deepEqual(officialRouteProviders({ resolved: ['claude', 'codex'], preset: { teamProviders: ['codex'] } }), ['codex']);
 });
 
-test('U8: a dependency override stands for the project-level value, [] included, and the explicit global limit still applies', async t => {
+test('U8: a dependency override narrows the live limits, [] included, the explicit global limit still applies, and it cannot widen the project profile (03B-L15: an injected input is an additional restriction, never a replacement)', async t => {
   await bothRoutes(t, [
     { id: 'U8 override empty, global claude+codex', profiles: { global: ['claude', 'codex'] }, deps: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } },
     { id: 'U8 override empty, no profile', profiles: {}, deps: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } },
@@ -1167,17 +1167,17 @@ test('U8: a dependency override stands for the project-level value, [] included,
     { id: 'U8 override claude+codex, global claude', profiles: { global: ['claude'] }, deps: { teamProviders: ['claude', 'codex'] }, expect: { Builder: true, Reviewer: false } },
     { id: 'U8 override claude, global claude+codex', profiles: { global: ['claude', 'codex'] }, deps: { teamProviders: ['claude'] }, expect: { Builder: true, Reviewer: false } },
     { id: 'U8 override codex, no global', profiles: {}, deps: { teamProviders: ['codex'] }, expect: { Builder: false, Reviewer: true } },
-    { id: 'U8 override beats the project profile', profiles: { project: ['codex'] }, deps: { teamProviders: ['claude'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'U8 override cannot widen the project profile', profiles: { project: ['codex'] }, deps: { teamProviders: ['claude'] }, expect: { Builder: false, Reviewer: false } },
     { id: 'U8 override with an explicitly empty global', profiles: { global: [] }, deps: { teamProviders: ['claude'] }, expect: 'error' }
   ]);
 });
 
-test('U9: the snapshot value stands for the project-level value on the cache route, [] included; an override beats the snapshot; the explicit global limit still applies', async t => {
+test('U9: the snapshot narrows the live limits on the cache route, [] included; an override takes precedence over the snapshot; the explicit global limit still applies; the snapshot cannot widen the project profile (03B-L15: an injected input is an additional restriction, never a replacement)', async t => {
   const cases = [
     { id: 'U9 snapshot empty', profiles: {}, snapshot: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } },
     { id: 'U9 snapshot empty, global claude+codex', profiles: { global: ['claude', 'codex'] }, snapshot: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } },
     { id: 'U9 snapshot codex, global claude', profiles: { global: ['claude'] }, snapshot: { teamProviders: ['codex'] }, expect: { Builder: false, Reviewer: false } },
-    { id: 'U9 snapshot claude beats the project profile', profiles: { project: ['codex'] }, snapshot: { teamProviders: ['claude'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'U9 snapshot cannot widen the project profile', profiles: { project: ['codex'] }, snapshot: { teamProviders: ['claude'] }, expect: { Builder: false, Reviewer: false } },
     { id: 'U9 override beats the snapshot', profiles: {}, deps: { teamProviders: ['claude'] }, snapshot: { teamProviders: ['codex'] }, expect: { Builder: true, Reviewer: false } },
     { id: 'U9 override empty beats the snapshot', profiles: {}, deps: { teamProviders: [] }, snapshot: { teamProviders: ['claude', 'codex'] }, expect: { Builder: false, Reviewer: false } },
     { id: 'U9 snapshot without a list', profiles: { global: ['codex'] }, snapshot: {}, expect: { Builder: false, Reviewer: true } }
@@ -1244,5 +1244,133 @@ test('U12: invalid configuration stays fail closed: an invalid teamProviders in 
       { id: `U12 global ${JSON.stringify(invalid)} under a valid project`, profiles: { global: invalid, project: ['claude'] }, expect: 'error' },
       { id: `U12 project ${JSON.stringify(invalid)} over a valid global`, profiles: { project: invalid, global: ['claude'] }, expect: 'error' }
     ]);
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// 03B corrective batch 3 (odd/tasks/runtime-stage-03.md 03B-L15): the official route reads the profile limits LIVE on every resolution and fails closed.
+// Missing file or a profile without teamProviders adds no limit; an unreadable or malformed profile (read error, parse error, non-object) authorizes
+// nothing (the loader error propagates). An injected list (override or snapshot) is an ADDITIONAL restriction: it can only narrow the live global limit,
+// the live project limit and the official team limit, never widen or replace them. An explicitly empty injected list authorizes nothing.
+import { rm as rmOfficial } from 'node:fs/promises';
+
+const RAW_BAD = '{ this is not json';
+/** Make `path` unreadable in a deterministic way: a directory in place of the file, so readFile throws (no chmod, no platform dependence). */
+async function directoryAt(path) { await rmOfficial(path, { recursive: true, force: true }); await mkdirOfficial(path, { recursive: true }); }
+async function rawProfile(path, text) { await mkdirOfficial(join(path, '..'), { recursive: true }); await writeOfficial(path, text); }
+const BROKEN = /Invalid profile file at|EISDIR|illegal operation on a directory/;
+
+/** One scenario of corrective batch 3. `setup(w)` shapes the profile files; `expect` is { Builder, Reviewer } or 'error'. A snapshot is a cache-route input only. */
+async function liveScenario(t, scenario, { routes = ['cache', 'service'], linked = false } = {}) {
+  const w = await limitedProject(t, scenario.profiles ?? {});
+  if (scenario.setup) await scenario.setup(w);
+  const answers = {}; const errors = {};
+  for (const role of Object.keys(SEAT_PROVIDERS)) {
+    const calls = {
+      cache: () => cacheRouteOf(w, role, { linked, deps: { ...(scenario.deps ?? {}), ...(scenario.snapshot ? { snapshot: scenario.snapshot } : {}) } }),
+      service: () => serviceRouteWith(w, role, scenario.deps ?? {})
+    };
+    for (const route of routes) {
+      const label = `${scenario.id} ${route} ${role}`;
+      if (scenario.expect === 'error') {
+        errors[`${route}:${role}`] = await calls[route]().then(() => assert.fail(`Missing expected rejection: ${label}`), error => error.message);
+        assert.match(errors[`${route}:${role}`], scenario.error ?? BROKEN, label);
+        continue;
+      }
+      const answer = await calls[route]();
+      answers[`${route}:${role}`] = answer;
+      if (scenario.expect[role]) isAuthorized(answer, label); else notRouted(answer, label);
+    }
+  }
+  return { w, answers, errors };
+}
+const globalPath = w => getGlobalProfilePath(w.home);
+const projectPath = w => getProjectProfilePath(w.project);
+
+test('V1: a global profile with malformed JSON rejects both routes, even under a valid project profile; nothing is authorized', async t => {
+  const { errors } = await liveScenario(t, { id: 'V1', profiles: { project: ['claude', 'codex'] }, setup: w => rawProfile(globalPath(w), RAW_BAD), expect: 'error' });
+  assert.match(errors['cache:Builder'], /Invalid profile file at .*\.json/);
+  // A non-object and a truncated document are the same class.
+  for (const text of ['[]', '"claude"', '', '{"teamProviders": ["claude"]']) {
+    await liveScenario(t, { id: `V1 ${JSON.stringify(text)}`, profiles: { project: ['claude', 'codex'] }, setup: w => rawProfile(globalPath(w), text), expect: 'error' });
+  }
+});
+
+test('V2: a global profile that cannot be read (a directory in its place) rejects both routes', async t => {
+  await liveScenario(t, { id: 'V2', profiles: { project: ['claude', 'codex'] }, setup: w => directoryAt(globalPath(w)), expect: 'error' });
+  await liveScenario(t, { id: 'V2 no project profile', profiles: {}, setup: w => directoryAt(globalPath(w)), expect: 'error' });
+});
+
+test('V3: a malformed or unreadable project profile rejects both routes, including when an override or a snapshot is injected (the live file is still read)', async t => {
+  for (const [kind, setup] of [['malformed', w => rawProfile(projectPath(w), RAW_BAD)], ['unreadable', w => directoryAt(projectPath(w))]]) {
+    await liveScenario(t, { id: `V3 ${kind}`, profiles: { global: ['claude', 'codex'] }, setup, expect: 'error' });
+    await liveScenario(t, { id: `V3 ${kind} with an override`, profiles: {}, setup, deps: { teamProviders: ['claude', 'codex'] }, expect: 'error' });
+    await liveScenario(t, { id: `V3 ${kind} with a snapshot`, profiles: {}, setup, snapshot: { teamProviders: ['claude', 'codex'] }, expect: 'error' }, { routes: ['cache'] });
+  }
+});
+
+test('V4: legitimately missing profile files, and a valid profile without teamProviders, add no limit: the official seats route as before (pin)', async t => {
+  await liveScenario(t, { id: 'V4 neither exists', profiles: {}, setup: async w => { await rmOfficial(globalPath(w), { force: true }); await rmOfficial(projectPath(w), { force: true }); },
+    expect: { Builder: true, Reviewer: true } });
+  await liveScenario(t, { id: 'V4 profiles without teamProviders', profiles: {}, setup: async w => { await rawProfile(globalPath(w), JSON.stringify({ other: 1 })); await rawProfile(projectPath(w), JSON.stringify({ other: 2 })); },
+    expect: { Builder: true, Reviewer: true } });
+});
+
+test('V5: a snapshot captured before the project narrowed its list cannot keep the revoked provider (cache route); the live project limit applies', async t => {
+  await liveScenario(t, { id: 'V5 snapshot both, project claude', profiles: { project: ['claude'] }, snapshot: { teamProviders: ['claude', 'codex'] }, expect: { Builder: true, Reviewer: false } }, { routes: ['cache'] });
+  await liveScenario(t, { id: 'V5 snapshot both, project codex', profiles: { project: ['codex'] }, snapshot: { teamProviders: ['claude', 'codex'] }, expect: { Builder: false, Reviewer: true } }, { routes: ['cache'] });
+});
+
+test('V6: a snapshot captured before a later global restriction cannot keep the revoked provider (the global list is read live)', async t => {
+  await liveScenario(t, { id: 'V6 snapshot both, global claude', profiles: { global: ['claude'] }, snapshot: { teamProviders: ['claude', 'codex'] }, expect: { Builder: true, Reviewer: false } }, { routes: ['cache'] });
+});
+
+test('V7: an override that tries to widen a live restriction (global or project) cannot: the extra provider stays denied on both routes', async t => {
+  await liveScenario(t, { id: 'V7 override widens project', profiles: { project: ['claude'] }, deps: { teamProviders: ['claude', 'codex'] }, expect: { Builder: true, Reviewer: false } });
+  await liveScenario(t, { id: 'V7 override widens global', profiles: { global: ['claude'] }, deps: { teamProviders: ['claude', 'codex'] }, expect: { Builder: true, Reviewer: false } });
+  await liveScenario(t, { id: 'V7 override widens both', profiles: { global: ['claude', 'codex'], project: ['codex'] }, deps: { teamProviders: ['claude', 'codex'] }, expect: { Builder: false, Reviewer: true } });
+  await liveScenario(t, { id: 'V7 override replaces project', profiles: { project: ['codex'] }, deps: { teamProviders: ['claude'] }, expect: { Builder: false, Reviewer: false } });
+});
+
+test('V8: an explicitly empty snapshot and an explicitly empty override authorize nothing; the central default is never used', async t => {
+  await liveScenario(t, { id: 'V8 override empty', profiles: {}, deps: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } });
+  await liveScenario(t, { id: 'V8 override empty over live both', profiles: { global: ['claude', 'codex'], project: ['claude', 'codex'] }, deps: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } });
+  await liveScenario(t, { id: 'V8 snapshot empty', profiles: {}, snapshot: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } }, { routes: ['cache'] });
+  await liveScenario(t, { id: 'V8 snapshot empty over live both', profiles: { global: ['claude', 'codex'], project: ['claude', 'codex'] }, snapshot: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } }, { routes: ['cache'] });
+});
+
+test('V9: parity: for the scenarios of V1 to V8 the service route and the cache route give the same standing, reason code and error', async t => {
+  const none = async w => { await rmOfficial(globalPath(w), { force: true }); await rmOfficial(projectPath(w), { force: true }); };
+  const scenarios = [
+    { id: 'v1', profiles: { project: ['claude', 'codex'] }, setup: w => rawProfile(globalPath(w), RAW_BAD), expect: 'error' },
+    { id: 'v2', profiles: { project: ['claude', 'codex'] }, setup: w => directoryAt(globalPath(w)), expect: 'error' },
+    { id: 'v3 malformed', profiles: {}, setup: w => rawProfile(projectPath(w), RAW_BAD), deps: { teamProviders: ['claude', 'codex'] }, expect: 'error' },
+    { id: 'v3 unreadable', profiles: { global: ['claude'] }, setup: w => directoryAt(projectPath(w)), expect: 'error' },
+    { id: 'v4 missing', profiles: {}, setup: none, expect: { Builder: true, Reviewer: true } },
+    { id: 'v5', profiles: { project: ['claude'] }, deps: { teamProviders: ['claude', 'codex'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'v6', profiles: { global: ['claude'] }, deps: { teamProviders: ['claude', 'codex'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'v7 global', profiles: { global: ['claude'] }, deps: { teamProviders: ['claude', 'codex'] }, expect: { Builder: true, Reviewer: false } },
+    { id: 'v7 project', profiles: { project: ['codex'] }, deps: { teamProviders: ['claude'] }, expect: { Builder: false, Reviewer: false } },
+    { id: 'v8', profiles: { global: ['claude', 'codex'] }, deps: { teamProviders: [] }, expect: { Builder: false, Reviewer: false } }
+  ];
+  for (const scenario of scenarios) {
+    const { answers, errors } = await liveScenario(t, scenario);
+    for (const role of Object.keys(SEAT_PROVIDERS)) {
+      if (scenario.expect === 'error') { assert.equal(errors[`cache:${role}`], errors[`service:${role}`], `${scenario.id} ${role}: same error`); continue; }
+      const cached = answers[`cache:${role}`], served = answers[`service:${role}`];
+      assert.deepEqual(shape(cached), shape(served), `${scenario.id} ${role}`);
+      assert.equal(cached.reasonCode, served.reasonCode, `${scenario.id} ${role}`);
+      assert.equal(authorizedOf(served), scenario.expect[role], `${scenario.id} ${role}`);
+    }
+  }
+});
+
+test('V10: a linked launch on the cache route is denied for a provider the project revoked after the snapshot (and for an override that widens), with the cause named', async t => {
+  for (const scenario of [
+    { id: 'V10 snapshot', profiles: { project: ['claude'] }, snapshot: { teamProviders: ['claude', 'codex'] } },
+    { id: 'V10 override', profiles: { project: ['claude'] }, deps: { teamProviders: ['claude', 'codex'] } }]) {
+    const { answers } = await liveScenario(t, { ...scenario, expect: { Builder: true, Reviewer: false } }, { routes: ['cache'], linked: true });
+    namesCause(answers['cache:Reviewer'], scenario.id);
+    assert.equal(answers['cache:Builder'].decision, 'ROUTED', scenario.id);
   }
 });
