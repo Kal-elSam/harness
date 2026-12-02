@@ -52,7 +52,7 @@ test('an explicit cross-provider risk also fails closed without a recorded autho
 test('the alternative level stays refused for the implicit risk even when the caller passes no risks and allows it', () => {
   const decision = reviewIndependenceDecision({ role: 'Security Reviewer', reviewer: { provider: 'codex', modelId: 'codex-s2' }, authors: [codex], risks: [], alternativeAllowed: true });
   assert.deepEqual([decision.accepted, decision.reasonCode, decision.level], [false, 'independence_required', 'alternative']);
-  const preferred = reviewIndependenceDecision({ role: 'Security Reviewer', reviewer: claude, authors: [codex], risks: [], alternativeAllowed: true });
+  const preferred = reviewIndependenceDecision({ role: 'Security Reviewer', reviewer: claude, authors: [codex], risks: [], alternativeAllowed: true, authorsComplete: true });
   assert.deepEqual([preferred.accepted, preferred.reasonCode], [true, 'preferred_level']);
   const self = reviewIndependenceDecision({ role: 'Security Reviewer', reviewer: codex, authors: [codex], risks: [], alternativeAllowed: true });
   assert.deepEqual([self.accepted, self.reasonCode], [false, 'self_review']);

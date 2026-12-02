@@ -71,7 +71,7 @@ test('RED insufficient is never accepted; alternative only where the approved po
     assert.deepEqual([risky.accepted, risky.reasonCode], [false, 'independence_required'], risk);
     assert.match(risky.reason, new RegExp(`a ${risk} review requires a provider outside every author provider \\(codex\\); the alternative level \\(same provider, different model\\) is not allowed for this task\\.`));
   }
-  const preferred = reviewIndependenceDecision({ reviewer: { provider: 'claude', modelId: 'claude-sonnet-5-5' }, authors, risks: ['security'], alternativeAllowed: false });
+  const preferred = reviewIndependenceDecision({ reviewer: { provider: 'claude', modelId: 'claude-sonnet-5-5' }, authors, risks: ['security'], alternativeAllowed: false, authorsComplete: true });
   assert.deepEqual([preferred.level, preferred.accepted, preferred.reasonCode], ['preferred', true, 'preferred_level']);
 });
 

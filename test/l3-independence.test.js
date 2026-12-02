@@ -53,9 +53,10 @@ test('the Security Reviewer role needs complete authorship even when the caller 
   assert.deepEqual([decision.accepted, decision.reasonCode], [false, 'authors_incomplete']);
 });
 
-test('previous behavior holds: authorsComplete defaults to true and legacy author rows without extra identities keep their levels', () => {
+test('legacy author rows without extra identities keep their levels once the authorship is stated complete; unstated, a cross-provider risk stays closed', () => {
   const authors = [codex('gpt-x')];
-  assert.equal(reviewIndependenceDecision({ reviewer: claude('claude-sonnet-5-5'), authors, risks: ['security'] }).reasonCode, 'preferred_level');
+  assert.equal(reviewIndependenceDecision({ reviewer: claude('claude-sonnet-5-5'), authors, risks: ['security'] }).reasonCode, 'authors_incomplete');
+  assert.equal(reviewIndependenceDecision({ reviewer: claude('claude-sonnet-5-5'), authors, risks: ['security'], authorsComplete: true }).reasonCode, 'preferred_level');
   assert.equal(reviewIndependenceDecision({ reviewer: codex('gpt-z'), authors, alternativeAllowed: true }).reasonCode, 'alternative_level');
   assert.equal(reviewIndependenceDecision({ reviewer: codex('gpt-x'), authors }).reasonCode, 'self_review');
   assert.equal(reviewIndependenceLevel({ reviewer: codex('gpt-x'), authors: [{ adapterId: 'codex', modelId: 'gpt-x' }] }), 'insufficient');
