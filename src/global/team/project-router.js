@@ -35,7 +35,7 @@ import { requiresEntitlementProof } from "../intelligence/model-candidate-catalo
 import { catalogRowBillingGate, BILLING_BLOCKED } from "../intelligence/billing-policy.js";
 import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON, qualificationEvidence } from "../intelligence/eligibility-view.js";
-import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel } from "./route-substitution.js";
+import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel, CROSS_PROVIDER_REVIEW_RISKS } from "./route-substitution.js";
 import { decideSubstitution, policyStanding, SUBSTITUTION_RULE, REFRESH_EVIDENCE } from "./approval-authority.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
 import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY, BOOTSTRAP_EVIDENCE_STALE, BOOTSTRAP_EVIDENCE_STALE_REMEDY } from "./default-team-bootstrap.js";
@@ -518,9 +518,10 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
   else if (routed && trace.succession) route = { ...route, substitutionRule: SUBSTITUTION_RULE.INSIDE_POLICY };
   if (routed && trace.hysteresis && route.assignmentSource === 'hysteresis') route = { ...route, why: `${route.why} ${args.role} keeps its current assignment ${route.model.displayName ?? route.model.modelId} (${trace.hysteresis.band} price band, last assigned ${trace.hysteresis.at}): it is still valid, and peers inside a price band are equivalent, so the re-evaluated ${trace.hysteresis.reevaluated.displayName ?? trace.hysteresis.reevaluated.modelId} is no sufficient reason to change.` };
   if (routed && trace.reviewIndependence) {
-    const level = reviewIndependenceLevel({ reviewer: route.model, authors: trace.reviewIndependence.authors });
+    const level = reviewIndependenceLevel({ reviewer: route.model, authors: trace.reviewIndependence.levelAuthors ?? trace.reviewIndependence.authors });
     if (level) route = { ...route, reviewIndependence: { level, authors: trace.reviewIndependence.authors, risks: trace.reviewIndependence.risks } };
   }
+  if (trace.authorship) route = { ...route, authorship: trace.authorship };
   if (trace.manualNote) route = { ...route, manualNote: trace.manualNote, why: `${route.why} ${trace.manualNote}.` };
   if (trace.admission) route = { ...route, admission: trace.admission, why: `${route.why} ${trace.admission.reason}` };
   // Independence is claimed only when the selected provider is truly outside every Builder provider.
@@ -545,7 +546,7 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
   return hintLast(route);
 }
 
-function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false, modelCap = null, assignedRoles, aggregateQuota = true, reviewRisks = [] }, trace) {
+function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false, modelCap = null, assignedRoles, aggregateQuota = true, reviewRisks = [], effectiveAuthors = null }, trace) {
   const strategyFingerprint = strategy?.profileFingerprint ?? null;
 
   if (!strategy) {
@@ -626,12 +627,20 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const reviewAuthors = !reviewsRole ? [] : excluded.size ? [...excluded].map(provider => ({ provider, modelId: null }))
     : strategy.projectTeam.filter(row => currentRegistry()[row.role]?.builder && row.model?.adapterId).map(row => ({ provider: row.model.adapterId, modelId: row.model.modelId ?? null }));
   const risks = (Array.isArray(reviewRisks) ? reviewRisks : []).filter(risk => typeof risk === 'string' && risk);
+  // 03A L4: the effective authorship of the change (every writer with its provider, requested, reported and served model, effort, execution and
+  // provenance) decides the independence when a caller supplies it; the presumed Builder seats and the provider exclusions stay as they were.
+  const taskAuthorship = reviewsRole && effectiveAuthors && Array.isArray(effectiveAuthors.authors) ? effectiveAuthors : null;
+  const decisionAuthors = taskAuthorship?.authors.length ? taskAuthorship.authors : reviewAuthors;
   const reviewRefusal = candidate => {
-    if (!reviewsRole || !candidate || !reviewAuthors.length) return null;
-    const decision = reviewIndependenceDecision({ reviewer: candidate, authors: reviewAuthors, risks, alternativeAllowed: true });
+    if (!reviewsRole || !candidate || !decisionAuthors.length) return null;
+    const decision = reviewIndependenceDecision({ reviewer: candidate, authors: decisionAuthors, risks, alternativeAllowed: true });
     return !decision.accepted && ['self_review', 'independence_required'].includes(decision.reasonCode) ? decision : null;
   };
-  if (reviewsRole && reviewAuthors.length) trace.reviewIndependence = { authors: reviewAuthors, risks };
+  if (reviewsRole && reviewAuthors.length) trace.reviewIndependence = { authors: reviewAuthors, risks, levelAuthors: decisionAuthors };
+  // The record the route carries when the authors matter: a cross-provider risk, or an authorship that is not complete.
+  if (taskAuthorship && (risks.some(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk)) || taskAuthorship.complete !== true)) {
+    trace.authorship = { complete: taskAuthorship.complete === true, gaps: [...(taskAuthorship.gaps ?? [])], authors: taskAuthorship.authors };
+  }
   const bandAllowedBase = candidate => {
     const evidenceModel = catalog.find(row => row.adapterId === candidate?.adapterId && row.modelId === candidate?.modelId && row.evidenceStatus) ?? candidate;
     return (!builderProvider || candidate?.adapterId === builderProvider)
@@ -737,7 +746,8 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     } else if (Array.isArray(pool)) pool = outsideFirst(pool);
   }
   if (independent) {
-    pool = (Array.isArray(pool) ? pool : [model, fallback].filter(Boolean)).filter(independentAllowed);
+    // 03A L4: a candidate the independence level refuses (a model that wrote the work, or a provider the risk requires outside the authors) never re-enters through this pool.
+    pool = (Array.isArray(pool) ? pool : [model, fallback].filter(Boolean)).filter(candidate => independentAllowed(candidate) && !reviewRefusal(candidate));
     if (!independentAllowed(fallback)) fallback = null;
     if (!independentAllowed(model)) {
       model = pool.find(candidate => routableAlternative(candidate, eligibility, modelEntitlement)) ?? pool[0] ?? null;
@@ -1010,7 +1020,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     const independenceDriven = excluded.has(model?.adapterId) || !!levelRefusal;
     if (independenceDriven) trace.substitutionCause = 'independent_review';
     // A replacement forced by the independence level tries the preferred level (another provider) before the alternative level.
-    const rank = candidate => levelRefusal && reviewIndependenceLevel({ reviewer: candidate, authors: reviewAuthors }) === 'alternative' ? 1 : 0;
+    const rank = candidate => levelRefusal && reviewIndependenceLevel({ reviewer: candidate, authors: decisionAuthors }) === 'alternative' ? 1 : 0;
     model = [manualModel, ...(pool ?? []), fallback, ...allRoutable()].filter(Boolean).map((candidate, index) => ({ candidate, index }))
       .sort((a, b) => rank(a.candidate) - rank(b.candidate) || a.index - b.index).map(entry => entry.candidate)
       .find(candidate => candidate && bandAllowed(candidate) && routableAlternative(candidate, eligibility, modelEntitlement))

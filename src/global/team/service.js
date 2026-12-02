@@ -9,7 +9,7 @@ import { buildManualAnalystCatalog } from './bootstrap-analyst-profile.js';
 import { resolveAdmissionActive, resolveVetoRemoval, readNegotiationRequired } from "./admission-contract.js";
 import { exhaustionState } from "./launch-gate.js";
 import { evaluateReviewAdmission } from "./task-governance.js";
-import { readBootstrapAuthors, bootstrapRouteArgs, modelEvidenceCatalog } from "./default-team-bootstrap.js";
+import { readBootstrapAuthors, readEffectiveTaskAuthors, bootstrapRouteArgs, modelEvidenceCatalog } from "./default-team-bootstrap.js";
 import { validateLaunchDirective, DECLARABLE_ROWS } from "./launch-decision.js";
 import { writeRoutingInputCache, readTaskAdmissionInputs, readRoutingLaunchLedger, readTeamRoute } from "./routing-input-cache.js";
 import { refreshCatalogForRouting } from "../catalog/routing-refresh.js";
@@ -3165,10 +3165,15 @@ export function createConversationService(deps = {}) {
       // Writers whose provider the authorship reader could not identify: the recorded authors are then incomplete, so the route record
       // reports the independence as unverified instead of certifying it.
       let unknownAuthorWriters = 0;
+      let taskAuthorship = null;
       if (admissionActive && typeof context.taskId === "string" && context.taskId) {
         try {
           const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: context.taskId, role, declared: true, catalog: loadProjectRoleCatalogImpl({ projectRoot }) });
-          if (gate.applicable) { excludedProviders = gate.excludedProviders; unknownAuthorWriters = Number.isFinite(gate.unknownProviderWriters) ? gate.unknownProviderWriters : 0; }
+          if (gate.applicable) {
+            excludedProviders = gate.excludedProviders; unknownAuthorWriters = Number.isFinite(gate.unknownProviderWriters) ? gate.unknownProviderWriters : 0;
+            // 03A L4: the same effective authorship `team route` hands to the router (never read without an applicable gate).
+            taskAuthorship = await readEffectiveTaskAuthors({ homeDir, projectRoot, taskId: context.taskId, role, catalog: loadProjectRoleCatalogImpl({ projectRoot }) }, deps);
+          }
         } catch { /* an unreadable task identity leaves today's route; it can never grant anything */ }
       }
       // S26: with no strategy at all the ephemeral bootstrap decides independence per task from the effective authors, with no contract file
@@ -3177,11 +3182,12 @@ export function createConversationService(deps = {}) {
         const authors = await readBootstrapAuthors({ homeDir, projectRoot, taskId: context.taskId, role, catalog: loadProjectRoleCatalogImpl({ projectRoot }) }, deps);
         excludedProviders = authors.excludedProviders;
         unknownAuthorWriters = authors.unknownAuthorWriters;
+        taskAuthorship = authors.effective ?? null;
       }
       // The roles this task already holds per model: a route never puts a third role on one model identity inside one task (read-only; an unreadable ledger holds nothing).
       const occupancyAt = typeof context.taskId === "string" && context.taskId ? now() : null;
       const occupancy = occupancyAt != null ? await readTaskOccupancy(homeDir, projectRoot, context.taskId, { now: () => occupancyAt }) : [];
-      const resolveRoute = routeArgs => resolveProjectRoute({ ...(excludedProviders.length || unknownAuthorWriters ? { ...routeArgs, excludedProviders, unknownAuthorWriters } : routeArgs), ...(occupancy.length ? { assignedRoles: occupancy, now: routeArgs.now ?? occupancyAt } : {}) });
+      const resolveRoute = routeArgs => resolveProjectRoute({ ...(excludedProviders.length || unknownAuthorWriters ? { ...routeArgs, excludedProviders, unknownAuthorWriters } : routeArgs), ...(taskAuthorship ? { effectiveAuthors: taskAuthorship } : {}), ...(occupancy.length ? { assignedRoles: occupancy, now: routeArgs.now ?? occupancyAt } : {}) });
       const waitForReview = fingerprint => ({ decision: "WAIT_FOR_INDEPENDENT_REVIEW", role, provider: null, model: null, assignmentSource: null,
         strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,
         why: `Independent review of task ${context.taskId} has no eligible provider: ${excludedProviders.join(", ")} wrote for it.` });

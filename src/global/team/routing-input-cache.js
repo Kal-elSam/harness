@@ -26,7 +26,7 @@ import { readTeamSelection, TEAM_SELECTION } from './team-selection.js';
 import { readOfficialTeamState } from './official-team-approval.js';
 import { resolveTaskIdentity } from './task-identity.js';
 import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
-import { readBootstrapAuthors, bootstrapRouteArgs, findLocalProjectRoot, specificGitError } from './default-team-bootstrap.js';
+import { readBootstrapAuthors, readEffectiveTaskAuthors, bootstrapRouteArgs, findLocalProjectRoot, specificGitError } from './default-team-bootstrap.js';
 import { DEFAULT_ENTITLEMENT_TTL_MS } from '../observability/claude-entitlement-store.js';
 import { qualifiedRolePool, storedProjectDemand } from './project-strategy.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
@@ -320,7 +320,10 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   // Writers whose provider the authorship reader could not identify: the route record then reports the independence as unverified
   // (the same count the conversation service passes), never as verified.
   const unknownAuthorWriters = Number.isFinite(gate?.unknownProviderWriters) ? gate.unknownProviderWriters : 0;
-  const withAuthors = args => excludedProviders.length || unknownAuthorWriters ? { ...args, excludedProviders, unknownAuthorWriters } : args;
+  // 03A L4: the effective authorship of the linked task (provider, models, effort, execution, provenance), read for a task under an active gate. The route
+  // decides independence from it and carries it when the authors matter; with no task, or no gate, nothing is read and the route is what it was.
+  const taskAuthorship = typeof taskId === 'string' && taskId && gate ? await readEffectiveTaskAuthors({ homeDir, projectRoot, taskId, role, catalog }, deps) : null;
+  const withAuthors = args => ({ ...(excludedProviders.length || unknownAuthorWriters ? { ...args, excludedProviders, unknownAuthorWriters } : args), ...(taskAuthorship ? { effectiveAuthors: taskAuthorship } : {}) });
   const strategy = snapshot ? snapshot.strategy : await (deps.readProjectStrategy ?? readProjectStrategy)(homeDir, projectRoot);
   const waitForReview = fingerprint => ({ decision: 'WAIT_FOR_INDEPENDENT_REVIEW', role, provider: null, model: null, assignmentSource: null,
     strategyFingerprint: fingerprint ?? null, blockedAssignment: null, suggestedAlternative: null,

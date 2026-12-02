@@ -2,7 +2,7 @@ import { buildCompleteCandidateCatalog } from "../intelligence/model-candidate-c
 import { buildAiTeam } from "../intelligence/model-intelligence.js";
 import { currentRegistry, roleIdsOnRead, withRoleCatalog } from "../intelligence/role-registry.js";
 import { catalogRowBillingGate } from "../intelligence/billing-policy.js";
-import { readTaskAuthorship } from "./task-authorship.js";
+import { readTaskAuthorship, effectiveAuthors } from "./task-authorship.js";
 import { OFFICIAL_SEAT_ROLES } from "./native-agent-map.js";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -96,7 +96,7 @@ export function bootstrapRouteArgs({ role, intelligence, teamProviders, roleCata
   const known = (authors?.excludedProviders?.length ?? 0) > 0 || (authors?.unknownAuthorWriters ?? 0) > 0;
   return {
     role, strategy: null, roleCatalog, teamProviders, ...(activeHost ? { activeHost } : {}), ...bootstrapEvidenceInputs(intelligence ?? {}, teamProviders),
-    ...(constrainProvider ? { constrainProvider } : {}), ...(known ? { excludedProviders: authors.excludedProviders, unknownAuthorWriters: authors.unknownAuthorWriters } : {}),
+    ...(constrainProvider ? { constrainProvider } : {}), ...(known ? { excludedProviders: authors.excludedProviders, unknownAuthorWriters: authors.unknownAuthorWriters, ...(authors.effective ? { effectiveAuthors: authors.effective } : {}) } : {}),
     ...(evidenceError ? { evidenceError } : {}), ...(evidenceStale ? { evidenceStale } : {}), ...(evidence ? { bootstrapEvidence: evidence } : {}),
     ...(occupancy?.assignedRoles?.length ? { assignedRoles: occupancy.assignedRoles, now: occupancy.now } : {})
   };
@@ -212,6 +212,36 @@ export function bootstrapReviewerStatus({ reviewerRoute = null, hasReviewerSeat,
 }
 
 /**
+ * 03A L4. The effective authorship of one change in the shape the project router reads: every writer with its provider, requested, reported and
+ * served model, effort, execution and provenance (the ledger or trace source and whether the served identity is confirmed), plus the providers of
+ * related writing anomalies (provider only). Nothing is inferred: a requested or reported model is never promoted to a served one, and
+ * `complete` is false whenever an author is unknown or the window is incomplete (task-authorship.js authorshipGaps).
+ * @returns {{ authors: object[], complete: boolean, gaps: string[] }}
+ */
+export function effectiveAuthorsOf(authorship) {
+  const { authors, complete, gaps } = effectiveAuthors(authorship);
+  const writers = Array.isArray(authorship?.writers) ? authorship.writers : [];
+  // effectiveAuthors lists the writers first and in order, then the related anomalies: the provenance is read from the same index.
+  return { authors: authors.map((entry, index) => ({ ...entry, provenance: index < writers.length
+    ? { source: Array.isArray(writers[index].source) ? [...writers[index].source] : [], servedIdentity: writers[index].servedIdentity === 'confirmed' ? 'confirmed' : 'unconfirmed' }
+    : { source: ['related_anomaly'], servedIdentity: 'unconfirmed' } })), complete, gaps };
+}
+
+/**
+ * 03A L4. The effective authorship of a linked task, read-only, for any route (configured project or bootstrap). A missing task id has no
+ * authorship to read (null: nothing is claimed). An unreadable or unlinked task is an incomplete authorship, never "no author": the route
+ * closes on it where the risk policy requires the authors.
+ * @returns {Promise<{ authors: object[], complete: boolean, gaps: string[] }|null>}
+ */
+export async function readEffectiveTaskAuthors({ homeDir, projectRoot, taskId, role, catalog = null }, deps = {}) {
+  if (typeof taskId !== "string" || !taskId) return null;
+  try {
+    const authorship = await (deps.readTaskAuthorship ?? readTaskAuthorship)(homeDir, projectRoot, taskId, { catalog: catalog ?? undefined });
+    return effectiveAuthorsOf(authorship);
+  } catch { return { authors: [], complete: false, gaps: ["authorship_unreadable"] }; }
+}
+
+/**
  * The effective authors of a linked task, read-only, for the bootstrap route only (the configured-project admission contract is separate).
  * Only an independent-review role under a linked task reads them; anything unreadable or unlinked leaves the authors unknown, so the review
  * is never certified.
@@ -227,6 +257,6 @@ export async function readBootstrapAuthors({ homeDir, projectRoot, taskId, role,
     // recorded authors may be partial. The providers already known stay excluded; the authors count as unknown, so nothing is certified.
     const incomplete = authorship.coverage !== "window" || (authorship.relatedAnomalies?.length ?? 0) > 0;
     const unknown = Number.isFinite(authorship.unknownProviderWriters) ? authorship.unknownProviderWriters : 0;
-    return { excludedProviders: authorship.excludedProviders ?? [], unknownAuthorWriters: incomplete ? Math.max(unknown, 1) : unknown };
+    return { excludedProviders: authorship.excludedProviders ?? [], unknownAuthorWriters: incomplete ? Math.max(unknown, 1) : unknown, effective: effectiveAuthorsOf(authorship) };
   } catch { return none; }
 }
