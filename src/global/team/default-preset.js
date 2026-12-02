@@ -47,6 +47,7 @@ import { bootstrapRoleCapabilities, bootstrapRouteArgs, buildDefaultTeamBootstra
 import {
   INSUFFICIENT_EVIDENCE, buildDefaultEvidenceRegistry, classifyRoleEvidence, countQualifyingCandidates, createEvidencePolicy, describeEvidenceRow, readOpenRouterCacheOnly, summarizeEvidence
 } from './default-evidence.js';
+import { withAptitudeEvidence } from '../intelligence/role-aptitude-evidence.js';
 import { evaluateAgentLaunch, readUserAgentNames } from './claude-hooks.js';
 import { LAUNCH_REASON, NATIVE_AGENT_FOR_SEAT, mapSeatsToNativeAgents, nativeAgentCoverage, readInstalledAgents, resolveSeatLaunch } from './native-agent-map.js';
 
@@ -720,7 +721,8 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   // exactly as `team` does; the evidence policy reads the same rows to decide recommended versus provisional.
   const registry = buildDefaultEvidenceRegistry({ catalogs, aaModels, aaFetchedAt: capability?.fetchedAt ?? null, openRouter,
     ...(officialSnapshots ? { officialSnapshots } : {}), ...(independentSnapshots ? { independentSnapshots } : {}) });
-  const evidencePolicy = createEvidencePolicy({ registry });
+  // One authority (03A L4): the seat policy plus the statement of the role-aptitude evidence policy; tiers, seats and rankings are the seat policy's own.
+  const evidencePolicy = withAptitudeEvidence(createEvidencePolicy({ registry }));
   const declared = declaredModels(publishedModels);
   const args = bootstrapRouteArgs({ role: 'Builder', intelligence: { scoredAll, unscoredModels, eligibility, modelEntitlement: entitlement, providerCapacity, registry },
     teamProviders: [...PREFLIGHT_PROVIDERS], roleCatalog });

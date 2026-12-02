@@ -9,7 +9,7 @@ import { dirname } from "node:path";
 import { harnessHomePaths, resolveHomeDir } from "../paths.js";
 import { writeAtomicJson } from "../runtime/write-atomic-json.js";
 import { sessionLinkProblem } from "../runtime/provider-session.js";
-import { implicitRoleRisks } from "./role-registry.js";
+import { currentRegistry, implicitRoleRisks } from "./role-registry.js";
 
 /**
  * @typedef {"pending"|"pass"|"fail"|"error"} RoleAptitudeVerdict
@@ -239,6 +239,53 @@ export function evidencePolicy({ role, responsibility, risk, effects, identity, 
   for (const name of REVIEW_EXCEPTION_CONDITIONS) if (conditions?.[name] !== true) reasons.push(`condition_not_met:${name}`);
   if (reasons.length) return { admitted: false, use: "none", qualifiesModel: false, requiredIdentity: "confirmed", reasons };
   return { admitted: true, use: "review_evidence", qualifiesModel: false, requiredIdentity: "unconfirmed_allowed_for_review", reasons: [] };
+}
+
+const WRITING_PERMISSIONS = new Set(["scoped-write", "docs-only", "authorized-delivery", "scratch-only"]);
+const HIGH_RISK_PERMISSIONS = new Set(["scoped-write", "docs-only", "authorized-delivery"]);
+
+/**
+ * 03A L4. The facts evidencePolicy needs for one role, read from the role registry and nothing else (the caller never supplies or lowers them):
+ * effects are `writes` for a role that writes, delivers or runs scratch commands; the responsibility is `independent_code_review` for a read-only
+ * role that reviews independently and `operational_accreditation` for every other role; the risk is `high` for the implicit risk of the role and for a
+ * role that writes or delivers, `medium` for a role that decides whether work passes (independent review, verification, authority) and `low` otherwise.
+ * An unknown role has no facts (null): every field of the policy then reads as unknown and nothing is admitted.
+ * @returns {{ responsibility: string, risk: string, effects: string }|null}
+ */
+export function roleEvidenceFacts(role) {
+  const entry = currentRegistry()[role];
+  if (!entry) return null;
+  const effects = WRITING_PERMISSIONS.has(entry.permission) ? "writes" : "read_only";
+  const responsibility = entry.independentReview === true && effects === "read_only" ? "independent_code_review" : "operational_accreditation";
+  const risk = implicitRoleRisks(role).length > 0 || HIGH_RISK_PERMISSIONS.has(entry.permission) ? "high"
+    : entry.independentReview === true || entry.class === "verification" || entry.class === "authority" ? "medium" : "low";
+  return { responsibility, risk, effects };
+}
+
+/**
+ * 03A L4. What the evidence of one role could be worth, as the one evidencePolicy answers it on the facts of the role registry: the verdict for a
+ * pass whose identity is confirmed, and the ceiling for a pass whose identity is not (the provenance linked and every review condition declared
+ * true, which is the most the policy can ever admit; the real conditions and provenance are the caller's declarations at the time of use). A
+ * statement never qualifies a model, never changes a tier and is not an admission of anything.
+ */
+export function aptitudeEvidenceStatement(role) {
+  const facts = roleEvidenceFacts(role);
+  const conditions = Object.fromEntries(REVIEW_EXCEPTION_CONDITIONS.map(name => [name, true]));
+  const asked = { role, ...(facts ?? {}), provenance: "rollout_linked", conditions };
+  return {
+    facts,
+    confirmedPass: evidencePolicy({ ...asked, identity: { identityConfidence: "confirmed", servedModelId: "m", requestedModelId: "m", identitySource: "provider_output" } }),
+    unconfirmedPass: evidencePolicy({ ...asked, identity: null })
+  };
+}
+
+/**
+ * 03A L4. The existing seat policy (createEvidencePolicy, which default-team-bootstrap.js and default-preset.js call for every seat) with the
+ * statement of the role added to its verdict. One authority: nothing is re-decided here, so the tier, confidence and sources are the seat policy's own.
+ * @param {(context: object) => object} policy
+ */
+export function withAptitudeEvidence(policy) {
+  return context => ({ ...policy(context), aptitude: aptitudeEvidenceStatement(context?.role) });
 }
 
 /** Throws unless `identity` is a complete, self-consistent identity object (no coercion, no repair). */
