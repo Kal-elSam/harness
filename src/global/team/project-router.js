@@ -35,7 +35,7 @@ import { requiresEntitlementProof } from "../intelligence/model-candidate-catalo
 import { catalogRowBillingGate, BILLING_BLOCKED } from "../intelligence/billing-policy.js";
 import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON, qualificationEvidence } from "../intelligence/eligibility-view.js";
-import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel, effectiveReviewRisks, CROSS_PROVIDER_REVIEW_RISKS } from "./route-substitution.js";
+import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel, effectiveReviewRisks, checkReviewerAvailability, CROSS_PROVIDER_REVIEW_RISKS } from "./route-substitution.js";
 import { decideSubstitution, policyStanding, SUBSTITUTION_RULE, REFRESH_EVIDENCE } from "./approval-authority.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
 import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY, BOOTSTRAP_EVIDENCE_STALE, BOOTSTRAP_EVIDENCE_STALE_REMEDY } from "./default-team-bootstrap.js";
@@ -461,7 +461,8 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
   if (args.roleCapabilities) args.roleCapabilities = normalizeRoleCapabilities(args.roleCapabilities);
   const host = resolveActiveHost({ host: activeHost });
   const trace = { distribution: null };
-  let baseRoute = withRoleCatalog(args.roleCatalog, () => resolveRoute(hostRouteInputs({ ...args, priceCatalog: args.priceCatalog ?? args.models }, host), trace));
+  const hostedInputs = hostRouteInputs({ ...args, priceCatalog: args.priceCatalog ?? args.models }, host);
+  let baseRoute = withRoleCatalog(args.roleCatalog, () => resolveRoute(hostedInputs, trace));
   if (baseRoute.provider && !hostAllowsProvider(host, baseRoute.provider)) {
     baseRoute = blocked(args.role, args.strategy?.profileFingerprint ?? null,
       `No qualified model is executable from active host ${host.id} for ${args.role}. Refresh routing inputs or select a compatible model.`);
@@ -541,9 +542,39 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
         ...(unavailable.retryAfterMs != null ? { retryAfterMs: unavailable.retryAfterMs } : {}), ...(unavailable.retryAt ? { retryAt: unavailable.retryAt } : {}) };
     } catch { /* explanatory only: the legacy WAIT stands */ }
   }
+  // 03A L4: a critical write (a cross-provider risk) is assigned only when an available, independent reviewer exists for every effective author of the change.
+  route = withRoleCatalog(args.roleCatalog, () => guardCriticalWrite(route, { ...hostedInputs, role: args.role }));
   // Approved composition, per-task dynamic selection or a lasting loss that needs reapproval: one explicit class and, for a replacement, one record.
   route = attachRouteSubstitution(route, { approvedModel: trace.approvedModel ?? null, trace, providerCapacity: args.providerCapacity, priceCatalog: args.priceCatalog ?? args.models });
   return hintLast(route);
+}
+
+/**
+ * 03A L4, composition. Before a write whose risk requires another provider is assigned, checkReviewerAvailability judges the routed writer against
+ * the available reviewers of the team (its review seats, hydrated from the evidence catalog and filtered by the one access predicate) and against every
+ * effective author of the change. With no available, independent reviewer the policy does not degrade: the write is not assigned. Any other route
+ * (a role that does not write, a risk that does not require another provider, a route that is already blocked) is returned as it is.
+ */
+function guardCriticalWrite(route, { role, strategy, eligibility = {}, modelEntitlement = {}, models = [], priceCatalog = [], reviewRisks = [], effectiveAuthors = null }) {
+  if (route?.decision !== PROJECT_ROUTE_DECISION.ROUTED || !route.model || currentRegistry()[role]?.builder !== true) return route;
+  const risks = (Array.isArray(reviewRisks) ? reviewRisks : []).filter(risk => typeof risk === 'string' && risk);
+  if (!effectiveReviewRisks({ role, risks }).some(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk))) return route;
+  const catalog = [...models, ...priceCatalog];
+  const hydrate = candidate => catalog.find(row => row.adapterId === candidate.adapterId && row.modelId === candidate.modelId) ?? candidate;
+  const seats = Array.isArray(strategy?.projectTeam) ? strategy.projectTeam.filter(row => currentRegistry()[row.role]?.independentReview === true && row.model?.adapterId) : [];
+  const reviewers = [...new Map(seats.map(row => hydrate(row.model)).map(model => [modelKey(model), model])).values()]
+    .map(model => ({ provider: model.adapterId, modelId: model.modelId, available: !!routableAlternative(model, eligibility, modelEntitlement) }));
+  const supplied = effectiveAuthors && Array.isArray(effectiveAuthors.authors) ? effectiveAuthors : null;
+  const check = checkReviewerAvailability({ candidates: [{ provider: route.model.adapterId, modelId: route.model.modelId }], reviewers, risks, role, alternativeAllowed: false,
+    ...(supplied ? { authors: supplied.authors, authorsComplete: supplied.complete === true } : {}) });
+  const reviewAvailability = { ok: check.ok, critical: check.critical, writers: check.writers, blocked: check.blocked,
+    authors: supplied ? { complete: supplied.complete === true, gaps: [...(supplied.gaps ?? [])], count: supplied.authors.length } : null };
+  if (check.ok) return { ...route, reviewAvailability };
+  const refusals = [...new Set(check.blocked.flatMap(row => row.refusals))].join(', ');
+  return blocked(role, route.strategyFingerprint ?? null,
+    `${role} would write a change whose risk requires another provider, and no available, independent reviewer can review it (${refusals}); the write is not assigned and nothing was substituted. Blocked: ${NO_INDEPENDENT_REVIEWER_REMEDY}`,
+    { blockedAssignment: assignmentRef(route.model, route.assignmentSource), suggestedAlternative: null, approvedModel: route.approvedModel ?? route.model,
+      reapprovalRequired: false, blockedReason: 'no_independent_reviewer', remedy: NO_INDEPENDENT_REVIEWER_REMEDY, reviewAvailability });
 }
 
 function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders = TEAM_PROVIDERS, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false, modelCap = null, assignedRoles, aggregateQuota = true, reviewRisks = [], effectiveAuthors = null }, trace) {

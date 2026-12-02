@@ -382,17 +382,21 @@ export function reviewIndependenceDecision({ reviewer, authors, risks = [], alte
  * independent reviewer: a write is critical when the task risk or the role's implicit risk requires another provider. Each candidate is
  * judged as the sole author with reviewIndependenceDecision, so the same levels and refusals apply; a reviewer with `available: false`
  * (quota exhausted, access unknown) never counts. A write that is not critical is distributed unchecked (`reviewable: null`).
+ * `authors` are the effective authors the change already has (03A L4): each candidate is judged with them next to itself, and `authorsComplete` states whether
+ * they are every author (an unstated completeness is not complete). Without `authors` the planned writer is the sole author, complete by construction.
  * @returns {{ ok: boolean, critical: boolean, writers: object[], blocked: object[] }}
  */
-export function checkReviewerAvailability({ candidates, reviewers, risks = [], role, alternativeAllowed = false } = {}) {
+export function checkReviewerAvailability({ candidates, reviewers, risks = [], role, alternativeAllowed = false, authors, authorsComplete = false } = {}) {
   const critical = effectiveReviewRisks({ role, risks }).some(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
   const pool = Array.isArray(reviewers) ? reviewers.filter(row => row && typeof row === 'object') : [];
   const writers = (Array.isArray(candidates) ? candidates : []).map(candidate => {
     const base = { provider: refOf(candidate)?.provider ?? null, modelId: refOf(candidate)?.modelId ?? null };
     if (!critical) return { ...base, reviewable: null, reviewers: [], refusals: [] };
     const available = pool.filter(row => row.available === true);
-    // The planned writer is the sole author of the write it is about to receive: that record is complete by construction.
-    const decisions = available.map(reviewer => ({ reviewer, decision: reviewIndependenceDecision({ reviewer, authors: [candidate], risks, role, alternativeAllowed, authorsComplete: true }) }));
+    // The planned writer joins the authors the change already has. With none given it is the sole author of the write it is about to receive: complete by construction.
+    const prior = Array.isArray(authors);
+    const decisions = available.map(reviewer => ({ reviewer, decision: reviewIndependenceDecision({ reviewer, authors: prior ? [candidate, ...authors] : [candidate], risks, role, alternativeAllowed,
+      authorsComplete: prior ? authorsComplete === true : true }) }));
     const accepted = decisions.filter(row => row.decision.accepted);
     const refusals = accepted.length ? [] : decisions.length ? [...new Set(decisions.map(row => row.decision.reasonCode))] : ['reviewer_unavailable'];
     return { ...base, reviewable: accepted.length > 0, reviewers: accepted.map(row => `${row.reviewer.provider ?? row.reviewer.adapterId}/${row.reviewer.modelId}`), refusals };
