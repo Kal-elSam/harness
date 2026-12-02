@@ -24,6 +24,13 @@ import { admissionContractPath } from '../src/global/team/admission-contract.js'
 import { launchLedgerPath, appendLaunchRecord, appendOutcomeRecord } from '../src/global/team/launch-ledger.js';
 import { runTeamExecCli } from '../src/global/team/team-exec.js';
 import { LAUNCH_DIRECTIVE_SCHEMA, collectLaunchEvidence, parseLaunchFacts, decideLaunch } from '../src/global/team/launch-decision.js';
+import { fixture } from './team-route-fixture.test.js';
+import { withEvidence } from './helpers/synthetic-evidence.js';
+import { saveGlobalTeamProviders } from '../src/global/profile.js';
+import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
+import { writeTeamSelection } from '../src/global/team/team-selection.js';
+import { officialTeamRoute } from '../src/global/team/project-router.js';
+import { routingTracePath } from '../src/global/team/routing-trace.js';
 
 const V1 = LAUNCH_DIRECTIVE_SCHEMA;
 const ACTIVE = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'fixture', pluginVersion: 'fixture',
@@ -242,4 +249,209 @@ test('condition b: review-* and jd-* actors without a linked task keep their con
     assert.equal(await rowOf(agent, null), 'P15', `${agent}, no task`);
     assert.equal(await rowOf(agent, { id: 'ghost-task' }), 'P15', `${agent}, unlinked task`);
   }
+});
+
+// ---- 03B direct-dispatch authority (C4a, C4b, C4c): an approved seat is not a standing authorization --------------------------------------------
+// A seat approved earlier may be requested explicitly (role, provider, model). It stays executable only while the CURRENT route still admits it
+// (quota moves and rotations keep it; test 'case 4b' above pins that). When the current decision replaced it because the model lost its
+// qualification (C4a), its provider left the project or global team limit (C4b), or the current admission of a linked task excludes it (C4c), the
+// historical approval cannot recover that authority: nothing is spawned and no ledger or trace row credits the launch. Every provider process is a
+// SIMULATED fake spawn; the project strategy, the routing cache, the profile limits, the task and the ledger are REAL files in a scratch directory
+// and the route is the REAL readTeamRoute (except where a test says it injects the official-team decision function or strips route fields).
+
+/** A project team whose seat for `role` was approved on codex/gpt-a; the routing cache holds that seat (with the given evidence) and the alternatives (qualified). */
+async function seatedProject(t, { role = 'Builder', seatEvidence = 'qualified', alternatives = [] } = {}) {
+  const f = await fixture(t);
+  const seat = withEvidence({ ...f.model, adapterId: 'codex', modelId: 'gpt-a' }, seatEvidence);
+  const others = alternatives.map(([adapterId, modelId]) => withEvidence({ ...f.model, adapterId, modelId }));
+  const models = [seat, ...others];
+  await writeProjectStrategy(f.home, f.cwd, { ...f.strategy, projectTeam: [{ role, model: seat }] });
+  await f.cache({ models, roles: { [role]: { pool: models } } });
+  return { root: f.cwd, home: f.home, role, seat };
+}
+const traceRows = w => rowsOf(routingTracePath(w.home, w.root));
+/** The refusal of an explicit request for a revoked seat: nonzero, nothing spawned, no ledger row, no trace row. */
+async function assertSeatRefused(w, ran, reason) {
+  assert.equal(ran.code, 1, `the revoked seat must be refused (spawns: ${ran.spawns.length}, errors: ${ran.errors})`);
+  assert.match(ran.errors, reason);
+  assert.equal(ran.spawns.length, 0, 'no provider process');
+  assert.deepEqual(ran.ledger, [], 'no ledger row credits the refused launch');
+  assert.deepEqual(await traceRows(w), [], 'no trace row credits the refused launch');
+}
+
+test('C4a (SIMULATED provider, real project route): a seat whose model lost its qualification is refused when requested explicitly, and the replacement the route chose still launches', async t => {
+  for (const [label, alternative] of [['same provider', ['codex', 'gpt-b']], ['other provider', ['claude', 'claude-sonnet-5-5']]]) {
+    const w = await seatedProject(t, { seatEvidence: 'negative', alternatives: [alternative] });
+    const route = await readTeamRoute({ role: 'Builder', cwd: w.root, homeDir: w.home, admissionContract: 1 });
+    assert.deepEqual([route.decision, route.provider, route.model.modelId, route.assignmentSource, route.substitution.cause], ['ROUTED', alternative[0], alternative[1], 'policy-substitution', 'policy_substitution'], label);
+    const requested = await exec(w, { provider: 'codex', model: 'gpt-a', role: 'Builder' });
+    await assertSeatRefused(w, requested, /Launch refused \(role "Builder" approved seat codex\/gpt-a is no longer admissible/);
+    assert.ok(requested.errors.includes(`${alternative[0]}/${alternative[1]}`), `the refusal names the routed model: ${requested.errors}`);
+    const routed = await exec(w, { provider: alternative[0], model: alternative[1], role: 'Builder' });
+    assert.deepEqual([routed.code, routed.errors, routed.spawns.length], [0, '', 1], label);
+    assert.deepEqual(shape(routed.ledger), [['launch', 'Builder', alternative[0], alternative[1], null, 'absent'], ['outcome', 'Builder', alternative[0], alternative[1], 'completed', 'absent']], label);
+  }
+});
+
+test('C4a regression (SIMULATED provider, real project route): a seat the route still admits launches, and so does a model the route does not name only through a quota move', async t => {
+  const w = await seatedProject(t, { alternatives: [['claude', 'claude-sonnet-5-5']] });
+  const route = await readTeamRoute({ role: 'Builder', cwd: w.root, homeDir: w.home, admissionContract: 1 });
+  assert.deepEqual([route.decision, route.provider, route.model.modelId, route.substitution], ['ROUTED', 'codex', 'gpt-a', undefined]);
+  const seated = await exec(w, { provider: 'codex', model: 'gpt-a', role: 'Builder' });
+  assert.deepEqual([seated.code, seated.errors, seated.spawns.length], [0, '', 1]);
+  // A route that moved off a still-qualified seat for quota keeps the seat executable (the unchanged contract of 'case 4b'): same real route, its answer moved.
+  const quota = async args => ({ ...(await readTeamRoute(args)), provider: 'claude', model: { modelId: 'claude-sonnet-5-5' }, assignmentSource: 'quota-reroute',
+    rerouted: true, substitution: { cause: 'quota_reroute' } });
+  const moved = await exec(w, { provider: 'codex', model: 'gpt-a', role: 'Builder' }, { deps: { readTeamRoute: quota } });
+  assert.deepEqual([moved.code, moved.errors, moved.spawns.length], [0, '', 1]);
+});
+
+test('C4b (SIMULATED provider, real project route): a seat whose provider left the global or the project team limit is refused when requested explicitly', async t => {
+  for (const [label, limit] of [['global limit', async w => saveGlobalTeamProviders(w.home, ['claude'])],
+    ['project limit', async w => { await mkdir(join(w.root, '.harness'), { recursive: true }); await writeFile(join(w.root, '.harness', 'kairo.json'), JSON.stringify({ teamProviders: ['claude'] })); }]]) {
+    const w = await seatedProject(t, { alternatives: [['claude', 'claude-sonnet-5-5']] });
+    await limit(w);
+    const route = await readTeamRoute({ role: 'Builder', cwd: w.root, homeDir: w.home, admissionContract: 1 });
+    assert.deepEqual([route.decision, route.provider, route.model.modelId], ['ROUTED', 'claude', 'claude-sonnet-5-5'], label);
+    await assertSeatRefused(w, await exec(w, { provider: 'codex', model: 'gpt-a', role: 'Builder' }), /Launch refused \(role "Builder" approved seat codex\/gpt-a is no longer admissible/);
+    const routed = await exec(w, { provider: 'claude', model: 'claude-sonnet-5-5', role: 'Builder' });
+    assert.deepEqual([routed.code, routed.errors, routed.spawns.length], [0, '', 1], label);
+  }
+});
+
+test('C4b: the provider limit alone refuses the seat even when the route answer carries no replacement record (the shared provider authority, not the explanatory fields)', async t => {
+  const w = await seatedProject(t, { alternatives: [['claude', 'claude-sonnet-5-5']] });
+  await saveGlobalTeamProviders(w.home, ['claude']);
+  const bare = async args => { const { substitution, blockedAssignment, approvedModel, assignmentSource, ...rest } = await readTeamRoute(args); return rest; };
+  await assertSeatRefused(w, await exec(w, { provider: 'codex', model: 'gpt-a', role: 'Builder' }, { deps: { readTeamRoute: bare } }), /approved seat codex\/gpt-a is no longer admissible: provider codex is not an authorized team provider/);
+});
+
+/** A linked task whose Builder (codex/gpt-a) wrote for it, under an enabled admission file with no effective activation: exec stays on its legacy gate. */
+async function admittedTask(w) {
+  await linkedTask(w.root);
+  const path = admissionContractPath(w.home, w.root);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify({ schema: 'kairo.admission-contract/v1', contract: 1, enabled: true }));
+}
+
+test('C4c (SIMULATED provider, real project route and task): the current admission of a linked task excludes a seat approved earlier; an explicit request is refused and nothing is credited', async t => {
+  const w = await seatedProject(t, { role: 'Quality Lead', alternatives: [['claude', 'claude-sonnet-5-5']] });
+  await admittedTask(w);
+  const writer = { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: 'gpt-a', taskId: 'task-1', executionId: 'exec-0000-000001' };
+  await appendLaunchRecord(w.home, w.root, writer);
+  const route = await readTeamRoute({ role: 'Quality Lead', cwd: w.root, homeDir: w.home, admissionContract: 1, taskId: 'task-1' });
+  assert.deepEqual([route.decision, route.provider, route.model.modelId, route.substitution.cause], ['ROUTED', 'claude', 'claude-sonnet-5-5', 'independent_review']);
+  const before = await rowsOf(launchLedgerPath(w.home, w.root));
+  const requested = await exec(w, { provider: 'codex', model: 'gpt-a', role: 'Quality Lead', taskId: 'task-1' });
+  assert.equal(requested.code, 1, requested.errors);
+  assert.match(requested.errors, /Admission refused \(WAIT_FOR_INDEPENDENT_REVIEW\): codex wrote for this task, so it cannot review it independently/);
+  assert.equal(requested.spawns.length, 0);
+  assert.deepEqual(requested.ledger, before, 'only the writer row exists: nothing credits the refused review');
+  assert.deepEqual(await traceRows(w), []);
+  const routed = await exec(w, { provider: 'claude', model: 'claude-sonnet-5-5', role: 'Quality Lead', taskId: 'task-1' });
+  assert.deepEqual([routed.code, routed.errors, routed.spawns.length], [0, '', 1]);
+});
+
+test('C4c: the route read of the launch gate refuses a seat the current task admission replaced even when the admission predicate does not apply (independent review, injected inapplicable gate)', async t => {
+  const w = await seatedProject(t, { role: 'Quality Lead', alternatives: [['claude', 'claude-sonnet-5-5']] });
+  await admittedTask(w);
+  await appendLaunchRecord(w.home, w.root, { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: 'gpt-a', taskId: 'task-1', executionId: 'exec-0000-000001' });
+  const before = await rowsOf(launchLedgerPath(w.home, w.root));
+  // The separate admission predicate is told it does not apply; only the route answer (independent_review, taken from the real route) can still refuse the seat.
+  const inapplicable = async () => ({ contract: { state: 'active' }, applicable: false });
+  const requested = await exec(w, { provider: 'codex', model: 'gpt-a', role: 'Quality Lead', taskId: 'task-1' }, { deps: { evaluateReviewAdmission: inapplicable } });
+  assert.equal(requested.code, 1, `spawns: ${requested.spawns.length}, errors: ${requested.errors}`);
+  assert.match(requested.errors, /approved seat codex\/gpt-a is no longer admissible: independent_review/);
+  assert.deepEqual([requested.spawns.length, requested.ledger, await traceRows(w)], [0, before, []]);
+});
+
+test('C4c: the per-task model cap (two roles per model) refuses a seat the current task occupancy replaced, with nothing credited', async t => {
+  const w = await seatedProject(t, { alternatives: [['claude', 'claude-sonnet-5-5']] });
+  await admittedTask(w);
+  for (const [n, role] of [[1, 'Explorer'], [2, 'Quality Lead']]) await appendLaunchRecord(w.home, w.root, { role, agent: role, adapterId: 'codex', modelId: 'gpt-a', taskId: 'task-1', executionId: `exec-0000-00000${n}` });
+  const route = await readTeamRoute({ role: 'Builder', cwd: w.root, homeDir: w.home, admissionContract: 1, taskId: 'task-1' });
+  assert.deepEqual([route.decision, route.provider, route.model.modelId, route.substitution.cause], ['ROUTED', 'claude', 'claude-sonnet-5-5', 'model_cap']);
+  const before = await rowsOf(launchLedgerPath(w.home, w.root));
+  const requested = await exec(w, { provider: 'codex', model: 'gpt-a', role: 'Builder', taskId: 'task-1' });
+  assert.equal(requested.code, 1, `spawns: ${requested.spawns.length}, errors: ${requested.errors}`);
+  assert.match(requested.errors, /(gpt-a already holds 2 roles|approved seat codex\/gpt-a is no longer admissible: model_cap)/);
+  assert.deepEqual([requested.spawns.length, requested.ledger, await traceRows(w)], [0, before, []]);
+});
+
+// ---- the official-team seat (route.officialTeam.seat) -----------------------------------------------------------------------------------------
+// The route is the real officialTeamRoute decision function over a fixture seat, approval, linked task and limits (injected as readTeamRoute); the
+// selection file, the task and the ledger are real scratch files. The official route is ROUTED only on the seat itself, so a revoked seat can never
+// reach the "approved seat" alternative of the launch gate: it must be refused on both executability paths (the catalog says executable, or the
+// deferred official-seat check decides).
+const OFFICIAL_SEAT = { role: 'Builder', available: true, tier: 'recommended', provider: 'codex', modelId: 'gpt-c1', nativeAgent: { agent: 'kairo-builder-codex' }, effort: null };
+const officialDecision = (over = {}) => async () => officialTeamRoute({ role: 'Builder', selection: { team: 'default', scope: 'project' }, approval: { state: 'valid' },
+  seat: OFFICIAL_SEAT, linked: true, admissionActive: true, teamProviders: ['codex', 'claude'], ...over });
+async function officialWorld(t) {
+  const w = await bare(t);
+  await linkedTask(w.root);
+  await writeTeamSelection({ homeDir: w.home, projectRoot: w.root, scope: 'project', team: 'default' });
+  return w;
+}
+
+test('official seat (SIMULATED provider, injected official decision): the valid seat is the baseline that launches', async t => {
+  const w = await officialWorld(t);
+  const route = await officialDecision()();
+  assert.deepEqual([route.decision, route.provider, route.model.modelId], ['ROUTED', 'codex', 'gpt-c1']);
+  const ran = await exec(w, { provider: 'codex', model: 'gpt-c1', role: 'Builder', taskId: 'task-1' }, { deps: { readTeamRoute: officialDecision() } });
+  assert.equal(ran.code, 0, ran.errors);
+  assert.equal(ran.spawns.length, 1);
+});
+
+for (const [label, over, reasonCode] of [
+  ['C4a: the composition no longer seats the model (not qualified now)', { seat: { ...OFFICIAL_SEAT, available: false, reasonCode: 'seat_not_qualified' } }, 'seat_not_qualified'],
+  ['C4b: the seat provider left the official preset or the project and global team limit', { teamProviders: ['claude'] }, 'provider_not_in_team'],
+  ['C4c: the current admission of the linked task excludes the seat provider', { excludedProviders: ['codex'] }, 'independent_provider_required']]) {
+  for (const executable of [true, false]) test(`official seat (SIMULATED provider): ${label}: an explicit request is refused (catalog executable: ${executable}), zero spawns, no row`, async t => {
+    const w = await officialWorld(t);
+    const route = await officialDecision(over)();
+    assert.deepEqual([route.decision, route.reasonCode, route.officialTeam.seat.provider, route.officialTeam.seat.modelId], ['OFFICIAL_TEAM_BLOCKED', reasonCode, 'codex', 'gpt-c1']);
+    const ran = await exec(w, { provider: 'codex', model: 'gpt-c1', role: 'Builder', taskId: 'task-1' },
+      { deps: { readTeamRoute: officialDecision(over), ...(executable ? {} : { isModelExecutable: async () => false, isCatalogModelExecutable: async () => false }) } });
+    assert.equal(ran.code, 1, `spawns: ${ran.spawns.length}, errors: ${ran.errors}`);
+    assert.match(ran.errors, executable ? /Launch refused \(role "Builder" has no ROUTED route: OFFICIAL_TEAM_BLOCKED\)/ : /Model "gpt-c1" is not executable for codex/);
+    assert.deepEqual([ran.spawns.length, ran.ledger, await traceRows(w)], [0, [], []]);
+  });
+}
+
+// ---- C9 (03B) CHARACTERIZATION: a Reviewer with a task id that does not exist (no link) ---------------------------------------------------------
+// Pins what exec does TODAY; it is not a policy decision and claims no independence. With no linked task there is no authorship to compare, so no
+// independence check runs at all: the launch is operational, recorded without a task, and earns no credit. SIMULATED provider; real project route,
+// profile, contract file and ledger in a scratch directory.
+const NO_INDEPENDENCE_EVIDENCE = ['independence', 'excludedProviders', 'unknownAuthorWriters', 'effectiveAuthors', 'authorship', 'credit'];
+
+test('CHARACTERIZATION C9 (SIMULATED provider, legacy gate): a Reviewer with a non-existent task id launches on the requested seat; the task is not_found, no task id is recorded and no independence evidence exists', async t => {
+  for (const [label, contract] of [['no admission file', false], ['admission file enabled (no effective activation)', true]]) {
+    const w = await seatedProject(t, { role: 'Reviewer', alternatives: [['claude', 'claude-sonnet-5-5']] });
+    if (contract) { const path = admissionContractPath(w.home, w.root); await mkdir(dirname(path), { recursive: true }); await writeFile(path, JSON.stringify({ schema: 'kairo.admission-contract/v1', contract: 1, enabled: true })); }
+    const ran = await exec(w, { provider: 'codex', model: 'gpt-a', role: 'Reviewer', taskId: 'ghost-task' });
+    assert.deepEqual([ran.code, ran.errors, ran.spawns.length], [0, '', 1], label);
+    assert.deepEqual(ran.ledger.map(row => [row.source, row.role, row.adapterId, row.modelId, row.status ?? null, row.taskId, row.taskIdStatus]),
+      [['launch', 'Reviewer', 'codex', 'gpt-a', null, null, 'not_found'], ['outcome', 'Reviewer', 'codex', 'gpt-a', 'completed', null, 'not_found']], label);
+    const trace = await traceRows(w);
+    assert.deepEqual(trace.map(row => [row.role, row.taskId, row.taskIdStatus, row.admissionContract, row.routingDecision.kind]), [['Reviewer', null, 'not_found', contract ? 'active' : 'inactive', 'caller_selected']], label);
+    for (const row of [...ran.ledger, ...trace]) for (const key of NO_INDEPENDENCE_EVIDENCE) assert.equal(Object.hasOwn(row, key), false, `${label}: no ${key} on a ${row.source ?? 'trace'} row`);
+  }
+});
+
+test('CHARACTERIZATION C9 (SIMULATED provider, negotiated gate): the directive for a Reviewer with a non-existent task id is an operational redirect (P14) with identity unlinked and no credit; a model outside the team is kept (P7) and also launches', async t => {
+  const w = await seatedProject(t, { role: 'Reviewer', alternatives: [['claude', 'claude-sonnet-5-5']] });
+  await activate(w.home, w.root);
+  const seen = [];
+  const seat = await exec(w, { provider: 'codex', model: 'gpt-a', role: 'Reviewer', taskId: 'ghost-task' }, { deps: { readTeamRoute: spyRoute(seen) } });
+  assert.deepEqual([seat.code, seat.errors, seat.spawns.length], [0, '', 1]);
+  assert.equal(seen.length, 1);
+  assert.deepEqual([seen[0].row, seen[0].action, seen[0].reasonCode, seen[0].identity, seen[0].credit],
+    ['P14', 'redirect', 'ROUTED_OPERATIONAL', { state: 'unlinked', taskId: null, admissionBound: false }, { selection: 'none', independence: 'none' }]);
+  assert.deepEqual([seen[0].target.provider, seen[0].target.model, seen[0].target.role], ['codex', 'gpt-a', 'Reviewer']);
+  assert.deepEqual(seat.ledger.map(row => [row.source, row.taskId, row.taskIdStatus]), [['launch', null, 'not_found'], ['outcome', null, 'not_found']]);
+  const outside = [];
+  const kept = await exec(w, { provider: 'codex', model: 'gpt-outside-team', role: 'Reviewer', taskId: 'ghost-task' }, { deps: { readTeamRoute: spyRoute(outside) } });
+  assert.deepEqual([kept.code, kept.errors, kept.spawns.length], [0, '', 1]);
+  assert.deepEqual([outside[0].row, outside[0].action, outside[0].reasonCode, outside[0].identity.state, outside[0].credit], ['P7', 'keep', 'MODEL_UNREPRESENTABLE', 'unlinked', { selection: 'none', independence: 'none' }]);
+  for (const row of [...kept.ledger, ...(await traceRows(w))]) for (const key of NO_INDEPENDENCE_EVIDENCE) assert.equal(Object.hasOwn(row, key), false, `no ${key} on a ${row.source ?? 'trace'} row`);
 });

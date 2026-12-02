@@ -916,3 +916,116 @@ test('exec records the timeout in force on its launch row (flag, environment, de
   assert.equal(await timeoutOf({ timeoutMs: 0 }), 0);
   assert.equal(await timeoutOf({}, { KAIRO_EXEC_TIMEOUT_MS: '5400000' }), 5400000);
 });
+
+// ---- C7r (03B): a Reviewer's automatic capacity switch -----------------------------------------------------------------------------------------
+// SIMULATED providers only: every provider process is an injected fake spawn that records its effective argv (no real codex or claude binary runs,
+// so the OS-enforced read-only sandbox itself is NOT exercised here, only the argv Kairo hands to the provider). The project strategy, routing
+// cache, task, ledger and trace are REAL files in a scratch directory and the routes (first attempt and switch) are the REAL readTeamRoute.
+import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
+import { routingTracePath } from '../src/global/team/routing-trace.js';
+import { runTeamExecCli as runExec } from '../src/global/team/team-exec.js';
+const CAPACITY = 'ERROR: Selected model is at capacity. Please try a different model.';
+const jsonRows = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
+
+/** A project whose Reviewer seat was approved on codex/gpt-a; `alternatives` are qualified cache rows; `writer` ([provider, model]) wrote for the linked task-1. */
+async function reviewerWorld(t, { alternatives, writer = null } = {}) {
+  const f = await fixture(t);
+  const seat = withEvidence({ ...f.model, adapterId: 'codex', modelId: 'gpt-a' });
+  const models = [seat, ...alternatives.map(([adapterId, modelId]) => withEvidence({ ...f.model, adapterId, modelId }))];
+  await writeProjectStrategy(f.home, f.cwd, { ...f.strategy, projectTeam: [{ role: 'Reviewer', model: seat }] });
+  await f.cache({ models, roles: { Reviewer: { pool: models } } });
+  if (writer) {
+    const dir = join(f.cwd, '.ai', 'tasks', 'task-1');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'task.md'), '# Task\n\nTask\n');
+    await writeFile(join(dir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: 'task-1', projectRoot: f.cwd, baseHead: 'a'.repeat(40), state: 'draft',
+      createdAt: new Date(Date.now() - 7200000).toISOString(), artifacts: { task: '.ai/tasks/task-1/task.md', plan: '.ai/tasks/task-1/plan.md' } }));
+    const contract = admissionContractPath(f.home, f.cwd);
+    await mkdir(join(contract, '..'), { recursive: true });
+    await writeFile(contract, JSON.stringify({ schema: 'kairo.admission-contract/v1', contract: 1, enabled: true }));
+    await appendLaunchRecord(f.home, f.cwd, { role: 'Builder', agent: 'Builder', adapterId: writer[0], modelId: writer[1], taskId: 'task-1', executionId: 'exec-0000-000001' });
+  }
+  return { ...f, writer, run: async () => {
+    const calls = [], errors = [], saved = process.exitCode;
+    const code = await runExec({ provider: 'codex', model: 'gpt-a', cwd: f.cwd, role: 'Reviewer', ...(writer ? { taskId: 'task-1' } : {}) }, {
+      homeDir: f.home, env: { PATH: process.env.PATH, CODEX_HOME: join(f.home, 'codex-home-trust') }, stdin: Readable.from([prompt]), stdout: { write() {} },
+      stderr: { write: x => errors.push(String(x)) }, isModelExecutable: async () => true, readCatalogs: async () => [], requireSubscriptionSession: false,
+      spawn: (command, args) => {
+        calls.push({ command, args, model: args[args.indexOf('--model') + 1] });
+        const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+        const failing = calls.length === 1;
+        queueMicrotask(() => { child.stdout.end(failing ? '' : 'answer\n'); child.stderr.end(failing ? CAPACITY + '\n' : ''); child.emit('close', failing ? 17 : 0, null); });
+        return child;
+      } });
+    process.exitCode = saved;
+    return { code, calls, errors: errors.join(''), ledger: await jsonRows(launchLedgerPath(f.home, f.cwd)), trace: await jsonRows(routingTracePath(f.home, f.cwd)) };
+  } };
+}
+
+/** The argv of one attempt without the model and the effort the route chose for it (what must be identical between two attempts of one role). */
+const withoutModelAndEffort = args => args.filter((arg, i) => !(arg === '--model' || args[i - 1] === '--model' || (arg === '-c' && /^model_reasoning_effort=/.test(args[i + 1] ?? '')) || /^model_reasoning_effort=/.test(arg)));
+const readOnlyPair = args => args.some((arg, i) => arg === '--sandbox' && args[i + 1] === 'read-only');
+
+test('C7r (SIMULATED providers): a Reviewer capacity switch to another Codex model keeps the role, the read-only sandbox argv, the authorization and the attempt record', async t => {
+  const w = await reviewerWorld(t, { alternatives: [['codex', 'gpt-b']] });
+  const ran = await w.run();
+  assert.equal(ran.code, 0, ran.errors);
+  assert.deepEqual(ran.calls.map(call => [call.command, call.model]), [['codex', 'gpt-a'], ['codex', 'gpt-b']]);
+  // Effective argv of both attempts: the same read-only sandbox (and never the writable --approve-for-me), the same task bytes, only model and routed effort differ.
+  for (const call of ran.calls) { assert.ok(readOnlyPair(call.args), JSON.stringify(call.args)); assert.ok(!call.args.includes('--approve-for-me'), JSON.stringify(call.args)); assert.ok(call.args.includes(prompt)); }
+  assert.deepEqual(withoutModelAndEffort(ran.calls[0].args), withoutModelAndEffort(ran.calls[1].args));
+  assert.ok(!ran.calls[0].args.some(arg => /^model_reasoning_effort=/.test(arg)), 'the first attempt carries no explicit effort');
+  assert.match(ran.calls[1].args[1], /^model_reasoning_effort=/, 'the replacement effort comes from the routing of the new model');
+  assert.match(ran.errors, /Switched codex\/gpt-a -> codex\/gpt-b: ERROR: Selected model is at capacity/);
+  // Ledger: both attempts are Reviewer rows; the earlier attempt is a failed outcome with the cause; the switch names where it came from and why.
+  assert.deepEqual(ran.ledger.map(row => [row.source, row.role, row.adapterId, row.modelId, row.status ?? null]),
+    [['launch', 'Reviewer', 'codex', 'gpt-a', null], ['outcome', 'Reviewer', 'codex', 'gpt-a', 'failed'], ['launch', 'Reviewer', 'codex', 'gpt-b', null], ['outcome', 'Reviewer', 'codex', 'gpt-b', 'completed']]);
+  assert.ok(ran.ledger[1].reason.includes(CAPACITY));
+  assert.deepEqual(ran.ledger[2].switchedFrom, { adapterId: 'codex', modelId: 'gpt-a' });
+  assert.ok(ran.ledger[2].reason.includes(CAPACITY));
+  assert.equal(ran.ledger[0].executionId, ran.ledger[1].executionId);
+  assert.equal(ran.ledger[2].executionId, ran.ledger[3].executionId);
+  assert.notEqual(ran.ledger[0].executionId, ran.ledger[2].executionId);
+  // Trace: the attempts correlate by execution id and parent; the second keeps the requested selection, the cause, and its own authorized and dispatched model.
+  assert.deepEqual(ran.trace.map(row => [row.executionId, row.parentExecutionId, row.role, row.attempts]), [[ran.ledger[0].executionId, null, 'Reviewer', 1], [ran.ledger[2].executionId, ran.ledger[0].executionId, 'Reviewer', 2]]);
+  assert.deepEqual(ran.trace.map(row => [row.selectedProvider, row.selectedModel]), [['codex', 'gpt-a'], ['codex', 'gpt-a']]);
+  assert.equal(ran.trace[0].selectionReason, null);
+  assert.ok(ran.trace[1].selectionReason.includes(CAPACITY));
+  assert.deepEqual(ran.trace.map(row => [row.effectiveLaunch.model, row.effectiveLaunch.authorizedModel, row.effectiveLaunch.dispatchedModel]), [['gpt-a', 'gpt-a', 'gpt-a'], ['gpt-b', 'gpt-b', 'gpt-b']]);
+});
+
+test('C7r (SIMULATED providers): the switch of a linked Reviewer is a new admission, never onto the provider that wrote for the task; with no other provider it fails with the original error', async t => {
+  const refused = await reviewerWorld(t, { alternatives: [['claude', 'claude-sonnet-5-5']], writer: ['claude', 'claude-sonnet-5-5'] });
+  const ranRefused = await refused.run();
+  assert.equal(ranRefused.code, 17, ranRefused.errors);
+  assert.equal(ranRefused.calls.length, 1, 'the only alternative is the excluded provider: no second spawn');
+  assert.match(ranRefused.errors, /No in-band alternative is available; failing with the original provider error\./);
+  assert.deepEqual(ranRefused.ledger.map(row => [row.source, row.role, row.adapterId, row.status ?? null]), [['launch', 'Builder', 'claude', null], ['launch', 'Reviewer', 'codex', null], ['outcome', 'Reviewer', 'codex', 'failed']]);
+  assert.equal(ranRefused.trace.length, 1);
+  assert.equal(ranRefused.trace[0].admissionContract, 'active');
+  const switched = await reviewerWorld(t, { alternatives: [['codex', 'gpt-b']], writer: ['claude', 'claude-sonnet-5-5'] });
+  const ran = await switched.run();
+  assert.equal(ran.code, 0, ran.errors);
+  assert.deepEqual(ran.calls.map(call => [call.command, call.model, readOnlyPair(call.args)]), [['codex', 'gpt-a', true], ['codex', 'gpt-b', true]]);
+  const reviewer = ran.ledger.filter(row => row.role === 'Reviewer');
+  assert.deepEqual(reviewer.map(row => [row.source, row.modelId, row.taskId, row.taskIdStatus]), [['launch', 'gpt-a', 'task-1', 'linked'], ['outcome', 'gpt-a', 'task-1', 'linked'], ['launch', 'gpt-b', 'task-1', 'linked'], ['outcome', 'gpt-b', 'task-1', 'linked']]);
+  assert.deepEqual(ran.trace.map(row => [row.taskId, row.taskIdStatus, row.admissionContract, row.attempts]), [['task-1', 'linked', 'active', 1], ['task-1', 'linked', 'active', 2]]);
+});
+
+// CHARACTERIZATION (pins today's behavior, not a desired one): a Reviewer routed to Codex runs with Codex's read-only sandbox because the codex adapter
+// derives it from the review role; a capacity switch to a Claude model keeps role Reviewer (and the safe-mode launch) but the exec argv for Claude
+// carries no tool restriction at all (exec forwards no read-only permission to Claude, for a first attempt either). The OS-enforced behavior of neither
+// provider is exercised: only the argv of the simulated binaries.
+test('CHARACTERIZATION C7r (SIMULATED providers): a Reviewer capacity switch across providers keeps the role but the Claude argv carries no read-only restriction', async t => {
+  const w = await reviewerWorld(t, { alternatives: [['claude', 'claude-sonnet-5-5']] });
+  const ran = await w.run();
+  assert.equal(ran.code, 0, ran.errors);
+  assert.deepEqual(ran.calls.map(call => [call.command, call.model]), [['codex', 'gpt-a'], ['claude', 'claude-sonnet-5-5']]);
+  assert.ok(readOnlyPair(ran.calls[0].args), 'the first attempt (Codex) runs read-only');
+  assert.ok(ran.calls[1].args.includes('--safe-mode'), 'the role is kept: a governed Claude launch');
+  for (const flag of ['--restricted', '--tools', '--disallowedTools']) assert.ok(!ran.calls[1].args.includes(flag), `the switched Claude argv carries no ${flag}: ${JSON.stringify(ran.calls[1].args)}`);
+  assert.deepEqual(ran.calls[1].args.slice(ran.calls[1].args.indexOf('--permission-mode')), ['--permission-mode', 'auto', '--permission-prompts', 'none', prompt]);
+  assert.deepEqual(ran.ledger.map(row => [row.source, row.role, row.adapterId, row.status ?? null]), [['launch', 'Reviewer', 'codex', null], ['outcome', 'Reviewer', 'codex', 'failed'], ['launch', 'Reviewer', 'claude', null], ['outcome', 'Reviewer', 'claude', 'completed']]);
+  assert.deepEqual(ran.ledger[2].switchedFrom, { adapterId: 'codex', modelId: 'gpt-a' });
+  assert.deepEqual(ran.trace.map(row => [row.role, row.parentExecutionId === null, row.effectiveLaunch.provider]), [['Reviewer', true, 'codex'], ['Reviewer', false, 'claude']]);
+});

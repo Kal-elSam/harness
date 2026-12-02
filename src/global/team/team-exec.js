@@ -30,6 +30,7 @@ import { buildCompleteCandidateCatalog, requiresEntitlementProof } from '../inte
 import { readProjectStrategy } from './project-strategy-store.js';
 import { catalogRowBillingGate, launchBillingGate } from '../intelligence/billing-policy.js';
 import { resolveTeamProviders } from '../profile.js';
+import { providerAuthority } from './approval-authority.js';
 import { listRunRecords } from '../runtime/run-store.js';
 import { resolveActiveHost, hostTransport, HOST_TRANSPORTS, GOVERNED_EXEC_PROVIDERS } from '../hosts/active-host.js';
 import { kitAgentForRole } from '../hosts/claude-kit.js';
@@ -223,6 +224,29 @@ async function nextExecRoute({ homeDir, projectRoot, role, provider, model, env,
   return null;
 }
 
+// The route moved off the approved seat because the seat itself lost its standing (kairo.route-substitution/v1 causes): qualification lost or
+// provider outside the policy (policy_substitution), succession by a newer generation, the seat unavailable now (availability_fallback), or the
+// current task admission excluding it (independent_review, model_cap). Quota moves, rotations, tier bands and a manual pick leave the seat
+// qualified and admitted, so they keep it executable. The assignment sources below name the same losses when the substitution record is absent.
+const SEAT_LOSS_CAUSES = new Set(['policy_substitution', 'generation_succession', 'availability_fallback', 'independent_review', 'model_cap']);
+const SEAT_LOSS_SOURCES = new Set(['policy-substitution', 'availability-fallback', 'independent-review', 'generation-succession']);
+
+/**
+ * Why an approved project-team seat, requested while the current route points elsewhere, is no longer admissible; null when it still is. Reads only.
+ * Provider authority comes from providerAuthority over the live team limit (project profile, else global, else the default: resolveTeamProviders, the
+ * same inputs the route uses); the rest comes from the current route's own answer (substitution cause, blockedAssignment, assignmentSource). A route
+ * whose substitution record could not be built is unknown, so the seat is not trusted.
+ */
+async function seatLossNow({ route, seat, homeDir, projectRoot }) {
+  const teamProviders = await resolveTeamProviders({ homeDir, workspaceRoot: projectRoot });
+  if (!providerAuthority({ provider: seat.adapterId, teamProviders }).authorized) return `provider ${seat.adapterId} is not an authorized team provider (${teamProviders.join(', ')})`;
+  if (SEAT_LOSS_CAUSES.has(route.substitution?.cause)) return route.substitution.cause;
+  if (SEAT_LOSS_SOURCES.has(route.assignmentSource)) return route.assignmentSource;
+  if (route.blockedAssignment) return 'blocked_assignment';
+  if (route.substitutionUnavailable) return route.substitutionUnavailable.code ?? 'substitution_unavailable';
+  return null;
+}
+
 /**
  * Legacy (non-negotiated) role launch: the shared route must answer ROUTED for the role, and the requested provider and model must be its
  * routed target or the role's approved seat (the quota-aware route may pick another qualified model than the seat; both are the approved
@@ -245,7 +269,12 @@ async function requireRoutedSeat({ role, provider, model, homeDir, projectRoot, 
   const held = route.officialTeam?.seat;
   const seat = official ? (held?.available ? { adapterId: held.provider, modelId: held.modelId } : null)
     : (await readStrategy(homeDir, projectRoot))?.projectTeam?.find(entry => entry.role === (route.role ?? role) && entry.model)?.model;
-  if (seat?.adapterId === provider && seat.modelId === model) return route;
+  if (seat?.adapterId === provider && seat.modelId === model) {
+    // 03B C4: an approval recorded earlier is not a standing authorization. The seat stays executable only while the CURRENT decision still admits it.
+    const lost = await seatLossNow({ route, seat, homeDir, projectRoot });
+    if (!lost) return route;
+    throw new Error(`Launch refused (role "${role}" approved seat ${provider}/${model} is no longer admissible: ${lost}; the current route is ${route.provider}/${route.model.modelId}): nothing was launched. Launch the routed model. ${remedy}`);
+  }
   const seated = seat?.adapterId && seat.modelId ? `, approved seat ${seat.adapterId}/${seat.modelId}` : '';
   throw new Error(`Launch refused (role "${role}" is routed to ${route.provider}/${route.model.modelId}${seated}, not ${provider}/${model}): nothing was launched. Launch the routed model or the approved seat. ${remedy}`);
 }
