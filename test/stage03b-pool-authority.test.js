@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { resolveProjectRoute } from './helpers/claude-access.js';
 import { routingCacheInputs, authorizedRolePool } from '../src/global/team/service.js';
 import { buildProjectStrategy } from '../src/global/team/project-strategy.js';
-import { PROVIDER_AUTHORIZATION_GATE, PROVIDER_NOT_IN_TEAM, providerAuthority } from '../src/global/team/approval-authority.js';
+import { PROVIDER_AUTHORIZATION_GATE, PROVIDER_NOT_IN_TEAM, providerAuthority, authorizedProviderSet } from '../src/global/team/approval-authority.js';
+import { TEAM_PROVIDERS } from '../src/global/intelligence/role-demand.js';
 
 const NOW = Date.parse('2026-12-02T12:00:00Z');
 const row = (adapterId, modelId, price, extra = {}) => ({ candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: 'automatic',
@@ -118,4 +119,109 @@ test('the provider question has one answer: authorized (teamProviders) and appro
     { provider: 'ext-one', authorized: false, approved: true, approvalRecorded: false, inside: false });
   assert.equal(providerAuthority({ provider: 'codex' }).authorized, true);
   assert.equal(providerAuthority({ provider: null, teamProviders: AUTHORIZED }).authorized, false);
+});
+
+// ---- C1 (03B-L4, rule 3 strict): the provider policy has one default; a cache never brings an unauthorized provider back ----
+import { fixture } from './team-route-fixture.test.js';
+import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
+import { createConversationService } from '../src/global/team/service.js';
+
+const cacheRow = (adapterId, modelId, price, extra = {}) => ({ ...row(adapterId, modelId, price), ...extra });
+const withoutWhy = route => JSON.stringify({ ...route, why: undefined });
+
+test('P6: a cache written with an external provider and read with teamProviders claude and codex yields no external candidate, on the pool path and on the requalify path', async t => {
+  const f = await fixture(t);
+  const seat = cacheRow('codex', 'gpt-a', 10, { utility: 2 });
+  const claudeRow = cacheRow('claude', 'claude-haiku-1-1', 10, { utility: 1 });
+  // The external rows are the cheapest and best-ranked of the cache: every pool, the price catalog and the requalification would prefer them.
+  const externals = [cacheRow('ext-one', 'ext-one-cheap', .01, { utility: 9 }), cacheRow('ext-two', 'ext-two-cheap', .02, { utility: 9 })];
+  await f.cache({ models: [seat, claudeRow, ...externals], roles: { Builder: { pool: [seat, ...externals] } },
+    eligibility: { codex: { ok: true }, claude: { ok: true }, 'ext-one': { ok: true }, 'ext-two': { ok: true } },
+    providerCapacity: { codex: { quotaRemainingPercent: 50 }, claude: { quotaRemainingPercent: 50 }, 'ext-one': { quotaRemainingPercent: 90 }, 'ext-two': { quotaRemainingPercent: 90 } } });
+  const deps = { teamProviders: AUTHORIZED };
+  // Pool path: the cached pool holds the external rows; the route never names one.
+  const pooled = await readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: 'Builder' }, deps);
+  assert.equal(pooled.decision, 'ROUTED');
+  assert.equal(EXTERNAL.includes(pooled.provider), false, pooled.why);
+  assert.equal(EXTERNAL.some(id => withoutWhy(pooled).includes(id)), false, 'no external provider in the route record, the distribution or the alternatives');
+  // Requalify path: a constraint on a provider the cached pool lacks requalifies from the cached models; the external rows do not come back.
+  const requalified = await readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: 'Builder', provider: 'claude' }, deps);
+  assert.equal(requalified.provider, 'claude', requalified.why);
+  assert.equal(EXTERNAL.some(id => withoutWhy(requalified).includes(id)), false, 'the requalified pool holds no external row');
+  // A constraint on the external provider itself finds no admitted model.
+  for (const provider of EXTERNAL) {
+    await assert.rejects(readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: 'Builder', provider }, deps), error => error.code === 'unqualified_provider');
+  }
+  // Pin: the same cache read with the external provider authorized does consider it (the filter is the authorization, not a blanket removal).
+  const open = await readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: 'Builder', provider: 'ext-one' }, { teamProviders: [...AUTHORIZED, 'ext-one'] });
+  assert.equal(open.provider, 'ext-one', open.why);
+});
+
+test('P7: the per-task distribution in the service never selects, ranks or names a provider outside teamProviders', async t => {
+  // Limit (03B-L4): this pins the end-to-end behavior. It does not by itself prove that the distribution-site filter (authorizedRolePool in the service) is
+  // applied: the router's own authorization check also rejects an external provider, so the route stays clean even without the filter.
+  const f = await fixture(t);
+  const seat = CATALOG.find(model => model.modelId === 'claude-a');
+  const strategy = { ...f.strategy, projectTeam: [{ role: 'Builder', model: seat, assignmentSource: 'recommended' }], roleCapabilities };
+  const service = (teamProviders) => {
+    const svc = createConversationService({ homeDir: f.home, resolveRoot: async () => f.cwd, readProjectStrategy: async () => strategy, listRunRecords: async () => [],
+      readUsageSamples: async () => [], now: () => NOW, teamProviders });
+    svc.snapshot = async () => ({ modelIntelligence: { scoredAll: CATALOG, eligibility, providerCapacity: { claude: { quotaRemainingPercent: 50 }, codex: { quotaRemainingPercent: 50 },
+      'ext-one': { quotaRemainingPercent: 100 }, 'ext-two': { quotaRemainingPercent: 100 } } } });
+    return svc;
+  };
+  const route = await service(AUTHORIZED).routeProjectExecution('Builder', f.cwd);
+  assert.equal(route.decision, 'ROUTED');
+  assert.equal(EXTERNAL.includes(route.provider), false, route.why);
+  assert.equal(route.distribution?.applied, true, 'the distribution ran over the authorized pool');
+  // An external candidate may appear only as a rejection that says why; never in the distribution (targets, candidates, deficits) or as the route.
+  assert.equal(EXTERNAL.some(id => JSON.stringify(route.distribution).includes(id)), false, 'no external provider in the distribution');
+  assert.equal(EXTERNAL.some(id => JSON.stringify({ ...route, why: undefined, rejections: undefined, distribution: undefined }).includes(id)), false, 'no external provider anywhere else in the route');
+  const rejected = (route.rejections ?? []).filter(entry => EXTERNAL.includes(entry.provider));
+  assert.ok(rejected.every(entry => entry.reasonCode === PROVIDER_NOT_IN_TEAM), 'every external candidate the router saw is rejected as provider_not_in_team');
+  // Pin: with the external providers authorized the distribution does take them into account.
+  const open = await service([...AUTHORIZED, ...EXTERNAL]).routeProjectExecution('Builder', f.cwd);
+  assert.equal(EXTERNAL.some(id => JSON.stringify(open.distribution).includes(id)), true);
+});
+
+test('P8: a router call without teamProviders gets the central default of the provider policy, never an unlimited pool', () => {
+  assert.deepEqual([...authorizedProviderSet()].sort(), [...TEAM_PROVIDERS].sort(), 'the one default is the existing policy');
+  const { teamProviders: _omitted, ...bare } = routeArgs();
+  assert.equal('teamProviders' in bare, false);
+  const seat = CATALOG.find(model => model.adapterId === 'ext-one');
+  // The pool holds only external and authorized candidates; the seat is authorized: an external candidate is never taken.
+  const authorizedSeat = resolveProjectRoute({ ...bare, pool: CATALOG });
+  assert.equal(authorizedSeat.decision, 'ROUTED', authorizedSeat.why);
+  assert.equal(EXTERNAL.includes(authorizedSeat.provider), false, authorizedSeat.why);
+  assert.equal(EXTERNAL.some(id => JSON.stringify(authorizedSeat.distribution ?? null).includes(id)), false);
+  // The seat is on an external provider and the caller states no teamProviders: the central default still refuses it.
+  const externalSeat = resolveProjectRoute({ ...bare, strategy: { status: 'active', profileFingerprint: 'fp', projectTeam: [{ role: 'Builder', model: seat, assignmentSource: 'recommended' }] } });
+  assert.equal(EXTERNAL.includes(externalSeat.provider), false, externalSeat.why);
+  assert.equal(EXTERNAL.includes(externalSeat.model?.adapterId), false);
+  assert.ok((externalSeat.rejections ?? []).some(entry => entry.provider === 'ext-one' && entry.reasonCode === PROVIDER_NOT_IN_TEAM), 'the refusal names provider_not_in_team');
+  // The stated policy wins over the default (pin): the same seat routes when its provider is declared.
+  const declared = resolveProjectRoute({ ...bare, teamProviders: [...AUTHORIZED, 'ext-one'], strategy: { status: 'active', profileFingerprint: 'fp', projectTeam: [{ role: 'Builder', model: seat, assignmentSource: 'recommended' }] } });
+  assert.equal(declared.provider, 'ext-one', declared.why);
+});
+
+import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
+
+test('P9: a STALE route may keep the historical identity of a seat but never authorizes a provider outside teamProviders', async t => {
+  const f = await fixture(t);
+  const external = { adapterId: 'ext-one', modelId: 'ext-one-cheap', accessMode: 'automatic', utility: 1 };
+  await writeProjectStrategy(f.home, f.cwd, { ...f.strategy, projectTeam: [{ role: 'Builder', model: external, assignmentSource: 'recommended' }] });
+  // No routing-input cache was written: the inputs are missing, so the route is STALE.
+  const excluded = await readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: 'Builder' }, { teamProviders: AUTHORIZED });
+  assert.equal(excluded.decision, 'STALE', excluded.why);
+  assert.notEqual(excluded.decision, 'ROUTED');
+  assert.equal(excluded.provider, null, 'a STALE route names no provider to launch when the seat provider is outside teamProviders');
+  assert.equal(excluded.model, null, 'and no model');
+  assert.equal(excluded.blockedAssignment?.provider, 'ext-one', 'the historical identity of the seat is kept as the blocked assignment');
+  assert.equal(excluded.blockedAssignment?.reasonCode, PROVIDER_NOT_IN_TEAM);
+  // Pin: the same STALE route with the provider authorized keeps naming the seat (the existing STALE answer).
+  const open = await readTeamRoute({ homeDir: f.home, cwd: f.cwd, role: 'Builder' }, { teamProviders: [...AUTHORIZED, 'ext-one'] });
+  assert.equal(open.decision, 'STALE', open.why);
+  assert.equal(open.provider, 'ext-one');
+  assert.equal(open.model?.modelId, 'ext-one-cheap');
+  assert.equal(open.blockedAssignment, null);
 });

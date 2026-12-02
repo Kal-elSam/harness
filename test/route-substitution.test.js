@@ -224,6 +224,7 @@ const alphaA = model('alpha', 'a-one', 3, 50), alphaB = model('alpha', 'a-two', 
 const rotation = (over = {}, ledger = []) => resolveRaw({
   role: 'Builder', strategy: strategyOf([['Builder', alphaA]]), pool: [alphaA, alphaB, betaA], models: [alphaA, alphaB, betaA], priceCatalog: [alphaA, alphaB, betaA],
   eligibility: { alpha: { ok: true }, beta: { ok: true } }, providerCapacity: { alpha: { quotaRemainingPercent: 60 }, beta: { quotaRemainingPercent: 60 } },
+  teamProviders: ['alpha', 'beta'],
   roleCapabilities: { Builder: { required: ['reasoning'] } }, ledger, now: NOW, ...over
 });
 
@@ -547,6 +548,7 @@ test('independent review: a rotation or admission after a task-exclusion replace
   // Without an independence cause the rotation keeps its own cause and carries no also_applied row.
   const plain = resolveRaw({ role: 'Builder', strategy: strategyOf([['Builder', alphaA]]), pool: [alphaA, alphaB, betaA], models: [alphaA, alphaB, betaA], priceCatalog: [alphaA, alphaB, betaA],
     eligibility: { alpha: { ok: true }, beta: { ok: true } }, providerCapacity: { alpha: { quotaRemainingPercent: 60 }, beta: { quotaRemainingPercent: 60 } },
+    teamProviders: ['alpha', 'beta'],
     roleCapabilities: { Builder: { required: ['reasoning'] } }, ledger: Array.from({ length: 10 }, () => ({ adapterId: 'alpha', modelId: 'a-one', status: 'completed', at: NOW - 1000 })), now: NOW });
   assert.equal(plain.substitution.cause, 'distribution_rotation');
   assert.equal(plain.substitution.evidence.some(row => row.kind === 'also_applied'), false);

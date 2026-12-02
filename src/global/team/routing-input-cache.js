@@ -30,6 +30,7 @@ import { effectiveReviewRisks, CROSS_PROVIDER_REVIEW_RISKS } from './route-subst
 import { readBootstrapAuthors, readEffectiveTaskAuthors, bootstrapRouteArgs, findLocalProjectRoot, specificGitError } from './default-team-bootstrap.js';
 import { DEFAULT_ENTITLEMENT_TTL_MS } from '../observability/claude-entitlement-store.js';
 import { qualifiedRolePool, storedProjectDemand } from './project-strategy.js';
+import { providerAuthority, PROVIDER_NOT_IN_TEAM } from './approval-authority.js';
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { builderQuotaPool } from '../intelligence/price-tier.js';
 import { withRoleCatalog, currentRegistry } from '../intelligence/role-registry.js';
@@ -369,9 +370,11 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     why: `No eligible provider is available for ${role} right now: ${exhaustedProviders.join(', ')} confirmed exhausted by the Router. An exhausted provider is never launched automatically.` });
   // Providers the user disabled never receive routed work, even under an approved team.
   const teamProviders = deps.teamProviders ?? snapshot?.teamProviders ?? await resolveTeamProviders({ homeDir, workspaceRoot: projectRoot });
-  const isConfigured = row => teamProviders.includes(row?.adapterId);
+  // 03B: the provider question has one answer (approval-authority.js providerAuthority): a cached row of a provider outside teamProviders is never read
+  // back into a pool, the requalification or the price catalog.
+  const isConfigured = row => providerAuthority({ provider: row?.adapterId, teamProviders }).authorized;
   const disabledProviders = [...new Set([entry.model?.adapterId, ...(cache?.models ?? []).map(row => row.adapterId)]
-    .filter(id => id && !teamProviders.includes(id)))];
+    .filter(id => id && !providerAuthority({ provider: id, teamProviders }).authorized))];
   const disabledNote = disabledProviders.length ? `Not configured for team roles: ${disabledProviders.join(', ')}.` : null;
   const stale = cache?.schema !== ROUTING_INPUT_CACHE_SCHEMA
     || !Number.isFinite(cache.generatedAt) || cache.generatedAt > now
@@ -387,12 +390,17 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     // Billing is revalidated before the approved assignment can stand in for a route (correction batch L8): a model billing does not
     // admit is never offered as a fallback, and no other model is chosen in its place.
     const billing = catalogRowBillingGate(entry.model);
-    route = { decision: 'STALE', role, provider: compatible && !billing ? entry.model.adapterId : null, model: compatible && !billing ? entry.model : null,
+    // 03B: a STALE route keeps the historical identity of the seat (blockedAssignment) but never stands in for a provider outside teamProviders.
+    const seatAuthority = providerAuthority({ provider: entry.model.adapterId, teamProviders });
+    const standsIn = compatible && !billing && seatAuthority.authorized;
+    route = { decision: 'STALE', role, provider: standsIn ? entry.model.adapterId : null, model: standsIn ? entry.model : null,
       assignmentSource: entry.assignmentSource ?? null, strategyFingerprint: strategy.profileFingerprint ?? null,
       blockedAssignment: billing ? { provider: entry.model.adapterId, model: entry.model, assignmentSource: entry.assignmentSource ?? null,
-        billing: { code: billing.code, state: billing.state, reason: billing.reason, source: billing.source } } : null,
+        billing: { code: billing.code, state: billing.state, reason: billing.reason, source: billing.source } }
+        : !seatAuthority.authorized ? { provider: entry.model.adapterId, model: entry.model, assignmentSource: entry.assignmentSource ?? null, reasonCode: PROVIDER_NOT_IN_TEAM } : null,
       suggestedAlternative: null,
       why: billing ? `Routing inputs are missing, stale, or from a different approval, and the approved model cannot stand in: ${billing.message} Run kairo team route --refresh.`
+        : !seatAuthority.authorized ? `Routing inputs are missing, stale, or from a different approval, and the approved model cannot stand in: ${entry.model.adapterId} is not an authorized team provider (${teamProviders.join(', ')}). Run kairo team route --refresh.`
         : 'Routing inputs are missing, stale, or from a different approval. Run kairo team route --refresh.' };
     if (excludedProviders.includes(route.provider)) route = waitForReview(strategy.profileFingerprint);
   } else {

@@ -131,7 +131,7 @@ test("a role whose real entry has a null model (no real candidate ever covered i
 test("Cursor assigned to a role is ROUTED, not a manual handoff — Cursor's own execution adapter makes it a real automatic candidate now", () => {
   const model = { candidateKey: "cursor::sol", adapterId: "cursor", modelId: "sol", displayName: "GPT-5.6 Sol", accessMode: "automatic" };
   const strategy = activeStrategy([{ role: "Builder", model, assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({ role: "Builder", strategy, eligibility: { cursor: { ok: true } } });
+  const route = resolveProjectRoute({ role: "Builder", strategy, eligibility: { cursor: { ok: true } }, teamProviders: ["cursor"] });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED);
   assert.equal(route.provider, "cursor");
   assert.equal(route.model.displayName, "GPT-5.6 Sol");
@@ -140,7 +140,7 @@ test("Cursor assigned to a role is ROUTED, not a manual handoff — Cursor's own
 test("OpenCode Go assigned to a role is also MANUAL_HANDOFF (launchable:false today)", () => {
   const model = { candidateKey: "opencode-go::glm", adapterId: "opencode-go", modelId: "glm-5-3", displayName: "GLM-5.3", accessMode: "manual" };
   const strategy = activeStrategy([{ role: "Test Runner", model, assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({ role: "Test Runner", strategy, eligibility: { "opencode-go": { ok: true } } });
+  const route = resolveProjectRoute({ role: "Test Runner", strategy, eligibility: { "opencode-go": { ok: true } }, teamProviders: ["opencode-go"] });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.MANUAL_HANDOFF);
 });
 
@@ -237,7 +237,7 @@ test("a normal ROUTED result and MANUAL_HANDOFF never carry a blockedAssignment 
   assert.equal(routed.suggestedAlternative, null);
 
   const goModel = { candidateKey: "opencode-go::glm", adapterId: "opencode-go", modelId: "glm-5-3", displayName: "GLM-5.3", accessMode: "manual" };
-  const manual = resolveProjectRoute({ role: "Builder", strategy: activeStrategy([{ role: "Builder", model: goModel, assignmentSource: "recommended" }]), eligibility: { "opencode-go": { ok: true } } });
+  const manual = resolveProjectRoute({ role: "Builder", strategy: activeStrategy([{ role: "Builder", model: goModel, assignmentSource: "recommended" }]), eligibility: { "opencode-go": { ok: true } }, teamProviders: ["opencode-go"] });
   assert.equal(manual.blockedAssignment, null);
   assert.equal(manual.suggestedAlternative, null);
 });
@@ -252,7 +252,7 @@ test("REGRESSION: routing depends on the real model.accessMode, never a hardcode
 test("REGRESSION: an opencode-go model with a real accessMode of 'automatic' would be ROUTED, not MANUAL_HANDOFF — proving the check reads accessMode, not the adapter's name", () => {
   const model = { candidateKey: "opencode-go::glm", adapterId: "opencode-go", modelId: "glm-5-3", displayName: "GLM-5.3", accessMode: "automatic" };
   const strategy = activeStrategy([{ role: "Test Runner", model, assignmentSource: "recommended" }]);
-  const route = resolveProjectRoute({ role: "Test Runner", strategy, eligibility: { "opencode-go": { ok: true } } });
+  const route = resolveProjectRoute({ role: "Test Runner", strategy, eligibility: { "opencode-go": { ok: true } }, teamProviders: ["opencode-go"] });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED, "once resolveAccessMode ever marks opencode-go automatic, the router must pick that up with no code change here");
 });
 
@@ -317,6 +317,7 @@ test("REGRESSION: resolveProjectRoute blocks a real, active Cursor (Fable-via-Cu
     role: "Builder",
     strategy,
     eligibility: { cursor: { ok: true } },
+    teamProviders: ["cursor"],
     // The exact real projection service.js builds from a real Cursor pool
     // probe (cursorStatusToEntitlement: EXHAUSTED -> DENIED).
     modelEntitlement: { cursor: { "claude-fable-5-1": { status: "denied", reason: "Other Models quota exhausted" } } }
@@ -335,7 +336,7 @@ test("empty modelEntitlement {} gates a Claude model (no access evidence) but no
   assert.match(route.why, /no access evidence/);
   const cursor = routeWithEvidence({
     role: "Builder", strategy: activeStrategy([{ role: "Builder", model: cursorModel(), assignmentSource: "recommended" }]),
-    eligibility: { cursor: { ok: true } }, modelEntitlement: {}
+    eligibility: { cursor: { ok: true } }, modelEntitlement: {}, teamProviders: ["cursor"]
   });
   assert.equal(cursor.decision, PROJECT_ROUTE_DECISION.ROUTED);
 });
@@ -418,7 +419,7 @@ test("S23: the per-task distribution follows provider capacity (80/20 quota rout
     const counts = {};
     for (let i = 0; i < 50; i++) {
       const route = routeWithEvidence({ role: "Reviewer", strategy: { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Reviewer", model: pool[0], assignmentSource: "recommended", fallback: null }] },
-        eligibility: { alpha: { ok: true }, beta: { ok: true } }, providerCapacity, pool, models: pool, priceCatalog: pool,
+        eligibility: { alpha: { ok: true }, beta: { ok: true } }, providerCapacity, pool, models: pool, priceCatalog: pool, teamProviders: ["alpha", "beta"],
         roleCapabilities: { Reviewer: { required: ["reasoning"] } }, ledger, now: NOW });
       counts[route.provider] = (counts[route.provider] ?? 0) + 1;
       ledger.push({ adapterId: route.provider, modelId: route.model.modelId, status: "completed", at: NOW - 1000 });

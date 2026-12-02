@@ -30,7 +30,7 @@ const strategyOf = (roles, seat, fallback = null, extra = {}) => ({
   projectTeam: roles.map(role => ({ role, model: seat, assignmentSource: 'recommended', fallback, ...extra }))
 });
 const routeOf = (role, { pool, seat = pool[0], fallback = null, roles = [role], assigned, extra = {} }) => resolveProjectRoute({
-  role, strategy: strategyOf(roles, seat, fallback), eligibility, providerCapacity, pool, models: pool, priceCatalog: pool,
+  role, strategy: strategyOf(roles, seat, fallback), eligibility, providerCapacity, pool, models: pool, priceCatalog: pool, teamProviders: ['alpha', 'beta'],
   roleCapabilities: { [role]: { required: ['reasoning'] } }, ledger: [], now: NOW, ...(assigned ? { assignedRoles: assigned } : {}), ...extra
 });
 // One task: every role is routed in turn and a routed role joins the occupancy, exactly like a launch recorded in the ledger.
@@ -193,7 +193,7 @@ test('without task occupancy the route is exactly the route of today', () => {
   for (const assigned of [undefined, [], [{ role: 'Documenter', adapterId: 'alpha', modelId: 'a2' }], [{ role: 'Builder', adapterId: 'alpha', modelId: 'a1' }]]) {
     assert.equal(JSON.stringify(routeOf('Builder', { pool: [a1, a2, b1], assigned })), JSON.stringify(base));
   }
-  const noCapAtAll = resolveProjectRoute({ role: 'Builder', strategy: strategyOf(['Builder'], a1), eligibility, providerCapacity, pool: [a1, a2, b1], models: [a1, a2, b1], priceCatalog: [a1, a2, b1], roleCapabilities: { Builder: { required: ['reasoning'] } }, ledger: [], now: NOW });
+  const noCapAtAll = resolveProjectRoute({ role: 'Builder', strategy: strategyOf(['Builder'], a1), eligibility, providerCapacity, pool: [a1, a2, b1], models: [a1, a2, b1], priceCatalog: [a1, a2, b1], teamProviders: ['alpha', 'beta'], roleCapabilities: { Builder: { required: ['reasoning'] } }, ledger: [], now: NOW });
   assert.equal(JSON.stringify(noCapAtAll), JSON.stringify(base));
 });
 

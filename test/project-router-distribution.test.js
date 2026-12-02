@@ -11,7 +11,9 @@ const pool = [approved, model("claude", "claude-haiku-1-1", { utility: 2 }), mod
 const eligibility = { codex: { ok: true }, claude: { ok: true }, "opencode-go": { ok: true } };
 const capacity = { codex: { quotaRemainingPercent: 50 }, claude: { quotaRemainingPercent: 30 }, "opencode-go": { quotaRemainingPercent: 20 } };
 const strategy = { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Builder", model: approved, assignmentSource: "recommended", fallback: pool[1] }] };
-const base = { role: "Builder", strategy, eligibility, providerCapacity: capacity };
+// The providers this fixture declares as authorized (03B: a route without teamProviders is limited by the central default, claude and codex).
+const teamProviders = ["codex", "claude", "opencode-go"];
+const base = { role: "Builder", strategy, eligibility, providerCapacity: capacity, teamProviders };
 
 function simulate(runs, extra = {}) {
   const ledger = [];
@@ -54,6 +56,7 @@ test("non-entitled, ineligible or manual pool members are never chosen despite a
   const manual = model("cursor", "manual-m", { accessMode: "manual" });
   const counts = simulate(60, {
     pool: [...pool, manual, model("gone", "g-1")], modelEntitlement,
+    teamProviders: [...teamProviders, "cursor", "gone"],
     eligibility: { ...eligibility, cursor: { ok: true } }
   });
   assert.deepEqual(Object.keys(counts).sort(), ["codex/gpt-a", "opencode-go/go-a"]);

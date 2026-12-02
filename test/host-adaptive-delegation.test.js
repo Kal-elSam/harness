@@ -77,6 +77,7 @@ test('G1: cached CLI accepts Gentle Shell bindings but never launches or writes'
 // the host boundary still excludes a provider no admitted transport reaches (OpenCode Go from Codex).
 const go = { adapterId: 'opencode-go', modelId: 'glm-a', accessMode: 'automatic', utility: 5 };
 const goInputs = { ...inputs, strategy: { ...strategy, projectTeam: [{ role: 'Builder', model: go }] }, models: [go, codex], pool: [go, codex],
+  teamProviders: ['opencode-go', 'codex'],
   eligibility: { 'opencode-go': { ok: true }, codex: { ok: true } }, providerCapacity: { 'opencode-go': { quotaRemainingPercent: 80 }, codex: { quotaRemainingPercent: 80 } } };
 
 test('S1/S3: Codex host routes the approved Claude seat through the governed external adapter without mutating the shared approved team', () => {
@@ -122,6 +123,7 @@ test('S1/S2: Claude bridges and host-neutral routes retain prior behavior', () =
 test('S1: OpenCode retains existing eligibility gates, not installed-provider assumptions', () => {
   const native = { adapterId: 'opencode-go', modelId: 'glm-a', accessMode: 'automatic', utility: 1 };
   const world = { ...inputs, pool: [...inputs.pool, native], models: [...inputs.models, native],
+    teamProviders: ['claude', 'codex', 'opencode-go'],
     eligibility: { ...inputs.eligibility, 'opencode-go': { ok: true } },
     providerCapacity: { ...inputs.providerCapacity, 'opencode-go': { quotaRemainingPercent: 80 } } };
   const route = resolveProjectRoute({ ...world, activeHost: 'opencode' });

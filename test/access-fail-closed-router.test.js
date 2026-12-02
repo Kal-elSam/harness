@@ -19,6 +19,8 @@ function route(model, modelEntitlement) {
     role: "Builder",
     strategy: { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Builder", model, assignmentSource: "recommended" }] },
     eligibility: { [model.adapterId]: { ok: true } },
+    // The fixture declares the provider of its seat as authorized (03B: a route without teamProviders is limited by the central default).
+    teamProviders: [model.adapterId],
     modelEntitlement
   });
 }

@@ -62,6 +62,13 @@ export const PROVIDER_NOT_IN_TEAM = 'provider_not_in_team';
 const providerSet = (value) => (value instanceof Set ? value : Array.isArray(value) ? new Set(value) : null);
 
 /**
+ * The authorized providers: the resolved teamProviders, or the existing policy (TEAM_PROVIDERS) when a caller states none. This is the one default of
+ * the provider policy: a caller that passes no teamProviders is limited by it, never "not limited" (03B-L4, rule 3 strict).
+ * @returns {Set<string>}
+ */
+export const authorizedProviderSet = (teamProviders = null) => providerSet(teamProviders) ?? new Set(TEAM_PROVIDERS);
+
+/**
  * The one answer to the provider question, for the pool builders, the project router and the official approval. Two separate facts:
  * authorized (the resolved teamProviders policy: the providers Kairo may use at all) and approved (the approval or strategy record: the providers
  * this approval covers). Never one for the other. A recorded list is a limit even when empty; without a record (null) the approval dimension does not limit (`approvalRecorded: false`);
@@ -70,7 +77,7 @@ const providerSet = (value) => (value instanceof Set ? value : Array.isArray(val
  * @returns {{provider: string|null, authorized: boolean, approved: boolean, approvalRecorded: boolean, inside: boolean}}
  */
 export function providerAuthority({ provider = null, teamProviders = null, approvedProviders = null } = {}) {
-  const team = providerSet(teamProviders) ?? new Set(TEAM_PROVIDERS);
+  const team = authorizedProviderSet(teamProviders);
   const recorded = providerSet(approvedProviders);
   const approvalRecorded = recorded !== null;
   const authorized = !!provider && team.has(provider);
@@ -91,7 +98,7 @@ export function splitByAuthorizedProvider(models, { teamProviders = null, role =
     const key = `${model?.adapterId}::${model?.modelId}`;
     if (!excluded.has(key)) excluded.set(key, { candidateKey: key, adapterId: model?.adapterId ?? null, modelId: model?.modelId ?? null,
       ...(role ? { role } : {}), gate: PROVIDER_AUTHORIZATION_GATE, passed: false, reason: PROVIDER_NOT_IN_TEAM,
-      detail: `${model?.adapterId ?? 'unknown'} is not an authorized team provider (${[...(providerSet(teamProviders) ?? new Set(TEAM_PROVIDERS))].join(', ')})` });
+      detail: `${model?.adapterId ?? 'unknown'} is not an authorized team provider (${[...authorizedProviderSet(teamProviders)].join(', ')})` });
   }
   return { authorized, excluded: [...excluded.values()] };
 }

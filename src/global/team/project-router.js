@@ -1,4 +1,3 @@
-import { TEAM_PROVIDERS } from "../intelligence/role-demand.js";
 import { isSeatCapabilityVerified, seatNeedsCapabilityAcknowledgement, isCapabilityAcknowledged } from "../intelligence/role-aptitude-selection.js";
 const FRONTIER_LABOR_REASON = "Frontier AA capability models cannot perform labor roles.";
 import { modelRoleCompatibility, tierReapprovalDocument, reapprovalSeats, formatReapprovalNotice, isModelCompatibleWithRole, withRoleCatalog, currentRegistry, roleIdsOnRead, normalizeRoleDocument, normalizeRoleCapabilities } from '../intelligence/role-registry.js';
@@ -36,7 +35,7 @@ import { catalogRowBillingGate, BILLING_BLOCKED } from "../intelligence/billing-
 import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON, qualificationEvidence } from "../intelligence/eligibility-view.js";
 import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel, effectiveReviewRisks, checkReviewerAvailability, CROSS_PROVIDER_REVIEW_RISKS } from "./route-substitution.js";
-import { decideSubstitution, policyStanding, providerAuthority, PROVIDER_NOT_IN_TEAM, SUBSTITUTION_RULE, REFRESH_EVIDENCE } from "./approval-authority.js";
+import { decideSubstitution, policyStanding, providerAuthority, authorizedProviderSet, PROVIDER_NOT_IN_TEAM, SUBSTITUTION_RULE, REFRESH_EVIDENCE } from "./approval-authority.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
 import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY, BOOTSTRAP_EVIDENCE_STALE, BOOTSTRAP_EVIDENCE_STALE_REMEDY } from "./default-team-bootstrap.js";
 
@@ -579,10 +578,9 @@ function guardCriticalWrite(route, { role, strategy, eligibility = {}, modelEnti
 
 function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidenceAccountKey = "default", role, strategy, teamProviders: suppliedTeamProviders, eligibility = {}, modelEntitlement = {}, providerCapacity = {}, models = [], priceCatalog = models, registry = null, roleCapabilities = strategy?.roleCapabilities, pool, ledger, samples, admissionLedger = ledger, capacity: distributionCapacity, now, manualPick = null, excludedProviders = [], unknownAuthorWriters = 0, admissionActive = false, modelCap = null, assignedRoles, aggregateQuota = true, reviewRisks = [], effectiveAuthors = null }, trace) {
   const strategyFingerprint = strategy?.profileFingerprint ?? null;
-  // The authorized providers (the resolved teamProviders policy). Every caller that routes for a project supplies it; a caller that does not keeps the
-  // scorer's existing default (TEAM_PROVIDERS) and no authorization gate (03B-L2 D1: the gate applies to the policy the caller states).
-  const teamProviders = suppliedTeamProviders ?? TEAM_PROVIDERS;
-  const authorizationLimited = suppliedTeamProviders != null;
+  // The authorized providers: the resolved teamProviders, else the one default of the provider policy (approval-authority.js authorizedProviderSet). A
+  // caller that states none is limited by that default, never "not limited" (03B-L4, rule 3 strict).
+  const teamProviders = [...authorizedProviderSet(suppliedTeamProviders)];
 
   if (!strategy) {
     return blocked(role, strategyFingerprint, "No project strategy exists yet — run /project to analyze and approve one.");
@@ -652,13 +650,13 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // Stage 02 S4, material change: a provider outside the approved team (`structure.teamProviders`, recorded at formation) is never brought in
   // automatically ("Incorporación de un nuevo proveedor": requires approval, D-OD1). A strategy without the record keeps today's providers.
   const approvedProviders = Array.isArray(strategy.structure?.teamProviders) && strategy.structure.teamProviders.length ? new Set(strategy.structure.teamProviders) : null;
-  // 03B B1: the provider question has one answer (approval-authority.js providerAuthority): authorized (the resolved teamProviders, never "not limited": a
+  // 03B B1: the provider question has one answer (approval-authority.js providerAuthority): authorized (the resolved teamProviders or the central default, never "not limited": a
   // strategy without `structure.teamProviders` is limited by the teamProviders argument) and approved (the strategy record). Every candidate path below
   // asks it, the approved seat and a user's own choice included.
-  const authorizedProvider = candidate => !!candidate && (!authorizationLimited || providerAuthority({ provider: candidate.adapterId, teamProviders }).authorized);
+  const authorizedProvider = candidate => !!candidate && providerAuthority({ provider: candidate.adapterId, teamProviders }).authorized;
   const authorizationDetail = candidate => `${candidate?.adapterId} is not an authorized team provider (${[...teamProviders].join(', ')}); it is never used for ${role}.`;
-  // The standing of one candidate in the approved policy. A caller that stated no teamProviders has no authorization limit to apply (see above).
-  const standingOf = candidate => policyStanding({ approvedProviders, teamProviders: authorizationLimited ? teamProviders : [candidate.adapterId], provider: candidate.adapterId, ownEvidence: ownEvidence(candidate) });
+  // The standing of one candidate in the approved policy.
+  const standingOf = candidate => policyStanding({ approvedProviders, teamProviders, provider: candidate.adapterId, ownEvidence: ownEvidence(candidate) });
   const withinApproval = candidate => !approvedProviders || !candidate || isSeatModel(candidate) || providerAuthority({ provider: candidate.adapterId, teamProviders, approvedProviders }).approved;
   const materialDetail = candidate => `${candidate.adapterId} is not a provider of the approved team (${[...approvedProviders].join(', ')}); adding a provider is a material change that requires approval.`;
   // Stage 02 S4, review independence levels. The authors are the team's Builder seats (model level) and the providers that wrote for this task.

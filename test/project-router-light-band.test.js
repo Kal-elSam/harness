@@ -25,7 +25,7 @@ const strategyFor = (role, model, extra = {}) => ({
   projectTeam: [{ role, model, assignmentSource: "recommended", fallback: null, ...extra }]
 });
 const routeOf = (role, { pool = full, models = full, ledger = [], seat = alphaPremium, extra = {}, entry = {} } = {}) => resolveProjectRoute({
-  role, strategy: strategyFor(role, seat, entry), eligibility, providerCapacity, pool, models, priceCatalog: models,
+  role, strategy: strategyFor(role, seat, entry), eligibility, providerCapacity, pool, models, priceCatalog: models, teamProviders: ["alpha", "beta"],
   roleCapabilities: { [role]: { required: ["reasoning"] } }, ledger, now: NOW, ...extra
 });
 function simulate(role, runs, options = {}) {
@@ -157,7 +157,7 @@ test("narrowing never empties the pool: without a priced catalog the pool stays 
 
 // Advisories left by the native review of the light-band distribution (T21). Both are pins on the observed behavior.
 const bareRoute = (role, { pool, seat, ledger = [], entry = {} }) => resolveProjectRoute({
-  role, strategy: strategyFor(role, seat, entry), eligibility, providerCapacity, pool,
+  role, strategy: strategyFor(role, seat, entry), eligibility, providerCapacity, pool, teamProviders: ["alpha", "beta"],
   roleCapabilities: { [role]: { required: ["reasoning"] } }, ledger, now: NOW
 });
 function simulateBare(role, runs, options) {
