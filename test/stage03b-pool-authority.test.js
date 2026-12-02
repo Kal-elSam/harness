@@ -1378,10 +1378,10 @@ test('V10: a linked launch on the cache route is denied for a provider the proje
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // 03B corrective batch 4 (odd/tasks/runtime-stage-03.md 03B-L19): the READ and VALIDATION contract of the authorization limits. Only a genuinely missing profile
 // file (ENOENT) or a valid profile without teamProviders means "no additional limit"; any other way of failing to read a profile (EACCES, EPERM, ENOTDIR, an
-// unexpected stat or read error, a parse error, a non-object, an invalid or empty teamProviders) is an error and the official route authorizes nothing. An injected
+// unexpected read error, a parse error, a non-object, an invalid or empty teamProviders) is an error and the official route authorizes nothing. An injected
 // or preset limit that is not a valid limit (an Array or a Set of known provider ids) is an error, never ignored as absent. Each test says whether the operating
-// system condition is REAL or SIMULATED (an injected stat error: it proves the code path, not the operating-system behavior).
-import { chmod as chmodOfficial, access as accessOfficial, mkdtemp as mkdtempOfficial, stat as statOfficial } from 'node:fs/promises';
+// system condition is REAL or SIMULATED (an injected read error: it proves the code path, not the operating-system behavior).
+import { chmod as chmodOfficial, access as accessOfficial, mkdtemp as mkdtempOfficial } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { tmpdir as tmpdirOfficial } from 'node:os';
 import { resolveOfficialRouteProviders } from '../src/global/team/official-team-approval.js';
@@ -1406,10 +1406,10 @@ const scratchDir = async (t, label) => {
   t.after(() => rmOfficial(dir, { recursive: true, force: true }));
   return dir;
 };
-/** An injected stat that fails with `code` for exactly `target` and is the real stat for every other path. */
-const statFailingAt = (target, code, message = `${code}: simulated`) => async (path, ...rest) => {
+/** An injected readFile that fails with `code` for exactly `target` and is the real readFile for every other path. */
+const readFileFailingAt = (target, code, message = `${code}: simulated`) => async (path, ...rest) => {
   if (path === target) throw Object.assign(new Error(message), { code });
-  return statOfficial(path, ...rest);
+  return readFile(path, ...rest);
 };
 const ACCESS_ERROR = /EACCES|EPERM|ENOTDIR|permission denied|not a directory/i;
 
@@ -1440,7 +1440,7 @@ test('M3 (REAL): .harness is a regular file, so the project profile path raises 
     setup: async w => { await rmOfficial(join(w.project, '.harness'), { recursive: true, force: true }); await writeOfficial(join(w.project, '.harness'), 'not a directory'); }, expect: 'error' });
 });
 
-test('M4 (SIMULATED through the injected stat): EACCES and EPERM on the project profile and on the global profile reject; the error names the path and keeps the code and the cause', async t => {
+test('M4 (SIMULATED through the injected readFile): EACCES and EPERM on the project profile and on the global profile reject; the error names the path and keeps the code and the cause', async t => {
   for (const code of ['EACCES', 'EPERM']) {
     for (const which of ['project', 'global']) {
       const home = await scratchDir(t, 'm4h'); const workspaceRoot = await scratchDir(t, 'm4w');
@@ -1448,7 +1448,7 @@ test('M4 (SIMULATED through the injected stat): EACCES and EPERM on the project 
       await mkdirOfficial(join(target, '..'), { recursive: true });
       await writeOfficial(target, JSON.stringify({ teamProviders: ['codex'] }));
       const label = `M4 ${which} ${code}`;
-      await assert.rejects(resolveOfficialRouteProviders({ homeDir: home, workspaceRoot, stat: statFailingAt(target, code) }), error => {
+      await assert.rejects(resolveOfficialRouteProviders({ homeDir: home, workspaceRoot, readFile: readFileFailingAt(target, code) }), error => {
         assert.ok(error instanceof Error, label);
         assert.ok(error.message.includes(target), `${label}: names the path: ${error.message}`);
         assert.ok(error.message.includes(code), `${label}: names the code: ${error.message}`);
@@ -1460,14 +1460,14 @@ test('M4 (SIMULATED through the injected stat): EACCES and EPERM on the project 
   }
 });
 
-test('M5 (REAL and SIMULATED): a directory in place of the file rejects with a loader message that names the path (REAL); an unexpected stat error EIO rejects (SIMULATED)', async t => {
+test('M5 (REAL and SIMULATED): a directory in place of the file rejects with a loader message that names the path (REAL); an unexpected read error EIO rejects (SIMULATED)', async t => {
   for (const [kind, pathOf] of [['global', globalPath], ['project', projectPath]]) {
     const { w, errors } = await liveScenario(t, { id: `M5 REAL ${kind}`, profiles: {}, setup: w => directoryAt(pathOf(w)), expect: 'error', error: /Invalid profile file at/ });
     for (const [key, message] of Object.entries(errors)) assert.ok(message.includes(pathOf(w)), `M5 ${kind} ${key}: the loader message names the path: ${message}`);
   }
   const home = await scratchDir(t, 'm5h'); const workspaceRoot = await scratchDir(t, 'm5w');
   const target = getProjectProfilePath(workspaceRoot);
-  await assert.rejects(resolveOfficialRouteProviders({ homeDir: home, workspaceRoot, stat: statFailingAt(target, 'EIO') }), error => error.code === 'EIO' && error.message.includes(target) && error.message.includes('EIO'), 'M5 SIMULATED EIO');
+  await assert.rejects(resolveOfficialRouteProviders({ homeDir: home, workspaceRoot, readFile: readFileFailingAt(target, 'EIO') }), error => error.code === 'EIO' && error.message.includes(target) && error.message.includes('EIO'), 'M5 SIMULATED EIO');
 });
 
 test('M6 (REAL): a malformed profile still rejects and a profile without a restriction still adds none (pin)', async t => {
@@ -1575,4 +1575,141 @@ test('M11 (REAL): a linked launch on the cache route is not ROUTED for the seat 
   } finally {
     await chmodOfficial(dir, 0o755);
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// 03B corrective batch 5 (odd/tasks/runtime-stage-03.md 03B-L23 onward): the shared loader reads directly. loadProfileFile no longer asks existsSync or stat first: ONLY an
+// ENOENT raised by the read means "genuinely absent"; every other read error propagates. The race tests below revoke traversal between the first filesystem
+// question and the read. SIMULATED tests prove the code path only (an injected readFile forces the order); REAL tests carry the proof of the operating-system
+// behavior. None of this proves atomicity against every concurrent filesystem change: it removes the specific stat-then-existsSync window only.
+import { loadProfileFile, resolveProfile, resolveTeamProvidersWithSource, resolveTeamProviders, DEFAULT_TEAM_PROVIDERS } from '../src/global/profile.js';
+
+/** A scratch home and workspace; the project profile states `project` (and the global profile `global` when given). */
+async function raceFixture(t, { project = ['codex'], global = undefined } = {}) {
+  const home = await scratchDir(t, 'n-h'); const workspaceRoot = await scratchDir(t, 'n-w');
+  const target = getProjectProfilePath(workspaceRoot);
+  await mkdirOfficial(join(target, '..'), { recursive: true });
+  await writeOfficial(target, JSON.stringify({ teamProviders: project }));
+  if (global !== undefined) { await mkdirOfficial(harnessHomePaths(home).root, { recursive: true }); await writeOfficial(getGlobalProfilePath(home), JSON.stringify({ teamProviders: global })); }
+  return { home, workspaceRoot, target, dir: join(workspaceRoot, '.harness') };
+}
+/** SIMULATED: a readFile that revokes traversal of `dir` (chmod 000) and then runs the real readFile, only for `target`. */
+const readFileRevoking = (target, dir) => async (path, ...rest) => {
+  if (path === target) await chmodOfficial(dir, 0o000);
+  return readFile(path, ...rest);
+};
+const claudeAuthorizedBy = outcome => (outcome.list ? providerAuthority({ provider: 'claude', teamProviders: outcome.list }).authorized : false);
+const codexAuthorizedBy = outcome => (outcome.list ? providerAuthority({ provider: 'codex', teamProviders: outcome.list }).authorized : false);
+
+test('N1 (SIMULATED window, real chmod): traversal revoked right before the read makes the official route resolution REJECT with EACCES; the project limit codex is not dropped', async t => {
+  const probe = await permissionDeniesTraversal();
+  if (!probe.denied) { t.skip(`N1 skipped: ${probe.why}`); return; }
+  const w = await raceFixture(t);
+  assert.deepEqual(await resolveOfficialRouteProviders({ homeDir: w.home, workspaceRoot: w.workspaceRoot }), ['codex'], 'N1 control: the project limit codex is read');
+  try {
+    await assert.rejects(resolveOfficialRouteProviders({ homeDir: w.home, workspaceRoot: w.workspaceRoot, readFile: readFileRevoking(w.target, w.dir) }), error => {
+      assert.equal(error.code, 'EACCES', `N1: the code is kept on the error: ${error.message}`);
+      assert.ok(error.message.includes(w.target), `N1: names the path: ${error.message}`);
+      assert.ok(error.message.includes('EACCES'), `N1: names the code: ${error.message}`);
+      assert.equal(error.cause?.code, 'EACCES', 'N1: keeps the original error as the cause');
+      return true;
+    }, 'N1 race');
+  } finally {
+    await chmodOfficial(w.dir, 0o755);
+  }
+});
+
+test('N2 (SIMULATED window, real chmod): project limit codex, a Claude seat and a Codex seat: after the race the Claude seat is not authorized (an error authorizes nothing); the routes are covered by M2 and M11 (REAL), which cannot receive the injected readFile', async t => {
+  const probe = await permissionDeniesTraversal();
+  if (!probe.denied) { t.skip(`N2 skipped: ${probe.why}`); return; }
+  const w = await raceFixture(t);
+  const control = { list: await resolveOfficialRouteProviders({ homeDir: w.home, workspaceRoot: w.workspaceRoot }) };
+  assert.equal(claudeAuthorizedBy(control), false, 'N2 control: the Claude seat is not authorized under the project limit codex');
+  assert.equal(codexAuthorizedBy(control), true, 'N2 control: the Codex seat is authorized');
+  try {
+    const outcome = await resolveOfficialRouteProviders({ homeDir: w.home, workspaceRoot: w.workspaceRoot, readFile: readFileRevoking(w.target, w.dir) })
+      .then(list => ({ list }), error => ({ error }));
+    assert.equal(claudeAuthorizedBy(outcome), false, `N2 race: the Claude seat is NOT authorized (got ${JSON.stringify(outcome.list ?? outcome.error?.message)})`);
+    assert.deepEqual(outcome.list ?? [], [], 'N2 race: nothing is authorized, and the codex limit does not come back as the central default');
+  } finally {
+    await chmodOfficial(w.dir, 0o755);
+  }
+});
+
+test('N3 (REAL): genuinely absent profile files (ENOENT from the read) add no limit, at the helper and at the loader', async t => {
+  const home = await scratchDir(t, 'n3h'); const workspaceRoot = await scratchDir(t, 'n3w');
+  assert.deepEqual(await resolveOfficialRouteProviders({ homeDir: home, workspaceRoot }), officialRouteProviders({}), 'N3 neither file, neither directory');
+  await mkdirOfficial(join(workspaceRoot, '.harness'));
+  assert.deepEqual(await resolveOfficialRouteProviders({ homeDir: home, workspaceRoot }), officialRouteProviders({}), 'N3 .harness directory present, file absent');
+  assert.equal(await loadProfileFile(getGlobalProfilePath(home)), null, 'N3 loader global');
+  assert.equal(await loadProfileFile(getProjectProfilePath(workspaceRoot)), null, 'N3 loader project');
+});
+
+test('N4 (REAL): a valid read with a limit is kept, and global and project limits intersect after the change', async t => {
+  const only = await raceFixture(t, { project: ['codex'] });
+  assert.deepEqual(await resolveOfficialRouteProviders({ homeDir: only.home, workspaceRoot: only.workspaceRoot }), ['codex'], 'N4 project only');
+  const both = await raceFixture(t, { project: ['codex'], global: ['claude', 'codex'] });
+  assert.deepEqual(await resolveOfficialRouteProviders({ homeDir: both.home, workspaceRoot: both.workspaceRoot }), ['codex'], 'N4 global claude and codex, project codex');
+  const opposed = await raceFixture(t, { project: ['codex'], global: ['claude'] });
+  assert.deepEqual(await resolveOfficialRouteProviders({ homeDir: opposed.home, workspaceRoot: opposed.workspaceRoot }), [], 'N4 global claude, project codex: empty, never widened');
+  const globalOnly = await raceFixture(t, { project: [], global: ['claude'] });
+  await rmOfficial(getProjectProfilePath(globalOnly.workspaceRoot));
+  assert.deepEqual(await resolveOfficialRouteProviders({ homeDir: globalOnly.home, workspaceRoot: globalOnly.workspaceRoot }), ['claude'], 'N4 global only');
+});
+
+test('N5 (REAL and SIMULATED): loadProfileFile returns null only for ENOENT from the read; every other read error throws naming the path and the code; parse and shape errors keep their messages', async t => {
+  const dir = await scratchDir(t, 'n5');
+  const file = join(dir, 'p.json');
+  assert.equal(await loadProfileFile(join(dir, 'missing.json')), null, 'N5 REAL missing path');
+  await mkdirOfficial(join(dir, 'asdir'));
+  await assert.rejects(loadProfileFile(join(dir, 'asdir')), error => error.message.includes(join(dir, 'asdir')) && error.message.includes('EISDIR') && /Invalid profile file at/.test(error.message), 'N5 REAL directory in place of the file');
+  await writeOfficial(file, '{ this is not json');
+  await assert.rejects(loadProfileFile(file), /Invalid profile file at/, 'N5 REAL invalid JSON');
+  await writeOfficial(file, '[]');
+  await assert.rejects(loadProfileFile(file), /Invalid profile file at .*expected a JSON object/, 'N5 REAL non-object');
+  await writeOfficial(file, JSON.stringify({ teamProviders: ['claude'] }));
+  assert.deepEqual(await loadProfileFile(file), { teamProviders: ['claude'] }, 'N5 REAL valid profile');
+  const underFile = join(file, 'inside.json');
+  await assert.rejects(loadProfileFile(underFile), error => error.code === 'ENOTDIR' && error.message.includes(underFile) && error.message.includes('ENOTDIR'), 'N5 REAL ENOTDIR (a regular file in place of the directory)');
+  await assert.rejects(loadProfileFile(file, { readFile: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } }), error => {
+    assert.equal(error.code, 'EACCES', 'N5 SIMULATED EACCES keeps the code');
+    assert.ok(error.message.includes(file) && error.message.includes('EACCES'), `N5 SIMULATED EACCES names path and code: ${error.message}`);
+    assert.equal(error.cause?.code, 'EACCES', 'N5 SIMULATED EACCES keeps the cause');
+    return true;
+  }, 'N5 SIMULATED EACCES');
+  assert.equal(await loadProfileFile(file, { readFile: async () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); } }), null, 'N5 SIMULATED ENOENT from the read is absence');
+  await assert.rejects(loadProfileFile(file, { readFile: async () => 'ENOENT: not json' }), /Invalid profile file at/, 'N5 SIMULATED a parse failure is never absence');
+});
+
+test('N6a (REAL): resolveProfile throws on an inaccessible profile path (ENOTDIR) instead of reading it as absent: the deliberate contract change of 03B-L24', async t => {
+  const home = await scratchDir(t, 'n6a-h'); const workspaceRoot = await scratchDir(t, 'n6a-w');
+  await writeOfficial(join(workspaceRoot, '.harness'), 'not a directory');
+  await assert.rejects(resolveProfile({ homeDir: home, workspaceRoot }), error => error.code === 'ENOTDIR' && error.message.includes(getProjectProfilePath(workspaceRoot)), 'N6a project path');
+  const home2 = await scratchDir(t, 'n6a-h2'); const workspace2 = await scratchDir(t, 'n6a-w2');
+  await writeOfficial(harnessHomePaths(home2).root, 'not a directory');
+  await assert.rejects(resolveProfile({ homeDir: home2, workspaceRoot: workspace2 }), error => error.code === 'ENOTDIR' && error.message.includes(getGlobalProfilePath(home2)), 'N6a global path');
+  const ok = await resolveProfile({ homeDir: await scratchDir(t, 'n6a-ok'), workspaceRoot: await scratchDir(t, 'n6a-okw') });
+  assert.deepEqual([ok.sources.global, ok.sources.project], [null, null], 'N6a pin: genuinely absent files still resolve to the defaults');
+});
+
+test('N6b (REAL): the project route resolveTeamProvidersWithSource and resolveTeamProviders are unchanged: an inaccessible profile path (ENOTDIR) still falls back, by their own catch', async t => {
+  const home = await scratchDir(t, 'n6b-h'); const workspaceRoot = await scratchDir(t, 'n6b-w');
+  await writeOfficial(join(workspaceRoot, '.harness'), 'not a directory');
+  assert.deepEqual(await resolveTeamProvidersWithSource({ homeDir: home, workspaceRoot }), { teamProviders: [...DEFAULT_TEAM_PROVIDERS], source: 'default', path: null }, 'N6b project path inaccessible, no global');
+  const home2 = await scratchDir(t, 'n6b-h2');
+  await mkdirOfficial(harnessHomePaths(home2).root, { recursive: true });
+  await writeOfficial(getGlobalProfilePath(home2), JSON.stringify({ teamProviders: ['claude'] }));
+  const fallback = await resolveTeamProvidersWithSource({ homeDir: home2, workspaceRoot });
+  assert.deepEqual([fallback.teamProviders, fallback.source], [['claude'], 'global'], 'N6b project path inaccessible, global profile used');
+  const home3 = await scratchDir(t, 'n6b-h3');
+  await writeOfficial(harnessHomePaths(home3).root, 'not a directory');
+  assert.deepEqual(await resolveTeamProviders({ homeDir: home3, workspaceRoot: await scratchDir(t, 'n6b-w3') }), [...DEFAULT_TEAM_PROVIDERS], 'N6b global path inaccessible');
+});
+
+test('N6c (REAL): saveGlobalTeamProviders on an inaccessible global profile path (ENOTDIR) throws at the load and writes nothing', async t => {
+  const home = await scratchDir(t, 'n6c');
+  const root = harnessHomePaths(home).root;
+  await writeOfficial(root, 'not a directory');
+  await assert.rejects(saveGlobalTeamProviders(home, ['claude']), error => error.code === 'ENOTDIR' && error.message.includes(getGlobalProfilePath(home)), 'N6c rejects at the load');
+  assert.equal(await readFile(root, 'utf8'), 'not a directory', 'N6c the blocking file is untouched');
 });

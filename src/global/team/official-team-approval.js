@@ -26,14 +26,14 @@
 // Approval grants nothing operational: no launch, write or delivery permission, no project strategy. The confirmation is bound to the
 // previewed fingerprint: `--yes` requires `--fingerprint FP` and writes only when FP equals the scope recomputed at confirmation.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, stat as fsStat } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { harnessHomePaths } from '../paths.js';
 import { writeAtomicJson } from '../runtime/write-atomic-json.js';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { HARD_MODEL_ROLE_CAP } from '../intelligence/model-intelligence.js';
 import { allowedEfforts } from './effort-policy.js';
-import { loadGlobalProfile, loadProjectProfile, getGlobalProfilePath, getProjectProfilePath, validateTeamProviders, KNOWN_TEAM_PROVIDER_IDS } from '../profile.js';
+import { loadGlobalProfile, loadProjectProfile, validateTeamProviders, KNOWN_TEAM_PROVIDER_IDS } from '../profile.js';
 import { policyStanding, providerAuthority, authorizedProviderSet, SUBSTITUTION_RULE, eligibilityPolicyOf } from './approval-authority.js';
 
 export const OFFICIAL_TEAM_APPROVAL_SCHEMA = 'kairo.official-team-approval/v1';
@@ -208,26 +208,11 @@ export function officialRouteProviders({ resolved = null, global = null, project
   return [...authorizedProviderSet(first)].filter((provider) => [...rest, official].every((limit) => providerAuthority({ provider, teamProviders: limit }).authorized));
 }
 
-/** Whether the profile file at `path` exists, asked of the filesystem. ONLY a genuinely missing file (ENOENT) means absent. Any other stat error (EACCES, EPERM, ENOTDIR,
- * EIO, ...) means the profile may exist and cannot be seen, so its limit is unknown: it is rethrown as an Error that names the path and the code and keeps the original as the
- * cause, and the official route authorizes nothing. existsSync is no evidence of absence: it answers false for every stat error. */
-async function profileFileExists(path, stat) {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    if (error?.code === 'ENOENT') return false;
-    const code = error?.code ?? 'unknown error';
-    throw Object.assign(new Error(`Cannot determine whether the profile file at ${path} exists (${code}): ${error?.message ?? error}`, { cause: error }), { code: error?.code });
-  }
-}
-
-/** The explicit teamProviders limit one profile states. A profile file that does not exist (ENOENT), or a valid profile without teamProviders, states no limit (null).
- * A profile whose path cannot be checked (any stat error but ENOENT), that cannot be read, is not valid JSON, is not an object, or states an empty or invalid
- * teamProviders is an ERROR: the error (which names the path) propagates, so the official route authorizes nothing. It is never read as absent. The existing
- * loader does the reading, parsing and shape check; a file removed between the stat and the load reads as absent, which is what it is. */
-async function explicitProfileLimit(path, load, stat) {
-  if (!(await profileFileExists(path, stat))) return null;
+/** The explicit teamProviders limit one profile states. A profile file that does not exist (the loader returns null for an ENOENT raised by its read), or a valid profile
+ * without teamProviders, states no limit (null). A profile that cannot be read (any read error but ENOENT: EACCES, EPERM, ENOTDIR, EIO, ...), is not valid JSON, is not an
+ * object, or states an empty or invalid teamProviders is an ERROR: the error (which names the path) propagates, so the official route authorizes nothing. It is never
+ * read as absent. The existing loader does the one read, the parsing and the shape check; there is no separate existence check before it. */
+async function explicitProfileLimit(load) {
   const raw = await load();
   if (raw?.teamProviders == null) return null;
   validateTeamProviders(raw.teamProviders);
@@ -239,16 +224,18 @@ async function explicitProfileLimit(path, load, stat) {
  * (service.js routeProjectExecution) so their parity is structural. Both profiles are read live on every resolution: the explicit global limit and the explicit
  * project limit are always intersected, and `injected` (the dependency override, then the routing snapshot on the cache route; [] stays an explicit empty limit)
  * is an ADDITIONAL restriction on top of them: a snapshot or an override captured before a profile narrowed its list cannot keep what the profile revoked, and
- * cannot widen what it states. Only a missing file or a profile without teamProviders adds no limit; an inaccessible path (any stat error but ENOENT), an unreadable,
- * malformed or invalid profile, and an injected or preset limit that is not a valid limit all throw. `stat` is the one injectable filesystem check (default fs.promises.stat),
- * used by tests to simulate operating-system errors; the two routes do not pass it.
- * @param {{homeDir: string, workspaceRoot?: string|null, injected?: string[]|Set<string>|null, preset?: object|null, stat?: (path: string) => Promise<unknown>}} input
+ * cannot widen what it states. Only a missing file (ENOENT from the loader's read) or a profile without teamProviders adds no limit; an inaccessible path (any read error but ENOENT), an
+ * unreadable, malformed or invalid profile, and an injected or preset limit that is not a valid limit all throw. `readFile` is the one injectable read (default fs.promises.readFile),
+ * passed to the shared loader and used by tests to simulate operating-system errors; the two routes do not pass it. Reading directly removes the window between a stat or existsSync and the
+ * read; it does not guarantee atomicity against every concurrent filesystem change (a profile replaced or a path swapped after the read).
+ * @param {{homeDir: string, workspaceRoot?: string|null, injected?: string[]|Set<string>|null, preset?: object|null, readFile?: (path: string, encoding: string) => Promise<string>}} input
  * @returns {Promise<string[]>}
  */
-export async function resolveOfficialRouteProviders({ homeDir, workspaceRoot = null, injected = null, preset = null, stat = fsStat }) {
+export async function resolveOfficialRouteProviders({ homeDir, workspaceRoot = null, injected = null, preset = null, readFile: read = undefined }) {
   assertValidLimit(injected, 'injected');
-  const global = homeDir ? await explicitProfileLimit(getGlobalProfilePath(homeDir), () => loadGlobalProfile(homeDir), stat) : null;
-  const project = workspaceRoot ? await explicitProfileLimit(getProjectProfilePath(workspaceRoot), () => loadProjectProfile(workspaceRoot), stat) : null;
+  const options = read ? { readFile: read } : undefined;
+  const global = homeDir ? await explicitProfileLimit(() => loadGlobalProfile(homeDir, options)) : null;
+  const project = workspaceRoot ? await explicitProfileLimit(() => loadProjectProfile(workspaceRoot, options)) : null;
   return officialRouteProviders({ resolved: injected, global, project, preset });
 }
 
