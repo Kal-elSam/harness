@@ -39,7 +39,7 @@ import { runEcosystemUpdatesCheck } from "./global/updates-cli.js";
 import { runSelfUpdate } from "./global/self-update.js";
 import { applyPolicyToOptions, loadPolicyFile } from "./global/policy.js";
 import { resolveHomeDir } from "./global/paths.js";
-import { isolatedLaunchScope } from "./global/team/isolated-scope.js";
+import { IsolatedScopeError, isolatedLaunchScope } from "./global/team/isolated-scope.js";
 import { applyClaudeKit, summarizeClaudeKit } from "./global/hosts/claude-kit.js";
 import { runWorkspaceDetect, runWorkspaceDoctor, runWorkspaceInit, runWorkspaceUpdate } from "./workspace-cli.js";
 import { runOrchestratorDiagnostics } from "./global/orchestrator.js";
@@ -92,7 +92,13 @@ async function runClaudeKitStep(options, { strict = false } = {}) {
 
 export async function runCli(argv) {
   // 03A: an isolated home with a link under .harness (or a marker that is not a plain file) refuses every command before any parsing or write.
-  isolatedLaunchScope(resolveHomeDir());
+  // Only `team guard` answers the refusal as its deny answer (the hook that calls it reads one JSON object); every other command throws.
+  try { isolatedLaunchScope(resolveHomeDir()); } catch (error) {
+    if (!(error instanceof IsolatedScopeError) || argv[0] !== "team" || argv[1] !== "guard") throw error;
+    console.log(JSON.stringify({ allow: false, reason: error.message }));
+    process.exitCode = 1;
+    return;
+  }
   // Keep the additive test command isolated from legacy command/option parsing.
   if (argv[0] === "test") {
     const { runTestEconomyCli } = await import("./global/team/test-economy.js");

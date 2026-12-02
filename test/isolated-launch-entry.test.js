@@ -24,6 +24,8 @@ import { runTeamExecCli } from "../src/global/team/team-exec.js";
 import { startRun } from "../src/global/runtime/run-manager.js";
 import { supervisePreparedRun } from "../src/global/runtime/run-supervisor.js";
 import { hasRunHandoff, writeRunHandoff } from "../src/global/runtime/run-handoff.js";
+import { createRunMetadata } from "../src/global/runtime/run-types.js";
+import { writeRunState } from "../src/global/runtime/run-store.js";
 import { writeAtomicFile, writeAtomicFileSync } from "../src/global/runtime/write-atomic-json.js";
 import { ensureCandidateShim } from "../src/global/runtime/execution-adapters/claude.js";
 import { resolveExecutionAdapter } from "../src/global/runtime/execution-adapters/index.js";
@@ -141,14 +143,27 @@ test("N2 runTeamExecCli (codex): a marked home with sessions/PROJECT_KEY linked 
 
 // ---- N3: supervisePreparedRun, marked home with a link, the handoff stays ----------------------------------------------------------
 
+/** A pending run record plus its handoff, so that without the guard the supervisor consumes the handoff, writes state and the lock and reaches the spawn seam. */
+async function seedRun(home, project, runId) {
+  const handoff = { agentId: "codex", task: "t", cwd: project, model: "sol", permissions: [], cliVersion: "test" };
+  await writeRunState(home, createRunMetadata({ ...handoff, runId, provider: "codex" }));
+  await writeRunHandoff(home, runId, handoff);
+  assert.equal(hasRunHandoff(home, runId), true);
+}
+/** Seams whose buildLaunch succeeds, so an unguarded supervisor would reach the spawn seam. */
+function launchableSeams(cwd) {
+  const s = seams("codex");
+  s.adapter.buildLaunch = () => { s.calls.buildLaunch++; return { command: "codex", args: ["exec"], cwd, env: {} }; };
+  return s;
+}
+
 test("N3 supervisePreparedRun: a marked home with a link refuses before consuming the handoff", async () => {
   const w = world();
   const runId = "run_n3_aaaa";
-  await writeRunHandoff(w.home, runId, { agentId: "codex", task: "t", cwd: w.cwd, model: "sol", permissions: [], cliVersion: "test" });
-  assert.equal(hasRunHandoff(w.home, runId), true);
+  await seedRun(w.home, w.cwd, runId);
   plantSymlink(w, "sessions");
   const before = snapshot(w);
-  const s = seams("codex");
+  const s = launchableSeams(w.cwd);
   await refused(supervisePreparedRun({ homeDir: w.home, runId, resolveAdapterImpl: s.resolveAdapterImpl, spawnImpl: s.spawnImpl }), "harness_tree_symlink");
   assert.equal(hasRunHandoff(w.home, runId), true, "the handoff is still there");
   assertNothingHappened(w, before, s.calls);
@@ -156,14 +171,24 @@ test("N3 supervisePreparedRun: a marked home with a link refuses before consumin
 
 // ---- N4: the kairo CLI as a child process --------------------------------------------------------------------------------------
 
-test("N4 kairo CLI child process: a marked home with a link exits 1 with the code on stderr and the home listing unchanged", () => {
+/** Fake claude and codex binaries first on PATH: each one writes the sentinel when it starts, so a started provider is observable. */
+function fakeProviders() {
+  const bin = fresh("iel-fakebin-");
+  const sentinel = join(bin, "provider-started");
+  for (const name of ["claude", "codex"]) writeFileSync(join(bin, name), `#!/bin/sh\n: > "${sentinel}"\n`, { mode: 0o700 });
+  return { bin, sentinel, path: `${bin}:${process.env.PATH}` };
+}
+
+test("N4 kairo CLI child process: a marked home with a link exits 1 with the code on stderr, the home listing unchanged and no provider started", () => {
   const w = world();
   plantSymlink(w, "runs");
   const before = snapshot(w);
-  const child = spawnSync(process.execPath, [BIN, "team", "default", "--json"], { env: { ...process.env, HARNESS_HOME: w.home }, encoding: "utf8", cwd: w.cwd });
+  const fake = fakeProviders();
+  const child = spawnSync(process.execPath, [BIN, "team", "default", "--json"], { env: { ...process.env, HARNESS_HOME: w.home, PATH: fake.path }, encoding: "utf8", cwd: w.cwd });
   assert.equal(child.status, 1, child.stderr);
   assert.match(child.stderr, /harness_tree_symlink/);
   assert.equal(child.stdout, "");
+  assert.equal(existsSync(fake.sentinel), false, "no provider binary was started");
   assertNothingHappened(w, before);
 });
 
@@ -266,10 +291,10 @@ test("a malformed or foreign isolatedHome in the activation record refuses with 
   const original = JSON.parse(await readFile(path, "utf8"));
   for (const value of [null, 7, "relative/home", join(fresh("iel-other-"))]) {
     await writeFile(path, JSON.stringify({ ...original, activation: { ...original.activation, isolatedHome: value } }));
-    await assert.rejects(gateModule.assertIsolationRequired(w.dirs.harness, w.dirs.project), error => error.name === "IsolatedScopeError" && error.code === "isolation_required_unmet", String(value));
+    await assert.rejects(async () => scopeModule.isolatedLaunchScope(w.dirs.harness), error => error.name === "IsolatedScopeError" && error.code === "isolation_required_unmet", String(value));
   }
   await writeFile(path, JSON.stringify(original));
-  await gateModule.assertIsolationRequired(w.dirs.harness, w.dirs.project);
+  scopeModule.isolatedLaunchScope(w.dirs.harness);
 });
 
 test("activating again updates an activation record that lacks isolatedHome", async () => {
@@ -335,15 +360,15 @@ test("N9 ensureCandidateShim: a candidate-bin symlinked to a directory holding a
   assert.deepEqual(tree(real), before.real);
 });
 
-test("N9 ensureCandidateShim: an identical shim with extra mode bits is rewritten to 0700", () => {
+test("N9 ensureCandidateShim: an identical shim with extra mode bits is rewritten to 0700", t => {
   const w = world({ marked: false });
   mkdirSync(harness(w));
   const scope = shimScope(w.home);
   const dir = ensureCandidateShim(scope);
   const shim = join(dir, "kairo");
   const content = readFileSync(shim, "utf8");
-  chmodSync(shim, 0o2700);
-  if ((statSync(shim).mode & 0o7777) !== 0o2700) return; // the platform did not keep the extra bit; nothing to prove
+  chmodSync(shim, 0o4700);
+  if ((statSync(shim).mode & 0o7777) !== 0o4700) { t.skip("the platform dropped the setuid bit: there is no extra mode bit to prove a rewrite with"); return; }
   assert.equal(ensureCandidateShim(scope), dir);
   assert.equal(statSync(shim).mode & 0o7777, 0o700);
   assert.equal(readFileSync(shim, "utf8"), content);
@@ -429,4 +454,189 @@ test("a marked home whose harness is plain and clean still reads as isolated (th
   mkdirSync(join(harness(w), "runs", "r1"), { recursive: true });
   writeFileSync(join(harness(w), "runs", "r1", "state.json"), "{}");
   assert.equal(isolatedHostScope({ env: { HARNESS_HOME: w.home } }).home, w.home);
+});
+
+// ---- third correction (R4 F1): the one guard requires the isolated home from the home's own activation records ----------------------
+// The guard rejects static links and a removed marker; it is not a sandbox. Residuals, not closed: a same-user process racing the check, and a
+// home whose marker and every claim were removed (or whose contract file was deleted) reads as an ordinary home.
+
+const LAUNCH_AUTHORITY = "kairo.launch-authority/v1";
+const contractFile = (home, key) => join(home, ".harness", "sessions", key, "admission-contract.json");
+const writeContract = (home, key, value) => {
+  mkdirSync(dirname(contractFile(home, key)), { recursive: true });
+  writeFileSync(contractFile(home, key), typeof value === "string" ? value : JSON.stringify(value));
+};
+const bareContract = activation => ({ schema: "kairo.admission-contract/v1", contract: 1, enabled: true, ...(activation === undefined ? {} : { activation }) });
+const guardRefuses = (call, code) => assert.throws(call, error => { assert.equal(error.name, "IsolatedScopeError"); assert.equal(error.code, code); return true; });
+const activationRecordPath = w => contractFile(w.dirs.harness, projectKeyForPath(w.dirs.project));
+
+test("T1 supervisePreparedRun: a home activated through activate-isolated whose marker was removed refuses; the handoff stays, no state or lock is written, no seam is reached", async () => {
+  const w = await activatedWorld("iel-t1");
+  await activateIsolated(w);
+  unlinkSync(join(w.dirs.harness, ".harness", "isolated-home.json"));
+  const runId = "run_t1_aaaa";
+  await seedRun(w.dirs.harness, w.dirs.project, runId);
+  const before = { home: tree(w.dirs.harness), project: tree(w.dirs.project) };
+  const s = launchableSeams(w.dirs.project);
+  await refused(supervisePreparedRun({ homeDir: w.dirs.harness, runId, resolveAdapterImpl: s.resolveAdapterImpl, spawnImpl: s.spawnImpl }), "isolation_required_unmet");
+  assert.equal(hasRunHandoff(w.dirs.harness, runId), true, "the handoff is still there");
+  assert.deepEqual(tree(w.dirs.harness), before.home, "no run state, lock or event was written");
+  assert.deepEqual(tree(w.dirs.project), before.project);
+  untouched(s.calls);
+});
+
+test("T2 startRun where the activation does not require launch authority but names the isolated home, marker removed: refuses before any write", async () => {
+  const w = await activatedWorld("iel-t2");
+  await activateIsolated(w);
+  const path = activationRecordPath(w);
+  const record = JSON.parse(await readFile(path, "utf8"));
+  record.activation.protocolVersions = record.activation.protocolVersions.filter(version => version !== LAUNCH_AUTHORITY);
+  await writeFile(path, JSON.stringify(record));
+  assert.equal(await gateModule.readLaunchAuthorityActive(w.dirs.harness, w.dirs.project), false, "premise: launch authority is not required");
+  assert.equal(JSON.parse(await readFile(path, "utf8")).activation.isolatedHome, w.dirs.harness, "premise: the activation still names the isolated home");
+  unlinkSync(join(w.dirs.harness, ".harness", "isolated-home.json"));
+  const before = { home: tree(w.dirs.harness), project: tree(w.dirs.project) };
+  const s = seams("codex");
+  await refused(startRun({ homeDir: w.dirs.harness, agentId: "codex", model: "sol", role: "Builder", task: "do the work", cwd: w.dirs.project, cliVersion: "test",
+    resolveAdapterImpl: s.resolveAdapterImpl, spawnImpl: s.spawnImpl }), "isolation_required_unmet");
+  assert.deepEqual(tree(w.dirs.harness), before.home);
+  assert.deepEqual(tree(w.dirs.project), before.project);
+  untouched(s.calls);
+});
+
+test("T3 an ordinary admission activate after activate-isolated keeps the isolatedHome of the record", async () => {
+  const w = await activatedWorld("iel-t3");
+  const result = await activateIsolated(w);
+  const errors = [];
+  const saved = process.exitCode; process.exitCode = undefined;
+  await runAdmissionCli({ cwd: w.dirs.project, admissionAction: "activate", hookProtocol: DIRECTIVE, json: true }, {
+    homeDir: w.dirs.harness, resolveRoot: async () => w.dirs.project, coreCommit: "candidate", pluginVersion: "candidate", log: () => {}, error: line => errors.push(line) });
+  process.exitCode = saved;
+  const record = JSON.parse(await readFile(result.path, "utf8"));
+  assert.equal(record.activation.isolatedHome, w.dirs.harness, errors.join("\n"));
+});
+
+test("T4 kairo team guard --json as a child process: a marked home with a link prints one JSON deny answer and exits 1", () => {
+  const w = world();
+  plantSymlink(w, "runs");
+  const before = snapshot(w);
+  const child = spawnSync(process.execPath, [BIN, "team", "guard", "--json"], { env: { ...process.env, HARNESS_HOME: w.home }, encoding: "utf8", cwd: w.cwd, input: "{}" });
+  assert.equal(child.status, 1, child.stderr);
+  const answer = JSON.parse(child.stdout);
+  assert.equal(answer.allow, false);
+  assert.match(answer.reason, /harness_tree_symlink/);
+  assert.equal(child.stdout.trim().split("\n").length, 1, "stdout is one JSON object");
+  assertNothingHappened(w, before);
+});
+
+test("T5 a valid marker and the activation of another project naming a different home: startRun refuses", async () => {
+  const w = await activatedWorld("iel-t5");
+  await activateIsolated(w);
+  writeContract(w.dirs.harness, "other-project", bareContract({ protocolVersions: [DIRECTIVE], consumers: ["hook"], isolatedHome: fresh("iel-other-") }));
+  const before = { home: tree(w.dirs.harness), project: tree(w.dirs.project) };
+  const s = seams("codex");
+  await refused(startRun({ homeDir: w.dirs.harness, agentId: "codex", model: "sol", role: "Builder", task: "do the work", cwd: w.dirs.project, cliVersion: "test",
+    resolveAdapterImpl: s.resolveAdapterImpl, spawnImpl: s.spawnImpl }), "isolation_required_unmet");
+  assert.deepEqual(tree(w.dirs.harness), before.home);
+  untouched(s.calls);
+});
+
+const T6_CASES = {
+  "a contract that is not JSON": (w, key) => writeContract(w.home, key, "{ not json"),
+  "a contract that is a JSON array": (w, key) => writeContract(w.home, key, "[]"),
+  "a contract that is a JSON number": (w, key) => writeContract(w.home, key, "7"),
+  "a contract that is a symlink": (w, key) => { mkdirSync(dirname(contractFile(w.home, key)), { recursive: true }); symlinkSync(join(w.outside, "victim.txt"), contractFile(w.home, key)); },
+  "a contract that is a dangling symlink": (w, key) => { mkdirSync(dirname(contractFile(w.home, key)), { recursive: true }); symlinkSync(join(w.outside, "missing.json"), contractFile(w.home, key)); },
+  "a contract that is a directory": (w, key) => mkdirSync(contractFile(w.home, key), { recursive: true }),
+  "a contract with a second link": (w, key) => { writeContract(w.home, key, bareContract()); linkSync(contractFile(w.home, key), join(w.outside, "second-link.json")); },
+  "a project directory that is a symlink": (w, key) => { mkdirSync(join(harness(w), "sessions"), { recursive: true }); symlinkSync(w.outside, join(harness(w), "sessions", key)); },
+  ".harness/sessions as a symlink": w => { symlinkSync(w.outside, join(harness(w), "sessions")); }
+};
+for (const [label, make] of Object.entries(T6_CASES)) {
+  test(`T6 a relocated home without a marker and ${label}: startRun refuses with isolation_requirement_unknown, nothing written, no seam reached`, async () => {
+    const w = world({ marked: false });
+    mkdirSync(harness(w), { recursive: true });
+    make(w, "proj-key");
+    const before = snapshot(w);
+    const s = seams("codex");
+    await refused(launch(w, s, "codex"), "isolation_requirement_unknown");
+    assertNothingHappened(w, before, s.calls);
+  });
+}
+
+test("T7 the claim walk is bounded: more project directories than the walk limit refuse with harness_tree_too_large", () => {
+  const w = world({ marked: false });
+  for (const key of ["a", "b", "c", "d"]) mkdirSync(join(harness(w), "sessions", key), { recursive: true });
+  guardRefuses(() => scopeModule.isolatedLaunchScope(w.home, { walkLimit: 2 }), "harness_tree_too_large");
+  assert.equal(scopeModule.isolatedLaunchScope(w.home, { walkLimit: 100 }), null, "within the limit and without a claim the home reads as an ordinary home");
+});
+
+test("the guard: a claim without a marker, a relative claim, a foreign claim under a marker and a disabled or claim-free contract", () => {
+  const unmarked = world({ marked: false });
+  mkdirSync(harness(unmarked));
+  writeContract(unmarked.home, "p1", bareContract({ protocolVersions: [], consumers: [] }));
+  assert.equal(scopeModule.isolatedLaunchScope(unmarked.home), null, "an activation without isolatedHome is no claim");
+  writeContract(unmarked.home, "p2", { schema: "kairo.admission-contract/v1", contract: 1, enabled: false, disabledAt: "2026-01-01T00:00:00Z" });
+  assert.equal(scopeModule.isolatedLaunchScope(unmarked.home), null, "a disabled contract is no claim");
+  writeContract(unmarked.home, "p3", bareContract({ isolatedHome: unmarked.home }));
+  guardRefuses(() => scopeModule.isolatedLaunchScope(unmarked.home), "isolation_required_unmet");
+  writeContract(unmarked.home, "p3", bareContract({ isolatedHome: "relative/home" }));
+  guardRefuses(() => scopeModule.isolatedLaunchScope(unmarked.home), "isolation_required_unmet");
+  writeContract(unmarked.home, "p3", bareContract({ isolatedHome: null }));
+  guardRefuses(() => scopeModule.isolatedLaunchScope(unmarked.home), "isolation_required_unmet");
+  const marked = world();
+  writeContract(marked.home, "p1", bareContract({ isolatedHome: marked.home }));
+  assert.equal(scopeModule.isolatedLaunchScope(marked.home).home, marked.home, "a claim naming exactly this home under a valid marker is met");
+  writeContract(marked.home, "p2", bareContract({ isolatedHome: unmarked.home }));
+  guardRefuses(() => scopeModule.isolatedLaunchScope(marked.home), "isolation_required_unmet");
+});
+
+// ---- pinned: must pass on the base commit and after the change, same assertions -------------------------------------------------------
+
+const kairo = (args, env, cwd, extra = {}) => spawnSync(process.execPath, [BIN, ...args], { env, encoding: "utf8", cwd, ...extra });
+const withoutHarnessHome = extra => { const { HARNESS_HOME, ...rest } = process.env; return { ...rest, ...extra }; };
+
+test("K1 HOME relocated to a plain home with HARNESS_HOME unset and no claim: a read-only command behaves as before", () => {
+  const home = fresh("iel-k1-home-");
+  chmodSync(home, 0o700);
+  const child = kairo(["team", "detect-exhaustion", "--text", "usage limit reached", "--adapter", "codex"], withoutHarnessHome({ HOME: home }), home);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stderr, "");
+  assert.equal(child.stdout, '{"provider":"codex","reason":"usage limit reached"}\n');
+});
+
+test("K2 HOME relocated with HARNESS_HOME unset and .harness a symlink refuses with harness_dir_not_plain", () => {
+  const w = world({ marked: false });
+  symlinkSync(w.outside, harness(w));
+  const child = kairo(["team", "detect-exhaustion", "--text", "x"], withoutHarnessHome({ HOME: w.home }), w.cwd);
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(child.stderr, /harness_dir_not_plain/);
+  assert.equal(child.stdout, "");
+});
+
+test("K3 kairo test --help in a marked home with a link refuses", () => {
+  const w = world();
+  plantSymlink(w, "runs");
+  const child = kairo(["test", "--help"], { ...process.env, HARNESS_HOME: w.home }, w.cwd);
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(child.stderr, /harness_tree_symlink/);
+  assert.equal(child.stdout, "");
+});
+
+test("K4 a relocated home without a marker and a valid contract without isolatedHome, or no contract at all: startRun launches as before", async () => {
+  const catalogPath = harnessHomePaths(resolveHomeDir(process.env)).codexModelsLastGoodPath;
+  await mkdir(dirname(catalogPath), { recursive: true });
+  await writeFile(catalogPath, JSON.stringify({ savedAt: Date.now(), models: [...CODEX_CATALOG, { id: "sol", displayName: "Sol", isDefault: false, hidden: false }] }));
+  await withStubExecutables(["codex"], async () => {
+    for (const make of [w => writeContract(w.home, "proj-key", { ...bareContract({ protocolVersions: [], consumers: [] }), enabled: false }), w => mkdirSync(join(harness(w), "sessions", "proj-key"), { recursive: true })]) {
+      const w = world({ marked: false });
+      mkdirSync(harness(w));
+      make(w);
+      const s = seams("codex");
+      const { runId, completion } = await launch(w, s, "codex");
+      assert.equal((await completion).state, "completed");
+      assert.equal(s.calls.spawn, 1);
+      assert.equal(existsSync(join(w.home, ".harness", "runs", runId, "state.json")), true);
+    }
+  });
 });

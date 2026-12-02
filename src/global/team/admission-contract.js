@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchLedgerPath } from './launch-ledger.js';
-import { resolveHomeDir } from '../paths.js';
+import { ADMISSION_CONTRACT_FILE, resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readProjectStrategy } from './project-strategy-store.js';
 import { loadProjectRoleCatalog } from '../intelligence/role-catalog.js';
@@ -22,7 +22,7 @@ export const ADMISSION_CONTRACT_SCHEMA = 'kairo.admission-contract/v1';
 const CORE_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 export const admissionContractPath = (homeDir, projectRoot) =>
-  join(dirname(launchLedgerPath(homeDir, projectRoot)), 'admission-contract.json');
+  join(dirname(launchLedgerPath(homeDir, projectRoot)), ADMISSION_CONTRACT_FILE);
 
 // Activation record (core-hook protocol, V2.2 "Effective activation"): written beside the v1 fields by the core after the
 // coordinated activation gate. Additive: the v1 reader never surfaces it, so legacy outputs stay byte-identical.
@@ -35,7 +35,7 @@ function parseActivation(file) {
   const versions = Array.isArray(record.protocolVersions) ? record.protocolVersions.filter(v => typeof v === 'string') : [];
   const consumers = Array.isArray(record.consumers) ? record.consumers.filter(c => typeof c === 'string') : [];
   // `isolatedHome` (03A, only activate-isolated writes it) is optional: a record without it reads exactly as before. A present value is kept
-  // as written, so the launch gate (launch-gate.js assertIsolationRequired) can refuse one that is not an absolute path string.
+  // as written, so the isolation guard (isolated-scope.js) can refuse one that is not an absolute path string.
   return { protocolVersions: versions, consumers, activatedAt: typeof record.activatedAt === 'string' ? record.activatedAt : null,
     ...(Object.hasOwn(record, 'isolatedHome') ? { isolatedHome: record.isolatedHome } : {}) };
 }
@@ -87,10 +87,14 @@ export async function setActivationRecord(homeDir, projectRoot, { hookProtocols 
   // `authority` (only `activate-isolated`, after its scope check) also lists the launch authority protocol, the entry the launch gate reads
   // (launch-gate.js readLaunchAuthorityActive). Every other caller records the supported directive protocols only, as before.
   // `isolatedHome` (only activate-isolated, the canonical isolated home) is stored beside them: from then on a launch of this project must
-  // find this home marked isolated (launch-gate.js assertIsolationRequired).
+  // find this home marked isolated (isolated-scope.js isolatedHostScope reads the claim from this file).
+  // A caller that passes no `isolatedHome` (an ordinary `admission activate`) keeps the one the previous record names: the isolation an
+  // activation requires is only ever dropped by `admission disable`, never by re-activating.
+  const keptHome = isolatedHome !== undefined ? isolatedHome
+    : previous && typeof previous === 'object' && Object.hasOwn(previous, 'isolatedHome') ? previous.isolatedHome : undefined;
   const protocolVersions = authority ? [...SUPPORTED_PROTOCOLS, await launchAuthorityProtocol()] : [...SUPPORTED_PROTOCOLS];
   const next = gate.pass
-    ? { ...rest, [FIELD_ACTIVATION]: { protocolVersions, consumers: [...KNOWN_CONSUMERS], activatedAt: now().toISOString(), ...(isolatedHome !== undefined ? { isolatedHome } : {}) } }
+    ? { ...rest, [FIELD_ACTIVATION]: { protocolVersions, consumers: [...KNOWN_CONSUMERS], activatedAt: now().toISOString(), ...(keptHome !== undefined ? { isolatedHome: keptHome } : {}) } }
     : rest;
   const changed = gate.pass ? !previous || JSON.stringify(previous.protocolVersions) !== JSON.stringify(next[FIELD_ACTIVATION].protocolVersions) || JSON.stringify(previous.consumers) !== JSON.stringify(next[FIELD_ACTIVATION].consumers) || previous.isolatedHome !== next[FIELD_ACTIVATION].isolatedHome : previous !== undefined;
   if (changed) await writeAtomicJson(path, next);

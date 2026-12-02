@@ -20,7 +20,7 @@ import { superviseChild, persistOutcome, writeRecoveryEvidence, resolveExecTimeo
 import { appendRoutingTrace } from './routing-trace.js';
 import { evaluateReviewAdmission, ADMISSION_DECISIONS } from './task-governance.js';
 import { LAUNCH_DIRECTIVE_SCHEMA } from './launch-decision.js';
-import { assertIsolationRequired, authorizeLaunch, decideLaunchGate, exhaustionState, launchAuthorityRequirement } from './launch-gate.js';
+import { authorizeLaunch, decideLaunchGate, exhaustionState, launchAuthorityRequirement } from './launch-gate.js';
 import { isolatedLaunchScope } from './isolated-scope.js';
 import { readNegotiationRequired } from './admission-contract.js';
 import { classifyCodexExecution, prepareVerifiedCodexLaunch } from './codex-provider-evidence.js';
@@ -399,10 +399,9 @@ export async function runTeamExecCli(options, deps = {}) {
       if (options.outputFile !== undefined) options = { ...options, outputFile: resolveScopedOutputFile(options.outputFile) };
     }
     homeDir = deps.homeDir ?? resolveHomeDir();
-    // 03A: the isolated-home guard at the entry (no provider process, ledger row or trace before it), then the isolation the project's
-    // activation requires; both precede the catalog and login processes below.
+    // 03A: the isolated-home guard at the entry (no provider process, ledger row or trace before it); it also requires the isolated home the
+    // home's own activation records name, and it precedes the catalog and login processes below.
     isolatedLaunchScope(homeDir);
-    await assertIsolationRequired(homeDir, projectRoot);
     // S121: with an effective activation (read through the core's one activation reader) the protocol is mandatory for exec too; an absent
     // launchProtocol cannot opt out. MA2: a corrupt contract is negotiated as well (never collapsed into inactive). An explicit value stays accepted for tests and compatibility.
     if (options.launchProtocol === undefined && await readNegotiationRequired(homeDir, projectRoot)) options = { ...options, launchProtocol: LAUNCH_DIRECTIVE_SCHEMA };

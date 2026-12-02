@@ -13,7 +13,7 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { HARNESS_DIR_NAME } from "../paths.js";
+import { ADMISSION_CONTRACT_FILE, HARNESS_DIR_NAME, harnessHomePaths } from "../paths.js";
 import { writeAtomicFileSync } from "../runtime/write-atomic-json.js";
 
 export const ISOLATED_SCOPE_CODES = Object.freeze({
@@ -28,7 +28,8 @@ export const ISOLATED_SCOPE_CODES = Object.freeze({
   SHARED: "harness_home_shared",
   HARNESS_DIR_LINKED: "harness_dir_not_plain",
   MARKER_NOT_PLAIN: "marker_not_plain",
-  ISOLATION_REQUIRED: "isolation_required_unmet"
+  ISOLATION_REQUIRED: "isolation_required_unmet",
+  REQUIREMENT_UNKNOWN: "isolation_requirement_unknown"
 });
 
 export const ISOLATED_TREE_CODES = Object.freeze({
@@ -166,6 +167,63 @@ export function writeIsolatedHomeMarker(scope, { now = () => new Date() } = {}) 
 
 const isRealAccountHome = (value, realHome = realAccountHome()) => value === realHome || (canonical(value) ?? value) === (canonical(realHome) ?? realHome);
 
+const requirementUnknown = reason => new IsolatedScopeError(ISOLATED_SCOPE_CODES.REQUIREMENT_UNKNOWN, reason);
+
+/** lstat (never followed): true for a plain directory, false for an absent entry; anything else (a link, another type, an unreadable entry) cannot be walked. */
+function plainDirectoryOrAbsent(path) {
+  let info;
+  try { info = lstatSync(path); } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw requirementUnknown(`${path} cannot be inspected (${error?.code ?? "error"}), so the isolation this home requires cannot be determined`);
+  }
+  if (!info.isDirectory()) throw requirementUnknown(`${path} is not a plain directory (a symlink or another type), so the isolation this home requires cannot be determined`);
+  return true;
+}
+
+/**
+ * The isolated homes the home's own activation records name (activation.isolatedHome of every project's admission contract). The walk is
+ * bounded: only .harness/sessions, each direct child directory, and the one contract file name directly inside it, counted against
+ * `walkLimit` (harness_tree_too_large over it). Everything on the way is lstat-ed and never followed: .harness/sessions and every project
+ * directory must be a plain directory, the contract a plain single-link regular file holding a JSON object. A legitimately absent entry
+ * (no sessions directory, a project directory without the contract file) is no claim; an entry that exists but cannot be read as such throws
+ * isolation_requirement_unknown, so a link never reads as "nothing required". A valid object without activation.isolatedHome (a disabled
+ * contract, an activation without the field) is no claim. A present value that is not an absolute path string cannot be matched with any home:
+ * isolation_required_unmet. Reads only; the real account home is never passed here.
+ */
+function readIsolationClaims(harnessDir, walkLimit = HARNESS_TREE_WALK_LIMIT) {
+  const sessions = harnessHomePaths(dirname(harnessDir)).sessionsDir;
+  if (!plainDirectoryOrAbsent(sessions)) return [];
+  let names;
+  try { names = readdirSync(sessions).sort(); } catch (error) { throw requirementUnknown(`${sessions} cannot be read (${error?.code ?? "error"}), so the isolation this home requires cannot be determined`); }
+  const tooLarge = () => new IsolatedScopeError(ISOLATED_TREE_CODES.TOO_LARGE, `${sessions} holds more than ${walkLimit} project entries`);
+  const claims = [];
+  let entries = 0;
+  for (const name of names) {
+    if (++entries > walkLimit) throw tooLarge();
+    const project = join(sessions, name);
+    if (!plainDirectoryOrAbsent(project)) continue;
+    if (++entries > walkLimit) throw tooLarge();
+    const contract = join(project, ADMISSION_CONTRACT_FILE);
+    let info;
+    try { info = lstatSync(contract); } catch (error) {
+      if (error?.code === "ENOENT") continue;
+      throw requirementUnknown(`${contract} cannot be inspected (${error?.code ?? "error"}), so the isolation this home requires cannot be determined`);
+    }
+    if (!info.isFile() || info.nlink > 1) throw requirementUnknown(`${contract} is not a plain single-link file (a symlink, a directory or a hard link), so the isolation this home requires cannot be determined`);
+    let record;
+    try { record = JSON.parse(readFileSync(contract, "utf8")); } catch (error) {
+      throw requirementUnknown(`${contract} cannot be read as JSON (${error?.code ?? "not JSON"}), so the isolation this home requires cannot be determined`);
+    }
+    if (!record || typeof record !== "object" || Array.isArray(record)) throw requirementUnknown(`${contract} is not a JSON object, so the isolation this home requires cannot be determined`);
+    const activation = record.activation;
+    if (!activation || typeof activation !== "object" || Array.isArray(activation) || !Object.hasOwn(activation, "isolatedHome")) continue;
+    const claimed = activation.isolatedHome;
+    if (typeof claimed !== "string" || !isAbsolute(claimed)) throw new IsolatedScopeError(ISOLATED_SCOPE_CODES.ISOLATION_REQUIRED, `the activation in ${contract} names an isolated home that is not an absolute path`);
+    claims.push({ claimed, contract });
+  }
+  return claims;
+}
+
 /**
  * The isolated scope a provider child must be launched in, or null. Null when HARNESS_HOME is unset or its home carries no marker (today's
  * launch). In a home that is not the real account home the entries on the way to the marker are checked first (lstat, never followed): a
@@ -173,13 +231,28 @@ const isRealAccountHome = (value, realHome = realAccountHome()) => value === rea
  * a file with more than one link (marker_not_plain) throw IsolatedScopeError, so a link can never read as "no marker". A marker present with
  * an invalid scope, an unreadable or foreign marker, or a link under .harness (assertHarnessTreeSafe), throws too (fail closed: never a
  * silent unisolated launch from a home that was marked isolated). `walkLimit` is a test seam for the tree walk.
+ *
+ * The isolation a home requires comes from the home's own activation records (readIsolationClaims), for every project in it: a home that is
+ * not the real account home and carries no marker but names an isolated home in any activation refuses (isolation_required_unmet); under a
+ * valid marker every claim must name exactly this home; an activation record that exists but cannot be read refuses with
+ * isolation_requirement_unknown. Residual, not closed: a same-user process racing the check, and a home whose marker and every claim were
+ * removed (or whose contract file was deleted) reads as an ordinary home. It rejects static links and a removed marker; it is not a sandbox.
  */
 export function isolatedHostScope({ env = process.env, walkLimit, ...options } = {}) {
   const value = env?.HARNESS_HOME;
   if (typeof value !== "string" || value === "" || !isAbsolute(value)) return null;
   const harnessDir = join(value, HARNESS_DIR_NAME);
   const markerPath = join(harnessDir, ISOLATED_HOME_MARKER);
-  if (!isRealAccountHome(value, options.realHome)) {
+  const relocated = !isRealAccountHome(value, options.realHome);
+  // No marker: a relocated home that names an isolated home in any activation requires it (never read for the real account home).
+  const unmarked = () => {
+    if (relocated) {
+      const claims = readIsolationClaims(harnessDir, walkLimit);
+      if (claims.length > 0) throw new IsolatedScopeError(ISOLATED_SCOPE_CODES.ISOLATION_REQUIRED, `the activation in ${claims[0].contract} requires the isolated home ${claims[0].claimed}, but ${value} carries no valid isolated marker`);
+    }
+    return null;
+  };
+  if (relocated) {
     let dirInfo;
     try { dirInfo = lstatSync(harnessDir); } catch (error) {
       if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return null;
@@ -188,14 +261,14 @@ export function isolatedHostScope({ env = process.env, walkLimit, ...options } =
     if (!dirInfo.isDirectory()) throw new IsolatedScopeError(ISOLATED_SCOPE_CODES.HARNESS_DIR_LINKED, `${harnessDir} is not a plain directory (a symlink or a file)`);
     let markerInfo;
     try { markerInfo = lstatSync(markerPath); } catch (error) {
-      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return null;
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return unmarked();
       throw new IsolatedScopeError("marker_unreadable", `${markerPath} cannot be inspected (${error?.code ?? "error"})`);
     }
     if (!markerInfo.isFile() || markerInfo.nlink > 1) throw new IsolatedScopeError(ISOLATED_SCOPE_CODES.MARKER_NOT_PLAIN, `${markerPath} is not a plain single-link file (a symlink, a directory or a hard link)`);
   }
   let text;
   try { text = readFileSync(markerPath, "utf8"); } catch (error) {
-    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return null;
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return unmarked();
     throw new IsolatedScopeError("marker_unreadable", `${markerPath} cannot be read (${error?.code ?? "error"})`);
   }
   let marker;
@@ -206,6 +279,10 @@ export function isolatedHostScope({ env = process.env, walkLimit, ...options } =
   if (marker.home !== scope.home) throw new IsolatedScopeError("marker_foreign", `the marker names ${marker.home}, not this home (${scope.home})`);
   // Every isolated launch walks the tree before it spawns: a symlink or a hard link anywhere under .harness refuses it.
   assertHarnessTreeSafe(scope, walkLimit === undefined ? undefined : { walkLimit });
+  // Under a valid marker every activation of this home must name exactly this home (a claim for another home can never be met here).
+  for (const { claimed, contract } of readIsolationClaims(harnessDir, walkLimit)) {
+    if (claimed !== scope.home) throw new IsolatedScopeError(ISOLATED_SCOPE_CODES.ISOLATION_REQUIRED, `the activation in ${contract} names the isolated home ${claimed}, not this home (${scope.home})`);
+  }
   return scope;
 }
 
@@ -213,8 +290,10 @@ export function isolatedHostScope({ env = process.env, walkLimit, ...options } =
  * The one guard every launch entry calls first (runCli, startRun, runTeamExecCli, supervisePreparedRun): null when `homeDir` is the real
  * account home (realAccountHome and the realHome seam), otherwise isolatedHostScope with HARNESS_HOME set to that home, so a marked home
  * with a link under .harness, a `.harness` that is not a plain directory or a marker that is not a plain file refuses with
- * IsolatedScopeError before anything is written or spawned. It rejects static links; it is not a sandbox: a same-user process racing the
- * check wins (Node has no openat), and a home whose marker and activation record are both gone reads as an ordinary home.
+ * IsolatedScopeError before anything is written or spawned, and so does a home whose own activation records require an isolated home it no
+ * longer proves (no marker, or a claim naming another home) or whose activation records cannot be read. It rejects static links and a
+ * removed marker; it is not a sandbox: a same-user process racing the check wins (Node has no openat), and a home whose marker and every
+ * activation claim are gone (or whose contract file was deleted) reads as an ordinary home.
  */
 export function isolatedLaunchScope(homeDir, options = {}) {
   if (typeof homeDir !== "string" || homeDir === "") return null;

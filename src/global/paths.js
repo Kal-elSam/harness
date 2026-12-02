@@ -3,6 +3,8 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const HARNESS_DIR_NAME = ".harness";
+// The per-project admission contract file (sessions/PROJECT_KEY/<name>): one name for the writer (admission-contract.js) and the isolation claim reader (isolated-scope.js).
+export const ADMISSION_CONTRACT_FILE = "admission-contract.json";
 
 export function resolveHomeDir(env = process.env) {
   const home = env.HARNESS_HOME ?? homedir();
