@@ -456,6 +456,63 @@ test('A7 pin: with a limit that includes the replacement provider the legacy cap
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
+// Rule A+. The strict limit is the LIVE policy: it is read again before every launch (never memoized between attempts), so a profile that changes during
+// the execution decides the replacement. A change observed after the first spawn is simulated by the fake child itself (the plan of spawn number 1).
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+/** A global profile read that counts its reads and answers `state.profile()` (a JSON text, or a throw), the live policy of the moment. */
+function liveProfile(w, state) {
+  const globalPath = getGlobalProfilePath(w.home);
+  const reads = { count: 0 };
+  const readProfileFile = async (path, encoding) => {
+    if (path !== globalPath) return readFile(path, encoding);
+    reads.count++;
+    return state.profile();
+  };
+  return { reads, readProfileFile };
+}
+
+test('A8 live policy: a limit that turns restrictive after the first attempt refuses the replacement; the original failure stands', async t => {
+  const w = await scratch(t);
+  const state = { restricted: false, profile: () => JSON.stringify({ teamProviders: state.restricted ? ['codex'] : ['codex', 'claude'] }) };
+  const { reads, readProfileFile } = liveProfile(w, state);
+  const plan = n => { if (n === 1) state.restricted = true; return capacityThenOk(n); };
+  const ran = await exec(w, builderRequest, { readTeamRoute: routedAs('codex', 'gpt-a'), ...toClaude, readProfileFile }, plan);
+  assert.equal(ran.code, 17, ran.errors);
+  assert.equal(ran.calls.length, 1, 'no second spawn');
+  assert.match(ran.errors, /Capacity switch to claude\/claude-sonnet-5-5 refused: provider claude is not an authorized team provider \(codex\)\./);
+  assert.deepEqual(ran.ledger.map(row => [row.source, row.adapterId, row.status ?? null]), [['launch', 'codex', null], ['outcome', 'codex', 'failed']]);
+  assert.ok(reads.count >= 2, `the limit was read again for the replacement (reads: ${reads.count})`);
+});
+
+test('A8 live policy: a profile that becomes unreadable during the execution refuses the replacement, naming the cause; the original failure stands', async t => {
+  const w = await scratch(t);
+  const state = { broken: false, profile: () => {
+    if (state.broken) throw Object.assign(new Error('EACCES: permission denied, open the global profile'), { code: 'EACCES' });
+    return JSON.stringify({ teamProviders: ['codex', 'claude'] });
+  } };
+  const { readProfileFile } = liveProfile(w, state);
+  const plan = n => { if (n === 1) state.broken = true; return capacityThenOk(n); };
+  const ran = await exec(w, builderRequest, { readTeamRoute: routedAs('codex', 'gpt-a'), ...toClaude, readProfileFile }, plan);
+  assert.equal(ran.code, 17, ran.errors);
+  assert.equal(ran.calls.length, 1, 'no second spawn');
+  assert.match(ran.errors, /Capacity switch to claude\/claude-sonnet-5-5 refused: the provider limit cannot be established \(.*EACCES/);
+  assert.deepEqual(ran.ledger.map(row => [row.source, row.adapterId, row.status ?? null]), [['launch', 'codex', null], ['outcome', 'codex', 'failed']]);
+});
+
+test('A8 pin: a limit that stays valid keeps the replacement launching, with the limit read again but the isolation canary still verified once per provider', async t => {
+  const w = await reviewerWorld(t, { alternatives: [['codex', 'gpt-b']] });
+  const globalPath = getGlobalProfilePath(w.home);
+  let reads = 0;
+  const readProfileFile = async (path, encoding) => { if (path === globalPath) { reads++; return JSON.stringify({ teamProviders: ['codex'] }); } return readFile(path, encoding); };
+  const events = [];
+  const ran = await w.run({ readProfileFile, ...canaries(events) });
+  assert.equal(ran.code, 0, ran.errors);
+  assert.deepEqual(ran.calls.map(call => call.args[call.args.indexOf('--model') + 1]), ['gpt-a', 'gpt-b']);
+  assert.ok(reads >= 2, `the limit was read for each launch (reads: ${reads})`);
+  assert.deepEqual(events.filter(entry => entry[0] === 'canary').map(entry => entry[1]), ['codex'], 'the codex canary ran once across both attempts');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
 // Rule B+. Isolation of a Reviewer subject to read-only: the no-model canary of its transport runs on the provider that is final for the attempt,
 // before the grant, the ledger row and the spawn. No canary, or a canary that does not prove containment, is no launch.
 // ---------------------------------------------------------------------------------------------------------------------------------------------

@@ -591,16 +591,16 @@ export async function runTeamExecCli(options, deps = {}) {
     };
     // B2 (execution authority and isolation of the provider that is FINAL for the attempt: initial, V1 redirect or replacement): a governed role launch
     // needs the strict team limit to authorize it (a ROUTED answer reached through the permissive defaults of an unreadable policy is not an authorization,
-    // also when the request equals the routed target), and a Reviewer subject to read-only needs a verified isolation. Each is read once per execution.
+    // also when the request equals the routed target), and a Reviewer subject to read-only needs a verified isolation. The limit is the LIVE policy: it is read
+    // again on every call (never memoized between attempts), so a profile that turns restrictive or unreadable during the execution refuses the next launch.
+    // The isolation canary is a property of the transport and is verified once per provider per execution.
     // The authority applies to the governed exec providers (GOVERNED_EXEC_PROVIDERS: claude and codex, the current scope); another provider keeps its previous
     // path, since the default policy names only those two and no profile is required to launch the others. Reads only; null when it passes.
-    let strictLimit = null;
     const isolation = new Map();
     const providerRefusal = async provider => {
       if (!options.role) return null;
       if (GOVERNED_EXEC_PROVIDERS.includes(provider)) {
-        strictLimit ??= await readStrictProviderLimit({ homeDir, projectRoot, readFile: deps.readProfileFile });
-        const outside = providerLimitRefusal(strictLimit, provider);
+        const outside = providerLimitRefusal(await readStrictProviderLimit({ homeDir, projectRoot, readFile: deps.readProfileFile }), provider);
         if (outside) return outside;
       }
       if (!isolation.has(provider)) isolation.set(provider, await readOnlyIsolationRefusal({ role: options.role, provider, cwd: projectRoot, deps }));
