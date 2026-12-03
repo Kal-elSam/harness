@@ -1012,19 +1012,24 @@ test('C7r (SIMULATED providers): the switch of a linked Reviewer is a new admiss
   assert.deepEqual(ran.trace.map(row => [row.taskId, row.taskIdStatus, row.admissionContract, row.attempts]), [['task-1', 'linked', 'active', 1], ['task-1', 'linked', 'active', 2]]);
 });
 
-// CHARACTERIZATION (pins today's behavior, not a desired one): a Reviewer routed to Codex runs with Codex's read-only sandbox because the codex adapter
-// derives it from the review role; a capacity switch to a Claude model keeps role Reviewer (and the safe-mode launch) but the exec argv for Claude
-// carries no tool restriction at all (exec forwards no read-only permission to Claude, for a first attempt either). The OS-enforced behavior of neither
-// provider is exercised: only the argv of the simulated binaries.
-test('CHARACTERIZATION C7r (SIMULATED providers): a Reviewer capacity switch across providers keeps the role but the Claude argv carries no read-only restriction', async t => {
+// CHARACTERIZATION C7r, SUPERSEDED by 03B unit B2-corrective (test/stage03b-b2-seat-reviewer.test.js, "B3 replacement: a valid Reviewer capacity switch from
+// Codex to Claude ..."). It used to pin a defect: a Reviewer routed to Codex runs with Codex's read-only sandbox (the codex adapter derives it from the review role),
+// but a capacity switch to a Claude model kept role Reviewer with no tool restriction at all. Now the role's read-only restriction travels with the replacement: the
+// Claude launch carries the read-only tool set and runs under the write-denying sandbox wrapper (sandbox-exec). The OS-enforced behavior of neither provider is
+// exercised: only the argv of the simulated binaries.
+test('CHARACTERIZATION C7r, superseded by B2 (SIMULATED providers): a Reviewer capacity switch across providers keeps the role and the Claude argv carries the read-only restriction', async t => {
   const w = await reviewerWorld(t, { alternatives: [['claude', 'claude-sonnet-5-5']] });
   const ran = await w.run();
   assert.equal(ran.code, 0, ran.errors);
-  assert.deepEqual(ran.calls.map(call => [call.command, call.model]), [['codex', 'gpt-a'], ['claude', 'claude-sonnet-5-5']]);
+  // The replacement runs under the write-denying sandbox wrapper: the spawned command is sandbox-exec and the claude argv follows its profile.
+  const claudeAt = ran.calls[1].args.indexOf('claude');
+  assert.deepEqual(ran.calls.map(call => [call.command, call.args[call.args.indexOf('--model') + 1]]), [['codex', 'gpt-a'], ['/usr/bin/sandbox-exec', 'claude-sonnet-5-5']]);
   assert.ok(readOnlyPair(ran.calls[0].args), 'the first attempt (Codex) runs read-only');
-  assert.ok(ran.calls[1].args.includes('--safe-mode'), 'the role is kept: a governed Claude launch');
-  for (const flag of ['--restricted', '--tools', '--disallowedTools']) assert.ok(!ran.calls[1].args.includes(flag), `the switched Claude argv carries no ${flag}: ${JSON.stringify(ran.calls[1].args)}`);
-  assert.deepEqual(ran.calls[1].args.slice(ran.calls[1].args.indexOf('--permission-mode')), ['--permission-mode', 'auto', '--permission-prompts', 'none', prompt]);
+  assert.equal(ran.calls[1].args[0], '-p');
+  assert.ok(claudeAt > 0, 'the claude command is wrapped');
+  const claudeArgs = ran.calls[1].args.slice(claudeAt + 1);
+  assert.ok(!claudeArgs.includes('--safe-mode'), 'the read-only launch replaces the governed safe-mode launch');
+  assert.deepEqual(claudeArgs.slice(claudeArgs.indexOf('--restricted')), ['--restricted', '--tools', 'Read,Grep,Glob', '--disallowedTools', 'Edit,Write,NotebookEdit,Bash', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', prompt]);
   assert.deepEqual(ran.ledger.map(row => [row.source, row.role, row.adapterId, row.status ?? null]), [['launch', 'Reviewer', 'codex', null], ['outcome', 'Reviewer', 'codex', 'failed'], ['launch', 'Reviewer', 'claude', null], ['outcome', 'Reviewer', 'claude', 'completed']]);
   assert.deepEqual(ran.ledger[2].switchedFrom, { adapterId: 'codex', modelId: 'gpt-a' });
   assert.deepEqual(ran.trace.map(row => [row.role, row.parentExecutionId === null, row.effectiveLaunch.provider]), [['Reviewer', true, 'codex'], ['Reviewer', false, 'claude']]);

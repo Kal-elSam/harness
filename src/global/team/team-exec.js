@@ -31,6 +31,10 @@ import { readProjectStrategy } from './project-strategy-store.js';
 import { catalogRowBillingGate, launchBillingGate } from '../intelligence/billing-policy.js';
 import { resolveTeamProviders } from '../profile.js';
 import { providerAuthority } from './approval-authority.js';
+import { resolveOfficialRouteProviders } from './official-team-approval.js';
+import { ADAPTER_PERMISSION_MODES } from '../runtime/run-permissions.js';
+import { SANDBOX_EXEC_PATH } from '../runtime/readonly-containment.js';
+import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { listRunRecords } from '../runtime/run-store.js';
 import { resolveActiveHost, hostTransport, HOST_TRANSPORTS, GOVERNED_EXEC_PROVIDERS } from '../hosts/active-host.js';
 import { kitAgentForRole } from '../hosts/claude-kit.js';
@@ -233,12 +237,16 @@ const SEAT_LOSS_SOURCES = new Set(['policy-substitution', 'availability-fallback
 
 /**
  * Why an approved project-team seat, requested while the current route points elsewhere, is no longer admissible; null when it still is. Reads only.
- * Provider authority comes from providerAuthority over the live team limit (project profile, else global, else the default: resolveTeamProviders, the
- * same inputs the route uses); the rest comes from the current route's own answer (substitution cause, blockedAssignment, assignmentSource). A route
- * whose substitution record could not be built is unknown, so the seat is not trusted.
+ * Provider authority comes from providerAuthority over the live team limit read by the STRICT reader of the official route (resolveOfficialRouteProviders:
+ * the explicit global and project limits intersected; only an absent file, ENOENT, states no limit). A profile that cannot be read, parsed or validated never
+ * falls back to the default providers (that would widen the permissions on an error): the seat's provider authority is then not established and the seat is
+ * not admissible, with the cause named. The rest comes from the current route's own answer (substitution cause, blockedAssignment, assignmentSource). A route
+ * whose substitution record could not be built is unknown, so the seat is not trusted. `readFile` is the loader's injectable read (tests only).
  */
-async function seatLossNow({ route, seat, homeDir, projectRoot }) {
-  const teamProviders = await resolveTeamProviders({ homeDir, workspaceRoot: projectRoot });
+async function seatLossNow({ route, seat, homeDir, projectRoot, readFile: read }) {
+  let teamProviders;
+  try { teamProviders = await resolveOfficialRouteProviders({ homeDir, workspaceRoot: projectRoot, ...(read ? { readFile: read } : {}) }); }
+  catch (error) { return `the provider limit cannot be established (${String(error?.message ?? error).replace(/[\r\n]+/g, ' ')})`; }
   if (!providerAuthority({ provider: seat.adapterId, teamProviders }).authorized) return `provider ${seat.adapterId} is not an authorized team provider (${teamProviders.join(', ')})`;
   if (SEAT_LOSS_CAUSES.has(route.substitution?.cause)) return route.substitution.cause;
   if (SEAT_LOSS_SOURCES.has(route.assignmentSource)) return route.assignmentSource;
@@ -252,7 +260,7 @@ async function seatLossNow({ route, seat, homeDir, projectRoot }) {
  * routed target or the role's approved seat (the quota-aware route may pick another qualified model than the seat; both are the approved
  * team's own answer). Reads only (strategy, routing cache, history); throws the refusal with its reason and remedy, never chooses a model.
  */
-async function requireRoutedSeat({ role, provider, model, homeDir, projectRoot, env, taskId, readRoute, readStrategy }) {
+async function requireRoutedSeat({ role, provider, model, homeDir, projectRoot, env, taskId, readRoute, readStrategy, readProfileFile }) {
   const remedy = `Run kairo team route --role "${role}" to see the routed seat (approve a project team or refresh routing inputs first when it has none).`;
   let route;
   try {
@@ -271,7 +279,7 @@ async function requireRoutedSeat({ role, provider, model, homeDir, projectRoot, 
     : (await readStrategy(homeDir, projectRoot))?.projectTeam?.find(entry => entry.role === (route.role ?? role) && entry.model)?.model;
   if (seat?.adapterId === provider && seat.modelId === model) {
     // 03B C4: an approval recorded earlier is not a standing authorization. The seat stays executable only while the CURRENT decision still admits it.
-    const lost = await seatLossNow({ route, seat, homeDir, projectRoot });
+    const lost = await seatLossNow({ route, seat, homeDir, projectRoot, readFile: readProfileFile });
     if (!lost) return route;
     throw new Error(`Launch refused (role "${role}" approved seat ${provider}/${model} is no longer admissible: ${lost}; the current route is ${route.provider}/${route.model.modelId}): nothing was launched. Launch the routed model. ${remedy}`);
   }
@@ -338,6 +346,26 @@ async function validateExecCwd(cwd) {
 function explicitCodexOptions(options) {
   return [['--sandbox', options.sandbox !== undefined], ['--search', options.search === true], ['--output-file', options.outputFile !== undefined]]
     .filter(([, present]) => present).map(([flag]) => flag);
+}
+
+/**
+ * B2: the Reviewer role is read-only. The role registry declares the independent-review analysis roles read-only (the same rule the Codex adapter uses to derive
+ * its read-only sandbox from the role). The restriction must reach every launch of the role, initial or replacement: a transport that cannot carry it is refused.
+ */
+function roleRequiresReadOnly(role) {
+  if (typeof role !== 'string' || role.trim() === '') return false;
+  const wanted = role.trim().toLowerCase();
+  const entry = Object.entries(ROLE_REGISTRY).find(([name]) => name.toLowerCase() === wanted)?.[1];
+  return Boolean(entry && entry.permission === 'read-only' && entry.independentReview && entry.class === 'analysis');
+}
+
+/** The transports whose adapters carry a real read-only restriction (ADAPTER_PERMISSION_MODES: the adapter adds containment, never a prompt alone). */
+const READ_ONLY_TRANSPORTS = Object.entries(ADAPTER_PERMISSION_MODES).filter(([, modes]) => modes.includes('read-only')).map(([id]) => id);
+
+/** Why `provider` cannot run `role` under the restrictions the role requires; null when it can (or the role needs none). */
+function readOnlyRefusal(role, provider) {
+  if (!roleRequiresReadOnly(role) || READ_ONLY_TRANSPORTS.includes(provider)) return null;
+  return `role "${role}" requires read-only and the ${provider} transport cannot guarantee it`;
 }
 
 /** Execute one routed task, preserving argv, output bytes, and the child's exit code. */
@@ -544,6 +572,9 @@ export async function runTeamExecCli(options, deps = {}) {
         const verdict = checkEffort({ provider: options.provider, modelId: options.model, effort: options.effort, supportedEfforts });
         if (!verdict.allowed) throw new Error(`Launch refused (${verdict.reason}): ${verdict.detail}. Nothing was launched.`);
       }
+      // B2: the role's read-only restriction needs a transport that carries it; refused before the seat route, the session probe, the ledger write and the spawn.
+      const readOnlyRefused = readOnlyRefusal(options.role, options.provider);
+      if (readOnlyRefused) throw new Error(`Launch refused (${readOnlyRefused}): the role runs only on ${READ_ONLY_TRANSPORTS.join(', ')}. Nothing was launched.`);
       // Governed first run, step 1 (L3 decision 1, option 3): on the legacy path (no directive admitted this launch) a role launch runs only on
       // the role's routed target or approved seat (the same readTeamRoute call nextExecRoute makes). After the billing and effort refusals, which
       // keep their own reasons, and before the Codex session probe, the ledger write and the spawn. Linked official launches reuse
@@ -552,7 +583,7 @@ export async function runTeamExecCli(options, deps = {}) {
         ? await readTeamSelection({ homeDir, projectRoot }) : null;
       let seatRoute = null;
       if (options.role && ((attempt === 0 && !governed) || selected?.team === TEAM_SELECTION.DEFAULT || selected?.unreadable)) seatRoute = await requireRoutedSeat({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
-        env: deps.env ?? process.env, taskId: taskIdentity.taskId ?? undefined, readRoute: deps.readTeamRoute ?? readTeamRoute, readStrategy: deps.readProjectStrategy ?? readProjectStrategy });
+        env: deps.env ?? process.env, taskId: taskIdentity.taskId ?? undefined, readRoute: deps.readTeamRoute ?? readTeamRoute, readStrategy: deps.readProjectStrategy ?? readProjectStrategy, readProfileFile: deps.readProfileFile });
       // Codex must hold a ChatGPT subscription session; the check runs before the ledger write and the spawn.
       // deps.requireSubscriptionSession === false is an in-process test opt-out only; the CLI passes no deps, so production always checks.
       const session = options.provider === 'codex' && deps.requireSubscriptionSession !== false
@@ -566,7 +597,7 @@ export async function runTeamExecCli(options, deps = {}) {
           ...(options.sandbox === 'read-only' ? { permissions: ['read-only'] } : {}),
           ...(options.outputFile !== undefined ? { outputFile: options.outputFile } : {}),
           ...(options.search === true ? { search: true } : {}),
-        } : {}) });
+        } : roleRequiresReadOnly(options.role) ? { permissions: ['read-only'] } : {}) });
       sessionState = session;
       // The authorized model: what the route (legacy seat check) or the admitted directive allowed for this role launch; a launch without
       // a role or an admission records none. The dispatched model is read back from the argv about to be spawned.
@@ -576,7 +607,8 @@ export async function runTeamExecCli(options, deps = {}) {
       const verifying = options.verifyProvider === true && options.provider === 'codex';
       if (options.effort !== undefined && !verifying) {
         if (options.provider === 'codex') launch.args.unshift('-c', `model_reasoning_effort=${JSON.stringify(options.effort)}`);
-        else if (options.provider === 'claude') launch.args.unshift('--effort', options.effort);
+        // A read-only Claude launch runs under the write-denying sandbox wrapper: the effort belongs to the wrapped claude argv, after the wrapper's own words (-p, the profile and the claude command).
+        else if (options.provider === 'claude') launch.args.splice(launch.command === SANDBOX_EXEC_PATH ? 3 : 0, 0, '--effort', options.effort);
         else launch.args[launch.args.indexOf('--model') + 1] = `${options.model}#${options.effort}`;
       }
       // Opt-in evidence only: the verified launch swaps command and env, never argv; a failed preflight still launches.
@@ -702,6 +734,12 @@ export async function runTeamExecCli(options, deps = {}) {
       const pinned = explicitCodexOptions(options);
       if (next && next.provider !== 'codex' && pinned.length) {
         stderr.write(`Capacity switch to ${next.provider}/${next.model?.modelId} refused: the explicit codex-only options (${pinned.join(', ')}) cannot carry over.\n`);
+        next = null;
+      }
+      // The Reviewer's read-only restriction is never dropped on a replacement launch: a transport that cannot carry it is no alternative.
+      const nextReadOnly = next ? readOnlyRefusal(options.role, next.provider) : null;
+      if (nextReadOnly) {
+        stderr.write(`Capacity switch to ${next.provider}/${next.model?.modelId} refused: ${nextReadOnly}.\n`);
         next = null;
       }
       // An automatic alternative passes the same billing gate before it can be chosen; a refused one is no alternative.

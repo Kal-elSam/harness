@@ -463,7 +463,10 @@ test('S9 without any new option the existing capacity switch to another provider
   const ran = await exec(w, { role: 'Reviewer' }, { deps: { spawn: capacityThenOk(spawns),
     nextExecRoute: async () => ({ provider: 'claude', model: { modelId: 'claude-sonnet-5-5' } }) } });
   assert.equal(spawns.length, 2);
-  assert.equal(spawns[1].command, 'claude');
+  // The role is a Reviewer, which is read-only (03B B2): the replacement Claude launch runs under the write-denying sandbox wrapper, so the spawned command is
+  // sandbox-exec and the claude command is its wrapped argument. The switch itself (provider, model, message) is what this test pins.
+  assert.equal(spawns[1].command, '/usr/bin/sandbox-exec');
+  assert.equal(spawns[1].args[spawns[1].args.indexOf('--model') + 1], 'claude-sonnet-5-5');
   assert.match(ran.errors, /Switched codex\/gpt-any -> claude\/claude-sonnet-5-5/);
 });
 
