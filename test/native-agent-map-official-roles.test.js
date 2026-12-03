@@ -23,7 +23,8 @@ test("T5: the official seats are exactly the nine S3 roles; the coordinators are
 test("T5: the coverage names a native agent or no_native_agent for every official role on claude and codex", () => {
   const coverage = nativeAgentCoverage();
   assert.deepEqual(coverage.map(entry => entry.role), [...OFFICIAL_SEAT_ROLES]);
-  const expected = { "Builder:claude": "team-builder", "Builder:codex": "team-builder-codex", "Test Repro Runner:claude": "team-test-runner", "Reviewer:codex": "team-reviewer-codex" };
+  // G1 correction: a Codex seat is launched through the governed bridge kairo-codex, never through a static team-*-codex wrapper.
+  const expected = { "Builder:claude": "team-builder", "Builder:codex": "kairo-codex", "Test Repro Runner:claude": "team-test-runner", "Reviewer:codex": "kairo-codex" };
   for (const { role, providers } of coverage) {
     assert.deepEqual(Object.keys(providers), ["claude", "codex"], role);
     for (const [provider, entry] of Object.entries(providers)) {
@@ -43,7 +44,9 @@ test("T5: every mapped agent is accepted by the launch policy for its own role; 
     assert.ok(OFFICIAL_SEAT_ROLES.includes(role), `${role} is an official seat (registry name)`);
     for (const agent of Object.values(byProvider)) {
       assert.equal(evaluateAgentLaunch(agent, roleCatalog, new Set()).allowed, true, agent);
-      assert.equal(WORK_ROLE_ALIASES[agent], role, `${agent} is a registered agent of ${role}`);
+      // The governed bridge serves every role (it holds no role, model or effort); every other mapped agent is registered for its own role.
+      if (agent === "kairo-codex") assert.equal(WORK_ROLE_ALIASES[agent], undefined, "the bridge belongs to no role");
+      else assert.equal(WORK_ROLE_ALIASES[agent], role, `${agent} is a registered agent of ${role}`);
     }
   }
 });

@@ -35,7 +35,7 @@ async function installAgents(home, files) {
   for (const [fixture, as = fixture] of files.map((entry) => (Array.isArray(entry) ? entry : [entry]))) await copyFile(new URL(`agents/${fixture}`, FIXTURES), join(dir, as));
   return dir;
 }
-const NATIVE_KIT = ['team-builder.md', 'team-builder-codex.md', 'team-test-runner.md', 'team-reviewer-codex.md'];
+const NATIVE_KIT = ['team-builder.md', 'kairo-codex.md', 'team-test-runner.md'];
 
 const info = async (fixture, as) => parseAgentFile(await agentFixture(fixture), as ?? fixture);
 const agentsOf = (...infos) => new Map(infos.map((entry) => [entry.name, entry]));
@@ -46,12 +46,10 @@ const SONNET = { role: 'Builder', provider: 'claude', modelId: 'claude-sonnet-5-
 // ---------- the pure resolution ----------
 
 test('a native mapping is launchable when the file is installed, accepted by the launch policy and its pinned model is the seat model', async () => {
-  const kit = agentsOf(await info('team-builder.md'), await info('team-builder-codex.md'), await info('team-test-runner.md'), await info('team-reviewer-codex.md'));
+  const kit = agentsOf(await info('team-builder.md'), await info('team-test-runner.md'));
   const cases = [
     [{ role: 'Builder', provider: 'claude', modelId: 'claude-sonnet-5-5' }, 'team-builder', 'sonnet'],
-    [{ role: 'Builder', provider: 'codex', modelId: 'gpt-6.1-sol' }, 'team-builder-codex', 'gpt-6.1-sol'],
-    [{ role: 'Test Repro Runner', provider: 'claude', modelId: 'claude-haiku-5-5' }, 'team-test-runner', 'haiku'],
-    [{ role: 'Reviewer', provider: 'codex', modelId: 'gpt-6.1-sol' }, 'team-reviewer-codex', 'gpt-6.1-sol']
+    [{ role: 'Test Repro Runner', provider: 'claude', modelId: 'claude-haiku-5-5' }, 'team-test-runner', 'haiku']
   ];
   for (const [seat, agent, pinned] of cases) {
     const launch = resolve(seat, kit);
@@ -59,6 +57,24 @@ test('a native mapping is launchable when the file is installed, accepted by the
       { agent, source: 'native-mapping', launchable: true, modelPinned: true, pinnedModel: pinned, reason: null }, `${seat.role} on ${seat.provider}`);
   }
   assert.deepEqual(Object.keys(NATIVE_AGENT_FOR_SEAT).sort(), ['Builder', 'Reviewer', 'Test Repro Runner']);
+});
+
+test('G1 correction: a Codex seat launches through the governed bridge kairo-codex, which pins no model; a static team-*-codex wrapper is never the launch path', async () => {
+  const bridge = agentsOf(await info('kairo-codex.md'));
+  for (const role of ['Builder', 'Reviewer']) {
+    const launch = resolve({ role, provider: 'codex', modelId: 'gpt-6.1-sol' }, bridge);
+    assert.deepEqual({ agent: launch.agent, source: launch.source, launchable: launch.launchable, modelPinned: launch.modelPinned, pinnedModel: launch.pinnedModel, reason: launch.reason },
+      { agent: 'kairo-codex', source: 'governed-bridge', launchable: true, modelPinned: false, pinnedModel: null, reason: null }, role);
+  }
+  // Static wrappers installed on the machine, even pinning the exact seat model, do not make the seat launchable: the bridge is what runs.
+  const statics = agentsOf(await info('team-builder-codex.md'), await info('team-reviewer-codex.md'), await info('team-builder-codex-other-model.md', 'team-builder-codex-other.md'));
+  for (const role of ['Builder', 'Reviewer']) {
+    const launch = resolve({ role, provider: 'codex', modelId: 'gpt-6.1-sol' }, statics);
+    assert.equal(launch.launchable, false, role);
+    assert.equal(launch.reasonCode, 'agent_not_installed', role);
+    assert.equal(launch.agent, 'kairo-codex', role);
+  }
+  assert.ok(!Object.values(NATIVE_AGENT_FOR_SEAT).flatMap(byProvider => Object.values(byProvider)).some(agent => /^team-.*-codex$/.test(agent)), 'no static wrapper in the map');
 });
 
 test('a native mapping is not launchable when its file is missing', async () => {
@@ -77,14 +93,7 @@ test('a native mapping whose agent pins another model is agent_model_mismatch, w
   assert.equal(opus.pinnedModel, 'opus');
   assert.match(opus.reason, /pins opus/);
   assert.match(opus.reason, /claude-sonnet-5-5/);
-  const codexSeat = { role: 'Builder', provider: 'codex', modelId: 'gpt-6.2-sol' };
-  const newer = resolve(codexSeat, agentsOf(await info('team-builder-codex.md')));
-  assert.equal(newer.reasonCode, 'agent_model_mismatch', 'the wrapper pins gpt-6.1-sol, the seat is gpt-6.2-sol');
-  assert.match(newer.reason, /gpt-6\.1-sol/);
-  assert.match(newer.reason, /gpt-6\.2-sol/);
-  const other = resolve({ ...codexSeat, modelId: 'gpt-6.1-sol' }, agentsOf(await info('team-builder-codex-other-model.md', 'team-builder-codex.md')));
-  assert.equal(other.reasonCode, 'agent_model_mismatch');
-  assert.equal(other.pinnedModel, 'gpt-5.6-luna');
+  // The Codex half of this case moved with G1: a Codex seat has no pinned wrapper to mismatch, the governed bridge carries the route's model.
 });
 
 test('a native mapping whose agent pins no model is agent_model_unpinned; the wrapper own haiku is never the executing model', async () => {
@@ -175,7 +184,8 @@ test('every seat, recommended or provisional, carries a launch verdict and autho
     for (const key of ['agent', 'source', 'launchable', 'modelPinned', 'pinnedModel', 'reason']) assert.ok(key in seat.launch, `${seat.role} launch.${key}`);
     assert.equal(seat.authorized, false, `${seat.role} is not authorized`);
     assert.equal(seat.launch.launchable, expectedLaunchable(seat), `${seat.role} ${seat.provider}/${seat.modelId}: ${JSON.stringify(seat.launch)}`);
-    if (seat.launch.launchable) assert.equal(seat.launch.modelPinned, true);
+    // A launchable seat pins its model, except through the governed bridge, which holds none and runs the route's.
+    if (seat.launch.launchable) assert.equal(seat.launch.modelPinned, seat.launch.source !== 'governed-bridge');
   }
   const summary = result.launchSummary;
   assert.equal(summary.seats, seats.length);

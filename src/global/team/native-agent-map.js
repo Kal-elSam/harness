@@ -26,11 +26,17 @@ import { generatedAgentName } from '../intelligence/role-catalog.js';
 import { DEFAULT_CATALOG_ROLES, roleIdsOnRead } from '../intelligence/role-registry.js';
 import { evaluateAgentLaunch } from './claude-hooks.js';
 
+// G1 correction: a seat on Codex never launches through a hand-built wrapper that runs `codex exec` with a model and an effort of its own (the
+// 2026-12-03 consumption incident: team-builder-codex and team-researcher-codex fixed gpt-6.2-sol at medium whatever the route said). It launches
+// through the governed bridge `kairo-codex`, which holds no model or effort: the hook hands it the route's model, provider, effort, role and
+// execution id and `kairo team exec` binds them again. The coverage (which role runs on which provider) is unchanged; only the agent is.
+export const GOVERNED_BRIDGE_FOR_PROVIDER = Object.freeze({ codex: 'kairo-codex' });
 export const NATIVE_AGENT_FOR_SEAT = Object.freeze({
-  Builder: Object.freeze({ claude: 'team-builder', codex: 'team-builder-codex' }),
+  Builder: Object.freeze({ claude: 'team-builder', codex: GOVERNED_BRIDGE_FOR_PROVIDER.codex }),
   'Test Repro Runner': Object.freeze({ claude: 'team-test-runner' }),
-  Reviewer: Object.freeze({ codex: 'team-reviewer-codex' })
+  Reviewer: Object.freeze({ codex: GOVERNED_BRIDGE_FOR_PROVIDER.codex })
 });
+const isGovernedBridge = (agent) => Object.values(GOVERNED_BRIDGE_FOR_PROVIDER).includes(agent);
 
 // D-A1: the default catalog roles that are capabilities, not permanent seats of the official team.
 const NON_SEAT_ROLES = new Set(['Frontier Authority', 'Execution Coordinator', 'Delivery Coordinator']);
@@ -115,6 +121,10 @@ export function resolveSeatLaunch({ seat, strictAgent, installedAgents = new Map
   }
   const accepted = verdictOf(agent);
   if (accepted.allowed !== true) return result({ agent, reasonCode: LAUNCH_REASON.REJECTED, reason: `${LAUNCH_REASON.REJECTED}: ${accepted.reason}` });
+  // The governed bridge pins nothing on purpose: it runs exactly the model and effort the route hands it, so it is faithful by construction.
+  if (isGovernedBridge(agent) && agent === GOVERNED_BRIDGE_FOR_PROVIDER[seat.provider]) {
+    return result({ agent, source: 'governed-bridge', launchable: true, modelPinned: false, pinnedModel: null });
+  }
   const pin = pinOf(agent);
   if (!pin) {
     return result({ agent, reasonCode: LAUNCH_REASON.UNPINNED,

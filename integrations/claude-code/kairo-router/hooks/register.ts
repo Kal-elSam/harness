@@ -1273,10 +1273,10 @@ export const register: Register = (on, options = {}) => {
     // only a provider change needs a transport wrapper.
     // Only while the route's model is the model that agent actually runs: a fixed-model agent
     // must never stand in for a different model the route chose.
-    const keepsAgent = (route: Route, launched = e.subagent_type) => route.provider !== 'claude'
-      && !(typeof route.targetAgent === 'string' && route.targetAgent.length > 0)
-      && typeof launched === 'string' && vendor(launched) === route.provider
-      && ownModels.get(launched) === route.targetModel
+    // G1 correction: a launched hand-built provider agent (a definition that runs `codex exec` with a model and an effort of its own) is never kept,
+    // even when its pinned model equals the routed one: its effort and its output files are its own, so the launch would not be the governed one.
+    // Every non-Claude route runs through the transport bridge with the route's model, provider, effort, role and execution id.
+    const keepsAgent = (_route: Route, _launched = e.subagent_type) => false
     let aliasWarned = false
     const routedInput = (route: Route, executionId: string, prompt = e.prompt, launched = e.subagent_type) => {
       const claudeAlias = route.provider === 'claude' ? claudeModelAlias(route.targetModel) : undefined
@@ -1286,7 +1286,9 @@ export const register: Register = (on, options = {}) => {
       }
       const { model: _own, ...rest } = e
       const mappedAgent = typeof route.targetAgent === 'string' && route.targetAgent.length > 0
-      const wrapper = route.provider !== 'claude' && !mappedAgent && !keepsAgent(route, launched)
+      // A route whose mapped agent is the governed transport bridge itself (an official seat on Codex) is a wrapper launch like any unmapped one.
+      const bridgeTarget = mappedAgent && /^kairo-(codex|opencode|opencode-go|opencode-zen|cursor|gemini)$/.test(route.targetAgent as string)
+      const wrapper = route.provider !== 'claude' && (bridgeTarget || (!mappedAgent && !keepsAgent(route, launched)))
       return {
         ...(route.provider === 'claude' ? rest : e),
         ...(mappedAgent ? { subagent_type: route.targetAgent } : wrapper ? { subagent_type: `kairo-${route.provider}` } : {}),

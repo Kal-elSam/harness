@@ -1017,15 +1017,16 @@ Master section of `team show` and `team default`.
   row) and `launchSummary`: whether the seat can really be launched with the agents
   installed now, without Git, analysis, `team roles sync` or `kairo setup`. Resolution:
   an installed `kairo-<role>` agent launches as before (`source: "kairo-role"`);
-  otherwise the native mapping applies (`source: "native-mapping"`): Builder on Claude
-  `team-builder`, Builder on Codex `team-builder-codex`, Test Repro Runner on Claude
-  `team-test-runner`, Reviewer on Codex `team-reviewer-codex`. A mapping is launchable
-  only when the agent file is installed, the launch policy accepts the name, and the
-  agent is model-faithful: the model it pins is the seat's provider and model. A Codex
-  wrapper pins the model of its `codex exec -m <model>` line (its own frontmatter
-  `model` is only the wrapper); any other agent pins its frontmatter `model`, where a
-  family alias (`sonnet`, `opus`, `haiku`) pins that family only, not the release the
-  alias resolves to. Otherwise the seat is not launchable, with
+  otherwise the native mapping applies: Builder on Claude `team-builder` and Test Repro
+  Runner on Claude `team-test-runner` (`source: "native-mapping"`), and every Codex seat
+  (Builder, Reviewer) through the governed bridge `kairo-codex`
+  (`source: "governed-bridge"`). A hand-built Codex wrapper that fixes its own
+  `codex exec -m <model>` and effort is never a launch path: the bridge pins no model
+  or effort, runs what the route hands it and `kairo team exec` binds it again. A
+  mapping is launchable only when the agent file is installed and the launch policy
+  accepts the name; a Claude agent must also be model-faithful: it pins its frontmatter
+  `model`, where a family alias (`sonnet`, `opus`, `haiku`) pins that family only, not
+  the release the alias resolves to. Otherwise the seat is not launchable, with
   `reasonCode`: `agent_not_installed`, `agent_launch_rejected`, `agent_model_mismatch`,
   `agent_model_unpinned` (both models shown), `no_native_agent` (Reviewer on Claude and
   Test Repro Runner on Codex have none; the RDD-only `review-*` and `jd-*` agents are
@@ -3034,12 +3035,20 @@ user-mapped provider-specific `subagent_type`, or `kairo-PROVIDER` when no mappi
 exists. Built-in wrappers receive the governed identity of the launch as metadata
 lines before the task: `kairo-model: ROUTED_MODEL` first, then `kairo-provider:`, the
 route's `kairo-effort:` (only a valid effort token, only when the route names one),
-`kairo-role:` (task-marked redirects) and `Kairo-Execution-Id:`. A task that carries
-that execution id is a governed transport launch: `kairo team exec` runs it at the
-effort the route that authorizes its exact provider and model names (supplied when
-the launch names none, checked against the efforts the model declares) and refuses a
-different one with `effort_not_routed` before anything is spawned. A direct
-`kairo team exec` without the marker keeps its explicit `--effort`, as before. Only Claude routes set the Claude subagent's `model`; non-Claude model IDs
+`kairo-role:` (task-marked redirects) and `Kairo-Execution-Id:`. The execution id only
+links the ledger rows of the launch: it is a label, never an authorization, so
+removing, altering, duplicating or forging it changes nothing. The effort is bound to
+the decision that authorizes the attempt: for a role launch (`--role` or the
+`kairo-role:` line) the live route, and for a negotiated launch the admitted
+directive. `kairo team exec` runs the attempt at the effort that decision names for
+its exact provider and model (supplied when the launch names none, checked against
+the efforts the model declares) and refuses a different one with `effort_not_routed`
+before anything is spawned. The binding is re-derived on every attempt from that
+attempt's own decision: a replacement or provider change runs at the effort of its
+own route (none when it names none) and never inherits the failed attempt's. A
+direct `kairo team exec` with no role and no directive keeps its explicit `--effort`;
+a role launch that wants another effort than its route runs without `--role`. Only
+Claude routes set the Claude subagent's `model`; non-Claude model IDs
 are never placed in that field. Built-in wrapper launches and outcomes are
 accounted against the original catalog agent, preserving role distribution and
 the existing one-time quota handover.

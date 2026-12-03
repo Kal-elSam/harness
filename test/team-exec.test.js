@@ -299,8 +299,9 @@ process.stdout.write(${JSON.stringify(name === 'codex' ? '{"type":"item.complete
   for (const key of ['KAIRO_HOST', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CLAUDECODE', 'OPENCODE_CLIENT']) delete env[key];
   const cacheBefore = await readFile(f.path, 'utf8');
   const result = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'team', 'exec', '--cwd', f.cwd,
-    '--role', 'Builder', '--provider', provider, '--model', first.modelId, '--effort', 'high'], { env, input: prompt, encoding: 'utf8' });
-  const calls = (await readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
+    '--role', 'Builder', '--provider', provider, '--model', first.modelId, '--effort', 'medium'], { env, input: prompt, encoding: 'utf8' }); // G1: the route's own effort for the role (an explicit different effort is refused)
+  // A refusal before any spawn leaves no call log: surface its reason instead of an ENOENT.
+  const calls = (await readFile(trace, 'utf8').catch(() => { throw new Error(`nothing was spawned: ${result.stderr}`); })).trim().split('\n').map(JSON.parse);
   const rows = (await readFile(launchLedgerPath(f.home, f.cwd), 'utf8')).trim().split('\n').map(JSON.parse);
   return { ...f, result, calls, rows, first, next, cacheBefore };
 }
@@ -327,7 +328,7 @@ test('exec CLI retries provider capacity and rate-limit errors with the next rou
     assert.deepEqual(f.rows[2].switchedFrom, { adapterId: f.first.adapterId, modelId: f.first.modelId });
     assert.ok(f.rows[2].reason.includes(scenario.error));
     assert.equal(f.rows[3].status, scenario.retryError ? 'failed' : 'completed');
-    assert.ok(!f.calls[1].args.includes('high') && !f.calls[1].args.includes('model_reasoning_effort="high"'), 'replacement effort comes from routing, not the failed launch');
+    // Per-attempt effort (replacement never inherits the failed launch's effort) is pinned with distinct routed efforts in test/g1-governed-transport.test.js.
     assert.equal(await readFile(f.path, 'utf8'), f.cacheBefore, 'retry rejection must not change cached entitlement');
   }
 });
@@ -360,7 +361,7 @@ test('exec CLI successful run is unchanged', async t => {
   assert.equal(f.result.stdout, 'answer\n');
   assert.equal(f.result.stderr, '');
   assert.equal(f.calls.length, 1);
-  assert.ok(f.calls[0].args.includes('model_reasoning_effort="high"'));
+  assert.ok(f.calls[0].args.includes('model_reasoning_effort="medium"'));
   assert.deepEqual(f.rows.map(row => row.status ?? row.source), ['launch', 'completed']);
 });
 
@@ -976,7 +977,8 @@ test('C7r (SIMULATED providers): a Reviewer capacity switch to another Codex mod
   // Effective argv of both attempts: the same read-only sandbox (and never the writable --approve-for-me), the same task bytes, only model and routed effort differ.
   for (const call of ran.calls) { assert.ok(readOnlyPair(call.args), JSON.stringify(call.args)); assert.ok(!call.args.includes('--approve-for-me'), JSON.stringify(call.args)); assert.ok(call.args.includes(prompt)); }
   assert.deepEqual(withoutModelAndEffort(ran.calls[0].args), withoutModelAndEffort(ran.calls[1].args));
-  assert.ok(!ran.calls[0].args.some(arg => /^model_reasoning_effort=/.test(arg)), 'the first attempt carries no explicit effort');
+  // G1: each attempt carries the effort of its own routing decision (the seat's route for the first, the new model's route for the replacement).
+  assert.match(ran.calls[0].args[1], /^model_reasoning_effort=/, 'the first attempt runs at the effort its route names');
   assert.match(ran.calls[1].args[1], /^model_reasoning_effort=/, 'the replacement effort comes from the routing of the new model');
   assert.match(ran.errors, /Switched codex\/gpt-a -> codex\/gpt-b: ERROR: Selected model is at capacity/);
   // Ledger: both attempts are Reviewer rows; the earlier attempt is a failed outcome with the cause; the switch names where it came from and why.

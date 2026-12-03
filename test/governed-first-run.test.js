@@ -187,7 +187,7 @@ test('S2/T2+T3: approve the official preset, open a task, route and run Builder,
     const authorship = w.run(['team', 'task-state', '--task-id', taskId, '--cwd', w.cwd, '--json']);
     assert.equal(authorship.status, 0, authorship.stderr);
     assert.deepEqual([authorship.json.authorship.writers, authorship.json.authorship.excludedProviders], [1, ['claude']]);
-    const { route, spawn, outcome, stdout } = await routeAndRun('Reviewer', { provider: 'codex', model: 'gpt-c1', agent: 'team-reviewer-codex', effort: 'high' });
+    const { route, spawn, outcome, stdout } = await routeAndRun('Reviewer', { provider: 'codex', model: 'gpt-c1', agent: 'kairo-codex', effort: 'high' }); // G1 correction: a Codex seat launches through the governed bridge, never a static wrapper
     assert.notEqual(route.provider, launches.Builder.route.provider);
     assert.equal(spawn.bin, 'codex');
     assert.deepEqual(spawn.argv.slice(0, 2), ['-c', 'model_reasoning_effort="high"']);
