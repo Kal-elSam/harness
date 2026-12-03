@@ -49,7 +49,10 @@ async function side(label, team, contract, exhaust) {
   return w;
 }
 const view = (w, out, legacyRoutesOnly = false) => normalized(JSON.parse(JSON.stringify({ launches: out.launches, denied: out.outcomes.map(o => o.denied ?? null),
-  routes: routeArgvs(out).filter(argv => !legacyRoutesOnly || !argv.includes('--launch-protocol')) }).replaceAll(w.dirs.project, '<project>')));
+  routes: routeArgvs(out).filter(argv => !legacyRoutesOnly || !argv.includes('--launch-protocol')) }).replaceAll(w.dirs.project, '<project>')
+  // G1 (intentional, additive): the current hook also writes the provider and the route effort as metadata lines of a bridge launch. Every other byte of the
+  // launch is compared as before, so the differential still proves the effective launch is the legacy one apart from those two lines.
+  .replace(/kairo-(?:provider|effort): [^\\"]*\\n/g, '')));
 
 const CASES = [
   ['contract disabled (inactive envelope), Builder team', BUILDER_TEAM, DISABLED, false],

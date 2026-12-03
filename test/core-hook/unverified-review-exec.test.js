@@ -113,7 +113,7 @@ test('M3: the hook admits a P12u launch redirected to the wrapper and the wrappe
   assert.equal(directivesOf(out)[0].row, 'P12u');
   assert.equal(out.launches[0].subagent_type, 'kairo-codex');
   // What the wrapper hands to team exec: the prompt without its kairo-model line.
-  const task = out.launches[0].prompt.replace(/^kairo-model:[^\n]*\n/m, '');
+  const task = out.launches[0].prompt.replace(/^(kairo-model|kairo-provider|kairo-effort):[^\n]*\n/gm, '');
   const executionId = /Kairo-Execution-Id: ([A-Za-z0-9-]+)/.exec(task)[1];
   const r = await exec(w, { task });
   assert.equal(r.code, 0, r.err);
@@ -276,7 +276,7 @@ test('F6: the argv the generated wrapper builds for the hook\'s redirect is what
   await w.writer('claude', 'sonnet');
   const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
   assert.equal(directivesOf(out)[0].row, 'P12u');
-  const task = out.launches[0].prompt.replace(/^kairo-model:[^\n]*\n/m, '');
+  const task = out.launches[0].prompt.replace(/^(kairo-model|kairo-provider|kairo-effort):[^\n]*\n/gm, '');
   const model = /^kairo-model: (\S+)/m.exec(out.launches[0].prompt)[1];
   const argv = await wrapperArgv({ role: ROLE, model, task });
   assert.deepEqual(argv.slice(0, 2), ['team', 'exec']);
@@ -300,7 +300,7 @@ for (const [name, change, row, reason] of [
     await w.writer('claude', 'sonnet');
     const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: TASK })] });
     assert.equal(directivesOf(out)[0].row, 'P12u');
-    const task = out.launches[0].prompt.replace(/^kairo-model:[^\n]*\n/m, '');
+    const task = out.launches[0].prompt.replace(/^(kairo-model|kairo-provider|kairo-effort):[^\n]*\n/gm, '');
     const executionId = /Kairo-Execution-Id: ([A-Za-z0-9-]+)/.exec(task)[1];
     await change(w);
     const before = { ledger: (await rowsOf(w.ledgerPath)).length, traces: (await tracesOf(w)).length };

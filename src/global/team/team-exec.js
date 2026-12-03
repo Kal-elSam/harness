@@ -546,7 +546,9 @@ export async function runTeamExecCli(options, deps = {}) {
       if (options.role === undefined && roleLines[0].length <= 80 && !/[\u0000-\u001f]/.test(roleLines[0])) options = { ...options, role: roleLines[0] };
     }
     taskIdentity ??= await resolveTaskIdentity(projectRoot, options.taskId ?? extractTaskMarker(task));
-    const firstExecutionId = extractTaskMarker(task, 'execution') ?? randomUUID();
+    const markedExecutionId = extractTaskMarker(task, 'execution');
+    const governedTransport = markedExecutionId !== null;
+    const firstExecutionId = markedExecutionId ?? randomUUID();
     // The same predicate as `team route`, applied to the provider about to be spawned, including after a capacity switch.
     // exec is core, so the project file alone decides here; inactive or invalid configuration changes nothing, with an explicit error when invalid.
     let reportedInvalid = false;
@@ -623,11 +625,13 @@ export async function runTeamExecCli(options, deps = {}) {
       // Slice 7 (C3): an explicit or routed effort is checked against the model's own effort list (the stored Codex
       // model/list row, the Anthropic published pages) before any spawn; a model without a declared list falls back to the
       // static provider list. An unsupported effort is refused with its reason instead of being sent.
-      if (options.effort !== undefined && EFFORT_CHECKED_PROVIDERS.has(options.provider)) {
+      const assertEffort = async () => {
+        if (options.effort === undefined || !EFFORT_CHECKED_PROVIDERS.has(options.provider)) return;
         const supportedEfforts = await (deps.readDeclaredEfforts ?? readDeclaredEfforts)({ homeDir, provider: options.provider, model: options.model });
         const verdict = checkEffort({ provider: options.provider, modelId: options.model, effort: options.effort, supportedEfforts });
         if (!verdict.allowed) throw new Error(`Launch refused (${verdict.reason}): ${verdict.detail}. Nothing was launched.`);
-      }
+      };
+      await assertEffort();
       // B2: the role's read-only restriction needs a transport that carries it; refused before the seat route, the session probe, the ledger write and the spawn.
       const readOnlyRefused = readOnlyRefusal(options.role, options.provider);
       if (readOnlyRefused) throw new Error(`Launch refused (${readOnlyRefused}): the role runs only on ${READ_ONLY_TRANSPORTS.join(', ')}. Nothing was launched.`);
@@ -640,6 +644,16 @@ export async function runTeamExecCli(options, deps = {}) {
       let seatRoute = null;
       if (options.role && ((attempt === 0 && !governed) || selected?.team === TEAM_SELECTION.DEFAULT || selected?.unreadable)) seatRoute = await requireRoutedSeat({ role: options.role, provider: options.provider, model: options.model, homeDir, projectRoot,
         env: deps.env ?? process.env, taskId: taskIdentity.taskId ?? undefined, readRoute: deps.readTeamRoute ?? readTeamRoute, readStrategy: deps.readProjectStrategy ?? readProjectStrategy, readProfileFile: deps.readProfileFile });
+      // G1: the effort is part of the route's effective authority, not a free parameter of the prompt. A launch delegated through the transport carries
+      // the execution id the hook wrote (governedTransport). When the route that authorizes its exact provider and model names an effort, it runs at that
+      // effort: an omitted effort is supplied from the route (and checked against the model's own list like any other), and a different one is refused with
+      // both values. A route that names no effort binds nothing. A direct `team exec` without that marker keeps its explicit effort, so an operator's
+      // own experiment still works (it still needs the routed seat, the model's declared efforts and every other gate).
+      if (governedTransport && seatRoute && EFFORT_CHECKED_PROVIDERS.has(options.provider) && seatRoute.provider === options.provider && seatRoute.model?.modelId === options.model
+        && typeof seatRoute.effort === 'string' && seatRoute.effort) {
+        if (options.effort !== undefined && options.effort !== seatRoute.effort) throw new Error(`Launch refused (effort_not_routed): role "${options.role}" is routed to ${options.provider}/${options.model} at effort ${seatRoute.effort}, not ${options.effort}. Nothing was launched. Launch the routed effort or leave it unset.`);
+        if (options.effort === undefined) { options = { ...options, effort: seatRoute.effort }; await assertEffort(); }
+      }
       // B2: the provider about to be spawned must be authorized by the strict team limit and, for a Reviewer, proven isolated: after the seat route (which keeps
       // its own reasons), before the Codex session probe, the launch grant, the ledger row and the spawn.
       const providerRefused = await providerRefusal(options.provider);

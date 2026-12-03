@@ -23,7 +23,7 @@ test('valid current directive: applied exactly once, with one negotiated query a
   assert.equal(out.launches.length, 1);
   assert.equal(out.launches[0].subagent_type, 'kairo-codex');
   const attempt = factsOf(negotiated(out)[0]).attemptId;
-  assert.equal(out.launches[0].prompt, `kairo-model: sol\nKairo-Execution-Id: ${attempt}\n${event.prompt}`);
+  assert.equal(out.launches[0].prompt, `kairo-model: sol\nkairo-provider: codex\nkairo-effort: medium\nKairo-Execution-Id: ${attempt}\n${event.prompt}`);
   // One negotiated query, no legacy route read, no status query: a valid complete directive needs nothing else.
   assert.equal(negotiated(out).length, 1);
   assert.equal(routeArgvs(out).length, 1);

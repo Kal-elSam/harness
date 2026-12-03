@@ -15,6 +15,17 @@ export const MAX_DIRECTIVE_WINDOW_MS = 5 * 60_000
 export const MAX_RESTRICTION_WINDOW_MS = 5 * 3600_000
 
 export type Target = { provider: string, model?: string | null, agent?: string | null, effort?: string | null, role?: string }
+
+/**
+ * G1: the governed identity of one launch through a transport wrapper, as the metadata lines the wrapper reads before the task. The wrapper
+ * holds no model, provider or effort of its own; `team exec` binds the model and the effort again to the route's effective authority. A line
+ * is emitted only for a fact the route named: the effort only when it is a valid token, the role only for a task-marked redirect.
+ */
+export function bridgeMetadata({ model, provider, effort, role, executionId }: { model: string, provider: string, effort?: string | null, role?: string | null, executionId: string }): string {
+  return `kairo-model: ${model}\nkairo-provider: ${provider}\n`
+    + (typeof effort === 'string' && /^[a-z][a-z0-9_-]*$/.test(effort) ? `kairo-effort: ${effort}\n` : '')
+    + (role ? `kairo-role: ${role}\n` : '') + `Kairo-Execution-Id: ${executionId}\n`
+}
 export type Directive = {
   schema: string, row: string, action: 'redirect' | 'keep' | 'deny', target?: Target, reasonCode: string, id: string,
   identity: { state: string, taskId: string | null, admissionBound: boolean },

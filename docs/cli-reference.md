@@ -3031,8 +3031,15 @@ Only the Claude Code host is covered here; the routing core remains host-agnosti
 At each Agent launch, `kairo-router` reads the route in the session's working
 directory with a two-second process timeout. A ROUTED result selects the
 user-mapped provider-specific `subagent_type`, or `kairo-PROVIDER` when no mapping
-exists. Built-in wrappers receive `kairo-model: ROUTED_MODEL` as the first prompt
-line. Only Claude routes set the Claude subagent's `model`; non-Claude model IDs
+exists. Built-in wrappers receive the governed identity of the launch as metadata
+lines before the task: `kairo-model: ROUTED_MODEL` first, then `kairo-provider:`, the
+route's `kairo-effort:` (only a valid effort token, only when the route names one),
+`kairo-role:` (task-marked redirects) and `Kairo-Execution-Id:`. A task that carries
+that execution id is a governed transport launch: `kairo team exec` runs it at the
+effort the route that authorizes its exact provider and model names (supplied when
+the launch names none, checked against the efforts the model declares) and refuses a
+different one with `effort_not_routed` before anything is spawned. A direct
+`kairo team exec` without the marker keeps its explicit `--effort`, as before. Only Claude routes set the Claude subagent's `model`; non-Claude model IDs
 are never placed in that field. Built-in wrapper launches and outcomes are
 accounted against the original catalog agent, preserving role distribution and
 the existing one-time quota handover.

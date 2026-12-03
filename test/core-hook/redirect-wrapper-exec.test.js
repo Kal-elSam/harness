@@ -40,7 +40,7 @@ async function runWrapper(w, launched, { forwardRole = true } = {}) {
   const provider = launched.subagent_type.slice('kairo-'.length);
   const model = /^kairo-model: (\S+)/m.exec(launched.prompt)[1];
   const roleLine = /^kairo-role: ([^\r\n]+)\r?$/m.exec(launched.prompt)?.[1];
-  const strip = forwardRole ? /^(kairo-model|kairo-role):[^\n]*\n/gm : /^kairo-model:[^\n]*\n/gm;
+  const strip = forwardRole ? /^(kairo-model|kairo-provider|kairo-effort|kairo-role):[^\n]*\n/gm : /^(kairo-model|kairo-provider|kairo-effort):[^\n]*\n/gm;
   await writeFile(join(dir, 'task.txt'), launched.prompt.replace(strip, ''));
   await writeFile(join(dir, 'kairo'), `#!/bin/sh\nexec ${process.execPath} ${KAIRO_BIN} "$@"\n`);
   await chmod(join(dir, 'kairo'), 0o755);
@@ -93,7 +93,7 @@ test('a launch with no task marker keeps its exact prompt: no role line is added
   const w = await matrixWorld('rw-nomark', { team: BUILDER_TEAM });
   const out = drive(w, { events: [agentEvent('team-builder')] });
   assert.doesNotMatch(out.launches[0].prompt, /kairo-role:/);
-  assert.match(out.launches[0].prompt, /^kairo-model: sol\nKairo-Execution-Id: [0-9a-f-]+\nDo the work\.$/);
+  assert.match(out.launches[0].prompt, /^kairo-model: sol\nkairo-provider: codex\nkairo-effort: medium\nKairo-Execution-Id: [0-9a-f-]+\nDo the work\.$/);
 });
 
 // ---- the gate keeps its rule: a role the team does not have is still denied, and a prompt cannot name a route the role lacks ----------------------
