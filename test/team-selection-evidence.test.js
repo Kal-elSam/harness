@@ -104,14 +104,15 @@ test("dfd018 EFFICIENT Architect: band-first prior seats leave the superseded Cl
   const { strategy } = dfdWalk();
   const architect = strategy.efficientTeam.find((row) => row.role === "Architect");
   // Stage 02 S3 (one generation policy, replacing E1 "superseded is lineage only"): claude-opus-4-8 is superseded by the accessible
-  // claude-opus-5, so the band-first role pools leave it out of every role. The Reviewer takes gpt-5.4 and claude-opus-4-8 is outside the
-  // Architect band pool instead of a model-cap block.
+  // claude-opus-5, so the band-first role pools leave it out of every role. The Reviewer takes gpt-5.4 and no seat holds claude-opus-4-8.
+  // B3.1a: this walk passes no generation inventory, and the strategy now completes it from the team selection pool, so the one generation
+  // policy removes the replaced model before the band instead of listing it as an outside-band candidate (the same as with a supplied inventory).
   const reviewer = strategy.efficientTeam.find((row) => row.role === "Reviewer");
   assert.equal(architect.model.modelId, "claude-opus-5");
   assert.equal(reviewer.model.modelId, "gpt-5.4");
-  const opus = architect.selection.evaluated.find((row) => row.modelId === "claude-opus-4-8");
-  assert.equal(opus.blockedBy, "outside_band");
-  assert.equal(architect.selection.evaluated.length >= 5, true);
+  assert.equal(architect.selection.evaluated.some((row) => row.modelId === "claude-opus-4-8"), false);
+  assert.deepEqual(strategy.efficientTeam.filter((row) => row.model?.modelId === "claude-opus-4-8"), []);
+  assert.equal(architect.selection.evaluated.length >= 4, true);
 });
 
 test("buildProjectStrategy persists selection on qualityTeam/efficientTeam rows and strategy-level providerCapacity", () => {

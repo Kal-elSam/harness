@@ -470,7 +470,7 @@ export function storedProjectDemand(strategy) {
  * functions; no scoring is written here. Entitlement and executability are
  * enforced by the router on every member.
  */
-export function qualifiedRolePool({ role, models, eligibility, registry, roleCapabilities, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default", projectDemand = null }) {
+export function qualifiedRolePool({ role, models, eligibility, registry, roleCapabilities, roleCatalog = null, ownedEvidenceStore = null, accountKey = "default", projectDemand = null, generationInventory = null }) {
   const qualified = [];
   cheapestQualifiedAlternative(models, eligibility, registry, {
     role, roleCatalog, ownedEvidenceStore, accountKey, projectDemand, ...(roleCapabilities ? { roleCapabilities } : {}), providerCapacity: {},
@@ -485,14 +485,32 @@ export function qualifiedRolePool({ role, models, eligibility, registry, roleCap
   const withUtility = model => ({ ...model, utility: utilityByKey.get(modelIdentityKey(model)) ?? 0 });
   // Stage 02 S3: the distribution pool applies the same generation exclusion as ordinary selection (a superseded model stays out unless
   // justified_legacy holds for the role); the excluded rows are reported with their reason, never silently dropped.
-  const generation = roleGenerationExclusions({ role, models, registry, roleCapabilities, eligibility, ownedEvidenceStore, accountKey, roleCatalog,
-    successorAccessible: row => (row.accessMode ?? "automatic") === "automatic" });
+  const generation = roleGenerationExclusions({ role, models, ...(generationInventory ? { inventory: generationInventory } : {}), registry, roleCapabilities, eligibility, ownedEvidenceStore, accountKey, roleCatalog,
+    successorAccessible: STRATEGY_SUCCESSOR_ACCESSIBLE });
   const excludedKey = model => generation.excluded.has(`${model.adapterId}::${model.modelId}`);
   const pool = qualified.filter(compatible).filter(model => !excludedKey(model)).map(withUtility);
   const generationExcluded = qualified.filter(compatible).filter(excludedKey)
     .map(model => ({ adapterId: model.adapterId, modelId: model.modelId, reason: "generation_superseded", detail: generation.records.get(`${model.adapterId}::${model.modelId}`)?.detail ?? null }));
   return { pool, note: null, all: pool, ...(generationExcluded.length ? { generationExcluded } : {}) };
 
+}
+
+// B3.1a: one proof of access to a newer generation for qualification and for seat selection, so both decide supersession alike.
+const STRATEGY_SUCCESSOR_ACCESSIBLE = row => (row.accessMode ?? "automatic") === "automatic";
+
+/**
+ * The generation inventory the strategy decides supersession over: the supplied one (it also holds identities the benchmark does not score)
+ * completed with the team selection pool. Absent or partial, it never hides a replaced model the pool can seat, and a stale supplied row never
+ * outweighs the pool's current lifecycle or availability for the same model.
+ */
+export function completeGenerationInventory(supplied, teamSelectionPool) {
+  const rows = new Map();
+  const keyOf = row => `${row.adapterId}::${row.modelId}`;
+  for (const row of Array.isArray(supplied) ? supplied : []) if (row?.adapterId && row?.modelId) rows.set(keyOf(row), row);
+  // The pool is the live view of lifecycle and availability: where both hold a row, the pool's values win (the same precedence
+  // roleGenerationExclusions applies to its own models), and a field only the supplied row carries is kept.
+  for (const row of teamSelectionPool ?? []) if (row?.adapterId && row?.modelId) rows.set(keyOf(row), { ...(rows.get(keyOf(row)) ?? {}), ...row });
+  return [...rows.values()];
 }
 
 // ---------------------------------------------------------------------------
@@ -637,8 +655,11 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
   // S14: the profile's own risks/architecture raise demand floors for THIS project only.
   const projectDemand = deriveProjectDemand(profile);
   const roleBandPools = Object.fromEntries(Object.keys(roleCapabilities).map(role => [role,
-    qualifiedRolePool({ role, models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand }).pool]));
-  const generationOption = generationInventory ? { generationInventory } : {};
+    qualifiedRolePool({ role, models: activeProviderScored, eligibility, registry, roleCapabilities, roleCatalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand,
+      generationInventory: completeGenerationInventory(generationInventory, teamSelectionPool) }).pool]));
+  // B3.1a: seat selection never runs without the generation policy. The supplied inventory is completed with the rows the team can be formed
+  // from, so a missing or partial inventory cannot let the standard list or any other path seat a replaced model.
+  const generationOption = { generationInventory: completeGenerationInventory(generationInventory, teamSelectionPool), successorAccessible: STRATEGY_SUCCESSOR_ACCESSIBLE };
   const aiTeam = buildAiTeam(activeProviderScored, eligibility, registry, roleCapabilities, { ...generationOption, strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity, projectDemand, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
   const efficientTeam = buildEfficientTeam(activeProviderScored, eligibility, registry, { ...generationOption, strictModelCap: true, evidenceModels: teamSelectionPool, standardTeam, roleBandPools, teamProviders, providerCapacity, projectDemand, roleCapabilities, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, roleTelemetry, roleCatalog });
 
