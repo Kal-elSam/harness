@@ -44,7 +44,12 @@ async function runWrapper(w, launched, { forwardRole = true } = {}) {
   await writeFile(join(dir, 'task.txt'), launched.prompt.replace(strip, ''));
   await writeFile(join(dir, 'kairo'), `#!/bin/sh\nexec ${process.execPath} ${KAIRO_BIN} "$@"\n`);
   await chmod(join(dir, 'kairo'), 0o755);
-  for (const name of ['codex', 'claude']) { await writeFile(join(dir, name), '#!/bin/sh\nexit 0\n'); await chmod(join(dir, name), 0o755); }
+  // The stub codex answers `codex sandbox -P :read-only -C <root> -- <cmd>` like the real one for the read-only canary: a `touch` under the -C root fails
+  // without creating the file, any other command runs. Every other invocation (the exec itself) just exits 0, as before.
+  const codexStub = '#!/bin/sh\nif [ "$1" = sandbox ]; then\n  shift\n  while [ $# -gt 0 ] && [ "$1" != "--" ]; do\n    case "$1" in -C) root="$2"; shift 2;; *) shift;; esac\n  done\n  shift\n'
+    + '  if [ "$1" = /usr/bin/touch ]; then case "$2" in "$root"/*) exit 1;; esac; fi\n  exec "$@"\nfi\nexit 0\n';
+  await writeFile(join(dir, 'codex'), codexStub); await chmod(join(dir, 'codex'), 0o755);
+  await writeFile(join(dir, 'claude'), '#!/bin/sh\nexit 0\n'); await chmod(join(dir, 'claude'), 0o755);
   const block = /```sh\n([\s\S]*?)\n```/.exec(renderWrapperAgent(provider).content)[1];
   const env = { ...coreEnv(w.dirs), PATH: `${dir}:${process.env.PATH}`, provider, model, task_file: join(dir, 'task.txt'), out: join(dir, 'out'), ...(forwardRole && roleLine ? { role: roleLine } : {}) };
   spawnSync('sh', ['-c', block], { env, cwd: w.dirs.project, encoding: 'utf8', timeout: 90000 });

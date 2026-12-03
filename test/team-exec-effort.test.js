@@ -34,6 +34,7 @@ async function world(t) {
     homeDir: home, resolveRoot: async () => home, env: { ...process.env, CODEX_HOME: join(home, 'codex-home-trust') },
     stdout: { write: () => {} }, stderr: { write: x => errors.push(String(x)) },
     isModelExecutable: async () => true, readCatalogs: async () => [], requireSubscriptionSession: false,
+     verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
     spawn: (command, args, options) => {
       calls.push({ command, args, options });
       const child = new EventEmitter();

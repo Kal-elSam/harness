@@ -40,6 +40,7 @@ async function exec(w, options, { task = 'do the work\n', deps = {}, root = w.ro
     { homeDir: w.home, env: w.env, stdin: Readable.from([task]), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) },
       readTeamRoute: async args => ({ decision: 'ROUTED', role: args.role, provider: launched.provider, model: { modelId: launched.model } }),
       isModelExecutable: async () => true, readCatalogs: async () => [], requireSubscriptionSession: false,
+     verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
       appendRoutingTrace: async (home, projectRoot, entry) => { traces.push({ projectRoot, entry }); },
       spawn: (command, args, spawnOptions) => { spawns.push({ command, args, options: spawnOptions }); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
         queueMicrotask(() => { child.stdout.end('ok\n'); child.stderr.end(''); child.emit('close', 0, null); }); return child; }, ...deps });

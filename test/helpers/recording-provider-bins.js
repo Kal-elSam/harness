@@ -1,7 +1,8 @@
 // Fake `claude` and `codex` executables for spawned-CLI tests (Official Team Readiness T16, C1 and C10). Each one appends one JSON line
 // per invocation to `<dir>/provider-calls.jsonl` with its argv; the fake `codex app-server` also records every JSON-RPC method it
 // receives. Only `codex app-server` answers: `initialize`, then `model/list` from the pages file (following `nextCursor`); every other
-// method gets a JSON-RPC error. Every other invocation (`claude -p`, `codex exec`, auth or usage probes) is recorded and exits 1, so a
+// method gets a JSON-RPC error. `codex sandbox -P :read-only -C <root> -- <cmd>` (the read-only canary of exec) answers like the real one; every other
+// invocation (`claude -p`, `codex exec`, auth or usage probes) is recorded and exits 1, so a
 // recorded call never reaches a model. No network, no real binary.
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -60,6 +61,20 @@ const log = ${JSON.stringify(logPath)};
 const argv = process.argv.slice(2);
 const note = (entry) => appendFileSync(log, JSON.stringify({ bin: ${JSON.stringify(name)}, argv, ...entry }) + '\\n');
 ${answerer(name, answersPath)}
+// B2: the read-only canary of exec (\`codex sandbox -P :read-only -C <root> -- <cmd>\`) behaves like the real one: a /usr/bin/touch of a path under the -C root
+// fails (exit 1) without creating the file, and any other command (the /bin/echo control) runs and exits with its own status. The call is recorded like every other.
+if (${JSON.stringify(name)} === 'codex' && argv[0] === 'sandbox') {
+  note({ kind: 'invocation' });
+  const { resolve, sep } = require('node:path');
+  const { spawnSync } = require('node:child_process');
+  const cut = argv.indexOf('--'), rootAt = argv.indexOf('-C');
+  const root = resolve(rootAt >= 0 ? argv[rootAt + 1] : process.cwd());
+  const command = cut >= 0 ? argv.slice(cut + 1) : [];
+  if (command.length === 0) process.exit(1);
+  if (command[0] === '/usr/bin/touch' && command.slice(1).some((path) => { const full = resolve(path); return full === root || full.startsWith(root + sep); })) process.exit(1);
+  const ran = spawnSync(command[0], command.slice(1), { stdio: 'inherit' });
+  process.exit(ran.status ?? 1);
+}
 if (${JSON.stringify(name)} !== 'codex' || argv[0] !== 'app-server') {
   note({ kind: 'invocation' });
   process.stderr.write('fake ${name}: refused (recorded)\\n');

@@ -30,7 +30,7 @@ async function effective(label, options) {
 }
 function execFor(w, extra) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ stdin: [Buffer.from('work')],
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), /* B2 test seam: no real sandbox canary */ stdin: [Buffer.from('work')],
     stderr: { write: c => { err.push(String(c)); } }, stdout: { write: () => {} },
     spawn: (command, args) => { spawns.push({ command, args }); const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       setImmediate(() => { child.stdout.emit('data', Buffer.from('ok')); child.emit('close', 0, null); }); return child; } };
@@ -119,7 +119,10 @@ test('consumers agree: a linked Reviewer on the other provider is admitted by al
   assert.ok(r.exec.provider && r.service.provider, JSON.stringify(r));
   assert.notEqual(r.exec.provider, 'codex');
   assert.notEqual(r.service.provider, 'codex');
-  assert.equal(r.exec.provider, r.service.provider);
+  // A Reviewer runs read-only, so a Claude launch is wrapped by sandbox-exec: the effective provider is the wrapped command's inner provider.
+  const spawned = c.exec.spawns[0];
+  const effectiveProvider = providerOfSpawn(spawned.command === '/usr/bin/sandbox-exec' ? { command: spawned.args.find(arg => arg === 'claude' || arg === 'codex') } : spawned);
+  assert.equal(effectiveProvider, r.service.provider);
 });
 
 test('consumers with the contract inactive take no part in the protocol: the explicit envelope keeps each legacy path', async () => {

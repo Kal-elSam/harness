@@ -32,6 +32,7 @@ async function setup(t, result = {}) {
     isModelExecutable: async () => true,
     readCatalogs: async () => [],
     requireSubscriptionSession: false, // fake binaries and temp CODEX_HOME carry no ChatGPT session; the session check has its own tests (exec-credential-isolation)
+    verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
     spawn: (command, args, options) => {
       calls.push({ command, args, options });
       const child = new EventEmitter();
@@ -950,6 +951,7 @@ async function reviewerWorld(t, { alternatives, writer = null } = {}) {
     const code = await runExec({ provider: 'codex', model: 'gpt-a', cwd: f.cwd, role: 'Reviewer', ...(writer ? { taskId: 'task-1' } : {}) }, {
       homeDir: f.home, env: { PATH: process.env.PATH, CODEX_HOME: join(f.home, 'codex-home-trust') }, stdin: Readable.from([prompt]), stdout: { write() {} },
       stderr: { write: x => errors.push(String(x)) }, isModelExecutable: async () => true, readCatalogs: async () => [], requireSubscriptionSession: false,
+     verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
       spawn: (command, args) => {
         calls.push({ command, args, model: args[args.indexOf('--model') + 1] });
         const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
