@@ -128,8 +128,8 @@ export function bootstrapRoleCapabilities(roleCatalog = null) {
  * it never changes the selector's ranking. A seat whose verdict tier is not `recommended` is withheld with reason `insufficient_evidence`; the
  * verdict (sources, confidence) is carried on the seat, recommended or withheld, as `evidence`.
  * `generationInventory` (default `null`: no generation policy, exactly as before) is the lineage inventory of the shared selector (slice 10):
- * a superseded candidate (published lifecycle first, catalog lineage second) is excluded from ordinary selection unless justified_legacy
- * holds for the role, and is reported in `excluded` with gate `generation` failed, its reason and the roles it is excluded from.
+ * a superseded candidate (published lifecycle first, catalog lineage second) is excluded from ordinary selection (justified_legacy only
+ * recommends an exception; an explicit Owner choice is the only authorization), and is reported in `excluded` with gate `generation` failed, its reason and the roles it is excluded from.
  * `alternatives` (default `false`: no field is added, exactly as before) asks the shared selector for its substitution check (T12): each
  * seat, recommended or withheld, then carries `rankPosition` (its position in the selector's ranking of the role, or in the standard list
  * for a standard seat) and `substitutions` (`seatRank`, `ranking`, `admitted` and `blocked` candidates with their rank and blocking cause).
@@ -159,7 +159,8 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
       if (!candidates.some(model => model.adapterId === record.adapterId && model.modelId === record.modelId)) continue;
       excluded.push({ provider: record.adapterId, modelId: record.modelId, reason: record.reason, gate: record.gate, passed: record.passed, detail: record.detail,
         supersession: record.supersession, roles: record.roles.filter(role => roles.includes(role)), justifiedFor: record.justifiedFor.filter(role => roles.includes(role)),
-        statuses: Object.fromEntries(Object.entries(record.statuses).filter(([role]) => roles.includes(role))) });
+        statuses: Object.fromEntries(Object.entries(record.statuses).filter(([role]) => roles.includes(role))),
+        ...(record.classified ? { classified: Object.fromEntries(Object.entries(record.classified).filter(([role]) => roles.includes(role))) } : {}) });
     }
     const seated = roles.map(role => built.find(entry => entry.role === role)).filter(entry => entry?.primary?.available);
     const verdicts = new Map(evidencePolicy ? seated.map(entry => [entry.role, evidencePolicy({

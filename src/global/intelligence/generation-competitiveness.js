@@ -2,8 +2,8 @@
 //
 // Classification (soft partition): a successor is never promoted. Each (role, model) pair is classified as one of the states below.
 // Official Team Readiness slice 10 adds the ordinary exclusion of SUPERSEDED rows (published lifecycle first, catalog lineage second; see
-// generationExclusions below): such a row is excluded from a role unless this classification finds it justified_legacy there. A row
-// that is not superseded is never removed. The states:
+// generationExclusions below): such a row is excluded from every role, and justified_legacy only reports a recommended exception (B3.1a: a
+// classification, never an authorization). A row that is not superseded is never removed. The states:
 //   dominated_by_verified_successor  a newer generation of the same lineage on the same provider is verified, executable,
 //                                    qualified for the role, at least as good on every required benchmark the predecessor
 //                                    measures (same benchmark, same effort variant) and not costlier by LIST price;
@@ -17,6 +17,9 @@
 //                                    scores); a speed signal (response time) is never an aptitude and is never a basis. An advantage
 //                                    that is not material is reported as `advantage_not_material` and the status stays pending;
 //   no_successor                     no newer generation of the lineage exists in the inventory.
+// justified_legacy is a CLASSIFICATION that recommends a historical exception, whatever its basis (technical, economic or mixed). It is never an
+// authorization to use a replaced generation: ordinary selection excludes every superseded row (see generationExclusions). Explicit Owner choices
+// (manual pick, override seat, locked seat) are the router's own inputs, read through approval-authority.js, and are not decided here.
 // Capability, access, aptitude and operational eligibility stay separate: only a QUALIFIED aptitude (never the role floor)
 // lets a successor dominate, and an unverified, owner-consent or quota-restricted successor never does.
 //
@@ -337,9 +340,9 @@ export function classifyGenerations({ inventory = [], pool = [], roles = [], mea
 //   published_lifecycle  an Anthropic deprecation state (`deprecated`, `retired`) or a Codex `upgrade` naming another model;
 //   lineage              the catalog lifecycle `superseded` (model-candidate-catalog.js applyLifecycle: a strictly newer generation of the
 //                        same lineage on the same provider WITH access proof; an unverified or denied newer id never retires an older one).
-// Ordinary selection excludes a superseded row from a role unless the existing state machine above classifies it justified_legacy for
-// that role. upgrade_pending_qualification is not a free pass, and no new state is introduced. An excluded row stays visible with gate
-// `generation` failed and its reason.
+// Ordinary selection excludes every superseded row, whatever the state machine above classifies (dominated, pending or justified_legacy).
+// justified_legacy recommends a historical exception that needs an explicit Owner authorization; no new state is introduced. An excluded row
+// stays visible with gate `generation` failed, its reason and its classification.
 
 export const GENERATION_GATE = "generation";
 export const GENERATION_EXCLUDED = "generation_superseded";
@@ -420,42 +423,38 @@ export function supersededRows(inventory, { successorAccessible = null } = {}) {
 }
 
 /**
- * Per role, the rows ordinary selection excludes: every superseded row whose generation status for the role is not justified_legacy.
- * @returns {{byRole: Map<string, Set<string>>, records: Array<object>}} records: one per excluded row, with the roles it is excluded from,
- *   the roles it is justified in and the generation status per role (gate `generation`, passed false).
+ * Per role, the rows ordinary selection excludes: EVERY superseded row. justified_legacy (technical, economic or mixed basis) is a classification
+ * that recommends a historical exception; it never authorizes using the replaced generation. Only an explicit Owner choice (manual pick, override
+ * seat, locked seat: the router's own inputs, read through approval-authority.js) keeps such a model, and none of them is decided here.
+ * @returns {{byRole: Map<string, Set<string>>, records: Array<object>}} records: one per excluded row, with the roles it is excluded from, the
+ *   roles the classification recommends it for (`justifiedFor`, never an authorization), the generation status per role and the classification
+ *   of each role (`classified`: status, basis, successor), gate `generation`, passed false.
  */
 export function generationExclusions({ superseded, classification = null, roles = [] }) {
   const byRole = new Map(roles.map(role => [role, new Set()]));
   const records = [];
-  // Stage 03A M1: the superseded rows ordinary selection KEEPS for a role (justified_legacy, the approved exception) are listed with their
-  // status and basis, so no superseded row stays in a role's candidates unexplained.
-  const kept = [];
   for (const [key, { row, supersession }] of superseded ?? []) {
     const statuses = {};
-    const excludedRoles = [];
+    const classified = {};
     const justifiedFor = [];
     for (const role of roles) {
-      const status = classification?.byRole?.get(role)?.get(key)?.status ?? GENERATION_STATUS.NONE;
+      const result = classification?.byRole?.get(role)?.get(key);
+      const status = result?.status ?? GENERATION_STATUS.NONE;
       statuses[role] = status;
-      if (status === GENERATION_STATUS.JUSTIFIED) {
-        justifiedFor.push(role);
-        const result = classification?.byRole?.get(role)?.get(key);
-        kept.push({ adapterId: row.adapterId, modelId: row.modelId, role, status, basis: result?.basis ?? null, successor: result?.successor?.modelId ?? null, supersession });
-        continue;
-      }
+      classified[role] = { status, basis: result?.basis ?? null, successor: result?.successor?.modelId ?? null };
+      if (status === GENERATION_STATUS.JUSTIFIED) justifiedFor.push(role);
       byRole.get(role).add(key);
-      excludedRoles.push(role);
     }
-    if (!excludedRoles.length) continue;
+    if (!roles.length) continue;
     const why = supersession.basis === "published_lifecycle"
       ? `published lifecycle (${supersession.source})${supersession.aliasOf ? ` of ${supersession.aliasOf}, the published snapshot of this alias` : ""}`
         + `${supersession.state ? `: ${supersession.state}` : ""}${supersession.replacement ? `, replacement ${supersession.replacement}` : ""}`
       : `lineage: a newer generation of ${supersession.lineageKey} with access proof${supersession.successor ? ` (${supersession.successor})` : ""}`;
     records.push({ adapterId: row.adapterId, modelId: row.modelId, gate: GENERATION_GATE, passed: false, reason: GENERATION_EXCLUDED,
-      detail: `superseded by ${why}; excluded from ordinary selection unless justified_legacy holds for the role`,
-      supersession, roles: excludedRoles, justifiedFor, statuses });
+      detail: `superseded by ${why}; excluded from ordinary selection${justifiedFor.length ? "; justified_legacy only recommends an exception and needs an explicit Owner authorization" : ""}`,
+      supersession, roles: [...roles], justifiedFor, statuses, classified });
   }
-  return { byRole, records: records.sort((a, b) => byText(keyOf(a), keyOf(b))), kept: kept.sort((a, b) => byText(keyOf(a), keyOf(b)) || byText(a.role, b.role)) };
+  return { byRole, records: records.sort((a, b) => byText(keyOf(a), keyOf(b))) };
 }
 
 /**

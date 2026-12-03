@@ -467,14 +467,14 @@ function buildCandidates({ access, quota, declared, registry, models, excluded, 
       const row = models.find((entry) => entry.adapterId === provider.providerId && entry.modelId === model.modelId) ?? { adapterId: provider.providerId, modelId: model.modelId };
       const billing = catalogRowBillingGate(row);
       const generation = excluded.find((entry) => entry.gate === 'generation' && entry.provider === provider.providerId && entry.modelId === model.modelId && entry.roles.length);
-      const generationBlocked = Boolean(generation && !(generation.justifiedFor ?? []).length);
+      // B3.1a: every superseded row is blocked; justified_legacy only recommends an exception and is reported in the detail.
+      const generationBlocked = Boolean(generation);
       const gates = {
         access: model.available ? { ok: true } : { ok: false, code: model.status === 'denied' ? 'not_entitled' : 'entitlement_unverified', detail: entitled.reason },
         identity: provider.identityChecked ? { ok: true } : { ok: null },
         quota: quotaRow?.exhausted ? { ok: false, code: 'quota_exhausted' } : quotaRow?.available ? { ok: true } : { ok: null },
         billing: billing ? { ok: false, code: billing.code, detail: billing.reason } : { ok: true },
-        generation: generationBlocked ? { ok: false, code: generation.reason, detail: `${generation.detail}; excluded from ${generation.roles.join(', ')}` }
-          : { ok: true, ...(generation ? { detail: `excluded from ${generation.roles.join(', ')}; justified_legacy for ${generation.justifiedFor.join(', ')}` } : {}) }
+        generation: generationBlocked ? { ok: false, code: generation.reason, detail: `${generation.detail}; excluded from ${generation.roles.join(', ')}` } : { ok: true }
       };
       const evidenceRows = registry.getEvidence(`${provider.providerId}:${model.modelId}`) ?? [];
       const arena = (lmarena ?? []).filter((entry) => entry.adapterId === provider.providerId && entry.modelId === model.modelId);

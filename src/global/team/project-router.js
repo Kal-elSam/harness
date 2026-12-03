@@ -36,7 +36,7 @@ import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON, qualificationEvidence } from "../intelligence/eligibility-view.js";
 import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel, effectiveReviewRisks, checkReviewerAvailability, CROSS_PROVIDER_REVIEW_RISKS } from "./route-substitution.js";
 import { decideSubstitution, policyStanding, providerAuthority, authorizedProviderSet, seatStanding, seatNeedsSubstitution, capStanding, qualificationOf, QUALIFICATION, QUALIFICATION_LOST,
-  QUALIFICATION_UNKNOWN, CONTINUITY_POLICY, MODEL_CAP_REASON, PROVIDER_NOT_IN_TEAM, SUBSTITUTION_RULE, REFRESH_EVIDENCE } from "./approval-authority.js";
+  QUALIFICATION_UNKNOWN, CONTINUITY_POLICY, MODEL_CAP_REASON, PROVIDER_NOT_IN_TEAM, SUBSTITUTION_RULE, REFRESH_EVIDENCE, legacyAuthorizationOf } from "./approval-authority.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
 import { buildDefaultTeamBootstrap, bootstrapReviewerStatus, BOOTSTRAP_PROVISIONAL, BOOTSTRAP_PROVIDER_UNAVAILABLE, BOOTSTRAP_CONFIRM_REMEDY, BOOTSTRAP_EVIDENCE_STALE, BOOTSTRAP_EVIDENCE_STALE_REMEDY } from "./default-team-bootstrap.js";
 
@@ -430,7 +430,7 @@ function resolveBootstrapRoute({ assignedRoles, ...input }) {
   const eligibility = hosted.eligibility ?? {}, entitlement = input.modelEntitlement ?? {};
   const accessReason = model => accessExclusionReason(model, eligibility, entitlement) ?? true;
   // Stage 02 S3: the provisional team applies the one generation policy (slice 10) over the same rows: a superseded candidate is excluded
-  // unless justified_legacy holds for the role, and is reported in `excluded` with gate `generation` and its reason.
+  // (justified_legacy only recommends an exception, never authorizes it), and is reported in `excluded` with gate `generation` and its reason.
   const generationInventory = [...(input.priceCatalog ?? []), ...(hosted.models ?? [])];
   const built = buildDefaultTeamBootstrap({ models: hosted.models ?? [], eligibility, registry: input.registry ?? null, providerCapacity: input.providerCapacity,
     teamProviders: input.teamProviders, roleCatalog: input.roleCatalog, routable: accessReason, generationInventory });
@@ -722,17 +722,26 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     successorAccessible: row => isAutomatic(row) && (block => !block || block.temporary === true)(blockingEntitlement(row, modelEntitlement)) });
   const manualKey = manualPick ? `${manualPick.adapterId}/${manualPick.model}` : null;
   const seatChosenByUser = lockedSeat || entry.assignmentSource === 'override';
+  // B3.1a: the explicit Owner choice that keeps a replaced model (approval-authority.js legacyAuthorizationOf), or null. justified_legacy never does.
+  const legacyAuthorization = candidate => (candidate ? legacyAuthorizationOf({ manualPick: modelKey(candidate) === manualKey,
+    lockedSeat: lockedSeat && isSeatModel(candidate), overrideSeat: entry.assignmentSource === 'override' && isSeatModel(candidate) }) : null);
   const generationRecord = candidate => {
     if (!candidate || !generation.excluded.size) return null;
     const key = `${candidate.adapterId}::${candidate.modelId}`;
-    if (!generation.excluded.has(key) || modelKey(candidate) === manualKey || (seatChosenByUser && isSeatModel(candidate))) return null;
+    if (!generation.excluded.has(key) || legacyAuthorization(candidate)) return null;
     return generation.records.get(key) ?? { detail: 'superseded; excluded from ordinary selection' };
   };
   const generationAllowed = candidate => !generationRecord(candidate);
-  // Stage 03A M1: the superseded rows this route kept in ordinary selection by the approved exception, with their status, basis and successor.
-  const keptKeys = new Set([...qualificationModels, ...(Array.isArray(pool) ? pool : []), approvedModel, fallback].filter(Boolean).map(candidate => `${candidate.adapterId}::${candidate.modelId}`));
-  const generationKept = [...(generation.kept ?? new Map()).entries()].filter(([key]) => keptKeys.has(key)).map(([, entry]) => ({ provider: entry.adapterId, modelId: entry.modelId,
-    status: entry.status, basis: entry.basis, successor: entry.successor, supersession: entry.supersession }));
+  // Stage 03A M1 (B3.1a): the superseded rows this route keeps because the Owner chose them explicitly, with the authorization, the classification
+  // (status, basis, successor) and the supersession, so no kept superseded candidate appears unexplained.
+  const keptCandidates = new Map([...qualificationModels, ...(Array.isArray(pool) ? pool : []), approvedModel, fallback].filter(Boolean).map(candidate => [`${candidate.adapterId}::${candidate.modelId}`, candidate]));
+  const generationKept = [...keptCandidates.entries()].filter(([key, candidate]) => generation.excluded.has(key) && legacyAuthorization(candidate)).map(([key, candidate]) => {
+    const record = generation.records.get(key);
+    const classified = record?.classified?.[role] ?? {};
+    return { provider: candidate.adapterId, modelId: candidate.modelId, authorization: legacyAuthorization(candidate), status: classified.status ?? null, basis: classified.basis ?? null,
+      successor: classified.successor ?? null, supersession: record?.supersession ?? null };
+  });
+  const generationKeptByKey = new Map(generationKept.map(item => [`${item.provider}::${item.modelId}`, item]));
   if (generationKept.length) trace.generationKept = generationKept;
   const bandAllowed = candidate => bandAllowedBase(candidate) && authorizedProvider(candidate) && !capped(candidate) && generationAllowed(candidate) && withinApproval(candidate) && !reviewRefusal(candidate);
   trace.priceBandExclusions = [...new Map(catalog.filter(candidate => !bandAllowedBase(candidate))
@@ -1264,10 +1273,10 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     const order = new Map(assessments.map((row, index) => [row, alternatives.findIndex(candidate => modelKey(candidate) === modelKey(row.model)) >= 0
       ? alternatives.findIndex(candidate => modelKey(candidate) === modelKey(row.model)) : alternatives.length + index]));
     assessments.sort((a, b) => order.get(a) - order.get(b));
-    // Stage 03A M1: a superseded candidate that ordinary selection kept (justified_legacy) says so on its own admission row.
+    // Stage 03A M1 (B3.1a): a superseded candidate the route keeps by an explicit Owner choice says so on its own admission row.
     const details = assessments.map(({ model: candidate, ...row }) => {
-      const kept = generation.kept?.get(`${candidate.adapterId}::${candidate.modelId}`);
-      return { ...row, modelId: candidate.modelId, ...(kept ? { generation: { status: kept.status, basis: kept.basis, successor: kept.successor } } : {}) };
+      const kept = generationKeptByKey.get(`${candidate.adapterId}::${candidate.modelId}`);
+      return { ...row, modelId: candidate.modelId, ...(kept ? { generation: { status: kept.status, basis: kept.basis, successor: kept.successor, authorization: kept.authorization } } : {}) };
     });
     const reasons = details.map(row => `${row.provider}/${row.modelId}: ${row.reason}`).join(' ');
     trace.admission = { decision: !bestNow ? 'wait' : 'admitted', candidates: details,

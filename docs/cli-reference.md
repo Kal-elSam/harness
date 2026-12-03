@@ -97,8 +97,8 @@ JSON show is read-only. Text show retains the existing reform-notice acknowledge
 The Master suggestion considers only models the active host runs natively (Claude models inside Claude Code, Codex
 models inside Codex), filtered before selection; a provider reached only through a bridge agent never hosts the Master.
 It is ordinary selection, so the generation gate applies (see Official default team): a model superseded by its stored
-published lifecycle (Anthropic deprecation, Codex `upgrade`) or by its catalog lineage is never suggested unless it is
-`justified_legacy`. The host comes from the session (`CLAUDECODE`, the Codex session variables), `KAIRO_HOST` or `--host`. With no bound
+published lifecycle (Anthropic deprecation, Codex `upgrade`) or by its catalog lineage is never suggested
+(`justified_legacy` is only a recommendation). The host comes from the session (`CLAUDECODE`, the Codex session variables), `KAIRO_HOST` or `--host`. With no bound
 host the suggestion is `model: null` with `reasonCode: "host_unknown"` and a reason starting with `host_unknown:`; no
 provider is assumed. JSON adds `host` (the active host id or null), `reasonCode` (`host_unknown`,
 `evidence_unavailable`, `no_qualified_candidate`, or null when a model is suggested), `sessionModel` (the host session
@@ -956,9 +956,9 @@ The published lifecycle comes first (an Anthropic `deprecated` or `retired` stat
 the stored published pages, a Codex `upgrade` in the stored `model/list` rows), the
 catalog lineage second (a strictly newer generation of the same lineage on the same
 provider with access proof; an unverified or denied newer id never retires an older
-one). A superseded model is kept only for the roles where the existing generation
-classification finds it `justified_legacy`; `upgrade_pending_qualification` is not a
-free pass, so a superseded model whose successor is not yet qualified stays excluded.
+one). A superseded model is excluded from every role; `justified_legacy` only recommends an
+exception and `upgrade_pending_qualification` is no pass either, so a superseded model stays
+excluded unless the Owner chose it explicitly.
 `excluded` lists every candidate kept out (billing and access exclusions as before),
 and each generation exclusion carries `gate: "generation"`, `passed: false`, `reason:
 "generation_superseded"`, `detail`, `supersession` (`basis` `published_lifecycle` with
@@ -1150,7 +1150,9 @@ The approval registers a **policy**, not a list of models. `policy`
 (`kairo.eligibility-policy/v1`) names the authorized providers, the roles, the constraints,
 what the policy admits (a model of an authorized provider whose own evidence qualifies it
 for the responsibility, at an effort within its own levels; superseded generations stay
-outside ordinary selection unless `justified_legacy` holds) and the four substitution rules.
+outside ordinary selection; the stored wording keeps its original text, and `justified_legacy`
+there only names the candidate for an exception that needs an explicit Owner authorization) and
+the four substitution rules.
 It is derived from the approved scope by the shared approval authority
 (`src/global/team/approval-authority.js`), the same module the project router uses, so both
 read one definition; a `policy` that disagrees with its own scope makes the record `invalid`
@@ -1613,8 +1615,9 @@ served identity is unconfirmed (or a historical pass without identity) is named 
 pending, never as a qualification.
 
 **One generation policy on every routing path.** A superseded model (published lifecycle first,
-catalog lineage second) is outside ordinary selection for a role unless the shared classification
-finds it `justified_legacy` there (a demonstrated material advantage over every successor). A lineage
+catalog lineage second) is outside ordinary selection for every role; `justified_legacy` (a
+demonstrated material advantage over every successor) only recommends an exception and needs an
+explicit Owner authorization. A lineage
 supersession holds only while a newer generation of the same family is accessible now (automatic and
 not denied, temporary limits included). The project route rejects such a model with
 `reason: superseded`, `reasonCode: generation_superseded` and the successor in `detail`; the
@@ -1636,13 +1639,18 @@ model qualifies for <role> with evidence of its own: <model> has none for <role>
 aptitude is never inherited.` When no current-generation candidate is eligible, the responsibility is
 blocked with its cause and reapproval is not requested, because no concrete change would resolve it
 (`substitutionRule: responsibility_blocked`, `reapprovalRequired: false`; `why` lists why every
-current candidate is ineligible). Superseded rows that stay in ordinary selection are the approved
-exception only (`justified_legacy`): the route lists them in `generationKept` (`provider`, `modelId`,
-`status`, `basis`, `successor`, `supersession`) and each admission candidate that is one carries
-`generation: {status, basis, successor}`, so no superseded candidate appears unexplained. The lineage
-and generation of a model come from its id (any family word, never a list of families), so the newer
-generation of a family nobody has named yet retires its predecessor the same way. The user's manual pick, an explicitly assigned
-(`override`) seat and an acknowledged locked seat are not ordinary selection and keep their model.
+current candidate is ineligible). `justified_legacy` is a classification that recommends a historical
+exception on a technical, an economic or a mixed basis; it is never an authorization to use a replaced
+generation, so the model is excluded like any other superseded one and its exclusion record reports the
+classification (`statuses`, `classified`, `justifiedFor`). An absent, empty or incomplete classification
+recommends nothing. The only authorizations are the explicit Owner choices that already exist: the user's
+manual pick, an explicitly assigned (`override`) seat and an acknowledged locked seat. They are not
+ordinary selection and keep their model; the route lists such a kept row in `generationKept` (`provider`,
+`modelId`, `authorization` (`manual_pick`, `override_seat` or `locked_seat`), `status`, `basis`,
+`successor`, `supersession`) and each admission candidate that is one carries
+`generation: {status, basis, successor, authorization}`, so no kept superseded candidate appears
+unexplained. The lineage and generation of a model come from its id (any family word, never a list of
+families), so the newer generation of a family nobody has named yet retires its predecessor the same way.
 
 **The approved model is kept while it stays admissible.** Admission always assesses the
 approved model of the role, even when the supplied pool does not list it, and keeps it

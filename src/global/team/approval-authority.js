@@ -40,6 +40,28 @@ export const REFRESH_EVIDENCE = Object.freeze({ command: 'kairo team verify-acce
 
 /** The policy every approval records (the official approval stores it; a project approval reads the same definition). */
 export const ELIGIBILITY_POLICY_SCHEMA = 'kairo.eligibility-policy/v1';
+
+/**
+ * B3.1a: superseded generations. justified_legacy (generation-competitiveness.js) classifies a historical candidate and may recommend an
+ * exception, on a technical, an economic or a mixed basis; it is never an authorization. Ordinary selection excludes every superseded row. The
+ * only thing that keeps a replaced model is an explicit Owner choice already recorded elsewhere: the user's manual pick, an `override` seat or an
+ * acknowledged locked seat. This is the one place that names them; there is no second approval mechanism, no per-model grant and no stored list.
+ *
+ * Frozen wording: the `admits` text below ("unless justified_legacy holds for the role") and the `selector` text of the approval scope
+ * (official-team-approval.js policyOf) are identity inputs: `admits` is compared with the stored policy of every approval and `selector` is
+ * hashed into the Approval Fingerprint. Rewording either would invalidate every stored approval (`policy_mismatch`, a changed fingerprint), so
+ * their bytes stay. They are read as "the exception policy foresees justified_legacy as the only candidate for an exception"; the
+ * authorization rule is the one in this block, and a test pins both strings and the stored-approval round trip.
+ */
+export const LEGACY_AUTHORIZATION = Object.freeze({ MANUAL_PICK: 'manual_pick', LOCKED_SEAT: 'locked_seat', OVERRIDE_SEAT: 'override_seat' });
+/** The explicit Owner choice that authorizes a replaced model for one launch, or null. Only a strict `true` counts: absent, unknown or partial input never authorizes. */
+export function legacyAuthorizationOf({ manualPick = false, lockedSeat = false, overrideSeat = false } = {}) {
+  if (manualPick === true) return LEGACY_AUTHORIZATION.MANUAL_PICK;
+  if (lockedSeat === true) return LEGACY_AUTHORIZATION.LOCKED_SEAT;
+  if (overrideSeat === true) return LEGACY_AUTHORIZATION.OVERRIDE_SEAT;
+  return null;
+}
+
 export function eligibilityPolicyOf({ providers = [], roles = [], compositionPolicyVersion = null, constraints = null } = {}) {
   return {
     schema: ELIGIBILITY_POLICY_SCHEMA,

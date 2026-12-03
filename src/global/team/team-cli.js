@@ -917,7 +917,7 @@ export async function runTeamCli(options, deps = {}) {
       // filter applies before selection. An unknown host assumes no provider: no candidate at all (host_unknown).
       const host = resolveActiveHost({ host: options.roleHost, env: deps.env ?? process.env });
       // Slice 10: the Master advisory is ordinary selection, so the generation inventory goes with it: a superseded model (stored published
-      // lifecycle first, catalog lineage second) is never suggested unless justified_legacy holds. Stored files only, no fetch or spawn.
+      // lifecycle first, catalog lineage second) is never suggested (justified_legacy is only a recommendation, never an authorization). Stored files only, no fetch or spawn.
       // G3 (T13): the per-host recommendations are shown even when the active host is unknown, so the inventory is always read.
       const generationInventory = await masterGenerationInventory(intelligence, evidence, homeDir);
       const evidenceNote = evaluationEvidenceNote(intelligence.status, intelligence.age);

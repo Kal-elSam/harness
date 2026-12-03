@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolveLineage } from '../src/global/intelligence/model-candidate-catalog.js';
 import { resolveProjectRoute } from './helpers/claude-access.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 
 const NOW = Date.parse('2026-11-19T12:00:00Z');
 const HOUR = 3_600_000;
@@ -44,7 +45,7 @@ test('S27: the lineage and generation code names no model family', async () => {
 // --- M1 and M2 through the router ------------------------------------------------------------------------------------------------------
 
 const row = (adapterId, modelId, extra = {}) => ({ candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: 'automatic',
-  entitlement: 'not_applicable', evidenceStatus: 'scored', priceInputPerMTok: 2, priceOutputPerMTok: 10, utility: 1, ...extra });
+  entitlement: 'not_applicable', evidenceStatus: 'scored', ...EVIDENCE.measured, priceInputPerMTok: 2, priceOutputPerMTok: 10, utility: 1, ...extra });
 const older = row('codex', 'fam-1', { lineageKey: 'fam', generation: 1, lifecycle: 'superseded' });
 const newer = row('codex', 'fam-2', { lineageKey: 'fam', generation: 2, lifecycle: 'current' });
 // The newer generation costs four times the list price: the older one has a material advantage over every successor (justified_legacy).
@@ -57,20 +58,43 @@ const base = (over = {}) => ({ role: 'Builder', strategy: strategyOf(older), mod
   eligibility: { codex: { ok: true } }, providerCapacity: { codex: { quotaRemainingPercent: 60, quotaWindows: windows(60) } },
   samples: [{ provider: 'codex', window: '5h', timestamp: NOW - 1000, remainingPercent: 60, resetsAt: NOW + HOUR }], ...over });
 
-test('M1: a superseded row that stays in ordinary selection is the approved exception only, and the route says so for every such candidate', () => {
+// B3.1a: justified_legacy is a classification, not an authorization. The older row here is justified by economics alone (the successor costs four
+// times as much), so ordinary selection does not keep it: it never reaches admission and its rejection names why. The pure policy test in
+// generation-inventory-consistency.test.js pins that a technical basis keeps the approved exception.
+test('M1: a superseded row justified by economics alone is not kept in ordinary selection, and the route says why', () => {
   const route = resolveProjectRoute(base());
-  assert.equal(route.decision, 'ROUTED', route.why);
-  const kept = route.generationKept;
-  assert.equal(Array.isArray(kept), true, 'the route lists the superseded rows it kept');
-  assert.deepEqual(kept.map(entry => [entry.provider, entry.modelId, entry.status]), [['codex', 'fam-1', 'justified_legacy']]);
-  assert.equal(kept[0].successor, 'fam-2');
-  assert.equal(typeof kept[0].basis, 'string');
-  assert.equal(kept[0].supersession.basis, 'lineage');
-  // Every admission candidate that is a superseded row carries its generation status; a current row carries none.
-  const candidates = route.admission.candidates;
-  const legacy = candidates.find(entry => entry.modelId === 'fam-1');
-  assert.deepEqual([legacy.generation.status, legacy.generation.basis], ['justified_legacy', kept[0].basis]);
-  assert.equal(candidates.find(entry => entry.modelId === 'fam-2').generation, undefined);
+  assert.deepEqual(route.generationKept ?? [], [], 'an economic classification keeps nothing');
+  assert.equal(route.admission?.candidates?.some(entry => entry.modelId === 'fam-1') ?? false, false, 'the replaced row never reaches admission');
+  assert.notEqual(route.model?.modelId, 'fam-1');
+  const rejected = route.rejections.find(entry => entry.model === 'fam-1');
+  assert.deepEqual([rejected.reason, rejected.reasonCode], ['superseded', 'generation_superseded']);
+  assert.match(rejected.detail, /fam-2/);
+});
+
+// B3.1a: an explicit Owner choice is the only authorization of a replaced model: the manual pick, an override seat and an acknowledged locked seat.
+// Each keeps its model, and the route says which authorization kept it next to the classification, so nothing kept is unexplained.
+const overrideSeat = { role: 'Builder', model: older, assignmentSource: 'override' };
+const seatStrategy = seat => ({ status: 'active', profileFingerprint: 'fp', projectTeam: [seat] });
+// A locked seat (an acknowledged override whose capability is still unverified) is covered by legacyAuthorizationOf in legacy-authorization.test.js.
+for (const [name, input, authorization] of [
+  ['an override seat', () => base({ strategy: seatStrategy(overrideSeat) }), 'override_seat'],
+  ['a manual pick', () => base({ strategy: strategyOf(newer), manualPick: { adapterId: 'codex', model: 'fam-1' } }), 'manual_pick']
+]) {
+  test(`B3.1a: ${name} explicitly authorizes the replaced model, and the route names the authorization next to the classification`, () => {
+    const route = resolveProjectRoute(input());
+    assert.equal(route.decision, 'ROUTED', route.why);
+    assert.equal(route.model.modelId, 'fam-1', 'the Owner choice keeps its model');
+    assert.deepEqual(route.generationKept.map(entry => [entry.provider, entry.modelId, entry.authorization, entry.status]), [['codex', 'fam-1', authorization, 'justified_legacy']]);
+    assert.equal(route.generationKept[0].successor, 'fam-2');
+    const legacy = route.admission.candidates.find(entry => entry.modelId === 'fam-1');
+    assert.deepEqual([legacy.generation.authorization, legacy.generation.status], [authorization, 'justified_legacy']);
+  });
+}
+
+test('B3.1a: the recommended seat of the same world never authorizes the replaced model (the previous behavior of a plain successor is unchanged)', () => {
+  const route = resolveProjectRoute(base({ strategy: strategyOf(newer) }));
+  assert.equal(route.model.modelId, 'fam-2');
+  assert.deepEqual(route.generationKept ?? [], []);
 });
 
 test('M1: a superseded row that is not justified never reaches admission, distribution or the routed model, and its rejection names why', () => {

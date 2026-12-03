@@ -149,16 +149,17 @@ test('previous behavior: without proven access to the newer generation the older
   assert.equal(route.blockedReason, undefined);
 });
 
-test('the approved exception only: a superseded model justified_legacy for the role (a material efficiency advantage) stays selectable', async t => {
-  // The newer generation costs four times the list price: a material advantage of the older one over every successor (justified_legacy).
+test('justified_legacy on an economic advantage alone is not an authorization: the replaced seat is not kept in ordinary selection', async t => {
+  // The newer generation costs four times the list price: a material advantage of the older one over every successor (justified_legacy),
+  // but a cost advantage alone never authorizes automatic use of a replaced model (B3.1a).
   const costly = { ...newer, priceInputPerMTok: 8, priceOutputPerMTok: 40 };
   // The seat and the successor carry benchmark evidence the scorer qualifies (03B: an approved seat is not a qualified model).
   const measured = model => ({ ...EVIDENCE.measured, ...model });
   const w = await world(t, { role: 'Builder', seat: measured(older), pool: [measured(older), measured(costly)], models: [measured(older), measured(costly)] });
   const route = await w.route('Builder');
-  assert.equal(route.decision, 'ROUTED', route.why);
-  assert.notEqual(route.blockedReason, 'generation_superseded');
-  assert.equal(route.rejections?.some(entry => entry.reasonCode === 'generation_superseded') ?? false, false);
+  assert.notEqual(route.model?.modelId, older.modelId, 'the replaced model is not selected on cost alone');
+  assert.equal(route.generationKept, undefined, 'nothing is kept by an economic classification');
+  assert.equal(route.rejections?.some(entry => entry.reasonCode === 'generation_superseded' && entry.model === older.modelId) ?? false, true, 'the replaced model is rejected with its reason');
 });
 
 for (const { requested, role } of ROLES) {

@@ -11,7 +11,9 @@ import { buildCompleteCandidateCatalog, buildGenerationInventory, buildTeamSelec
 import { createCapabilityRegistry } from '../src/global/intelligence/model-capability-registry.js';
 import { currentRegistry } from '../src/global/intelligence/role-registry.js';
 import { loadProjectRoleCatalog } from '../src/global/intelligence/role-catalog.js';
-import { buildProjectStrategy, qualifiedRolePool, completeGenerationInventory } from '../src/global/team/project-strategy.js';
+import { generationExclusions } from '../src/global/intelligence/generation-competitiveness.js';
+import { buildDefaultTeamBootstrap } from '../src/global/team/default-team-bootstrap.js';
+import { buildProjectStrategy,qualifiedRolePool, completeGenerationInventory } from '../src/global/team/project-strategy.js';
 
 const WORLD = JSON.parse(readFileSync(new URL('./fixtures/b3-pilot-reproduction/world.json', import.meta.url), 'utf8'));
 const NOW = Date.parse(WORLD.now);
@@ -148,10 +150,19 @@ test('qualification and seat selection decide supersession by the same rule', ()
   assert.deepEqual(qualified.pool.filter((model) => SUPERSEDED.has(model.modelId)), []);
 });
 
-// justified_legacy is the approved policy's classification of a historical candidate (Owner decision 2026-11-30: only the exceptions the approved
-// policy foresees). It is reported with its status, basis and successor. It is not a per-model Owner authorization, and this test pins no such grant:
-// a seat the Owner chooses explicitly (override, locked seat, manual pick) is a separate input of the router, outside the strategy.
-test('historical candidate: a replaced model is kept only as a reported justified_legacy classification, never unmarked, and a plain successor retires it', () => {
+// B3.1a: justified_legacy is a CLASSIFICATION that recommends a historical exception, on a technical, an economic or a mixed basis; it is never an
+// authorization to use a replaced generation. Ordinary selection excludes every superseded row and reports the classification on its record.
+// A seat the Owner chooses explicitly (override, locked seat, manual pick) is a separate input of the router, outside the strategy.
+function legacyWorld(successorPrice, successorIndex = 80) {
+  const models = [
+    { adapterId: 'codex', modelId: 'gpt-6-nova', index: 60, price: [2, 10] },
+    { adapterId: 'codex', modelId: 'gpt-6.1-nova', index: successorIndex, price: successorPrice }];
+  const catalogs = [{ adapterId: 'codex', models: models.map((model) => ({ id: model.modelId })) }];
+  const rows = models.map(fullRow);
+  const complete = buildCompleteCandidateCatalog(catalogs, rows, {});
+  return { pool: buildTeamSelectionPool(scoreAvailableModels(catalogs, rows), complete), registry: createCapabilityRegistry(), roleCapabilities: { Builder: currentRegistry().Builder.capabilities } };
+}
+test('historical candidate: a cost advantage classifies justified_legacy but never keeps the replaced model in automatic selection', () => {
   const exceptionPool = (successorPrice, successorIndex = 80) => {
     const models = [
       { adapterId: 'codex', modelId: 'gpt-6-nova', index: 60, price: [2, 10] },
@@ -164,17 +175,55 @@ test('historical candidate: a replaced model is kept only as a reported justifie
     const roleCapabilities = { Builder: currentRegistry().Builder.capabilities };
     const exclusions = roleGenerationExclusions({ role: 'Builder', models: pool, registry, roleCapabilities, eligibility: { codex: { ok: true } },
       successorAccessible: (row) => (row.accessMode ?? 'automatic') === 'automatic' });
-    return { ...qualifiedRolePool({ role: 'Builder', models: pool, eligibility: { codex: { ok: true } }, registry, roleCapabilities }), kept: [...exclusions.kept.values()] };
+    return { ...qualifiedRolePool({ role: 'Builder', models: pool, eligibility: { codex: { ok: true } }, registry, roleCapabilities }), records: [...exclusions.records.values()] };
   };
   const retired = exceptionPool([2, 10]);
-  assert.deepEqual(retired.kept, [], 'a retired predecessor is never reported as kept');
   assert.ok(!retired.pool.some((model) => model.modelId === 'gpt-6-nova'), 'a better successor at the same price retires its predecessor');
   assert.ok(retired.generationExcluded?.some((record) => record.modelId === 'gpt-6-nova' && record.reason === 'generation_superseded'), 'the exclusion is reported with its reason');
-  const kept = exceptionPool([8, 40]);
-  assert.ok(kept.pool.some((model) => model.modelId === 'gpt-6-nova'), 'a successor at four times the price leaves the predecessor in the pool through the approved policy');
-  assert.equal(kept.generationExcluded?.some((record) => record.modelId === 'gpt-6-nova') ?? false, false);
-  // The economic justification identifies the candidate: it is reported with its status, basis and successor, and it carries no authorization.
-  assert.deepEqual(kept.kept.map((entry) => [entry.modelId, entry.status, entry.successor]), [['gpt-6-nova', 'justified_legacy', 'gpt-6.1-nova']]);
-  assert.equal(typeof kept.kept[0].basis, 'string');
-  assert.deepEqual(Object.keys(kept.kept[0]).filter((key) => /authoriz|owner|approv|consent/i.test(key)), [], 'the classification records no Owner authorization');
+  assert.deepEqual(retired.records.find((entry) => entry.modelId === 'gpt-6-nova')?.justifiedFor, [], 'a plain successor leaves nothing to recommend');
+  const economic = exceptionPool([8, 40]);
+  assert.ok(!economic.pool.some((model) => model.modelId === 'gpt-6-nova'), 'the replaced model stays out of automatic selection although it is cheaper');
+  assert.ok(economic.generationExcluded?.some((entry) => entry.modelId === 'gpt-6-nova' && entry.reason === 'generation_superseded'), 'the exclusion is reported, never silent');
+  const record = economic.records.find((entry) => entry.modelId === 'gpt-6-nova');
+  assert.deepEqual(record?.statuses, { Builder: 'justified_legacy' }, 'the classification is still reported as justified_legacy');
+  assert.deepEqual(record?.justifiedFor, ['Builder'], 'the exception is recommended for the role, never granted');
+  assert.deepEqual(record?.classified?.Builder, { status: 'justified_legacy', basis: 'efficiency', successor: 'gpt-6.1-nova' });
+  assert.deepEqual(record?.roles, ['Builder'], 'the row is excluded from the role it is recommended for');
+  assert.match(record?.detail ?? '', /needs an explicit Owner authorization/);
+});
+
+test('historical candidate: a technical, an economic, a mixed and an empty justification all stay excluded (pure policy)', () => {
+  const key = (modelId) => `codex::${modelId}`;
+  const supersession = { basis: 'lineage', source: 'catalog lineage', lineageKey: 'x', generation: 1, successor: 'next' };
+  const ids = ['tech', 'econ', 'mixed', 'empty', 'unknown', 'pending', 'unclassified'];
+  const superseded = new Map(ids.map((id) => [key(id), { row: { adapterId: 'codex', modelId: id, lifecycle: 'superseded' }, supersession }]));
+  const result = (bases) => ({ status: 'justified_legacy', ...(bases.length ? { basis: bases[0].basis } : {}), bases, successor: { modelId: 'next' }, successorResults: [{ outcome: 'justified', bases }] });
+  const classification = { byRole: new Map([['Builder', new Map([
+    [key('tech'), result([{ basis: 'task_signal' }])],
+    [key('econ'), result([{ basis: 'efficiency' }])],
+    [key('mixed'), result([{ basis: 'efficiency' }, { basis: 'owned_aptitude' }])],
+    [key('empty'), result([])],
+    [key('unknown'), { status: 'justified_legacy' }],
+    [key('pending'), { status: 'upgrade_pending_qualification', successor: { modelId: 'next' } }]])]]) };
+  const out = generationExclusions({ superseded, classification, roles: ['Builder'] });
+  assert.deepEqual([...out.byRole.get('Builder')].sort(), ids.map(key).sort(), 'every superseded row is excluded, whatever its classification or basis');
+  assert.equal('kept' in out, false, 'no row is kept by classification');
+  const byId = new Map(out.records.map((entry) => [entry.modelId, entry]));
+  assert.deepEqual(ids.map((id) => [id, byId.get(id).justifiedFor.length]), [['tech', 1], ['econ', 1], ['mixed', 1], ['empty', 1], ['unknown', 1], ['pending', 0], ['unclassified', 0]],
+    'the classification is reported; an absent or incomplete one recommends nothing');
+  assert.deepEqual(byId.get('unclassified').statuses, { Builder: 'no_successor' });
+  assert.deepEqual(byId.get('unknown').classified.Builder, { status: 'justified_legacy', basis: null, successor: null }, 'a missing basis is reported as null, never invented');
+});
+
+test('parity: strategy, bootstrap and the shared policy all exclude a justified_legacy row and none of them keeps it (the router: stage03a-generations-m1-m2)', () => {
+  const { pool, registry, roleCapabilities } = legacyWorld([8, 40]);
+  const eligibility = { codex: { ok: true } };
+  const strategyPool = qualifiedRolePool({ role: 'Builder', models: pool, eligibility, registry, roleCapabilities });
+  assert.ok(!strategyPool.pool.some((model) => model.modelId === 'gpt-6-nova'), 'strategy');
+  const built = buildDefaultTeamBootstrap({ models: pool, eligibility, registry, teamProviders: ['codex'], generationInventory: pool });
+  assert.ok(built.excluded.some((entry) => entry.gate === 'generation' && entry.modelId === 'gpt-6-nova' && entry.justifiedFor.includes('Builder')), 'bootstrap reports it excluded and recommended');
+  assert.equal(built.team.some((seat) => seat.model?.modelId === 'gpt-6-nova'), false, 'bootstrap seats nothing on it');
+  const shared = roleGenerationExclusions({ role: 'Builder', models: pool, registry, roleCapabilities, eligibility, successorAccessible: (row) => (row.accessMode ?? 'automatic') === 'automatic' });
+  assert.ok(shared.excluded.has('codex::gpt-6-nova'), 'the one policy both read');
+  assert.equal('kept' in shared, false);
 });

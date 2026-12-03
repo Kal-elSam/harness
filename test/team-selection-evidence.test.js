@@ -109,7 +109,10 @@ test("dfd018 EFFICIENT Architect: band-first prior seats leave the superseded Cl
   // policy removes the replaced model before the band instead of listing it as an outside-band candidate (the same as with a supplied inventory).
   const reviewer = strategy.efficientTeam.find((row) => row.role === "Reviewer");
   assert.equal(architect.model.modelId, "claude-opus-5");
-  assert.equal(reviewer.model.modelId, "gpt-5.4");
+  // B3.1a: gpt-5.4 is superseded and cheaper; justified_legacy on cost alone is a classification, never an authorization, so the Reviewer seat
+  // goes to a non-replaced model.
+  assert.equal(reviewer.model.modelId, "gpt-5.6-sol");
+  assert.equal(strategy.efficientTeam.some((row) => row.model?.modelId === "gpt-5.4"), false);
   assert.equal(architect.selection.evaluated.some((row) => row.modelId === "claude-opus-4-8"), false);
   assert.deepEqual(strategy.efficientTeam.filter((row) => row.model?.modelId === "claude-opus-4-8"), []);
   assert.equal(architect.selection.evaluated.length >= 4, true);

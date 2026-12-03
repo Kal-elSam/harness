@@ -1517,7 +1517,7 @@ function withStandardDiagnosis(team, diagnosis, composition = null, generationEx
  * (every non-denied catalog row, a view separate from the executable `models`) and at least one row has a newer generation of its own
  * lineage on its own provider, or is superseded (published lifecycle first, catalog lineage second). Otherwise it is null and nothing
  * below changes a byte. It never promotes. Slice 10 (Official Team Readiness T8): a superseded row is excluded from a role's candidates
- * unless the classification finds it justified_legacy there (`exclusions`); the stable "non-dominated first" partition still orders the
+ * (B3.1a: whatever the classification, justified_legacy included, which only recommends an exception) (`exclusions`); the stable "non-dominated first" partition still orders the
  * rest. Built before the role rankings (they read the exclusions); `ownedPathRoles` is filled once the rankings exist.
  */
 function buildGenerationPolicy({ options, models, registry, roleCapabilities, roles, eligibility, providerCapacity, compatibilityCatalog }) {
@@ -1571,8 +1571,8 @@ function generationExcludedAny(policy) {
 
 /**
  * Stage 02 S3: the generation exclusion of one role for a routing path (project route, distribution pool, bootstrap), built by the same
- * policy ordinary selection uses (buildGenerationPolicy, slice 10): a superseded row is excluded unless the classification finds it
- * justified_legacy for the role. `inventory` is every catalog row the path knows (lineage, generation, lifecycle and published lifecycle
+ * policy ordinary selection uses (buildGenerationPolicy, slice 10): a superseded row is excluded; justified_legacy for the role is reported on
+ * its record (`justifiedFor`, `classified`) and never keeps it. `inventory` is every catalog row the path knows (lineage, generation, lifecycle and published lifecycle
  * travel on the rows); `models` the executable candidates. `successorAccessible` is the path's proof of access to the newer generation
  * (see supersessionOf). Returns the excluded keys and one record per excluded row with its reason; empty without any superseded row.
  * @returns {{excluded: Set<string>, records: Map<string, object>}}
@@ -1580,7 +1580,7 @@ function generationExcludedAny(policy) {
 export function roleGenerationExclusions({ role, models = [], inventory = models, registry = null, roleCapabilities = null, eligibility = {}, providerCapacity = {},
   ownedEvidenceStore = null, accountKey = "default", successorAccessible = null, teamProviders = TEAM_PROVIDERS, roleCatalog = null }) {
   return withRoleCatalog(roleCatalog, () => {
-    const empty = { excluded: new Set(), records: new Map(), kept: new Map() };
+    const empty = { excluded: new Set(), records: new Map() };
     const rows = [...new Map([...(inventory ?? []), ...(models ?? [])].filter(row => row?.adapterId && row?.modelId).map(row => [modelKey(row), row])).values()];
     if (!role || !rows.length) return empty;
     const capabilities = roleCapabilities?.[role] ?? currentRegistry()[role]?.capabilities ?? { required: [] };
@@ -1590,9 +1590,7 @@ export function roleGenerationExclusions({ role, models = [], inventory = models
     if (!policy?.exclusions) return empty;
     const excluded = generationExcludedFor(policy, role);
     const records = new Map(policy.exclusions.records.filter(record => record.roles.includes(role)).map(record => [`${record.adapterId}::${record.modelId}`, record]));
-    // Stage 03A M1: the superseded rows kept for this role by the approved exception (justified_legacy), with their status and basis.
-    const kept = new Map((policy.exclusions.kept ?? []).filter(entry => entry.role === role).map(entry => [`${entry.adapterId}::${entry.modelId}`, entry]));
-    return { excluded: new Set(excluded), records, kept };
+    return { excluded: new Set(excluded), records };
   });
 }
 
@@ -1600,7 +1598,7 @@ export function roleGenerationExclusions({ role, models = [], inventory = models
  * Unit A (S15): the role definitions of buildAiTeam and buildEfficientTeam, scored over each role's evaluation universe. The universe
  * of a role holds only the candidates that pass the gates ordinary selection applies before ranking: the billing gate (applied by the
  * callers before the selector, so a blocked row never reaches `models`) and the generation gate (a superseded row is out of every role
- * it is excluded from; a justified_legacy row stays in the roles it is justified in). Normalization (percentiles and the composite
+ * it is excluded from, every role for a superseded row). Normalization (percentiles and the composite
  * fallback), coverage (the S20 penalty and pool-wide absence), scarcity (the pool-aware relaxation of sparse required capabilities),
  * the F5 estimates and measurability all read that universe, so an excluded row changes no score, coverage, fallback or band of a
  * current model. Excluded rows stay listed (`generationExclusions`). The generation policy itself is built exactly as before (from

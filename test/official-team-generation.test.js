@@ -62,17 +62,20 @@ test('C2: kairo team default --json seats no superseded model; each is listed wi
   assert.ok(held(out, 'gpt-6-luna').length > 0, 'the successor is seated');
 });
 
-test('justified_legacy keeps a superseded model in ordinary selection for the roles it is justified in', async (t) => {
+test('justified_legacy is reported as a recommendation but does not keep a superseded model in ordinary selection', async (t) => {
   // The predecessor is much cheaper by list price than its successor: a material efficiency advantage the state machine records as
-  // justified_legacy, so the predecessor is not excluded for those roles and is not listed as excluded there.
+  // justified_legacy. That is a classification, not an authorization (B3.1a): the predecessor stays excluded and says so (justifiedFor).
   const out = await runDefault(t, {
     claude: ['claude-haiku-8-1', 'claude-opus-8-2'],
     codex: ['gpt-5.6-luna', 'gpt-6-luna', 'gpt-c1'],
     aaModels: [aa('claude-haiku-8-1', 70), aa('claude-opus-8-2', 69), aa('gpt-5.6-luna', 66, { price: [1, 1] }), aa('gpt-6-luna', 66, { price: [20, 20] }), aa('gpt-c1', 60)]
   });
   const entry = exclusion(out, 'gpt-5.6-luna');
-  assert.ok(!entry || entry.roles.length === 0, JSON.stringify(entry));
-  assert.ok(held(out, 'gpt-5.6-luna').length > 0, 'the justified predecessor competes and is seated');
+  assert.ok(entry && entry.roles.length > 0, JSON.stringify(entry));
+  assert.ok(entry.justifiedFor.length > 0, 'the classification is reported');
+  for (const role of entry.justifiedFor) assert.equal(entry.statuses[role], 'justified_legacy', role);
+  assert.deepEqual(entry.justifiedFor.filter((role) => !entry.roles.includes(role)), [], 'the row is excluded from every role it is recommended for');
+  assert.deepEqual(held(out, 'gpt-5.6-luna'), [], 'the economically justified predecessor is not seated');
 });
 
 test('an unverified successor never retires an accessible predecessor (lineage needs access proof)', async (t) => {

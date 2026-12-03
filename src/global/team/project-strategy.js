@@ -328,7 +328,7 @@ export function computeBootstrapAnalystCatalog({
   ));
   // The catalog keeps every accessible row, superseded ones included, as a manual choice (the catalog conserves historical models).
   // Stage 02 S3: the recommendation is ordinary selection, so it applies the one generation policy: a superseded model (with proven
-  // access to its newer generation) is never starred or tagged unless justified_legacy holds; it carries `generation` with the reason.
+  // access to its newer generation) is never starred or tagged (justified_legacy is only a recommendation, never an authorization); it carries `generation` with the reason.
   const activeProviderUnscored = unscoredModels.filter((model) => (
     teamProviders.includes(model.adapterId)
     && !isAccessDenied(model)
@@ -483,8 +483,8 @@ export function qualifiedRolePool({ role, models, eligibility, registry, roleCap
   } catch { /* utility only breaks ties; a missing ranking leaves it at 0 */ }
   const compatible = model => withRoleCatalog(roleCatalog, () => isModelCompatibleWithRole(model, role, models));
   const withUtility = model => ({ ...model, utility: utilityByKey.get(modelIdentityKey(model)) ?? 0 });
-  // Stage 02 S3: the distribution pool applies the same generation exclusion as ordinary selection (a superseded model stays out unless
-  // justified_legacy holds for the role); the excluded rows are reported with their reason, never silently dropped.
+  // Stage 02 S3: the distribution pool applies the same generation exclusion as ordinary selection (a superseded model stays out;
+  // justified_legacy only recommends an exception, never authorizes it); the excluded rows are reported with their reason, never silently dropped.
   const generation = roleGenerationExclusions({ role, models, ...(generationInventory ? { inventory: generationInventory } : {}), registry, roleCapabilities, eligibility, ownedEvidenceStore, accountKey, roleCatalog,
     successorAccessible: STRATEGY_SUCCESSOR_ACCESSIBLE });
   const excludedKey = model => generation.excluded.has(`${model.adapterId}::${model.modelId}`);

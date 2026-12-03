@@ -85,6 +85,8 @@ function policyOf(roles) {
   return {
     version: OFFICIAL_COMPOSITION_POLICY_VERSION,
     modelRoleCap: HARD_MODEL_ROLE_CAP,
+    // Frozen wording (B3.1a): this text is hashed into the Approval Fingerprint, so it keeps its bytes. Read "unless justified_legacy" as "the only
+    // candidate for an exception"; the authorization rule is in approval-authority.js (legacyAuthorizationOf) and a test pins this text.
     selector: 'shared buildAiTeam ranking with the existing weights; superseded generations excluded unless justified_legacy; alternatives admitted by the shared composition check',
     roleRanking: Object.fromEntries(roles.map((role) => [role, { tier: ROLE_REGISTRY[role]?.tier ?? null, metricWeights: ROLE_REGISTRY[role]?.metricWeights ?? null }]))
   };
