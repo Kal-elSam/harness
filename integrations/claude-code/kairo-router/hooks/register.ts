@@ -1294,9 +1294,10 @@ export const register: Register = (on, options = {}) => {
         ...(mappedAgent ? { subagent_type: route.targetAgent } : wrapper ? { subagent_type: `kairo-${route.provider}` } : {}),
         // A directive redirect for a task-marked launch also names the role the core resolved: team exec decides this launch again and needs it.
         // G1: the governed identity of the launch travels as metadata lines the transport wrapper reads, never as a default of its own: the model,
-        // the provider that wrapper serves, the effort the route chose (only a valid token, only when the route names one), the role (task-marked
-        // redirects) and the execution id. `team exec` binds the model and effort again to the route's effective authority.
-        prompt: wrapper ? `${bridgeMetadata({ model: route.targetModel, provider: route.provider, effort: route.effort, role: route.forwardRole && taskId !== undefined ? route.forwardRole : undefined, executionId })}${prompt ?? ''}` : prompt,
+        // the provider that wrapper serves, the effort the route chose (only a valid token, only when the route names one), the role the route
+        // resolved (with or without a task id: a delegation without a task keeps its role, so exec binds provider, model and effort to the route's
+        // authority instead of running unbound) and the execution id. `team exec` binds the model and effort again to the route's effective authority.
+        prompt: wrapper ? `${bridgeMetadata({ model: route.targetModel, provider: route.provider, effort: route.effort, role: route.forwardRole ?? (typeof route.role === 'string' && route.role.length > 0 ? route.role : undefined), executionId })}${prompt ?? ''}` : prompt,
         ...(claudeAlias ? { model: claudeAlias } : {}),
       }
     }

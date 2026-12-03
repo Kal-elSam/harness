@@ -89,11 +89,20 @@ for (const [row, role, make] of CASES) {
   }
 }
 
-test('a launch with no task marker keeps its exact prompt: no role line is added', async () => {
+test('G1: a delegation without a task id runs through team exec bound to its role: the exec trace names the Builder role', async () => {
+  const w = await matrixWorld('rw-notask-exec', { team: BUILDER_TEAM });
+  const out = drive(w, { events: [agentEvent('team-builder')] });
+  const ran = await runWrapper(w, out.launches[0]);
+  assert.equal(ran.code, '0', ran.err);
+  const exec = (await rows(routingTracePath(w.dirs.harness, w.dirs.project))).filter(r => r.source === 'exec');
+  assert.ok(exec.length >= 1 && exec.every(r => r.role === 'Builder'), JSON.stringify(exec));
+});
+
+// G1: a delegation without a task id keeps the role the route resolved, so exec binds provider, model and effort to the route authority instead of running unbound.
+test('a launch with no task marker still carries the role the route resolved', async () => {
   const w = await matrixWorld('rw-nomark', { team: BUILDER_TEAM });
   const out = drive(w, { events: [agentEvent('team-builder')] });
-  assert.doesNotMatch(out.launches[0].prompt, /kairo-role:/);
-  assert.match(out.launches[0].prompt, /^kairo-model: sol\nkairo-provider: codex\nkairo-effort: medium\nKairo-Execution-Id: [0-9a-f-]+\nDo the work\.$/);
+  assert.match(out.launches[0].prompt, /^kairo-model: sol\nkairo-provider: codex\nkairo-effort: medium\nkairo-role: Builder\nKairo-Execution-Id: [0-9a-f-]+\nDo the work\.$/);
 });
 
 // ---- the gate keeps its rule: a role the team does not have is still denied, and a prompt cannot name a route the role lacks ----------------------

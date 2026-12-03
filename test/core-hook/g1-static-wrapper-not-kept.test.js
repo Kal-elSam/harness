@@ -41,7 +41,7 @@ test('G1: a static codex wrapper that pins exactly the routed model is not kept:
   assert.ok(out.launches[0], JSON.stringify(out.outcomes));
   const launched = out.launches[0];
   assert.equal(launched.subagent_type, 'kairo-codex', 'the static wrapper is replaced by the governed bridge');
-  assert.match(launched.prompt, /^kairo-model: sol\nkairo-provider: codex\nkairo-effort: medium\nKairo-Execution-Id: [0-9a-f-]+\n/, 'the route chose model and effort, not the wrapper (high)');
+  assert.match(launched.prompt, /^kairo-model: sol\nkairo-provider: codex\nkairo-effort: medium\nkairo-role: Builder\nKairo-Execution-Id: [0-9a-f-]+\n/, 'the route chose model and effort, not the wrapper (high)');
   assert.doesNotMatch(launched.prompt, /kairo-effort: high/);
 });
 
