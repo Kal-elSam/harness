@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rm } from 'node:fs/promises';
 import { buildAiTeam, buildEfficientTeam } from '../src/global/intelligence/model-intelligence.js';
+import { projectDemand } from '../src/global/intelligence/role-demand.js';
 import { harness } from './helpers/setup-harness.js';
 import { readProjectStrategy, writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 
@@ -13,30 +14,65 @@ const builders = {
   efficient: rows => buildEfficientTeam(rows, eligibility, null, { roleCapabilities: roles })
 };
 
+// Owner decision 2026-12-07: another provider first; when no other provider has a qualifying model, a DIFFERENT model of the Builder's
+// provider reviews (never the Builder's own model), labelled `alternative` independence; with no such model the seat stays empty and the
+// mandatory review stays pending. An explicit security-critical requirement keeps the cross-provider hard gate.
+const assessed = categories => projectDemand({ demandAssessment: { categories } });
+const securityCritical = assessed({ actionsAndSecurity: { level: 5 } });
+const builderWith = {
+  quality: (rows, extra = {}) => buildAiTeam(rows, eligibility, null, roles, extra),
+  efficient: (rows, extra = {}) => buildEfficientTeam(rows, eligibility, null, { roleCapabilities: roles, ...extra })
+};
 for (const [name, build] of Object.entries(builders)) {
-  test(`${name}: other provider below the floor blocks review instead of degrading to the Builder provider`, () => {
+  const withDemand = (rows, projectDemand) => builderWith[name](rows, { projectDemand });
+  // CHANGED (was "other provider below the floor blocks review instead of degrading to the Builder provider"): the old assertions pinned the
+  // hard gate for the case where no other provider qualifies. Now a different qualifying model of the Builder's provider reviews instead.
+  test(`${name}: other provider below the floor seats a different model of the Builder's provider as alternative independence`, () => {
     const team = build([row('codex', 80, .1), row('codex', 75, .2), row('claude', 40, 2)]);
     const builder = team.find(e => e.role === 'Builder');
     const reviewer = team.find(e => e.role === 'Reviewer');
     assert.equal(builder.primary.adapterId, 'codex');
-    assert.equal(reviewer.assignmentState, 'blocked');
-    assert.equal(reviewer.primary, null);
-    assert.equal(reviewer.fallback, null);
-    assert.equal(reviewer.failureCode, 'reviewer_independence');
-    assert.match(reviewer.reason, /different provider/i);
-    assert.equal(builder.assignmentState, undefined);
+    assert.equal(reviewer.primary.adapterId, 'codex', 'the other provider misses the floor, so the Builder provider supplies the reviewer');
+    assert.notEqual(reviewer.primary.modelId, builder.primary.modelId, 'never the Builder\'s own model');
+    assert.deepEqual(reviewer.independence, { level: 'alternative', basis: 'same_provider_different_model' });
+    assert.match(reviewer.reason, /alternative \(same provider, different model\); not provider-level independence/);
+    assert.equal(builder.independence, undefined);
   });
-  test(`${name}: stays blocked when no model other than the Builder reaches the floor`, () => {
+  test(`${name}: with only one qualifying model the review seat stays empty, reviewer_independence, acceptance pending`, () => {
     const reviewer = build([row('codex', 80, .1), row('claude', 40, 2)]).find(e => e.role === 'Reviewer');
     assert.equal(reviewer.primary, null);
     assert.equal(reviewer.assignmentState, 'blocked');
     assert.equal(reviewer.failureCode, 'reviewer_independence');
     assert.equal(reviewer.selection.reasonKind, 'reviewer_independence');
+    assert.equal(reviewer.independence, undefined);
   });
   test(`${name}: an independent near-equivalent Reviewer is untouched by the ladder`, () => {
     const reviewer = build([row('codex', 80, .1), row('claude', 79, 2)]).find(e => e.role === 'Reviewer');
     assert.equal(reviewer.primary.adapterId, 'claude');
     assert.equal(reviewer.assignmentState, undefined);
+    assert.equal(reviewer.independence, undefined, 'another provider is the preferred level and carries no alternative label');
+  });
+  test(`${name}: a floor-qualified model of another provider is chosen over a same-provider sibling`, () => {
+    const reviewer = build([row('codex', 80, .1), row('codex', 78, .1), row('claude', 66, 2)]).find(e => e.role === 'Reviewer');
+    assert.equal(reviewer.primary.adapterId, 'claude');
+    assert.equal(reviewer.independence, undefined);
+  });
+  test(`${name}: an explicit security-critical requirement (assessment level 5) keeps the cross-provider hard gate`, () => {
+    const reviewer = withDemand([row('codex', 80, .1), row('codex', 75, .2), row('claude', 40, 2)], securityCritical).find(e => e.role === 'Reviewer');
+    assert.equal(reviewer.primary, null);
+    assert.equal(reviewer.assignmentState, 'blocked');
+    assert.equal(reviewer.failureCode, 'reviewer_independence');
+  });
+  test(`${name}: a security assessment below the critical level does not keep the hard gate`, () => {
+    const demand = assessed({ actionsAndSecurity: { level: 4 }, domainComplexity: { level: 5 } });
+    const reviewer = withDemand([row('codex', 80, .1), row('codex', 75, .2), row('claude', 40, 2)], demand).find(e => e.role === 'Reviewer');
+    assert.equal(reviewer.primary.adapterId, 'codex');
+    assert.equal(reviewer.independence.level, 'alternative');
+  });
+  test(`${name}: a provider that is out of quota keeps the cross-provider wait instead of degrading`, () => {
+    const exhausted = { claude: { quotaRemainingPercent: 0, quotaWindows: [{ kind: 'week', remainingPercent: 0 }] }, codex: { quotaRemainingPercent: 90 } };
+    const reviewer = builderWith[name]([row('codex', 80, .1), row('codex', 75, .2), row('claude', 70, 2)], { providerCapacity: exhausted }).find(e => e.role === 'Reviewer');
+    assert.equal(reviewer.primary, null, 'a qualifying provider that returns is waited for; no same-provider review is simulated');
   });
 }
 

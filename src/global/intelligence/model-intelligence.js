@@ -1351,12 +1351,17 @@ function demandingClassCandidates(pool, eligibleModels, role, floor) {
     || !qualified.some(peer => peer.model.intelligenceIndex > entry.model.intelligenceIndex));
 }
 
-/** A floor-qualified cross-provider alternative may bypass near-equivalence,
- * never provider independence. There is no same-provider degradation step. */
+/** An explicit security-critical requirement: the verified project assessment rates a Security Reviewer category (actions and security, money, personal data) at the critical level 5. */
+const SECURITY_CRITICAL_CATEGORIES = Object.freeze(["actionsAndSecurity", "money", "personalData"]);
+function securityCriticalRequired(projectDemand) {
+  const levels = projectDemand?.assessment?.levels;
+  return SECURITY_CRITICAL_CATEGORIES.some(name => Number.isInteger(levels?.[name]) && levels[name] >= 5);
+}
+
+/** A floor-qualified cross-provider alternative may bypass near-equivalence, never provider independence (step a of the ladder). */
 function independenceLadder(role, viable, floor, builderAdapters) {
   const score = roleFitScore;
-  // No other provider present at all is an availability block, not a quality
-  // shortfall: independence stays a hard gate there.
+  // No other provider present at all is an availability block, not a quality shortfall: step a has nothing to offer there.
   if (!viable.some(entry => !builderAdapters.has(entry.model.adapterId))) return null;
   const qualified = viable.filter(entry => score(entry) != null && score(entry) >= floor);
   const byScore = (a, b) => score(b) - score(a);
@@ -1365,6 +1370,22 @@ function independenceLadder(role, viable, floor, builderAdapters) {
     return { entry: other, step: "a", reason: `${role} needs a different provider than every Builder; none was near-equivalent, so the best qualified model from another provider was used (step a: ${other.model.adapterId}, at or above the quality floor ${floor}).` };
   }
   return null;
+}
+
+/**
+ * Step b of the ladder (owner decision 2026-12-07), reached only after every cross-provider route failed: a DIFFERENT model of the
+ * Builder's provider, at or above the same role floor and with a free model slot. The Builder's own model is never a candidate, so no
+ * agent reviews its own work. The seat is labelled `alternative` independence (same provider, different model), never provider-level
+ * independence. Qualified siblings that are all at the model cap report the cap, not independence. No sibling: null (the mandatory review stays pending).
+ * @returns {{entry: object, level: "alternative", reason: string}|{entry: null, capped: true}|null}
+ */
+function sameProviderIndependence(role, viable, floor, builderAdapters, { builderModelKeys, usage, cap }) {
+  const score = roleFitScore;
+  const siblings = viable.filter(entry => score(entry) != null && score(entry) >= floor && builderAdapters.has(entry.model.adapterId)
+    && !builderModelKeys.has(modelKey(entry.model)));
+  const sibling = siblings.filter(entry => (usage.get(capKey(entry.model)) ?? 0) < cap).sort((a, b) => score(b) - score(a))[0];
+  if (!sibling) return siblings.length ? { entry: null, capped: true } : null;
+  return { entry: sibling, level: "alternative", reason: `${role} has no qualifying model from another provider, so a different model of the Builder's provider was used (step b: ${sibling.model.adapterId}/${sibling.model.modelId}, never the Builder's own model, at or above the quality floor ${floor}). Independence level: alternative (same provider, different model); not provider-level independence.` };
 }
 
 // Reserve enough model slots for remaining flexible roles. Sole-qualified roles
@@ -2013,7 +2034,9 @@ function builderFeasibilityApplicable(rolePools, catalog, teamProviders) {
  * pools cannot be copied, the baseline Builder choice stands. The real build then runs once, on the caller's pools, with the decided setting.
  */
 function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCapRequested = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null, costOnlyExplanation = false, compositionBudget = COMPOSITION_SEARCH_NODE_BUDGET, builderFeasibility = true) {
-  const run = (pools, feasibility, singleReservation = false) => assignCoordinatedTeamOnce(pools, makeSorter, mode, providerCapacity, projectDemand, volumes, strictModelCapRequested, phaseBudgeted, catalog, teamProviders, standard, costOnlyExplanation, compositionBudget, feasibility, singleReservation);
+  // `sameProvider` enables step b of the independence ladder (a different model of the Builder's provider). The variant comparison below always
+  // runs without it, so cross-provider independence stays first; only the build that is returned may use it.
+  const run = (pools, feasibility, singleReservation = false, sameProvider = false) => assignCoordinatedTeamOnce(pools, makeSorter, mode, providerCapacity, projectDemand, volumes, strictModelCapRequested, phaseBudgeted, catalog, teamProviders, standard, costOnlyExplanation, compositionBudget, feasibility, singleReservation, sameProvider);
   const seatedRoles = outcome => new Set(Object.keys(outcome.results).filter(role => outcome.results[role]?.entry));
   const keepsSeats = (before, after) => [...before].every(role => after.has(role));
   const builders = rolePools.filter(entry => isBuilder(entry.role));
@@ -2022,9 +2045,9 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
     && rolePools.some(entry => isIndependentReview(entry.role))
     && (builder.fullRanked ?? builder.ranked ?? builder.pool).some(underReservePressure);
   const tryFeasibility = builderFeasibility && !costOnlyExplanation && builderFeasibilityApplicable(rolePools, catalog, teamProviders);
-  if (!tryReservation && !tryFeasibility) return run(rolePools, false);
+  if (!tryReservation && !tryFeasibility) return run(rolePools, false, false, true);
   let copies;
-  try { copies = structuredClone(rolePools); } catch { return run(rolePools, false); }
+  try { copies = structuredClone(rolePools); } catch { return run(rolePools, false, false, true); }
   const baseline = run(copies, false);
   let selected = baseline;
   let feasibility = false;
@@ -2044,13 +2067,13 @@ function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, pr
     // The provider topology alone does not account for the model cap or review ladder.
     // Keep a reservation only if it preserves all existing seats and either fills another or keeps the existing Builder provider.
     if (keepsSeats(before, after) && (after.size > before.size || reservedBuilder === previousBuilder)) {
-      return run(rolePools, feasibility, true);
+      return run(rolePools, feasibility, true, true);
     }
   }
-  return run(rolePools, feasibility);
+  return run(rolePools, feasibility, false, true);
 }
 
-function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCapRequested = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null, costOnlyExplanation = false, compositionBudget = COMPOSITION_SEARCH_NODE_BUDGET, builderFeasibility = true, singleReservation = false) {
+function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCapRequested = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null, costOnlyExplanation = false, compositionBudget = COMPOSITION_SEARCH_NODE_BUDGET, builderFeasibility = true, singleReservation = false, sameProvider = false) {
   // L126: the model cap is a hard 2 on every path. strictModelCap false used to select a looser, overflowing rule; that rule
   // is removed, so the option no longer changes the cap and both values take the strict path.
   const strictModelCap = true;
@@ -2143,13 +2166,14 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
   const providerTechnicalUsage = new Map();
   const results = {};
   const builderAdapters = new Set();
+  const builderModelKeys = new Set();
   const recordSeat = (role, model, volume) => {
     const provider = model.adapterId;
     providerRoleUsage.set(provider, (providerRoleUsage.get(provider) ?? 0) + volume);
     const key = capKey(model);
     modelUsage.set(key, (modelUsage.get(key) ?? 0) + 1);
     providerTechnicalUsage.set(provider, (providerTechnicalUsage.get(provider) ?? 0) + 1);
-    if (independenceRequired && isBuilder(role)) builderAdapters.add(provider);
+    if (independenceRequired && isBuilder(role)) { builderAdapters.add(provider); builderModelKeys.add(modelKey(model)); }
   };
   // Quota shares constrain phase availability before model concentration. One
   // indivisible role may cross a fractional share; subsequent roles use another
@@ -2422,6 +2446,16 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
     if (result?.reasonKind === "reviewer_independence" && cheapest.length) {
       result = { entry: makeSorter(role, modelUsage, providerTechnicalUsage)(cheapest)[0], reasonKind: "only-adequate-concentration" };
     }
+    // Owner decision 2026-12-07, step b of the ladder, in-loop only when no other provider has any eligible model at all and none
+    // is merely out of quota (a single-provider world): nothing the later feasibility and repair passes do can seat it across
+    // providers, and a review seat must not lose its model slot to the light roles that follow. Otherwise seatSameProviderReviewers runs last.
+    if (sameProvider && independenceUnmet && !ladder && result?.reasonKind === "reviewer_independence" && !securityCriticalRequired(projectDemand)
+      && ![...exhaustedAdapters].some(adapter => !builderAdapters.has(adapter))
+      && !eligibleModels.some(model => !builderAdapters.has(model.adapterId))) {
+      const sibling = sameProviderIndependence(role, nonExhaustedWhenAvailable(rolePool.reviewerRanked ?? rolePool.fullRanked ?? rolePool.ranked ?? rolePool.pool), rolePool.floor, builderAdapters,
+        { builderModelKeys, usage: modelUsage, cap: HARD_MODEL_ROLE_CAP });
+      if (sibling?.entry) result = { entry: sibling.entry, reasonKind: "independent_provider", independenceReason: sibling.reason, independenceLevel: sibling.level };
+    }
     if (strictModelCap && result?.entry) {
       const qualified = qualifiedByRole.get(role);
       let candidates = isBuilder(role) && (builderProvider || builderAdapters.size)
@@ -2672,7 +2706,44 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
   } while (exchanged);
   const composition = repairEvidenceGaps();
   traceFinalProviderExcess();
+  if (sameProvider && !securityCriticalRequired(projectDemand)) seatSameProviderReviewers();
   return { results, modelUsage, providerTechnicalUsage, standardDiagnosis, composition, substitutions: substitutionAlternatives() };
+
+  /**
+   * Step b of the independence ladder (owner decision 2026-12-07), applied last: after the cross-provider assignment, the Builder/Reviewer
+   * feasibility clause and the repair passes had every chance to seat a review role on another provider. A review seat that is still empty
+   * for independence takes a different model of the Builder's provider (never the Builder's own), above its role floor and under the hard
+   * model cap, labelled `alternative` independence. Nothing else in the team moves.
+   */
+  function seatSameProviderReviewers() {
+    const builders = order.filter(isBuilder).map(role => results[role]?.entry?.model).filter(Boolean);
+    if (!builders.length) return;
+    const builderProviders = new Set(builders.map(model => model.adapterId));
+    const builderModelKeys = new Set(builders.map(model => modelKey(model)));
+    // A provider out of quota for now is a wait for that provider (it returns), not an absent one: independence across providers stays first.
+    if ([...exhaustedAdapters].some(adapter => !builderProviders.has(adapter))) return;
+    for (const role of order.filter(isIndependentReview)) {
+      const held = results[role];
+      if (!held || held.entry || held.reasonKind !== "reviewer_independence") continue;
+      const rolePool = rolePools.find(entry => entry.role === role);
+      const candidates = rolePool.reviewerRanked ?? rolePool.fullRanked ?? rolePool.ranked ?? rolePool.pool;
+      // Another provider that qualifies but is out of quota for now keeps the wait: independence across providers comes first, and the
+      // quota rules (not this step) decide when it is reachable again. Only a provider with no qualifying model at all frees the step.
+      if (candidates.some(entry => !builderProviders.has(entry.model.adapterId) && roleFitScore(entry) != null && roleFitScore(entry) >= rolePool.floor)) continue;
+      const viable = nonExhaustedWhenAvailable(candidates);
+      const usage = new Map();
+      for (const peer of order) if (results[peer]?.entry) usage.set(capKey(results[peer].entry.model), (usage.get(capKey(results[peer].entry.model)) ?? 0) + 1);
+      const sibling = sameProviderIndependence(role, viable, rolePool.floor, builderProviders, { builderModelKeys, usage, cap: HARD_MODEL_ROLE_CAP });
+      if (sibling?.entry) {
+        Object.assign(held, { entry: sibling.entry, reasonKind: "independent_provider", independenceReason: sibling.reason, independenceLevel: sibling.level });
+        recordSeat(role, sibling.entry.model, roleWorkVolume(role, volumes));
+      } else if (sibling?.capped) {
+        Object.assign(held, { reasonKind: "model_cap", capLimit: HARD_MODEL_ROLE_CAP,
+          capRestriction: `Strict model cap (${HARD_MODEL_ROLE_CAP}): every different model of the Builder's provider that qualifies for this review role already holds ${HARD_MODEL_ROLE_CAP} roles.`, capDiscarded: [],
+          strictCapReason: `Strict model cap (${HARD_MODEL_ROLE_CAP}): every qualified different model of the Builder's provider already holds ${HARD_MODEL_ROLE_CAP} roles; the Builder's own model is never a reviewer. The team is incomplete for this seat.` });
+      }
+    }
+  }
 
   /**
    * T12 (Official Team Readiness, slice 13 minimum): for each seated role, every candidate of its ranking substituted, alone, into the
@@ -3474,8 +3545,9 @@ function bestEfficientModelPerRoleGlobalImpl(models, eligibility, registry, opti
  *     (`reviewer_independence`, with the Builder providers).
  * A role the model cap left empty reports `model_cap`; anything else reports `no_qualified_candidate` with the selector's reason.
  */
-function unseatedRoleCauses({ entries, roles, models, eligibility, generationPolicy, compatibilityCatalog, registry, roleCapabilities, roleRankings }) {
+function unseatedRoleCauses({ entries, roles, models, eligibility, generationPolicy, compatibilityCatalog, registry, roleCapabilities, roleRankings, sameProviderReview = false }) {
   const seated = entry => entry?.primary?.available === true;
+  const builderModels = new Set(entries.filter(entry => isBuilder(entry.role) && seated(entry)).map(entry => modelKey(entry.primary)));
   const builderProviders = [...new Set(entries.filter(entry => isBuilder(entry.role) && seated(entry)).map(entry => entry.primary.adapterId))].sort();
   const causes = {};
   for (const role of roles) {
@@ -3509,12 +3581,18 @@ function unseatedRoleCauses({ entries, roles, models, eligibility, generationPol
           : `No candidate has usable evidence for ${role}: no available candidate forms a comparable evaluation of ${required.join(", ")}${unmeasured.length ? `; unmeasured: ${unmeasured.join(", ")}` : ""}.` };
       continue;
     }
-    if (entry?.failureCode === "reviewer_independence" || (isIndependentReview(role) && builderProviders.length && ranked.every(item => builderProviders.includes(item.model.adapterId)))) {
+    // A different model of the Builder's provider is an eligible reviewer (alternative independence): when one exists and the seat is
+    // still empty, independence is not the cause; the model cap is.
+    const siblingExists = sameProviderReview && isIndependentReview(role)
+      && ranked.some(item => builderProviders.includes(item.model.adapterId) && !builderModels.has(modelKey(item.model)));
+    if (!(siblingExists && entry?.failureCode === "model_cap")
+      && (entry?.failureCode === "reviewer_independence" || (isIndependentReview(role) && builderProviders.length && ranked.every(item => builderProviders.includes(item.model.adapterId))))) {
       const others = ranked.filter(item => !builderProviders.includes(item.model.adapterId));
       causes[role] = { code: "reviewer_independence", builderProviders,
         otherProviderCandidates: others.map(item => modelKey(item.model)),
         reason: `No provider other than the Builder's (${builderProviders.join(", ") || "none seated"}) has a qualifying candidate for ${role}: `
-          + (others.length ? `${others.map(item => modelKey(item.model)).join(", ")} miss the role floor.` : "no evidence candidate is on another provider.") };
+          + (others.length ? `${others.map(item => modelKey(item.model)).join(", ")} miss the role floor.` : "no evidence candidate is on another provider.")
+          + (sameProviderReview ? ` No different model of the Builder's provider clears the role floor either: acceptance of the mandatory review stays pending.` : "") };
       continue;
     }
     if (entry?.failureCode === "model_cap") { causes[role] = { code: "model_cap", reason: entry.reason ?? `Every qualified candidate for ${role} already holds the roles its model cap allows.` }; continue; }
@@ -3787,12 +3865,13 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
       role, primary: toTeamModel(chosen.model, true, effectiveRegistry),
       fallback: fallbackEntry ? toTeamModel(fallbackEntry.model, true, effectiveRegistry) : null,
       reason, selection: result.selection, coverage: evaluation?.coverage ?? null, confidence: evaluation?.confidence ?? null,
+      ...(result.independenceLevel ? { independence: { level: result.independenceLevel, basis: "same_provider_different_model" } } : {}),
       ...(result.evidenceGap ? { evidenceGap: result.evidenceGap } : {}),
       decisionEvidence: buildDecisionEvidence({ evaluation, requiredCapabilities, decisionType, ownedEvidence })
     }, role));
   }
   const unseatedCauses = unseatedRoleCauses({ entries, roles: roleDefinitions.map(definition => definition.role), models, eligibility, generationPolicy, compatibilityCatalog,
-    registry: effectiveRegistry, roleCapabilities: evaluated.evidenceCapabilities, roleRankings });
+    registry: effectiveRegistry, roleCapabilities: evaluated.evidenceCapabilities, roleRankings, sameProviderReview: !securityCriticalRequired(projectDemand) });
   return withStandardDiagnosis(withGenerationEvidence(withProjectReason(withPolicyReasons(withUnseatedCauses(entries, unseatedCauses), volumes), projectDemand), options[COST_ONLY_EXPLANATION] ? null : generationPolicy), standardDiagnosis, composition, generationPolicy?.exclusions?.records ?? null, unseatedCauses);
 }
 
@@ -4637,12 +4716,13 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
       fallback: fallbackEntry ? toTeamModel(fallbackEntry.model, true, effectiveRegistry) : null,
       reason,
       selection: result.selection,
+      ...(result.independenceLevel ? { independence: { level: result.independenceLevel, basis: "same_provider_different_model" } } : {}),
       ...(result.evidenceGap ? { evidenceGap: result.evidenceGap } : {}),
       decisionEvidence: buildDecisionEvidence({ evaluation: evalFor(chosen.model), requiredCapabilities, decisionType, retention, requiredFloor, riskLevel, savings, ownedEvidence })
     });
   }
   const unseatedCauses = unseatedRoleCauses({ entries, roles: roleDefinitions.map(definition => definition.role), models, eligibility, generationPolicy, compatibilityCatalog,
-    registry: effectiveRegistry, roleCapabilities: evaluated.evidenceCapabilities, roleRankings });
+    registry: effectiveRegistry, roleCapabilities: evaluated.evidenceCapabilities, roleRankings, sameProviderReview: !securityCriticalRequired(projectDemand) });
   const team = withGenerationEvidence(withProjectReason(withPolicyReasons(withUnseatedCauses(entries, unseatedCauses), volumes), projectDemand), options[COST_ONLY_EXPLANATION] ? null : generationPolicy);
   return withStandardDiagnosis(options.phaseProviders ? team.map(entry => ({ ...entry,
     qualifiedAlternatives: (qualifiedLadders.get(entry.role) ?? []).map(candidate => toTeamModel(candidate.model, true, effectiveRegistry))
