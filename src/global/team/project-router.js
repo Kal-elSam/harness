@@ -23,7 +23,7 @@ import { resolveActiveHost, hostRouteInputs, hostAllowsProvider, hostTransport, 
 // selection helpers: qualify against the full evidence pool, then choose
 // the cheapest executable, entitled alternative outside pressured providers.
 
-import { hasKnownHealthyQuota } from "../intelligence/model-cost.js";
+import { hasKnownHealthyQuota, withQuotaCosts } from "../intelligence/model-cost.js";
 import { nearEquivalenceBandFor } from "../intelligence/role-demand.js";
 import { buildAiTeam, cheapestQualifiedAlternative, roleGenerationExclusions, roleQualificationReasons } from "../intelligence/model-intelligence.js";
 
@@ -215,19 +215,51 @@ export function accessExclusionReason(model, eligibility, modelEntitlement = {})
 const modelKey = model => `${model.adapterId}/${model.modelId}`;
 
 /**
+ * D1 (2026-12-07): the comparable, quota-adjusted profile of each model: capability (`utility`, the pool's capability
+ * ranking value) and quota-adjusted cost (withQuotaCosts, the selector's cost weight). Prices missing on a pool member
+ * come from the price catalog. Returns a Map keyed by modelKey.
+ */
+function efficiencyProfiles(models, providerCapacity, priceCatalog = null) {
+  const priced = new Map((Array.isArray(priceCatalog) ? priceCatalog : []).filter(row => row?.adapterId && row?.modelId).map(row => [modelKey(row), row]));
+  const resolvePrice = (model, key) => model[key] ?? priced.get(modelKey(model))?.[key];
+  const entries = withQuotaCosts(models.map(model => ({ model })), providerCapacity ?? {}, resolvePrice);
+  return new Map(entries.map(entry => [modelKey(entry.model), {
+    capability: Number.isFinite(entry.model.utility) ? entry.model.utility : null,
+    cost: entry.quotaCostWeight, quotaPolicy: entry.quotaPolicy
+  }]));
+}
+
+/**
+ * D1: `member` is a near-equivalent of `reference` when it is neither materially weaker nor materially costlier: its
+ * capability trails by at most the role's near-equivalence band and its quota-adjusted cost exceeds by at most the band
+ * (both relative to the reference). An unknown cost is comparable only with another unknown cost.
+ */
+function nearEquivalentProfile(member, reference, band) {
+  if (!member || !reference) return false;
+  // An unknown capability (a model outside the ranked pool) is not evidence of a gap.
+  if (member.capability != null && reference.capability != null
+    && reference.capability - member.capability > Math.abs(reference.capability) * band) return false;
+  if (!Number.isFinite(reference.cost)) return !Number.isFinite(member.cost);
+  return Number.isFinite(member.cost) && member.cost - reference.cost <= Math.abs(reference.cost) * band;
+}
+
+/**
  * Per-task distribution over the qualified pool. Returns null (today's
  * behavior, no trace) when no pool was supplied or a single safe pool member
  * needs no distribution. Pressure uses the same live test as quota rerouting;
  * when no safe candidate remains, leave the existing reroute path in control.
  */
-function distributeAcrossPool({ role, pool, ledger, capacity, providerCapacity, now, eligibility, modelEntitlement, preferred = null, priceCatalog = null, keepKey = null }) {
+function distributeAcrossPool({ role, pool, ledger, capacity, providerCapacity, now, eligibility, modelEntitlement, preferred = null, priceCatalog = null, keepKey = null, requalified = null }) {
   if (pool == null) return null;
   if (!Array.isArray(pool)) return { applied: false, reason: "Distribution skipped: pool unavailable." };
   if (ledger != null && !Array.isArray(ledger)) return { applied: false, reason: "Distribution skipped: run ledger unavailable." };
   const seen = new Set();
+  const unqualified = [];
   const candidates = pool.filter(m => {
     if (!m || typeof m !== "object" || !m.adapterId || !m.modelId || seen.has(modelKey(m))) return false;
     if (!routableAlternative(m, eligibility, modelEntitlement)) return false;
+    // H1 (2026-12-07): a cached pool member is requalified against the role's current floor before it may rotate in.
+    if (requalified && !requalified(m)) { unqualified.push(modelKey(m)); return false; }
     seen.add(modelKey(m));
     return true;
   });
@@ -250,17 +282,19 @@ function distributeAcrossPool({ role, pool, ledger, capacity, providerCapacity, 
   const safeCandidates = bandPool.filter(m => !underQuotaPressure(providerCapacity?.[m.adapterId]));
   const pressureNotice = excludedForPressure.length
     ? ` Excluded ${excludedForPressure.join(", ")} for quota pressure.` : "";
+  const qualifyNotice = unqualified.length ? ` Excluded ${unqualified.join(", ")}: below the role's current quality floor.` : "";
   if (!safeCandidates.length && excludedForPressure.length) return {
     applied: false, excludedForPressure,
-    reason: `Distribution skipped: no pressure-safe candidate; quota re-route applies.${bandNotice}${pressureNotice}`
+    reason: `Distribution skipped: no pressure-safe candidate; quota re-route applies.${bandNotice}${pressureNotice}${qualifyNotice}`
   };
-  if (candidates.length < 2) return null;
+  if (candidates.length < 2) return unqualified.length ? { applied: false, excludedBelowFloor: unqualified, reason: `Distribution skipped: no qualified peer.${qualifyNotice}` } : null;
   const result = selectDistributedModel({ role, candidates: safeCandidates, capacity, ledger: ledger ?? [], now, preferred, policy: "capacity" });
   if (!result.pick) return { applied: false, reason: result.explanation };
   return {
     applied: true, poolSize: safeCandidates.length, chosen: modelKey(result.pick), pick: result.pick,
     targets: result.targets, actuals: result.actuals, deficits: result.deficits,
-    excludedForPressure, reason: result.explanation + bandNotice + pressureNotice
+    excludedForPressure, ...(unqualified.length ? { excludedBelowFloor: unqualified } : {}),
+    reason: result.explanation + bandNotice + pressureNotice + qualifyNotice
   };
 }
 
@@ -1385,9 +1419,18 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // approved model for this task. Every existing gate below still runs.
   let distributed = !!phaseModel || pinned;
   try {
-    // D1 (2026-12-07): distribution also runs when every candidate's quota is unknown; unknown counts as not pressured
-    // (underQuotaPressure) and the distribution reports the unknown capacity itself.
-    const dist = (phaseModel || pinned) ? null : distributeAcrossPool({ role, pool, ledger, capacity: distributionCapacity ?? providerCapacity, providerCapacity, now, eligibility, modelEntitlement, preferred: model, priceCatalog: catalog, keepKey: entry.assignmentSource === "override" ? modelKey(approvedModel) : null });
+    // B1 (2026-12-07, owner precision: remove arbitrary C4 rotation): with every quota unknown there is no capacity signal, so
+    // distribution is skipped as before and the approved seat stays. H1: every rotation candidate the scorer can judge (listed in
+    // the evaluated models) is requalified against the role's current floor; a member the scorer has no row for keeps the caller's qualification.
+    const allQuotaUnknown = [model, ...(pool ?? [])].every(candidate => {
+      const value = providerCapacity[candidate.adapterId];
+      return !Number.isFinite(value?.quotaRemainingPercent) && !value?.quotaWindows?.some(window => Number.isFinite(window.remainingPercent));
+    });
+    const scorerListed = new Set(qualificationModels.map(modelKey));
+    const rotationQualified = candidate => modelKey(candidate) === modelKey(model) || !scorerListed.has(modelKey(candidate))
+      || trace.routerQualified.has(modelKey(candidate));
+    const dist = (phaseModel || pinned || allQuotaUnknown) ? null : distributeAcrossPool({ role, pool, ledger, capacity: distributionCapacity ?? providerCapacity, providerCapacity, now, eligibility, modelEntitlement, preferred: model, priceCatalog: catalog, keepKey: entry.assignmentSource === "override" ? modelKey(approvedModel) : null,
+      requalified: rotationQualified });
     if (dist?.applied) {
       const { pick, ...explanation } = dist;
       trace.distribution = explanation;
@@ -1412,15 +1455,18 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       const valid = !!held && bandAllowed(held) && (!independent || independentAllowed(held)) && !rejection(held) && isAutomatic(held)
         && !!routableAlternative(held, eligibility, modelEntitlement) && !underQuotaPressure(providerCapacity?.[held.adapterId]) && !exhausted(held)
         && (!admissionApplied || (Array.isArray(pool) && pool.some(candidate => modelKey(candidate) === modelKey(held))));
-      // D1 (2026-12-07): hysteresis never keeps a demonstrably inefficient assignment. The held model yields when its utility
-      // trails the re-evaluated pick by more than the role's near-equivalence band (relative to the pick's utility).
-      const heldUtility = held?.utility, pickUtility = model?.utility;
+      // D1 (2026-12-07): hysteresis never keeps a demonstrably inefficient assignment. The held model yields unless it is a
+      // near-equivalent of the re-evaluated pick on the comparable quota-adjusted profile (capability and quota-adjusted
+      // cost, each within the role's near-equivalence band): the same test rotation applies (M1).
       const nearBand = nearEquivalenceBandFor(role);
-      const inefficient = Number.isFinite(heldUtility) && Number.isFinite(pickUtility) && pickUtility > 0
-        && (pickUtility - heldUtility) / pickUtility > nearBand;
+      const profiles = held ? efficiencyProfiles([held, model], providerCapacity, catalog) : new Map();
+      const heldProfile = held ? profiles.get(modelKey(held)) : null, pickProfile = profiles.get(modelKey(model));
+      const heldUtility = heldProfile?.capability, pickUtility = pickProfile?.capability;
+      const inefficient = !!heldProfile && !!pickProfile && !nearEquivalentProfile(heldProfile, pickProfile, nearBand);
       if (valid && band && band === tiers.get(modelKey(model)) && inefficient) {
         trace.hysteresis = { yielded: { reason: 'utility_beyond_near_equivalence_band', held: { provider: held.adapterId, modelId: held.modelId }, heldUtility,
-          reevaluated: { provider: model.adapterId, modelId: model.modelId }, reevaluatedUtility: pickUtility, band: nearBand } };
+          heldCost: heldProfile.cost, reevaluated: { provider: model.adapterId, modelId: model.modelId }, reevaluatedUtility: pickUtility,
+          reevaluatedCost: pickProfile.cost, band: nearBand } };
       } else if (valid && band && band === tiers.get(modelKey(model))) {
         trace.hysteresis = { reevaluated: model, band, at: new Date(current.at).toISOString() };
         model = held;

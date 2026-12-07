@@ -170,18 +170,30 @@ test('hard cap (a): one qualified model for many roles never exceeds the cap; th
   }
 });
 
+// D1 (2026-12-07): the efficient Builder takes the cheap Claude model, so the reviews need the only Codex model. gpt-6-astra is the one
+// independent model; the greedy order also gives it the Technical Lead, three roles, and the repair moves that earlier seat.
+const repairRows = [['codex', 'gpt-6-astra', 90, 10], ['claude', 'claude-sonnet-5-5', 75, .5], ['claude', 'claude-opus-5-5', 85, 5]]
+  .map(([adapterId, modelId, score, price]) => ({ adapterId, modelId, displayName: modelId, intelligenceIndex: score, codingIndex: score,
+    priceInputPerMTok: price, priceOutputPerMTok: price, accessMode: 'automatic' }));
+
 test('hard cap (b): a valid alternative composition keeps the cap and the team complete', async () => {
-  const { store } = await analyze({ catalog: pinnedCatalog() });
+  for (const modelRows of [models, repairRows]) {
+    const { store } = await analyze({ catalog: pinnedCatalog(), modelRows });
+    const team = structuredClone(store.strategy).projectTeam;
+    assert.ok(team.every(entry => entry.model), 'no incomplete seat when a valid composition exists');
+    assert.ok(Math.max(...Object.values(loadsOf(team))) <= 2, JSON.stringify(loadsOf(team)));
+  }
+  // The greedy order left the only independent model with three roles; an earlier seat moved to a qualified model.
+  const { store } = await analyze({ catalog: pinnedCatalog(), modelRows: repairRows });
   const team = structuredClone(store.strategy).projectTeam;
-  assert.ok(team.every(entry => entry.model), 'no incomplete seat when a valid composition exists');
-  assert.ok(Math.max(...Object.values(loadsOf(team))) <= 2, JSON.stringify(loadsOf(team)));
-  // D1 re-pin (2026-12-07): the efficient Builder (claude-sonnet-5-5, old: gpt-6-sol) leaves the independent models enough room, so the
-  // greedy composition is already valid and no repair is needed (old: an earlier light seat moved through a "Strict model cap repair").
-  assert.ok(!team.some(entry => /overflow/i.test(entry.reason ?? '')), 'no seat exceeds the cap');
+  const moved = team.find(entry => /Strict model cap repair: moved from gpt-6-astra/.test(entry.reason ?? ''));
+  assert.ok(moved, 'the moved seat explains the reassignment');
+  assert.notEqual(moved.model.modelId, 'gpt-6-astra');
+  assert.equal(loadsOf(team)['gpt-6-astra'], 2);
 });
 
 test('hard cap (c): provider independence still holds in the repaired composition', async () => {
-  const { store } = await analyze({ catalog: pinnedCatalog() });
+  const { store } = await analyze({ catalog: pinnedCatalog(), modelRows: repairRows });
   const team = structuredClone(store.strategy).projectTeam;
   const builderProvider = team.find(entry => entry.role === 'Builder').model.adapterId;
   for (const role of ['Reviewer', 'Security Reviewer']) {

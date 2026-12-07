@@ -27,6 +27,8 @@ import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 import { classifyEffortVariant } from '../intelligence/benchmark-effort-variant.js';
 import { ASSESSMENT_FLOOR_RAISE, ASSESSMENT_RAISED_ROLES, MAX_ASSESSMENT_FLOOR, roleContextMinimum, roleDemandFloor, roleTier } from '../intelligence/role-demand.js';
 import { buildProviderCapacity } from '../intelligence/subscription-pressure-source.js';
+import { readQuotaViews } from './routing-input-cache.js';
+import { trustedCapacity } from './quota-view.js';
 import { buildRoleTelemetry, kairoRunToTelemetryRecord } from '../intelligence/role-telemetry.js';
 import { createPersistentRoleAptitudeEvidenceStore } from '../intelligence/role-aptitude-evidence.js';
 import { listRunRecords } from '../runtime/run-store.js';
@@ -684,7 +686,7 @@ function seatAlternatives({ role, held, evidencePolicy, capabilities, configurat
  * D2 (2026-12-07): HIGH, MEDIUM and LOW are levels of complexity, demand and depth of the work, never consumption levels or model
  * power classes. Each is mapped onto the selector's existing vocabulary, so the same selector computes the three teams:
  *   high   - the assessment demand level "high" (ASSESSMENT_FLOOR_RAISE.high on the assessment-raised roles, never "critical",
- *            which would force capability weight 1) and risk "high" for the effort policy (chooseEffort);
+ *            which would force capability weight 1) and risk "high" for the effort policy (chooseEffort) on those raised roles only;
  *   medium - the base floors and the base effort: identical to the preset without a level;
  *   low    - the base floors (the quality floor is never lowered) and the effort one level below the base, never below `low`,
  *            and never lowered for an independent-review role (assumption, recorded with the change).
@@ -706,9 +708,12 @@ export function presetLevelDemand(level, roles) {
   return { floors, reasons, assessment: { source: 'preset-level', demandLevel: 'high' } };
 }
 
-/** The effort a level applies on top of the effort policy's pick: HIGH raises it through risk, LOW steps one level down (never below low). */
-function levelEffort(level, { role, tier, provider, supportedEfforts, quotaRemainingPercent }) {
-  const picked = chooseEffort({ role, tier, provider, supportedEfforts, quotaRemainingPercent, ...(level === 'high' ? { risk: 'high' } : {}) });
+/**
+ * The effort a level applies on top of the effort policy's pick: HIGH raises it through risk only on a role whose floor the level
+ * raised (F1, 2026-12-07: every other role keeps the minimum sufficient effort), LOW steps one level down (never below low).
+ */
+function levelEffort(level, { role, tier, provider, supportedEfforts, quotaRemainingPercent, raised = false }) {
+  const picked = chooseEffort({ role, tier, provider, supportedEfforts, quotaRemainingPercent, ...(level === 'high' && raised ? { risk: 'high' } : {}) });
   if (!picked || level !== 'low' || currentRegistry()[role]?.independentReview === true) return picked;
   const { levels } = allowedEfforts({ provider, supportedEfforts });
   const index = levels.indexOf(picked.effort);
@@ -724,7 +729,8 @@ function levelEffort(level, { role, tier, provider, supportedEfforts, quotaRemai
  */
 export function composeDefaultPreset({ preflight, aaModels = [], capability = null, openRouter = null, officialSnapshots, independentSnapshots,
   userAgents = new Set(), installedAgents = new Map(), cwd = null, standardTeam = shippedStandardTeam(), publishedLifecycle = null, publishedModels = null, lmarenaRows = [],
-  lmarenaFetchedAt = null, activeHost = null, level = DEFAULT_PRESET_LEVEL, telemetryRecords = [], roleTelemetry = null, ownedEvidenceStore = null }) {
+  lmarenaFetchedAt = null, activeHost = null, level = DEFAULT_PRESET_LEVEL, telemetryRecords = [], roleTelemetry = null, ownedEvidenceStore = null,
+  routingCapacity = null }) {
   if (!PRESET_LEVELS.includes(level)) throw new Error(`Unknown preset level ${level}: use high, medium or low.`);
   const nowMs = Date.parse(preflight.observedAt);
   const providers = preflight.providers.filter((provider) => PREFLIGHT_PROVIDERS.includes(provider.providerId));
@@ -753,8 +759,12 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     reason: model.reason, probedAt: model.observedAt }])) };
   // D2: the full quota windows (5h, weekly, reset timing) ride on the capacity, paced by the shared pacing helper, so quotaPressure sees
   // every window and the time left to its reset, not only the lowest remaining percent. quotaRemainingPercent keeps that minimum.
+  // Owner precision (2026-12-07): one quota evidence for presets, pacing and routing. `routingCapacity` is the routing reader's
+  // capacity (readQuotaViews + trustedCapacity, the trusted observations routing integrates); buildDefaultPreset always supplies it.
+  // Without it (a direct pure call) the preflight rows are used as before.
   const freshQuota = quota.filter((row) => row.validity === VALIDITY.FRESH && !row.exhausted && row.windows.length);
-  const providerCapacity = buildProviderCapacity(
+  const providerCapacity = routingCapacity ? Object.fromEntries(Object.entries(routingCapacity)
+    .filter(([provider]) => PREFLIGHT_PROVIDERS.includes(provider))) : buildProviderCapacity(
     Object.fromEntries(freshQuota.map((row) => [row.providerId, Math.min(...row.windows.map((window) => window.remainingPercent))])),
     Object.fromEntries(freshQuota.map((row) => [row.providerId, { windows: row.windows.map((window) => ({ name: window.kind, remainingPercent: window.remainingPercent,
       resetsAtIso: window.resetsAtIso ?? null, ...(Number.isFinite(window.windowDurationMins) ? { windowDurationMins: window.windowDurationMins } : {}) })) }])), nowMs);
@@ -854,7 +864,8 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   const configurationOf = (role, provider, modelId) => withRoleCatalog(roleCatalog, () => {
     const listed = declared.index.get(`${provider}::${modelId}`)?.efforts ?? [];
     const supportedEfforts = listed.length ? listed : null;
-    const picked = levelEffort(level, { role, tier: currentRegistry()[role]?.tier, provider, supportedEfforts, quotaRemainingPercent: providerCapacity[provider]?.quotaRemainingPercent });
+    const picked = levelEffort(level, { role, tier: currentRegistry()[role]?.tier, provider, supportedEfforts, quotaRemainingPercent: providerCapacity[provider]?.quotaRemainingPercent,
+      raised: levelDemand?.floors?.[role] != null });
     const evidence = seatConfigurationEvidence({ adapterId: provider, modelId, effort: picked?.effort ?? null, capabilities: roleCapabilities[role],
       rows: registry.getEvidence(`${provider}:${modelId}`) ?? [] });
     const { configurationKey: key, effort, ...rest } = evidence;
@@ -956,8 +967,12 @@ export async function readPresetOwnedEvidence({ homeDir } = {}) {
  */
 export async function buildDefaultPreset({ service, homeDir, cwd, env = process.env, userHome, readModelIntelligence = readCapabilitySnapshot,
   readOpenRouter = readOpenRouterCacheOnly, readLmarena = readLmarenaCacheOnly, officialSnapshots, independentSnapshots, activeHost = null,
-  level = DEFAULT_PRESET_LEVEL, readRoleTelemetry = readPresetRoleTelemetry, readOwnedEvidence = readPresetOwnedEvidence } = {}) {
+  level = DEFAULT_PRESET_LEVEL, readRoleTelemetry = readPresetRoleTelemetry, readOwnedEvidence = readPresetOwnedEvidence, readUsageSamples = undefined } = {}) {
   const preflight = await service.preflight({});
+  // The routing quota reader (one usage-sample read per provider, trusted observations only), at the preflight's own time.
+  const quotaNow = Date.parse(preflight.observedAt);
+  const quotaViews = await readQuotaViews(homeDir, PREFLIGHT_PROVIDERS, quotaNow, readUsageSamples ? { readUsageSamples } : {});
+  const routingCapacity = trustedCapacity({}, quotaViews, { now: quotaNow });
   const snapshot = await readModelIntelligence({ homeDir, env });
   const openRouter = await readOpenRouter({ homeDir, env });
   const agentsDir = join(userHome ?? homedir(), '.claude', 'agents');
@@ -974,7 +989,7 @@ export async function buildDefaultPreset({ service, homeDir, cwd, env = process.
   const ownedEvidenceStore = await readOwnedEvidence({ homeDir });
   return composeDefaultPreset({
     preflight, aaModels: models, userAgents, installedAgents, cwd: await describeCwd(cwd), openRouter, officialSnapshots, independentSnapshots, publishedLifecycle,
-    publishedModels, lmarenaRows, lmarenaFetchedAt, activeHost, level, telemetryRecords, ownedEvidenceStore,
+    publishedModels, lmarenaRows, lmarenaFetchedAt, activeHost, level, telemetryRecords, ownedEvidenceStore, routingCapacity,
     capability: { source: 'model-intelligence snapshot (cache only)', fetchedAt: snapshot?.fetchedAt ?? null, models: models.length,
       openRouter: { source: 'openrouter benchmarks snapshot (cache only)', status: openRouter?.status ?? 'unknown', fetchedAt: openRouter?.fetchedAt ?? null, rows: openRouter?.rows?.length ?? 0 } }
   });

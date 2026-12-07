@@ -36,15 +36,13 @@ const outsidePolicy = { ...model('claude', 'claude-opus-1-6', 3), intelligenceIn
 const rule2 = over => base({ pool: [outsidePolicy], models: [approved, outsidePolicy], ...over });
 
 test('an admissible approved seat outside the pool is kept, assessed by admission, and described as the approved team', () => {
-  // D1 re-pin (2026-12-07, C4): per-task distribution (a separate, designed rotation among admitted peers) now engages even
-  // when every quota is unknown. Admission still assesses and admits the approved seat (no reapproval); the task's rotation
-  // pick is recorded as a distribution substitution and never described as the approved team.
+  // Unknown quota everywhere: per-task distribution (a separate, designed rotation among admitted peers) does not engage.
   const route = resolveProjectRoute(base({ providerCapacity: {} }));
   assert.equal(route.decision, 'ROUTED');
-  assert.equal(route.assignmentSource, 'distribution');
-  assert.equal(route.substitution.cause, 'distribution_rotation');
+  assert.equal(route.model.modelId, 'claude-sonnet-1-5');
+  assert.equal(route.assignmentSource, 'recommended');
   assert.ok(route.admission.candidates.some(row => row.modelId === 'claude-sonnet-1-5' && row.admitted), 'admission assessed the approved seat');
-  assert.match(route.why, /not part of the approved project team/);
+  assert.match(route.why, /per the approved project team/);
   assert.equal(route.reapprovalRequired, undefined);
 });
 

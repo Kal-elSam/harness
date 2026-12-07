@@ -210,8 +210,11 @@ test('D1 hysteresis: a held assignment whose utility trails the re-evaluated pic
   assert.equal(route.decision, 'ROUTED', route.why);
   assert.equal(route.model.modelId, w.seat.modelId);
   assert.notEqual(route.assignmentSource, 'hysteresis');
-  assert.deepEqual(route.hysteresis.yielded, { reason: 'utility_beyond_near_equivalence_band', held: { provider: 'claude', modelId: w.alt.modelId },
+  // M1: the comparison is the quota-adjusted profile (capability and quota-adjusted cost); these two cost the same, so capability decides.
+  const { heldCost, reevaluatedCost, ...yielded } = route.hysteresis.yielded;
+  assert.deepEqual(yielded, { reason: 'utility_beyond_near_equivalence_band', held: { provider: 'claude', modelId: w.alt.modelId },
     heldUtility: 0.5, reevaluated: { provider: 'codex', modelId: w.seat.modelId }, reevaluatedUtility: 1, band: 0.06 });
+  assert.ok(Number.isFinite(heldCost) && heldCost === reevaluatedCost, JSON.stringify(route.hysteresis.yielded));
   assert.match(route.why, /trails the re-evaluated .* beyond the Builder near-equivalence band/);
 });
 
@@ -223,19 +226,6 @@ test('D1 hysteresis: a held assignment whose utility is inside the role band is 
   assert.equal(route.model.modelId, w.alt.modelId);
   assert.equal(route.assignmentSource, 'hysteresis');
   assert.equal(route.hysteresis, undefined);
-});
-
-// D1: "Recomponer preventivamente los equipos": capacity distribution runs even when no provider reports a known quota; unknown
-// quota counts as not pressured (underQuotaPressure), and the distribution itself reports the unknown capacity.
-test('D1 distribution runs when every candidate quota is unknown', async t => {
-  const role = 'Builder';
-  const seat = seatFor(role, 'codex'), alt = seatFor(role, 'claude');
-  const w = await world(t, { team: [{ role, model: seat, assignmentSource: 'recommended' }], roles: { [role]: { pool: [seat, alt] } }, capacity: {} });
-  const route = await w.route(role);
-  assert.equal(route.decision, 'ROUTED', route.why);
-  assert.ok(route.distribution, 'the distribution ran');
-  assert.deepEqual(Object.keys(route.distribution.targets).sort(), [`claude/${alt.modelId}`, `codex/${seat.modelId}`]);
-  assert.match(route.distribution.reason, /capacity: "unknown"/);
 });
 
 test('hysteresis: an assignment older than the run-history window is not current', async t => {

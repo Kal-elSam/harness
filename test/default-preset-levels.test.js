@@ -9,7 +9,7 @@ import { parseArgs } from '../src/cli.js';
 import { runTeamCli } from '../src/global/team/team-cli.js';
 import { createConversationService } from '../src/global/team/service.js';
 import { harnessHomePaths } from '../src/global/paths.js';
-import { appendUsageSamples } from '../src/global/observability/usage-samples.js';
+import { appendUsageSamples, readUsageSamples } from '../src/global/observability/usage-samples.js';
 import { writeClaudeEntitlementCache } from '../src/global/observability/claude-entitlement-store.js';
 import { createRoleAptitudeEvidenceStore } from '../src/global/intelligence/role-aptitude-evidence.js';
 import { ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
@@ -34,7 +34,7 @@ const TWO_PROVIDERS = { claude: ['claude-haiku-8-1', 'claude-opus-8-2'], codex: 
 const ONE_PROVIDER = { claude: ['claude-haiku-8-1', 'claude-sonnet-8-1', 'claude-opus-8-2'], codex: [],
   aaModels: [aa('claude-haiku-8-1', 60), aa('claude-sonnet-8-1', 70), aa('claude-opus-8-2', 80)] };
 
-async function seedWorld(t, { claude, codex, aaModels }) {
+async function seedWorld(t, { claude, codex, aaModels }, { seedCodexUsage = null } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'kairo-levels-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const paths = harnessHomePaths(home);
@@ -43,7 +43,8 @@ async function seedWorld(t, { claude, codex, aaModels }) {
     models: Object.fromEntries(claude.map((id) => [id, { status: 'allowed', probedAt: iso(NOW - HOUR) }])) });
   if (codex.length) await writeFile(paths.codexModelsLastGoodPath, JSON.stringify({ savedAt: NOW - 3 * HOUR, models: codex.map((id) => ({ id })) }));
   await writeFile(paths.modelIntelligencePath, JSON.stringify({ fetchedAt: iso(NOW - HOUR), models: aaModels }));
-  await appendUsageSamples(home, 'codex', codexUsage(), { now: () => NOW - 5 * 60_000 });
+  if (seedCodexUsage) await seedCodexUsage(home);
+  else await appendUsageSamples(home, 'codex', codexUsage(), { now: () => NOW - 5 * 60_000 });
   await appendUsageSamples(home, 'claude', claudeUsage(), { now: () => NOW - 5 * 60_000 });
   return home;
 }
@@ -92,14 +93,16 @@ test('D2: HIGH raises only the demand floors of the assessment-raised roles and 
   for (const seat of medium.seats.filter((entry) => entry.available)) {
     const base = RANK.indexOf(effortOf(medium, seat.role));
     assert.ok(RANK.indexOf(effortOf(high, seat.role)) >= base, `${seat.role} HIGH effort is never lower`);
+    // F1: HIGH raises the effort only where it raised the floor; every other role keeps the minimum sufficient effort.
+    if (!raised.includes(seat.role)) assert.equal(effortOf(high, seat.role), effortOf(medium, seat.role), `${seat.role} HIGH keeps the base effort`);
     const lowEffort = RANK.indexOf(effortOf(low, seat.role));
     const independent = ROLE_REGISTRY[seat.role]?.independentReview === true;
     if (independent || base === 0) assert.equal(lowEffort, base, `${seat.role} LOW effort keeps the base`);
     else assert.equal(lowEffort, base - 1, `${seat.role} LOW effort is one level lower`);
   }
-  // The Builder (standard tier, base medium): HIGH raises it, LOW lowers it.
+  // The Builder (standard tier, base medium, floor not raised by HIGH): HIGH keeps it (F1), LOW lowers it.
   assert.equal(effortOf(medium, 'Builder'), 'medium');
-  assert.equal(effortOf(high, 'Builder'), 'high');
+  assert.equal(effortOf(high, 'Builder'), 'medium');
   assert.equal(effortOf(low, 'Builder'), 'low');
   assert.equal(effortOf(low, 'Reviewer'), effortOf(medium, 'Reviewer'), 'independent review keeps its effort under LOW');
 });
@@ -153,4 +156,56 @@ test('D2: kairo team default --level parses and reaches the preset; approve refu
   process.exitCode = exitCode;
   assert.equal(result.ok, false);
   assert.match(result.error, /takes no --level/);
+});
+
+test('D1/D2: a HIGH level dispatch seats a cheaper qualified model as the Builder when it is the more efficient choice', async (t) => {
+  // claude-opus-8-2 is stronger and ten times the price; claude-sonnet-8-1 and gpt-c1 clear the Builder floor at a fraction of it.
+  const priced = (slug, score, price) => ({ ...aa(slug, score), priceInputPerMTok: price, priceOutputPerMTok: price });
+  const world = { claude: ['claude-sonnet-8-1', 'claude-opus-8-2'], codex: ['gpt-c1'],
+    aaModels: [priced('claude-sonnet-8-1', 70, 1), priced('claude-opus-8-2', 80, 10), priced('gpt-c1', 68, 1)] };
+  const home = await seedWorld(t, world);
+  const logs = [];
+  const exitCode = process.exitCode;
+  const result = await runTeamCli({ teamAction: 'default', presetLevel: 'high', json: true, cwd: home }, { log: (line) => logs.push(line),
+    getService: async () => serviceFor(home, world.claude), homeDir: home, env: {}, userHome: home,
+    defaultPresetEvidence: { officialSnapshots: [], independentSnapshots: terminalBench(world), readRoleTelemetry: async () => [], readOwnedEvidence: async () => null } });
+  process.exitCode = exitCode;
+  assert.equal(result.level?.id, 'high', JSON.stringify(result.error ?? null));
+  const builder = result.seats.find((seat) => seat.role === 'Builder');
+  assert.ok(builder?.available, 'the Builder is seated');
+  assert.notEqual(builder.modelId, 'claude-opus-8-2', 'the pricier stronger model does not win the HIGH Builder');
+  assert.ok(['claude-sonnet-8-1', 'gpt-c1'].includes(builder.modelId), builder.modelId);
+  assert.equal(builder.configuration?.effort, 'medium', 'the Builder floor is not raised by HIGH, so it keeps the minimum sufficient effort');
+  assert.equal(JSON.parse(logs.at(-1)).level.id, 'high');
+});
+
+test('Owner precision: the preset reads the routing quota evidence (readQuotaViews + trustedCapacity), the same view routing uses', async (t) => {
+  const world = { claude: [], codex: ['gpt-c1', 'gpt-c2'], aaModels: [aa('gpt-c1', 60), aa('gpt-c2', 58)] };
+  const usage = (windows) => ({ status: 'measured', source: 'codex app-server account/rateLimits/read', ordinaryUsageAllowed: true, windows });
+  const fiveHour = (remainingPercent) => ({ name: '5h', usedPercent: 100 - remainingPercent, remainingPercent, windowDurationMins: 300,
+    resetsAt: (NOW + 4 * HOUR) / 1000, resetsAtIso: iso(NOW + 4 * HOUR) });
+  const weekly = { name: 'weekly', usedPercent: 12, remainingPercent: 88, windowDurationMins: 10080, resetsAt: (NOW + 3 * 24 * HOUR) / 1000, resetsAtIso: iso(NOW + 3 * 24 * HOUR) };
+  const codexShifts = async (seedCodexUsage) => {
+    const home = await seedWorld(t, world, { seedCodexUsage });
+    const result = await presetOf(t, world, {}, home);
+    const seats = result.recommended.filter((seat) => seat.provider === 'codex');
+    assert.ok(seats.length > 0, 'a codex seat exists');
+    return seats.map((seat) => /pressure shift (\d\.\d\d)/.exec(seat.reason)?.[1]);
+  };
+  // Both windows freshly read; the 5h window burns fast (20% left, 4h of 5h to its reset): routing and the preset see the pressure.
+  const fresh = await codexShifts(async (dir) => appendUsageSamples(dir, 'codex', usage([fiveHour(20), weekly]), { now: () => NOW - 60_000 }));
+  assert.ok(fresh.every((shift) => shift !== '0.00'), JSON.stringify(fresh));
+  // The weekly window read 40 minutes ago is stale: the routing view reads the provider as unknown, and so does the preset.
+  const staleSibling = await codexShifts(async (dir) => {
+    await appendUsageSamples(dir, 'codex', usage([fiveHour(60), weekly]), { now: () => NOW - 40 * 60_000 });
+    await appendUsageSamples(dir, 'codex', usage([fiveHour(20)]), { now: () => NOW - 60_000 });
+  });
+  assert.ok(staleSibling.every((shift) => shift === '0.00'), JSON.stringify(staleSibling));
+  // The routing reader is the source: an injected usage-sample reader (the routing dependency) decides the preset's quota, not the preflight rows.
+  const burning = await seedWorld(t, world, { seedCodexUsage: async (dir) => appendUsageSamples(dir, 'codex', usage([fiveHour(20), weekly]), { now: () => NOW - 60_000 }) });
+  const home = await seedWorld(t, world);
+  const asked = [];
+  const result = await presetOf(t, world, { readUsageSamples: (_home, provider, options) => { asked.push(provider); return readUsageSamples(burning, provider, options); } }, home);
+  assert.deepEqual([...new Set(asked)].sort(), ['claude', 'codex']);
+  for (const seat of result.recommended.filter((entry) => entry.provider === 'codex')) assert.doesNotMatch(seat.reason, /pressure shift 0\.00/, seat.role);
 });

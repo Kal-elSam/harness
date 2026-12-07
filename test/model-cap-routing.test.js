@@ -361,13 +361,8 @@ test('team route with --task-id: the third role of a task on one model is routed
   assert.equal(moved.decision, 'ROUTED');
   assert.equal(moved.model.modelId, 'a2');
   assert.equal(moved.substitution.cause, 'model_cap');
-  // The same responsibility asks again: its own slot is never counted against it, so the cap neither blocks nor moves it.
-  // D1 re-pin (2026-12-07, C4): distribution now also runs when every quota is unknown, so the repeated ask may rotate
-  // to a peer (as it already did with known quota, see "without task occupancy the route is exactly the route of today").
-  const again = await route('Builder');
-  assert.equal(again.decision, 'ROUTED');
-  assert.notEqual(again.substitution?.cause, 'model_cap');
-  assert.equal(again.modelCap, undefined);
+  // The same responsibility asks again: it keeps its own slot.
+  assert.equal((await route('Builder')).model.modelId, 'a1');
   // Another task is never counted.
   assert.equal((await readTeamRoute({ role: 'Documenter', cwd: root, homeDir: home, taskId: 'task-9' }, deps)).model.modelId, 'a1');
 

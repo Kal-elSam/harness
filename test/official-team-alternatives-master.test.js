@@ -74,10 +74,17 @@ test('T12: a rejected substitution names its blocking cause from the composer (r
     assert.ok(['model_cap', 'reviewer_independence', 'below_role_floor', 'evidence_gap', 'class_restriction', 'quota_exhausted'].includes(row.cause), JSON.stringify(row));
     assert.equal(typeof row.detail, 'string');
   }
-  // D1 re-pin (2026-12-07): the efficient Deliverer now holds claude-sonnet-8-3 (old: gpt-c3), so every Builder-provider model is at the
-  // cap and the composer names the cap, which it checks before provider independence (old: claude-sonnet-8-3 had room and named
-  // reviewer_independence). Either cause is the composer's own; the cap is what blocks here.
-  assert.ok(onBuilderProvider.some((row) => row.cause === 'reviewer_independence' || row.cause === 'model_cap'), JSON.stringify(onBuilderProvider));
+  // D1 (2026-12-07): the efficient composition fills every Builder-provider model to the cap, so the Reviewer's own rows name the cap.
+  // Independence is proven on the other side, never by the cap: a Builder substitution onto the Reviewer's provider, on a model that
+  // still has room (fewer than two seats), is blocked by reviewer_independence.
+  const load = new Map();
+  for (const seat of seated(out)) load.set(physical(seat.provider, seat.modelId), (load.get(physical(seat.provider, seat.modelId)) ?? 0) + 1);
+  const independence = builder.blockedSubstitutions.filter((row) => row.provider === reviewer.provider && row.cause === 'reviewer_independence');
+  assert.ok(independence.length > 0, JSON.stringify(builder.blockedSubstitutions));
+  for (const row of independence) {
+    assert.ok((load.get(row.physicalKey) ?? 0) < 2, `${row.physicalKey} has room: independence, not the cap, blocks it`);
+    assert.match(row.detail, /independ|Reviewer|provider/i, row.detail);
+  }
   // Every blocked row of every seat carries a cause and a detail; none of them is also offered as an alternative.
   const causes = new Set();
   for (const seat of seated(out)) {

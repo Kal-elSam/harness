@@ -1097,6 +1097,11 @@ function buildSelectionEvidence({ modelRoleCap, capOf = null, result, ranked, ou
     // F5: candidates scored on incomplete evidence, by candidateKey (present, missing, imputed signals and the S20 penalty).
     // A separate map, so the shape of every `evaluated` row stays as it was; absent when every candidate is fully evidenced.
     ...(coverageMap([...ranked, ...outsideBand]) ?? {}),
+    // Review correction (2026-12-07): the quota-adjusted cost the Builder reason claims, by candidateKey (a separate map, so
+    // every `evaluated` row keeps its shape). Builder only, where the reason reports it.
+    ...(isPolicyBuilder(role) ? { quotaAdjustedCost: Object.fromEntries([...ranked, ...outsideBand].map(candidate => [
+      candidate.model.candidateKey ?? `${candidate.model.adapterId}::${candidate.model.modelId}`,
+      Number.isFinite(candidate.quotaCostBase ?? candidate.quotaCostWeight) ? candidate.quotaCostBase ?? candidate.quotaCostWeight : null])) } : {}),
     evaluated: [...ranked, ...outsideBand].map((candidate) => ({
       candidateKey: candidate.model.candidateKey ?? `${candidate.model.adapterId}::${candidate.model.modelId}`,
       adapterId: candidate.model.adapterId,
@@ -1229,14 +1234,19 @@ function builderChoiceExplanation(entry) {
   const chosen = evaluated.find(row => row.modelId === entry.primary?.modelId && row.adapterId === entry.primary?.adapterId);
   if (!chosen) return null;
   const quality = row => row.gapValue == null ? "unmeasured" : row.gapValue.toFixed(3);
-  const cost = row => row.costPerTask == null ? "per-task cost unreported" : `${row.costPerTask} per task`;
+  // The reason reports the quota-adjusted cost it ranks on, then the per-task cost when one is reported.
+  const adjusted = row => {
+    const value = entry.selection?.quotaAdjustedCost?.[row.candidateKey];
+    return Number.isFinite(value) ? `quota-adjusted cost ${Number(value.toPrecision(3))}` : "quota-adjusted cost unknown";
+  };
+  const cost = row => `${adjusted(row)}, ${row.costPerTask == null ? "per-task cost unreported" : `${row.costPerTask} per task`}`;
   const discarded = evaluated.filter(row => row !== chosen).map(row => {
     const why = row.blockedBy ? `blocked by ${row.blockedBy}`
       : row.reserve ? "provider quota is in reserve" : "lower efficiency (quality/quota-adjusted cost trade-off)";
     return `${row.modelId} (quality ${quality(row)}, ${cost(row)}, ${why})`;
   });
   const weights = chosen.tradeoffWeights;
-  return `Builder choice: evidence-based quality ${quality(chosen)} meets the role quality floor; among the eligible candidates it has the best efficiency, the lowest quota-adjusted cost per accepted task for its quality (${cost(chosen)}${weights ? `; capability weight ${weights.capability.toFixed(2)}, cost weight ${weights.cost.toFixed(2)}` : ""}); quota pressure shift ${(chosen.pressureShift ?? 0).toFixed(2)} moves the weights toward cost, never below the floor.${discarded.length ? ` Discarded alternatives: ${discarded.join("; ")}.` : ""}`;
+  return `Builder choice: evidence-based quality ${quality(chosen)} meets the role quality floor; among the eligible candidates it has the best efficiency, the role trade-off of quality and quota-adjusted cost (${cost(chosen)}${weights ? `; capability weight ${weights.capability.toFixed(2)}, cost weight ${weights.cost.toFixed(2)}` : ""}); quota pressure shift ${(chosen.pressureShift ?? 0).toFixed(2)} moves the weights toward cost, never below the floor.${discarded.length ? ` Discarded alternatives: ${discarded.join("; ")}.` : ""}`;
 }
 
 function withPolicyReasons(entries, volumes = null) {
@@ -1252,9 +1262,11 @@ function withPolicyReasons(entries, volumes = null) {
 // (that reserved frontier models by tier): its eligibility is the floors, capability rules, generation and entitlement,
 // and its choice is the role trade-off utility. Standard and light roles keep their band preference (it already steers
 // them away from the provider's priciest model). The band itself stays for the reserve downshift, repair tie-breaks and reports.
-// D1: for a demanding role the band is only a preference among near-equivalents. It is kept when it holds the efficiency winner
-// (the role's trade-off utility) or a candidate within the role's near-equivalence band of that winner on both quality (fit) and
-// quota-adjusted cost; it is dropped when every winner outside it is better beyond that band (demonstrably more efficient).
+// D1: for a demanding role the band is only a preference among near-equivalents. The role's trade-off utility is scored once,
+// across the whole eligible pool; the near-ties are the winners plus every candidate within the role's near-equivalence band of
+// a winner on both quality (fit) and quota-adjusted cost. The band breaks those individual near-ties only (the band near-ties win);
+// it never admits a band member that is not itself a near-tie (H2, 2026-12-07: re-scoring the smaller band pool alone could
+// seat a pricier band model that is not cost-equivalent to the winner).
 const selectionBandCandidates = (pool, role, tiers, weigh = null) => {
   const band = rolePriceCandidates(pool, role, tiers);
   if (roleTier(role) !== "demanding" || !weigh || !band.length || band.length === pool.length) return band;
@@ -1265,7 +1277,11 @@ const selectionBandCandidates = (pool, role, tiers, weigh = null) => {
     || ((winner.gapValue ?? 0) - (member.gapValue ?? 0) <= Math.abs(winner.gapValue ?? 0) * tolerance
       && Number.isFinite(member.quotaCostWeight) && Number.isFinite(winner.quotaCostWeight)
       && member.quotaCostWeight - winner.quotaCostWeight <= Math.abs(winner.quotaCostWeight) * tolerance);
-  return band.some(member => winners.some(winner => nearEquivalent(member, winner))) ? band : pool;
+  const nearTies = pool.filter(member => winners.some(winner => nearEquivalent(member, winner)));
+  const bandKeys = new Set(band.map(entry => modelKey(entry.model)));
+  const bandTies = nearTies.filter(member => bandKeys.has(modelKey(member.model)));
+  // Without a band near-tie the whole pool goes on, as before (its later gates, the class guard among them, still apply).
+  return bandTies.length ? bandTies : pool;
 };
 
 // S13: classify against the complete catalog. Unpriced/single-level providers
