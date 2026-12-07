@@ -195,6 +195,42 @@ for (const mode of ['quality', 'efficient']) {
 
 import { withQuotaCosts } from '../src/global/intelligence/model-cost.js';
 for (const mode of ['quality', 'efficient']) {
+  const build = (models, roles, options) => {
+    const eligibility = { claude: { ok: true }, codex: { ok: true } };
+    return mode === 'quality' ? buildAiTeam(models, eligibility, null, roles, options)
+      : buildEfficientTeam(models, eligibility, null, { ...options, roleCapabilities: roles });
+  };
+  const scored = adapterId => ({ adapterId, modelId: `${adapterId}-qualified`, intelligenceIndex: 60, codingIndex: 90,
+    gpqa: .9, hle: .9, priceInputPerMTok: 1, priceOutputPerMTok: 1, accessMode: 'automatic' });
+  const weekly = remainingPercent => ({ quotaRemainingPercent: 90, quotaWindows: [{ kind: 'weekly', remainingPercent, paceFactor: 1 }] });
+
+  test(`${mode} never emits an exhausted in-band model as fallback`, () => {
+    const models = ['claude', 'codex'].map(scored);
+    const options = { teamProviders: ['claude', 'codex'], roleBandPools: { Builder: models }, standardTeam: null };
+    const roles = { Builder: { required: ['reasoning', 'coding'] } };
+    const healthy = build(models, roles, { ...options, providerCapacity: { claude: weekly(90), codex: weekly(90) } })[0];
+    assert.deepEqual(new Set([healthy.primary.adapterId, healthy.fallback.adapterId]), new Set(['claude', 'codex']));
+    const [seat] = build(models, roles, { ...options, providerCapacity: { claude: weekly(90), codex: weekly(0) } });
+    assert.equal(seat.primary.adapterId, 'claude');
+    assert.equal(seat.primary.available, true);
+    assert.equal(seat.fallback, null);
+  });
+
+  test(`${mode} seats an accessible provisional standard Builder when qualified evidence is exhausted`, () => {
+    const claude = scored('claude');
+    const codex = { adapterId: 'codex', modelId: 'codex-unscored', evidenceStatus: 'unscored', accessMode: 'automatic' };
+    const standardTeam = { schemaVersion: 1, version: 'test-v1', generatedAt: '2026-12-07', source: 'test',
+      roles: { Builder: [claude, codex] } };
+    const [seat] = build([claude, codex], { Builder: { required: ['reasoning', 'coding'] } }, {
+      teamProviders: ['claude', 'codex'], providerCapacity: { claude: weekly(0), codex: weekly(90) }, standardTeam
+    });
+    assert.equal(seat.primary?.modelId, codex.modelId);
+    assert.equal(seat.primary.available, true);
+    assert.equal(seat.fallback, null);
+    assert.deepEqual(seat.standard, { version: standardTeam.version, generatedAt: standardTeam.generatedAt });
+    assert.match(seat.reason, /Provisional and not backed by evidence/);
+  });
+
   test(`frozen viability contract: ${mode} all qualified providers exhausted blocks without a fallback`, t => {
     t.mock.method(Date, 'now', () => now);
     const roles = { Builder: { required: ['reasoning'] } };

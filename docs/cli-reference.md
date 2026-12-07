@@ -105,8 +105,9 @@ a Builder, a Technical Lead, a Quality Lead and a Reviewer (review applies once 
 when no test command exists yet; a goal that mentions tests (test, node:test, pytest, jest, spec, pruebas, ...) needs a
 Test Repro Runner, even when no tests exist yet. Without a goal, the repository signals decide, as before. At most two
 persistent seats per real model; the Project Analyst is transitory and reported apart (`composition.transitory`).
-A needed role the selector could not seat stays visible with its real reason, and a forecast phase that depends on a
-future quota window is labelled `conditional forecast`. A draft saved before this change renders with the same rules.
+A needed role the selector could not seat stays visible with its real reason. If it can recover after a quota reset,
+`kairo team show` includes that assignment in the `conditional forecast`, not as a seat available now. Dropped roles
+are omitted from the forecast. A draft saved before this change renders with the same rules.
 
 The show output also includes `suggestedMasterOrchestrator: {advisory, model, reason}` in JSON
 and an explicitly advisory suggestion in text. It uses the existing non-frontier coordination

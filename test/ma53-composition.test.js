@@ -15,7 +15,7 @@ import { ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
 import { createCapabilityRegistry } from '../src/global/intelligence/model-capability-registry.js';
 import { structuralWithheldReason } from '../src/global/team/default-team-bootstrap.js';
 import {
-  MODEL_ROLE_CAP, deriveGoalNeeds, applyGoalNecessity, composeSeats, seatCompositionOf, forecastView, legacyNecessity
+  MODEL_ROLE_CAP, deriveGoalNeeds, applyGoalNecessity, composeSeats, seatCompositionOf, legacyNecessity
 } from '../src/global/team/seat-composition.js';
 
 const FIXTURE = new URL('./fixtures/ma53/pilot-draft-strategy.json', import.meta.url);
@@ -306,19 +306,44 @@ test('7 at most two persistent seats per real model; Project Analyst is reported
 });
 
 // --- 8: the forecast follows the composition and labels conditional forecasts ------------------------------------
-test('8 the forecast role set equals the composition assigned plus provisional set; a conditional forecast is labelled', async () => {
-  const fixture = await pilot();
-  const blocked = structuredClone(fixture);
-  blocked.projectTeam = blocked.projectTeam.map(entry => entry.role === 'Test Repro Runner' ? { ...entry, model: null, assignmentState: 'blocked', reason: 'No model qualified.' } : entry);
-  const composition = seatCompositionOf(blocked);
-  const live = composition.seats.filter(seat => ['assigned', 'provisional'].includes(seat.state)).map(seat => seat.role).sort();
-  const view = forecastView(blocked.phasePlan, composition);
-  assert.deepEqual(view.idealTeam.map(entry => entry.role).sort(), live);
-  for (const phase of view.phases) assert.deepEqual(phase.team.map(entry => entry.role).sort(), live);
-  assert.ok(!live.includes('Test Repro Runner') && !live.includes('Builder'));
+test('8 team show forecasts a needed seat recovering after reset but omits dropped seats', async () => {
+  const blocked = await pilot();
+  const runner = blocked.projectTeam.find(entry => entry.role === 'Test Repro Runner');
+  const reset = new Date(NOW + 60_000).toISOString();
+  const recovered = { role: runner.role, model: runner.model };
+  const droppedRole = seatCompositionOf(blocked).seats.find(seat => seat.state === 'dropped').role;
+  const dropped = { role: droppedRole, model: { adapterId: 'codex', modelId: 'stale-model' } };
+  blocked.projectTeam = blocked.projectTeam.map(entry => entry === runner ? { ...entry, model: null, assignmentState: 'blocked', reason: 'Quota exhausted.' } : entry);
+  blocked.phasePlan = { idealTeam: [recovered, dropped], phases: [
+    { startsAt: new Date(NOW - 60_000).toISOString(), endsAt: reset, team: [{ role: runner.role, model: null, waitUntil: reset }] },
+    { startsAt: reset, endsAt: null, team: [recovered, dropped] }
+  ] };
   const shown = await showStored(blocked);
-  assert.match(shown.output, /Current phase: 1\. Next change: .*\(conditional forecast/);
-  assert.doesNotMatch(shown.output.split('Current phase')[1].split('\n')[0], /Test Repro Runner/);
+  assert.equal(shown.exitCode, 0);
+  assert.equal(shown.result.team.find(entry => entry.role === runner.role).state, 'unavailable');
+  assert.equal(stateOf(shown.result.composition, droppedRole), 'dropped');
+  const forecast = shown.output.split('\n').find(line => line.includes('Current phase'));
+  assert.match(forecast, /Current phase: 1\. Next change: .*Test Repro Runner: .*\(conditional forecast/);
+  assert.ok(forecast.includes(`${runner.model.adapterId}/${runner.model.modelId}`));
+  assert.doesNotMatch(forecast, /stale-model|none in this forecast/);
+});
+
+test('team show redacts a provider address before composing an evidence-gap reason', async () => {
+  const address = 'provider-contact@example.test';
+  const strategy = { status: 'suggested', projectTeam: [
+    { role: 'Reviewer', model: { adapterId: 'claude', modelId: 'claude-79' }, assignmentState: 'ready',
+      evidenceGap: { capability: 'coding', kind: 'relative', reason: `No coding result from ${address}` } }
+  ] };
+  const json = await showStored(strategy, { json: true });
+  assert.equal(json.exitCode, 0);
+  const seat = json.result.composition.seats.find(entry => entry.role === 'Reviewer');
+  assert.equal(seat.state, 'provisional');
+  assert.deepEqual(seat.reasons, ['evidence gap in coding: No coding result from [address]']);
+  assert.ok(!json.output.includes(address));
+  const shown = await showStored(strategy);
+  assert.equal(shown.exitCode, 0);
+  assert.match(shown.output, /Reviewer: provisional candidate .*evidence gap in coding: No coding result from \[address\]/);
+  assert.ok(!shown.output.includes(address));
 });
 
 // --- 9: determinism ----------------------------------------------------------------------------------------------

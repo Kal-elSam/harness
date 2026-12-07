@@ -1264,19 +1264,36 @@ function rolePriceCandidates(pool, role, tiers) {
   return pool;
 }
 
-function sharedBuilderProvider(rolePools, providerCapacity, qualifiedByRole) {
+function nonExhaustedWhenAvailable(candidates) {
+  const usable = candidates.filter(candidate => !candidate.quotaExhausted);
+  return usable.length ? usable : candidates;
+}
+
+// A weekly window can be below reserve even when another window controls pacing.
+const underReservePressure = entry => entry.quotaPolicy?.reserve || (entry.quotaPolicy?.belowReserve && !entry.quotaExhausted);
+
+function sharedBuilderProvider(rolePools, providerCapacity, qualifiedByRole, allowSingleReservation) {
   const builders = rolePools.filter(entry => isBuilder(entry.role));
-  if (builders.length < 2 || !rolePools.some(entry => isIndependentReview(entry.role))) return null;
+  const reviews = rolePools.filter(entry => isIndependentReview(entry.role));
+  if (!builders.length || !reviews.length) return null;
+  const single = builders.length === 1;
+  if (single && !allowSingleReservation) return null;
   const candidates = entry => qualifiedByRole.get(entry.role);
   const providers = new Set(rolePools.flatMap(entry => candidates(entry).map(row => row.model.adapterId)));
   if (providers.size !== 2) return null; // Preserve S12's single-provider block.
   const qualified = builders.map(candidates);
+  if (single) {
+    if (!qualified[0].some(underReservePressure)) return null;
+    qualified[0] = nonExhaustedWhenAvailable(qualified[0]);
+  }
   const builderProviders = new Set(qualified.flatMap(pool => pool.map(entry => entry.model.adapterId)));
   // No reservation is needed when Builders already leave an unused provider.
   if ([...providers].some(id => !builderProviders.has(id))) return null;
   const common = [...providers].filter(id => qualified.every(pool => pool.some(entry => entry.model.adapterId === id))
-    && rolePools.filter(entry => isIndependentReview(entry.role)).every(entry =>
-      candidates(entry).some(row => row.model.adapterId !== id)));
+    && reviews.every(entry => (single ? nonExhaustedWhenAvailable(candidates(entry)) : candidates(entry))
+      .some(row => row.model.adapterId !== id)));
+  // When both topologies work, leave a single Builder to normal quota and cost selection.
+  if (single && common.length !== 1) return null;
   const shares = providerTargetShares(common, providerCapacity);
   return common.sort((a, b) => (shares.get(b) ?? 0) - (shares.get(a) ?? 0) || a.localeCompare(b))[0] ?? null;
 }
@@ -1962,17 +1979,44 @@ function builderFeasibilityApplicable(rolePools, catalog, teamProviders) {
  * pools cannot be copied, the baseline Builder choice stands. The real build then runs once, on the caller's pools, with the decided setting.
  */
 function assignCoordinatedTeam(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCapRequested = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null, costOnlyExplanation = false, compositionBudget = COMPOSITION_SEARCH_NODE_BUDGET, builderFeasibility = true) {
-  const run = (pools, feasibility) => assignCoordinatedTeamOnce(pools, makeSorter, mode, providerCapacity, projectDemand, volumes, strictModelCapRequested, phaseBudgeted, catalog, teamProviders, standard, costOnlyExplanation, compositionBudget, feasibility);
-  if (!builderFeasibility || costOnlyExplanation || !builderFeasibilityApplicable(rolePools, catalog, teamProviders)) return run(rolePools, false);
-  let copies;
-  try { copies = [structuredClone(rolePools), structuredClone(rolePools)]; } catch { return run(rolePools, false); }
+  const run = (pools, feasibility, singleReservation = false) => assignCoordinatedTeamOnce(pools, makeSorter, mode, providerCapacity, projectDemand, volumes, strictModelCapRequested, phaseBudgeted, catalog, teamProviders, standard, costOnlyExplanation, compositionBudget, feasibility, singleReservation);
   const seatedRoles = outcome => new Set(Object.keys(outcome.results).filter(role => outcome.results[role]?.entry));
-  const withClause = seatedRoles(run(copies[0], true)), baseline = seatedRoles(run(copies[1], false));
-  const improves = withClause.size > baseline.size && [...baseline].every(role => withClause.has(role));
-  return run(rolePools, improves);
+  const keepsSeats = (before, after) => [...before].every(role => after.has(role));
+  const builders = rolePools.filter(entry => isBuilder(entry.role));
+  const builder = builders.length === 1 ? builders[0] : null;
+  const tryReservation = !costOnlyExplanation && new Set(teamProviders).size > 1 && builder
+    && rolePools.some(entry => isIndependentReview(entry.role))
+    && (builder.fullRanked ?? builder.ranked ?? builder.pool).some(underReservePressure);
+  const tryFeasibility = builderFeasibility && !costOnlyExplanation && builderFeasibilityApplicable(rolePools, catalog, teamProviders);
+  if (!tryReservation && !tryFeasibility) return run(rolePools, false);
+  let copies;
+  try { copies = structuredClone(rolePools); } catch { return run(rolePools, false); }
+  const baseline = run(copies, false);
+  let selected = baseline;
+  let feasibility = false;
+  if (tryFeasibility) {
+    const withClause = run(structuredClone(rolePools), true);
+    const before = seatedRoles(baseline), after = seatedRoles(withClause);
+    if (after.size > before.size && keepsSeats(before, after)) {
+      selected = withClause;
+      feasibility = true;
+    }
+  }
+  if (tryReservation) {
+    const reserved = run(structuredClone(rolePools), feasibility, true);
+    const before = seatedRoles(selected), after = seatedRoles(reserved);
+    const previousBuilder = selected.results[builder.role]?.entry?.model.adapterId;
+    const reservedBuilder = reserved.results[builder.role]?.entry?.model.adapterId;
+    // The provider topology alone does not account for the model cap or review ladder.
+    // Keep a reservation only if it preserves all existing seats and either fills another or keeps the existing Builder provider.
+    if (keepsSeats(before, after) && (after.size > before.size || reservedBuilder === previousBuilder)) {
+      return run(rolePools, feasibility, true);
+    }
+  }
+  return run(rolePools, feasibility);
 }
 
-function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCapRequested = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null, costOnlyExplanation = false, compositionBudget = COMPOSITION_SEARCH_NODE_BUDGET, builderFeasibility = true) {
+function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity, projectDemand = null, volumes = null, strictModelCapRequested = false, phaseBudgeted = false, catalog = [], teamProviders = TEAM_PROVIDERS, standard = null, costOnlyExplanation = false, compositionBudget = COMPOSITION_SEARCH_NODE_BUDGET, builderFeasibility = true, singleReservation = false) {
   // L126: the model cap is a hard 2 on every path. strictModelCap false used to select a looser, overflowing rule; that rule
   // is removed, so the option no longer changes the cap and both values take the strict path.
   const strictModelCap = true;
@@ -2029,7 +2073,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
     }
     for (const entry of rolePools) {
       const evidenceLess = (entry.reviewerRanked ?? entry.fullRanked ?? entry.ranked ?? entry.pool).length === 0;
-      if (evidenceLess && standardFor.get(entry.role).length) {
+      if ((evidenceLess || entry.quotaBlocked) && standardFor.get(entry.role).length) {
         qualifiedByRole.set(entry.role, standardFor.get(entry.role).map(model => ({ model, value: 0, gapValue: entry.floor, standard: true })));
       }
     }
@@ -2041,7 +2085,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
   // role floor (floors still decide who may take a role, never how many models share).
   const availableModels = availableTeamModels(rolePools);
   const assignableRoles = rolePools.filter(entry =>
-    (entry.reviewerRanked ?? entry.fullRanked ?? entry.ranked ?? entry.pool).length > 0).length + standardReserved.length;
+    !entry.quotaBlocked && (entry.reviewerRanked ?? entry.fullRanked ?? entry.ranked ?? entry.pool).length > 0).length + standardReserved.length;
   // Standard-only models and roles count toward the cap exactly like evidence ones; with no standard role nothing is added.
   const eligibleFamilies = new Set(eligibleModels.map(capKey));
   const standardOnly = new Set();
@@ -2057,7 +2101,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
   const balancing = [...shares.values()].filter(share => share > 0).length > 1
     && rolePools.some(entry => (entry.fullRanked ?? entry.ranked ?? entry.pool).some(candidate => Number.isFinite(candidate.quotaCostWeight)));
   const independenceRequired = new Set(teamProviders).size > 1;
-  const builderProvider = independenceRequired ? sharedBuilderProvider(rolePools, providerCapacity, qualifiedByRole) : null;
+  const builderProvider = independenceRequired ? sharedBuilderProvider(rolePools, providerCapacity, qualifiedByRole, singleReservation) : null;
   const order = orderRolesForAssignment(rolePools, balancing);
   const totalVolume = Math.round(order.reduce((sum, role) => sum + roleWorkVolume(role, volumes), 0) * 1e6) / 1e6;
   const providerRoleUsage = new Map();
@@ -2065,6 +2109,14 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
   const providerTechnicalUsage = new Map();
   const results = {};
   const builderAdapters = new Set();
+  const recordSeat = (role, model, volume) => {
+    const provider = model.adapterId;
+    providerRoleUsage.set(provider, (providerRoleUsage.get(provider) ?? 0) + volume);
+    const key = capKey(model);
+    modelUsage.set(key, (modelUsage.get(key) ?? 0) + 1);
+    providerTechnicalUsage.set(provider, (providerTechnicalUsage.get(provider) ?? 0) + 1);
+    if (independenceRequired && isBuilder(role)) builderAdapters.add(provider);
+  };
   // Quota shares constrain phase availability before model concentration. One
   // indivisible role may cross a fractional share; subsequent roles use another
   // qualified provider with headroom. A sole qualified provider still wins.
@@ -2139,7 +2191,9 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
   for (const role of order) {
     const rolePool = rolePools.find((r) => r.role === role);
     if (rolePool.quotaBlocked) {
-      results[role] = { entry: null, reasonKind: "quota_exhausted" };
+      const picked = standard ? pickStandardSeat(role, STANDARD_FALLBACK_CAUSES.unavailable).seat : null;
+      results[role] = picked ?? { entry: null, reasonKind: "quota_exhausted" };
+      if (picked) recordSeat(role, picked.entry.model, roleWorkVolume(role, volumes));
       continue;
     }
     const laterRolePools = order.slice(order.indexOf(role) + 1).map(next => rolePools.find(entry => entry.role === next));
@@ -2218,7 +2272,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
     if (balancing) pool = demandCandidates(fullRanked ?? ranked ?? pool, role, rolePool.floor).pool;
     if (isIndependentReview(role) && builderAdapters.size > 0) {
       const candidates = rolePool.reviewerRanked ?? fullRanked ?? ranked ?? pool;
-      const viable = candidates.some(entry => !entry.quotaExhausted) ? candidates.filter(entry => !entry.quotaExhausted) : candidates;
+      const viable = nonExhaustedWhenAvailable(candidates);
       const independent = viable.filter(entry => {
         const gap = roleFitScore(entry);
         return !builderAdapters.has(entry.model.adapterId) && gap != null
@@ -2440,7 +2494,9 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
       result.providerVolumeBefore = Object.fromEntries(providerRoleUsage);
       result.reserveReason = reservePool.reason;
       result.builderProviderReason = isBuilder(role) && builderProvider
-        ? `Builder provider reservation: shared ${builderProvider} to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom.`
+        ? order.filter(isBuilder).length === 1
+          ? `Builder provider reservation: selected ${builderProvider}, the only qualified Builder provider that preserves reviewer independence.`
+          : `Builder provider reservation: shared ${builderProvider} to preserve reviewer independence; selected the common qualified provider with the most paced quota headroom.`
         : reviewerInfeasible ? `Reviewer feasibility: ${[...reviewerInfeasible].join(", ")} left out as Builder provider because no floor-qualified independent Reviewer candidate would remain on another provider; a qualified Builder on another provider exists.` : null;
       result.independenceSelected = isIndependentReview(role) && builderAdapters.size > 0 && !independenceUnmet;
       result.modelUsageSnapshot = modelUsageSnapshot;
@@ -2470,14 +2526,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
           result.balanceReason = `Quota balancing: ${id} holds ${(providerRoleUsage.get(id) ?? 0).toFixed(2)}/${totalVolume.toFixed(2)} relative work volume; selected ${result.entry.model.adapterId} for its quota share.`;
         }
       }
-      const provider = result.entry.model.adapterId;
-      providerRoleUsage.set(provider, (providerRoleUsage.get(provider) ?? 0) + volume);
-      const key = capKey(result.entry.model);
-      modelUsage.set(key, (modelUsage.get(key) ?? 0) + 1);
-      providerTechnicalUsage.set(result.entry.model.adapterId, (providerTechnicalUsage.get(result.entry.model.adapterId) ?? 0) + 1);
-      if (independenceRequired && isBuilder(role)) {
-        builderAdapters.add(result.entry.model.adapterId);
-      }
+      recordSeat(role, result.entry.model, volume);
     }
     results[role] = result;
   }
@@ -3626,7 +3675,8 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
       continue;
     }
 
-    const fallbackEntry = isIndependentReview(role) ? null : inRoleBand(rolePools, role, eligibleRanked).find((r) => r.model.adapterId !== chosen.model.adapterId);
+    const fallbackEntry = isIndependentReview(role) ? null : inRoleBand(rolePools, role, eligibleRanked)
+      .find(r => r.model.adapterId !== chosen.model.adapterId && !hasExhaustedQuotaWindow(providerCapacity?.[r.model.adapterId]));
     const pool = rolePools.find((r) => r.role === role).pool;
     const reviewerLeaderWasBuilderAdapter = isIndependentReview(role) && pool.length
       && pool[0].model.adapterId === entries.find((e) => e.role === "Builder")?.primary?.adapterId;
@@ -4492,7 +4542,8 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     }
 
     const fallbackPool = options.phaseProviders ? rolePools.find(pool => pool.role === role).ranked : inRoleBand(rolePools, role, eligibleRanked);
-    const fallbackEntry = isIndependentReview(role) ? null : fallbackPool.find((r) => r.model.adapterId !== chosen.model.adapterId);
+    const fallbackEntry = isIndependentReview(role) ? null : fallbackPool
+      .find(r => r.model.adapterId !== chosen.model.adapterId && !hasExhaustedQuotaWindow(providerCapacity?.[r.model.adapterId]));
     let reason;
     let decisionType;
     let savings = null;

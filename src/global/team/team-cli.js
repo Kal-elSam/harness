@@ -9,15 +9,17 @@ import { isCapabilityAcknowledged, isStandardSeat } from '../intelligence/role-a
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
 import { CAPABILITY_PREFIX } from './setup-operations.js';
 import { quotaPressure } from '../intelligence/quota-pacing.js';
-import { createConversationOperations, ConversationOperationError, safeText } from './operations.js';
+import { createConversationOperations, ConversationOperationError } from './operations.js';
 import { resolveActiveHost, hostAllowsProvider } from '../hosts/active-host.js';
 import { readTeamRoute } from './routing-input-cache.js';
 import { explainTeamDecision } from './team-decision.js';
 import { formatProposalEvidence } from './project-proposal.js';
-import { seatCompositionOf, forecastView, reconcileProposal } from './seat-composition.js';
+import { seatCompositionOf, forecastView, reconcileProposal, sanitizeReason } from './seat-composition.js';
 import { formatPreflight } from './preflight.js';
 import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 import { approvalLine } from './official-team-approval.js';
+
+export { sanitizeReason };
 
 const statusOf = strategy => ({ suggested: 'draft', active: 'approved' }[strategy?.status] ?? strategy?.status ?? 'none');
 const rowsOf = strategy => [
@@ -149,24 +151,6 @@ export async function verifyAccessConsumption(unverified) {
   }
   if (unverified.some(m => m.provider === 'codex')) parts.push('For Codex it reads the model list and makes no model call.');
   return parts.join(' ');
-}
-
-/** Provider text and identifiers never reach approval or team show output: identifiers, addresses, paths and links are removed and the length is bounded. */
-const REASON_MAX = 200;
-const REASON_REDACTIONS = [
-  [/\s*\((?=[^)]*\b(?:org|organization|account|acct|user|request|email)\b)[^)]*\)/gi, ''],
-  [/https?:\/\/\S+/gi, '[link]'],
-  [/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '[address]'],
-  [/\b(?:organization|org|account|acct|user|usr|request|req|session|trace)[\s_-]*(?:id)?\s*[:=#]?\s*[A-Za-z0-9][\w-]{3,}/gi, '[id]'],
-  [/\b(?:org|acct|usr|req|user|sess)_[A-Za-z0-9-]{4,}/gi, '[id]'],
-  [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[id]']
-];
-export function sanitizeReason(value) {
-  if (typeof value !== 'string') return '';
-  let text = value;
-  for (const [pattern, replacement] of REASON_REDACTIONS) text = text.replace(pattern, replacement);
-  text = safeText(text) ?? '';
-  return text.length > REASON_MAX ? `${text.slice(0, REASON_MAX - 3)}...` : text;
 }
 
 const countByProvider = unverified => {

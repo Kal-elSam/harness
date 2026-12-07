@@ -1,6 +1,7 @@
 import { ROLE_REGISTRY } from "../intelligence/role-registry.js";
 import { FLOOR_CAPABILITIES } from "./project-profile.js";
 import { structuralWithheldReason } from "./default-team-bootstrap.js";
+import { safeText } from "./operation-core.js";
 
 // MA53: ONE normalized seat representation behind the team table, the cells, the dropped list and the forecast.
 //
@@ -136,6 +137,24 @@ export function legacyNecessity(strategy) {
 const modelOf = ref => ref ? { adapterId: ref.adapterId ?? null, modelId: ref.modelId ?? null, displayName: ref.displayName ?? null } : null;
 const modelKeyOf = ref => `${ref.adapterId}::${ref.modelId}`;
 
+/** Provider text and identifiers never reach approval or team show output: identifiers, addresses, paths and links are removed and the length is bounded. */
+const REASON_MAX = 200;
+const REASON_REDACTIONS = [
+  [/\s*\((?=[^)]*\b(?:org|organization|account|acct|user|request|email)\b)[^)]*\)/gi, ''],
+  [/https?:\/\/\S+/gi, '[link]'],
+  [/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '[address]'],
+  [/\b(?:organization|org|account|acct|user|usr|request|req|session|trace)[\s_-]*(?:id)?\s*[:=#]?\s*[A-Za-z0-9][\w-]{3,}/gi, '[id]'],
+  [/\b(?:org|acct|usr|req|user|sess)_[A-Za-z0-9-]{4,}/gi, '[id]'],
+  [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[id]']
+];
+export function sanitizeReason(value) {
+  if (typeof value !== 'string') return '';
+  let text = value;
+  for (const [pattern, replacement] of REASON_REDACTIONS) text = text.replace(pattern, replacement);
+  text = safeText(text) ?? '';
+  return text.length > REASON_MAX ? `${text.slice(0, REASON_MAX - 3)}...` : text;
+}
+
 function provisionalCause(entry) {
   const gap = entry.evidenceGap?.capability ? entry.evidenceGap : null;
   // Only the explicit markers withhold a stored seat. A `fallback` decision on a stored seat describes the unavailable leader the usable
@@ -143,7 +162,7 @@ function provisionalCause(entry) {
   const structural = structuralWithheldReason({ standard: entry.standard, model: entry.model });
   if (structural === "standard_list_without_aptitude") return `standard team list ${entry.standard?.version ?? ""}: the seat is not backed by capability evidence`.replace("  ", " ");
   if (structural === "capability_unscored") return "the model has no capability scores for this role";
-  if (gap) return gap.kind === "unmeasured" ? `no evidence source measures ${gap.capability}: the seat is not backed by evidence in it` : `evidence gap in ${gap.capability}: ${gap.reason ?? "no reason recorded"}`;
+  if (gap) return gap.kind === "unmeasured" ? `no evidence source measures ${gap.capability}: the seat is not backed by evidence in it` : `evidence gap in ${gap.capability}: ${sanitizeReason(gap.reason) || "no reason recorded"}`;
   return null;
 }
 
@@ -189,13 +208,13 @@ export function seatCompositionOf(strategy) {
 }
 
 /**
- * The forecast the table shows: a role the composition marks dropped or unavailable is never forecast. A forecast role the composition does
- * not know at all stays (a stored plan can carry roles older than the proposal), so the view only removes what is known to be absent.
+ * The forecast removes dropped roles only. A currently unavailable role can recover in a future quota window,
+ * and a stored plan may name roles older than the proposal.
  */
 export function forecastView(phasePlan, composition) {
   if (!phasePlan || !composition?.seats?.length) return phasePlan;
-  const absent = new Set(composition.seats.filter(seat => ["dropped", "unavailable"].includes(seat.state)).map(seat => seat.role));
-  const keep = team => (team ?? []).filter(entry => !absent.has(entry.role));
+  const dropped = new Set(composition.seats.filter(seat => seat.state === "dropped").map(seat => seat.role));
+  const keep = team => (team ?? []).filter(entry => !dropped.has(entry.role));
   return { ...phasePlan, idealTeam: keep(phasePlan.idealTeam), phases: (phasePlan.phases ?? []).map(phase => ({ ...phase, team: keep(phase.team) })) };
 }
 

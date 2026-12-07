@@ -11,7 +11,7 @@ const caps = { required: ['reasoning', 'coding'] };
 function build(mode, review, security = null) {
   const roles = { Builder: caps, Reviewer: caps, ...(security ? { 'Security Reviewer': caps } : {}) };
   const models = [a, b, ...(review.includes(low) ? [low] : [])];
-  const options = { strictModelCap: true, teamProviders: ['claude', 'codex'], providerCapacity: capacity,
+  const options = { strictModelCap: true, teamProviders: ['claude', 'codex'], providerCapacity: capacity, builderReviewerFeasibility: false,
     roleBandPools: { Builder: [a, b], Reviewer: review, ...(security ? { 'Security Reviewer': security } : {}) } };
   return mode === 'quality' ? buildAiTeam(models, eligibility, null, roles, options)
     : buildEfficientTeam(models, eligibility, null, { ...options, roleCapabilities: roles });
@@ -20,7 +20,9 @@ function build(mode, review, security = null) {
 for (const mode of ['quality', 'efficient']) {
   test(`${mode}: reserve the only viable Builder provider`, () => {
     const team = build(mode, [a]);
-    assert.equal(team.find(x => x.role === 'Builder').primary.adapterId, 'codex');
+    const builder = team.find(x => x.role === 'Builder');
+    assert.equal(builder.primary.adapterId, 'codex');
+    assert.match(builder.reason, /Builder provider reservation: .*codex/);
     assert.equal(team.find(x => x.role === 'Reviewer').primary.adapterId, 'claude');
     assert.ok(team.every(x => x.assignmentState !== 'blocked'));
   });
@@ -77,12 +79,20 @@ test('rebuild preserves independent review under quota pressure', async () => {
   assert.equal(h.counts.analyze, 0);
 });
 
-// Not recovered: 'single Builder reserves a viable provider across constrained review bands' and 'two Builders preserve reservation when a
-// provider is quota exhausted'.
-// - The first one asserts a nine-role team on two models with nothing blocked. At this base the model cap is a hard two roles per model on
-//   every path, so two models seat at most four of the nine roles; the scenario cannot pass whatever the reservation does. The source's
-//   single-Builder reservation also breaks the F6 B1 (c) and (d) tests (the Builder and reviewer feasibility clause owns that decision here),
-//   so the reservation itself is not ported.
-// - The second one asserts that both Builders sit on a provider whose quota is 0% so that the independent reviewers can use the other one.
-//   The selector viability contract (test/selector-viability-characterization.test.js) states the opposite: a provider with an exhausted
-//   mandatory quota window receives no executable role.
+test('single Builder reserves the viable provider under weekly reserve pressure across review bands', () => {
+  const roles = { Builder: caps, Reviewer: caps, 'Quality Lead': caps };
+  const options = { strictModelCap: true, teamProviders: ['claude', 'codex'], builderReviewerFeasibility: false,
+    roleBandPools: { Builder: [a, b], Reviewer: [a, b], 'Quality Lead': [a] }, providerCapacity: {
+      claude: { quotaRemainingPercent: 90, quotaWindows: [{ kind: 'weekly', remainingPercent: 90, paceFactor: .85 }] },
+      codex: { quotaRemainingPercent: 9, quotaWindows: [{ kind: 'session', remainingPercent: 95, paceFactor: .94 },
+        { kind: 'weekly', remainingPercent: 9, paceFactor: 2 }] }
+    } };
+  for (const team of [buildAiTeam([a, b], eligibility, null, roles, options),
+    buildEfficientTeam([a, b], eligibility, null, { ...options, roleCapabilities: roles })]) {
+    const builder = team.find(entry => entry.role === 'Builder');
+    assert.equal(builder.primary.adapterId, 'codex');
+    assert.match(builder.reason, /Builder provider reservation: .*codex/);
+    for (const role of ['Reviewer', 'Quality Lead']) assert.equal(team.find(entry => entry.role === role).primary.adapterId, 'claude');
+    assert.ok(team.every(entry => entry.assignmentState !== 'blocked'));
+  }
+});
