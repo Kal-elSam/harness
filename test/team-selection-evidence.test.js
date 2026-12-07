@@ -94,7 +94,9 @@ test("dfd018 QUALITY Architect: calibrated .60 floor admits Claude while S19 rol
   assert.equal(architect.selection.reasonKind, null);
   const cause = (modelId) => architect.selection.evaluated.find((row) => row.modelId === modelId);
   assert.equal(cause("gpt-6-astra").blockedBy, null);
-  assert.equal(cause("gpt-5.6-sol").blockedBy, null);
+  // D1 re-pin (2026-12-07): the demanding price band no longer confines the Reviewer, which now holds the more efficient gpt-5.6-sol
+  // (old: claude-opus-4-8), so gpt-5.6-sol is at the scaled cap of one when the Architect is evaluated.
+  assert.equal(cause("gpt-5.6-sol").blockedBy, "model_cap");
   assert.equal(cause("claude-opus-5").blockedBy, null);
   assert.equal(cause("claude-opus-5").inBand, true);
   assert.equal(cause("claude-sonnet-5").inBand, true);
@@ -111,7 +113,8 @@ test("dfd018 EFFICIENT Architect: band-first prior seats leave the superseded Cl
   assert.equal(architect.model.modelId, "claude-opus-5");
   // B3.1a: gpt-5.4 is superseded and cheaper; justified_legacy on cost alone is a classification, never an authorization, so the Reviewer seat
   // goes to a non-replaced model.
-  assert.equal(reviewer.model.modelId, "gpt-5.6-sol");
+  // D1 re-pin (2026-12-07): without the demanding price band the efficient Reviewer is the cheaper floor-qualified gpt-5.6-terra (old: gpt-5.6-sol).
+  assert.equal(reviewer.model.modelId, "gpt-5.6-terra");
   assert.equal(strategy.efficientTeam.some((row) => row.model?.modelId === "gpt-5.4"), false);
   assert.equal(architect.selection.evaluated.some((row) => row.modelId === "claude-opus-4-8"), false);
   assert.deepEqual(strategy.efficientTeam.filter((row) => row.model?.modelId === "claude-opus-4-8"), []);

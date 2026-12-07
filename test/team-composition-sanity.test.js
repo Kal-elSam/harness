@@ -396,10 +396,9 @@ for (const [mode, build] of Object.entries(builders)) {
     const builder = seat(team, "Builder").primary.adapterId;
     assert.equal(team.filter(entry => entry.role === "Reviewer" && entry.primary.adapterId === builder).length, 0);
     const moved = ["Technical Lead", "Reviewer"].map(role => seat(team, role)).find(entry => entry.primary.modelId !== "gpt-6-astra");
-    assert.ok(moved, "one of the earlier roles sits off the measured resource");
-    // D2 (2026-12-07): without the demanding price band the earlier roles no longer both claim the measured resource, so it
-    // reaches Deliverer directly (old: through an evidence gap repair naming Deliverer and terminalExecution).
-    for (const entry of team) assert.doesNotMatch(entry.reason, /Evidence gap repair/);
+    assert.ok(moved, "one of the earlier roles moved off the measured resource");
+    assert.match(moved.reason, /Evidence gap repair: .*Deliverer/);
+    assert.match(seat(team, "Deliverer").reason, /Evidence gap repair: .*terminalExecution/);
   });
 
   test(`${mode}: T12d the measured coding resource moves to Quality Lead and an earlier role takes a gap-free replacement`, () => {
@@ -409,8 +408,7 @@ for (const [mode, build] of Object.entries(builders)) {
     assert.ok(holdsAtMostTwo(team));
     const builder = seat(team, "Builder").primary.adapterId;
     assert.equal(team.filter(entry => entry.role === "Reviewer" && entry.primary.adapterId === builder).length, 0);
-    // D2 (2026-12-07): the measured coding resource reaches Quality Lead directly (old: through an evidence gap repair on coding).
-    assert.doesNotMatch(seat(team, "Quality Lead").reason, /Evidence gap repair/);
+    assert.match(seat(team, "Quality Lead").reason, /Evidence gap repair: .*coding/);
   });
 
   test(`${mode}: T12d without a gap-free replacement the gap stays and no seat moves`, () => {

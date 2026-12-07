@@ -60,10 +60,12 @@ test('default team: the generation inventory excludes exactly the superseded mod
   const built = selectTeam(WORLD.models);
   assert.deepEqual(built.excludedIds, [...SUPERSEDED_IDS].sort());
   for (const modelId of Object.values(built.seats)) if (modelId) assert.ok(CURRENT_IDS.includes(modelId), `${modelId} is a current model`);
-  assert.deepEqual(built.seats, { 'Technical Lead': 'gpt-6.2-astra', Explorer: 'gpt-6-luna', Builder: 'gpt-6.2-sol', Documenter: 'claude-haiku-5-5',
+  // D1 re-pin (2026-12-07): the Builder quality-first exception is gone; gpt-6.1-terra meets the Builder floor and is the most
+  // efficient eligible candidate (half the price of gpt-6.2-sol), so it holds the Builder seat.
+  assert.deepEqual(built.seats, { 'Technical Lead': 'gpt-6.2-astra', Explorer: 'gpt-6-luna', Builder: 'gpt-6.1-terra', Documenter: 'claude-haiku-5-5',
     'Quality Lead': 'claude-sonnet-5-5', 'Security Reviewer': 'claude-opus-5-5', 'Test Repro Runner': 'claude-haiku-5-5', Reviewer: 'claude-opus-5-5', Deliverer: 'gpt-6-luna' });
-  // Pool membership is not a seat: gpt-6.1-terra is current and in the pool, and holds no role.
-  assert.equal(built.perModel['gpt-6.1-terra'], undefined);
+  // Pool membership is not a seat: gpt-6.2-sol is current and in the pool, and holds no role.
+  assert.equal(built.perModel['gpt-6.2-sol'], undefined);
   // The Builder is on Codex and the Reviewer on Claude: the review stays on another provider.
   assert.notEqual(entryOf(built, 'Builder').primary.adapterId, entryOf(built, 'Reviewer').primary.adapterId);
   // A seat filled from the standard list is a fallback, never an evidence-backed recommendation.
@@ -77,7 +79,8 @@ test('default team: without the generation inventory a superseded model is not r
   assert.equal(built.seats['Technical Lead'], 'gpt-6.2-astra');
 });
 
-test('default team update: adding the successors moves only the Technical Lead and the Builder to new seats', () => {
+// D1 re-pin (2026-12-07): the efficient Builder is gpt-6.1-terra before and after the successors arrive, so only the Technical Lead moves.
+test('default team update: adding the successors moves only the Technical Lead to a new seat', () => {
   const predecessors = WORLD.models.filter((model) => WORLD.predecessorModelIds.includes(model.modelId));
   const before = selectTeam(predecessors);
   assert.deepEqual(before.excludedIds, ['gpt-5.6-luna', 'gpt-6-sol']);
@@ -85,7 +88,7 @@ test('default team update: adding the successors moves only the Technical Lead a
     'Quality Lead': 'claude-sonnet-5-5', 'Security Reviewer': 'claude-opus-5-5', 'Test Repro Runner': 'claude-haiku-5-5', Reviewer: 'claude-opus-5-5', Deliverer: 'gpt-6-luna' });
   const after = selectTeam(WORLD.models);
   const moved = WORLD.officialRoles.filter((role) => before.seats[role] !== after.seats[role]);
-  assert.deepEqual(moved, ['Technical Lead', 'Builder']);
+  assert.deepEqual(moved, ['Technical Lead']);
 });
 
 test('model cap: at most two roles per model, and a third role is left incomplete instead of stretching the cap', () => {
@@ -106,7 +109,9 @@ test('model cap, full pilot pool: no model holds more than two roles', () => {
 
 test('"Only adequate option" is reachable: a concentration-blocked demanding seat keeps its only real candidate and says so', () => {
   const world = WORLD.onlyAdequateWorld;
-  const models = world.models.map((model) => ({ ...model, lifecycle: 'current' }));
+  // D1 re-pin (2026-12-07): with its index of 59 claude-m0-5 is both the strongest and the cheapest Technical Lead, so efficiency seats the
+  // lead there and the codex concentration this world reproduces never forms. At index 50 it no longer dominates and the state is reached.
+  const models = world.models.map((model) => ({ ...model, lifecycle: 'current', ...(model.modelId === 'claude-m0-5' ? { index: 50 } : {}) }));
   const built = selectTeam(models, { roles: world.roles, providers: world.providers });
   const entry = entryOf(built, world.role);
   assert.ok(entry.primary.available);

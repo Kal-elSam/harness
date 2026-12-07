@@ -28,6 +28,7 @@ const world = (changes = {}) => ({
   aaModels: [aa('claude-haiku-8-1', 80), aa('claude-opus-8-2', 79), aa('claude-sonnet-8-3', 74), aa('gpt-c1', 60), aa('gpt-c2', 58), aa('gpt-c3', 56)],
   published: PUBLISHED, ...changes
 });
+const withoutSonnet = () => world({ claude: world().claude.filter((row) => row !== 'claude-sonnet-8-3'), aaModels: world().aaModels.filter((row) => row.slug !== 'claude-sonnet-8-3') });
 const withoutGptC3 = () => world({ codex: world().codex.filter((row) => row !== 'gpt-c3'), aaModels: world().aaModels.filter((row) => row.slug !== 'gpt-c3') });
 const withNewOpus = () => world({ claude: [...world().claude, 'claude-opus-9-0'], aaModels: [...world().aaModels, aa('claude-opus-9-0', 95)] });
 const claudeOnly = () => world({ codex: [], aaModels: world().aaModels.filter((row) => !row.slug.startsWith('gpt')) });
@@ -167,7 +168,12 @@ test('T14 (D-OD1 a): quota, effort within limits, a pre-authorized alternative a
   const shown = (await preview(home)).out;
   await confirm(home, shown.approvalFingerprint);
   // Temporary quota change: tight Claude quota lowers the Builder effort within its authorized list.
+  // D1 re-pin (2026-12-07): the Builder quota exception is gone, so a tight quota on Claude alone moves the Builder to the more
+  // efficient Codex seat. Both providers are tight here: the Builder seat stays and only its effort moves within the declared limits.
   await appendUsageSamples(home, 'claude', { status: 'measured', windows: [
+    { label: 'Current session', usedPercent: 80, remainingPercent: 20, resetsAt: new Date(NOW + 3 * 3_600_000).toISOString() },
+    { label: 'Current week (all models)', usedPercent: 80, remainingPercent: 20, resetsAt: new Date(NOW + 4 * 86_400_000).toISOString() }] }, { now: () => NOW - 60_000 });
+  await appendUsageSamples(home, 'codex', { status: 'measured', windows: [
     { label: 'Current session', usedPercent: 80, remainingPercent: 20, resetsAt: new Date(NOW + 3 * 3_600_000).toISOString() },
     { label: 'Current week (all models)', usedPercent: 80, remainingPercent: 20, resetsAt: new Date(NOW + 4 * 86_400_000).toISOString() }] }, { now: () => NOW - 60_000 });
   const tight = await readDefault(home);
@@ -177,14 +183,16 @@ test('T14 (D-OD1 a): quota, effort within limits, a pre-authorized alternative a
   assert.equal(tight.approval.compositionChanged, true);
   assert.notEqual(tight.approval.compositionFingerprint, shown.compositionFingerprint);
 
-  // Substitution by a pre-authorized alternative (gpt-c3 gone: the Deliverer moves to its authorized alternative claude-sonnet-8-3).
+  // Substitution by a pre-authorized alternative (claude-sonnet-8-3 gone: the Deliverer moves to its authorized alternative gpt-c3).
+  // D1 re-pin (2026-12-07): the efficient default team already seats the Deliverer on claude-sonnet-8-3 (old: gpt-c3), so the removed
+  // model is now claude-sonnet-8-3 and the alternative gpt-c3 (old: gpt-c3 removed, alternative claude-sonnet-8-3).
   const other = await seeded(t);
   const approved = (await preview(other)).out;
   await confirm(other, approved.approvalFingerprint);
-  await seedWorld(other, withoutGptC3());
-  const moved = await readDefault(other, withoutGptC3());
-  assert.equal(moved.seats.find((seat) => seat.role === 'Deliverer').physicalKey, 'claude::claude-sonnet-8-3');
-  assert.ok(approved.scope.alternatives.Deliverer.includes('claude::claude-sonnet-8-3'));
+  await seedWorld(other, withoutSonnet());
+  const moved = await readDefault(other, withoutSonnet());
+  assert.equal(moved.seats.find((seat) => seat.role === 'Deliverer').physicalKey, 'codex::gpt-c3');
+  assert.ok(approved.scope.alternatives.Deliverer.includes('codex::gpt-c3'));
   assert.equal(moved.approval.state, 'valid', JSON.stringify(moved.approval));
   assert.equal(moved.approval.compositionChanged, true);
 

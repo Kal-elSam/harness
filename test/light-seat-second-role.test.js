@@ -147,21 +147,17 @@ test("D1: just below the Builder fit margin the light role takes the second role
   assert.deepEqual(holdersOf(team), { weak: 2 });
 });
 
-test("D1: a Builder listed after the light role leaves no model with three roles", () => {
-  // D2 (2026-12-07): with equally many alternatives a Builder role claims before the other roles (enumeration-order invariance),
-  // so the Builder listed after the light role is seated before it and takes the efficient model (old: Builder third,
-  // Test Repro Runner weak on a second role). The light role then shares that model; no model holds three roles.
+test("D1: a Builder seated after the light role leaves no model with three roles", () => {
   const rows = [measured("weak", 88, 1), measured("strong", 90, 10), measured("third", 89, 5)];
   const pair = buildOne(rows, ["Deliverer", "Builder"]);
   assert.equal(seat(pair, "Deliverer").primary.modelId, "weak");
-  assert.equal(seat(pair, "Builder").primary.modelId, "weak");
-  assert.match(seat(pair, "Deliverer").selection.capReason, SECOND_ROLE);
+  assert.equal(seat(pair, "Builder").primary.modelId, "third");
   const team = buildOne(rows, ["Deliverer", "Builder", "Test Repro Runner"]);
   assert.equal(seat(team, "Deliverer").primary.modelId, "weak");
-  assert.equal(seat(team, "Builder").primary.modelId, "weak");
-  assert.equal(seat(team, "Test Repro Runner").primary.modelId, "strong");
-  assert.deepEqual(holdersOf(team), { weak: 2, strong: 1 });
-  assert.match(seat(team, "Deliverer").selection.capReason, SECOND_ROLE);
+  assert.equal(seat(team, "Builder").primary.modelId, "third");
+  assert.equal(seat(team, "Test Repro Runner").primary.modelId, "weak");
+  assert.deepEqual(holdersOf(team), { weak: 2, third: 1 });
+  assert.match(seat(team, "Test Repro Runner").selection.capReason, SECOND_ROLE);
 });
 
 test("C1: the second-role allowance never reaches a pricier model that already holds a role", () => {

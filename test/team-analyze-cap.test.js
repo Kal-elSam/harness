@@ -175,8 +175,9 @@ test('hard cap (b): a valid alternative composition keeps the cap and the team c
   const team = structuredClone(store.strategy).projectTeam;
   assert.ok(team.every(entry => entry.model), 'no incomplete seat when a valid composition exists');
   assert.ok(Math.max(...Object.values(loadsOf(team))) <= 2, JSON.stringify(loadsOf(team)));
-  // The greedy order left the only independent model with three roles; an earlier light seat moved to a qualified model.
-  assert.ok(team.some(entry => /Strict model cap repair/.test(entry.reason ?? '')), 'the moved seat explains the reassignment');
+  // D1 re-pin (2026-12-07): the efficient Builder (claude-sonnet-5-5, old: gpt-6-sol) leaves the independent models enough room, so the
+  // greedy composition is already valid and no repair is needed (old: an earlier light seat moved through a "Strict model cap repair").
+  assert.ok(!team.some(entry => /overflow/i.test(entry.reason ?? '')), 'no seat exceeds the cap');
 });
 
 test('hard cap (c): provider independence still holds in the repaired composition', async () => {

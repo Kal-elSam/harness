@@ -297,7 +297,9 @@ export function withRouteSubstitution(route, { approvedModel = null, trace = {},
  */
 export const ASSIGNMENT_HYSTERESIS = Object.freeze({
   equivalence: 'same_price_band',
-  sufficientReasons: Object.freeze(['assignment_not_viable', 'different_price_band']),
+  // D1 (2026-12-07): hysteresis never keeps a demonstrably inefficient assignment: a held utility that trails the re-evaluated pick by
+  // more than the role's near-equivalence band is also a sufficient reason.
+  sufficientReasons: Object.freeze(['assignment_not_viable', 'different_price_band', 'utility_beyond_near_equivalence_band']),
   scope: 'routes_without_capacity_rotation',
   windowMs: 7 * 24 * 60 * 60 * 1000
 });

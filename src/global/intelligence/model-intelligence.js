@@ -887,13 +887,7 @@ const REVIEWER_ROLE = "Reviewer";
 
 function orderRolesForAssignment(rolePools, balancing = false) {
   const demanding = role => currentRegistry()[role]?.tier === "demanding" ? 0 : isBuilder(role) ? 1 : 2;
-  // D2: with no price band reserving a demanding role's model, Builder roles and other roles with equally many alternatives may
-  // want the same model; the Builder roles claim first, in role-id order, so the result never depends on enumeration order (T38).
-  // Every other pair keeps the caller's order.
-  const builderFirst = (a, b) => (isBuilder(a.role) ? 0 : 1) - (isBuilder(b.role) ? 0 : 1)
-    || (isBuilder(a.role) && isBuilder(b.role) ? (a.role < b.role ? -1 : a.role > b.role ? 1 : 0) : 0);
-  const ordered = [...rolePools].sort((a, b) => (balancing ? demanding(a.role) - demanding(b.role) : 0) || a.pool.length - b.pool.length
-    || builderFirst(a, b));
+  const ordered = [...rolePools].sort((a, b) => (balancing ? demanding(a.role) - demanding(b.role) : 0) || a.pool.length - b.pool.length);
   for (const review of ordered.filter(entry => isIndependentReview(entry.role))) {
     const reviewerIndex = ordered.indexOf(review);
     const builderIndex = ordered.findLastIndex(entry => isBuilder(entry.role));
@@ -1258,7 +1252,21 @@ function withPolicyReasons(entries, volumes = null) {
 // (that reserved frontier models by tier): its eligibility is the floors, capability rules, generation and entitlement,
 // and its choice is the role trade-off utility. Standard and light roles keep their band preference (it already steers
 // them away from the provider's priciest model). The band itself stays for the reserve downshift, repair tie-breaks and reports.
-const selectionBandCandidates = (pool, role, tiers) => roleTier(role) === "demanding" ? pool : rolePriceCandidates(pool, role, tiers);
+// D1: for a demanding role the band is only a preference among near-equivalents. It is kept when it holds the efficiency winner
+// (the role's trade-off utility) or a candidate within the role's near-equivalence band of that winner on both quality (fit) and
+// quota-adjusted cost; it is dropped when every winner outside it is better beyond that band (demonstrably more efficient).
+const selectionBandCandidates = (pool, role, tiers, weigh = null) => {
+  const band = rolePriceCandidates(pool, role, tiers);
+  if (roleTier(role) !== "demanding" || !weigh || !band.length || band.length === pool.length) return band;
+  const scored = pool.map(entry => ({ ...entry, tradeoffWeights: entry.tradeoffWeights ?? weigh(entry) }));
+  const winners = bestTradeoffCandidates(scored, scored[0].tradeoffWeights);
+  const tolerance = nearEquivalenceBandFor(role);
+  const nearEquivalent = (member, winner) => modelKey(member.model) === modelKey(winner.model)
+    || ((winner.gapValue ?? 0) - (member.gapValue ?? 0) <= Math.abs(winner.gapValue ?? 0) * tolerance
+      && Number.isFinite(member.quotaCostWeight) && Number.isFinite(winner.quotaCostWeight)
+      && member.quotaCostWeight - winner.quotaCostWeight <= Math.abs(winner.quotaCostWeight) * tolerance);
+  return band.some(member => winners.some(winner => nearEquivalent(member, winner))) ? band : pool;
+};
 
 // S13: classify against the complete catalog. Unpriced/single-level providers
 // stay neutral; a missing preferred band spills to its nearest band, not price.
@@ -2209,6 +2217,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
     const laterRolePools = order.slice(order.indexOf(role) + 1).map(next => rolePools.find(entry => entry.role === next));
     // S14: widen only this role's cap, and only to two, before losing evidence
     // or its preferred band. Independence, floor and phase eligibility stay hard.
+    const weighRole = entry => roleTradeoffWeights(role, projectDemand, entry.quotaPolicy?.pressure ?? 0, volumes);
     let modelRoleCap = baseModelRoleCap;
     let lightSecondRole = false;
     let secondRoleKeys = null;
@@ -2222,7 +2231,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
       qualified = withinPhaseBudget(qualified, false);
       const measured = qualified.filter(entry => !seatEvidenceGapOf(rolePool, entry));
       const reusable = measured.filter(entry => (modelUsage.get(capKey(entry.model)) ?? 0) < 2);
-      const preferred = selectionBandCandidates(reserveCandidates(reusable, role, priceTiers).pool, role, priceTiers);
+      const preferred = selectionBandCandidates(reserveCandidates(reusable, role, priceTiers).pool, role, priceTiers, weighRole);
       if (preferred.length && !preferred.some(entry => (modelUsage.get(capKey(entry.model)) ?? 0) < baseModelRoleCap)) {
         modelRoleCap = 2;
       }
@@ -2360,7 +2369,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
     const bandSource = availableQuotaCandidates(reserved.pool);
     const withRoom = bandSource.filter(entry => (modelUsage.get(capKey(entry.model)) ?? 0) < modelRoleCap);
     const pricedBands = bandSource.some(entry => ["light", "standard", "demanding"].includes(priceTiers.get(`${entry.model.adapterId}/${entry.model.modelId}`)));
-    const reservePool = costOnlyExplanation ? reserved : { ...reserved, pool: selectionBandCandidates(strictModelCap && pricedBands && withRoom.length ? withRoom : bandSource, role, priceTiers) };
+    const reservePool = costOnlyExplanation ? reserved : { ...reserved, pool: selectionBandCandidates(strictModelCap && pricedBands && withRoom.length ? withRoom : bandSource, role, priceTiers, weighRole) };
     const unbalanced = bestTradeoffCandidates(reservePool.pool, weights);
     // Adapt the count-based surcharge to projected load: used + volume,
     // with the team's total volume as its budget (concentration caps stay counts).
@@ -2429,7 +2438,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
       // quota first), then the price band. Without the availability step a pick the selection pass made on known healthy quota
       // (for example a provider whose depleted window resets within 15 minutes) was moved by this step to a candidate the pass
       // had already discarded, and the move was reported as a cap move although no model held a role.
-      const allowed = costOnlyExplanation ? budgeted : selectionBandCandidates(availableQuotaCandidates(reserveCandidates(budgeted, role, priceTiers).pool), role, priceTiers);
+      const allowed = costOnlyExplanation ? budgeted : selectionBandCandidates(availableQuotaCandidates(reserveCandidates(budgeted, role, priceTiers).pool), role, priceTiers, weighRole);
       const currentAllowed = allowed.some(entry => modelKey(entry.model) === modelKey(result.entry.model));
       if (phaseBudgeted && safe.length && !allowed.length) {
         result = { entry: null, reasonKind: "phase_budget",

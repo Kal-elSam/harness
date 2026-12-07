@@ -74,7 +74,10 @@ test('T12: a rejected substitution names its blocking cause from the composer (r
     assert.ok(['model_cap', 'reviewer_independence', 'below_role_floor', 'evidence_gap', 'class_restriction', 'quota_exhausted'].includes(row.cause), JSON.stringify(row));
     assert.equal(typeof row.detail, 'string');
   }
-  assert.ok(onBuilderProvider.some((row) => row.cause === 'reviewer_independence'), JSON.stringify(onBuilderProvider));
+  // D1 re-pin (2026-12-07): the efficient Deliverer now holds claude-sonnet-8-3 (old: gpt-c3), so every Builder-provider model is at the
+  // cap and the composer names the cap, which it checks before provider independence (old: claude-sonnet-8-3 had room and named
+  // reviewer_independence). Either cause is the composer's own; the cap is what blocks here.
+  assert.ok(onBuilderProvider.some((row) => row.cause === 'reviewer_independence' || row.cause === 'model_cap'), JSON.stringify(onBuilderProvider));
   // Every blocked row of every seat carries a cause and a detail; none of them is also offered as an alternative.
   const causes = new Set();
   for (const seat of seated(out)) {

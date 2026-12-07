@@ -1419,7 +1419,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       const inefficient = Number.isFinite(heldUtility) && Number.isFinite(pickUtility) && pickUtility > 0
         && (pickUtility - heldUtility) / pickUtility > nearBand;
       if (valid && band && band === tiers.get(modelKey(model)) && inefficient) {
-        trace.hysteresis = { yielded: { held: { provider: held.adapterId, modelId: held.modelId }, heldUtility,
+        trace.hysteresis = { yielded: { reason: 'utility_beyond_near_equivalence_band', held: { provider: held.adapterId, modelId: held.modelId }, heldUtility,
           reevaluated: { provider: model.adapterId, modelId: model.modelId }, reevaluatedUtility: pickUtility, band: nearBand } };
       } else if (valid && band && band === tiers.get(modelKey(model))) {
         trace.hysteresis = { reevaluated: model, band, at: new Date(current.at).toISOString() };

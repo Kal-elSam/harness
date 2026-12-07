@@ -153,7 +153,8 @@ test('capacity returns: every alternative is evaluated again (distribution cover
 
 test('the hysteresis policy is explicit: equivalence is the price band, and only the named reasons move a valid assignment', () => {
   assert.equal(ASSIGNMENT_HYSTERESIS.equivalence, 'same_price_band');
-  assert.deepEqual([...ASSIGNMENT_HYSTERESIS.sufficientReasons], ['assignment_not_viable', 'different_price_band']);
+  // D1 (2026-12-07): a held assignment demonstrably less efficient than the re-evaluated pick (utility beyond the role band) also moves.
+  assert.deepEqual([...ASSIGNMENT_HYSTERESIS.sufficientReasons], ['assignment_not_viable', 'different_price_band', 'utility_beyond_near_equivalence_band']);
   assert.equal(ASSIGNMENT_HYSTERESIS.scope, 'routes_without_capacity_rotation');
   assert.ok(ASSIGNMENT_HYSTERESIS.windowMs > 0);
 });
@@ -209,8 +210,8 @@ test('D1 hysteresis: a held assignment whose utility trails the re-evaluated pic
   assert.equal(route.decision, 'ROUTED', route.why);
   assert.equal(route.model.modelId, w.seat.modelId);
   assert.notEqual(route.assignmentSource, 'hysteresis');
-  assert.deepEqual(route.hysteresis.yielded, { held: { provider: 'claude', modelId: w.alt.modelId }, heldUtility: 0.5,
-    reevaluated: { provider: 'codex', modelId: w.seat.modelId }, reevaluatedUtility: 1, band: 0.06 });
+  assert.deepEqual(route.hysteresis.yielded, { reason: 'utility_beyond_near_equivalence_band', held: { provider: 'claude', modelId: w.alt.modelId },
+    heldUtility: 0.5, reevaluated: { provider: 'codex', modelId: w.seat.modelId }, reevaluatedUtility: 1, band: 0.06 });
   assert.match(route.why, /trails the re-evaluated .* beyond the Builder near-equivalence band/);
 });
 

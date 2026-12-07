@@ -92,7 +92,12 @@ test('L14 (D-OD1): an effort chosen within unchanged declared limits keeps the s
   const { home } = await approvedHome(t, world);
   const approvedEffort = (await team(home, world, { teamAction: 'default' })).out.seats.find((seat) => seat.role === 'Builder').configuration.effort;
   // A tight Claude quota moves the Builder effort within its declared low, medium, high, max; the declarations themselves are unchanged.
+  // D1 re-pin (2026-12-07): the Builder quota exception is gone, so a tight quota on Claude alone moves the Builder to the more
+  // efficient Codex seat. Both providers are tight here: the Builder seat stays and only its effort moves within the declared limits.
   await appendUsageSamples(home, 'claude', { status: 'measured', windows: [
+    { label: 'Current session', usedPercent: 80, remainingPercent: 20, resetsAt: new Date(NOW + 3 * 3_600_000).toISOString() },
+    { label: 'Current week (all models)', usedPercent: 80, remainingPercent: 20, resetsAt: new Date(NOW + 4 * 86_400_000).toISOString() }] }, { now: () => NOW - 60_000 });
+  await appendUsageSamples(home, 'codex', { status: 'measured', windows: [
     { label: 'Current session', usedPercent: 80, remainingPercent: 20, resetsAt: new Date(NOW + 3 * 3_600_000).toISOString() },
     { label: 'Current week (all models)', usedPercent: 80, remainingPercent: 20, resetsAt: new Date(NOW + 4 * 86_400_000).toISOString() }] }, { now: () => NOW - 60_000 });
   const { out } = await team(home, world, { teamAction: 'default' });
