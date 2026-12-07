@@ -30,6 +30,9 @@ import { evaluateAgentLaunch } from './claude-hooks.js';
 // 2026-12-03 consumption incident: team-builder-codex and team-researcher-codex fixed gpt-6.2-sol at medium whatever the route said). It launches
 // through the governed bridge `kairo-codex`, which holds no model or effort: the hook hands it the route's model, provider, effort, role and
 // execution id and `kairo team exec` binds them again. The coverage (which role runs on which provider) is unchanged; only the agent is.
+// The hand-installed global wrappers and Codex agent files that still pinned a model (team-*-codex, ~/.codex/agents/*.toml) have a pin-free
+// replacement in integrations/global-wrappers (route at launch, then `kairo team exec`; no model or effort in the file), guarded by
+// test/static-pin-wrappers.test.js. Until it is applied, the pinned copies stay out of the mapping above: only `kairo-codex` is mapped for Codex.
 export const GOVERNED_BRIDGE_FOR_PROVIDER = Object.freeze({ codex: 'kairo-codex' });
 export const NATIVE_AGENT_FOR_SEAT = Object.freeze({
   Builder: Object.freeze({ claude: 'team-builder', codex: GOVERNED_BRIDGE_FOR_PROVIDER.codex }),
