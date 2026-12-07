@@ -111,3 +111,15 @@ test('trustedCapacity fills a snapshot that says unknown and keeps a newer snaps
   assert.equal(exhausted.quotaRemainingPercent, 0);
   assert.equal(exhausted.exhaustion.expiresAt, WEEK_RESET);
 });
+
+test('F2: trustedCapacity keeps a fresh 5h window\'s pressure when its weekly sibling is stale, never treating the stale window as available', () => {
+  const view = quotaViewFromRows({ provider: 'codex', rows: [trusted('5h', 20), trusted('weekly', 88, { at: NOW - 40 * MIN })], now: NOW });
+  assert.equal(view.availability, 'unknown');
+  const partial = trustedCapacity({}, { codex: view }, { now: NOW }).codex;
+  assert.deepEqual(partial.quotaWindows.map(w => [w.kind, w.remainingPercent]), [['5h', 20]]);
+  assert.equal(partial.quotaRemainingPercent, null, 'no known remaining percent: the provider is never ranked as known-healthy quota');
+  assert.deepEqual(partial.unknownWindows.map(w => w.window), ['weekly']);
+  // A snapshot with usable windows is never replaced by a partial view.
+  const snapshot = { codex: { quotaRemainingPercent: 60, quotaWindows: [{ kind: '5h', remainingPercent: 60 }, { kind: 'weekly', remainingPercent: 60 }] } };
+  assert.deepEqual(trustedCapacity(snapshot, { codex: view }, { now: NOW, generatedAt: NOW - 5 * MIN }), snapshot);
+});

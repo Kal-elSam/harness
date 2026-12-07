@@ -120,6 +120,28 @@ test("S23 (unchanged): peers of equal cost still rotate across providers with kn
   assert.deepEqual(new Set(picks), new Set(["a", "b"]));
 });
 
+test("H1a: hysteresis never retains a cached incumbent that fails the role's current floor (stale utility is no qualification)", () => {
+  const strong = routeModel("alpha", "strong", 1), weak = routeModel("beta", "weak", 1, { intelligenceIndex: 20, gpqa: .2, hle: .2 });
+  // The Technical Lead last ran on weak (the current assignment); the approved seat is strong.
+  const route = routeOnce("Technical Lead", [strong, weak], strong, { capacity: { alpha: { quotaRemainingPercent: 60 }, beta: { quotaRemainingPercent: 60 } },
+    ledger: [{ role: "Technical Lead", adapterId: "beta", modelId: "weak", status: "completed", at: ROUTE_NOW - 3_600_000 }] });
+  assert.equal(route.model.modelId, "strong");
+  assert.notEqual(route.assignmentSource, "hysteresis");
+  assert.equal((route.hysteresis ?? route.trace?.hysteresis)?.notRetained?.reason, "below_current_floor");
+});
+
+test("H1b: a cached peer absent from the evaluated models is rechecked by the scorer; below the floor it never rotates in", () => {
+  const strong = routeModel("alpha", "strong", 1), weak = routeModel("beta", "weak", 1, { intelligenceIndex: 20, gpqa: .2, hle: .2 });
+  const capacity = { alpha: { quotaRemainingPercent: 60 }, beta: { quotaRemainingPercent: 60 } };
+  const route = resolveProjectRoute({ role: "Technical Lead",
+    strategy: { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Technical Lead", model: strong, assignmentSource: "recommended" }] },
+    eligibility: { alpha: { ok: true }, beta: { ok: true } }, providerCapacity: capacity, pool: [strong, weak], models: [strong], priceCatalog: [strong, weak],
+    teamProviders: ["alpha", "beta"], roleCapabilities: { "Technical Lead": { required: ["reasoning"] } },
+    ledger: [{ role: "Technical Lead", adapterId: "alpha", modelId: "strong", status: "completed", at: ROUTE_NOW - 3_600_000 }], now: ROUTE_NOW });
+  assert.equal(route.model.modelId, "strong");
+  assert.deepEqual(route.distribution?.excludedBelowFloor, ["beta/weak"]);
+});
+
 test("M1: hysteresis does not keep a same-band equal-fit incumbent that costs 10x the re-evaluated pick", () => {
   const cheap = routeModel("alpha", "cheap", 1), pricey = routeModel("beta", "pricey", 10);
   const route = resolveProjectRoute({ role: "Builder",

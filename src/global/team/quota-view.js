@@ -91,12 +91,18 @@ const hasWindows = capacity => ['5h', 'weekly'].every(name => (capacity?.quotaWi
 export function trustedCapacity(capacity, views, { now, generatedAt = now } = {}) {
   const out = { ...(capacity ?? {}) };
   for (const view of Object.values(views ?? {})) {
-    if (!view || view.availability === 'unknown') continue;
+    if (!view) continue;
     const snapshot = out[view.provider];
-    if (snapshot && hasWindows(snapshot) && !(view.observedAt > generatedAt)) continue;
+    // F2 (2026-12-07): an unknown view that still holds a fresh observed window (its sibling stale or missing) keeps that window's
+    // pressure where the snapshot has no usable windows. The stale sibling is never treated as available: it is listed as unknown, and
+    // the provider gets no known remaining percent (so it is never ranked as known-healthy quota).
+    const partial = view.availability === 'unknown';
+    if (partial && (!(view.windows ?? []).some(w => w.state === 'observed') || (snapshot && hasWindows(snapshot)))) continue;
+    if (!partial && snapshot && hasWindows(snapshot) && !(view.observedAt > generatedAt)) continue;
     const quotaWindows = capacityWindows(view, now);
     const remaining = quotaWindows.map(w => w.remainingPercent).filter(Number.isFinite);
-    const next = { ...(snapshot ?? {}), quotaWindows, quotaRemainingPercent: remaining.length ? Math.min(...remaining) : null, quotaSource: 'trusted-observation' };
+    const next = { ...(snapshot ?? {}), quotaWindows, quotaRemainingPercent: !partial && remaining.length ? Math.min(...remaining) : null, quotaSource: 'trusted-observation',
+      ...(partial ? { unknownWindows: view.windows.filter(w => !['observed', 'exhausted'].includes(w.state)).map(w => ({ window: w.window, reason: w.reason ?? w.state })) } : {}) };
     if (view.availability === 'exhausted' && !snapshot?.exhaustion) {
       const denied = view.windows.filter(w => w.state === 'exhausted' || (w.state === 'observed' && w.remainingPercent <= 0));
       next.exhaustion = { reason: `trusted observation (${denied.map(w => `${w.window} ${w.source}`).join(', ')})`,

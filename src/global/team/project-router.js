@@ -571,6 +571,11 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
     route = { ...route, hysteresis: { yielded },
       why: `${route.why} ${args.role} does not keep its current assignment ${yielded.held.modelId}: its utility ${yielded.heldUtility} trails the re-evaluated ${yielded.reevaluated.modelId} (${yielded.reevaluatedUtility}) beyond the ${args.role} near-equivalence band (${yielded.band}), so keeping it would be demonstrably inefficient.` };
   }
+  if (routed && trace.hysteresis?.notRetained) {
+    const notRetained = trace.hysteresis.notRetained;
+    route = { ...route, hysteresis: { notRetained },
+      why: `${route.why} ${args.role} does not keep its current assignment ${notRetained.held.modelId}: it no longer clears the role's current quality floor.` };
+  }
   if (routed && trace.hysteresis && route.assignmentSource === 'hysteresis') route ={ ...route, why: `${route.why} ${args.role} keeps its current assignment ${route.model.displayName ?? route.model.modelId} (${trace.hysteresis.band} price band, last assigned ${trace.hysteresis.at}): it is still valid, and peers inside a price band are equivalent, so the re-evaluated ${trace.hysteresis.reevaluated.displayName ?? trace.hysteresis.reevaluated.modelId} is no sufficient reason to change.` };
   if (routed && trace.reviewIndependence) {
     const level = reviewIndependenceLevel({ reviewer: route.model, authors: trace.reviewIndependence.levelAuthors ?? trace.reviewIndependence.authors });
@@ -1414,21 +1419,31 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     if (inBand) { model = inBand; assignmentSource = trace.substitutionCause === 'independent_review' ? 'independent-review' : 'tier-band'; trace.bandYield = true; }
   }
 
+  // H1 (2026-12-07, owner rule: never assign a model below the mandatory floor): cache membership is not qualification. Every cached
+  // pool row (and any held assignment) is rechecked by the same scorer against the role's current floor, on the row's own evidence when
+  // the evaluated models do not list it; a row the scorer does not qualify (below the floor or unscorable) neither rotates in nor is retained.
+  const floorChecked = new Set();
+  const floorCandidates = [...new Map([...(Array.isArray(pool) ? pool : []), ...qualificationModels].filter(row => row?.adapterId && row?.modelId)
+    .map(row => [modelKey(row), row])).values()];
+  cheapestQualifiedAlternative(floorCandidates, Object.fromEntries(teamProviders.map(provider => [provider, { ok: true }])), registry, {
+    role, roleCapabilities, priceCatalog: catalog, ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, projectDemand,
+    accept: candidate => { floorChecked.add(modelKey(candidate)); return false; }
+  });
+  const currentFloorQualified = candidate => floorChecked.has(modelKey(candidate));
+
   // Optional per-task distribution (decision A): when the caller supplies the
   // qualified pool, the most under-served executable member replaces the
   // approved model for this task. Every existing gate below still runs.
   let distributed = !!phaseModel || pinned;
   try {
     // B1 (2026-12-07, owner precision: remove arbitrary C4 rotation): with every quota unknown there is no capacity signal, so
-    // distribution is skipped as before and the approved seat stays. H1: every rotation candidate the scorer can judge (listed in
-    // the evaluated models) is requalified against the role's current floor; a member the scorer has no row for keeps the caller's qualification.
+    // distribution is skipped as before and the approved seat stays. H1: every rotation candidate other than the current pick is
+    // requalified against the role's current floor (currentFloorQualified).
     const allQuotaUnknown = [model, ...(pool ?? [])].every(candidate => {
       const value = providerCapacity[candidate.adapterId];
       return !Number.isFinite(value?.quotaRemainingPercent) && !value?.quotaWindows?.some(window => Number.isFinite(window.remainingPercent));
     });
-    const scorerListed = new Set(qualificationModels.map(modelKey));
-    const rotationQualified = candidate => modelKey(candidate) === modelKey(model) || !scorerListed.has(modelKey(candidate))
-      || trace.routerQualified.has(modelKey(candidate));
+    const rotationQualified = candidate => modelKey(candidate) === modelKey(model) || currentFloorQualified(candidate);
     const dist = (phaseModel || pinned || allQuotaUnknown) ? null : distributeAcrossPool({ role, pool, ledger, capacity: distributionCapacity ?? providerCapacity, providerCapacity, now, eligibility, modelEntitlement, preferred: model, priceCatalog: catalog, keepKey: entry.assignmentSource === "override" ? modelKey(approvedModel) : null,
       requalified: rotationQualified });
     if (dist?.applied) {
@@ -1452,7 +1467,10 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       const held = [...(Array.isArray(pool) ? pool : []), ...alternatives].find(candidate => modelKey(candidate) === modelKey(current)) ?? null;
       const tiers = providerPriceTiers(catalog);
       const band = held ? tiers.get(modelKey(held)) ?? null : null;
-      const valid = !!held && bandAllowed(held) && (!independent || independentAllowed(held)) && !rejection(held) && isAutomatic(held)
+      // H1a: a held assignment is retained only while it passes the same current-floor requalification rotation uses.
+      const floorOk = !held || currentFloorQualified(held);
+      if (held && !floorOk) trace.hysteresis = { notRetained: { reason: 'below_current_floor', held: { provider: held.adapterId, modelId: held.modelId } } };
+      const valid = !!held && floorOk && bandAllowed(held) && (!independent || independentAllowed(held)) && !rejection(held) && isAutomatic(held)
         && !!routableAlternative(held, eligibility, modelEntitlement) && !underQuotaPressure(providerCapacity?.[held.adapterId]) && !exhausted(held)
         && (!admissionApplied || (Array.isArray(pool) && pool.some(candidate => modelKey(candidate) === modelKey(held))));
       // D1 (2026-12-07): hysteresis never keeps a demonstrably inefficient assignment. The held model yields unless it is a

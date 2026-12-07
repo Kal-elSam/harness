@@ -195,12 +195,13 @@ test('Owner precision: the preset reads the routing quota evidence (readQuotaVie
   // Both windows freshly read; the 5h window burns fast (20% left, 4h of 5h to its reset): routing and the preset see the pressure.
   const fresh = await codexShifts(async (dir) => appendUsageSamples(dir, 'codex', usage([fiveHour(20), weekly]), { now: () => NOW - 60_000 }));
   assert.ok(fresh.every((shift) => shift !== '0.00'), JSON.stringify(fresh));
-  // The weekly window read 40 minutes ago is stale: the routing view reads the provider as unknown, and so does the preset.
+  // F2: the weekly window read 40 minutes ago is stale. The fresh 5h window still carries its pressure (routing and the preset alike);
+  // the stale weekly window is not treated as available.
   const staleSibling = await codexShifts(async (dir) => {
     await appendUsageSamples(dir, 'codex', usage([fiveHour(60), weekly]), { now: () => NOW - 40 * 60_000 });
     await appendUsageSamples(dir, 'codex', usage([fiveHour(20)]), { now: () => NOW - 60_000 });
   });
-  assert.ok(staleSibling.every((shift) => shift === '0.00'), JSON.stringify(staleSibling));
+  assert.ok(staleSibling.every((shift) => shift !== '0.00'), JSON.stringify(staleSibling));
   // The routing reader is the source: an injected usage-sample reader (the routing dependency) decides the preset's quota, not the preflight rows.
   const burning = await seedWorld(t, world, { seedCodexUsage: async (dir) => appendUsageSamples(dir, 'codex', usage([fiveHour(20), weekly]), { now: () => NOW - 60_000 }) });
   const home = await seedWorld(t, world);

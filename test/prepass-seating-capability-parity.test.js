@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildAiTeam, roleQualificationReasons } from "../src/global/intelligence/model-intelligence.js";
+import { buildAiTeam } from "../src/global/intelligence/model-intelligence.js";
 import { qualifiedRolePool } from "../src/global/team/project-strategy.js";
 import { routingCacheInputs } from "../src/global/team/service.js";
 
@@ -41,13 +41,13 @@ test("D2: previous behavior holds where the transformation does not apply", () =
   const measured = [row("codex", "a-top", 90, 20, 90), row("codex", "a-cheap", 36, 1, 5), row("claude", "b-mid", 70, 10, 70)];
   assert.equal(poolOf(measured).some(entry => entry.modelId === "a-cheap"), false);
   // D1 (2026-12-07): the efficient Builder weights restore the Builder/light-role exchange, whose evidence lists only the exchanged
-  // seats, so a-cheap is not a seating row (S25: listed as outside_band). Its rejection evidence is the shared qualification reason:
-  // below the Deliverer demand floor on the required reasoning. It is still never seated.
+  // seats, so a-cheap is not a seating row (S25: listed as outside_band). Its rejection evidence is the seating output itself: the
+  // composer's substitution check names it blocked below the Deliverer floor. It is still never seated.
   assert.equal(candidate(seat(seatFor(measured), "Deliverer"), "a-cheap"), undefined);
-  const rejection = roleQualificationReasons(measured, null, { role: "Deliverer", roleCapabilities }).get("codex::a-cheap");
-  assert.equal(rejection.qualified, false);
-  assert.equal(rejection.code, "below_role_floor");
-  assert.match(rejection.detail, /role fit 0\.\d+ is below the Deliverer demand floor/);
+  const deliverer = seat(buildAiTeam(measured, eligibility, null, roleCapabilities, { strictModelCap: true, alternatives: true }), "Deliverer");
+  const rejection = deliverer.substitutions.blocked.find(row => row.modelId === "a-cheap");
+  assert.equal(rejection?.cause, "below_role_floor", JSON.stringify(deliverer.substitutions));
+  assert.equal(deliverer.substitutions.admitted.some(row => row.modelId === "a-cheap"), false);
   assert.notEqual(seat(seatFor(measured), "Deliverer").primary.modelId, "a-cheap");
   // A model below the floor under the seating capabilities too is still dropped.
   const belowFloor = [row("codex", "a-top", 90, 20), row("codex", "a-cheap", 30, 1), row("claude", "b-mid", 70, 10)];
