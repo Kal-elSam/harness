@@ -531,17 +531,21 @@ for (const name of ["quality", "efficient"]) {
       assert.match(entry.reason, /not provider-level independence/);
     }
   });
-  test(`C20b ${name}: an explicit security-critical assessment (level 5) keeps the Emma reviewers blocked`, () => {
+  // Owner policy 2026-12-07: the explicit security-critical requirement keeps the cross-provider gate for the Security Reviewer only.
+  test(`C20b ${name}: an explicit security-critical assessment (level 5) keeps the Security Reviewer blocked; the Reviewer takes an alternative`, () => {
     const team = correctionBuild(name, correctionRows(), emmaCapabilities, {
       projectDemand: projectDemand({ demandAssessment: { categories: { actionsAndSecurity: { level: 5 } } } })
     });
-    for (const role of ["Reviewer", "Security Reviewer"]) {
-      const entry = team.find(row => row.role === role);
-      assert.equal(entry.primary, null);
-      assert.equal(entry.assignmentState, "blocked");
-      assert.match(entry.reason, /needs a different provider than (the|every) Builder; none is available, eligible and near-equivalent/);
-      assert.equal(entry.decisionEvidence.decisionType, "fallback");
-    }
+    const security = team.find(row => row.role === "Security Reviewer");
+    assert.equal(security.primary, null);
+    assert.equal(security.assignmentState, "blocked");
+    assert.match(security.reason, /needs a different provider than (the|every) Builder; none is available, eligible and near-equivalent/);
+    assert.equal(security.decisionEvidence.decisionType, "fallback");
+    const builderModels = new Set(["Frontend Builder", "Backend Builder"].map(role => team.find(row => row.role === role).primary.modelId));
+    const reviewer = team.find(row => row.role === "Reviewer");
+    assert.equal(reviewer.primary.adapterId, "codex", "the Builders' provider supplies the reviewer");
+    assert.ok(!builderModels.has(reviewer.primary.modelId), "never a Builder's own model");
+    assert.deepEqual(reviewer.independence, { level: "alternative", basis: "same_provider_different_model" });
   });
   // S5 (updated 2026-12-07): no silent provider-level claim. Without the other provider the review is a different model of the Builder's provider,
   // labelled alternative; the reason never says it is provider-independent.
