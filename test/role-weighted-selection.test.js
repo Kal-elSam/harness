@@ -229,7 +229,7 @@ for (const [name, build] of Object.entries({
     assert.ok(Math.abs(loads.claude - loads.codex) <= .6, JSON.stringify(loads));
     assert.equal(team.find(entry => entry.role === "Reviewer").selection.totalVolume, 3.7);
   });
-  test(`S23 ${name}: single-provider pressure keeps full team except Reviewer hard gate`, () => {
+  test(`S23 ${name}: single-provider pressure keeps the full team; the Reviewer is an alternative same-provider model`, () => {
     // L126: the hard cap of two roles per model needs three qualified terra variants (clones of terra) to seat the five
     // non-light, non-Reviewer roles; the two light roles stay on below-floor (two roles).
     const terraRow = policyRows.find(row => row.modelId === "gpt-5.6-terra");
@@ -240,8 +240,13 @@ for (const [name, build] of Object.entries({
     const held = {};
     for (const entry of team) {
       if (entry.primary) held[entry.primary.modelId] = (held[entry.primary.modelId] ?? 0) + 1;
-      if (entry.role === "Reviewer") assert.equal(entry.primary, null);
-      else if (["Explorer", "Test Runner"].includes(entry.role)) assert.equal(entry.primary.modelId, "below-floor", entry.role);
+      // Updated 2026-12-07 (independence ladder, owner decision): with a single provider the Reviewer is a different model of the Builder's
+      // provider, picked by the same reserve-aware choice as every seat (here the cheaper terra clone, not the strongest model), labelled alternative.
+      if (entry.role === "Reviewer") {
+        assert.match(entry.primary.modelId, /^gpt-5\.6-terra/, "the reserve downshift holds for the review seat");
+        assert.notEqual(entry.primary.modelId, team.find(peer => peer.role === "Builder").primary.modelId, "never the Builder's own model");
+        assert.equal(entry.independence.level, "alternative");
+      } else if (["Explorer", "Test Runner"].includes(entry.role)) assert.equal(entry.primary.modelId, "below-floor", entry.role);
       else assert.match(entry.primary.modelId, /^gpt-5\.6-terra/, entry.role);
     }
     assert.ok(Object.values(held).every(count => count <= 2), JSON.stringify(held));
@@ -449,7 +454,14 @@ for (const [name, build] of Object.entries(criticalBuilders)) {
       providerCapacity: { codex: { quotaRemainingPercent: 5, quotaPaceFactor: .5 } } });
     assert.equal(pickOf(team, "Technical Lead"), "gpt-5.6-terra");
     assert.match(team.find(e => e.role === "Technical Lead").reason, /Quota reserve/);
-    assert.equal(team.find(e => e.role === "Reviewer").primary, null);
+    // Updated 2026-12-07: the downshift above is the assertion of this test and still holds. The Reviewer used to be empty only because the
+    // sole provider is the Builder's. Critical demand here is domainComplexity 5, not a security category, so no explicit security-critical
+    // requirement keeps the cross-provider gate (securityCriticalRequired, model-intelligence.js); the Reviewer is a different model than the Builder's
+    // (sol), the downshifted terra, labelled alternative. Terra holds two roles, within the model cap.
+    const reviewer = team.find(e => e.role === "Reviewer");
+    assert.equal(reviewer.primary.modelId, "gpt-5.6-terra");
+    assert.notEqual(reviewer.primary.modelId, team.find(e => e.role === "Builder").primary.modelId);
+    assert.equal(reviewer.independence.level, "alternative");
   });
 }
 
@@ -495,29 +507,45 @@ for (const name of ["quality", "efficient"]) {
     assert.ok(Object.hasOwn(entry.decisionEvidence.coverage, "agenticExecution"));
     assert.ok(entry.selection.evaluated.find(row => row.modelId === "gpt-5.6-terra").gapValue < .55);
   });
-  // S5/S15: an independent reviewer below the unchanged floor is blocked loudly; no operational floor-miss fallback.
-  test(`C20b ${name}: Emma reviewers are blocked when the only independent provider misses the floor`, () => {
-    const roleCapabilities = {
-      "Frontend Builder": { required: ["terminalExecution"] },
-      "Backend Builder": { required: ["terminalExecution"] },
-      Reviewer: { required: ["reasoning"] },
-      "Security Reviewer": { required: ["reasoning"] }
-    };
-    const team = correctionBuild(name, correctionRows(), roleCapabilities, {
+  // S5/S15 (updated 2026-12-07, owner decision on the independence ladder): an independent reviewer below the unchanged floor is never rescued
+  // by lowering the floor. With no other provider qualifying and no explicit security-critical requirement (actionsAndSecurity 4 is not level 5),
+  // a different model of the Builder's provider above the same floor reviews instead, labelled alternative independence.
+  const emmaCapabilities = {
+    "Frontend Builder": { required: ["terminalExecution"] },
+    "Backend Builder": { required: ["terminalExecution"] },
+    Reviewer: { required: ["reasoning"] },
+    "Security Reviewer": { required: ["reasoning"] }
+  };
+  test(`C20b ${name}: Emma reviewers take a different model of the Builder's provider when the only independent provider misses the floor`, () => {
+    const team = correctionBuild(name, correctionRows(), emmaCapabilities, {
       projectDemand: projectDemand({ demandAssessment: { categories: { actionsAndSecurity: { level: 4 } } } })
     });
     for (const role of ["Frontend Builder", "Backend Builder"]) assert.equal(team.find(row => row.role === role).primary.adapterId, "codex");
+    const builderModels = new Set(["Frontend Builder", "Backend Builder"].map(role => team.find(row => row.role === role).primary.modelId));
+    for (const role of ["Reviewer", "Security Reviewer"]) {
+      const entry = team.find(row => row.role === role);
+      assert.equal(entry.primary.adapterId, "codex", "the Builders' provider supplies the reviewer");
+      assert.ok(!builderModels.has(entry.primary.modelId), `${role} is never a Builder's own model`);
+      assert.deepEqual(entry.independence, { level: "alternative", basis: "same_provider_different_model" });
+      assert.match(entry.reason, /different model of the Builder's provider/);
+      assert.match(entry.reason, /not provider-level independence/);
+    }
+  });
+  test(`C20b ${name}: an explicit security-critical assessment (level 5) keeps the Emma reviewers blocked`, () => {
+    const team = correctionBuild(name, correctionRows(), emmaCapabilities, {
+      projectDemand: projectDemand({ demandAssessment: { categories: { actionsAndSecurity: { level: 5 } } } })
+    });
     for (const role of ["Reviewer", "Security Reviewer"]) {
       const entry = team.find(row => row.role === role);
       assert.equal(entry.primary, null);
       assert.equal(entry.assignmentState, "blocked");
       assert.match(entry.reason, /needs a different provider than (the|every) Builder; none is available, eligible and near-equivalent/);
-      assert.match(entry.reason, /Raised demand floor 0\.6 to 0\.65/, "the floor is not lowered to rescue the review");
       assert.equal(entry.decisionEvidence.decisionType, "fallback");
     }
   });
-  // S5 supersedes S10/L18: no silent same-provider degradation; the review is blocked with the reason.
-  test(`C20b ${name}: decisively worse independent reviewers block instead of degrading to the Builder provider`, () => {
+  // S5 (updated 2026-12-07): no silent provider-level claim. Without the other provider the review is a different model of the Builder's provider,
+  // labelled alternative; the reason never says it is provider-independent.
+  test(`C20b ${name}: decisively worse independent reviewers give way to an alternative same-provider review, never a provider-level claim`, () => {
     const rows = correctionRows().filter(row => row.modelId !== "claude-opus-5-5");
     const team = correctionBuild(name, rows, {
       Builder: { required: ["terminalExecution"] }, Reviewer: { required: ["reasoning"] },
@@ -526,9 +554,10 @@ for (const name of ["quality", "efficient"]) {
     const builder = team.find(row => row.role === "Builder");
     for (const role of ["Reviewer", "Security Reviewer"]) {
       const entry = team.find(row => row.role === role);
-      assert.equal(entry.primary, null);
-      assert.equal(entry.assignmentState, "blocked");
-      assert.match(entry.reason, /needs a different provider/);
+      assert.equal(entry.primary.adapterId, builder.primary.adapterId);
+      assert.notEqual(entry.primary.modelId, builder.primary.modelId, `${role} is never the Builder's own model`);
+      assert.equal(entry.independence.level, "alternative");
+      assert.match(entry.reason, /not provider-level independence/);
       assert.doesNotMatch(entry.reason, /not provider-independent/);
     }
   });
@@ -550,12 +579,14 @@ test("C20b S35: aiIntegration 4 project Builder keeps cheaper base-qualified can
   const entry = strategy.projectTeam.find(row => row.role === "Builder");
   assert.notEqual(entry.model.modelId, "gpt-6-astra");
 });
-for (const name of ["quality", "efficient"]) test(`C20b ${name}: floor-miss independence is blocked, never rescued by cost or strength (S5/S15)`, () => {
+for (const name of ["quality", "efficient"]) test(`C20b ${name}: floor-miss independence is never rescued by cost or strength (S5/S15); a different Builder-provider model reviews instead`, () => {
   const rows = correctionRows().map(row => row.modelId === "claude-sonnet-5-5" ? { ...row, intelligenceIndex: 63.99 } : row);
   const team = correctionBuild(name, rows, { Builder: { required: ["terminalExecution"] }, Reviewer: { required: ["reasoning"] } }, { projectDemand: correctionDemand });
+  const builder = team.find(row => row.role === "Builder");
   const reviewer = team.find(row => row.role === "Reviewer");
-  assert.equal(reviewer.primary, null);
-  assert.equal(reviewer.assignmentState, "blocked");
+  assert.equal(reviewer.primary.adapterId, builder.primary.adapterId, "the below-floor other provider is not chosen");
+  assert.notEqual(reviewer.primary.modelId, builder.primary.modelId);
+  assert.equal(reviewer.independence.level, "alternative");
 });
 
 for (const name of ["quality", "efficient"]) {

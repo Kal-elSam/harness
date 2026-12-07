@@ -243,9 +243,11 @@ test('team default: a role whose only candidates are billing blocked says billin
   }
 });
 
-test('team default: a review seat no provider other than the Builder\'s can fill says reviewer_independence', async (t) => {
-  const out = await runDefault(t, { claude: ['claude-opus-8-2', 'claude-haiku-8-1'], codex: ['gpt-c1'],
-    aaModels: [aa('claude-opus-8-2', 80, { price: [5, 25] }), aa('claude-haiku-8-1', 70, { price: [1, 5] }), aa('gpt-c1', 10)] });
+// Updated 2026-12-07 (owner decision, independence ladder): with a single qualifying model of the Builder's provider and no other provider that
+// qualifies, no different model exists, so the seat stays empty with reviewer_independence and the mandatory review stays pending.
+test('team default: a review seat no provider other than the Builder\'s can fill, and no different model of the Builder\'s provider can, says reviewer_independence', async (t) => {
+  const out = await runDefault(t, { claude: ['claude-opus-8-2'], codex: ['gpt-c1'],
+    aaModels: [aa('claude-opus-8-2', 80, { price: [5, 25] }), aa('gpt-c1', 10)] });
   const builder = out.seats.find((seat) => seat.role === 'Builder');
   assert.equal(builder.provider, 'claude');
   for (const role of ['Reviewer', 'Security Reviewer', 'Quality Lead']) {
@@ -253,5 +255,24 @@ test('team default: a review seat no provider other than the Builder\'s can fill
     assert.ok(seat, `${role} is unavailable: ${JSON.stringify(out.seats.find((entry) => entry.role === role))}`);
     assert.equal(seat.reasonCode, 'reviewer_independence', `${role}: ${seat.reason}`);
     assert.match(seat.reason, /no provider other than the Builder's \(claude\) has a qualifying candidate/, role);
+    assert.match(seat.reason, /acceptance of the mandatory review stays pending/, role);
+  }
+});
+
+// The same world with a second qualifying model of the Builder's provider: that model reviews (alternative independence) and the model cap, not
+// independence, explains the seats it cannot also hold.
+test('team default: another model of the Builder\'s provider reviews when the other provider does not qualify; the cap explains what it cannot hold', async (t) => {
+  const out = await runDefault(t, { claude: ['claude-opus-8-2', 'claude-haiku-8-1'], codex: ['gpt-c1'],
+    aaModels: [aa('claude-opus-8-2', 80, { price: [5, 25] }), aa('claude-haiku-8-1', 70, { price: [1, 5] }), aa('gpt-c1', 10)] });
+  const builder = out.seats.find((seat) => seat.role === 'Builder');
+  const reviewer = out.seats.find((seat) => seat.role === 'Reviewer');
+  assert.equal(builder.provider, 'claude');
+  assert.equal(reviewer.available, true);
+  assert.equal(reviewer.provider, 'claude');
+  assert.notEqual(reviewer.modelId, builder.modelId, 'never the Builder\'s own model');
+  assert.equal(reviewer.independence.level, 'alternative');
+  for (const role of ['Security Reviewer', 'Quality Lead']) {
+    const seat = out.seats.find((entry) => entry.role === role);
+    if (!seat.available) assert.equal(seat.reasonCode, 'model_cap', `${role}: the only different model already holds two roles`);
   }
 });

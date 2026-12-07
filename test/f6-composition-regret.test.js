@@ -426,7 +426,14 @@ test("F6 B1 property: over perturbed pools the clause never unseats a baseline s
       for (const [key, count] of buckets) assert.ok(count <= 2, `${label}: ${key} holds ${count} roles`);
       const builderProviders = new Set(now.filter(entry => BUILDERS.includes(entry.role) && seatedRoles(now).has(entry.role)).map(entry => entry.primary.adapterId));
       const reviewer = seat(now, "Reviewer");
-      if (seatedRoles(now).has("Reviewer") && seatedRoles(before).has("Reviewer")) assert.ok(!builderProviders.has(reviewer.primary.adapterId), `${label}: Reviewer shares a Builder provider`);
+      // Updated 2026-12-07 (owner decision, independence ladder): a Reviewer on a Builder provider is allowed only as the labelled alternative level, a
+      // different model than every Builder's (never its own); any other Reviewer still must not share a Builder provider.
+      if (seatedRoles(now).has("Reviewer") && seatedRoles(before).has("Reviewer")) {
+        if (reviewer.independence?.level === "alternative") {
+          const builderModels = new Set(now.filter(entry => BUILDERS.includes(entry.role) && seatedRoles(now).has(entry.role)).map(entry => `${entry.primary.adapterId}::${entry.primary.modelId}`));
+          assert.ok(!builderModels.has(`${reviewer.primary.adapterId}::${reviewer.primary.modelId}`), `${label}: the alternative Reviewer is a Builder's own model`);
+        } else assert.ok(!builderProviders.has(reviewer.primary.adapterId), `${label}: Reviewer shares a Builder provider`);
+      }
     }
     stats.pools++;
     // A strategy that built before F6 (seeds captured from the selection at commit 4ae5d4601, before the clause existed) must still build.
