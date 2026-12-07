@@ -253,3 +253,18 @@ test("providersWithUnusedQuota flags only providers projected to leave quota at 
   const capacities = { unused: { quotaWindows: at(90) }, tight: { quotaWindows: at(30) }, unknown: { quotaWindows: [] } };
   assert.deepEqual([...providersWithUnusedQuota(capacities, [], now)], ["unused"]);
 });
+
+// Owner decision (2026-12-07): an unknown or stale quota window proves no spare capacity. A provider whose capacity lists unknownWindows (a
+// partial trusted view) is never in the unused-quota set, so no surplus-based escalation reads it; its valid windows still drive pressure.
+test("providersWithUnusedQuota withholds a provider with an unknown or stale window, keeps fully known ones, and still excludes exhausted ones", async () => {
+  const { quotaViewFromRows, trustedCapacity } = await import("../src/global/team/quota-view.js");
+  const clock = Date.now(), MIN = 60000, fiveReset = clock + 2 * 3600000, weekReset = clock + 100 * 3600000;
+  const row = (window, remainingPercent, at = clock - MIN) => ({ provider: "codex", window, remainingPercent, resetsAt: window === "5h" ? fiveReset : weekReset,
+    timestamp: at, source: "codex-app-server", kind: "observed", observedAt: at, validUntil: at + 30 * MIN, account: { identity: "unknown" } });
+  const partial = trustedCapacity({}, { codex: quotaViewFromRows({ provider: "codex", rows: [row("5h", 80), row("weekly", 88, clock - 40 * MIN)], now: clock }) }, { now: clock }).codex;
+  assert.deepEqual(partial.unknownWindows.map(w => w.window), ["weekly"]);
+  assert.ok(quotaPressure(partial, { now: clock }), "the fresh 5h window still drives pressure");
+  const known = { quotaWindows: paceQuotaWindows({ windows: [{ name: "5h", remainingPercent: 80, resetsAt: fiveReset / 1000 }] }, clock) };
+  const exhausted = { ...known, exhaustion: { reason: "trusted observation", expiresAt: weekReset } };
+  assert.deepEqual([...providersWithUnusedQuota({ partial, known, exhausted }, [], clock)], ["known"]);
+});
