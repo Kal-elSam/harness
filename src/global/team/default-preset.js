@@ -27,7 +27,8 @@ import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 import { classifyEffortVariant } from '../intelligence/benchmark-effort-variant.js';
 import { ASSESSMENT_FLOOR_RAISE, ASSESSMENT_RAISED_ROLES, MAX_ASSESSMENT_FLOOR, roleContextMinimum, roleDemandFloor, roleTier } from '../intelligence/role-demand.js';
 import { buildProviderCapacity } from '../intelligence/subscription-pressure-source.js';
-import { readQuotaViews } from './routing-input-cache.js';
+import { readQuotaViews, readRoutingInputCache } from './routing-input-cache.js';
+import { isRoutingQuotaUsable } from './quota-snapshot.js';
 import { trustedCapacity } from './quota-view.js';
 import { buildRoleTelemetry, kairoRunToTelemetryRecord } from '../intelligence/role-telemetry.js';
 import { createPersistentRoleAptitudeEvidenceStore } from '../intelligence/role-aptitude-evidence.js';
@@ -525,7 +526,7 @@ function roleEvidenceOf(capabilities, registry, candidates) {
 /** The aptitude label of a role: `no_owned_aptitude` without a probe; with one, the preset reads no aptitude store (`aptitude_not_evaluated`). */
 function aptitudeOf(role) {
   const probe = probeForRole(role);
-  return probe ? { label: 'aptitude_not_evaluated', probeId: probe.probeId, reason: 'a role probe exists; the default preset reads no aptitude evidence and runs no probe' }
+  return probe ? { label: 'aptitude_not_evaluated', probeId: probe.probeId, reason: 'a role probe exists; the default preset reports no per-seat aptitude verdict and runs no probe (the selector still reads the stored role-aptitude evidence)' }
     : { label: 'no_owned_aptitude', probeId: null, reason: 'no aptitude probe exists for this role; measuring one needs inference' };
 }
 
@@ -967,12 +968,17 @@ export async function readPresetOwnedEvidence({ homeDir } = {}) {
  */
 export async function buildDefaultPreset({ service, homeDir, cwd, env = process.env, userHome, readModelIntelligence = readCapabilitySnapshot,
   readOpenRouter = readOpenRouterCacheOnly, readLmarena = readLmarenaCacheOnly, officialSnapshots, independentSnapshots, activeHost = null,
-  level = DEFAULT_PRESET_LEVEL, readRoleTelemetry = readPresetRoleTelemetry, readOwnedEvidence = readPresetOwnedEvidence, readUsageSamples = undefined } = {}) {
+  level = DEFAULT_PRESET_LEVEL, readRoleTelemetry = readPresetRoleTelemetry, readOwnedEvidence = readPresetOwnedEvidence, readUsageSamples = undefined,
+  resolveRoot = findLocalProjectRoot, readRoutingCache = readRoutingInputCache } = {}) {
   const preflight = await service.preflight({});
   // The routing quota reader (one usage-sample read per provider, trusted observations only), at the preflight's own time.
   const quotaNow = Date.parse(preflight.observedAt);
   const quotaViews = await readQuotaViews(homeDir, PREFLIGHT_PROVIDERS, quotaNow, readUsageSamples ? { readUsageSamples } : {});
-  const routingCapacity = trustedCapacity({}, quotaViews, { now: quotaNow });
+  // The base capacity is the routing-input cache snapshot (what pacing and routing read first, usable for 30 minutes), with the trusted
+  // observations integrated over it exactly as routing does. Outside a repository, or with no usable cache, the observations stand alone.
+  const cache = await Promise.resolve().then(() => resolveRoot(cwd)).then((root) => readRoutingCache(homeDir, root)).catch(() => null);
+  const usableCache = isRoutingQuotaUsable(cache, quotaNow) ? cache : null;
+  const routingCapacity = trustedCapacity(usableCache?.providerCapacity ?? {}, quotaViews, { now: quotaNow, generatedAt: usableCache?.generatedAt });
   const snapshot = await readModelIntelligence({ homeDir, env });
   const openRouter = await readOpenRouter({ homeDir, env });
   const agentsDir = join(userHome ?? homedir(), '.claude', 'agents');

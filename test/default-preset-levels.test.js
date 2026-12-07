@@ -15,6 +15,8 @@ import { createRoleAptitudeEvidenceStore } from '../src/global/intelligence/role
 import { ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
 import { ROLE_DEMAND_FLOORS } from '../src/global/intelligence/role-demand.js';
 import { buildDefaultPreset } from '../src/global/team/default-preset.js';
+import { writeRoutingInputCache, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
+import { buildProviderCapacity } from '../src/global/intelligence/subscription-pressure-source.js';
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const HOUR = 3_600_000;
@@ -209,4 +211,26 @@ test('Owner precision: the preset reads the routing quota evidence (readQuotaVie
   const result = await presetOf(t, world, { readUsageSamples: (_home, provider, options) => { asked.push(provider); return readUsageSamples(burning, provider, options); } }, home);
   assert.deepEqual([...new Set(asked)].sort(), ['claude', 'codex']);
   for (const seat of result.recommended.filter((entry) => entry.provider === 'codex')) assert.doesNotMatch(seat.reason, /pressure shift 0\.00/, seat.role);
+});
+
+const PROJECT_ROOT = '/scratch/kairo-preset-project';
+test('Owner precision: a fresh routing-input cache supplies the quota the preset selects on when no usage sample is trusted', async (t) => {
+  // Pacing reads the routing-input cache (a 30 minute snapshot) before any usage sample; the preset must read the same evidence.
+  // No usage sample exists here (nothing trusted), so only the cache can carry the codex 5h pressure (20% left, 4h of 5h to its reset).
+  const world = { claude: [], codex: ['gpt-c1', 'gpt-c2'], aaModels: [aa('gpt-c1', 60), aa('gpt-c2', 58)] };
+  const burning = { windows: [{ name: '5h', remainingPercent: 20, windowDurationMins: 300, resetsAt: (NOW + 4 * HOUR) / 1000, resetsAtIso: iso(NOW + 4 * HOUR) },
+    { name: 'weekly', remainingPercent: 88, windowDurationMins: 10080, resetsAt: (NOW + 3 * 24 * HOUR) / 1000, resetsAtIso: iso(NOW + 3 * 24 * HOUR) }] };
+  const shifts = async (seedCache) => {
+    const home = await seedWorld(t, world);
+    if (seedCache) {
+      await writeRoutingInputCache(home, PROJECT_ROOT, { schema: ROUTING_INPUT_CACHE_SCHEMA, generatedAt: NOW - 60_000,
+        providerCapacity: buildProviderCapacity({ codex: 20 }, { codex: burning }, NOW - 60_000), eligibility: {}, modelEntitlement: {}, roles: {} });
+    }
+    const result = await presetOf(t, world, { resolveRoot: async () => PROJECT_ROOT }, home);
+    return result.recommended.filter((seat) => seat.provider === 'codex').map((seat) => /pressure shift (\d\.\d\d)/.exec(seat.reason)?.[1]);
+  };
+  const without = await shifts(false);
+  assert.ok(without.length > 0 && without.every((shift) => shift === '0.00'), JSON.stringify(without));
+  const withCache = await shifts(true);
+  assert.ok(withCache.length > 0 && withCache.every((shift) => shift !== '0.00'), JSON.stringify(withCache));
 });
