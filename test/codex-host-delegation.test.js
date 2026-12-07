@@ -11,15 +11,21 @@ const render = (adapter) => {
   return buildManagedBody(context, { id: adapter.id, assets: adapter.assets });
 };
 
-test("the Codex managed block names the provisional delegation team with its models, efforts and permissions", () => {
+test("the Codex managed block names the delegation team with its permissions and no fixed model or effort", () => {
   const body = render(codexAdapter);
   for (const row of [
-    "`explorer`: gpt-6-luna, medium, read-only",
-    "`worker`: gpt-6.2-sol, medium, writes inside the declared edit surface",
-    "`test_runner`: gpt-6.1-terra, medium, scratch writes only",
-    "`verifier`: gpt-6.1-sol, high, read-only",
-    "`architect`: gpt-6.2-astra, high, read-only"
-  ]) assert.ok(body.includes(row), `missing team row: ${row}`);
+    "`explorer`: read-only",
+    "`worker`: writes inside the declared edit surface",
+    "`test_runner`: scratch writes only",
+    "`verifier`: read-only",
+    "`architect`: read-only"
+  ]) assert.ok(body.includes(`  - ${row}\n`), `missing team row: ${row}`);
+  // Codex roles take model and effort from the route, never from a pin in the managed block.
+  assert.doesNotMatch(body, /gpt-\d/i, "the Codex block must not pin a model");
+  assert.doesNotMatch(body, /`(?:explorer|worker|test_runner|verifier|architect)`:[^\n]*\b(?:minimal|low|medium|high|xhigh)\b/i, "the Codex block must not pin an effort");
+  assert.doesNotMatch(body, /record a provisional model and effort/);
+  assert.match(body, /kairo team route --host codex --role ROLE --json/);
+  assert.match(body, /model and effort[^\n]*kairo team route --host codex/i);
 });
 
 test("the Codex managed block tells the main session to delegate and states that this table wins over any other worker table", () => {

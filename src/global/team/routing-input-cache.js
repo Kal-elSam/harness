@@ -384,6 +384,8 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     || !cache.eligibility || !cache.modelEntitlement || !cache.providerCapacity;
   let route;
   let bandNote = null;
+  // The trusted capacity (cached snapshot plus trusted observations) also feeds the routed effort below.
+  let effectiveCapacity = null;
   if (stale) {
     if (provider) throw routeError('stale_forced_route', 'Refresh routing inputs before selecting a provider.');
     const compatible = hostAllowsProvider(host, entry.model.adapterId);
@@ -416,7 +418,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     // capacity (the snapshot), so a snapshot that says unknown no longer hides a trusted observation.
     const quotaViews = await readQuotaViews(homeDir, [...Object.keys(cache.providerCapacity), ...(cache.roles[role].pool ?? []).map(row => row?.adapterId),
       ...configuredModels.map(row => row.adapterId)], now, deps);
-    const effectiveCapacity = trustedCapacity(cache.providerCapacity, quotaViews, { now, generatedAt: cache.generatedAt });
+    effectiveCapacity = trustedCapacity(cache.providerCapacity, quotaViews, { now, generatedAt: cache.generatedAt });
     let bandedPool = cache.roles[role].pool.filter(row => isConfigured(row)
       && isModelCompatibleWithRole(row, role, configuredModels, catalog.registry));
     // A provider constraint can outlive its cached cohort. Requalify from
@@ -494,7 +496,7 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   const tier = withRoleCatalog(catalog, () => currentRegistry()[role]?.tier);
   const supportedEfforts = route.decision === 'ROUTED' ? await routedModelEfforts({ homeDir, provider: route.provider, model: route.model?.modelId }, deps) : null;
   const picked = route.decision === 'ROUTED' ? chooseEffort({ role, tier, provider: route.provider, risk: deps.risk,
-    quotaRemainingPercent: cache?.providerCapacity?.[route.provider]?.quotaRemainingPercent, supportedEfforts }) : null;
+    quotaRemainingPercent: (effectiveCapacity ?? cache?.providerCapacity)?.[route.provider]?.quotaRemainingPercent, supportedEfforts }) : null;
   return { ...route, ...(gate ? { excludedProviders, taskId } : {}), ...(contractActive ? { admissionContract: 'active', exhaustedProviders } : {}), ...(picked ? { effort: picked.effort, effortReason: picked.reason } : {}), ...hostFields(host, route), ...(requestedRole !== role ? { requestedRole } : {}), agentName: route.provider ? `team-${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${route.provider}` : null,
     ...(names ? { targetAgent: hostTargetAgent(names.byRole.get(role)?.get(route.provider), host, { homeDir, projectRoot }), targetModel: route.model?.modelId ?? null } : {}) };
 }

@@ -90,6 +90,40 @@ test('previous behavior: a snapshot newer than the observations stands, and untr
   assert.match(kept.admission.reason, /Quota unknown; retaining qualified candidate/);
 });
 
+// The routed effort reads the trusted effective capacity, not the raw cached quota: a raw value the trusted observation supersedes
+// never lowers (or keeps) the effort on its own.
+test('RED: effort follows the trusted effective capacity, not a raw cached quota the observation supersedes', async t => {
+  const baseline = await fixture(t);
+  await baseline.writeCache({ codex: windows(90, 80, Date.now()) });
+  const healthy = await baseline.route();
+  assert.equal(healthy.decision, 'ROUTED', healthy.why);
+
+  // Raw cache says 10% left (no windows); the newer trusted observation says healthy: the effort stays the healthy one.
+  const raw = await fixture(t);
+  await raw.writeCache({ codex: { quotaRemainingPercent: 10 } }, Date.now() - 2 * MIN);
+  await raw.observe(90, 80);
+  const routed = await raw.route();
+  assert.equal(routed.decision, 'ROUTED', routed.why);
+  assert.equal(routed.effort, healthy.effort);
+  assert.doesNotMatch(routed.effortReason, /quota 10% left/);
+
+  // The reverse: raw cache says 90% (no windows); the newer trusted observation says 10%: the effort is lowered from the trusted value.
+  const tight = await fixture(t);
+  await tight.writeCache({ codex: { quotaRemainingPercent: 90 } }, Date.now() - 2 * MIN);
+  await tight.observe(10, 10);
+  const lowered = await tight.route();
+  assert.equal(lowered.decision, 'ROUTED', lowered.why);
+  assert.match(lowered.effortReason, /codex quota 10% left lowers it/);
+});
+
+test('previous behavior: with no trusted observation the effort reads the cached quota as before', async t => {
+  const f = await fixture(t);
+  await f.writeCache({ codex: windows(20, 20, Date.now()) });
+  const route = await f.route();
+  assert.equal(route.decision, 'ROUTED', route.why);
+  assert.match(route.effortReason, /codex quota 20% left lowers it/);
+});
+
 test('previous behavior of readTaskAdmissionInputs: the samples are the stored rows and an untrusted store leaves the capacity unchanged', async t => {
   const f = await fixture(t);
   const now = Date.now();
