@@ -155,14 +155,38 @@ test('the default team without Git and with Git are recorded and shown as distin
   assert.deepEqual(Object.keys(record.shownStates).sort(), ['default_team', 'default_team_no_git']);
 });
 
-// L2A: decline and record-ask serialize on one lock, so a record-ask never emits advice after a concurrent decline was persisted.
-test('decline and record-ask take the same lock file', async t => {
+// L2A: a legacy record that says default_team is ambiguous (old no-Git notices were saved as default_team too), so it suppresses neither
+// variant: each may show once more, then the record keeps the variant actually shown.
+const defaultPreset = async () => ({ ok: true, recommended: [{ launch: { launchable: true } }], provisional: [], authorization: { granted: false } });
+for (const variant of ['default_team', 'default_team_no_git']) {
+  test(`a legacy default_team record suppresses neither variant: upgrade path to ${variant}`, async t => {
+    const { cwd, path, deps } = await concurrentRecordScene(t);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ schema: 'kairo.onboarding/v1', shown: { state: 'default_team', shownAt: '2026-01-01T00:00:00.000Z' } }));
+    const run = { ...deps, readDefaultPreset: defaultPreset,
+      ...(variant === 'default_team_no_git' ? { resolveRoot: async () => { throw new Error(`Architect requires a Git repository: ${cwd}`); } } : {}) };
+    const first = await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, run);
+    assert.equal(first.state, 'default_team');
+    assert.equal(first.ask, onboardingAsks[variant]);
+    assert.equal((await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, run)).ask, null);
+    const record = JSON.parse(await readFile(path, 'utf8'));
+    assert.equal(record.schema, 'kairo.onboarding/v1');
+    assert.deepEqual(Object.keys(record.shownStates), [variant]);
+    assert.equal(record.shown, undefined);
+  });
+}
+
+// L2A: decline and record-ask serialize on one shared lock that depends on neither record's contents, so a record-ask never emits advice
+// after a concurrent decline was persisted, and an unreadable shown record never blocks a decline.
+test('decline and record-ask take the same shared lock, independent of either record', async t => {
   const { cwd, path, deps } = await concurrentRecordScene(t);
   const locked = [];
   const spy = { ...deps, withLedgerTransaction: async (target, fn) => { locked.push(target); return withLedgerTransaction(target, fn); } };
   await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, spy);
   await runTeamOnboardingCli({ cwd, json: true, decline: true }, spy);
-  assert.deepEqual(locked, [path, path]);
+  const shared = join(dirname(path), 'onboarding-records');
+  assert.deepEqual(locked, [shared, shared]);
+  assert.equal(await exists(shared), false);
   const decision = JSON.parse(await readFile(path.replace('onboarding.json', 'onboarding-decline.json'), 'utf8'));
   assert.ok(Number.isFinite(Date.parse(decision.declined.declinedAt)));
   assert.equal((await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, deps)).ask, null);
@@ -291,6 +315,20 @@ test('invalid record schemas and malformed decline values cannot silence onboard
     assert.equal(typeof (await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, deps)).ask, 'string');
     assert.equal(JSON.parse(await readFile(path, 'utf8')).schema, 'kairo.onboarding/v1');
   }
+});
+
+test('a decline succeeds and persists when the shown record is unreadable', async t => {
+  const { cwd, path, deps } = await concurrentRecordScene(t);
+  const lines = [];
+  await mkdir(path, { recursive: true });
+  const result = await runTeamOnboardingCli({ cwd, json: true, decline: true }, { ...deps, log: line => lines.push(line) });
+  assert.equal(result.ok, true);
+  assert.equal(result.ask, null);
+  assert.deepEqual(lines.map(line => JSON.parse(line)), [result]);
+  const decision = JSON.parse(await readFile(path.replace('onboarding.json', 'onboarding-decline.json'), 'utf8'));
+  assert.equal(decision.schema, 'kairo.onboarding/v1');
+  assert.ok(Number.isFinite(Date.parse(decision.declined.declinedAt)));
+  assert.equal((await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, deps)).ask, null);
 });
 
 test('a failed decline write and a failed record-ask write are both reported, and neither logs an answer', async t => {

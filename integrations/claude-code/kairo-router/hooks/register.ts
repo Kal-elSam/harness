@@ -662,22 +662,33 @@ function insideRoot(path: string, root: string, base?: string): boolean {
   return within(collapsePath(path, base), collapsePath(root))
 }
 /**
+ * The two reads the write policy check needs, passed in so the check holds no engine handle: `kairo` runs a Kairo command (the hook binds
+ * it to runKairo, so a managed router uses its bound runtime), `run` runs a plain process (the hook binds it to $.process.run).
+ */
+export type PolicyPorts = {
+  kairo: (args: string[], init: { timeoutMs: number }) => Promise<any>
+  run: (argv: string[], init: { timeoutMs: number }) => Promise<any>
+}
+/**
  * The physical spelling of an absolute path: `realpath` of its nearest existing ancestor, with the missing tail appended and collapsed
  * (a component that does not exist is not a link, so its `..` collapses lexically). The path is handed over as spelled, `..` included,
- * so a symbolic link followed by `..` resolves as the kernel resolves it. undefined (deny) when no ancestor resolves, the read fails or
- * times out, or the answer is not absolute.
+ * so a symbolic link followed by `..` resolves as the kernel resolves it. undefined (deny) when no ancestor resolves, a read fails for any
+ * reason other than a missing component, a read times out, or the answer is not absolute.
  */
-async function physicalPath($: EngineInterface, path: string): Promise<string | undefined> {
+async function physicalPath(run: PolicyPorts['run'], path: string): Promise<string | undefined> {
   let head = path.replace(/\/+$/, '') || '/'
   const tail: string[] = []
   for (let depth = 0; depth < 64; depth++) {
-    const ran = await bounded(() => $.process.run(['realpath', '--', head], { timeoutMs: 2000 }))
+    const ran = await bounded(() => run(['realpath', '--', head], { timeoutMs: 2000 }))
     if (ran.timedOut) return undefined
     if (ran.exitCode === 0) {
       const real = String(ran.stdout ?? '').replace(/\r?\n$/, '')
       if (!real.startsWith('/')) return undefined
       return collapsePath([real, ...tail].join('/'))
     }
+    // Climb only past a component realpath reports as missing: a missing component is not a link. Any other failure (permission,
+    // symbolic link loop, I/O, not a directory, an unrecognized or localized message) refuses.
+    if (!/: No such file or directory\s*$/.test(String(ran.stderr ?? ''))) return undefined
     if (head === '/') return undefined
     const cut = head.lastIndexOf('/')
     tail.unshift(head.slice(cut + 1))
@@ -692,19 +703,20 @@ const spelledPath = (path: string, base: string) => {
 }
 /**
  * Whether the main session may write at THIS call, through one of the four structured edit tools. One bounded
- * `kairo team routes --json --cwd <session cwd>` read per write, through runKairo like every other Kairo read, answered by the core's
+ * `kairo team routes --json --cwd <session cwd>` read per write, through the `kairo` port (runKairo, like every other Kairo read), answered by the core's
  * policy (orchestratorWrites). Nothing is cached and no earlier answer is ever reused. The write passes only when ALL hold: the process
  * did not time out and exited with 0; its stdout is a JSON object that is not an error answer (a success answer has no `ok` field; the
  * error path prints `ok: false` and exits 1, and carries orchestratorWrites only as a diagnostic that never authorizes);
  * orchestratorWrites says direct with a non-empty reason, a non-empty projectKey (the canonical project identity, shared by linked
  * worktrees) and an absolute projectRoot (the physical checkout where writes are authorized); the session cwd and the edit target are
  * inside projectRoot, both lexically and physically (symbolic links resolved through the nearest existing ancestor). Paths are compared
- * against projectRoot, never against the key. Anything else denies. The core never answers direct while direct mode is disabled.
+ * against projectRoot, never against the key. Anything else denies. Exported for tests of the enabled path only: the hook reaches it
+ * solely through directWritesAllowed, which refuses first while DIRECT_WRITES_ENABLED is false.
  */
-async function directWritesAllowed($: EngineInterface, cwd: string | undefined, target: { path: string | undefined }): Promise<boolean> {
+export async function directPolicyPermits(ports: PolicyPorts, cwd: string | undefined, target: { path: string | undefined }): Promise<boolean> {
   if (!cwd) return false
   try {
-    const ran = await bounded(() => runKairo($, ['team', 'routes', '--json', '--cwd', cwd], { timeoutMs: 2000 }))
+    const ran = await bounded(() => ports.kairo(['team', 'routes', '--json', '--cwd', cwd], { timeoutMs: 2000 }))
     if (ran.timedOut || ran.exitCode !== 0) return false
     const answer = JSON.parse(ran.stdout)
     if (answer === null || typeof answer !== 'object' || Array.isArray(answer) || 'ok' in answer) return false
@@ -715,13 +727,39 @@ async function directWritesAllowed($: EngineInterface, cwd: string | undefined, 
     if (typeof policy.projectRoot !== 'string' || !policy.projectRoot.startsWith('/')) return false
     if (typeof target.path !== 'string' || !target.path.trim()) return false
     if (!insideRoot(cwd, policy.projectRoot) || !insideRoot(target.path, policy.projectRoot, cwd)) return false
-    const root = await physicalPath($, policy.projectRoot)
+    const root = await physicalPath(ports.run, policy.projectRoot)
     if (!root) return false
-    const here = await physicalPath($, spelledPath(cwd, '/'))
+    const here = await physicalPath(ports.run, spelledPath(cwd, '/'))
     if (!here || !within(here, root)) return false
-    const there = await physicalPath($, spelledPath(target.path, cwd))
+    const there = await physicalPath(ports.run, spelledPath(target.path, cwd))
     return Boolean(there) && within(there as string, root)
   } catch { return false }
+}
+/**
+ * B1, enforced in the hook itself: direct mode is disabled until its guarantees are proven. While this is false no main-session write
+ * passes, whatever the core answers (an older core may still answer direct), and no policy or path process is started. Only the Owner
+ * flips it, in code; no profile, option, environment or core answer can.
+ */
+const DIRECT_WRITES_ENABLED: boolean = false
+/**
+ * Session id -> the cwd recorded at that session's own MAIN session start: the one scope the write guard authorizes against for writes of
+ * that session. Keyed per session, so a later main session start never replaces an earlier session's scope. Bounded to 64 sessions; an
+ * absent id or cwd records nothing and an unknown id has no scope.
+ */
+export class SessionScopes {
+  private readonly scopes = new Map<string, string>()
+  record(id: string | undefined, cwd: unknown): void {
+    if (!id || typeof cwd !== 'string' || !cwd) return
+    this.scopes.delete(id)
+    this.scopes.set(id, cwd)
+    if (this.scopes.size > 64) this.scopes.delete(this.scopes.keys().next().value as string)
+  }
+  get(id: string | undefined): string | undefined { return id ? this.scopes.get(id) : undefined }
+}
+/** The one gate the main-session write guard calls. */
+async function directWritesAllowed($: EngineInterface, cwd: string | undefined, target: { path: string | undefined }): Promise<boolean> {
+  if (!DIRECT_WRITES_ENABLED) return false
+  return directPolicyPermits({ kairo: (args, init) => runKairo($, args, init), run: (argv, init) => $.process.run(argv, init) }, cwd, target)
 }
 
 /** Supplemental launch acknowledgement; the core owns matching, provenance and remedy text. */
@@ -1005,7 +1043,7 @@ export const register: Register = (on, options = {}) => {
     // event or another main session set; a write whose session id is unknown or unrecorded has no scope and is denied.
     const file = tool === 'NotebookEdit' ? (e as { notebook_path?: string }).notebook_path : (e as { file_path?: string }).file_path
     const id = await sessionIdOf($, e)
-    const scope = id ? mainScopes.get(id) : undefined
+    const scope = mainScopes.get(id)
     if (isRegistryPath(file, scope)) return { deny: orchestratorWriteDeny }
     if (await directWritesAllowed($, scope, { path: file })) return next(e)
     return { deny: orchestratorWriteDeny }
@@ -1021,7 +1059,7 @@ export const register: Register = (on, options = {}) => {
   let cwd: string | undefined
   // Session id -> the cwd of that MAIN session (a session.start without an agentId): the one scope the write guard authorizes against for
   // writes of that session. Keyed per session, so a later main session start never replaces an earlier session's scope. Bounded.
-  const mainScopes = new Map<string, string>()
+  const mainScopes = new SessionScopes()
   let warned = false
   // Agent names whose "no route, launching unchanged" notice this session already showed: one notice per distinct agent name.
   const unroutedNoticed = new Set<string>()
@@ -1036,12 +1074,7 @@ export const register: Register = (on, options = {}) => {
   on('session.start', async ($, e, next) => {
     if ((e as { agentId?: string }).agentId === undefined) {
       hydrationPending = true
-      const id = await sessionIdOf($, e)
-      if (id && typeof e.cwd === 'string' && e.cwd) {
-        mainScopes.delete(id)
-        mainScopes.set(id, e.cwd)
-        if (mainScopes.size > 64) mainScopes.delete(mainScopes.keys().next().value as string)
-      }
+      mainScopes.record(await sessionIdOf($, e), e.cwd)
     }
     cwd = e.cwd
     firstPrompt = true

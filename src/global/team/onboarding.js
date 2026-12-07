@@ -30,14 +30,17 @@ const timestamp = value => typeof value === 'string' && Number.isFinite(Date.par
 
 /**
  * The record keeps every state already shown: `shownStates` maps an ask key (a key of `asks`, so the two default team variants are
- * distinct) to the time it was shown. A legacy record with one `shown: { state, shownAt }` entry reads as that single state.
+ * distinct) to the time it was shown. A legacy record with one `shown: { state, shownAt }` entry reads as that single state, except a
+ * legacy `default_team`, which is ambiguous between the two variants and suppresses neither.
  */
 async function readRecord(path) {
   try {
     const doc = JSON.parse(await readFile(path, 'utf8'));
     if (!object(doc) || doc.schema !== ONBOARDING_RECORD_SCHEMA) return {};
     const shownStates = {};
-    if (object(doc.shown) && typeof doc.shown.state === 'string' && Object.hasOwn(asks, doc.shown.state) && timestamp(doc.shown.shownAt)) {
+    // A legacy default_team entry is ambiguous (the no-Git notice was saved under the same name), so it suppresses neither variant.
+    if (object(doc.shown) && typeof doc.shown.state === 'string' && Object.hasOwn(asks, doc.shown.state) && doc.shown.state !== 'default_team'
+      && timestamp(doc.shown.shownAt)) {
       shownStates[doc.shown.state] = doc.shown.shownAt;
     }
     if (object(doc.shownStates)) {
@@ -103,12 +106,13 @@ export async function runTeamOnboardingCli(options, deps = {}) {
     const project = cwd ?? canonicalizeProjectPath(options.cwd ?? process.cwd());
     const shownPath = recordPath(homeDir, project);
     const declinePath = recordPath(homeDir, project, 'onboarding-decline.json');
-    // Decline and record-ask take the same lock (the one of the shown record), so a record-ask never emits advice after a
-    // concurrent decline was persisted.
+    // Decline and record-ask take one shared lock, on a path that is never written, so it depends on neither record's contents: a
+    // record-ask never emits advice after a concurrent decline was persisted, and an unreadable shown record never blocks a decline.
+    const lockPath = recordPath(homeDir, project, 'onboarding-records');
     const transaction = deps.withLedgerTransaction ?? withLedgerTransaction;
     if (options.decline) {
       try {
-        await transaction(shownPath, async (_rows, { fence }) => {
+        await transaction(lockPath, async (_rows, { fence }) => {
           await fence();
           await (deps.writeAtomicJson ?? writeAtomicJson)(declinePath, {
             schema: ONBOARDING_RECORD_SCHEMA, declined: { declinedAt: new Date().toISOString() },
@@ -119,7 +123,7 @@ export async function runTeamOnboardingCli(options, deps = {}) {
       ask = null;
     } else {
       try {
-        ask = await transaction(shownPath, async (_rows, { fence }) => {
+        ask = await transaction(lockPath, async (_rows, { fence }) => {
           const record = await readRecord(shownPath);
           const decision = await readRecord(declinePath);
           if (decision.declined || record.declined || Object.hasOwn(record.shownStates ?? {}, askKey)) return { result: null };

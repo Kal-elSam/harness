@@ -1,6 +1,6 @@
 import { expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { planTable, pacingContext, pacingBand, claudeModelAlias, explicitModelVerdict, ADMISSION_STATE_TTL_MS, managedBinding, pendingVerdictReminder } from './register'
+import { planTable, pacingContext, pacingBand, claudeModelAlias, explicitModelVerdict, ADMISSION_STATE_TTL_MS, managedBinding, pendingVerdictReminder, directPolicyPermits, SessionScopes } from './register'
 
 const renderPane = async ($: any) => JSON.stringify(await $.ui.render({ component: 'Pane', requestId: 'kairo', surface: 'desktop', props: { title: 'Kairo', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} } }))
 
@@ -3294,36 +3294,67 @@ const editInput = (tool: string, file = '/tmp/project/src/a.js') => ({ tool, fil
 const editTools = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] as const
 const writeInputs = editTools.map(tool => [tool, editInput(tool)] as const)
 
-for (const [label, input] of writeInputs) test(`D1 direct: a main ${label} passes after exactly one routes read at that call`, async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, mainSession)
-  await $.session.start({ cwd: '/tmp/project' })
-  expect((await $.tool.call(input)).deny).toBeUndefined()
-  expect(w.calls).toHaveLength(1)
-  expect(routesReads(w)).toBe(1)
-  expect(w.processes.find(p => (p.argv as string[])[2] === 'routes')).toMatchObject({ argv: ['kairo', 'team', 'routes', '--json', '--cwd', '/tmp/project'], init: { timeoutMs: 2000 } })
-})
-
-test('D2 the policy is read again at every write: nothing is cached and an earlier direct answer is never reused', async ($, on) => {
-  let answer: unknown = directAnswer()
-  const w = hookWorld(on, { routes: () => ok(answer) }, {}, mainSession)
-  await $.session.start({ cwd: '/tmp/project' })
-  expect((await $.tool.call(editInput('Write'))).deny).toBeUndefined()
-  expect((await $.tool.call(editInput('Edit'))).deny).toBeUndefined()
-  expect(routesReads(w)).toBe(2)
-  answer = delegateAnswer
-  expect((await $.tool.call(editInput('Write'))).deny).toBe(writeDeny)
-  answer = directAnswer()
-  expect((await $.tool.call(editInput('Write'))).deny).toBeUndefined()
-  expect(routesReads(w)).toBe(4)
-  expect(w.calls).toHaveLength(3)
-})
-
-for (const [label, input] of writeInputs) test(`D3 delegate: a main ${label} is denied with the existing text after one routes read`, async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(delegateAnswer) }, {}, mainSession)
+// B1 in the hook: direct mode is disabled until its guarantees are proven, whatever the core answers. An older core that still answers a
+// complete, valid direct policy (mixed versions) never opens a main-session write, and the hook starts no policy or path process.
+const olderCoreDirect = { status: 'none', rows: [], orchestratorWrites: { mode: 'direct', reason: 'no policy requires delegation (admission contract absent)', projectRoot: '/tmp/project', projectKey: 'k1' } }
+for (const [label, input] of writeInputs) test(`M1 mixed versions: a core answering a complete direct policy still denies a main ${label}, with no process`, async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(olderCoreDirect) }, {}, mainSession)
   await $.session.start({ cwd: '/tmp/project' })
   expect((await $.tool.call(input)).deny).toBe(writeDeny)
   expect(w.calls).toHaveLength(0)
-  expect(routesReads(w)).toBe(1)
+  expect(routesReads(w)).toBe(0)
+  expect(w.realpaths).toEqual([])
+})
+
+// The enabled path, for when the Owner enables direct mode, is tested through the exported policy check with fake ports: `kairo` stands
+// for runKairo and `run` for a plain process. The hook itself refuses before calling it while DIRECT_WRITES_ENABLED is false (M1 above).
+function policyWorld(routes: () => unknown, realpath?: (path: string) => unknown) {
+  const kairo: Array<{ args: string[], init: unknown }> = [], runs: string[][] = [], realpaths: string[] = []
+  const ports = {
+    kairo: async (args: string[], init: { timeoutMs: number }) => { kairo.push({ args, init }); return routes() },
+    run: async (argv: string[], _init: { timeoutMs: number }) => {
+      runs.push(argv)
+      const path = argv.at(-1) as string
+      realpaths.push(path)
+      return realpath ? realpath(path) : ok(`${path}\n`)
+    },
+  }
+  return { ports, kairo, runs, realpaths, permits: (cwd: string | undefined, file: string | undefined) => directPolicyPermits(ports, cwd, { path: file }) }
+}
+
+test('D1 enabled path: a direct answer permits after exactly one Kairo routes read, with the session cwd', async () => {
+  const p = policyWorld(() => ok(directAnswer()))
+  expect(await p.permits('/tmp/project', '/tmp/project/src/a.js')).toBe(true)
+  expect(p.kairo).toEqual([{ args: ['team', 'routes', '--json', '--cwd', '/tmp/project'], init: { timeoutMs: 2000 } }])
+})
+
+for (const [label, input] of writeInputs) test(`D1 disabled: a main ${label} is denied with a direct core answer and starts no process`, async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, mainSession)
+  await $.session.start({ cwd: '/tmp/project' })
+  expect((await $.tool.call(input)).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+  expect(routesReads(w)).toBe(0)
+  expect(w.realpaths).toEqual([])
+})
+
+test('D2 enabled path: the policy is read again at every check: nothing is cached and an earlier direct answer is never reused', async () => {
+  let answer: unknown = directAnswer()
+  const p = policyWorld(() => ok(answer))
+  expect(await p.permits('/tmp/project', '/tmp/project/a.js')).toBe(true)
+  expect(await p.permits('/tmp/project', '/tmp/project/b.js')).toBe(true)
+  expect(p.kairo).toHaveLength(2)
+  answer = delegateAnswer
+  expect(await p.permits('/tmp/project', '/tmp/project/a.js')).toBe(false)
+  answer = directAnswer()
+  expect(await p.permits('/tmp/project', '/tmp/project/a.js')).toBe(true)
+  expect(p.kairo).toHaveLength(4)
+})
+
+test('D3 enabled path: a delegate answer refuses after one routes read and resolves no path', async () => {
+  const p = policyWorld(() => ok(delegateAnswer))
+  expect(await p.permits('/tmp/project', '/tmp/project/src/a.js')).toBe(false)
+  expect(p.kairo).toHaveLength(1)
+  expect(p.runs).toEqual([])
 })
 
 const errorAnswer = { ok: false, action: 'routes', code: 'routes_failed', error: 'x', orchestratorWrites: directAnswer().orchestratorWrites }
@@ -3356,7 +3387,10 @@ for (const [name, handler] of [
   ['D4 a direct answer with an empty reason', () => ok({ status: 'none', rows: [], orchestratorWrites: { ...directAnswer().orchestratorWrites, reason: '' } })],
   ['D4 a direct answer with a blank reason', () => ok({ status: 'none', rows: [], orchestratorWrites: { ...directAnswer().orchestratorWrites, reason: '   ' } })],
   ['D4 a direct answer with a non-string reason', () => ok({ status: 'none', rows: [], orchestratorWrites: { ...directAnswer().orchestratorWrites, reason: 7 } })],
-] as const) test(`${name}: every main edit tool is denied with the existing text`, async ($, on) => {
+] as const) test(`${name}: the enabled path refuses, and every main edit tool is denied`, async ($, on) => {
+  const p = policyWorld(handler)
+  expect(await p.permits('/tmp/project', '/tmp/project/src/a.js')).toBe(false)
+  expect(p.kairo).toHaveLength(1)
   const w = hookWorld(on, { routes: handler }, {}, mainSession)
   await $.session.start({ cwd: '/tmp/project' })
   for (const [, input] of writeInputs) expect((await $.tool.call(input)).deny).toBe(writeDeny)
@@ -3364,6 +3398,9 @@ for (const [name, handler] of [
 })
 
 test('D5 without a session cwd there is no policy read and every main edit is denied', async ($, on) => {
+  const p = policyWorld(() => ok(directAnswer()))
+  expect(await p.permits(undefined, '/tmp/project/a.js')).toBe(false)
+  expect(p.kairo).toEqual([])
   const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, mainSession)
   for (const [, input] of writeInputs) expect((await $.tool.call(input)).deny).toBe(writeDeny)
   expect(routesReads(w)).toBe(0)
@@ -3381,100 +3418,84 @@ for (const [name, file, allowed] of [
   ['a relative target that escapes through dot-dot segments', '../other/a.js', false],
   ['a relative target that escapes deeply', 'src/../../../etc/passwd', false],
   ['an empty target', '', false],
-] as const) for (const tool of editTools) test(`D6 direct: ${tool} with ${name} is ${allowed ? 'allowed' : 'denied'}`, async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, mainSession)
-  await $.session.start({ cwd: '/tmp/project' })
-  expect((await $.tool.call(editInput(tool, file))).deny).toBe(allowed ? undefined : writeDeny)
-  expect(w.calls).toHaveLength(allowed ? 1 : 0)
+  ['a missing target', undefined, false],
+] as const) test(`D6 enabled path: ${name} is ${allowed ? 'permitted' : 'refused'}`, async () => {
+  expect(await policyWorld(() => ok(directAnswer())).permits('/tmp/project', file)).toBe(allowed)
 })
 
-test('D6 direct: a missing target path is denied for every edit tool', async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, mainSession)
-  await $.session.start({ cwd: '/tmp/project' })
-  for (const tool of editTools) expect((await $.tool.call({ tool, old_string: 'a', new_string: 'b', content: 'b', edits: [], new_source: 'b', cell_type: 'code' } as never)).deny).toBe(writeDeny)
-  expect(w.calls).toHaveLength(0)
+test('D6 enabled path: an answer for another project root refuses the session cwd and its edits', async () => {
+  const p = policyWorld(() => ok(directAnswer('/tmp/other-project')))
+  expect(await p.permits('/tmp/project', '/tmp/other-project/a.js')).toBe(false)
+  expect(await p.permits('/tmp/project', '/tmp/project/src/a.js')).toBe(false)
 })
 
-test('D6 an answer for another project root denies the session cwd and its edits', async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(directAnswer('/tmp/other-project')) }, {}, mainSession)
-  await $.session.start({ cwd: '/tmp/project' })
-  expect((await $.tool.call(editInput('Write', '/tmp/other-project/a.js'))).deny).toBe(writeDeny)
-  expect((await $.tool.call(editInput('Write', '/tmp/project/src/a.js'))).deny).toBe(writeDeny)
-  expect(w.calls).toHaveLength(0)
+test('D6 enabled path: a session cwd in a linked checkout is judged against the root the policy reports, not against the key', async () => {
+  const p = policyWorld(() => ok(directAnswer('/tmp/project-wt')))
+  expect(await p.permits('/tmp/project-wt/pkg', '/tmp/project-wt/pkg/a.js')).toBe(true)
+  expect(await p.permits('/tmp/project-wt/pkg', '/tmp/project/a.js')).toBe(false)
 })
 
-test('D6 a session cwd in a linked checkout is judged against the root the policy reports, not against the key', async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(directAnswer('/tmp/project-wt')) }, {}, mainSession)
-  await $.session.start({ cwd: '/tmp/project-wt/pkg' })
-  expect((await $.tool.call(editInput('Write', '/tmp/project-wt/pkg/a.js'))).deny).toBeUndefined()
-  expect((await $.tool.call(editInput('Write', '/tmp/project/a.js'))).deny).toBe(writeDeny)
-  expect(w.calls).toHaveLength(1)
+test('D6 enabled path: macOS /private spelling of tmp, var and etc counts as the same root', async () => {
+  expect(await policyWorld(() => ok(directAnswer('/private/tmp/project'))).permits('/tmp/project', '/tmp/project/a.js')).toBe(true)
 })
 
-test('D6 macOS /private spelling of tmp, var and etc counts as the same root', async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(directAnswer('/private/tmp/project')) }, {}, mainSession)
-  await $.session.start({ cwd: '/tmp/project' })
-  expect((await $.tool.call(editInput('Write', '/tmp/project/a.js'))).deny).toBeUndefined()
-  expect(w.calls).toHaveLength(1)
+// DC1: the main write scope is keyed per session (SessionScopes): each main session start records its own cwd under its id.
+test('D7 session scopes: a later session never replaces an earlier one, and an unknown or absent id has no scope', () => {
+  const scopes = new SessionScopes()
+  scopes.record('sess-a', '/tmp/project')
+  scopes.record('sess-b', '/tmp/other')
+  expect(scopes.get('sess-a')).toBe('/tmp/project')
+  expect(scopes.get('sess-b')).toBe('/tmp/other')
+  expect(scopes.get('sess-unknown')).toBeUndefined()
+  expect(scopes.get(undefined)).toBeUndefined()
+  expect(scopes.get('')).toBeUndefined()
+  scopes.record(undefined, '/tmp/x')
+  scopes.record('sess-c', '')
+  scopes.record('sess-d', 7)
+  expect([scopes.get('sess-c'), scopes.get('sess-d')]).toEqual([undefined, undefined])
+  scopes.record('sess-a', '/tmp/project-2')
+  expect(scopes.get('sess-a')).toBe('/tmp/project-2')
 })
 
-test('D7 the write scope is the main session cwd: a subagent session start does not replace it', async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, mainSession)
+test('D7 session scopes are bounded to 64 sessions, dropping the oldest first', () => {
+  const scopes = new SessionScopes()
+  for (let i = 0; i < 65; i++) scopes.record(`s${i}`, `/tmp/p${i}`)
+  expect(scopes.get('s0')).toBeUndefined()
+  expect(scopes.get('s1')).toBe('/tmp/p1')
+  expect(scopes.get('s64')).toBe('/tmp/p64')
+})
+
+test('D7 main and subagent session starts with a direct core answer never open a main write and read no policy', async ($, on) => {
+  const session = { id: 'sess-a' }
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, session)
   await $.session.start({ cwd: '/tmp/project' })
   await $.session.start({ cwd: '/tmp/other', agentId: 'sub-1' } as never)
-  expect((await $.tool.call(editInput('Write', '/tmp/project/src/a.js'))).deny).toBeUndefined()
-  expect((await $.tool.call(editInput('Write', '/tmp/other/a.js'))).deny).toBe(writeDeny)
-  expect(w.processes.filter(p => (p.argv as string[])[2] === 'routes').map(p => (p.argv as string[]).slice(-1)[0])).toEqual(['/tmp/project', '/tmp/project'])
-})
-
-// DC1: the main write scope is keyed per session. A second main session start records its own scope and never replaces the first one.
-test('D7 the main write scope is keyed per session: a later main session start does not replace an earlier session scope', async ($, on) => {
-  const session = { id: 'sess-a' }
-  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, session)
-  await $.session.start({ cwd: '/tmp/project' })
   session.id = 'sess-b'
   await $.session.start({ cwd: '/tmp/other' })
-  session.id = 'sess-a'
-  expect((await $.tool.call(editInput('Write', '/tmp/project/src/a.js'))).deny).toBeUndefined()
-  session.id = 'sess-b'
-  expect((await $.tool.call(editInput('Write', '/tmp/project/src/a.js'))).deny).toBe(writeDeny)
-  expect(w.processes.filter(p => (p.argv as string[])[2] === 'routes').map(p => (p.argv as string[]).slice(-1)[0])).toEqual(['/tmp/project', '/tmp/other'])
-  expect(w.calls).toHaveLength(1)
-})
-
-test('D7 a main write from a session with no recorded start, or with no session id, is denied with no policy read', async ($, on) => {
-  const session = { id: 'sess-a' }
-  const w = hookWorld(on, { routes: () => ok(directAnswer()) }, {}, session)
-  await $.session.start({ cwd: '/tmp/project' })
-  session.id = 'sess-unknown'
-  for (const [, input] of writeInputs) expect((await $.tool.call(input)).deny).toBe(writeDeny)
-  session.id = ''
-  for (const [, input] of writeInputs) expect((await $.tool.call(input)).deny).toBe(writeDeny)
+  for (const id of ['sess-a', 'sess-b', 'sess-unknown', '']) {
+    session.id = id
+    for (const [, input] of writeInputs) expect((await $.tool.call(input)).deny).toBe(writeDeny)
+  }
   expect(routesReads(w)).toBe(0)
   expect(w.calls).toHaveLength(0)
 })
 
-// DC1: the policy read uses runKairo like every other Kairo read, so a managed router reads it from the bound runtime, never PATH.
-test('D11 a managed router reads the write policy through the bound runtime, never a kairo on PATH', async ($, on) => {
-  const w = managedWorld(on, boundState(), 'sess-main')
-  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
-  expect((await $.tool.call(editInput('Write'))).deny).toBe(writeDeny)
-  const routes = w.processes.filter(argv => argv.includes('routes'))
-  expect(routes).toEqual([['/opt/node/bin/node', `${boundRoot}/bin/kairo.js`, 'team', 'routes', '--json', '--cwd', '/tmp/project']])
-  expect(w.processes.some(argv => argv[0] === 'kairo')).toBe(false)
-})
-
-test('D11 a managed router with an absent state runs no policy process and denies the main write', async ($, on) => {
-  const w = managedWorld(on, undefined, 'sess-main')
-  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
-  expect((await $.tool.call(editInput('Write'))).deny).toBe(writeDeny)
-  expect(w.processes).toEqual([])
+// DC1: the policy read goes through the Kairo port (runKairo in the hook), never a raw process: the plain process port only resolves paths.
+test('D11 enabled path: the policy is read through the Kairo port; the process port only runs realpath', async () => {
+  const p = policyWorld(() => ok(directAnswer()))
+  expect(await p.permits('/tmp/project', '/tmp/project/a.js')).toBe(true)
+  expect(p.kairo.map(call => call.args[1])).toEqual(['routes'])
+  expect(p.runs.length).toBeGreaterThan(0)
+  for (const argv of p.runs) expect(argv.slice(0, 2)).toEqual(['realpath', '--'])
 })
 
 // DC1: containment resolves symbolic links. The physical path of the nearest existing ancestor (realpath) is taken before the containment
-// test, for the policy root, the session cwd and the target; a missing tail is appended to it.
-const links = (map: Record<string, string>, missing: string[] = []) => (path: string) => {
-  if (missing.some(prefix => path === prefix || path.startsWith(`${prefix}/`))) return { exitCode: 1, stdout: '', stderr: `realpath: ${path}: No such file or directory\n`, timedOut: false }
+// test, for the policy root, the session cwd and the target; a missing tail is appended to it. The walk climbs only past a component
+// realpath reports as missing (No such file or directory); any other failure refuses.
+const missingFile = (path: string) => ({ exitCode: 1, stdout: '', stderr: `realpath: ${path}: No such file or directory\n`, timedOut: false })
+const links = (map: Record<string, string>, missing: string[] = [], denied: string[] = []) => (path: string) => {
+  if (denied.some(prefix => path === prefix || path.startsWith(`${prefix}/`))) return { exitCode: 1, stdout: '', stderr: `realpath: ${path}: Permission denied\n`, timedOut: false }
+  if (missing.some(prefix => path === prefix || path.startsWith(`${prefix}/`))) return missingFile(path)
   for (const [from, to] of Object.entries(map)) if (path === from || path.startsWith(`${from}/`)) return ok(`${to}${path.slice(from.length)}\n`)
   return ok(`${path}\n`)
 }
@@ -3486,38 +3507,46 @@ for (const [name, file, map, missing, allowed] of [
   ['a symlink whose parent dot-dot leaves the root physically', '/tmp/project/link/../a.js', { '/tmp/project/link': '/tmp/outside/deep' }, [], false],
   ['a symlink that stays inside the root', '/tmp/project/link/a.js', { '/tmp/project/link': '/tmp/project/real' }, [], true],
   ['a missing file and missing directories inside the root', '/tmp/project/new/dir/a.js', {}, ['/tmp/project/new'], true],
-] as const) test(`D12 direct: ${name} is ${allowed ? 'allowed' : 'denied'}`, async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(directAnswer()), realpath: links(map, missing as unknown as string[]) }, {}, mainSession)
-  await $.session.start({ cwd: '/tmp/project' })
-  expect((await $.tool.call(editInput('Write', file))).deny).toBe(allowed ? undefined : writeDeny)
-  expect(w.calls).toHaveLength(allowed ? 1 : 0)
-  expect(w.realpaths.length).toBeGreaterThan(0)
+] as const) test(`D12 enabled path: ${name} is ${allowed ? 'permitted' : 'refused'}`, async () => {
+  const p = policyWorld(() => ok(directAnswer()), links(map, missing as unknown as string[]))
+  expect(await p.permits('/tmp/project', file)).toBe(allowed)
+  expect(p.realpaths.length).toBeGreaterThan(0)
 })
 
-test('D12 a session cwd that is a symlink leading outside the root is denied', async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(directAnswer()), realpath: links({ '/tmp/project/pkg': '/tmp/outside' }) }, {}, mainSession)
-  await $.session.start({ cwd: '/tmp/project/pkg' })
-  expect((await $.tool.call(editInput('Write', '/tmp/project/src/a.js'))).deny).toBe(writeDeny)
-  expect(w.calls).toHaveLength(0)
+test('D12 enabled path: a session cwd that is a symlink leading outside the root is refused', async () => {
+  expect(await policyWorld(() => ok(directAnswer()), links({ '/tmp/project/pkg': '/tmp/outside' })).permits('/tmp/project/pkg', '/tmp/project/src/a.js')).toBe(false)
 })
 
-test('D12 a policy root reached through a symlink is compared by its physical path', async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(directAnswer('/tmp/alias')), realpath: links({ '/tmp/alias': '/tmp/project' }) }, {}, mainSession)
-  await $.session.start({ cwd: '/tmp/alias' })
-  expect((await $.tool.call(editInput('Write', '/tmp/alias/src/a.js'))).deny).toBeUndefined()
-  expect(w.calls).toHaveLength(1)
+test('D12 enabled path: a policy root reached through a symlink is compared by its physical path', async () => {
+  expect(await policyWorld(() => ok(directAnswer('/tmp/alias')), links({ '/tmp/alias': '/tmp/project' })).permits('/tmp/alias', '/tmp/alias/src/a.js')).toBe(true)
+})
+
+// Fail closed on path resolution errors: only a component reported missing is climbed past.
+test('D12 enabled path: a child that fails with a permission error under a resolving parent is refused, with no climb past it', async () => {
+  const p = policyWorld(() => ok(directAnswer()), links({}, [], ['/tmp/project/secret/a.js']))
+  expect(await p.permits('/tmp/project', '/tmp/project/secret/a.js')).toBe(false)
+  expect(p.realpaths).toContain('/tmp/project/secret/a.js')
+  expect(p.realpaths).not.toContain('/tmp/project/secret')
+})
+
+for (const [name, stderr] of [
+  ['a symbolic link loop', 'realpath: /tmp/project/x/a.js: Too many levels of symbolic links\n'],
+  ['an I/O error', 'realpath: /tmp/project/x/a.js: Input/output error\n'],
+  ['a component that is not a directory', 'realpath: /tmp/project/x/a.js: Not a directory\n'],
+  ['an empty error', ''],
+] as const) test(`D12 enabled path: ${name} from realpath refuses instead of climbing`, async () => {
+  const p = policyWorld(() => ok(directAnswer()), (path: string) => path === '/tmp/project' ? ok('/tmp/project\n') : { exitCode: 1, stdout: '', stderr, timedOut: false })
+  expect(await p.permits('/tmp/project', '/tmp/project/x/a.js')).toBe(false)
+  expect(p.realpaths).not.toContain('/tmp/project/x')
 })
 
 for (const [name, handler] of [
-  ['no ancestor resolves', () => ({ exitCode: 1, stdout: '', stderr: 'no', timedOut: false })],
+  ['no ancestor resolves', (path: string) => missingFile(path)],
   ['realpath times out', () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true })],
   ['realpath throws', () => { throw new Error('gone') }],
   ['realpath answers a relative path', () => ok('project\n')],
-] as const) test(`D12 direct: the main write is denied when ${name}`, async ($, on) => {
-  const w = hookWorld(on, { routes: () => ok(directAnswer()), realpath: handler }, {}, mainSession)
-  await $.session.start({ cwd: '/tmp/project' })
-  for (const [, input] of writeInputs) expect((await $.tool.call(input)).deny).toBe(writeDeny)
-  expect(w.calls).toHaveLength(0)
+] as const) test(`D12 enabled path: refused when ${name}`, async () => {
+  expect(await policyWorld(() => ok(directAnswer()), handler).permits('/tmp/project', '/tmp/project/a.js')).toBe(false)
 })
 
 // The decision registry never opens to the main session, in either mode, and no policy is read for it.
