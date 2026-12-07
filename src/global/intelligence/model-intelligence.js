@@ -875,15 +875,11 @@ function isDecisiveLeader(pool, better, role) {
  * independence constraint depends on knowing Builder's chosen provider.
  */
 const isBuilder = role => currentRegistry()[role]?.builder === true;
-// S25: the Builder trade-off follows the owner method (restrictions, aptitude, availability, efficiency).
-// Quota limits what can run (exhaustion, reserve and the quota-adjusted cost still apply) but never
-// makes a less capable model more apt, so pressure does not move the Builder weights. The Builder's
-// output volume is a cost-side load, not a reason to let cost dominate aptitude: its effective weights
-// use the standard-role volume (capability .50 / cost .50 at the standard floor). Other roles keep theirs.
-export const BUILDER_POLICY_VOLUME = .2;
+// Owner decision D1 (2026-12-07, replaces S25's Builder exception): aptitude sets the quality floor and efficiency
+// chooses among the eligible candidates. The Builder uses the same volume- and pressure-adjusted trade-off weights as
+// every other role, from the first launch; the floors (demandCandidates, roleDemandFloor) and the quota reserve
+// (reserveCandidates) are unchanged.
 const isPolicyBuilder = role => role === "Builder";
-const policyPressure = (role, pressure) => isPolicyBuilder(role) ? 0 : pressure;
-const policyVolumes = (role, volumes) => isPolicyBuilder(role) ? { ...volumes, [role]: BUILDER_POLICY_VOLUME } : volumes;
 const isIndependentReview = role => currentRegistry()[role]?.independentReview === true;
 
 // Owner decision (official-team-readiness L8): the Reviewer is the review seat independence is stated on.
@@ -891,7 +887,13 @@ const REVIEWER_ROLE = "Reviewer";
 
 function orderRolesForAssignment(rolePools, balancing = false) {
   const demanding = role => currentRegistry()[role]?.tier === "demanding" ? 0 : isBuilder(role) ? 1 : 2;
-  const ordered = [...rolePools].sort((a, b) => (balancing ? demanding(a.role) - demanding(b.role) : 0) || a.pool.length - b.pool.length);
+  // D2: with no price band reserving a demanding role's model, Builder roles and other roles with equally many alternatives may
+  // want the same model; the Builder roles claim first, in role-id order, so the result never depends on enumeration order (T38).
+  // Every other pair keeps the caller's order.
+  const builderFirst = (a, b) => (isBuilder(a.role) ? 0 : 1) - (isBuilder(b.role) ? 0 : 1)
+    || (isBuilder(a.role) && isBuilder(b.role) ? (a.role < b.role ? -1 : a.role > b.role ? 1 : 0) : 0);
+  const ordered = [...rolePools].sort((a, b) => (balancing ? demanding(a.role) - demanding(b.role) : 0) || a.pool.length - b.pool.length
+    || builderFirst(a, b));
   for (const review of ordered.filter(entry => isIndependentReview(entry.role))) {
     const reviewerIndex = ordered.indexOf(review);
     const builderIndex = ordered.findLastIndex(entry => isBuilder(entry.role));
@@ -1108,7 +1110,7 @@ function buildSelectionEvidence({ modelRoleCap, capOf = null, result, ranked, ou
       gapValue: candidate.gapValue ?? null,
       volumeWeight: roleWorkVolume(role, volumes),
       pressureShift: candidate.quotaPolicy?.pressure ?? 0,
-      tradeoffWeights: roleTradeoffWeights(role, result.projectDemand, policyPressure(role, candidate.quotaPolicy?.pressure ?? 0),policyVolumes(role, volumes)),
+      tradeoffWeights: roleTradeoffWeights(role, result.projectDemand, candidate.quotaPolicy?.pressure ?? 0, volumes),
       reserve: candidate.quotaPolicy?.reserve ?? false,
       ...(candidate.model.costPerTask != null ? {
         costPerTask: candidate.model.costPerTask, costPerTaskVariant: candidate.model.costPerTaskVariant ?? null,
@@ -1226,7 +1228,8 @@ function reserveCandidates(allPool, role = null, tiers = null) {
     reason: `Quota reserve: ${moved ? "moved to a qualified provider above the 10% reserve; " : ""}${downshift}` };
 }
 
-// S25: the Builder choice states its evidence, quality, cost, quota and every discarded alternative.
+// D1: the Builder choice states the efficiency rationale (quality floor met, then the lowest quota-adjusted cost per
+// accepted task among the eligible candidates), its evidence, the quota pressure and every discarded alternative.
 function builderChoiceExplanation(entry) {
   const evaluated = entry.selection?.evaluated ?? [];
   const chosen = evaluated.find(row => row.modelId === entry.primary?.modelId && row.adapterId === entry.primary?.adapterId);
@@ -1235,10 +1238,11 @@ function builderChoiceExplanation(entry) {
   const cost = row => row.costPerTask == null ? "per-task cost unreported" : `${row.costPerTask} per task`;
   const discarded = evaluated.filter(row => row !== chosen).map(row => {
     const why = row.blockedBy ? `blocked by ${row.blockedBy}`
-      : row.reserve ? "provider quota is in reserve" : "lower quality/cost trade-off";
+      : row.reserve ? "provider quota is in reserve" : "lower efficiency (quality/quota-adjusted cost trade-off)";
     return `${row.modelId} (quality ${quality(row)}, ${cost(row)}, ${why})`;
   });
-  return `Builder choice: evidence-based quality ${quality(chosen)} (measured fit, quality first), ${cost(chosen)}; quota changes availability, never quality, pressure shift ${(chosen.pressureShift ?? 0).toFixed(2)}.${discarded.length ? ` Discarded alternatives: ${discarded.join("; ")}.` : ""}`;
+  const weights = chosen.tradeoffWeights;
+  return `Builder choice: evidence-based quality ${quality(chosen)} meets the role quality floor; among the eligible candidates it has the best efficiency, the lowest quota-adjusted cost per accepted task for its quality (${cost(chosen)}${weights ? `; capability weight ${weights.capability.toFixed(2)}, cost weight ${weights.cost.toFixed(2)}` : ""}); quota pressure shift ${(chosen.pressureShift ?? 0).toFixed(2)} moves the weights toward cost, never below the floor.${discarded.length ? ` Discarded alternatives: ${discarded.join("; ")}.` : ""}`;
 }
 
 function withPolicyReasons(entries, volumes = null) {
@@ -1249,6 +1253,12 @@ function withPolicyReasons(entries, volumes = null) {
     return { ...entry, reason: [entry.reason, policy, isPolicyBuilder(entry.role) ? builderChoiceExplanation(entry) : null, entry.selection?.reserveReason, entry.selection?.classReason, entry.selection?.capReason].filter(Boolean).join(" ") };
   });
 }
+
+// D2 (2026-12-07): the selection-time band. A demanding role is never confined to its provider's most expensive band
+// (that reserved frontier models by tier): its eligibility is the floors, capability rules, generation and entitlement,
+// and its choice is the role trade-off utility. Standard and light roles keep their band preference (it already steers
+// them away from the provider's priciest model). The band itself stays for the reserve downshift, repair tie-breaks and reports.
+const selectionBandCandidates = (pool, role, tiers) => roleTier(role) === "demanding" ? pool : rolePriceCandidates(pool, role, tiers);
 
 // S13: classify against the complete catalog. Unpriced/single-level providers
 // stay neutral; a missing preferred band spills to its nearest band, not price.
@@ -2212,7 +2222,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
       qualified = withinPhaseBudget(qualified, false);
       const measured = qualified.filter(entry => !seatEvidenceGapOf(rolePool, entry));
       const reusable = measured.filter(entry => (modelUsage.get(capKey(entry.model)) ?? 0) < 2);
-      const preferred = rolePriceCandidates(reserveCandidates(reusable, role, priceTiers).pool, role, priceTiers);
+      const preferred = selectionBandCandidates(reserveCandidates(reusable, role, priceTiers).pool, role, priceTiers);
       if (preferred.length && !preferred.some(entry => (modelUsage.get(capKey(entry.model)) ?? 0) < baseModelRoleCap)) {
         modelRoleCap = 2;
       }
@@ -2231,10 +2241,10 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
       if (modelRoleCap < 2 && isLightRole(role)) {
         // Same candidate set the free-resource case sees: only a relative primary-capability gap removes a candidate;
         // an unmeasured capability is a marker, not a blocker, so it does not hide a cheaper qualified resource.
-        const lightPreferred = rolePriceCandidates(reserveCandidates(qualified.filter(entry => !evidenceGapOf(rolePool, entry)
+        const lightPreferred = selectionBandCandidates(reserveCandidates(qualified.filter(entry => !evidenceGapOf(rolePool, entry)
           && (modelUsage.get(capKey(entry.model)) ?? 0) < 2), role, priceTiers).pool, role, priceTiers);
         const cheapestQualified = lightPreferred.length
-          ? bestTradeoffCandidates(lightPreferred, roleTradeoffWeights(role, projectDemand, 0, policyVolumes(role, volumes))) : [];
+          ? bestTradeoffCandidates(lightPreferred, roleTradeoffWeights(role, projectDemand, 0, volumes)) : [];
         // The Builder/light exchange below already gives a stronger Builder the pricier resource and the light role the
         // cheaper one; a second role here would only block that exchange, so it stays the single owner of that case.
         const exchangeApplies = order.filter(isBuilder).some(builderRole => {
@@ -2303,7 +2313,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
       if (fullRanked) fullRanked = fullRanked.filter(entry => allowed.has(modelKey(entry.model)));
     }
     // Qualification and known-quota priority precede the soft workload cost.
-    const weights = roleTradeoffWeights(role, projectDemand, 0, policyVolumes(role, volumes));
+    const weights = roleTradeoffWeights(role, projectDemand, 0, volumes);
     const volume = roleWorkVolume(role, volumes);
     if (isBuilder(role) && (builderProvider || builderAdapters.size)) {
       // Reservation qualifies against the full eligible ranking, not QUALITY's
@@ -2343,14 +2353,14 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
     const modelSafe = pool.filter(entry => (modelUsage.get(capKey(entry.model)) ?? 0) < modelRoleCap);
     if (hasCatalog && !isLightRole(role) && modelSafe.length) pool = modelSafe;
     const scoredPool = pool.map(entry => ({ ...entry,
-      tradeoffWeights: roleTradeoffWeights(role, projectDemand, policyPressure(role, entry.quotaPolicy?.pressure ?? 0),policyVolumes(role, volumes)) }));
+      tradeoffWeights: roleTradeoffWeights(role, projectDemand, entry.quotaPolicy?.pressure ?? 0, volumes) }));
     const builderPool = scoredPool;
     const reserved = reserveCandidates(builderPool, costOnlyExplanation ? null : role, costOnlyExplanation ? null : priceTiers);
     // Quota reserve/availability precede band preference, preserving downshift.
     const bandSource = availableQuotaCandidates(reserved.pool);
     const withRoom = bandSource.filter(entry => (modelUsage.get(capKey(entry.model)) ?? 0) < modelRoleCap);
     const pricedBands = bandSource.some(entry => ["light", "standard", "demanding"].includes(priceTiers.get(`${entry.model.adapterId}/${entry.model.modelId}`)));
-    const reservePool = costOnlyExplanation ? reserved : { ...reserved, pool: rolePriceCandidates(strictModelCap && pricedBands && withRoom.length ? withRoom : bandSource, role, priceTiers) };
+    const reservePool = costOnlyExplanation ? reserved : { ...reserved, pool: selectionBandCandidates(strictModelCap && pricedBands && withRoom.length ? withRoom : bandSource, role, priceTiers) };
     const unbalanced = bestTradeoffCandidates(reservePool.pool, weights);
     // Adapt the count-based surcharge to projected load: used + volume,
     // with the team's total volume as its budget (concentration caps stay counts).
@@ -2419,7 +2429,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
       // quota first), then the price band. Without the availability step a pick the selection pass made on known healthy quota
       // (for example a provider whose depleted window resets within 15 minutes) was moved by this step to a candidate the pass
       // had already discarded, and the move was reported as a cap move although no model held a role.
-      const allowed = costOnlyExplanation ? budgeted : rolePriceCandidates(availableQuotaCandidates(reserveCandidates(budgeted, role, priceTiers).pool), role, priceTiers);
+      const allowed = costOnlyExplanation ? budgeted : selectionBandCandidates(availableQuotaCandidates(reserveCandidates(budgeted, role, priceTiers).pool), role, priceTiers);
       const currentAllowed = allowed.some(entry => modelKey(entry.model) === modelKey(result.entry.model));
       if (phaseBudgeted && safe.length && !allowed.length) {
         result = { entry: null, reasonKind: "phase_budget",
@@ -3699,7 +3709,7 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
       reason = "Reassigned a floor-qualified resource after comparing measured Builder fit.";
       decisionType = "diversity";
     } else if (result.costRestricted) {
-      reason = tradeoffReason(role, projectDemand, policyPressure(role, chosen.quotaPolicy?.pressure ?? 0), false,policyVolumes(role, volumes));
+      reason = tradeoffReason(role, projectDemand, chosen.quotaPolicy?.pressure ?? 0, false, volumes);
       decisionType = "efficient";
     } else if (usedProvisionalFallback) {
       // Every real eligible candidate for this role was provisional (real
@@ -4559,7 +4569,7 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
       decisionType = "diversity";
     } else if (result.costRestricted) {
       const retentionPrefix = `Meets absolute demand floor ${requiredFloor} — `;
-      reason = `${retentionPrefix}${tradeoffReason(role, projectDemand, policyPressure(role, chosen.quotaPolicy?.pressure ?? 0), false,policyVolumes(role, volumes))}`;
+      reason = `${retentionPrefix}${tradeoffReason(role, projectDemand, chosen.quotaPolicy?.pressure ?? 0, false, volumes)}`;
       decisionType = "efficient";
     } else if (usedProvisionalFallback) {
       reason = "Only provisional evidence available for this role — no real candidate cleared comparable benchmark coverage.";

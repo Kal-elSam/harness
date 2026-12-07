@@ -23,18 +23,19 @@ test("S25 today: Builder cost share rises with role volume and with quota pressu
   assert.ok(roleTradeoffWeights("Builder").cost > ROLE_TRADEOFF_WEIGHTS.standard.cost);
 });
 
-test("S25 policy: a nearly exhausted provider still reports its pressure shift but never moves the Builder weights", () => {
+// D1 (2026-12-07) replaces the S25 Builder exception: quota pressure moves the Builder weights like every other role's.
+test("D1 policy: a nearly exhausted provider reports its pressure shift and moves the Builder weights toward cost", () => {
   const healthy = builderEntry(builderWorld(), HEALTHY);
   const pressed = builderEntry(builderWorld(), NEARLY_EXHAUSTED_CLAUDE);
   assert.equal(evaluatedOf(healthy, "strong").pressureShift, 0);
   assert.equal(evaluatedOf(pressed, "strong").pressureShift, .95);
-  assert.deepEqual(evaluatedOf(pressed, "strong").tradeoffWeights, evaluatedOf(healthy, "strong").tradeoffWeights);
+  assert.deepEqual(evaluatedOf(pressed, "strong").tradeoffWeights, roleTradeoffWeights("Builder", null, .95));
   assert.deepEqual(evaluatedOf(pressed, "other").tradeoffWeights, evaluatedOf(healthy, "other").tradeoffWeights);
 });
 
-test("S25 policy: Builder cost does not dominate, the effective weights are the standard capability/cost .50/.50 at healthy quota", () => {
+test("D1 policy: the Builder effective weights at healthy quota are its volume-adjusted weights (capability .10 / cost .90)", () => {
   const healthy = builderEntry(builderWorld(), HEALTHY);
-  for (const modelId of ["strong", "mid", "other"]) assert.deepEqual(evaluatedOf(healthy, modelId).tradeoffWeights, { capability: .5, cost: .5 });
+  for (const modelId of ["strong", "mid", "other"]) assert.deepEqual(evaluatedOf(healthy, modelId).tradeoffWeights, { capability: .1, cost: .9 });
 });
 
 test("S25 today (unchanged for other roles): a light role keeps the pressure-shifted weights", () => {
@@ -59,12 +60,12 @@ test("S25 today (unchanged): without owned evidence the capability is the measur
   assert.deepEqual(bestTradeoffCandidates([high, low], weights).map(item => item.id), ["high"]);
 });
 
-test("S25 policy: healthy vs nearly exhausted quota changes route or availability, not the intrinsic capability evaluation", () => {
+test("D1 policy: healthy vs nearly exhausted quota never changes the intrinsic capability evaluation; only the pressured provider's weights move", () => {
   const healthy = builderEntry(builderWorld(), HEALTHY);
   const pressed = builderEntry(builderWorld(), NEARLY_EXHAUSTED_CLAUDE);
   for (const modelId of ["strong", "mid", "other"]) {
     assert.equal(evaluatedOf(pressed, modelId).gapValue, evaluatedOf(healthy, modelId).gapValue);
-    assert.deepEqual(evaluatedOf(pressed, modelId).tradeoffWeights, evaluatedOf(healthy, modelId).tradeoffWeights);
+    assert.deepEqual(evaluatedOf(pressed, modelId).tradeoffWeights, roleTradeoffWeights("Builder", null, evaluatedOf(pressed, modelId).pressureShift));
   }
 });
 

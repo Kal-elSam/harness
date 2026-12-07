@@ -40,13 +40,14 @@ for (const [name, build] of Object.entries(builders)) {
     assert.equal(reviewer.failureCode, "reviewer_independence");
     assert.match(reviewer.reason, /different provider/i);
   });
-  test(`${name}: S34 multi-capability Builder at .56 meets the .55 floor but quality outranks cost`, () => {
+  test(`${name}: S34 multi-capability Builder at .56 meets the .55 floor and efficiency chooses it over the pricier .70 model`, () => {
     const roles = { Builder: { required: ["reasoning", "coding"] } };
     const rows = [row("codex", 56, .1), row("claude", 70, 2)];
     const entry = name === "quality" ? buildAiTeam(rows, eligibility, null, roles)[0]
       : buildEfficientTeam(rows, eligibility, null, { roleCapabilities: roles })[0];
-    // S25: the .56 model is qualified, but the stronger .70 model wins under quality-first weights (old expectation: codex).
-    assert.equal(entry.primary.adapterId, "claude", entry.reason);
+    // D1 (2026-12-07): the floor sets quality, efficiency chooses among the eligible candidates; the .56 model is qualified
+    // and far cheaper, so it wins (S25 expectation was claude).
+    assert.equal(entry.primary.adapterId, "codex", entry.reason);
     assert.doesNotMatch(entry.reason ?? "", /No candidate meets/i);
   });
   test(`${name}: unknown quota is last resort only after role qualification`, () => {

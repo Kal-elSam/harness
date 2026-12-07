@@ -40,10 +40,10 @@ test("D2: previous behavior holds where the transformation does not apply", () =
   // Reasoning has usable evidence on every model, so it stays required: the cheap model's weak reasoning keeps it out.
   const measured = [row("codex", "a-top", 90, 20, 90), row("codex", "a-cheap", 36, 1, 5), row("claude", "b-mid", 70, 10, 70)];
   assert.equal(poolOf(measured).some(entry => entry.modelId === "a-cheap"), false);
-  // S25: the Builder now seats a-top directly (no exchange pass), so the evidence keeps the pre-pass band rows: a-cheap is
-  // listed as outside_band (old expectation: not listed). It is still never seated.
+  // D1 (2026-12-07): the efficient Builder weights restore the pre-S25 seating, so a-cheap is not listed in the Deliverer
+  // evidence (S25 expectation: listed as outside_band). It is still never seated.
   const cheapRow = candidate(seat(seatFor(measured), "Deliverer"), "a-cheap");
-  assert.equal(cheapRow?.blockedBy, "outside_band");
+  assert.equal(cheapRow, undefined);
   assert.notEqual(seat(seatFor(measured), "Deliverer").primary.modelId, "a-cheap");
   // A model below the floor under the seating capabilities too is still dropped.
   const belowFloor = [row("codex", "a-top", 90, 20), row("codex", "a-cheap", 30, 1), row("claude", "b-mid", 70, 10)];

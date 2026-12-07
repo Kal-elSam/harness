@@ -24,6 +24,7 @@ import { resolveActiveHost, hostRouteInputs, hostAllowsProvider, hostTransport, 
 // the cheapest executable, entitled alternative outside pressured providers.
 
 import { hasKnownHealthyQuota } from "../intelligence/model-cost.js";
+import { nearEquivalenceBandFor } from "../intelligence/role-demand.js";
 import { buildAiTeam, cheapestQualifiedAlternative, roleGenerationExclusions, roleQualificationReasons } from "../intelligence/model-intelligence.js";
 
 import { selectDistributedModel } from "../intelligence/model-distribution.js";
@@ -531,7 +532,12 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
   if (routed && trace.policySubstitution) route = { ...route, substitutionRule: trace.policySubstitution.rule,
     why: `${route.why} The approved ${trace.approvedModel?.displayName ?? trace.approvedModel?.modelId} ${trace.policySubstitution.lossText}; ${route.model.displayName ?? route.model.modelId} qualifies for ${args.role} with its own evidence inside the approved policy, so it serves this task as a recorded substitution (no reapproval).` };
   else if (routed && trace.succession) route = { ...route, substitutionRule: SUBSTITUTION_RULE.INSIDE_POLICY };
-  if (routed && trace.hysteresis && route.assignmentSource === 'hysteresis') route = { ...route, why: `${route.why} ${args.role} keeps its current assignment ${route.model.displayName ?? route.model.modelId} (${trace.hysteresis.band} price band, last assigned ${trace.hysteresis.at}): it is still valid, and peers inside a price band are equivalent, so the re-evaluated ${trace.hysteresis.reevaluated.displayName ?? trace.hysteresis.reevaluated.modelId} is no sufficient reason to change.` };
+  if (routed && trace.hysteresis?.yielded) {
+    const yielded = trace.hysteresis.yielded;
+    route = { ...route, hysteresis: { yielded },
+      why: `${route.why} ${args.role} does not keep its current assignment ${yielded.held.modelId}: its utility ${yielded.heldUtility} trails the re-evaluated ${yielded.reevaluated.modelId} (${yielded.reevaluatedUtility}) beyond the ${args.role} near-equivalence band (${yielded.band}), so keeping it would be demonstrably inefficient.` };
+  }
+  if (routed && trace.hysteresis && route.assignmentSource === 'hysteresis') route ={ ...route, why: `${route.why} ${args.role} keeps its current assignment ${route.model.displayName ?? route.model.modelId} (${trace.hysteresis.band} price band, last assigned ${trace.hysteresis.at}): it is still valid, and peers inside a price band are equivalent, so the re-evaluated ${trace.hysteresis.reevaluated.displayName ?? trace.hysteresis.reevaluated.modelId} is no sufficient reason to change.` };
   if (routed && trace.reviewIndependence) {
     const level = reviewIndependenceLevel({ reviewer: route.model, authors: trace.reviewIndependence.levelAuthors ?? trace.reviewIndependence.authors });
     if (level) route = { ...route, reviewIndependence: { level, authors: trace.reviewIndependence.authors, risks: trace.reviewIndependence.risks } };
@@ -1379,11 +1385,9 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // approved model for this task. Every existing gate below still runs.
   let distributed = !!phaseModel || pinned;
   try {
-    const allQuotaUnknown = [model, ...(pool ?? [])].every(candidate => {
-      const value = providerCapacity[candidate.adapterId];
-      return !Number.isFinite(value?.quotaRemainingPercent) && !value?.quotaWindows?.some(window => Number.isFinite(window.remainingPercent));
-    });
-    const dist = (phaseModel || pinned || allQuotaUnknown) ? null : distributeAcrossPool({ role, pool, ledger, capacity: distributionCapacity ?? providerCapacity, providerCapacity, now, eligibility, modelEntitlement, preferred: model, priceCatalog: catalog, keepKey: entry.assignmentSource === "override" ? modelKey(approvedModel) : null });
+    // D1 (2026-12-07): distribution also runs when every candidate's quota is unknown; unknown counts as not pressured
+    // (underQuotaPressure) and the distribution reports the unknown capacity itself.
+    const dist = (phaseModel || pinned) ? null : distributeAcrossPool({ role, pool, ledger, capacity: distributionCapacity ?? providerCapacity, providerCapacity, now, eligibility, modelEntitlement, preferred: model, priceCatalog: catalog, keepKey: entry.assignmentSource === "override" ? modelKey(approvedModel) : null });
     if (dist?.applied) {
       const { pick, ...explanation } = dist;
       trace.distribution = explanation;
@@ -1408,7 +1412,16 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
       const valid = !!held && bandAllowed(held) && (!independent || independentAllowed(held)) && !rejection(held) && isAutomatic(held)
         && !!routableAlternative(held, eligibility, modelEntitlement) && !underQuotaPressure(providerCapacity?.[held.adapterId]) && !exhausted(held)
         && (!admissionApplied || (Array.isArray(pool) && pool.some(candidate => modelKey(candidate) === modelKey(held))));
-      if (valid && band && band === tiers.get(modelKey(model))) {
+      // D1 (2026-12-07): hysteresis never keeps a demonstrably inefficient assignment. The held model yields when its utility
+      // trails the re-evaluated pick by more than the role's near-equivalence band (relative to the pick's utility).
+      const heldUtility = held?.utility, pickUtility = model?.utility;
+      const nearBand = nearEquivalenceBandFor(role);
+      const inefficient = Number.isFinite(heldUtility) && Number.isFinite(pickUtility) && pickUtility > 0
+        && (pickUtility - heldUtility) / pickUtility > nearBand;
+      if (valid && band && band === tiers.get(modelKey(model)) && inefficient) {
+        trace.hysteresis = { yielded: { held: { provider: held.adapterId, modelId: held.modelId }, heldUtility,
+          reevaluated: { provider: model.adapterId, modelId: model.modelId }, reevaluatedUtility: pickUtility, band: nearBand } };
+      } else if (valid && band && band === tiers.get(modelKey(model))) {
         trace.hysteresis = { reevaluated: model, band, at: new Date(current.at).toISOString() };
         model = held;
         assignmentSource = 'hysteresis';

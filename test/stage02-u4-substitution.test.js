@@ -158,14 +158,14 @@ test('the hysteresis policy is explicit: equivalence is the price band, and only
   assert.ok(ASSIGNMENT_HYSTERESIS.windowMs > 0);
 });
 
-async function hysteresisWorld(t, { role = 'Builder', alt, claudePercent = 90, lastRunAgo = HOUR } = {}) {
+async function hysteresisWorld(t, { role = 'Builder', alt, claudePercent = 90, lastRunAgo = HOUR, models } = {}) {
   const seat = seatFor(role, 'codex');
   alt ??= seatFor(role, 'claude');
   const at = Date.now();
   // A one-member pool runs no capacity rotation; the persisted fallback is the approved policy's own alternative.
   const runs = [{ role, agentId: 'claude', model: alt.modelId, state: 'completed', startedAt: new Date(at - lastRunAgo).toISOString() }];
   const w = await world(t, { team: [{ role, model: seat, fallback: alt, assignmentSource: 'recommended' }], roles: { [role]: { pool: [seat] } },
-    capacity: { codex: windows(at, 90), claude: windows(at, claudePercent) }, runs });
+    capacity: { codex: windows(at, 90), claude: windows(at, claudePercent) }, runs, ...(models ? { models } : {}) });
   return { ...w, seat, alt };
 }
 
@@ -197,6 +197,44 @@ test('hysteresis: a current assignment in another price band is a sufficient rea
   const route = await w.route('Builder');
   assert.equal(route.model.modelId, w.seat.modelId, route.why);
   assert.equal(route.decisionClass, 'approved_composition');
+});
+
+// D1 (2026-12-07, odd/tasks/kairo-runtime-mvp.md L113): "La histéresis debe evitar cambios innecesarios, pero nunca mantener una
+// asignación demostrablemente ineficiente." The held assignment yields when its utility trails the re-evaluated pick by more than
+// the role's nearEquivalenceBand; inside the band it is still kept.
+test('D1 hysteresis: a held assignment whose utility trails the re-evaluated pick beyond the role band yields, recorded with both utilities', async t => {
+  const alt = { ...seatFor('Builder', 'claude'), utility: 0.5 };
+  const w = await hysteresisWorld(t, { alt, models: CATALOG_ROWS.map(model => model.modelId === alt.modelId ? alt : model) });
+  const route = await w.route('Builder');
+  assert.equal(route.decision, 'ROUTED', route.why);
+  assert.equal(route.model.modelId, w.seat.modelId);
+  assert.notEqual(route.assignmentSource, 'hysteresis');
+  assert.deepEqual(route.hysteresis.yielded, { held: { provider: 'claude', modelId: w.alt.modelId }, heldUtility: 0.5,
+    reevaluated: { provider: 'codex', modelId: w.seat.modelId }, reevaluatedUtility: 1, band: 0.06 });
+  assert.match(route.why, /trails the re-evaluated .* beyond the Builder near-equivalence band/);
+});
+
+test('D1 hysteresis: a held assignment whose utility is inside the role band is still kept', async t => {
+  const alt = { ...seatFor('Builder', 'claude'), utility: 0.97 };
+  const w = await hysteresisWorld(t, { alt, models: CATALOG_ROWS.map(model => model.modelId === alt.modelId ? alt : model) });
+  const route = await w.route('Builder');
+  assert.equal(route.decision, 'ROUTED', route.why);
+  assert.equal(route.model.modelId, w.alt.modelId);
+  assert.equal(route.assignmentSource, 'hysteresis');
+  assert.equal(route.hysteresis, undefined);
+});
+
+// D1: "Recomponer preventivamente los equipos": capacity distribution runs even when no provider reports a known quota; unknown
+// quota counts as not pressured (underQuotaPressure), and the distribution itself reports the unknown capacity.
+test('D1 distribution runs when every candidate quota is unknown', async t => {
+  const role = 'Builder';
+  const seat = seatFor(role, 'codex'), alt = seatFor(role, 'claude');
+  const w = await world(t, { team: [{ role, model: seat, assignmentSource: 'recommended' }], roles: { [role]: { pool: [seat, alt] } }, capacity: {} });
+  const route = await w.route(role);
+  assert.equal(route.decision, 'ROUTED', route.why);
+  assert.ok(route.distribution, 'the distribution ran');
+  assert.deepEqual(Object.keys(route.distribution.targets).sort(), [`claude/${alt.modelId}`, `codex/${seat.modelId}`]);
+  assert.match(route.distribution.reason, /capacity: "unknown"/);
 });
 
 test('hysteresis: an assignment older than the run-history window is not current', async t => {

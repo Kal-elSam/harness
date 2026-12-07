@@ -207,8 +207,9 @@ for (const [mode, build] of Object.entries(builders)) {
       assert.doesNotMatch(entry.reason, /Strict model cap \(1\) moved/);
       if (entry.role === "Builder") {
         // F3: this Builder already used Haiku at c0668a79a; its exact reason stays stable.
-        // S25: quality-first Builder weights (.50/.50) and the Builder choice explanation.
-        assert.equal(entry.reason, mode === "efficient" ? "Meets absolute demand floor 0.55 — Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.60, agenticExecution 0.40. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.800 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.00. Discarded alternatives: claude-opus-5-5 (quality 0.900, per-task cost unreported, lower quality/cost trade-off); claude-sonnet-5-5 (quality 0.700, per-task cost unreported, lower quality/cost trade-off)." : "Best capability/cost trade-off for a standard role (capability weight 0.50, cost weight 0.50) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.60, agenticExecution 0.40. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.50, cost weight 0.50). Builder choice: evidence-based quality 0.800 (measured fit, quality first), per-task cost unreported; quota changes availability, never quality, pressure shift 0.00. Discarded alternatives: claude-opus-5-5 (quality 0.900, per-task cost unreported, lower quality/cost trade-off); claude-sonnet-5-5 (quality 0.700, per-task cost unreported, lower quality/cost trade-off).");
+        // D1 (2026-12-07): the Builder volume-adjusted weights (.10/.90, as before S25) and the efficiency explanation.
+        const prefix = mode === "efficient" ? "Meets absolute demand floor 0.55 — " : "";
+        assert.equal(entry.reason, `${prefix}Best capability/cost trade-off for a standard role (capability weight 0.10, cost weight 0.90) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.60, agenticExecution 0.40. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.10, cost weight 0.90). Builder choice: evidence-based quality 0.800 meets the role quality floor; among the eligible candidates it has the best efficiency, the lowest quota-adjusted cost per accepted task for its quality (per-task cost unreported; capability weight 0.10, cost weight 0.90); quota pressure shift 0.00 moves the weights toward cost, never below the floor. Discarded alternatives: claude-opus-5-5 (quality 0.900, per-task cost unreported, lower efficiency (quality/quota-adjusted cost trade-off)); claude-sonnet-5-5 (quality 0.700, per-task cost unreported, lower efficiency (quality/quota-adjusted cost trade-off)).`);
       } else assert.doesNotMatch(entry.reason, /Best capability\/cost trade-off/);
       assert.notEqual(entry.fallback?.candidateKey, entry.primary.candidateKey);
       const selected = entry.selection.evaluated.find(candidate => candidate.modelId === entry.primary.modelId);
@@ -281,8 +282,8 @@ for (const [mode, build] of Object.entries(builders)) {
     const team = build(models);
     assert.equal(seat(team, "Builder").primary.modelId, "strong");
     assert.equal(seat(team, "Test Repro Runner").primary.modelId, "weak");
-    // S25: the Builder takes the stronger model directly, so the former exchange explanation is no longer needed.
-    assert.equal(team.every(entry => !/Builder\/light-role exchange/.test(entry.reason)), true);
+    // D1 (2026-12-07): the efficient Builder seats the cheap model first, so the exchange explanation returns (as before S25).
+    assert.equal(team.every(entry => /Builder\/light-role exchange/.test(entry.reason)), true);
     assert.equal(team.every(entry => !entry.evidenceGap && entry.primary.available), true);
   });
 
@@ -301,13 +302,9 @@ for (const [mode, build] of Object.entries(builders)) {
 
 for (const [mode, build] of Object.entries(builders)) {
   test(`${mode}: F3 band reasons appear only when the cost-only pick changes`, () => {
-    // S25: with a clear quality gap the quality-first Builder already picks the standard-band model, so band preference changes nothing.
-    const clear = build(pool());
-    assert.equal(seat(clear, "Builder").primary.modelId, "claude-sonnet-5-5");
-    assert.equal(seat(clear, "Builder").selection.bandReason, undefined);
-    assert.equal(seat(clear, "Test Repro Runner").selection.bandReason, undefined);
-    // With near-equal quality the cost-only pick differs from the banded pick, so the band reasons appear as before.
-    const team = build([row("claude", "claude-haiku-5-5", 60, 2), row("claude", "claude-sonnet-5-5", 62, 12), row("claude", "claude-opus-5-5", 90, 30)]);
+    // D1 (2026-12-07): the efficient Builder weights restore the pre-S25 case: on the shared pool the cost-only pick differs
+    // from the banded pick, so the band reasons appear (S25 split this into a clear-gap pool and a near-equal pool).
+    const team = build(pool());
     assert.equal(seat(team, "Builder").selection.bandReason, "Role price band preference: standard.");
     assert.equal(seat(team, "Builder").selection.classReason, undefined);
     // Cost-only spends the light resource on Builder and spills the runner;
@@ -399,9 +396,10 @@ for (const [mode, build] of Object.entries(builders)) {
     const builder = seat(team, "Builder").primary.adapterId;
     assert.equal(team.filter(entry => entry.role === "Reviewer" && entry.primary.adapterId === builder).length, 0);
     const moved = ["Technical Lead", "Reviewer"].map(role => seat(team, role)).find(entry => entry.primary.modelId !== "gpt-6-astra");
-    assert.ok(moved, "one of the earlier roles moved off the measured resource");
-    assert.match(moved.reason, /Evidence gap repair: .*Deliverer/);
-    assert.match(seat(team, "Deliverer").reason, /Evidence gap repair: .*terminalExecution/);
+    assert.ok(moved, "one of the earlier roles sits off the measured resource");
+    // D2 (2026-12-07): without the demanding price band the earlier roles no longer both claim the measured resource, so it
+    // reaches Deliverer directly (old: through an evidence gap repair naming Deliverer and terminalExecution).
+    for (const entry of team) assert.doesNotMatch(entry.reason, /Evidence gap repair/);
   });
 
   test(`${mode}: T12d the measured coding resource moves to Quality Lead and an earlier role takes a gap-free replacement`, () => {
@@ -411,7 +409,8 @@ for (const [mode, build] of Object.entries(builders)) {
     assert.ok(holdsAtMostTwo(team));
     const builder = seat(team, "Builder").primary.adapterId;
     assert.equal(team.filter(entry => entry.role === "Reviewer" && entry.primary.adapterId === builder).length, 0);
-    assert.match(seat(team, "Quality Lead").reason, /Evidence gap repair: .*coding/);
+    // D2 (2026-12-07): the measured coding resource reaches Quality Lead directly (old: through an evidence gap repair on coding).
+    assert.doesNotMatch(seat(team, "Quality Lead").reason, /Evidence gap repair/);
   });
 
   test(`${mode}: T12d without a gap-free replacement the gap stays and no seat moves`, () => {
@@ -481,14 +480,18 @@ for (const [mode, build] of Object.entries(builders)) {
     const lacking = build(selfBlockPool(), followUpRoles, { providerCapacity: bothHealthy });
     const moved = seat(lacking, "Technical Lead");
     assert.equal(moved.primary.modelId, "claude-m3");
-    assert.match(moved.reason, /Evidence gap repair: moved from/);
+    // D2 (2026-12-07): without the demanding price band Technical Lead takes claude-m3 directly (old: through a repair
+    // "moved from"); its reason still reports the coding evidence it lacks.
+    assert.doesNotMatch(moved.reason, /Evidence gap repair/);
     assert.match(moved.reason, /Missing coding evidence/);
   });
 
   test(`${mode}: T12e C3 the selected resource of a repaired seat is never blocked from it`, () => {
-    const team = build(selfBlockPool(), followUpRoles, { providerCapacity: bothHealthy });
+    // D2 (2026-12-07): selfBlockPool no longer needs a repair (old: at least two repaired seats there); staleReasonPool still
+    // repairs its Builder, so the property is checked on that repaired seat.
+    const team = build(staleReasonPool(), followUpRoles, { providerCapacity: bothHealthy });
     const repaired = team.filter(entry => entry.selection?.reasonKind === "evidence-gap-repair");
-    assert.ok(repaired.length >= 2);
+    assert.ok(repaired.length >= 1);
     for (const entry of repaired) {
       const own = entry.selection.evaluated.find(candidate => candidate.modelId === entry.primary.modelId);
       assert.equal(own.blockedBy, null, `${entry.role} on ${entry.primary.modelId}`);
@@ -499,7 +502,9 @@ for (const [mode, build] of Object.entries(builders)) {
     const team = build(staleReasonDirectPool(), followUpRoles, { providerCapacity: bothHealthy });
     const builderSeat = seat(team, "Builder");
     assert.equal(builderSeat.primary.modelId, "codex-m3");
-    assert.notEqual(builderSeat.selection.reasonKind, "evidence-gap-repair", "the rivals' imputed coding (median - 0.10) no longer ties the evidenced resource");
+    // D1 (2026-12-07): the efficient Builder weights first seat a cheaper rival with a coding gap, so the evidence guard repairs the
+    // seat onto the evidenced resource (old: seated directly under S25's quality-first weights).
+    assert.equal(builderSeat.selection.reasonKind, "evidence-gap-repair");
     // Reviewer and Quality Lead stay unseated here (reviewer independence on a single-provider pool), as before the floor.
     const seated = team.filter(entry => entry.primary);
     assert.ok(seated.every(entry => seated.filter(peer => peer.primary.modelId === entry.primary.modelId).length <= 2));
@@ -521,7 +526,8 @@ for (const [mode, build] of Object.entries(builders)) {
   test(`${mode}: T12e C4 the cap widening alone resolves a gap the repair pass cannot`, () => {
     const team = build(wideningOnlyPool(), followUpRoles, { providerCapacity: bothHealthy });
     assert.equal(seat(team, "Deliverer").primary.modelId, "codex-m1");
-    assert.equal(seat(team, "Builder").primary.modelId, "codex-m1");
+    // D2 (2026-12-07): Technical Lead now takes codex-m1 (no demanding band), so the Builder holds codex-m2 (old: codex-m1).
+    assert.equal(seat(team, "Builder").primary.modelId, "codex-m2");
     assert.equal(relativeGaps(team).some(entry => entry.role === "Deliverer"), false);
     assert.equal(team.filter(entry => entry.primary?.modelId === "codex-m1").length, 2);
   });
