@@ -14,6 +14,7 @@ import { resolveActiveHost, hostAllowsProvider } from '../hosts/active-host.js';
 import { readTeamRoute } from './routing-input-cache.js';
 import { explainTeamDecision } from './team-decision.js';
 import { formatProposalEvidence } from './project-proposal.js';
+import { seatCompositionOf, forecastView, reconcileProposal } from './seat-composition.js';
 import { formatPreflight } from './preflight.js';
 import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 import { approvalLine } from './official-team-approval.js';
@@ -46,9 +47,47 @@ const orchestratorLine = strategy => {
 };
 
 function table(rows) {
-  const cells = [['Role', 'Model', 'Provider', 'Status'], ...rows.map(r => [r.role, r.model, r.provider, r.status])];
+  const cells = [['Role', 'Model', 'Provider', 'Status'], ...rows.map(r => [r.role, r.model, r.provider, r.status + stateSuffix(r)])];
   const widths = cells[0].map((_, i) => Math.max(...cells.map(row => String(row[i]).length)));
   return cells.map(row => row.map((cell, i) => String(cell).padEnd(widths[i])).join('  ').trimEnd()).join('\n');
+}
+
+// A seat that is not assigned says so in the table; the reasons follow in their own lines. The JSON status stays as it was.
+const stateSuffix = row => row.state === 'provisional' ? ' (provisional, not launchable)' : row.state === 'unavailable' ? ' (unavailable)' : '';
+
+/** The composition behind one `team show`: the table rows gain their state, and a required seat the team lacks gains a row, so no needed role is absent. */
+function withComposition(team, strategy, composition) {
+  const bySeat = new Map(composition.seats.map(seat => [seat.role, seat]));
+  const unseated = new Set((strategy.unseatedRoles ?? []).map(entry => entry.role));
+  const rows = team.map(row => {
+    const seat = bySeat.get(row.role);
+    return seat && seat.state !== 'dropped' ? { ...row, state: seat.state, ...(seat.launchable === false ? { launchable: false } : {}) } : row;
+  });
+  const present = new Set(rows.map(row => row.role));
+  const missing = composition.seats.filter(seat => seat.state === 'unavailable' && !present.has(seat.role)).map(seat => ({
+    role: seat.role, model: '-', provider: '-', status: statusOf(strategy), state: 'unavailable', launchable: false,
+    // A role listed as unseated already prints its reason in the assignment guidance; the others print it here.
+    ...(unseated.has(seat.role) ? {} : { blockedReason: shownReasons(seat)[0] ?? '' }) }));
+  return [...rows, ...missing];
+}
+
+/** Provider text (the selector's own reasons) is sanitized like every other provider text shown; the composition's own sentences are not. */
+const shownReason = (seat, reason) => seat.selectorReasons?.includes(reason) ? sanitizeReason(reason) : reason;
+const shownReasons = seat => seat.reasons.map(reason => shownReason(seat, reason)).filter(Boolean);
+
+/** The composition as `team show --json` carries it. */
+const publicComposition = composition => ({ ...composition, seats: composition.seats.map(({ selectorReasons, ...seat }) => ({ ...seat,
+  reasons: shownReasons({ reasons: seat.reasons, selectorReasons }) })) });
+
+const provisionalNote = composition => composition.seats.filter(seat => seat.state === 'provisional').map(seat =>
+  `${seat.role}: provisional candidate ${seat.model.displayName ?? seat.model.modelId} (${seat.provider}); source ${seat.source}; confidence ${seat.confidence ?? 'unknown'}; ${shownReasons(seat).join('; ')}. It is never launched automatically.`).join('\n');
+
+/** The proposal as printed: its dropped list, seats and cells follow the composition. */
+function printableProposal(strategy) {
+  if (!strategy?.proposal) return strategy?.proposal;
+  const proposal = reconcileProposal(strategy.proposal, seatCompositionOf(strategy));
+  const bySeat = new Map(seatCompositionOf(strategy).seats.map(seat => [seat.role, seat]));
+  return { ...proposal, seats: (proposal.seats ?? []).map(seat => seat.state && bySeat.has(seat.role) ? { ...seat, stateReasons: shownReasons(bySeat.get(seat.role)) } : seat) };
 }
 
 const pickAnalyst = 'Pick one with kairo team analyze --analyst MODEL.';
@@ -384,7 +423,9 @@ function phaseChanges(phasePlan, phase) {
     .map(phaseRole).join('; ') || 'No changes from ideal team';
 }
 
-function phaseSummary(phasePlan, now) {
+const CONDITIONAL_FORECAST = ' (conditional forecast: it depends on provider quota windows that have not happened yet)';
+
+function phaseSummary(phasePlan, now, { conditional = false } = {}) {
   const { phases, index, phase } = currentTeamPhase(phasePlan, now);
   if (!phase) return 'Current phase: none';
   const next = phases.slice(index + 1).find(candidate =>
@@ -393,7 +434,7 @@ function phaseSummary(phasePlan, now) {
     const before = phase.team?.find(row => row.role === entry.role);
     return modelIdentity(entry.model) !== modelIdentity(before?.model) || entry.waitUntil !== before?.waitUntil;
   }).map(phaseRole).join('; ');
-  return `Current phase: ${index + 1}. Next change: ${next ? `${localTime(next.startsAt)} — ${changes}` : 'none in this forecast'}.`;
+  return `Current phase: ${index + 1}. Next change: ${next ? `${localTime(next.startsAt)} — ${changes}${conditional ? CONDITIONAL_FORECAST : ''}` : 'none in this forecast'}.`;
 }
 
 function compactPhases(phasePlan, phases, now, all) {
@@ -931,6 +972,7 @@ export async function runTeamCli(options, deps = {}) {
       strategy = tierReapprovalDocument(strategy, evidence, select(migrationCaps));
       const reformLog = await readTeamReform(homeDir, cwd);
       pendingReform = unannouncedReform(reformLog);
+      const composition = seatCompositionOf(strategy);
       let team = rowsOf(strategy);
       if (host.id && strategy.status === 'active') team = await Promise.all(team.filter(row => row.role !== 'Orchestrator').map(async row => {
         if (row.role === 'Project Analyst') return hostAllowsProvider(host, row.provider) ? row
@@ -943,9 +985,11 @@ export async function runTeamCli(options, deps = {}) {
             ...(route.decision !== 'ROUTED' ? { reason: route.why } : {}) };
         } catch (error) { return { ...row, provider: '-', model: '-', status: 'unavailable', reason: error.message }; }
       }));
+      team = withComposition(team, strategy, composition);
       // Read-only exposure of the automatic re-form log (for the T9 pane and scripts).
       const { pending: proposal } = strategy.status === 'active' ? await readPendingProposal(deps, homeDir, cwd) : { pending: null };
       result = { ok: true, action, strategyStatus: statusOf(strategy), team, suggestedMasterOrchestrator, ...(host.id ? { host } : {}),
+        composition: publicComposition(composition),
         ...(proposal ? { pendingProposal: { proposalId: proposal.proposalId, source: proposal.source } } : {}),
         reform: { latest: reformLog.entries.at(-1) ?? null, entries: reformLog.entries, announced: !pendingReform },
         ...(teamSelection ? { teamSelection } : {}), ...(officialTeam ? { officialTeam } : {}) };
@@ -1052,7 +1096,7 @@ export async function runTeamCli(options, deps = {}) {
       const header = result.host
         ? `Host: ${result.host.id} (${result.host.source})\nOrchestrator: your current session model (HOST, as selected in your session)`
         : orchestratorLine(strategy);
-      const forecast = strategy.phasePlan ? phaseSummary(strategy.phasePlan, (deps.now ?? Date.now)()) : '';
+      const forecast = strategy.phasePlan ? phaseSummary(forecastView(strategy.phasePlan, seatCompositionOf(strategy)), (deps.now ?? Date.now)(), { conditional: true }) : '';
       const notes = [result.host ? [...new Set(result.team.map(row => row.reason).filter(Boolean))].join('\n') : '',
         forecast ? `${result.host ? 'Shared-team forecast (not a host route): ' : ''}${forecast}` : ''].filter(Boolean).join('\n');
       const proposalNote = result.pendingProposal
@@ -1066,13 +1110,13 @@ export async function runTeamCli(options, deps = {}) {
       const assignNote = options.json ? '' : assignmentLines(assignment, strategy);
       const { formatMasterSection } = await import('./default-preset.js');
       const selectionLines = teamSelection ? officialTeamLines(teamSelection, officialTeam, true) : [];
-      human = [reformLine, reapprovalLine, ...selectionLines, header, ...formatMasterSection(result.suggestedMasterOrchestrator), table(result.team), blockedNote, gapNote, standardNote, manualNote, assignNote, notes, proposalNote, formatProposalEvidence(strategy.proposal)].filter(Boolean).join('\n');
+      human = [reformLine, reapprovalLine, ...selectionLines, header, ...formatMasterSection(result.suggestedMasterOrchestrator), table(result.team), blockedNote, gapNote, standardNote, manualNote, provisionalNote(seatCompositionOf(strategy)), assignNote, notes, proposalNote, formatProposalEvidence(printableProposal(strategy))].filter(Boolean).join('\n');
     }
     else if (!result.applied && action === 'analyze') {
       const goal = options.goal ? `Goal: ${options.goal}` : 'No project goal given. Add --goal "TEXT" or .kairo/goal.md.';
       human = `Analyze a sanitized snapshot of this project: ${cwd}\n${goal}\nAnalyst: ${result.analyst.model} (${result.analyst.provider}). This spends provider usage.\nPreview only. Run kairo team analyze --analyst ${result.analyst.modelId}${options.goal ? ` --goal ${JSON.stringify(options.goal)}` : ''} --yes to create a draft team.`;
     }
-    else if (!result.applied) human = `${strategy.reapprovalRequired ? 'Re-approve this migrated team (saves the v2 role ids)' : 'Approve this draft team'}:\n${table(result.team)}\n${result.warnings.length ? result.warnings.join('\n') + '\n' : ''}Preview only. Run kairo team approve --yes.${strategy.proposal ? `\n${formatProposalEvidence(strategy.proposal)}` : ''}`;
+    else if (!result.applied) human = `${strategy.reapprovalRequired ? 'Re-approve this migrated team (saves the v2 role ids)' : 'Approve this draft team'}:\n${table(result.team)}\n${result.warnings.length ? result.warnings.join('\n') + '\n' : ''}Preview only. Run kairo team approve --yes.${strategy.proposal ? `\n${formatProposalEvidence(printableProposal(strategy))}` : ''}`;
     else human = action === 'analyze' ? [...(result.evidenceGapWarnings ?? []), 'Draft team created. Run kairo team show, then kairo team approve --yes.'].join('\n') : 'Team approved. Run kairo team roles init --yes.';
     log(options.json ? JSON.stringify(result) : human);
     if (reformLine) await markReformAnnounced(homeDir, cwd, pendingReform);

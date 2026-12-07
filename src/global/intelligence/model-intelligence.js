@@ -15,7 +15,7 @@ import { standardCandidates, standardSeatMarker, standardSeatReason, noStandardC
 import { BUILDER_FIT_MARGIN, TEAM_PROVIDERS, roleTier, roleFitScore, primaryCapabilities, isLightRole, nearEquivalenceBandFor, demandCandidates, floorMissReason, incompleteEvidencePenalty, incompleteEvidenceReason, estimateMissingSignal, medianOf, meetsRoleContextMinimum, roleDemandFloor, roleWorkVolume, roleTradeoffWeights, ASSESSMENT_CAPABILITY_RULES, tradeoffReason, withProjectReason } from "./role-demand.js";
 import { balanceRoleCosts, providerTargetShares } from "./provider-balance.js";
 import { MIN_ROLE_RUNS, measuredRoleCosts } from "./role-telemetry.js";
-import { bestTradeoffCandidates, lowestCostCandidates, withQuotaCosts } from "./model-cost.js";
+import { bestTradeoffCandidates, hasExhaustedQuotaWindow, lowestCostCandidates, withQuotaCosts } from "./model-cost.js";
 import { providerPriceTiers, listPrice } from "./price-tier.js";
 import { quotaPressure } from "./quota-pacing.js";
 import { bestEvidence, createCapabilityRegistry } from "./model-capability-registry.js";
@@ -1264,19 +1264,19 @@ function rolePriceCandidates(pool, role, tiers) {
   return pool;
 }
 
-function sharedBuilderProvider(rolePools, providerCapacity) {
+function sharedBuilderProvider(rolePools, providerCapacity, qualifiedByRole) {
   const builders = rolePools.filter(entry => isBuilder(entry.role));
   if (builders.length < 2 || !rolePools.some(entry => isIndependentReview(entry.role))) return null;
-  const candidates = entry => entry.fullRanked ?? entry.ranked ?? entry.pool;
+  const candidates = entry => qualifiedByRole.get(entry.role);
   const providers = new Set(rolePools.flatMap(entry => candidates(entry).map(row => row.model.adapterId)));
   if (providers.size !== 2) return null; // Preserve S12's single-provider block.
-  const qualified = builders.map(entry => demandCandidates(candidates(entry), entry.role, entry.floor, { fallback: false }).pool);
+  const qualified = builders.map(candidates);
   const builderProviders = new Set(qualified.flatMap(pool => pool.map(entry => entry.model.adapterId)));
   // No reservation is needed when Builders already leave an unused provider.
   if ([...providers].some(id => !builderProviders.has(id))) return null;
   const common = [...providers].filter(id => qualified.every(pool => pool.some(entry => entry.model.adapterId === id))
     && rolePools.filter(entry => isIndependentReview(entry.role)).every(entry =>
-      demandCandidates(candidates(entry), entry.role, entry.floor, { fallback: false }).pool.some(row => row.model.adapterId !== id)));
+      candidates(entry).some(row => row.model.adapterId !== id)));
   const shares = providerTargetShares(common, providerCapacity);
   return common.sort((a, b) => (shares.get(b) ?? 0) - (shares.get(a) ?? 0) || a.localeCompare(b))[0] ?? null;
 }
@@ -1976,9 +1976,20 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
   // L126: the model cap is a hard 2 on every path. strictModelCap false used to select a looser, overflowing rule; that rule
   // is removed, so the option no longer changes the cap and both values take the strict path.
   const strictModelCap = true;
+  // Gate on reported mandatory windows, even for standard-only providers. Aggregate quota
+  // still affects ranking and generation policy, but historically allowed last-resort seats.
+  const exhaustedAdapters = new Set(Object.keys(providerCapacity ?? {}).filter(id => hasExhaustedQuotaWindow(providerCapacity[id])));
+  const windowBlocked = candidate => exhaustedAdapters.has(candidate.model.adapterId);
   for (const entry of rolePools) {
+    const source = entry.reviewerRanked ?? entry.fullRanked ?? entry.ranked ?? entry.pool;
+    const qualified = demandCandidates(source.filter(candidate => isModelCompatibleWithRole(candidate.model, entry.role, catalog)),
+      entry.role, entry.floor, { fallback: false }).pool;
+    entry.quotaBlocked = qualified.length > 0 && qualified.every(windowBlocked);
+    // Every assignment path, including reservation, widening and cap recovery,
+    // must start from the same currently usable candidates. Never restore exhausted rows.
     for (const key of ['pool', 'ranked', 'fullRanked', 'reviewerRanked']) {
-      if (Array.isArray(entry[key])) entry[key] = entry[key].filter(candidate => isModelCompatibleWithRole(candidate.model, entry.role, catalog));
+      if (Array.isArray(entry[key])) entry[key] = entry[key].filter(candidate => !windowBlocked(candidate)
+        && isModelCompatibleWithRole(candidate.model, entry.role, catalog));
     }
   }
   // F7: every model this assignment can seat (every candidate list of every role, and the accessible standard models) is part of
@@ -2005,7 +2016,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
       // The standard team serves candidates evidence cannot judge. A model with evidence in every primary capability whose fit is
       // below the role floor was judged insufficient: it is never a standard candidate (S5/S15 keep that role blocked).
       const compatible = standardCandidates(standard.list, entry.role, standard.accessible, standard.gates)
-        .filter(model => isModelCompatibleWithRole(model, entry.role, catalog));
+        .filter(model => isModelCompatibleWithRole(model, entry.role, catalog) && !exhaustedAdapters.has(model.adapterId));
       const all = entry.reviewerRanked ?? entry.fullRanked ?? entry.ranked ?? entry.pool;
       const judgedInsufficient = model => {
         const held = all.find(candidate => modelKey(candidate.model) === modelKey(model));
@@ -2046,7 +2057,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
   const balancing = [...shares.values()].filter(share => share > 0).length > 1
     && rolePools.some(entry => (entry.fullRanked ?? entry.ranked ?? entry.pool).some(candidate => Number.isFinite(candidate.quotaCostWeight)));
   const independenceRequired = new Set(teamProviders).size > 1;
-  const builderProvider = independenceRequired ? sharedBuilderProvider(rolePools, providerCapacity) : null;
+  const builderProvider = independenceRequired ? sharedBuilderProvider(rolePools, providerCapacity, qualifiedByRole) : null;
   const order = orderRolesForAssignment(rolePools, balancing);
   const totalVolume = Math.round(order.reduce((sum, role) => sum + roleWorkVolume(role, volumes), 0) * 1e6) / 1e6;
   const providerRoleUsage = new Map();
@@ -2127,6 +2138,10 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
 
   for (const role of order) {
     const rolePool = rolePools.find((r) => r.role === role);
+    if (rolePool.quotaBlocked) {
+      results[role] = { entry: null, reasonKind: "quota_exhausted" };
+      continue;
+    }
     const laterRolePools = order.slice(order.indexOf(role) + 1).map(next => rolePools.find(entry => entry.role === next));
     // S14: widen only this role's cap, and only to two, before losing evidence
     // or its preferred band. Independence, floor and phase eligibility stay hard.
@@ -3549,6 +3564,11 @@ function buildAiTeamImpl(models, eligibility, registry, roleCapabilities, option
         reason: "No eligible model meets the role quality floor after measured success rate evidence." });
       continue;
     }
+    if (result?.reasonKind === "quota_exhausted") {
+      entries.push({ role, primary: null, fallback: null, assignmentState: "blocked", failureCode: "quota_exhausted",
+        reason: "No composition is executable now: every qualified provider for this role has an exhausted quota window." });
+      continue;
+    }
     if (result?.reasonKind === "model_cap") {
       entries.push({ role, primary: null, fallback: null, reason: [result.strictCapReason, standardDiagnosis[role]].filter(Boolean).join(" "),
         selection: result.selection, assignmentState: "blocked", failureCode: "model_cap",
@@ -4412,6 +4432,11 @@ function buildEfficientTeamImpl(models, eligibility, registry, options) {
     if (!eligibleRanked.length && [...(roleTelemetry?.roles?.[role]?.values() ?? [])].some(data => data.resultRuns >= MIN_ROLE_RUNS)) {
       entries.push({ role, primary: null, fallback: null, assignmentState: "blocked",
         reason: "No eligible model meets the role quality floor after measured success rate evidence." });
+      continue;
+    }
+    if (result?.reasonKind === "quota_exhausted") {
+      entries.push({ role, primary: null, fallback: null, assignmentState: "blocked", failureCode: "quota_exhausted",
+        reason: "No composition is executable now: every qualified provider for this role has an exhausted quota window." });
       continue;
     }
     if (result?.reasonKind === "model_cap") {

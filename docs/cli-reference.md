@@ -88,6 +88,26 @@ When `kairo team approve --yes` is blocked, the failure lists each reason on its
 `reasons` (a list of strings) next to `code: "approval_blocked"`. `kairo team show` prints the reason of a blocked
 seat as a `ROLE: reason` line below the table, and `--json` carries it as `blockedReason` on that seat.
 
+**Seat composition.** The table, the cells, the dropped list and the forecast of `kairo team show` come from one
+composition: every catalog role is in exactly one of four states. `assigned`: needed, and the selector qualified a
+model. `provisional`: needed, a model is shown but no capability evidence qualifies it (a standard-list seat, an unscored model, or a seat
+with an evidence gap); the table marks it `(provisional, not launchable)` and a line
+below gives model, provider, source, confidence and reasons. A provisional seat is never launched automatically and
+this change promotes nothing. `unavailable`: needed, and no model is available; the table marks it `(unavailable)` and
+the selector's own reason is printed. `dropped`: not needed, with its reason. `--json` keeps every existing field of
+each `team` row and adds `state` (and `launchable: false` for a provisional or unavailable seat), and adds a top-level
+`composition` with `seats`, `transitory`, `modelLoad` and `violations`. A role never appears as a seat and as dropped.
+
+A role is needed when the profile floor, the analyst, the repository signals or the task goal asks for it. The goal
+(`--goal` or `.kairo/goal.md`) is read with fixed English and Spanish keywords, no model call: a goal that asks to
+implement, add, build, create, fix, write or develop code (implementar, agregar, corregir, crear, escribir, ...) needs
+a Builder, a Technical Lead, a Quality Lead and a Reviewer (review applies once code exists), and a Test Repro Runner
+when no test command exists yet; a goal that mentions tests (test, node:test, pytest, jest, spec, pruebas, ...) needs a
+Test Repro Runner, even when no tests exist yet. Without a goal, the repository signals decide, as before. At most two
+persistent seats per real model; the Project Analyst is transitory and reported apart (`composition.transitory`).
+A needed role the selector could not seat stays visible with its real reason, and a forecast phase that depends on a
+future quota window is labelled `conditional forecast`. A draft saved before this change renders with the same rules.
+
 The show output also includes `suggestedMasterOrchestrator: {advisory, model, reason}` in JSON
 and an explicitly advisory suggestion in text. It uses the existing non-frontier coordination
 scoring and current eligibility; missing evidence yields a null model with a reason. The

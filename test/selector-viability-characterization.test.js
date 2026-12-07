@@ -19,16 +19,20 @@ const common = [
   'Explorer|claude|claude-haiku-5-5', 'Reviewer|claude|claude-fable-5-1',
   'Documenter|claude|claude-haiku-4-5-20251001', 'Deliverer|claude|claude-haiku-4-5-20251001'
 ];
+// Not recovered from the viability contract source: its C1, R1, D1 and E1 outcome (the single Builder reserved on the Codex provider under
+// reserve). At this base C1 already seats every role, with Codex used by the independent reviewers, through the Builder and reviewer
+// feasibility clause (F6); the source's single-Builder reservation changes that outcome and breaks the F6 B1 (c) and (d) tests. C1, R1, D1 and
+// E1 therefore keep the base expectations, and the quota exhaustion rules (C2 zero, C3, C4 and the window tests) are the part recovered.
 const c1 = ['Builder|claude|claude-sonnet-5-5', 'Technical Lead|claude|claude-opus-5-5', 'Security Reviewer|codex|gpt-6-astra', 'Test Repro Runner|claude|claude-haiku-5-5', 'Quality Lead|codex|gpt-6-luna', 'Explorer|claude|claude-haiku-5-5', 'Reviewer|codex|gpt-6-astra', 'Documenter|claude|claude-haiku-4-5-20251001', 'Deliverer|claude|claude-haiku-4-5-20251001'];
 const c2 = ['Backend Builder|codex|gpt-6.1-terra', 'Frontend Builder|codex|gpt-6.1-terra', ...common];
-const c4 = ['Builder|claude|claude-sonnet-5-5', 'Technical Lead|claude|claude-opus-5-5', 'Security Reviewer|codex|gpt-6-luna', 'Test Repro Runner|claude|claude-haiku-5-5', 'Quality Lead|codex|gpt-6.1-terra', 'Explorer|claude|claude-haiku-5-5', 'Reviewer|codex|gpt-6.1-sol', 'Documenter|claude|claude-haiku-4-5-20251001', 'Deliverer|claude|claude-haiku-4-5-20251001'];
+const c4 = ['Builder|claude|claude-opus-5-5', 'Technical Lead|claude|claude-opus-5-5', 'Security Reviewer|BLOCKED|reviewer_independence', 'Test Repro Runner|claude|claude-haiku-5-5', 'Quality Lead|BLOCKED|reviewer_independence', 'Explorer|claude|claude-haiku-5-5', 'Reviewer|BLOCKED|reviewer_independence', 'Documenter|claude|claude-haiku-4-5-20251001', 'Deliverer|claude|claude-haiku-4-5-20251001'];
 const c5 = ['Builder|codex|gpt-6.1-terra', ...common];
 // The public rebuild reads the Explorer aptitude evidence and telemetry of the fixture, so its Explorer seat differs from the pure selection.
 const rebuiltHealthy = [...c5];
 rebuiltHealthy[5] = 'Explorer|codex|gpt-6-luna';
 const cases = [
   ['C1', defaultRoles, 'codexWeekly9', c1],
-  ['C2 zero', splitRoles, 'codexWeekly0', c2],
+  ['C2 zero', splitRoles, 'codexWeekly0', ['Backend Builder|claude|claude-opus-5-5', 'Frontend Builder|claude|claude-sonnet-5-5', ...c4.slice(1)]],
   ['C2 nine', splitRoles, 'codexWeekly9', c2],
   ['C4', defaultRoles, 'codexWeekly0', c4],
   ['C5', defaultRoles, 'codexHealthy', c5]
@@ -41,22 +45,26 @@ function select(mode, roles, capacity, balance = false) {
   if (roles === defaultRoles && capacity === 'codexWeekly0') {
     assert.deepEqual(new Set(roleBandPools.Reviewer.map(row => row.adapterId)), new Set(['claude', 'codex']));
   }
-  const providerCapacity = balance ? { codex: { quotaRemainingPercent: 0, quotaPaceFactor: 1 }, claude: { quotaRemainingPercent: 90, quotaPaceFactor: 1 } } : { claude: fixture.capacityScenarios.claudeHealthy, codex: fixture.capacityScenarios[capacity] };
+  const providerCapacity = balance
+    ? { codex: { quotaRemainingPercent: 0, quotaPaceFactor: 1, quotaWindows: [{ kind: 'week', remainingPercent: 0 }] },
+      claude: { quotaRemainingPercent: 90, quotaPaceFactor: 1 } }
+    : { claude: fixture.capacityScenarios.claudeHealthy, codex: fixture.capacityScenarios[capacity] };
   const options = { strictModelCap: true, teamProviders: ['claude', 'codex'], roleBandPools, roleCapabilities, roleCatalog, providerCapacity, projectDemand: fixture.projectDemand };
   return mode === 'quality' ? buildAiTeam(fixture.models, fixture.eligibility, registry, roleCapabilities, options) : buildEfficientTeam(fixture.models, fixture.eligibility, registry, options);
 }
 const ordered = team => team.map(row => row.primary ? `${row.role}|${row.primary.adapterId}|${row.primary.modelId}` : `${row.role}|BLOCKED|${row.failureCode}`);
 for (const mode of ['quality', 'efficient']) {
   for (const [name, roles, capacity, expected] of cases) {
-    test(`characterization (base 0b88c312f): ${name} ${mode}`, t => {
+    test(`frozen viability contract: ${name} ${mode}`, t => {
       t.mock.method(Date, 'now', () => now);
       assert.deepEqual(ordered(select(mode, roles, capacity)), expected);
     });
   }
-  test(`characterization (base 0b88c312f): C3 provider balance ${mode}`, t => {
+  test(`frozen viability contract: C3 provider balance ${mode}`, t => {
     t.mock.method(Date, 'now', () => now);
     const actual = ordered(select(mode, balanceRoles, null, true));
-    assert.deepEqual(actual, ['Explorer|claude|claude-haiku-5-5', 'Test Runner|claude|claude-haiku-5-5', 'Builder|claude|claude-haiku-4-5-20251001', 'Reviewer|codex|gpt-6.1-sol', 'Debugger (fix)|claude|claude-haiku-4-5-20251001', 'Architect|claude|claude-fable-5-1']);
+    assert.ok(actual.every(row => !row.includes('|codex|')), 'exhausted Codex never receives executable roles');
+    assert.equal(actual.find(row => row.startsWith('Reviewer|')), 'Reviewer|BLOCKED|reviewer_independence');
   });
 }
 
@@ -100,7 +108,7 @@ async function rebuild(t, capacity, profile = fixture.rebuildProfile) {
   return outcome;
 }
 for (const [name, capacity] of [['R1', 'codexWeekly9'], ['R2', 'codexHealthy']]) {
-  test(`characterization (base 0b88c312f): ${name} public rebuild`, async t => {
+  test(`frozen viability contract: ${name} public rebuild`, async t => {
     const actual = await rebuild(t, capacity);
     assert.ok(actual.result);
     assert.equal(actual.result.applied, false);
@@ -127,7 +135,7 @@ function sensitivitySelect(mode, capacity, evidenceRecords = [], telemetryRecord
 }
 for (const mode of ['quality', 'efficient']) {
   for (const capacity of ['codexWeekly9', 'codexHealthy']) {
-    test(`characterization (base 0b88c312f): E1 ${capacity} ${mode}`, t => {
+    test(`frozen viability contract: E1 ${capacity} ${mode}`, t => {
       t.mock.method(Date, 'now', () => now);
       const actual = sensitivitySelect(mode, capacity, fixture.sensitivity.ownedEvidenceBuilderLuna);
       assert.deepEqual(actual.pool.map(({ adapterId, modelId }) => [adapterId, modelId]), [['claude', 'claude-opus-5-5'], ['claude', 'claude-sonnet-5-5'], ['codex', 'gpt-6.1-terra']]);
@@ -135,7 +143,7 @@ for (const mode of ['quality', 'efficient']) {
     });
   }
   for (const [name, records] of [['T1', fixture.sensitivity.telemetryBuilderTerraFail], ['T2', fixture.sensitivity.telemetryQualityLeadFableFail]]) {
-    test(`characterization (base 0b88c312f): ${name} ${mode}`, t => {
+    test(`frozen viability contract: ${name} ${mode}`, t => {
       t.mock.method(Date, 'now', () => now);
       const actual = sensitivitySelect(mode, 'codexHealthy', [], records);
       const expectedT1 = [...c1];
@@ -157,7 +165,7 @@ for (const mode of ['quality', 'efficient']) {
   }
 }
 for (const capacity of ['codexWeekly9', 'codexHealthy']) {
-  test(`characterization (base 0b88c312f): D1 ${capacity} public rebuild`, async t => {
+  test(`frozen viability contract: D1 ${capacity} public rebuild`, async t => {
     const actual = await rebuild(t, capacity, fixture.sensitivity.highDemandProfile);
     assert.equal(actual.result.applied, false);
     assert.equal(actual.result.changed, true);
@@ -165,5 +173,73 @@ for (const capacity of ['codexWeekly9', 'codexHealthy']) {
     assert.deepEqual(actual.result.roles.map(({ role, new: next }) => next.model ? `${role}|${next.provider}|${next.model}` : `${role}|BLOCKED|${next.failureCode}`), capacity === 'codexWeekly9' ? c1 : rebuiltHealthy);
     assert.ok(actual.result.roles.every(row => row.new.assignmentState === 'ready' && row.changed));
     assert.match(actual.result.roles.find(row => row.role === 'Technical Lead').why, /Raised demand floor 0\.6 to 0\.65: project risk env-file-present; project architecture Layered or Clean Architecture/);
+  });
+}
+
+// All reported quota windows are mandatory; unknown is not exhaustion or headroom.
+for (const mode of ['quality', 'efficient']) {
+  for (const exhausted of ['5h', 'week']) {
+    test(`frozen viability contract: ${mode} blocks any exhausted window (${exhausted})`, t => {
+      t.mock.method(Date, 'now', () => now);
+      const capacity = structuredClone(fixture.capacityScenarios.codexHealthy);
+      capacity.quotaWindows = ['5h', 'week'].map(kind => ({ kind, remainingPercent: kind === exhausted ? 0 : 80, paceFactor: 1 }));
+      fixture.capacityScenarios.windowExhausted = capacity;
+      try {
+        const team = select(mode, splitRoles, 'windowExhausted');
+        assert.ok(team.every(row => row.primary?.adapterId !== 'codex'));
+        assert.ok(team.some(row => row.assignmentState === 'blocked'));
+      } finally { delete fixture.capacityScenarios.windowExhausted; }
+    });
+  }
+}
+
+import { withQuotaCosts } from '../src/global/intelligence/model-cost.js';
+for (const mode of ['quality', 'efficient']) {
+  test(`frozen viability contract: ${mode} all qualified providers exhausted blocks without a fallback`, t => {
+    t.mock.method(Date, 'now', () => now);
+    const roles = { Builder: { required: ['reasoning'] } };
+    const capacity = { codex: fixture.capacityScenarios.codexWeekly0 };
+    const models = [{ adapterId: 'codex', modelId: 'qualified', intelligenceIndex: 50, gpqa: .9, hle: .9, priceInputPerMTok: 1, priceOutputPerMTok: 1 }];
+    const options = { roleCapabilities: roles, providerCapacity: capacity, teamProviders: ['codex'] };
+    const team = mode === 'quality' ? buildAiTeam(models, { codex: { ok: true } }, null, roles, options)
+      : buildEfficientTeam(models, { codex: { ok: true } }, null, options);
+    assert.equal(team.length, 1);
+    assert.equal(team[0].primary, null);
+    assert.equal(team[0].fallback, null);
+    assert.equal(team[0].assignmentState, 'blocked');
+    assert.equal(team[0].failureCode, 'quota_exhausted');
+    assert.match(team[0].reason, /No composition is executable now.*exhausted quota window/);
+  });
+}
+for (const capacity of [undefined, { quotaRemainingPercent: null },
+  { quotaRemainingPercent: 80, quotaPaceFactor: 1, quotaWindows: [{ kind: 'week', remainingPercent: null }] }]) {
+  test(`frozen viability contract: unknown quota is neither exhausted nor known healthy (${JSON.stringify(capacity)})`, () => {
+    const [entry] = withQuotaCosts([{ model: fixture.models[0] }], { [fixture.models[0].adapterId]: capacity });
+    assert.equal(entry.quotaExhausted, false);
+    assert.equal(entry.knownHealthyQuota, false);
+  });
+}
+
+// Previous behavior of the quota flags: readable headroom without windows, readable healthy windows and a zero remaining share keep their meaning.
+for (const [name, capacity, exhausted, healthy] of [
+  ['readable headroom without windows', { quotaRemainingPercent: 80, quotaPaceFactor: 1 }, false, true],
+  ['readable healthy windows', fixture.capacityScenarios.claudeHealthy, false, true],
+  ['zero remaining share', { quotaRemainingPercent: 0, quotaPaceFactor: 1 }, true, false],
+  ['zero pace factor', { quotaRemainingPercent: 50, quotaPaceFactor: 0 }, true, false]
+]) {
+  test(`frozen viability contract: quota flags keep their previous meaning (${name})`, () => {
+    const [entry] = withQuotaCosts([{ model: fixture.models[0] }], { [fixture.models[0].adapterId]: capacity });
+    assert.equal(entry.quotaExhausted, exhausted);
+    assert.equal(entry.knownHealthyQuota, healthy);
+  });
+}
+
+// The standard team list has no quota rows of its own: it never seats a model of an exhausted provider.
+for (const mode of ['quality', 'efficient']) {
+  test(`frozen viability contract: ${mode} standard team seats never use an exhausted provider`, t => {
+    t.mock.method(Date, 'now', () => now);
+    const team = select(mode, defaultRoles, 'codexWeekly0');
+    assert.ok(team.every(row => row.primary?.adapterId !== 'codex'), 'no seat, standard or evidence, uses the exhausted provider');
+    assert.ok(team.every(row => !row.standard));
   });
 }

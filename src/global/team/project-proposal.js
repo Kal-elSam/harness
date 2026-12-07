@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { ROLE_REGISTRY } from "../intelligence/role-registry.js";
 import { readInstalledSkills, resolveSkillForSpecialty } from "../intelligence/skill-catalog.js";
 import { scrubGitOverrideEnv } from "../observability/graphify-probe.js";
+import { applyGoalNecessity, buildNecessity } from "./seat-composition.js";
 
 // S13: a generic, per-project proposal of cells, seats and seat specialties.
 // It is plain data derived from real signals (work areas, change history by
@@ -155,20 +156,9 @@ const SEAT_RULES = {
     ? [`${specialtyCount} independent implementation specialties to split and integrate`] : "fewer than 2 implementation specialties; nothing to coordinate"
 };
 
-/**
- * Builds the S13 proposal.
- * @param {{root: string, profile?: object|null, analysis?: object|null, homeDir?: string|null, catalog?: Array<{name: string, path: string}>|null, skills?: Array<{name: string, path: string}>|null, spawn?: Function}} args
- */
-export async function buildProjectProposal({ root, profile = null, analysis = null, homeDir = null, skills = null, catalog = null, spawn = spawnSync } = {}) {
-  const signals = collectProjectSignals(root, { spawn });
-  const installed = skills ?? await readInstalledSkills({ root, homeDir, catalog }).catch(() => []);
-  const specialtyFor = (name, evidence) => {
-    const skill = resolveSkillForSpecialty(name, installed);
-    return { name, skill, missingSkill: skill === null, evidence };
-  };
-
-  // Specialties of the Builder seat come from areas of real, recurring work in default-cell domains.
-  const builderSpecialties = [];
+/** The domains of recurring work that become Builder specialties or extra cells: pure over the signals, no skill lookup. */
+function specialtyDomains(signals) {
+  const builderDomains = [];
   const extraCells = [];
   for (const entry of signals.workAreas) {
     const domain = domainOf(entry.area);
@@ -178,24 +168,60 @@ export async function buildProjectProposal({ root, profile = null, analysis = nu
       if (!extra) extraCells.push(extra = { domain, evidence: [] });
       extra.evidence.push(areaEvidence(entry));
     } else {
-      const found = builderSpecialties.find(specialty => specialty.name === domain.name);
+      const found = builderDomains.find(specialty => specialty.name === domain.name);
       if (found) found.evidence.push(areaEvidence(entry));
-      else builderSpecialties.push(specialtyFor(domain.name, [areaEvidence(entry)]));
+      else builderDomains.push({ name: domain.name, evidence: [areaEvidence(entry)] });
     }
   }
+  return { builderDomains, extraCells };
+}
+
+/**
+ * The single need of every catalog seat (MA53): the requirements the selector is asked to staff (profile floor, analyst, task goal),
+ * the repository signal verdicts of SEAT_RULES and the analyst's evidenced needs, reconciled once. `requirements` is the list the
+ * selector will staff: the given ones plus the roles the task goal needs. A role that only repository signals require is NOT added to
+ * it (asking the selector for more seats would change which teams can be formed); it stays needed and shows as unavailable.
+ * Without `roleRequirements` and without a goal this is the plain signal-only proposal (the analyst's evidenced needs then also
+ * require a role), exactly as before. Fail-soft inputs only; no model call.
+ * @param {{root: string, profile?: object|null, analysis?: object|null, goal?: string|null, roleRequirements?: object[]|null, signals?: object|null, spawn?: Function}} args
+ * @returns {Promise<{signals: object, necessity: object[], requirements: object[]|null, domains: object}>}
+ */
+export async function planSeatNecessity({ root, profile = null, analysis = null, goal = null, roleRequirements = null, signals = null, spawn = spawnSync } = {}) {
+  const found = signals ?? collectProjectSignals(root, { spawn });
+  const domains = specialtyDomains(found);
+  const catalog = Object.entries(ROLE_REGISTRY).filter(([, entry]) => entry.catalog === "default" && entry.escalationOnly !== true).map(([role, entry]) => ({ role, cell: entry.cell }));
+  const given = Array.isArray(roleRequirements) ? roleRequirements.filter(entry => typeof entry?.role === "string") : null;
+  const goalApplied = applyGoalNecessity(given ?? [], { goal, quality: profile?.quality ?? {} });
+  const asked = given !== null || goalApplied.additions.length > 0 ? goalApplied.requirements : null;
+  const verdicts = Object.fromEntries(catalog.map(({ role }) => [role, SEAT_RULES[role](found, profile, domains.builderDomains.length + domains.extraCells.length)]));
+  const analystNeeds = new Map((analysis?.recommendedRoleNeeds ?? []).filter(need => need.evidence?.length).map(need => [need.role, need]));
+  const necessity = buildNecessity({ catalog, requirements: asked, verdicts, analystNeeds });
+  return { signals: found, necessity, requirements: asked, domains };
+}
+
+/**
+ * Builds the S13 proposal. The seats, the dropped list and the cells all come from one reconciled necessity (MA53); when the caller passes
+ * the role requirements or the task goal the necessity is stored on the proposal (additive `necessity`) so `team show` composes from it.
+ * @param {{root: string, profile?: object|null, analysis?: object|null, goal?: string|null, roleRequirements?: object[]|null, plan?: object|null, homeDir?: string|null, catalog?: Array<{name: string, path: string}>|null, skills?: Array<{name: string, path: string}>|null, spawn?: Function}} args
+ */
+export async function buildProjectProposal({ root, profile = null, analysis = null, goal = null, roleRequirements = null, plan = null, homeDir = null, skills = null, catalog = null, spawn = spawnSync } = {}) {
+  const planned = plan ?? await planSeatNecessity({ root, profile, analysis, goal, roleRequirements, spawn });
+  const signals = planned.signals;
+  const installed = skills ?? await readInstalledSkills({ root, homeDir, catalog }).catch(() => []);
+  const specialtyFor = (name, evidence) => {
+    const skill = resolveSkillForSpecialty(name, installed);
+    return { name, skill, missingSkill: skill === null, evidence };
+  };
+
+  // Specialties of the Builder seat come from areas of real, recurring work in default-cell domains.
+  const builderSpecialties = planned.domains.builderDomains.map(({ name, evidence }) => specialtyFor(name, evidence));
+  const extraCells = planned.domains.extraCells;
 
   const seats = [];
   const dropped = [];
-  const analystNeeds = new Map((analysis?.recommendedRoleNeeds ?? []).filter(need => need.evidence?.length).map(need => [need.role, need]));
-  for (const [role, entry] of Object.entries(ROLE_REGISTRY)) {
-    // The frontier authority is an on-demand shared pool (S21), never a project seat or cell.
-    if (entry.catalog !== "default" || entry.escalationOnly === true) continue;
-    const verdict = SEAT_RULES[role](signals, profile, builderSpecialties.length + extraCells.length);
-    const need = analystNeeds.get(role);
-    if (typeof verdict === "string" && !need) { dropped.push({ role, cell: entry.cell, reason: verdict }); continue; }
-    const evidence = typeof verdict === "string" ? [] : verdict;
-    if (need) evidence.push(`analyst: ${need.reason ?? "recommended"} (${need.evidence.join(", ")})`);
-    seats.push({ role, cell: entry.cell, source: need && typeof verdict === "string" ? "analyst" : "signal", specialties: role === "Builder" ? builderSpecialties : [], evidence });
+  for (const entry of planned.necessity) {
+    if (!entry.required) { dropped.push({ role: entry.role, cell: entry.cell, reason: entry.reasons[0] }); continue; }
+    seats.push({ role: entry.role, cell: entry.cell, source: entry.source, specialties: entry.role === "Builder" ? builderSpecialties : [], evidence: [...entry.reasons] });
   }
 
   const cells = [];
@@ -217,6 +243,7 @@ export async function buildProjectProposal({ root, profile = null, analysis = nu
     cells,
     seats,
     dropped,
+    ...(roleRequirements !== null || planned.requirements !== null ? { necessity: planned.necessity } : {}),
     signals: {
       workAreas: signals.workAreas.slice(0, 12).map(entry => ({ area: entry.area, files: entry.files, changes: entry.changes, types: entry.types })),
       riskSurfaces: signals.riskSurfaces,
@@ -234,7 +261,7 @@ export function formatProposalEvidence(proposal) {
     for (const line of cell.evidence ?? []) lines.push(`    evidence: ${line}`);
     for (const role of cell.seats ?? []) {
       const seat = proposal.seats.find(entry => entry.role === role);
-      lines.push(`  * ${role}`);
+      lines.push(`  * ${role}${seat?.state ? ` [${seat.state}${seat.stateReasons?.[0] ? `: ${seat.stateReasons[0]}` : ""}]` : ""}`);
       for (const specialty of seat?.specialties ?? []) {
         lines.push(`      specialty ${specialty.name}: ${specialty.missingSkill ? "missing skill (no installed SKILL.md)" : specialty.skill.path}`);
         for (const line of specialty.evidence ?? []) lines.push(`        evidence: ${line}`);

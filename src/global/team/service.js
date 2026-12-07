@@ -78,7 +78,7 @@ import { readProjectStrategy, readTeamReform, writeProjectStrategy, writeTeamRef
 import {
   clearPendingTeamProposal, computeProposalId, readPendingTeamProposal, strategyHash, writePendingTeamProposal
 } from "./pending-team-proposal-store.js";
-import { buildProjectProposal } from "./project-proposal.js";
+import { buildProjectProposal, planSeatNecessity } from "./project-proposal.js";
 import { acquireProjectAnalysisLock } from "./project-analysis-lock.js";
 import { readAvailabilityRecovery, writeAvailabilityRecovery } from "./availability-recovery-store.js";
 import { approveRecoveryProposal, carryOverOverrides, decideStructuralReform, recoveryProposalId, rejectRecoveryProposal, runStructuralReform, runTeamRecovery, structuralSnapshot } from "./team-recovery.js";
@@ -1331,7 +1331,10 @@ export function createConversationService(deps = {}) {
       // OWN evidence cites at least one real file the analyst actually
       // had access to — one well-evidenced role need can no longer
       // vouch for every other role need in the same response.
-      const roleRequirements = deriveRoleRequirementsImpl(parsed.analysis, profile.roleRequirements, snapshot.copiedFiles, roleCatalog);
+      const derivedRequirements = deriveRoleRequirementsImpl(parsed.analysis, profile.roleRequirements, snapshot.copiedFiles, roleCatalog);
+      // MA53: the goal and the repository signals add the roles the task needs before the selector staffs the team.
+      const seatPlan = await planSeatNecessity({ root: projectRoot, profile, analysis: parsed.analysis, goal, roleRequirements: derivedRequirements }).catch(() => null);
+      const roleRequirements = seatPlan?.requirements ?? derivedRequirements;
       // S35: the verified demand assessment, not tooling presence, drives floors.
       const verifiedAssessment = verifyDemandAssessment(parsed.analysis.demandAssessment, snapshot.copiedFiles);
       const previousStrategy = verifiedAssessment ? await readProjectStrategyImpl(homeDir, projectRoot) : null;
@@ -1339,7 +1342,7 @@ export function createConversationService(deps = {}) {
       emitProgress("building_team");
       const assigned = assignAnalyzedProject({ ...profile, roleRequirements, demandAssessment }, candidates, analyst, { roleCatalog, projectGoal: goal, orchestrator, teamProviders: await teamProvidersFor(projectRoot) });
       // S13: the generic cell/seat/specialty proposal rides on the suggested strategy, so the existing approval applies to it.
-      const proposal = await buildProjectProposal({ root: projectRoot, profile, analysis: parsed.analysis, homeDir: deps.skillHomeDir ?? homedir(), catalog: await readSkillCatalogImpl(projectRoot).catch(() => null) }).catch(() => null);
+      const proposal = await buildProjectProposal({ root: projectRoot, profile, analysis: parsed.analysis, goal, roleRequirements: derivedRequirements, plan: seatPlan, homeDir: deps.skillHomeDir ?? homedir(), catalog: await readSkillCatalogImpl(projectRoot).catch(() => null) }).catch(() => null);
       const strategy = proposal ? { ...assigned, proposal } : assigned;
       if (persist) await writeProjectStrategyImpl(homeDir, projectRoot, strategy);
       return {

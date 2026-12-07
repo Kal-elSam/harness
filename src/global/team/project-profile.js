@@ -17,6 +17,16 @@ import { inspectEngramIntegration } from "../integrations/engram-evidence.js";
 
 export const PROJECT_PROFILE_SCHEMA = "kairo.project-profile/v1";
 
+/** The capabilities the mechanical floor asks for per role; the goal-aware necessity (seat-composition.js) reuses them so a goal-added seat is requested exactly like a detected one. */
+export const FLOOR_CAPABILITIES = Object.freeze({
+  Explorer: ["reasoning", "instructionFollowing"],
+  "Technical Lead": ["reasoning", "coding", "instructionFollowing"],
+  Builder: ["coding", "softwareExecution", "terminalExecution", "instructionFollowing"],
+  "Test Repro Runner": ["coding", "terminalExecution"],
+  Reviewer: ["reasoning", "coding"],
+  "Quality Lead": ["reasoning", "coding"]
+});
+
 const SDD_DOC = "docs/ai/spec-driven-development.md";
 const TDD_DOC = "docs/ai/test-driven-development.md";
 const AGENTS_DOC = "AGENTS.md";
@@ -81,25 +91,25 @@ function detectRisks(project, root) {
  */
 function detectRoleRequirements(project) {
   const requirements = [
-    { role: "Explorer", capabilities: ["reasoning", "instructionFollowing"], source: "template", reason: "Baseline investigation role for every real project." },
-    { role: "Technical Lead", capabilities: ["reasoning", "coding", "instructionFollowing"], source: "template", reason: "Baseline planning role for every real project." }
+    { role: "Explorer", capabilities: [...FLOOR_CAPABILITIES.Explorer], source: "template", reason: "Baseline investigation role for every real project." },
+    { role: "Technical Lead", capabilities: [...FLOOR_CAPABILITIES["Technical Lead"]], source: "template", reason: "Baseline planning role for every real project." }
   ];
   if (project.commands.build !== "Not configured" || project.stack !== "Unknown") {
-    requirements.push({ role: "Builder", capabilities: ["coding", "softwareExecution", "terminalExecution", "instructionFollowing"], source: project.commands.build !== "Not configured" ? "command" : "stack", reason: "Real stack/build command detected." });
+    requirements.push({ role: "Builder", capabilities: [...FLOOR_CAPABILITIES.Builder], source: project.commands.build !== "Not configured" ? "command" : "stack", reason: "Real stack/build command detected." });
   }
   if (project.commands.test !== "Not configured") {
-    requirements.push({ role: "Test Repro Runner", capabilities: ["coding", "terminalExecution"], source: "command", reason: `Real test command detected: ${project.commands.test}` });
+    requirements.push({ role: "Test Repro Runner", capabilities: [...FLOOR_CAPABILITIES["Test Repro Runner"]], source: "command", reason: `Real test command detected: ${project.commands.test}` });
   } else {
     // Missing tooling raises need instead of removing the role (S36).
-    requirements.push({ role: "Test Repro Runner", capabilities: ["coding", "terminalExecution"], source: "gap", reason: "No test command detected: the Test Repro Runner covers the missing tests." });
+    requirements.push({ role: "Test Repro Runner", capabilities: [...FLOOR_CAPABILITIES["Test Repro Runner"]], source: "gap", reason: "No test command detected: the Test Repro Runner covers the missing tests." });
   }
   if (project.commands.lint !== "Not configured" || project.commands.typeCheck !== "Not configured") {
-    requirements.push({ role: "Reviewer", capabilities: ["reasoning", "coding"], source: "command", reason: "Real lint/typecheck command detected." });
+    requirements.push({ role: "Reviewer", capabilities: [...FLOOR_CAPABILITIES.Reviewer], source: "command", reason: "Real lint/typecheck command detected." });
   } else {
-    requirements.push({ role: "Reviewer", capabilities: ["reasoning", "coding"], source: "gap", reason: "No lint/typecheck command detected: the Reviewer covers the missing static checks." });
+    requirements.push({ role: "Reviewer", capabilities: [...FLOOR_CAPABILITIES.Reviewer], source: "gap", reason: "No lint/typecheck command detected: the Reviewer covers the missing static checks." });
   }
   // Verification strategy has its own seat (S4); bug fixes belong to Builder, diagnosis to the Technical Lead.
-  requirements.push({ role: "Quality Lead", capabilities: ["reasoning", "coding"], source: project.commands.test !== "Not configured" ? "command" : "gap", reason: "Independent verification strategy for the project." });
+  requirements.push({ role: "Quality Lead", capabilities: [...FLOOR_CAPABILITIES["Quality Lead"]], source: project.commands.test !== "Not configured" ? "command" : "gap", reason: "Independent verification strategy for the project." });
   return requirements;
 }
 

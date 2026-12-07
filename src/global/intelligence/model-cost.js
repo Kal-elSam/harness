@@ -33,6 +33,11 @@ export function hasKnownHealthyQuota(capacity) {
     && (pace == null || (Number.isFinite(pace) && pace >= .5 && pace <= 4));
 }
 
+/** A reported mandatory window can hard-block selection; aggregate quota alone is a ranking signal. */
+export function hasExhaustedQuotaWindow(capacity) {
+  return (capacity?.quotaWindows ?? []).some(window => window.remainingPercent === 0 || window.paceFactor === 0);
+}
+
 /** Median AA cost-per-task / price ratio that calibrates price-only models. */
 function calibrateCosts(models) {
   const costs = models.map(model => resolveModelCost(model));
@@ -125,6 +130,11 @@ export function withQuotaCosts(entries, providerCapacity, resolvePrice = (model,
     const cost = resolveModelCost(models[i], providerCapacity, ratio);
     const key = `${entry.model.adapterId}::${entry.model.modelId}`;
     const isMeasured = measuredKeys.has(key);
+    const capacity = providerCapacity?.[entry.model.adapterId];
+    const windows = capacity?.quotaWindows ?? [];
+    const quotaExhausted = cost.quotaRemainingPercent === 0 || cost.quotaPaceFactor === 0 || hasExhaustedQuotaWindow(capacity);
+    const readableWindows = windows.every(window => Number.isFinite(window.remainingPercent)
+      && window.remainingPercent > 0 && window.remainingPercent <= 100);
     const ownTaskCost = validCost(priced[i].costPerTask) ? priced[i].costPerTask : null;
     const listPrice = resolveModelCost({ ...priced[i], costPerTask: null }).baseCost;
     const consumptionEstimate = isMeasured ? { value: models[i].costPerTask, source: "measured" }
@@ -136,8 +146,8 @@ export function withQuotaCosts(entries, providerCapacity, resolvePrice = (model,
       costBasis: measuredKeys.size ? "measured_role" : basis,
       taskCost: isMeasured ? "measured" : measuredKeys.size && cost.source === "aa-cost-per-task" ? "estimated_from_list" : basis === "measured_task" ? "measured" : "unknown",
       consumptionEstimate,
-      knownHealthyQuota: hasKnownHealthyQuota(providerCapacity?.[entry.model.adapterId]),
-      quotaExhausted: cost.quotaRemainingPercent === 0 || cost.quotaPaceFactor === 0 };
+      knownHealthyQuota: !quotaExhausted && readableWindows && hasKnownHealthyQuota(capacity),
+      quotaExhausted };
   });
 }
 
