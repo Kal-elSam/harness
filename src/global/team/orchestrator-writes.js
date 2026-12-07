@@ -10,6 +10,8 @@ import { projectKeyForPath } from '../next/project-key.js';
 import { loadGlobalProfile, loadProjectProfile } from '../profile.js';
 import { resolveAdmissionState } from './admission-contract.js';
 
+export const DIRECT_MODE_DISABLED_REASON = 'direct mode is disabled until its guarantees are proven';
+
 const delegate = (reason, identity = {}) => ({ mode: 'delegate', reason, projectRoot: identity.projectRoot ?? null, projectKey: identity.projectKey ?? null });
 
 /** The existing identity: the Git checkout root of the session and the canonical key of its project. null when cwd is not inside a Git repository. */
@@ -25,17 +27,22 @@ async function identityOf(cwd, deps) {
 }
 
 /**
- * Answers { mode, reason, projectRoot, projectKey }. Never throws.
- * delegate when: the directory is not inside a Git repository (no verifiable project scope; root and key are null), either profile says delegate (the more restrictive one wins; a project file never loosens a global delegate),
- * a profile value is not "direct" or "delegate", either profile cannot be read, the identity cannot be established, or the admission
- * contract (declared) is in any state other than a proven absent or disabled one. Direct also requires at least one explicit direct profile.
+ * Answers { mode, reason, projectRoot, projectKey }. Never throws, also for a null or missing argument.
+ * Direct mode is DISABLED until its guarantees are proven: this function never answers direct, whatever any profile says. A profile
+ * that holds orchestratorWrites "direct", with every other condition met, answers delegate with DIRECT_MODE_DISABLED_REASON.
+ * Other delegate reasons: the directory is not inside a Git repository (no verifiable project scope; root and key are null), either profile says delegate (the more restrictive one wins; a project file never loosens a global delegate),
+ * a profile value is not "direct" or "delegate", either profile cannot be read, the identity cannot be established, the admission
+ * contract (declared) is in any state other than a proven absent or disabled one, or no profile says direct.
+ * Reasons are fixed texts: raw error text from a profile, the identity or the admission reader is never forwarded.
  */
-export async function resolveOrchestratorWrites({ cwd, homeDir } = {}, deps = {}) {
+export async function resolveOrchestratorWrites(options, deps) {
+  const { cwd, homeDir } = options ?? {};
+  deps = deps ?? {};
   let identity;
   try {
     identity = await identityOf(cwd, deps);
-  } catch (error) {
-    return delegate(`project identity unavailable: ${error?.message ?? error}`);
+  } catch {
+    return delegate('project identity unavailable');
   }
   if (!identity) return delegate('no verifiable project scope: the directory is not inside a Git repository');
   try {
@@ -54,8 +61,9 @@ export async function resolveOrchestratorWrites({ cwd, homeDir } = {}, deps = {}
     if (admission.state !== 'inactive' || !['absent', 'disabled'].includes(admission.reason)) {
       return delegate(`admission contract is ${admission.state}${admission.reason ? ` (${admission.reason})` : ''}`, identity);
     }
-    return { mode: 'direct', reason: `explicit direct authorization (admission contract ${admission.reason})`, ...identity };
-  } catch (error) {
-    return delegate(`policy could not be read: ${error?.message ?? error}`, identity);
+    // Every condition for direct holds, but direct mode is disabled until its guarantees are proven (B1): no profile can enable it.
+    return delegate(DIRECT_MODE_DISABLED_REASON, identity);
+  } catch {
+    return delegate('policy could not be read', identity);
   }
 }

@@ -1,7 +1,10 @@
 # Kairo router
 
 On the first prompt of each session without a routing plan, the router calls
-`kairo team onboarding --json --cwd DIR`. Kairo asks whether to analyze a project
+`kairo team onboarding --json --record-ask --cwd DIR`. Each state's text is shown
+once per project: the record keeps every state already shown (the default team
+with and without Git are distinct states), and a record that cannot be written
+makes the command exit non-zero, so the prompt gets no text. Kairo asks whether to analyze a project
 without an approved team, review a suggested team, re-analyze a stale team, or
 initialize Git for a non-Git directory. The assistant asks before other work;
 analysis uses the user's chosen analyst and requires separate team approval.
@@ -19,17 +22,17 @@ The orchestrator delegates file writes to the owning role through the Agent tool
 
 `kairo team routes --json` carries an `orchestratorWrites` field, answered by the core: `{ mode, reason, projectRoot, projectKey }`. `mode` is `delegate` or `direct`. `projectRoot` is the physical Git checkout of the session, where writes are authorized; `projectKey` is the canonical project identity, shared by linked worktrees of one repository. Outside a Git repository the answer is `delegate` with a null root and key. The error answer of the command (`ok: false`) carries the field as a diagnostic only.
 
-The hook reads this policy again at every write attempt of the main session. It runs `kairo team routes --json --cwd <session cwd>` once per attempt, with a 2 second bound, and stores nothing: no earlier answer is reused. The write passes only when all of these hold:
+**Direct mode is disabled until its guarantees are proven.** The core never answers `direct`, whatever any profile says: a profile file that holds `orchestratorWrites: "direct"` (global `~/.harness/profile.json` or project `.harness/kairo.json`), with every other condition met, answers `delegate` with the reason `direct mode is disabled until its guarantees are proven`. Main-session writes therefore stay denied. The hook path below is defense in depth, exercised in the hook tests with mocked policy answers. Policy reasons are fixed texts and never carry raw profile or loader error text.
+
+The hook reads this policy again at every write attempt of the main session. It runs `kairo team routes --json --cwd <session cwd>` once per attempt through the same runner as every other Kairo read (the bound runtime of a managed router, never a `kairo` on PATH), with a 2 second bound, and stores nothing: no earlier answer is reused. The write passes only when all of these hold:
 
 - the process did not time out and exited with 0, and its output is a JSON object without an `ok` field;
-- `orchestratorWrites.mode` is `direct`, with a non-empty `projectKey` and an absolute `projectRoot`;
+- `orchestratorWrites.mode` is `direct`, with a non-empty `reason`, a non-empty `projectKey` and an absolute `projectRoot`;
 - the tool is one of the validated edit tools `Edit`, `Write`, `MultiEdit` or `NotebookEdit`;
-- the session cwd and the edit target (`file_path`, or `notebook_path` for `NotebookEdit`) are inside `projectRoot`, compared lexically after `.`, `..` and repeated separators are collapsed (only the macOS `/private` prefix of `/tmp`, `/var` and `/etc` is folded; symlinks are not followed);
+- the session cwd and the edit target (`file_path`, or `notebook_path` for `NotebookEdit`) are inside `projectRoot`, both lexically (after `.`, `..` and repeated separators are collapsed) and physically: `realpath` of the nearest existing ancestor of each path, with the missing tail appended, is taken before the containment test, so a symbolic link that leads outside the root denies (only the macOS `/private` prefix of `/tmp`, `/var` and `/etc` is folded); a path that cannot be resolved denies;
 - the target is not `docs/decisions/registry.json`, which the main session never writes (use `kairo decisions add`).
 
-Every other case is denied with the unchanged text above: mode `delegate`, an unreadable policy, a failed or timed-out command, a malformed answer, a missing or relative `projectRoot`, a path outside the root or escaping it, any tool that is not a validated edit tool, and every Bash file write (no policy is read from Bash). The write scope is the cwd of the main session; a subagent session start never replaces it. Subagent writes keep their behavior and read no policy.
-
-At this version no profile can say `direct`, so the core always answers `delegate` and main-session writes stay denied. The direct path is exercised in the hook tests with mocked policy answers.
+Every other case is denied with the unchanged text above: mode `delegate`, an unreadable policy, a failed or timed-out command, a malformed answer, a direct answer without a reason, a missing or relative `projectRoot`, a path outside the root or escaping it (lexically or through a symbolic link), any tool that is not a validated edit tool, and every Bash file write (no policy is read from Bash). The write scope is keyed per session: each main session start records its own cwd under its session id, a later main session start never replaces an earlier session's scope, and a subagent session start never sets one. A write whose session id is unknown or unrecorded has no scope and is denied. Subagent writes keep their behavior and read no policy.
 
 When a route lands on a Claude model, the Agent call receives the matching Agent-tool alias (`sonnet`, `opus`, `haiku` or `fable`) because the tool rejects full model ids. An alias cannot pin an exact version (`claude-haiku-4-5-20251001` runs as `haiku`); the ledger and pane still show the real routed id. A routed id with no alias leaves the agent's own model and shows one toast.
 

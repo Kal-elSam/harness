@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { getGlobalProfilePath, getProjectProfilePath } from '../src/global/profile.js';
 import { runTeamCli } from '../src/global/team/team-cli.js';
 import { projectKeyForPath } from '../src/global/next/project-key.js';
 import { fixture } from './team-route-fixture.test.js';
@@ -31,7 +33,6 @@ test('routes JSON carries orchestratorWrites with mode, reason, projectRoot and 
   assert.equal(typeof plan.orchestratorWrites.reason, 'string');
 });
 
-// At this base no profile can say direct, so the real resolver always answers delegate.
 test('routes JSON answers delegate with the real resolver when no profile says direct', async t => {
   const f = await fixture(t);
   const { plan } = await routes(f);
@@ -40,11 +41,30 @@ test('routes JSON answers delegate with the real resolver when no profile says d
   assert.equal(process.exitCode ?? 0, 0);
 });
 
-test('routes JSON reports what the resolver answers, a direct answer included', async t => {
+// B1: direct mode is disabled until its guarantees are proven. A resolver input that meets every direct condition still reports delegate.
+test('routes JSON reports delegate with the disabled reason when every direct condition holds', async t => {
   const f = await fixture(t);
   const { plan } = await routes(f, true, directDeps(f.cwd));
   assert.deepEqual(plan.orchestratorWrites, {
-    mode: 'direct', reason: 'explicit direct authorization (admission contract absent)', projectRoot: f.cwd, projectKey: projectKeyForPath(f.cwd),
+    mode: 'delegate', reason: 'direct mode is disabled until its guarantees are proven', projectRoot: f.cwd, projectKey: projectKeyForPath(f.cwd),
+  });
+});
+
+// B1 through the real command and real files: profile files on disk that say direct, with no admission contract, answer delegate.
+test('kairo team routes --json with real direct profile files answers delegate with the disabled reason and exit 0', async t => {
+  const f = await fixture(t);
+  await f.cache();
+  for (const path of [getGlobalProfilePath(f.home), getProjectProfilePath(f.cwd)]) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ orchestratorWrites: 'direct' }));
+  }
+  const env = { ...process.env, HOME: f.home, HARNESS_HOME: f.home, CODEX_HOME: join(f.home, 'codex'), GIT_CEILING_DIRECTORIES: f.home };
+  const result = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'team', 'routes', '--json', '--cwd', f.cwd], { encoding: 'utf8', env });
+  assert.equal(result.status, 0, result.stderr);
+  const answer = JSON.parse(result.stdout);
+  assert.equal('ok' in answer, false);
+  assert.deepEqual(answer.orchestratorWrites, {
+    mode: 'delegate', reason: 'direct mode is disabled until its guarantees are proven', projectRoot: f.cwd, projectKey: projectKeyForPath(f.cwd),
   });
 });
 

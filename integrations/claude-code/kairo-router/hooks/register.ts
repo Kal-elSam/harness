@@ -539,6 +539,13 @@ type ParentCall = { sessionId?: string, transcriptPath?: string, toolUseId?: str
 
 const nonEmpty = (value: unknown): string | undefined => typeof value === 'string' && value.trim() ? value : undefined
 
+/** The session id of an event: its own `session_id` field when it carries one, else the engine session. undefined when neither answers. */
+async function sessionIdOf($: EngineInterface, e: unknown): Promise<string | undefined> {
+  const own = nonEmpty((e as { session_id?: unknown } | undefined)?.session_id)
+  if (own) return own
+  try { return nonEmpty(await bounded(async () => $.session.id(), 1000)) } catch { return undefined }
+}
+
 /**
  * The parent of this Agent call, so the core can read the exact parent message when the launch inherits the parent model. The tool_use id
  * comes from the event; the session id and transcript path from the event when it carries them (the PreToolUse fields), else from the
@@ -644,35 +651,76 @@ function isRegistryPath(path: string | undefined, cwd?: string): boolean {
 
 // macOS spells the same directory with and without its /private prefix; only these three aliases are folded.
 const aliasRoot = (path: string) => path.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, '')
-/** True when `path` (resolved against `base`) is `root` or inside it, by lexical comparison; a symlink inside the project is not followed. */
+/** True when the absolute, collapsed `target` is `top` or inside it. */
+function within(target: string, top: string): boolean {
+  const a = aliasRoot(target), b = aliasRoot(top)
+  return a === b || a.startsWith(b === '/' ? '/' : `${b}/`)
+}
+/** True when `path` (resolved against `base`) is `root` or inside it, by lexical comparison. The physical check follows. */
 function insideRoot(path: string, root: string, base?: string): boolean {
   if (!root.startsWith('/')) return false
-  const target = aliasRoot(collapsePath(path, base)), top = aliasRoot(collapsePath(root))
-  return target === top || target.startsWith(top === '/' ? '/' : `${top}/`)
+  return within(collapsePath(path, base), collapsePath(root))
+}
+/**
+ * The physical spelling of an absolute path: `realpath` of its nearest existing ancestor, with the missing tail appended and collapsed
+ * (a component that does not exist is not a link, so its `..` collapses lexically). The path is handed over as spelled, `..` included,
+ * so a symbolic link followed by `..` resolves as the kernel resolves it. undefined (deny) when no ancestor resolves, the read fails or
+ * times out, or the answer is not absolute.
+ */
+async function physicalPath($: EngineInterface, path: string): Promise<string | undefined> {
+  let head = path.replace(/\/+$/, '') || '/'
+  const tail: string[] = []
+  for (let depth = 0; depth < 64; depth++) {
+    const ran = await bounded(() => $.process.run(['realpath', '--', head], { timeoutMs: 2000 }))
+    if (ran.timedOut) return undefined
+    if (ran.exitCode === 0) {
+      const real = String(ran.stdout ?? '').replace(/\r?\n$/, '')
+      if (!real.startsWith('/')) return undefined
+      return collapsePath([real, ...tail].join('/'))
+    }
+    if (head === '/') return undefined
+    const cut = head.lastIndexOf('/')
+    tail.unshift(head.slice(cut + 1))
+    head = cut <= 0 ? '/' : head.slice(0, cut)
+  }
+  return undefined
+}
+/** `path` made absolute against `base`, with forward slashes, and NOT collapsed (see physicalPath). */
+const spelledPath = (path: string, base: string) => {
+  const slashed = path.trim().replace(/\\/g, '/')
+  return slashed.startsWith('/') ? slashed : `${base.replace(/\\/g, '/')}/${slashed}`
 }
 /**
  * Whether the main session may write at THIS call, through one of the four structured edit tools. One bounded
- * `kairo team routes --json --cwd <session cwd>` read per write, answered by the core's policy (orchestratorWrites). Nothing is cached
- * and no earlier answer is ever reused. The write passes only when ALL hold: the process did not time out and exited with 0; its stdout
- * is a JSON object that is not an error answer (a success answer has no `ok` field; the error path prints `ok: false` and exits 1, and
- * carries orchestratorWrites only as a diagnostic that never authorizes); orchestratorWrites says direct with a non-empty projectKey
- * (the canonical project identity, shared by linked worktrees) and an absolute projectRoot (the physical checkout where writes are
- * authorized); the session cwd is inside projectRoot; and the edit target is inside projectRoot. Paths are compared against projectRoot,
- * never against the key. Anything else denies.
+ * `kairo team routes --json --cwd <session cwd>` read per write, through runKairo like every other Kairo read, answered by the core's
+ * policy (orchestratorWrites). Nothing is cached and no earlier answer is ever reused. The write passes only when ALL hold: the process
+ * did not time out and exited with 0; its stdout is a JSON object that is not an error answer (a success answer has no `ok` field; the
+ * error path prints `ok: false` and exits 1, and carries orchestratorWrites only as a diagnostic that never authorizes);
+ * orchestratorWrites says direct with a non-empty reason, a non-empty projectKey (the canonical project identity, shared by linked
+ * worktrees) and an absolute projectRoot (the physical checkout where writes are authorized); the session cwd and the edit target are
+ * inside projectRoot, both lexically and physically (symbolic links resolved through the nearest existing ancestor). Paths are compared
+ * against projectRoot, never against the key. Anything else denies. The core never answers direct while direct mode is disabled.
  */
 async function directWritesAllowed($: EngineInterface, cwd: string | undefined, target: { path: string | undefined }): Promise<boolean> {
   if (!cwd) return false
   try {
-    const ran = await bounded(() => $.process.run(['kairo', 'team', 'routes', '--json', '--cwd', cwd], { timeoutMs: 2000 }))
+    const ran = await bounded(() => runKairo($, ['team', 'routes', '--json', '--cwd', cwd], { timeoutMs: 2000 }))
     if (ran.timedOut || ran.exitCode !== 0) return false
     const answer = JSON.parse(ran.stdout)
     if (answer === null || typeof answer !== 'object' || Array.isArray(answer) || 'ok' in answer) return false
     const policy = answer.orchestratorWrites
     if (policy === null || typeof policy !== 'object' || Array.isArray(policy) || policy.mode !== 'direct') return false
+    if (typeof policy.reason !== 'string' || !policy.reason.trim()) return false
     if (typeof policy.projectKey !== 'string' || !policy.projectKey) return false
     if (typeof policy.projectRoot !== 'string' || !policy.projectRoot.startsWith('/')) return false
-    if (!insideRoot(cwd, policy.projectRoot)) return false
-    return typeof target.path === 'string' && target.path !== '' && insideRoot(target.path, policy.projectRoot, cwd)
+    if (typeof target.path !== 'string' || !target.path.trim()) return false
+    if (!insideRoot(cwd, policy.projectRoot) || !insideRoot(target.path, policy.projectRoot, cwd)) return false
+    const root = await physicalPath($, policy.projectRoot)
+    if (!root) return false
+    const here = await physicalPath($, spelledPath(cwd, '/'))
+    if (!here || !within(here, root)) return false
+    const there = await physicalPath($, spelledPath(target.path, cwd))
+    return Boolean(there) && within(there as string, root)
   } catch { return false }
 }
 
@@ -953,10 +1001,13 @@ export const register: Register = (on, options = {}) => {
       return next(e)
     }
     // The registry is denied to the main session in both modes on every structured edit path (NotebookEdit carries notebook_path),
-    // before any policy read. The write scope is the main session's own cwd, never one a subagent event set.
+    // before any policy read. The write scope is the cwd that THIS session recorded at its own main session start, never one a subagent
+    // event or another main session set; a write whose session id is unknown or unrecorded has no scope and is denied.
     const file = tool === 'NotebookEdit' ? (e as { notebook_path?: string }).notebook_path : (e as { file_path?: string }).file_path
-    if (isRegistryPath(file, mainCwd)) return { deny: orchestratorWriteDeny }
-    if (await directWritesAllowed($, mainCwd, { path: file })) return next(e)
+    const id = await sessionIdOf($, e)
+    const scope = id ? mainScopes.get(id) : undefined
+    if (isRegistryPath(file, scope)) return { deny: orchestratorWriteDeny }
+    if (await directWritesAllowed($, scope, { path: file })) return next(e)
     return { deny: orchestratorWriteDeny }
   })
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
@@ -968,25 +1019,32 @@ export const register: Register = (on, options = {}) => {
     return next(e)
   })
   let cwd: string | undefined
-  // The cwd of the MAIN session only (a session.start without an agentId): the one scope the write guard authorizes against.
-  let mainCwd: string | undefined
+  // Session id -> the cwd of that MAIN session (a session.start without an agentId): the one scope the write guard authorizes against for
+  // writes of that session. Keyed per session, so a later main session start never replaces an earlier session's scope. Bounded.
+  const mainScopes = new Map<string, string>()
   let warned = false
   // Agent names whose "no route, launching unchanged" notice this session already showed: one notice per distinct agent name.
   const unroutedNoticed = new Set<string>()
   let traceFailures = 0
   let hydrationPending = false
   let firstPrompt = true
-  let lastReminderCount: number | undefined
   // Agent name -> the model its definition runs, read from the file that launches.
   const ownModels = new Map<string, string>()
   // The version this process loaded; a reload re-runs register and reads it again.
   let loadedVersion: Promise<string | undefined> | undefined
 
   on('session.start', async ($, e, next) => {
-    if ((e as { agentId?: string }).agentId === undefined) { hydrationPending = true; mainCwd = e.cwd }
+    if ((e as { agentId?: string }).agentId === undefined) {
+      hydrationPending = true
+      const id = await sessionIdOf($, e)
+      if (id && typeof e.cwd === 'string' && e.cwd) {
+        mainScopes.delete(id)
+        mainScopes.set(id, e.cwd)
+        if (mainScopes.size > 64) mainScopes.delete(mainScopes.keys().next().value as string)
+      }
+    }
     cwd = e.cwd
     firstPrompt = true
-    lastReminderCount = undefined
     autoOpened = false
     try { await $.command.register({ name: 'kairo-pane', description: 'Toggle the Kairo pane' }) } catch { /* Optional UI. */ }
     await setPane($, { quota: [], quotaMeta: null, plan: [], running: [], verdicts: null })
@@ -1039,9 +1097,8 @@ export const register: Register = (on, options = {}) => {
       if (!ran.timedOut && ran.exitCode === 0) {
         const rows = JSON.parse(ran.stdout)
         if (Array.isArray(rows)) verdicts = verdictsLine(rows.length)
-        if (Array.isArray(rows)) {
-          if (rows.length > 0 && (shouldOnboard || rows.length !== lastReminderCount)) { context = pendingVerdictReminder(rows.length); lastReminderCount = rows.length }
-          else if (rows.length === 0) lastReminderCount = 0
+        if (Array.isArray(rows) && rows.length > 0) {
+          context = pendingVerdictReminder(rows.length)
         }
       }
     } catch { /* Missing Kairo or accounting failures must not block prompts. */ }

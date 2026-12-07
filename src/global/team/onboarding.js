@@ -28,14 +28,23 @@ function recordPath(homeDir, projectPath, name = 'onboarding.json') {
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
 
+/**
+ * The record keeps every state already shown: `shownStates` maps an ask key (a key of `asks`, so the two default team variants are
+ * distinct) to the time it was shown. A legacy record with one `shown: { state, shownAt }` entry reads as that single state.
+ */
 async function readRecord(path) {
   try {
     const doc = JSON.parse(await readFile(path, 'utf8'));
     if (!object(doc) || doc.schema !== ONBOARDING_RECORD_SCHEMA) return {};
-    const shown = object(doc.shown) && typeof doc.shown.state === 'string' && Object.hasOwn(asks, doc.shown.state)
-      && timestamp(doc.shown.shownAt) ? doc.shown : undefined;
+    const shownStates = {};
+    if (object(doc.shown) && typeof doc.shown.state === 'string' && Object.hasOwn(asks, doc.shown.state) && timestamp(doc.shown.shownAt)) {
+      shownStates[doc.shown.state] = doc.shown.shownAt;
+    }
+    if (object(doc.shownStates)) {
+      for (const [key, at] of Object.entries(doc.shownStates)) if (Object.hasOwn(asks, key) && timestamp(at)) shownStates[key] = at;
+    }
     const declined = object(doc.declined) && timestamp(doc.declined.declinedAt) ? doc.declined : undefined;
-    return { ...(shown ? { shown } : {}), ...(declined ? { declined } : {}) };
+    return { shownStates, ...(declined ? { declined } : {}) };
   } catch { return {}; }
 }
 
@@ -86,37 +95,44 @@ export async function runTeamOnboardingCli(options, deps = {}) {
   const defaultTeam = ['not_git', 'no_team'].includes(baseState) ? await summarizeDefaultTeam(options, deps, Boolean(cwd)) : null;
   // Only a team with at least one recommended or provisional seat is presented as available; a readable preset with no seat keeps the original state.
   const state = defaultTeam?.ok && defaultTeam.recommendedSeats + defaultTeam.provisionalSeats >= 1 ? 'default_team' : baseState;
-  let ask = state === 'default_team' ? asks[cwd ? 'default_team' : 'default_team_no_git'] : asks[state] ?? null;
+  // The key of the text shown: the two default team variants are distinct states in the record.
+  const askKey = state === 'default_team' ? (cwd ? 'default_team' : 'default_team_no_git') : state;
+  let ask = asks[askKey] ?? null;
   if (options.decline && options.recordAsk) throw new Error('Use either --record-ask or --decline, not both.');
   if (options.decline || (options.recordAsk && ask)) {
     const project = cwd ?? canonicalizeProjectPath(options.cwd ?? process.cwd());
     const shownPath = recordPath(homeDir, project);
     const declinePath = recordPath(homeDir, project, 'onboarding-decline.json');
-    try {
-      if (options.decline) {
-        await (deps.withLedgerTransaction ?? withLedgerTransaction)(declinePath, async (_rows, { fence }) => {
+    // Decline and record-ask take the same lock (the one of the shown record), so a record-ask never emits advice after a
+    // concurrent decline was persisted.
+    const transaction = deps.withLedgerTransaction ?? withLedgerTransaction;
+    if (options.decline) {
+      try {
+        await transaction(shownPath, async (_rows, { fence }) => {
           await fence();
           await (deps.writeAtomicJson ?? writeAtomicJson)(declinePath, {
             schema: ONBOARDING_RECORD_SCHEMA, declined: { declinedAt: new Date().toISOString() },
           });
           return { result: null };
         });
-        ask = null;
-      } else {
-        ask = await (deps.withLedgerTransaction ?? withLedgerTransaction)(shownPath, async (_rows, { fence }) => {
+      } catch (error) { throw new Error('Could not persist the onboarding decline.', { cause: error }); }
+      ask = null;
+    } else {
+      try {
+        ask = await transaction(shownPath, async (_rows, { fence }) => {
           const record = await readRecord(shownPath);
           const decision = await readRecord(declinePath);
-          if (decision.declined || record.declined || record.shown?.state === state) return { result: null };
+          if (decision.declined || record.declined || Object.hasOwn(record.shownStates ?? {}, askKey)) return { result: null };
           await fence();
           await (deps.writeAtomicJson ?? writeAtomicJson)(shownPath, {
-            ...record, shown: { state, shownAt: new Date().toISOString() }, schema: ONBOARDING_RECORD_SCHEMA,
+            schema: ONBOARDING_RECORD_SCHEMA, shownStates: { ...record.shownStates, [askKey]: new Date().toISOString() },
           });
           return { result: ask };
         });
+      } catch (error) {
+        // The record is what keeps the text from repeating: a failed write is reported, never answered as a success.
+        throw new Error('Could not persist the onboarding record.', { cause: error });
       }
-    } catch (error) {
-      if (options.decline) throw new Error('Could not persist the onboarding decline.', { cause: error });
-      // A failed informational record must not prevent work from starting.
     }
   }
   const result = { ok: true, state, ask, ...(defaultTeam ? { defaultTeam } : {}) };

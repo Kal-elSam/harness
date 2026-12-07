@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { projectKeyForPath } from '../src/global/next/project-key.js';
 import { asks as onboardingAsks, runTeamOnboardingCli } from '../src/global/team/onboarding.js';
 import { writeAtomicJson } from '../src/global/runtime/write-atomic-json.js';
+import { withLedgerTransaction } from '../src/global/team/launch-ledger.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tree } from './team-route-fixture.test.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
@@ -105,8 +106,66 @@ for (const state of ['no_team', 'not_git']) test(`O3 --record-ask in two process
   assert.equal(second.status, 0);
   assert.equal(second.value.ask, null);
   const record = JSON.parse(await readFile(recordPath(cwd), 'utf8'));
-  assert.equal(record.shown.state, state);
-  assert.ok(Number.isFinite(Date.parse(record.shown.shownAt)));
+  assert.equal(record.schema, 'kairo.onboarding/v1');
+  assert.deepEqual(Object.keys(record.shownStates), [state]);
+  assert.ok(Number.isFinite(Date.parse(record.shownStates[state])));
+});
+
+// L2A: the record keeps every state already shown, not only the last one, so a state shown before an intermediate one stays silent.
+test('O5b a state shown before an intermediate state is not shown again, and the record keeps both states', async t => {
+  const { run, cwd, home, recordPath } = await scene(t, 'no_team');
+  assert.equal(typeof run(['--record-ask']).value.ask, 'string');
+  await writeProjectStrategy(home, cwd, { status: 'suggested', projectTeam: [] });
+  assert.equal(typeof run(['--record-ask']).value.ask, 'string');
+  const strategyFile = join(harnessHomePaths(home).sessionsDir, projectKeyForPath(cwd), 'project-strategy.json');
+  assert.equal(await exists(strategyFile), true);
+  await rm(strategyFile);
+  const back = run(['--record-ask']);
+  assert.equal(back.status, 0, back.stderr);
+  assert.equal(back.value.state, 'no_team');
+  assert.equal(back.value.ask, null);
+  const record = JSON.parse(await readFile(recordPath(), 'utf8'));
+  assert.deepEqual(Object.keys(record.shownStates).sort(), ['no_team', 'suggested']);
+  for (const at of Object.values(record.shownStates)) assert.ok(Number.isFinite(Date.parse(at)));
+});
+
+test('a legacy record with one shown state keeps that state silent and is extended with the new one', async t => {
+  const { cwd, path, deps } = await concurrentRecordScene(t);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify({ schema: 'kairo.onboarding/v1', shown: { state: 'no_team', shownAt: '2026-01-01T00:00:00.000Z' } }));
+  assert.equal((await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, deps)).ask, null);
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { schema: 'kairo.onboarding/v1', shown: { state: 'no_team', shownAt: '2026-01-01T00:00:00.000Z' } });
+});
+
+// L2A: the two default team variants (with and without Git) are distinct states in the record.
+test('the default team without Git and with Git are recorded and shown as distinct states', async t => {
+  const { cwd, path, deps } = await concurrentRecordScene(t);
+  const preset = async () => ({ ok: true, recommended: [{ launch: { launchable: true } }], provisional: [], authorization: { granted: false } });
+  const noGit = { ...deps, readDefaultPreset: preset, resolveRoot: async () => { throw new Error(`Architect requires a Git repository: ${cwd}`); } };
+  const withGit = { ...deps, readDefaultPreset: preset };
+  const first = await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, noGit);
+  assert.equal(first.state, 'default_team');
+  assert.equal(first.ask, onboardingAsks.default_team_no_git);
+  const second = await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, withGit);
+  assert.equal(second.state, 'default_team');
+  assert.equal(second.ask, onboardingAsks.default_team);
+  assert.equal((await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, noGit)).ask, null);
+  assert.equal((await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, withGit)).ask, null);
+  const record = JSON.parse(await readFile(path, 'utf8'));
+  assert.deepEqual(Object.keys(record.shownStates).sort(), ['default_team', 'default_team_no_git']);
+});
+
+// L2A: decline and record-ask serialize on one lock, so a record-ask never emits advice after a concurrent decline was persisted.
+test('decline and record-ask take the same lock file', async t => {
+  const { cwd, path, deps } = await concurrentRecordScene(t);
+  const locked = [];
+  const spy = { ...deps, withLedgerTransaction: async (target, fn) => { locked.push(target); return withLedgerTransaction(target, fn); } };
+  await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, spy);
+  await runTeamOnboardingCli({ cwd, json: true, decline: true }, spy);
+  assert.deepEqual(locked, [path, path]);
+  const decision = JSON.parse(await readFile(path.replace('onboarding.json', 'onboarding-decline.json'), 'utf8'));
+  assert.ok(Number.isFinite(Date.parse(decision.declined.declinedAt)));
+  assert.equal((await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, deps)).ask, null);
 });
 
 test('O4 a linked worktree of the same repository reuses the project record', async t => {
@@ -140,13 +199,15 @@ test('O6 --decline silences --record-ask, and a shown record alone is not a decl
   assert.equal(JSON.parse(await readFile(shown.recordPath(), 'utf8')).declined, undefined);
 });
 
-test('O7 an unwritable record directory still answers the text with exit 0', async t => {
+// L2A: a record-ask whose record cannot be written fails with a clear message and a non-zero exit, never a silent success.
+test('O7 an unwritable record directory fails --record-ask with a clear message and a non-zero exit', async t => {
   const { home, run, recordPath } = await scene(t, 'no_team');
   await mkdir(join(home, '.harness', 'sessions'), { recursive: true });
   await chmod(join(home, '.harness', 'sessions'), 0o555);
   const result = run(['--record-ask']);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(typeof result.value.ask, 'string');
+  assert.notEqual(result.status, 0);
+  assert.equal(result.value, null);
+  assert.match(result.stderr, /Could not persist the onboarding record\./);
   assert.equal(await exists(recordPath()), false);
 });
 
@@ -232,14 +293,21 @@ test('invalid record schemas and malformed decline values cannot silence onboard
   }
 });
 
-test('a failed decline write is reported but a failed reminder write remains non-blocking', async t => {
-  const { cwd, deps } = await concurrentRecordScene(t);
-  const failing = { ...deps, writeAtomicJson: async () => { throw new Error('disk unavailable'); } };
+test('a failed decline write and a failed record-ask write are both reported, and neither logs an answer', async t => {
+  const { cwd, path, deps } = await concurrentRecordScene(t);
+  const lines = [];
+  const failing = { ...deps, log: line => lines.push(line), writeAtomicJson: async () => { throw new Error('disk unavailable'); } };
   await assert.rejects(runTeamOnboardingCli({ cwd, json: true, decline: true }, failing), /Could not persist the onboarding decline/);
-  assert.equal(typeof (await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, failing)).ask, 'string');
+  await assert.rejects(runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, failing), (error) => {
+    assert.equal(error.message, 'Could not persist the onboarding record.');
+    assert.match(String(error.cause?.message), /disk unavailable/);
+    return true;
+  });
+  assert.deepEqual(lines, []);
+  assert.equal(await exists(path), false);
 });
 
-
+// With one lock, the decline waits for the record-ask in flight: the advice it emits precedes the decline, and the next one is silent.
 test('a delayed shown write cannot replace a persisted decline', async t => {
   const { cwd, path, deps } = await concurrentRecordScene(t);
   let resume, observed;
@@ -253,9 +321,9 @@ test('a delayed shown write cannot replace a persisted decline', async t => {
   } };
   const first = runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, delayed);
   await started;
-  try {
-    await runTeamOnboardingCli({ cwd, json: true, decline: true }, deps);
-  } finally { resume(); }
+  const decline = runTeamOnboardingCli({ cwd, json: true, decline: true }, deps);
+  resume();
+  await decline;
   assert.equal(typeof (await first).ask, 'string');
   assert.equal((await runTeamOnboardingCli({ cwd, json: true, recordAsk: true }, deps)).ask, null);
   const decision = JSON.parse(await readFile(path.replace('onboarding.json', 'onboarding-decline.json'), 'utf8'));
