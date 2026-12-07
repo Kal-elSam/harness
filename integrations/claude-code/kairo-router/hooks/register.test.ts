@@ -2148,7 +2148,7 @@ for (const state of ['not_git', 'no_team', 'default_team', 'suggested', 'stale']
   await $.session.start({ cwd: '/tmp/project' })
   await $.prompt.submit({ text: 'start', context: ['existing'] })
   expect(w.prompts[0].context).toEqual(['existing', ask])
-  expect(w.processes.find(p => (p.argv as string[])[2] === 'onboarding')).toMatchObject({ argv: ['kairo', 'team', 'onboarding', '--json', '--cwd', '/tmp/project'], init: { timeoutMs: 2000 } })
+  expect(w.processes.find(p => (p.argv as string[])[2] === 'onboarding')).toMatchObject({ argv: ['kairo', 'team', 'onboarding', '--json', '--record-ask', '--cwd', '/tmp/project'], init: { timeoutMs: 2000 } })
   await $.prompt.submit({ text: 'no, continue' })
   expect(w.prompts[1].context).toEqual([planTableContext])
   expect(w.processes.filter(p => (p.argv as string[])[2] === 'onboarding')).toHaveLength(1)
@@ -3247,3 +3247,26 @@ test('U6 previous behavior: without the authority answer no grant is taken or se
   await new Promise(resolve => setTimeout(resolve, 0))
   expect([...w.of('grant-agent'), ...w.of('settle-agent')]).toEqual([])
 })
+
+test('H5 the first-prompt onboarding call passes --record-ask, and a failing command adds no text', async ($, on) => {
+  const w = hookWorld(on, { onboarding: () => ok('boom', 1), verdict: () => ok([]), pacing: () => ok(null) })
+  await $.session.start({ cwd: '/tmp/project' })
+  expect((await $.prompt.submit({ text: 'start', context: ['existing'] })).deny).toBeUndefined()
+  expect(w.prompts[0].context).toEqual(['existing', planTableContext])
+  expect(w.processes.find(p => (p.argv as string[])[2] === 'onboarding')?.argv).toEqual(['kairo', 'team', 'onboarding', '--json', '--record-ask', '--cwd', '/tmp/project'])
+})
+
+test('H6 the verdict reminder is added on the first prompt and when the count changes, the pane line on every prompt', async ($, on) => {
+  let count = 2
+  const w = hookWorld(on, { verdict: () => ok(Array.from({ length: count }, (_, i) => ({ agent: `a${i}` }))), pacing: () => ok(null) })
+  await $.session.start({ cwd: '/tmp/project' })
+  const reminders = () => w.prompts.map(p => ((p.context as string[] | undefined) ?? []).filter(c => c.startsWith('Kairo: ')).length)
+  const pane = async () => (await renderPane($)).includes(`Verdicts: ${count} pending`)
+  await $.prompt.submit({ text: 'one' }); expect(await pane()).toBe(true)
+  await $.prompt.submit({ text: 'two' }); expect(await pane()).toBe(true)
+  count = 3
+  await $.prompt.submit({ text: 'three' }); expect(await pane()).toBe(true)
+  await $.prompt.submit({ text: 'four' }); expect(await pane()).toBe(true)
+  expect(reminders()).toEqual([1, 0, 1, 0])
+})
+

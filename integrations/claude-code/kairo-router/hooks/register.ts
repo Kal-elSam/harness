@@ -935,6 +935,7 @@ export const register: Register = (on, options = {}) => {
   let traceFailures = 0
   let hydrationPending = false
   let firstPrompt = true
+  let lastReminderCount: number | undefined
   // Agent name -> the model its definition runs, read from the file that launches.
   const ownModels = new Map<string, string>()
   // The version this process loaded; a reload re-runs register and reads it again.
@@ -944,6 +945,7 @@ export const register: Register = (on, options = {}) => {
     if ((e as { agentId?: string }).agentId === undefined) hydrationPending = true
     cwd = e.cwd
     firstPrompt = true
+    lastReminderCount = undefined
     autoOpened = false
     try { await $.command.register({ name: 'kairo-pane', description: 'Toggle the Kairo pane' }) } catch { /* Optional UI. */ }
     await setPane($, { quota: [], quotaMeta: null, plan: [], running: [], verdicts: null })
@@ -996,8 +998,9 @@ export const register: Register = (on, options = {}) => {
       if (!ran.timedOut && ran.exitCode === 0) {
         const rows = JSON.parse(ran.stdout)
         if (Array.isArray(rows)) verdicts = verdictsLine(rows.length)
-        if (Array.isArray(rows) && rows.length > 0) {
-          context = pendingVerdictReminder(rows.length)
+        if (Array.isArray(rows)) {
+          if (rows.length > 0 && (shouldOnboard || rows.length !== lastReminderCount)) { context = pendingVerdictReminder(rows.length); lastReminderCount = rows.length }
+          else if (rows.length === 0) lastReminderCount = 0
         }
       }
     } catch { /* Missing Kairo or accounting failures must not block prompts. */ }
@@ -1011,7 +1014,7 @@ export const register: Register = (on, options = {}) => {
     if (!plan && shouldOnboard) {
       try {
         const ran = await bounded(() => runKairo($, [
-          'team', 'onboarding', '--json', ...(cwd ? ['--cwd', cwd] : []),
+          'team', 'onboarding', '--json', '--record-ask', ...(cwd ? ['--cwd', cwd] : []),
         ], { timeoutMs: 2000 }))
         if (!ran.timedOut && ran.exitCode === 0) {
           const onboarding = JSON.parse(ran.stdout)

@@ -165,12 +165,17 @@ test("each component still carries the content routing, admission, review and co
     ["CodeGraph", "the hook injects the text only when it starts with CodeGraph"],
     ["Use codegraph_explore for source and call flow.", "points the model to the tool for the source it was not given"]
   ]);
-  const consent = [["Before any other work, ask the user one question", "consent gate: ask before any action"], ["On no, continue and do not ask again this session.", "declining must not block work"]];
-  const analyze = [["kairo team analyze --analyst CHOICE --yes", "analysis command after the user agrees"], ["ask for approval before running kairo team approve --yes", "approval stays a user decision"]];
-  required("router-onboarding-ask:not_git", [...consent, ["Do not initialize Git without consent.", "no Git init without consent"]]);
-  required("router-onboarding-ask:no_team", [...consent, ...analyze]);
-  required("router-onboarding-ask:suggested", [...consent, ["kairo team show", "shows the proposed team"], ["kairo team approve --yes", "approval command after the user agrees"]]);
-  required("router-onboarding-ask:stale", [...consent, ...analyze]);
+  // Onboarding is information (rule A1): no text tells the model to ask before other work or to wait for an answer.
+  const info = [["Work can start now", "information only: the model keeps working"]];
+  const analyze = [["kairo team analyze --analyst CHOICE --yes", "optional analysis command"], ["kairo team approve --yes", "approval stays an explicit command"]];
+  required("router-onboarding-ask:not_git", [...info, ["git init", "optional command; no Git init without a command"]]);
+  required("router-onboarding-ask:no_team", [...info, ...analyze]);
+  required("router-onboarding-ask:suggested", [...info, ["kairo team show", "shows the proposed team"], ["kairo team approve --yes", "approval command"]]);
+  required("router-onboarding-ask:stale", [...info, ...analyze]);
+  for (const [state, ask] of Object.entries(asks).slice(0, 4)) {
+    assert.ok(!ask.includes("Before any other work"), `router-onboarding-ask:${state} must not gate other work`);
+    assert.ok(!/\b(?:ask the user|question|wait|On yes|On no|do not ask again)\b/i.test(ask), `router-onboarding-ask:${state} must not require an answer before work`);
+  }
   // The default team asks carry no consent gate: they inform, never ask first and never start analysis.
   const defaultTeam = [["An official Kairo default team is available.", "names the default team as available"], ["not yet approved for governed delegation", "the default team is never presented as approved"],
     ["You can continue working inline.", "no work is blocked"], ["Governed delegation requires the applicable team admission and execution permissions.", "a recommendation is not an operational permission"],
@@ -188,10 +193,10 @@ test("exported constants keep their previous output byte-identical", () => {
   // sha256 of each onboarding ask: the first four as they were before `asks` was exported, the two default team asks as added with the default_team state.
   const sha = (text) => createHash("sha256").update(text).digest("hex");
   assert.deepEqual(Object.fromEntries(Object.entries(asks).map(([state, ask]) => [state, sha(ask)])), {
-    not_git: "b06326e3447369fb608e11705e307c70b3a2e54f84434c7e7f802eef04969ec8",
-    no_team: "1cdcb1d3aba96d91a1300967d19d14b9f08f8e2a7edeedfdd14f4ead34c94326",
-    suggested: "43be369f0fb69f2d71acc5f5b1d045b6f815c744668f454a3eb70274b6f4f7e3",
-    stale: "9ad3976336b0260c2285524263885860c27d3caf40e049e52b87e90006d697dd",
+    not_git: "4228f9ad1b01f906d6f277aca80bee073509b597a7e8dd54f17dab83d26a13d5",
+    no_team: "06496f81de69276e72943f7b3cebb0a4ce8b70e2f4ff7f5fde98c3b4e17e7c44",
+    suggested: "4cc68f9fdd966510f4b715d47575c3fbda7f7cbca20d6ff4a2d02f2be4265d44",
+    stale: "dd3fd378b6ad6d69db0e45b0490ece8c1677f64aa70b9f8df23ae74da8bb5019",
     default_team: "0da2a266600acbbe3913de9c176f2fbcbc7f9fc95f6d9badab91d21bf4f777b4",
     default_team_no_git: "67a5ba8ab815ac6c19dc5e12a7288607eb66cc85e0e0183a9ed71e73df69eca7"
   });

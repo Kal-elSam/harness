@@ -357,7 +357,7 @@ test('g. new project: no plan, onboarding ask on the first prompt only', async (
   expect(w.prompts[1].context[0]).toBe(PLAN_REMINDER)
   expect(w.prompts[1].context).not.toContain(NO_TEAM_ASK)
   expect(w.calls.filter(c => c.command === 'onboarding')).toHaveLength(1)
-  expect(w.calls.find(c => c.command === 'onboarding')!.argv).toBe('team onboarding --json --cwd /project')
+  expect(w.calls.find(c => c.command === 'onboarding')!.argv).toBe('team onboarding --json --record-ask --cwd /project')
   legible(rows)
   for (const p of w.prompts) promptLegible(p.context)
   await ui.unmount()
