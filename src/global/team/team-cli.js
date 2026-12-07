@@ -488,7 +488,8 @@ async function runPreflightCli(options, deps) {
 }
 
 /**
- * `kairo team default [--json] [--cwd PATH]`: the official default team, an account-scope recommendation (R1). It needs no git repository,
+ * `kairo team default [--json] [--cwd PATH] [--level high|medium|low]`: the official default team, an account-scope recommendation (R1).
+ * `--level` (D2) computes the team for that level of work; without it the output equals `--level medium`. It needs no git repository,
  * no approved team, no analysis and no inference, reads persisted evidence only (no process, no network, no write) and has no refresh option.
  * `--cwd` is accepted and informational. Exit code as `team preflight`: 1 only when an evidence reader reported an error or the command failed.
  */
@@ -508,7 +509,10 @@ async function runDefaultPresetCli(options, deps) {
       activeHost = { id: null, source: 'ambiguous', model: null, reason: error.message };
     }
     // `deps.defaultPresetEvidence` (tests only) replaces the shipped official and independent snapshots with fixtures.
-    const result = await buildDefaultPreset({ service, homeDir, cwd: options.cwd, env, userHome: deps.userHome, activeHost, ...(deps.defaultPresetEvidence ?? {}) });
+    // D2: --level high|medium|low (default medium, identical to no --level); the approval scope is always the default (medium) team.
+    if (options.presetLevel != null && options.defaultAction === 'approve') throw new Error('kairo team default approve takes no --level: it approves the default (medium) team.');
+    const result = await buildDefaultPreset({ service, homeDir, cwd: options.cwd, env, userHome: deps.userHome, activeHost,
+      ...(options.presetLevel != null ? { level: options.presetLevel } : {}), ...(deps.defaultPresetEvidence ?? {}) });
     const approvals = await import('./official-team-approval.js');
     if (options.defaultAction === 'approve') return await runDefaultApproveCli({ options, deps, homeDir, preset: result, approvals, log });
     // G4 (T14): the approval state against this composition (read-only): none, valid or stale with the events, or invalid.

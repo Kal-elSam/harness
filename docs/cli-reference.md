@@ -790,7 +790,7 @@ catalogs, keep their previous behavior.
 ### Official default team
 
 ```sh
-kairo team default [--json] [--cwd PATH] [--host claude-code|codex|opencode|gentle-shell]
+kairo team default [--json] [--cwd PATH] [--host claude-code|codex|opencode|gentle-shell] [--level high|medium|low]
 ```
 
 The official default team of the release: a recommendation at account scope that
@@ -807,6 +807,22 @@ call and writes nothing, not even the harness home. There is no `--refresh` opti
 (`team default --refresh` is refused): refresh provider evidence with `team preflight
 --refresh`. `--cwd` is accepted and informational (the text and JSON report
 whether a Git root exists at or above it, by filesystem reads alone).
+
+`--level high|medium|low` computes the team for that level of work complexity,
+demand and depth; a level is never a consumption level or a model power class, and
+the three teams come from the same selector, which picks the most efficient
+qualified candidate for each seat (aptitude sets the quality floor, efficiency
+chooses among the eligible candidates). `high` raises the demand floors of the
+assessment-raised roles as an analyst assessment of level high does (never the
+critical level) and raises the reasoning effort (risk high); `medium`, the default,
+keeps the base floors and effort, and no `--level` gives the same output; `low`
+keeps the base floors (the quality floor is never lowered) and lowers the effort
+one level, never below `low` and never for an independent-review role. The JSON of
+a `high` or `low` team carries a `level` object with the raised floors and the
+effort rule. Quota pacing reads every fresh quota window (5h, weekly and the time
+left to each reset), the recorded Kairo runs feed the measured role volumes
+(Outcome Learning) and the owned role-aptitude evidence is read as in team
+formation; all of it is read-only. `team default approve` takes no `--level`.
 
 The output keeps seven sections strictly apart, in the text and in the JSON:
 `recommended`, `provisional`, `unavailable`, `access`, `quota`, `launchability` and `authorization`.

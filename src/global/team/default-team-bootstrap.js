@@ -140,12 +140,15 @@ export function structuralWithheldReason(entry) {
  * `generationInventory` (default `null`: no generation policy, exactly as before) is the lineage inventory of the shared selector (slice 10):
  * a superseded candidate (published lifecycle first, catalog lineage second) is excluded from ordinary selection (justified_legacy only
  * recommends an exception; an explicit Owner choice is the only authorization), and is reported in `excluded` with gate `generation` failed, its reason and the roles it is excluded from.
+ * `projectDemand`, `roleTelemetry` and `ownedEvidenceStore` (default `null`: not forwarded, exactly as before) are the selector's own demand,
+ * measured role telemetry (Outcome Learning) and owned aptitude evidence inputs, forwarded unchanged to buildAiTeam.
  * `alternatives` (default `false`: no field is added, exactly as before) asks the shared selector for its substitution check (T12): each
  * seat, recommended or withheld, then carries `rankPosition` (its position in the selector's ranking of the role, or in the standard list
  * for a standard seat) and `substitutions` (`seatRank`, `ranking`, `admitted` and `blocked` candidates with their rank and blocking cause).
  * @returns {{ strategy: object|null, team: object[], excluded: object[], withheld: object[], unlisted: object[], blocked: {code: string, remedy: string}|null, roles: string[] }}
  */
-export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true, standardTeam = null, evidencePolicy = null, generationInventory = null, alternatives = false } = {}) {
+export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, registry = null, providerCapacity = null, teamProviders, roleCatalog = null, routable = () => true, standardTeam = null, evidencePolicy = null, generationInventory = null, alternatives = false,
+  projectDemand = null, roleTelemetry = null, ownedEvidenceStore = null } = {}) {
   return withRoleCatalog(roleCatalog, () => {
     const roles = bootstrapRoles();
     const excluded = [];
@@ -162,7 +165,10 @@ export function buildDefaultTeamBootstrap({ models = [], eligibility = {}, regis
     // The account-scope default preset passes a list so that its seats can be shown as provisional; a seat the list fills is always withheld below.
     const built = candidates.length
       ? buildAiTeam(candidates, eligibility, registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity, standardTeam, ...(teamProviders ? { teamProviders } : {}),
-        ...(Array.isArray(generationInventory) ? { generationInventory } : {}), ...(alternatives === true ? { alternatives: true } : {}) })
+        ...(Array.isArray(generationInventory) ? { generationInventory } : {}), ...(alternatives === true ? { alternatives: true } : {}),
+        // D2 (2026-12-07): the default preset reuses the selector's existing demand, Outcome Learning (role telemetry) and owned
+        // aptitude inputs; each is forwarded only when given, so every other caller forms the same team as before.
+        ...(projectDemand ? { projectDemand } : {}), ...(roleTelemetry ? { roleTelemetry } : {}), ...(ownedEvidenceStore ? { ownedEvidenceStore } : {}) })
       : [];
     // Slice 10: a superseded candidate the selector excluded stays visible next to the billing and access exclusions, gate `generation` failed.
     for (const record of built.generationExclusions ?? []) {

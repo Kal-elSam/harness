@@ -25,8 +25,12 @@ import { buildCompleteCandidateCatalog, buildGenerationInventory, buildScoredCan
 import { candidateDimensions, contextWindowGate } from '../intelligence/eligibility-view.js';
 import { catalogRowBillingGate } from '../intelligence/billing-policy.js';
 import { classifyEffortVariant } from '../intelligence/benchmark-effort-variant.js';
-import { roleContextMinimum } from '../intelligence/role-demand.js';
-import { ROLE_REGISTRY, currentRegistry, withRoleCatalog } from '../intelligence/role-registry.js';
+import { ASSESSMENT_FLOOR_RAISE, ASSESSMENT_RAISED_ROLES, MAX_ASSESSMENT_FLOOR, roleContextMinimum, roleDemandFloor, roleTier } from '../intelligence/role-demand.js';
+import { buildProviderCapacity } from '../intelligence/subscription-pressure-source.js';
+import { buildRoleTelemetry, kairoRunToTelemetryRecord } from '../intelligence/role-telemetry.js';
+import { createPersistentRoleAptitudeEvidenceStore } from '../intelligence/role-aptitude-evidence.js';
+import { listRunRecords } from '../runtime/run-store.js';
+import { ROLE_REGISTRY, currentRegistry, isBuildRole, withRoleCatalog } from '../intelligence/role-registry.js';
 import { probeForRole } from '../intelligence/role-aptitude-probes.js';
 import { associateLmarenaRows, evidenceSourceRecord, LMARENA_SOURCE_ID, measuresOf } from '../intelligence/model-capability-registry-sources.js';
 import { INDEPENDENT_BENCHMARK_SNAPSHOTS } from '../intelligence/independent-benchmark-snapshots.js';
@@ -677,12 +681,51 @@ function seatAlternatives({ role, held, evidencePolicy, capabilities, configurat
 }
 
 /**
+ * D2 (2026-12-07): HIGH, MEDIUM and LOW are levels of complexity, demand and depth of the work, never consumption levels or model
+ * power classes. Each is mapped onto the selector's existing vocabulary, so the same selector computes the three teams:
+ *   high   - the assessment demand level "high" (ASSESSMENT_FLOOR_RAISE.high on the assessment-raised roles, never "critical",
+ *            which would force capability weight 1) and risk "high" for the effort policy (chooseEffort);
+ *   medium - the base floors and the base effort: identical to the preset without a level;
+ *   low    - the base floors (the quality floor is never lowered) and the effort one level below the base, never below `low`,
+ *            and never lowered for an independent-review role (assumption, recorded with the change).
+ */
+export const PRESET_LEVELS = Object.freeze(['high', 'medium', 'low']);
+export const DEFAULT_PRESET_LEVEL = 'medium';
+
+/** The selector's project demand for a level: the existing assessment-level floor raise on the roles it raises, or null (base floors). */
+export function presetLevelDemand(level, roles) {
+  const raise = level === 'high' ? ASSESSMENT_FLOOR_RAISE.high : null;
+  if (!raise) return null;
+  const floors = {};
+  const reasons = {};
+  for (const role of roles.filter((role) => ASSESSMENT_RAISED_ROLES.includes(role) && !isBuildRole(role) && roleTier(role) === 'demanding')) {
+    const base = roleDemandFloor(role);
+    floors[role] = Math.min(MAX_ASSESSMENT_FLOOR, Math.round((base + raise) * 100) / 100);
+    reasons[role] = `Raised demand floor ${base} to ${floors[role]}: preset level HIGH (assessment demand level high).`;
+  }
+  return { floors, reasons, assessment: { source: 'preset-level', demandLevel: 'high' } };
+}
+
+/** The effort a level applies on top of the effort policy's pick: HIGH raises it through risk, LOW steps one level down (never below low). */
+function levelEffort(level, { role, tier, provider, supportedEfforts, quotaRemainingPercent }) {
+  const picked = chooseEffort({ role, tier, provider, supportedEfforts, quotaRemainingPercent, ...(level === 'high' ? { risk: 'high' } : {}) });
+  if (!picked || level !== 'low' || currentRegistry()[role]?.independentReview === true) return picked;
+  const { levels } = allowedEfforts({ provider, supportedEfforts });
+  const index = levels.indexOf(picked.effort);
+  const lowest = Math.max(0, levels.indexOf('low'));
+  if (index <= lowest) return picked;
+  const effort = levels[index - 1];
+  return { effort, reason: `${picked.reason.replace(/\.$/, '')}, preset level LOW lowers it to ${effort}.` };
+}
+
+/**
  * The preset from one preflight result (local mode), the cached capability snapshot and the discovered native agents.
  * Pure: it reads nothing and writes nothing. `preflight.providers` outside the operational profile are dropped here.
  */
 export function composeDefaultPreset({ preflight, aaModels = [], capability = null, openRouter = null, officialSnapshots, independentSnapshots,
   userAgents = new Set(), installedAgents = new Map(), cwd = null, standardTeam = shippedStandardTeam(), publishedLifecycle = null, publishedModels = null, lmarenaRows = [],
-  lmarenaFetchedAt = null, activeHost = null }) {
+  lmarenaFetchedAt = null, activeHost = null, level = DEFAULT_PRESET_LEVEL, telemetryRecords = [], roleTelemetry = null, ownedEvidenceStore = null }) {
+  if (!PRESET_LEVELS.includes(level)) throw new Error(`Unknown preset level ${level}: use high, medium or low.`);
   const nowMs = Date.parse(preflight.observedAt);
   const providers = preflight.providers.filter((provider) => PREFLIGHT_PROVIDERS.includes(provider.providerId));
   const access = providers.map(accessRow);
@@ -708,8 +751,13 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   const entitlement = { claude: Object.fromEntries((rowOf(access, 'claude')?.models ?? []).map((model) => [model.modelId, {
     status: model.status === 'denied' ? ENTITLEMENT.DENIED : model.available ? ENTITLEMENT.ALLOWED : ENTITLEMENT.UNVERIFIED,
     reason: model.reason, probedAt: model.observedAt }])) };
-  const providerCapacity = Object.fromEntries(quota.filter((row) => row.validity === VALIDITY.FRESH && !row.exhausted && row.windows.length)
-    .map((row) => [row.providerId, { adapterId: row.providerId, quotaRemainingPercent: Math.min(...row.windows.map((window) => window.remainingPercent)) }]));
+  // D2: the full quota windows (5h, weekly, reset timing) ride on the capacity, paced by the shared pacing helper, so quotaPressure sees
+  // every window and the time left to its reset, not only the lowest remaining percent. quotaRemainingPercent keeps that minimum.
+  const freshQuota = quota.filter((row) => row.validity === VALIDITY.FRESH && !row.exhausted && row.windows.length);
+  const providerCapacity = buildProviderCapacity(
+    Object.fromEntries(freshQuota.map((row) => [row.providerId, Math.min(...row.windows.map((window) => window.remainingPercent))])),
+    Object.fromEntries(freshQuota.map((row) => [row.providerId, { windows: row.windows.map((window) => ({ name: window.kind, remainingPercent: window.remainingPercent,
+      resetsAtIso: window.resetsAtIso ?? null, ...(Number.isFinite(window.windowDurationMins) ? { windowDurationMins: window.windowDurationMins } : {}) })) }])), nowMs);
   const scoredAllRaw = scoreAvailableModels(catalogs, aaModels);
   const completeCatalog = buildCompleteCandidateCatalog(catalogs, aaModels, { modelEntitlement: entitlement });
   const { recommendationPool: scoredAll } = buildScoredCandidatePools(scoredAllRaw, completeCatalog);
@@ -735,8 +783,11 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   // Slice 10: the lineage inventory of this account (every non-denied catalog row), with the stored published lifecycle attached, so the
   // shared selector excludes superseded configurations from ordinary selection (published lifecycle first, catalog lineage second).
   const generationInventory = withPublishedLifecycle(buildGenerationInventory(scoredAllRaw, completeCatalog), publishedLifecycle);
+  const levelDemand = presetLevelDemand(level, withRoleCatalog(roleCatalog, () => Object.keys(currentRegistry())));
+  const effectiveTelemetry = roleTelemetry ?? presetRoleTelemetry(telemetryRecords, args.models);
   const built = buildDefaultTeamBootstrap({ models: args.models, eligibility: args.eligibility, registry: args.registry, providerCapacity: args.providerCapacity,
-    teamProviders: args.teamProviders, roleCatalog: args.roleCatalog, standardTeam, evidencePolicy, routable: routableModel, generationInventory, alternatives: true });
+    teamProviders: args.teamProviders, roleCatalog: args.roleCatalog, standardTeam, evidencePolicy, routable: routableModel, generationInventory, alternatives: true,
+    projectDemand: levelDemand, roleTelemetry: effectiveTelemetry, ownedEvidenceStore });
   // T12: the selector's substitution check per seated role (recommended or withheld), kept apart from the section rows.
   const substitutionsOf = new Map([...built.team, ...built.withheld].filter((seat) => seat.substitutions).map((seat) => [seat.role, seat.substitutions]));
   const roleCapabilities = bootstrapRoleCapabilities(roleCatalog);
@@ -768,7 +819,8 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     const reaching = args.models.filter((model) => !catalogRowBillingGate(model) && routableModel(model) === true);
     const capabilities = Object.fromEntries(built.roles.map((role) => [role, currentRegistry()[role].capabilities]));
     return reaching.length ? explainUnseatedRoles(reaching, args.eligibility, args.registry, capabilities, { roleCatalog: { registry: currentRegistry() }, providerCapacity: args.providerCapacity,
-      standardTeam, ...(args.teamProviders ? { teamProviders: args.teamProviders } : {}), ...(Array.isArray(generationInventory) ? { generationInventory } : {}) }) : {};
+      standardTeam, ...(args.teamProviders ? { teamProviders: args.teamProviders } : {}), ...(Array.isArray(generationInventory) ? { generationInventory } : {}),
+      ...(levelDemand ? { projectDemand: levelDemand } : {}), ...(effectiveTelemetry ? { roleTelemetry: effectiveTelemetry } : {}), ...(ownedEvidenceStore ? { ownedEvidenceStore } : {}) }) : {};
   });
   const billingCauses = built.excluded.filter((entry) => entry.reason === 'billing_blocked').map((entry) => ({ code: 'billing_blocked', provider: entry.provider, modelId: entry.modelId }));
   const accessExcluded = built.excluded.filter((entry) => entry.reason !== 'billing_blocked' && entry.gate !== GENERATION_GATE)
@@ -802,7 +854,7 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   const configurationOf = (role, provider, modelId) => withRoleCatalog(roleCatalog, () => {
     const listed = declared.index.get(`${provider}::${modelId}`)?.efforts ?? [];
     const supportedEfforts = listed.length ? listed : null;
-    const picked = chooseEffort({ role, tier: currentRegistry()[role]?.tier, provider, supportedEfforts, quotaRemainingPercent: providerCapacity[provider]?.quotaRemainingPercent });
+    const picked = levelEffort(level, { role, tier: currentRegistry()[role]?.tier, provider, supportedEfforts, quotaRemainingPercent: providerCapacity[provider]?.quotaRemainingPercent });
     const evidence = seatConfigurationEvidence({ adapterId: provider, modelId, effort: picked?.effort ?? null, capabilities: roleCapabilities[role],
       rows: registry.getEvidence(`${provider}:${modelId}`) ?? [] });
     const { configurationKey: key, effort, ...rest } = evidence;
@@ -825,6 +877,9 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
   return {
     schema: DEFAULT_PRESET_SCHEMA, action: 'default', ok: preflight.errors.length === 0, scope: 'account',
     presetVersion: `${manifestNow.kairoVersion}+${manifestNow.standardTeamVersion}`, kairoVersion: manifestNow.kairoVersion,
+    // D2: the level of the computed team; MEDIUM (the default) adds nothing else, so its output equals the preset without a level.
+    ...(level !== DEFAULT_PRESET_LEVEL ? { level: { id: level, demandLevel: levelDemand?.assessment.demandLevel ?? null, floors: levelDemand?.floors ?? {},
+      effort: level === 'high' ? 'raised (risk high)' : 'one level lower, never below low, never for independent review' } } : {}),
     standardTeamVersion: standardTeam?.version ?? manifestNow.standardTeamVersion, observedAt: new Date(nowMs).toISOString(),
     // C7: the Artificial Analysis provenance (what each field measures, per-field coverage; a free-tier field such as codingIndex is
     // reported not provided, never imputed) and LMArena's own signal, shown with no numeric weight (D2).
@@ -876,11 +931,32 @@ async function readLmarenaCacheOnly({ homeDir }) {
 }
 
 /**
+ * Outcome Learning for the preset (D2): the telemetry records of the recorded Kairo runs, read-only. Any failure means no records.
+ */
+export async function readPresetRoleTelemetry({ homeDir } = {}) {
+  try { return (await listRunRecords(homeDir)).map(kairoRunToTelemetryRecord).filter(Boolean); } catch { return []; }
+}
+
+/** The measured per-role volume and cost over the preset's candidates, through the telemetry builder the team service uses, or null. */
+function presetRoleTelemetry(records, models) {
+  try {
+    const built = records?.length ? buildRoleTelemetry(records, models) : null;
+    return built && (Object.keys(built.roles ?? {}).length || built.volumes) ? built : null;
+  } catch { return null; }
+}
+
+/** The owned role-aptitude evidence store (read on open; nothing is recorded here). An unreadable store gives none. */
+export async function readPresetOwnedEvidence({ homeDir } = {}) {
+  try { return await createPersistentRoleAptitudeEvidenceStore({ homeDir }); } catch { return null; }
+}
+
+/**
  * Reads the persisted evidence and composes the preset. `service` is the account-scope conversation service the preflight CLI
- * builds; only its local-mode `preflight` is called. `cwd` is informational.
+ * builds; only its local-mode `preflight` is called. `cwd` is informational. `level` is high, medium (default) or low (D2).
  */
 export async function buildDefaultPreset({ service, homeDir, cwd, env = process.env, userHome, readModelIntelligence = readCapabilitySnapshot,
-  readOpenRouter = readOpenRouterCacheOnly, readLmarena = readLmarenaCacheOnly, officialSnapshots, independentSnapshots, activeHost = null } = {}) {
+  readOpenRouter = readOpenRouterCacheOnly, readLmarena = readLmarenaCacheOnly, officialSnapshots, independentSnapshots, activeHost = null,
+  level = DEFAULT_PRESET_LEVEL, readRoleTelemetry = readPresetRoleTelemetry, readOwnedEvidence = readPresetOwnedEvidence } = {}) {
   const preflight = await service.preflight({});
   const snapshot = await readModelIntelligence({ homeDir, env });
   const openRouter = await readOpenRouter({ homeDir, env });
@@ -894,9 +970,11 @@ export async function buildDefaultPreset({ service, homeDir, cwd, env = process.
   const lmarena = await readLmarena({ homeDir });
   const lmarenaRows = Array.isArray(lmarena) ? lmarena : lmarena?.rows ?? [];
   const lmarenaFetchedAt = Array.isArray(lmarena) ? null : lmarena?.fetchedAt ?? null;
+  const telemetryRecords = await readRoleTelemetry({ homeDir });
+  const ownedEvidenceStore = await readOwnedEvidence({ homeDir });
   return composeDefaultPreset({
     preflight, aaModels: models, userAgents, installedAgents, cwd: await describeCwd(cwd), openRouter, officialSnapshots, independentSnapshots, publishedLifecycle,
-    publishedModels, lmarenaRows, lmarenaFetchedAt, activeHost,
+    publishedModels, lmarenaRows, lmarenaFetchedAt, activeHost, level, telemetryRecords, ownedEvidenceStore,
     capability: { source: 'model-intelligence snapshot (cache only)', fetchedAt: snapshot?.fetchedAt ?? null, models: models.length,
       openRouter: { source: 'openrouter benchmarks snapshot (cache only)', status: openRouter?.status ?? 'unknown', fetchedAt: openRouter?.fetchedAt ?? null, rows: openRouter?.rows?.length ?? 0 } }
   });
