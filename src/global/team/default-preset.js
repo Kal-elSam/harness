@@ -42,7 +42,7 @@ import { readLmarenaLeaderboard } from '../intelligence/lmarena-models.js';
 import { GENERATION_GATE, publishedLifecycleIndex, withPublishedLifecycle } from '../intelligence/generation-competitiveness.js';
 import { readAnthropicDocs } from '../catalog/adapters/anthropic-docs.js';
 import { readStoredCodexCatalog } from '../catalog/model-details.js';
-import { aliasEquivalenceOf, buildAiTeam, explainUnseatedRoles, scoreAvailableModels } from '../intelligence/model-intelligence.js';
+import { aliasEquivalenceOf, buildAiTeam, explainUnseatedRoles, physicalIdentityKeyOf, scoreAvailableModels } from '../intelligence/model-intelligence.js';
 import { hostRunsSessionOn } from '../hosts/active-host.js';
 import { aliasEquivalenceFromPublished } from '../intelligence/aa-identity.js';
 import { allowedEfforts, chooseEffort } from './effort-policy.js';
@@ -535,11 +535,14 @@ function aptitudeOf(role) {
  * The independence level of a review seat against the seated Builders, in the vocabulary the route policy already uses
  * (route-substitution INDEPENDENCE_LEVELS): `preferred` another provider, `alternative` the same provider with a different model
  * (a separate execution, never the Builder's own model), `insufficient` the Builder's own model. Null for an empty seat or no Builder.
+ * The Builder's own model is compared by physical identity (`keyOf`, the selector's cap identity): an effort variant or a dated alias of
+ * it is the same model, never another one.
  */
-function independenceLevelOf(seat, builders) {
+function independenceLevelOf(seat, builders, keyOf = (model) => model.modelId) {
   if (!seat?.available || !builders.length) return null;
   if (!builders.some((builder) => builder.provider === seat.provider)) return 'preferred';
-  return builders.some((builder) => builder.modelId === seat.modelId) ? 'insufficient' : 'alternative';
+  const identity = (held) => keyOf({ adapterId: held.provider, modelId: held.modelId });
+  return builders.some((builder) => identity(builder) === identity(seat)) ? 'insufficient' : 'alternative';
 }
 
 /**
@@ -547,11 +550,11 @@ function independenceLevelOf(seat, builders) {
  * `preferred`), or on a different model of the Builder's provider (level `alternative`, honestly labelled; it never claims provider-level
  * independence). Another independent-review seat (Security Reviewer, Quality Lead) never stands in for the Reviewer.
  */
-function reviewIndependenceOf(seats, roles) {
+function reviewIndependenceOf(seats, roles, keyOf) {
   const builders = seats.filter((seat) => seat.available && currentRegistry()[seat.role]?.builder === true);
   const reviewer = seats.find((seat) => seat.role === 'Reviewer');
   const builderProviders = [...new Set(builders.map((seat) => seat.provider))];
-  const level = independenceLevelOf(reviewer, builders);
+  const level = independenceLevelOf(reviewer, builders, keyOf);
   const reasonCode = !roles.includes('Reviewer') || !reviewer?.available ? 'reviewer_unseated' : !builders.length ? 'builder_unseated'
     : level === 'insufficient' ? 'reviewer_on_builder_provider' : null;
   const reasons = {
@@ -563,8 +566,8 @@ function reviewIndependenceOf(seats, roles) {
     ...(level === 'alternative' ? { note: 'same provider, different model, separate execution: alternative independence, not provider-level independence' } : {}),
     builderProvider: builderProviders.length === 1 ? builderProviders[0] : builderProviders.length ? builderProviders : null, reviewerProvider: reviewer?.available ? reviewer.provider : null,
     reviewSeats: seats.filter((seat) => currentRegistry()[seat.role]?.independentReview === true)
-      .map((seat) => ({ role: seat.role, provider: seat.provider, independent: seat.available ? independenceLevelOf(seat, builders) !== 'insufficient' : null,
-        level: independenceLevelOf(seat, builders) })) };
+      .map((seat) => ({ role: seat.role, provider: seat.provider, independent: seat.available ? independenceLevelOf(seat, builders, keyOf) !== 'insufficient' : null,
+        level: independenceLevelOf(seat, builders, keyOf) })) };
 }
 
 // ---------- G3 (T13): the Master Orchestrator section, one function for `team default` and `team show` ----------
@@ -897,17 +900,18 @@ export function composeDefaultPreset({ preflight, aaModels = [], capability = nu
     lmarena: arena.filter((entry) => entry.adapterId === provider && entry.modelId === modelId), dating, required });
   const seats = officialSeats(built.roles, recommended, provisional, unavailable, { candidates, roleView, configurationOf, alternativesOf, provenanceOf });
   // The independence of every seated review seat against the seated Builders, labelled honestly (`alternative` is never provider-level independence).
+  const physicalKeyOf = physicalIdentityKeyOf(args.models);
   withRoleCatalog(roleCatalog, () => {
     const builders = seats.filter((seat) => seat.available && currentRegistry()[seat.role]?.builder === true);
     for (const seat of seats.filter((row) => row.available && currentRegistry()[row.role]?.independentReview === true)) {
-      const level = independenceLevelOf(seat, builders);
+      const level = independenceLevelOf(seat, builders, physicalKeyOf);
       if (level) seat.independence = { level, basis: level === 'preferred' ? 'another provider' : level === 'alternative' ? 'same provider, different model' : 'the Builder\'s own model' };
     }
   });
   // G3 (T13): the Master section, the same function `team show` renders, over this preset's routable candidates.
   const suggestedMasterOrchestrator = masterOrchestratorSection({ pool: args.models.filter((model) => routableModel(model) === true), eligibility: args.eligibility,
     registry: args.registry, providerCapacity: args.providerCapacity, generationInventory, activeHost, publishedModels });
-  const reviewIndependence = withRoleCatalog(roleCatalog, () => reviewIndependenceOf(seats, built.roles));
+  const reviewIndependence = withRoleCatalog(roleCatalog, () => reviewIndependenceOf(seats, built.roles, physicalKeyOf));
 
   const manifestNow = readDefaultPresetManifest();
   return {

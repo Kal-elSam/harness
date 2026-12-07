@@ -16,7 +16,7 @@ const builders = {
 
 // Owner decision 2026-12-07: another provider first; when no other provider has a qualifying model, a DIFFERENT model of the Builder's
 // provider reviews (never the Builder's own model), labelled `alternative` independence; with no such model the seat stays empty and the
-// mandatory review stays pending. An explicit security-critical requirement keeps the cross-provider hard gate.
+// mandatory review stays pending. An explicit security-critical requirement keeps the cross-provider hard gate for the Security Reviewer only.
 const assessed = categories => projectDemand({ demandAssessment: { categories } });
 const securityCritical = assessed({ actionsAndSecurity: { level: 5 } });
 const builderWith = {
@@ -57,11 +57,13 @@ for (const [name, build] of Object.entries(builders)) {
     assert.equal(reviewer.primary.adapterId, 'claude');
     assert.equal(reviewer.independence, undefined);
   });
-  test(`${name}: an explicit security-critical requirement (assessment level 5) keeps the cross-provider hard gate`, () => {
+  // CHANGED (was "keeps the cross-provider hard gate" for the Reviewer): owner policy 2026-12-07, the explicit security-critical requirement
+  // keeps the cross-provider gate only for the Security Reviewer. The Reviewer keeps the same-provider alternative; the Security Reviewer's
+  // pending state is pinned in same-provider-review-identity.test.js.
+  test(`${name}: an explicit security-critical requirement (assessment level 5) does not remove the Reviewer's same-provider alternative`, () => {
     const reviewer = withDemand([row('codex', 80, .1), row('codex', 75, .2), row('claude', 40, 2)], securityCritical).find(e => e.role === 'Reviewer');
-    assert.equal(reviewer.primary, null);
-    assert.equal(reviewer.assignmentState, 'blocked');
-    assert.equal(reviewer.failureCode, 'reviewer_independence');
+    assert.equal(reviewer.primary.adapterId, 'codex');
+    assert.deepEqual(reviewer.independence, { level: 'alternative', basis: 'same_provider_different_model' });
   });
   test(`${name}: a security assessment below the critical level does not keep the hard gate`, () => {
     const demand = assessed({ actionsAndSecurity: { level: 4 }, domainComplexity: { level: 5 } });
