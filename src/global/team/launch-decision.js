@@ -97,8 +97,10 @@ export function parseLaunchFacts(raw) {
   if (!ATTEMPT_KINDS.includes(attemptKind)) return bad('attemptKind');
   let task = null;
   if (f.task !== undefined && f.task !== null) {
-    if (typeof f.task !== 'object' || Array.isArray(f.task) || !token(f.task.id, 128) || !optional(f.task.kind, v => token(v, 32))) return bad('task');
-    task = { id: f.task.id, kind: f.task.kind ?? null };
+    // `risk` is optional and additive: the only value is 'high' (the one risk the effort policy understands). It is one more signal for the effort of
+    // this launch and never reaches admission, exclusion or the decision. A task that declares none parses exactly as before.
+    if (typeof f.task !== 'object' || Array.isArray(f.task) || !token(f.task.id, 128) || !optional(f.task.kind, v => token(v, 32)) || !optional(f.task.risk, v => v === 'high')) return bad('task');
+    task = { id: f.task.id, kind: f.task.kind ?? null, ...(f.task.risk === 'high' ? { risk: 'high' } : {}) };
   }
   let handover = null;
   if (f.handover !== undefined && f.handover !== null) {
@@ -262,6 +264,8 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
   // G5: the shared scorer also reads the roles this task already holds per model (occupancy only: it is not the admission `taskId`, so no
   // gate, exclusion or contract state of the scorer changes). A launch without a task scores exactly as before.
   if (facts.task?.id) scoringTarget.occupancyTaskId = facts.task.id;
+  // The declared task risk rides to the scorer as an effort signal only; the scorer strips it before any route or admission read.
+  if (facts.task?.risk === 'high') scoringTarget.risk = 'high';
   if (gentle && !admissionCandidate) { evidence.qualification = { state: 'ok', role: null, qualified: [], poolModels: [], scored: false }; return evidence; }
   evidence.qualification = await readQualification({ scoringTarget, cwd, homeDir, activeHost, snapshotReader, scorer });
   // The core's own resolution: the role the approved team routed this launch to, with the registry's independent-review flag. A task kind

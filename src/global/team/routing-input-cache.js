@@ -239,8 +239,8 @@ export async function readLaunchDirective({ role, agent, cwd, activeHost, homeDi
   // never receives it, so its qualification and rerank stay exactly as before.
   let officialSelected = false;
   const answer = await (deps.decideLaunchDirective ?? decideLaunchDirective)({ offered: launchProtocol, rawFacts, cwd, homeDir, projectRoot, now: deps.now, activeHost, readers: deps.launchReaders,
-    scorer: (target, scorerDeps) => readTeamRoute({ ...target, ...(officialSelected ? { admissionContract: 1 } : {}) },
-      { ...deps, ...scorerDeps, ...(officialTeamState ? { officialTeamState } : {}) }),
+    scorer: ({ risk, ...target }, scorerDeps) => readTeamRoute({ ...target, ...(officialSelected ? { admissionContract: 1 } : {}) },
+      { ...deps, ...scorerDeps, ...(officialTeamState ? { officialTeamState } : {}), ...(risk === 'high' ? { risk } : {}) }),
     snapshotReader: async input => {
       const snapshot = await readRoutingSnapshot(input, { ...deps, resolveRoot: async () => projectRoot });
       const selection = await (deps.readTeamSelection ?? readTeamSelection)({ homeDir, projectRoot });
@@ -495,7 +495,8 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
   // Claude catalog snapshot or published pages; files only, never a fetch or a spawn). A model with no declared list keeps the static fallback.
   const tier = withRoleCatalog(catalog, () => currentRegistry()[role]?.tier);
   const supportedEfforts = route.decision === 'ROUTED' ? await routedModelEfforts({ homeDir, provider: route.provider, model: route.model?.modelId }, deps) : null;
-  const picked = route.decision === 'ROUTED' ? chooseEffort({ role, tier, provider: route.provider, risk: deps.risk,
+  const picked = route.decision === 'ROUTED' ? // The declared task risk is an extra signal only where it adds value: a light role (its tier is the lightest need) keeps its own effort.
+  chooseEffort({ role, tier, provider: route.provider, risk: tier === 'light' ? undefined : deps.risk,
     quotaRemainingPercent: (effectiveCapacity ?? cache?.providerCapacity)?.[route.provider]?.quotaRemainingPercent, supportedEfforts }) : null;
   return { ...route, ...(gate ? { excludedProviders, taskId } : {}), ...(contractActive ? { admissionContract: 'active', exhaustedProviders } : {}), ...(picked ? { effort: picked.effort, effortReason: picked.reason } : {}), ...hostFields(host, route), ...(requestedRole !== role ? { requestedRole } : {}), agentName: route.provider ? `team-${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${route.provider}` : null,
     ...(names ? { targetAgent: hostTargetAgent(names.byRole.get(role)?.get(route.provider), host, { homeDir, projectRoot }), targetModel: route.model?.modelId ?? null } : {}) };
