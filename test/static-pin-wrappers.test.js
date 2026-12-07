@@ -10,6 +10,8 @@ import { ROLE_REGISTRY } from '../src/global/intelligence/role-registry.js';
 import { OFFICIAL_SEAT_ROLES } from '../src/global/team/native-agent-map.js';
 import { buildOrchestratorManagedSection } from '../src/global/components/orchestrator.js';
 import { nativeLaunchVerdict } from '../src/global/team/launch-gate.js';
+import { kitAgentForRole } from '../src/global/hosts/claude-kit.js';
+import { detectExhaustion } from '../src/global/team/exhaustion.js';
 
 // The proposed global agent files live in integrations/global-wrappers. STATIC_PIN_DIR points the same checks at another tree with the
 // same layout (claude-agents/*.md, codex-agents/*.toml); it exists to prove the checks fail on the old static-pin files.
@@ -223,6 +225,61 @@ test('a route without effort launches without an effort flag', t => {
   const { run, calls } = runWrapper(t, 'team-reviewer-codex.md', { route: { ...ROUTE.codex, effort: null } });
   assert.equal(run.status, 0, run.stderr);
   assert.doesNotMatch(calls[1], /--effort/);
+});
+
+// ---- handover: the blocked output of a wrapper meets the existing exhaustion detector (kairo team detect-exhaustion) ----
+
+const kairoBin = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'kairo.js');
+// The hook (register.ts) runs exactly this command on the subagent result, with the provider it routed.
+const detectViaCli = (text, adapter = 'codex') => {
+  const run = spawnSync(process.execPath, [kairoBin, 'team', 'detect-exhaustion', '--text', text, '--adapter', adapter, '--exit-code', '1'], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout);
+};
+const WAIT = { decision: 'WAIT_FOR_AVAILABLE_PROVIDER', role: 'X', provider: null, model: null, why: 'No eligible provider is available for X right now: codex confirmed exhausted by the Router. An exhausted provider is never launched automatically.' };
+
+test('handover: a route that confirms the provider exhausted makes a Builder or Explorer wrapper print the contract line the detector already reads', t => {
+  for (const file of ['team-builder-codex.md', 'team-researcher-codex.md']) {
+    const { run, calls } = runWrapper(t, file, { route: WAIT });
+    assert.notEqual(run.status, 0);
+    assert.equal(calls.some(c => c.startsWith('team exec')), false, 'nothing launched');
+    assert.match(run.stdout, /^status: blocked\nreason: No eligible provider is available for X right now: codex confirmed exhausted/);
+    assert.ok(run.stdout.includes(JSON.stringify(WAIT)), 'the exact route output is still reported');
+    const detected = detectViaCli(run.stdout);
+    assert.equal(detected?.provider, 'codex', `${file}: the existing detector sees the exhaustion`);
+    assert.equal(detected.reason, `fallback: ${kitAgentForRole(ROLE_OF[file].role)}`, 'the same line kairo team exec prints for the role');
+    assert.deepEqual(detectExhaustion(run.stdout, { provider: 'codex' }), detected, 'the CLI and the function agree');
+  }
+});
+
+test('handover: nothing the detector reads is printed for a Reviewer, an independent-review wait, or a route that names another provider', t => {
+  const cases = [
+    ['Reviewer with the same exhausted route', 'team-reviewer-codex.md', WAIT],
+    ['an independent-review wait', 'team-builder-codex.md', { decision: 'WAIT_FOR_INDEPENDENT_REVIEW', provider: null, model: null, why: 'wait for an independent provider; codex confirmed exhausted' }],
+    ['a route that names Claude', 'team-builder-codex.md', { ...ROUTE.codex, provider: 'claude', model: { modelId: 'c-1' } }],
+    ['a manual handoff', 'team-researcher-codex.md', { decision: 'MANUAL_HANDOFF', provider: null, model: null }]
+  ];
+  for (const [label, file, route] of cases) {
+    const { run } = runWrapper(t, file, { route });
+    assert.notEqual(run.status, 0, label);
+    assert.match(run.stdout, /^status: blocked\n/, label);
+    assert.equal(detectViaCli(run.stdout), null, `${label}: not handover eligible`);
+    assert.equal(detectExhaustion(run.stdout, { provider: 'codex' }), null, label);
+  }
+  const { run } = runWrapper(t, 'team-builder-codex.md', { route: { ...ROUTE.codex, provider: 'claude', model: { modelId: 'c-1' } } });
+  assert.match(run.stdout, /wrong tool for this route/, 'the blocked text says the wrapper was the wrong tool, for the orchestrator to re-delegate');
+});
+
+test('handover: the only fallback text in a wrapper is the kit agent line of its own role, printed for a confirmed exhaustion', () => {
+  for (const file of claudeFiles) {
+    const text = read('claude-agents', file);
+    const lines = text.split('\n').filter(line => /fallback/i.test(line) && !/^\s*$/.test(line));
+    const allowed = ROLE_OF[file].role === 'Reviewer' ? [] : [`fallback: ${kitAgentForRole(ROLE_OF[file].role)}\\n`];
+    const printed = lines.filter(line => line.includes("printf 'status: blocked"));
+    assert.equal(printed.length, allowed.length, `${file}: ${printed.join('|')}`);
+    for (const a of allowed) assert.ok(printed[0].includes(a), `${file}: the line of its own role`);
+    assert.doesNotMatch(text, /fallback: (?!kairo-)/, `${file}: never a model or another agent`);
+  }
 });
 
 // ---- guard: what a native spawn of an unpinned Codex agent file meets ----

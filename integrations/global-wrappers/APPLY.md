@@ -16,7 +16,16 @@ Each wrapper is one script. The decision comes from the task when it carries `ka
 
 The live files `~/.claude/agents/team-*-codex.md` are symlinks into `~/.config/skillshare/agents/`. Write the new content over the SOURCE files there (skillshare owns the links, `~/.config/skillshare/config.yaml`). Do not replace the symlinks.
 
-Apply only after the installed runtime ships `kairo team route --role ... --host` and `kairo team exec --task-id --sandbox`.
+Substitution: a wrapper never selects a replacement. When the route confirms the provider exhausted (`WAIT_FOR_AVAILABLE_PROVIDER`), a Builder or Explorer wrapper prints `status: blocked`, `reason:` and the same `fallback: kairo-<role>` line that `kairo team exec` prints. The kairo-router hook already runs `kairo team detect-exhaustion` on that result and starts its one bounded handover (register.ts:1474-1479, :1762-1842). The Reviewer prints no such line (independent-review roles never get a replacement, launch-decision.js:373). A route that names another provider, waits for an independent review, or is not `ROUTED` prints no such line: the wrapper was the wrong tool, and the Orchestrator re-delegates from the exact route output.
+
+Apply wrappers only to a runtime that supports `--host` on `team route` and `--sandbox` and `--task-id` on `team exec`. Check on the target runtime (no output means compatible):
+
+```sh
+for f in --sandbox --task-id; do kairo help | grep -E '^\s+team exec ' | grep -q -e "$f" || echo "missing in team exec: $f"; done
+kairo help | grep -E '^\s+team route --role' | grep -q -e '--host' || echo "missing in team route: --host"
+```
+
+On 2026-12-07 the installed `kairo` printed `missing in team exec: --sandbox`, so these wrappers are NOT applicable to it yet.
 
 ## Not touched: Gentle AI owned
 
@@ -32,6 +41,16 @@ What a native `spawn_agent` of such an agent meets (see the guard test in `test/
 - Launch authority not active: allowed unchanged (`authority_not_activated`). The agent has no model of its own, so it runs on the session model and effort, not on the Kairo route.
 
 Not touched: `~/.codex/config.toml` sets a session default `model` and `model_reasoning_effort`. That is the session default, not an agent pin.
+
+## Install condition for the five toml files
+
+They stay unapplied until launch authority v1 is verified active for the projects where Codex runs. Check (needs `"effective": true`; this change does not activate anything, and does not touch v2):
+
+```sh
+kairo team admission status --launch-protocol kairo.launch-directive/v1 --json
+```
+
+On 2026-12-07 it answered `"state":"inactive","effective":false`. While it is not active, a native spawn of these files is allowed unchanged and runs on the session model, which is not dynamic routing.
 
 ## Rollback
 
