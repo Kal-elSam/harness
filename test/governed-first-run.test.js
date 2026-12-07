@@ -177,8 +177,19 @@ test('S2/T2+T3: approve the official preset, open a task, route and run Builder 
   });
 
   // Frontier labor policy (2026-12-07): with the Builder on claude-sonnet-5-5 (Opus is frontier, no routine seat) this world's preset seats the
-  // Test Repro Runner on codex, where no native agent maps it (Test Repro Runner on Codex is no_native_agent), so it has no launch step here. The
-  // governed path is exercised by the two launchable official seats: the Builder and the independent Reviewer.
+  // Test Repro Runner on codex, where no native agent maps it (Test Repro Runner on Codex is no_native_agent). Its launch coverage is replaced by
+  // the refusal itself: the route is blocked for that stated reason, and nothing spawns and no ledger row is written.
+  await t.test('5. Test Repro Runner: its official seat is on codex, which has no native agent; the route is refused and nothing launches', async () => {
+    const [callsBefore, rowsBefore] = [answered(await w.calls()).length, (await w.ledger()).length];
+    const route = w.run(['team', 'route', '--role', 'Test Repro Runner', '--task-id', taskId, '--admission-contract', '1', '--cwd', w.cwd, '--json']);
+    assert.equal(route.json.decision, 'OFFICIAL_TEAM_BLOCKED', JSON.stringify(route.json));
+    assert.equal(route.json.reasonCode, 'no_native_agent');
+    assert.equal(route.json.provider, null);
+    assert.equal(route.json.officialTeam.seat.provider, 'codex');
+    assert.equal(route.json.officialTeam.seat.nativeAgent.reasonCode, 'no_native_agent');
+    assert.deepEqual([answered(await w.calls()).length, (await w.ledger()).length], [callsBefore, rowsBefore]);
+  });
+
   await t.test('6. Reviewer: routed and run on a provider independent of the Builder', async () => {
     // The Builder wrote for the task on claude (only the Builder writes): the task's authorship excludes claude for the review.
     const authorship = w.run(['team', 'task-state', '--task-id', taskId, '--cwd', w.cwd, '--json']);

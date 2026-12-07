@@ -97,7 +97,22 @@ export function trustedCapacity(capacity, views, { now, generatedAt = now } = {}
     // pressure where the snapshot has no usable windows. The stale sibling is never treated as available: it is listed as unknown, and
     // the provider gets no known remaining percent (so it is never ranked as known-healthy quota).
     const partial = view.availability === 'unknown';
-    if (partial && (!(view.windows ?? []).some(w => w.state === 'observed') || (snapshot && hasWindows(snapshot)))) continue;
+    const observed = (view.windows ?? []).filter(w => w.state === 'observed');
+    if (partial && !observed.length) continue;
+    // Second correction (2026-12-07): per-window freshness against a snapshot that holds both windows. Each observed window newer than the
+    // snapshot replaces the same snapshot window; the others keep the snapshot row. A stale sibling in the merged set means no known remaining
+    // percent (never known-healthy): the pressure of the fresh window rides on the windows themselves.
+    if (partial && snapshot && hasWindows(snapshot)) {
+      const sameWindow = (row, name) => (name === '5h' ? /5h|session/i : /week/i).test(row.kind ?? row.window ?? '');
+      const newer = observed.filter(w => w.observedAt > (snapshot.quotaWindows.find(row => sameWindow(row, w.window))?.observedAt ?? generatedAt));
+      if (!newer.length) continue;
+      const fresh = capacityWindows({ windows: newer }, now);
+      out[view.provider] = { ...snapshot, quotaSource: 'trusted-observation', quotaRemainingPercent: null,
+        quotaWindows: [...snapshot.quotaWindows.filter(row => !newer.some(w => sameWindow(row, w.window))), ...fresh]
+          .sort((a, b) => (/week/i.test(a.kind ?? '') ? 1 : 0) - (/week/i.test(b.kind ?? '') ? 1 : 0)),
+        unknownWindows: view.windows.filter(w => !['observed', 'exhausted'].includes(w.state)).map(w => ({ window: w.window, reason: w.reason ?? w.state })) };
+      continue;
+    }
     if (!partial && snapshot && hasWindows(snapshot) && !(view.observedAt > generatedAt)) continue;
     const quotaWindows = capacityWindows(view, now);
     const remaining = quotaWindows.map(w => w.remainingPercent).filter(Number.isFinite);

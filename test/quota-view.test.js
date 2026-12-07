@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendObservedWindows } from '../src/global/observability/usage-samples.js';
 import { accountLedgerPath, authorityKeyPath, issueGrant } from '../src/global/team/launch-authority.js';
+import { paceQuotaWindows, quotaPressure } from '../src/global/intelligence/quota-pacing.js';
 import { quotaViewFromRows, readQuotaView, readReservedQuota, taskEstimate, trustedCapacity } from '../src/global/team/quota-view.js';
 
 const MIN = 60000;
@@ -119,7 +120,23 @@ test('F2: trustedCapacity keeps a fresh 5h window\'s pressure when its weekly si
   assert.deepEqual(partial.quotaWindows.map(w => [w.kind, w.remainingPercent]), [['5h', 20]]);
   assert.equal(partial.quotaRemainingPercent, null, 'no known remaining percent: the provider is never ranked as known-healthy quota');
   assert.deepEqual(partial.unknownWindows.map(w => w.window), ['weekly']);
-  // A snapshot with usable windows is never replaced by a partial view.
+  // A snapshot newer than the partial view's observations stands as it was.
   const snapshot = { codex: { quotaRemainingPercent: 60, quotaWindows: [{ kind: '5h', remainingPercent: 60 }, { kind: 'weekly', remainingPercent: 60 }] } };
-  assert.deepEqual(trustedCapacity(snapshot, { codex: view }, { now: NOW, generatedAt: NOW - 5 * MIN }), snapshot);
+  assert.deepEqual(trustedCapacity(snapshot, { codex: view }, { now: NOW, generatedAt: NOW }), snapshot);
+});
+
+// Correction (2026-12-07, second recheck of F2): the earlier pin here kept the cached snapshot whenever it held both windows, even when the
+// partial view held a NEWER observed window, so a cached 60% hid a fresh 20% 5h window. Per-window freshness replaces that precedence.
+test('F2: a fresh observed window of a partial view replaces the same snapshot window; the stale sibling keeps the snapshot row and is never known-healthy', () => {
+  const view = quotaViewFromRows({ provider: 'codex', rows: [trusted('5h', 20), trusted('weekly', 88, { at: NOW - 40 * MIN })], now: NOW });
+  const paced = paceQuotaWindows({ windows: [{ name: '5h', remainingPercent: 60, resetsAt: FIVE_RESET / 1000, windowDurationMins: 300 },
+    { name: 'weekly', remainingPercent: 60, resetsAt: WEEK_RESET / 1000, windowDurationMins: 10080 }] }, NOW);
+  const snapshot = { codex: { quotaRemainingPercent: 60, quotaWindows: paced } };
+  const merged = trustedCapacity(snapshot, { codex: view }, { now: NOW, generatedAt: NOW - 5 * MIN }).codex;
+  assert.deepEqual(merged.quotaWindows.map(w => [w.kind, w.remainingPercent]), [['5h', 20], ['weekly', 60]]);
+  assert.equal(merged.quotaRemainingPercent, null, 'a stale sibling in the merged set: never known-healthy');
+  assert.deepEqual(merged.unknownWindows.map(w => w.window), ['weekly']);
+  assert.ok(quotaPressure(merged, { now: NOW }).pressure > quotaPressure(snapshot.codex, { now: NOW }).pressure, 'the fresh 20% 5h window produces pressure the cached 60% hid');
+  // Neither window fresher than the snapshot: the snapshot stands untouched.
+  assert.deepEqual(trustedCapacity(snapshot, { codex: view }, { now: NOW, generatedAt: NOW }), snapshot);
 });
