@@ -3270,3 +3270,190 @@ test('H6 the verdict reminder is added on the first prompt and when the count ch
   expect(reminders()).toEqual([1, 0, 1, 0])
 })
 
+
+// Direct writes of the main session: the core's orchestratorWrites policy is read again at every write, and only a direct answer for a
+// verified project root lets a validated edit tool through. These worlds mock the policy answer; at this base the real resolver always
+// answers delegate, because no profile can say direct.
+const delegatePolicy = { mode: 'delegate', reason: 'no explicit direct authorization', projectRoot: '/tmp/project', projectKey: 'k1' }
+const delegateAnswer = { status: 'none', rows: [], orchestratorWrites: delegatePolicy }
+const directAnswer = (root: unknown = '/tmp/project') => ({ status: 'none', rows: [], orchestratorWrites: { mode: 'direct', reason: 'explicit direct authorization', projectRoot: root, projectKey: 'k1' } })
+const routesReads = (w: { processes: Array<Record<string, unknown>> }) => w.processes.filter(p => (p.argv as string[])[2] === 'routes').length
+const editInput = (tool: string, file = '/tmp/project/src/a.js') => ({ tool, file_path: file, old_string: 'a', new_string: 'b', content: 'b', edits: [], notebook_path: file, new_source: 'b', cell_type: 'code' }) as never
+const editTools = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] as const
+const writeInputs = editTools.map(tool => [tool, editInput(tool)] as const)
+
+for (const [label, input] of writeInputs) test(`D1 direct: a main ${label} passes after exactly one routes read at that call`, async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) })
+  await $.session.start({ cwd: '/tmp/project' })
+  expect((await $.tool.call(input)).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  expect(routesReads(w)).toBe(1)
+  expect(w.processes.find(p => (p.argv as string[])[2] === 'routes')).toMatchObject({ argv: ['kairo', 'team', 'routes', '--json', '--cwd', '/tmp/project'], init: { timeoutMs: 2000 } })
+})
+
+test('D2 the policy is read again at every write: nothing is cached and an earlier direct answer is never reused', async ($, on) => {
+  let answer: unknown = directAnswer()
+  const w = hookWorld(on, { routes: () => ok(answer) })
+  await $.session.start({ cwd: '/tmp/project' })
+  expect((await $.tool.call(editInput('Write'))).deny).toBeUndefined()
+  expect((await $.tool.call(editInput('Edit'))).deny).toBeUndefined()
+  expect(routesReads(w)).toBe(2)
+  answer = delegateAnswer
+  expect((await $.tool.call(editInput('Write'))).deny).toBe(writeDeny)
+  answer = directAnswer()
+  expect((await $.tool.call(editInput('Write'))).deny).toBeUndefined()
+  expect(routesReads(w)).toBe(4)
+  expect(w.calls).toHaveLength(3)
+})
+
+for (const [label, input] of writeInputs) test(`D3 delegate: a main ${label} is denied with the existing text after one routes read`, async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(delegateAnswer) })
+  await $.session.start({ cwd: '/tmp/project' })
+  expect((await $.tool.call(input)).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+  expect(routesReads(w)).toBe(1)
+})
+
+const errorAnswer = { ok: false, action: 'routes', code: 'routes_failed', error: 'x', orchestratorWrites: directAnswer().orchestratorWrites }
+for (const [name, handler] of [
+  ['D4 exit code 1 with an error answer that still carries a direct field', () => ok(errorAnswer, 1)],
+  ['D4 exit code 0 with ok false and a direct field', () => ok(errorAnswer, 0)],
+  ['D4 exit code 0 with ok true and a direct field', () => ok({ ...errorAnswer, ok: true }, 0)],
+  ['D4 exit code 1 with a success-shaped direct answer', () => ok(directAnswer(), 1)],
+  ['D4 timeout with a direct answer', () => ({ exitCode: null, stdout: JSON.stringify(directAnswer()), stderr: '', timedOut: true })],
+  ['D4 timeout with exit code 0', () => ({ exitCode: 0, stdout: JSON.stringify(directAnswer()), stderr: '', timedOut: true })],
+  ['D4 stdout that is not JSON', () => ok('{')],
+  ['D4 empty stdout', () => ok('')],
+  ['D4 a command that throws', () => { throw new Error('gone') }],
+  ['D4 stdout that is a JSON array', () => ok([directAnswer()])],
+  ['D4 stdout that is null', () => ok('null')],
+  ['D4 stdout that is a string', () => ok('"direct"')],
+  ['D4 an answer without orchestratorWrites', () => ok({ status: 'none', rows: [] })],
+  ['D4 orchestratorWrites that is not an object', () => ok({ status: 'none', rows: [], orchestratorWrites: 'direct' })],
+  ['D4 orchestratorWrites that is an array', () => ok({ status: 'none', rows: [], orchestratorWrites: [directAnswer().orchestratorWrites] })],
+  ['D4 an unknown mode', () => ok({ status: 'none', rows: [], orchestratorWrites: { ...directAnswer().orchestratorWrites, mode: 'allow' } })],
+  ['D4 a missing projectRoot', () => ok({ status: 'none', rows: [], orchestratorWrites: { mode: 'direct', reason: 'x', projectKey: 'k1' } })],
+  ['D4 a null projectRoot', () => ok(directAnswer(null))],
+  ['D4 a relative projectRoot', () => ok(directAnswer('project'))],
+  ['D4 a dot projectRoot', () => ok(directAnswer('.'))],
+  ['D4 a numeric projectRoot', () => ok(directAnswer(7))],
+  ['D4 an empty projectKey', () => ok({ status: 'none', rows: [], orchestratorWrites: { ...directAnswer().orchestratorWrites, projectKey: '' } })],
+  ['D4 a missing projectKey', () => ok({ status: 'none', rows: [], orchestratorWrites: { mode: 'direct', reason: 'x', projectRoot: '/tmp/project' } })],
+  ['D4 mode direct with a null root and key', () => ok({ status: 'none', rows: [], orchestratorWrites: { mode: 'direct', reason: 'x', projectRoot: null, projectKey: null } })],
+] as const) test(`${name}: every main edit tool is denied with the existing text`, async ($, on) => {
+  const w = hookWorld(on, { routes: handler })
+  await $.session.start({ cwd: '/tmp/project' })
+  for (const [, input] of writeInputs) expect((await $.tool.call(input)).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+})
+
+test('D5 without a session cwd there is no policy read and every main edit is denied', async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) })
+  for (const [, input] of writeInputs) expect((await $.tool.call(input)).deny).toBe(writeDeny)
+  expect(routesReads(w)).toBe(0)
+  expect(w.calls).toHaveLength(0)
+})
+
+for (const [name, file, allowed] of [
+  ['a target inside the root', '/tmp/project/src/deep/a.js', true],
+  ['the root itself', '/tmp/project', true],
+  ['a relative target resolved against the session cwd', 'src/a.js', true],
+  ['a target that collapses back inside the root', '/tmp/project/src/../lib/a.js', true],
+  ['a target outside the root', '/tmp/other/a.js', false],
+  ['a sibling that only shares the name prefix', '/tmp/project-evil/a.js', false],
+  ['an absolute target that escapes through dot-dot segments', '/tmp/project/../other/a.js', false],
+  ['a relative target that escapes through dot-dot segments', '../other/a.js', false],
+  ['a relative target that escapes deeply', 'src/../../../etc/passwd', false],
+  ['an empty target', '', false],
+] as const) for (const tool of editTools) test(`D6 direct: ${tool} with ${name} is ${allowed ? 'allowed' : 'denied'}`, async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) })
+  await $.session.start({ cwd: '/tmp/project' })
+  expect((await $.tool.call(editInput(tool, file))).deny).toBe(allowed ? undefined : writeDeny)
+  expect(w.calls).toHaveLength(allowed ? 1 : 0)
+})
+
+test('D6 direct: a missing target path is denied for every edit tool', async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) })
+  await $.session.start({ cwd: '/tmp/project' })
+  for (const tool of editTools) expect((await $.tool.call({ tool, old_string: 'a', new_string: 'b', content: 'b', edits: [], new_source: 'b', cell_type: 'code' } as never)).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+})
+
+test('D6 an answer for another project root denies the session cwd and its edits', async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer('/tmp/other-project')) })
+  await $.session.start({ cwd: '/tmp/project' })
+  expect((await $.tool.call(editInput('Write', '/tmp/other-project/a.js'))).deny).toBe(writeDeny)
+  expect((await $.tool.call(editInput('Write', '/tmp/project/src/a.js'))).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(0)
+})
+
+test('D6 a session cwd in a linked checkout is judged against the root the policy reports, not against the key', async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer('/tmp/project-wt')) })
+  await $.session.start({ cwd: '/tmp/project-wt/pkg' })
+  expect((await $.tool.call(editInput('Write', '/tmp/project-wt/pkg/a.js'))).deny).toBeUndefined()
+  expect((await $.tool.call(editInput('Write', '/tmp/project/a.js'))).deny).toBe(writeDeny)
+  expect(w.calls).toHaveLength(1)
+})
+
+test('D6 macOS /private spelling of tmp, var and etc counts as the same root', async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer('/private/tmp/project')) })
+  await $.session.start({ cwd: '/tmp/project' })
+  expect((await $.tool.call(editInput('Write', '/tmp/project/a.js'))).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+})
+
+test('D7 the write scope is the main session cwd: a subagent session start does not replace it', async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) })
+  await $.session.start({ cwd: '/tmp/project' })
+  await $.session.start({ cwd: '/tmp/other', agentId: 'sub-1' } as never)
+  expect((await $.tool.call(editInput('Write', '/tmp/project/src/a.js'))).deny).toBeUndefined()
+  expect((await $.tool.call(editInput('Write', '/tmp/other/a.js'))).deny).toBe(writeDeny)
+  expect(w.processes.filter(p => (p.argv as string[])[2] === 'routes').map(p => (p.argv as string[]).slice(-1)[0])).toEqual(['/tmp/project', '/tmp/project'])
+})
+
+// The decision registry never opens to the main session, in either mode, and no policy is read for it.
+const registryFile = '/tmp/project/docs/decisions/registry.json'
+for (const [mode, answer] of [['direct', directAnswer()], ['delegate', delegateAnswer]] as const) {
+  test(`D8 ${mode}: a main edit of docs/decisions/registry.json is denied on every structured edit path with no policy read`, async ($, on) => {
+    const w = hookWorld(on, { routes: () => ok(answer) })
+    await $.session.start({ cwd: '/tmp/project' })
+    for (const tool of editTools) expect((await $.tool.call(editInput(tool, registryFile))).deny).toBe(writeDeny)
+    for (const file of ['docs/decisions/registry.json', '/tmp/project/./docs/../docs/decisions/REGISTRY.JSON']) {
+      expect((await $.tool.call({ tool: 'NotebookEdit', notebook_path: file, new_source: 'b', cell_type: 'code' } as never)).deny).toBe(writeDeny)
+    }
+    expect(routesReads(w)).toBe(0)
+    expect(w.calls).toHaveLength(0)
+  })
+}
+
+// A shell write never reads the policy and never passes for the main session, in any mode.
+for (const [mode, answer] of [['direct', directAnswer()], ['delegate', delegateAnswer]] as const) for (const command of ['echo x > out.txt', 'cp src dst', "sed -i 's/a/b/' file", 'touch file', 'rm -rf build', 'echo x | tee file']) {
+  test(`D9 ${mode}: the main Bash write "${command}" is denied and starts no routes process`, async ($, on) => {
+    const w = hookWorld(on, { routes: () => ok(answer) })
+    await $.session.start({ cwd: '/tmp/project' })
+    expect((await $.tool.call({ tool: 'Bash', command } as never)).deny).toBe(writeDeny)
+    expect(w.processes).toHaveLength(0)
+    expect(w.calls).toHaveLength(0)
+  })
+}
+
+test('D9 a main Bash command that is not a write still passes and reads no policy in direct mode', async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(directAnswer()) })
+  await $.session.start({ cwd: '/tmp/project' })
+  const commands = ['git status', 'ls', 'npm test', 'echo x > /dev/null 2>&1']
+  for (const command of commands) expect((await $.tool.call({ tool: 'Bash', command } as never)).deny).toBeUndefined()
+  expect(w.calls).toHaveLength(commands.length)
+  expect(routesReads(w)).toBe(0)
+})
+
+// Previous behavior of subagent writes: unchanged and no policy read.
+test('D10 a subagent write keeps its behavior in every mode: it passes, the registry stays denied, and no routes process starts', async ($, on) => {
+  const w = hookWorld(on, { routes: () => ok(delegateAnswer) })
+  await $.session.start({ cwd: '/tmp/project' })
+  const registryText = 'Register decisions through kairo decisions add; do not write docs/decisions/registry.json directly.'
+  for (const tool of editTools) expect((await $.tool.call({ ...(editInput(tool, '/tmp/elsewhere/a.js') as object), agentId: 'sub' } as never)).deny).toBeUndefined()
+  for (const tool of ['Edit', 'Write', 'MultiEdit']) expect((await $.tool.call({ ...(editInput(tool, registryFile) as object), agentId: 'sub' } as never)).deny).toBe(registryText)
+  expect((await $.tool.call({ ...(editInput('NotebookEdit', registryFile) as object), agentId: 'sub' } as never)).deny).toBeUndefined()
+  expect(routesReads(w)).toBe(0)
+  expect(w.calls).toHaveLength(editTools.length + 1)
+})

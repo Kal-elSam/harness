@@ -642,6 +642,40 @@ function isRegistryPath(path: string | undefined, cwd?: string): boolean {
   return normalized === REGISTRY_FILE || normalized.endsWith(`/${REGISTRY_FILE}`)
 }
 
+// macOS spells the same directory with and without its /private prefix; only these three aliases are folded.
+const aliasRoot = (path: string) => path.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, '')
+/** True when `path` (resolved against `base`) is `root` or inside it, by lexical comparison; a symlink inside the project is not followed. */
+function insideRoot(path: string, root: string, base?: string): boolean {
+  if (!root.startsWith('/')) return false
+  const target = aliasRoot(collapsePath(path, base)), top = aliasRoot(collapsePath(root))
+  return target === top || target.startsWith(top === '/' ? '/' : `${top}/`)
+}
+/**
+ * Whether the main session may write at THIS call, through one of the four structured edit tools. One bounded
+ * `kairo team routes --json --cwd <session cwd>` read per write, answered by the core's policy (orchestratorWrites). Nothing is cached
+ * and no earlier answer is ever reused. The write passes only when ALL hold: the process did not time out and exited with 0; its stdout
+ * is a JSON object that is not an error answer (a success answer has no `ok` field; the error path prints `ok: false` and exits 1, and
+ * carries orchestratorWrites only as a diagnostic that never authorizes); orchestratorWrites says direct with a non-empty projectKey
+ * (the canonical project identity, shared by linked worktrees) and an absolute projectRoot (the physical checkout where writes are
+ * authorized); the session cwd is inside projectRoot; and the edit target is inside projectRoot. Paths are compared against projectRoot,
+ * never against the key. Anything else denies.
+ */
+async function directWritesAllowed($: EngineInterface, cwd: string | undefined, target: { path: string | undefined }): Promise<boolean> {
+  if (!cwd) return false
+  try {
+    const ran = await bounded(() => $.process.run(['kairo', 'team', 'routes', '--json', '--cwd', cwd], { timeoutMs: 2000 }))
+    if (ran.timedOut || ran.exitCode !== 0) return false
+    const answer = JSON.parse(ran.stdout)
+    if (answer === null || typeof answer !== 'object' || Array.isArray(answer) || 'ok' in answer) return false
+    const policy = answer.orchestratorWrites
+    if (policy === null || typeof policy !== 'object' || Array.isArray(policy) || policy.mode !== 'direct') return false
+    if (typeof policy.projectKey !== 'string' || !policy.projectKey) return false
+    if (typeof policy.projectRoot !== 'string' || !policy.projectRoot.startsWith('/')) return false
+    if (!insideRoot(cwd, policy.projectRoot)) return false
+    return typeof target.path === 'string' && target.path !== '' && insideRoot(target.path, policy.projectRoot, cwd)
+  } catch { return false }
+}
+
 /** Supplemental launch acknowledgement; the core owns matching, provenance and remedy text. */
 async function decisionDenial($: EngineInterface, prompt: string | undefined, cwd?: string): Promise<string | undefined> {
   const lines = (prompt ?? '').split(/\r?\n/)
@@ -918,6 +952,11 @@ export const register: Register = (on, options = {}) => {
       }
       return next(e)
     }
+    // The registry is denied to the main session in both modes on every structured edit path (NotebookEdit carries notebook_path),
+    // before any policy read. The write scope is the main session's own cwd, never one a subagent event set.
+    const file = tool === 'NotebookEdit' ? (e as { notebook_path?: string }).notebook_path : (e as { file_path?: string }).file_path
+    if (isRegistryPath(file, mainCwd)) return { deny: orchestratorWriteDeny }
+    if (await directWritesAllowed($, mainCwd, { path: file })) return next(e)
     return { deny: orchestratorWriteDeny }
   })
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
@@ -929,6 +968,8 @@ export const register: Register = (on, options = {}) => {
     return next(e)
   })
   let cwd: string | undefined
+  // The cwd of the MAIN session only (a session.start without an agentId): the one scope the write guard authorizes against.
+  let mainCwd: string | undefined
   let warned = false
   // Agent names whose "no route, launching unchanged" notice this session already showed: one notice per distinct agent name.
   const unroutedNoticed = new Set<string>()
@@ -942,7 +983,7 @@ export const register: Register = (on, options = {}) => {
   let loadedVersion: Promise<string | undefined> | undefined
 
   on('session.start', async ($, e, next) => {
-    if ((e as { agentId?: string }).agentId === undefined) hydrationPending = true
+    if ((e as { agentId?: string }).agentId === undefined) { hydrationPending = true; mainCwd = e.cwd }
     cwd = e.cwd
     firstPrompt = true
     lastReminderCount = undefined
