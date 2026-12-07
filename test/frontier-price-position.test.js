@@ -32,8 +32,14 @@ test('T9 equivalent spellings and dated ids retain undated price resolution', ()
   }
 });
 
-test('T9 a: high-index middle price remains compatible with Builder', () => {
+// Revised 2026-12-07 (owner decision, test/frontier-labor-policy.test.js): price no longer defines frontier for the routine roles. A middle
+// price alone still keeps a model compatible with Builder, but a middle-price model the capability cohort classes as frontier (here the
+// shipped gpt-6.1-sol row, index at the cutoff) is excluded: frontier_labor reads the cohort as well as the price level.
+test('T9 a: high-index middle price remains compatible with Builder unless the capability cohort classes it as frontier', () => {
   assert.deepEqual(compatible(catalog[1], 'Builder'), { compatible: true, reason: null });
+  const sol = { adapterId: 'codex', modelId: 'gpt-6.1-sol', intelligenceIndex: 55, priceInputPerMTok: 2, priceOutputPerMTok: 10 };
+  assert.equal(frontierEvidence(sol, [sol]).status, 'non_frontier');
+  assert.deepEqual(compatible(sol, 'Builder', [sol]), { compatible: false, reason: 'frontier_labor' });
 });
 test('T9 b: low-index top price is frontier for labor, cell lead and authority', () => {
   assert.deepEqual(compatible(catalog[2], 'Builder'), { compatible: false, reason: 'frontier_labor' });

@@ -1,4 +1,7 @@
 // Generation-competitiveness policy (approved: soft partition, no automatic exclusion).
+// Frontier labor policy (2026-12-07): these fixtures seat the successor and predecessor in routine labor roles (Builder, Explorer, ...), where the
+// frontier cohort models (claude-opus-5-5, gpt-6.1-sol) are no longer eligible. The fixtures use the non-cohort stand-ins claude-opus-5-6 (successor) and
+// gpt-6.0-sol (predecessor); lineage, dominance and cap behavior are unchanged.
 //
 // An older generation of a model lineage is never excluded and a newer one is never promoted. For every (role, model) the team result
 // carries an additive `generation` object, on each `selection.evaluated` row and on the `selection.generationDiagnostics` rows of the
@@ -95,7 +98,7 @@ const storeFor = (models, roles, adapterId = "claude") => {
 };
 
 const P = "claude-opus-4-6";
-const S = "claude-opus-5-5";
+const S = "claude-opus-5-6";
 const PROBE_ROLES = ["Builder", "Explorer", "Debugger (fix)"];
 
 test("T0 the generation-competitiveness module exists and exports its pure functions", async () => {
@@ -115,7 +118,7 @@ for (const mode of MODES) {
     const team = build(mode, inventory, ["Builder", "Deliverer"], { ownedEvidenceStore: store });
     const dominated = generationOf(team, P, "Builder");
     assert.equal(dominated.status, "dominated_by_verified_successor");
-    assert.deepEqual(dominated.successor, { adapterId: "claude", modelId: S, generation: 5.5 });
+    assert.deepEqual(dominated.successor, { adapterId: "claude", modelId: S, generation: 5.6 });
     assert.equal(dominated.evidence.aptitude.state, "QUALIFIED");
     assert.equal(holders(team, S).filter(entry => entry.role === "Builder").length, 1, "the successor takes the seat");
     assert.equal(holders(team, P).length, 0, "the dominated predecessor holds nothing while a non-dominated candidate exists");
@@ -150,7 +153,7 @@ for (const mode of MODES) {
     for (const role of ["Builder", "Deliverer"]) {
       const generation = generationOf(team, P, role);
       assert.equal(generation.status, "upgrade_pending_qualification");
-      assert.deepEqual(reasonOf(generation, "access_unverified", S).successor, { adapterId: "claude", modelId: S, generation: 5.5 });
+      assert.deepEqual(reasonOf(generation, "access_unverified", S).successor, { adapterId: "claude", modelId: S, generation: 5.6 });
       assert.equal(reasonOf(generation, "access_unverified", S).evidence.candidate, false);
     }
     const diagnostic = diagnosticRows(team, S, "Builder")[0];
@@ -311,7 +314,7 @@ for (const mode of MODES) {
   test(`T8 ${mode}: opus-like lineage never dominates a measured predecessor, lists the missing access and coding evidence, and keeps the baseline seats`, () => {
     const opus46 = row("claude", "claude-opus-4-6", 70, [5, 25]);
     const opus47 = row("claude", "claude-opus-4-7", 75, [4.5, 22], { codingIndex: null });
-    const opus55 = row("claude", "claude-opus-5-5", 82, [4, 20], { entitlement: "unverified" });
+    const opus55 = row("claude", "claude-opus-5-6", 82, [4, 20], { entitlement: "unverified" });
     const names = ["Builder", "Explorer"];
     const team = build(mode, [opus46, opus47, opus55], names);
     const baseline = build(mode, [{ ...opus46, lineageKey: null, generation: null }, { ...opus47, lineageKey: null, generation: null },
@@ -319,7 +322,7 @@ for (const mode of MODES) {
     assert.deepEqual(seats(team), seats(baseline), "pending successors never change the seats");
     const generation = generationOf(team, "claude-opus-4-6", "Builder");
     assert.equal(generation.status, "upgrade_pending_qualification");
-    assert.equal(reasonOf(generation, "access_unverified", "claude-opus-5-5").successor.modelId, "claude-opus-5-5", "the access probe is for 5.5");
+    assert.equal(reasonOf(generation, "access_unverified", "claude-opus-5-6").successor.modelId, "claude-opus-5-6", "the access probe is for 5.5");
     assert.equal(reasonOf(generation, "evidence_incomplete", "claude-opus-4-7").evidence.capability, "coding", "the missing signal of 4.7 is named");
     assert.equal(reasonOf(generation, "aptitude_unqualified", "claude-opus-4-7").evidence.detail, "pending", "no QUALIFIED aptitude is invented for 4.7");
     assert.ok(codesOf(generation).indexOf("access_unverified") >= 0 && codesOf(generation).every(code => code !== "owner_consent"));
@@ -389,8 +392,8 @@ for (const mode of MODES) {
 
 // T10: the same policy for every adapter, with and without a lineage.
 const FAMILIES = [
-  { name: "claude", adapter: "claude", entitlement: "allowed", p: "claude-opus-4-6", s: "claude-opus-5-5", lineage: undefined },
-  { name: "codex", adapter: "codex", entitlement: "not_applicable", p: "gpt-6.1-sol", s: "gpt-6.2-sol", lineage: undefined },
+  { name: "claude", adapter: "claude", entitlement: "allowed", p: "claude-opus-4-6", s: "claude-opus-5-6", lineage: undefined },
+  { name: "codex", adapter: "codex", entitlement: "not_applicable", p: "gpt-6.0-sol", s: "gpt-6.2-sol", lineage: undefined },
   { name: "acme", adapter: "acme", entitlement: "allowed", p: "acme-forge-one", s: "acme-forge-two", lineage: { one: { lineageKey: "acme-forge", generation: 1 }, two: { lineageKey: "acme-forge", generation: 2 } } }
 ];
 // Equal list prices: the dominance rule is S <= P, so a cheaper successor is not needed to show the policy; a strictly pricier predecessor
@@ -474,10 +477,10 @@ for (const mode of MODES) {
 // T12: the hard cap of two and Reviewer independence are unaffected by the policy.
 for (const mode of MODES) {
   test(`T12 ${mode}: cap and Reviewer independence hold while a dominated predecessor still takes the one seat nothing else can`, () => {
-    const inventory = [row("codex", "gpt-6.1-sol", 95, [8, 40], { entitlement: "not_applicable" }), row("claude", P, 70, [5, 25]), row("claude", S, 80, [4, 20])];
+    const inventory = [row("codex", "gpt-6.0-sol", 95, [8, 40], { entitlement: "not_applicable" }), row("claude", P, 70, [5, 25]), row("claude", S, 80, [4, 20])];
     const names = ["Builder", "Explorer", "Debugger (fix)", "Reviewer", "Test Runner"];
     const store = storeFor([P, S], names);
-    for (const role of names) qualify(store, "codex", "gpt-6.1-sol", role);
+    for (const role of names) qualify(store, "codex", "gpt-6.0-sol", role);
     const team = build(mode, inventory, names, { ownedEvidenceStore: store });
     const builder = seatOf(team.find(entry => entry.role === "Builder"));
     const reviewer = seatOf(team.find(entry => entry.role === "Reviewer"));
@@ -594,13 +597,13 @@ test("T16 a legacy compact id is never a successor, even if an older inventory a
 
 const OPUS46 = "claude-opus-4-6";
 const OPUS47 = "claude-opus-4-7";
-const OPUS55 = "claude-opus-5-5";
+const OPUS55 = "claude-opus-5-6";
 
 for (const mode of MODES) {
   test(`B2 ${mode}: scores measured at different effort variants are variant_unmatched: no dominance and no advantage across them`, () => {
     const at = (modelId, slug, index) => row("claude", modelId, index, [4, 20], { slug });
     // Predecessor High 70, successor Max 80, QUALIFIED, verified, equal price: the older claim "dominated" compared incompatible variants.
-    const inventory = [at(OPUS46, "claude-opus-4-6-high", 70), at(OPUS55, "claude-opus-5-5-max", 80)];
+    const inventory = [at(OPUS46, "claude-opus-4-6-high", 70), at(OPUS55, "claude-opus-5-6-max", 80)];
     const team = build(mode, inventory, ["Explorer"], { required: ["coding"], ownedEvidenceStore: storeFor([OPUS46, OPUS55], ["Explorer"]) });
     const generation = generationOf(team, OPUS46, "Explorer");
     assert.notEqual(generation.status, "dominated_by_verified_successor");
@@ -610,12 +613,12 @@ for (const mode of MODES) {
     assert.equal(unmatched.evidence.capability, "coding");
     assert.deepEqual([unmatched.evidence.predecessorVariants, unmatched.evidence.successorVariants], [["high"], ["max"]]);
     // Reversed scores, no qualification: a lower successor score across variants is not an advantage of the predecessor either.
-    const reversed = build(mode, [at(OPUS46, "claude-opus-4-6-high", 80), at(OPUS55, "claude-opus-5-5-max", 70)], ["Explorer"], { required: ["coding"] });
+    const reversed = build(mode, [at(OPUS46, "claude-opus-4-6-high", 80), at(OPUS55, "claude-opus-5-6-max", 70)], ["Explorer"], { required: ["coding"] });
     const pending = generationOf(reversed, OPUS46, "Explorer");
     assert.notEqual(pending.status, "justified_legacy", "an advantage across incompatible variants is not an advantage");
     assert.ok(codesOf(pending).includes("variant_unmatched"));
     // The same pair at the same variant is comparable again.
-    const same = build(mode, [at(OPUS46, "claude-opus-4-6-high", 70), at(OPUS55, "claude-opus-5-5-high", 80)], ["Explorer"], { required: ["coding"], ownedEvidenceStore: storeFor([OPUS46, OPUS55], ["Explorer"]) });
+    const same = build(mode, [at(OPUS46, "claude-opus-4-6-high", 70), at(OPUS55, "claude-opus-5-6-high", 80)], ["Explorer"], { required: ["coding"], ownedEvidenceStore: storeFor([OPUS46, OPUS55], ["Explorer"]) });
     assert.equal(generationOf(same, OPUS46, "Explorer").status, "dominated_by_verified_successor");
   });
 

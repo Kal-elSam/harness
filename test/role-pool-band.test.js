@@ -203,7 +203,8 @@ for (const role of buildRoles) {
     assert.match(result.why, /Frontier AA capability models cannot perform labor roles/);
   });
   test(`B4 ${role} exposes frontier exclusions to launch adapters`, () => {
-    // S9: the known higher-priced generation makes this catalog's former index-frontier resource non-frontier.
+    // S9: the known higher-priced generation makes this catalog's former index-frontier resource non-frontier on price. Frontier labor policy
+    // (2026-12-07): the capability cohort still classes claude-opus-5-5 (index 60) as frontier, so it is excluded from labor roles as well.
     const models = CATALOG.map(model => ({ ...model, ...EVIDENCE.qualified, accessMode: 'automatic',
       intelligenceIndex: [astra.modelId, opus.modelId].includes(model.modelId) ? 60 : 50 }));
     const result = resolveProjectRoute({ role, models,
@@ -211,7 +212,8 @@ for (const role of buildRoles) {
       eligibility: { claude: { ok: true }, codex: { ok: true } } });
     assert.equal(result.decision, 'ROUTED');
     assert.deepEqual(result.priceBandExclusions, [
-      { provider: 'codex', modelId: astra.modelId }
+      { provider: 'codex', modelId: astra.modelId },
+      { provider: 'claude', modelId: opus.modelId }
     ]);
   });
 }

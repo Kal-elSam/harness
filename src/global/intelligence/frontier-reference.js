@@ -65,10 +65,20 @@ export const FRONTIER_CUTOFF = values[Math.ceil(values.length * FRONTIER_REFEREN
 
 /** Frozen index fallback for providers/resources without any catalog price. */
 export function indexFrontierEvidence(model) {
-  const value = model?.intelligenceIndex;
+  // The row's own index judges the model. For a model the frozen reference lists, the cohort's unrounded score caps it: live snapshot
+  // indexes are rounded to integers, which would move a model that sits just under the cutoff over it.
+  const listed = cohortRowOf(model);
+  const own = model?.intelligenceIndex;
+  const value = listed && Number.isFinite(own) ? Math.min(own, listed.intelligenceIndex) : own;
   const verified = model?.evidenceStatus !== "unscored" && Number.isFinite(value) && value >= 0;
   return { version: FRONTIER_REFERENCE.version, cutoff: FRONTIER_CUTOFF,
     status: verified ? (value >= FRONTIER_CUTOFF ? "frontier" : "non_frontier") : "capability_unverified" };
+}
+
+/** The frozen cohort's own row for a model (by normalized id, dated suffix ignored), or null when the cohort does not list it. */
+export function cohortRowOf(model) {
+  const identity = priceIdentity(String(model?.modelId ?? "").replace(/-\d{8}$/, ""));
+  return FRONTIER_REFERENCE.pool.find(row => priceIdentity(row.slug) === identity) ?? null;
 }
 
 

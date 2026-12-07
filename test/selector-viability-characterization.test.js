@@ -10,6 +10,8 @@ const now = Date.parse(fixture.now);
 const defaultRoles = ['Builder', 'Technical Lead', 'Security Reviewer', 'Test Repro Runner', 'Quality Lead', 'Explorer', 'Reviewer', 'Documenter', 'Deliverer'];
 const splitRoles = ['Backend Builder', 'Frontend Builder', ...defaultRoles.slice(1)];
 const balanceRoles = ['Explorer', 'Test Runner', 'Builder', 'Reviewer', 'Debugger (fix)', 'Architect'];
+// Frontier labor policy (2026-12-07): claude-opus-5-5 is a frontier model and no longer takes a routine Builder seat (c4, C2 zero, the E1 Builder
+// pool); the Test Repro Runner and Explorer seats that shared it move accordingly (T1). Every other expectation is unchanged.
 // Re-recorded on base 0b88c312f (the inputs are unchanged); test/fixtures/selector-viability/README.md lists every changed
 // expectation with its old and new outcome and the commit that explains it. Replayed for stage 02 Unit 3 (2026-11-30): no difference
 // (no frozen model is superseded; see the README section of that date).
@@ -25,14 +27,14 @@ const common = [
 // E1 therefore keep the base expectations, and the quota exhaustion rules (C2 zero, C3, C4 and the window tests) are the part recovered.
 const c1 = ['Builder|claude|claude-sonnet-5-5', 'Technical Lead|claude|claude-opus-5-5', 'Security Reviewer|codex|gpt-6-astra', 'Test Repro Runner|claude|claude-haiku-5-5', 'Quality Lead|codex|gpt-6-luna', 'Explorer|claude|claude-haiku-5-5', 'Reviewer|codex|gpt-6-astra', 'Documenter|claude|claude-haiku-4-5-20251001', 'Deliverer|claude|claude-haiku-4-5-20251001'];
 const c2 = ['Backend Builder|codex|gpt-6.1-terra', 'Frontend Builder|codex|gpt-6.1-terra', ...common];
-const c4 = ['Builder|claude|claude-opus-5-5', 'Technical Lead|claude|claude-opus-5-5', 'Security Reviewer|BLOCKED|reviewer_independence', 'Test Repro Runner|claude|claude-haiku-5-5', 'Quality Lead|BLOCKED|reviewer_independence', 'Explorer|claude|claude-haiku-5-5', 'Reviewer|BLOCKED|reviewer_independence', 'Documenter|claude|claude-haiku-4-5-20251001', 'Deliverer|claude|claude-haiku-4-5-20251001'];
+const c4 = ['Builder|claude|claude-sonnet-5-5', 'Technical Lead|claude|claude-opus-5-5', 'Security Reviewer|BLOCKED|reviewer_independence', 'Test Repro Runner|claude|claude-haiku-5-5', 'Quality Lead|BLOCKED|reviewer_independence', 'Explorer|claude|claude-haiku-5-5', 'Reviewer|BLOCKED|reviewer_independence', 'Documenter|claude|claude-haiku-4-5-20251001', 'Deliverer|claude|claude-haiku-4-5-20251001'];
 const c5 = ['Builder|codex|gpt-6.1-terra', ...common];
 // The public rebuild reads the Explorer aptitude evidence and telemetry of the fixture, so its Explorer seat differs from the pure selection.
 const rebuiltHealthy = [...c5];
 rebuiltHealthy[5] = 'Explorer|codex|gpt-6-luna';
 const cases = [
   ['C1', defaultRoles, 'codexWeekly9', c1],
-  ['C2 zero', splitRoles, 'codexWeekly0', ['Backend Builder|claude|claude-opus-5-5', 'Frontend Builder|claude|claude-sonnet-5-5', ...c4.slice(1)]],
+  ['C2 zero', splitRoles, 'codexWeekly0', ['Backend Builder|claude|claude-sonnet-5-5', 'Frontend Builder|claude|claude-sonnet-5-5', ...c4.slice(1)]],
   ['C2 nine', splitRoles, 'codexWeekly9', c2],
   ['C4', defaultRoles, 'codexWeekly0', c4],
   ['C5', defaultRoles, 'codexHealthy', c5]
@@ -138,7 +140,7 @@ for (const mode of ['quality', 'efficient']) {
     test(`frozen viability contract: E1 ${capacity} ${mode}`, t => {
       t.mock.method(Date, 'now', () => now);
       const actual = sensitivitySelect(mode, capacity, fixture.sensitivity.ownedEvidenceBuilderLuna);
-      assert.deepEqual(actual.pool.map(({ adapterId, modelId }) => [adapterId, modelId]), [['claude', 'claude-opus-5-5'], ['claude', 'claude-sonnet-5-5'], ['codex', 'gpt-6.1-terra']]);
+      assert.deepEqual(actual.pool.map(({ adapterId, modelId }) => [adapterId, modelId]), [['claude', 'claude-sonnet-5-5'], ['codex', 'gpt-6.1-terra']]);
       assert.deepEqual(ordered(actual.team), capacity === 'codexWeekly9' ? c1 : c5);
     });
   }
@@ -147,7 +149,7 @@ for (const mode of ['quality', 'efficient']) {
       t.mock.method(Date, 'now', () => now);
       const actual = sensitivitySelect(mode, 'codexHealthy', [], records);
       const expectedT1 = [...c1];
-      expectedT1[5] = 'Explorer|codex|gpt-6-luna';
+      expectedT1[3] = 'Test Repro Runner|codex|gpt-6-luna';
       const expectedT2 = c5;
       assert.deepEqual(ordered(actual.team), name === 'T1' ? expectedT1 : expectedT2);
       if (name === 'T1') {

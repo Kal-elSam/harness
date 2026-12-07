@@ -1,4 +1,4 @@
-import { frontierEvidence, indexFrontierEvidence } from "./frontier-reference.js";
+import { cohortRowOf, frontierEvidence, indexFrontierEvidence } from "./frontier-reference.js";
 // Canonical team catalog metadata and project activation rules.
 // Portfolio-wide concentration limits remain selection policy, not role metadata.
 function deepFreeze(value) {
@@ -539,8 +539,13 @@ export function modelRoleCompatibility(model, role, catalog, registry = currentR
   const evidence = Array.isArray(catalog)
     ? catalog.find(row => row.adapterId === model.adapterId && row.modelId === model.modelId && Number.isFinite(row.intelligenceIndex)) ?? model
     : model;
-  const frontier = frontierEvidence({ ...model, intelligenceIndex: evidence.intelligenceIndex, evidenceStatus: evidence.evidenceStatus }, catalog).status === "frontier";
+  const scored = { ...model, intelligenceIndex: evidence.intelligenceIndex, evidenceStatus: evidence.evidenceStatus };
+  const frontier = frontierEvidence(scored, catalog).status === "frontier";
   if (entry.class === "authority") return { compatible: frontier, reason: frontier ? null : "authority_requires_frontier" };
+  // Owner decision (2026-12-07, revises S9/T9a): the routine (labor) roles exclude every model the existing capability cohort classes as
+  // frontier (the frozen FRONTIER_REFERENCE cohort, read by indexFrontierEvidence), as well as the top catalog price level. Price is one
+  // signal among them, not the definition. A model the cohort does not list keeps the price rule (a newer generation joins by a cohort update).
+  if (entry.class === "labor" && cohortRowOf(model) && indexFrontierEvidence(scored).status === "frontier") return { compatible: false, reason: "frontier_labor" };
   if (!frontier) return { compatible: true, reason: null };
   if (entry.class === "labor") return { compatible: false, reason: "frontier_labor" };
   // S21: cell leaders never hold T4. Other analysis/verification seats keep frontier access (reviewer tiers belong to S5/T10).

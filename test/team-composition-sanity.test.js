@@ -208,8 +208,9 @@ for (const [mode, build] of Object.entries(builders)) {
       if (entry.role === "Builder") {
         // F3: this Builder already used Haiku at c0668a79a; its exact reason stays stable.
         // D1 (2026-12-07): the Builder volume-adjusted weights (.10/.90, as before S25) and the efficiency explanation.
+        // Frontier labor policy (2026-12-07): claude-opus-5-5 is a frontier model, so the Builder never evaluates it and it is no longer discarded here.
         const prefix = mode === "efficient" ? "Meets absolute demand floor 0.55 — " : "";
-        assert.equal(entry.reason, `${prefix}Best capability/cost trade-off for a standard role (capability weight 0.10, cost weight 0.90) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.60, agenticExecution 0.40. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.10, cost weight 0.90). Builder choice: evidence-based quality 0.800 meets the role quality floor; among the eligible candidates it has the best efficiency, the role trade-off of quality and quota-adjusted cost (quota-adjusted cost 2, per-task cost unreported; capability weight 0.10, cost weight 0.90); quota pressure shift 0.00 moves the weights toward cost, never below the floor. Discarded alternatives: claude-opus-5-5 (quality 0.900, quota-adjusted cost 30, per-task cost unreported, lower efficiency (quality/quota-adjusted cost trade-off)); claude-sonnet-5-5 (quality 0.700, quota-adjusted cost 12, per-task cost unreported, lower efficiency (quality/quota-adjusted cost trade-off)).`);
+        assert.equal(entry.reason, `${prefix}Best capability/cost trade-off for a standard role (capability weight 0.10, cost weight 0.90) among models meeting this role's quality floor; unknown cost ranks last. Role weights: coding 0.60, agenticExecution 0.40. Relative volume weight 1; pressure shift 0.00 (effective capability weight 0.10, cost weight 0.90). Builder choice: evidence-based quality 0.800 meets the role quality floor; among the eligible candidates it has the best efficiency, the role trade-off of quality and quota-adjusted cost (quota-adjusted cost 2, per-task cost unreported; capability weight 0.10, cost weight 0.90); quota pressure shift 0.00 moves the weights toward cost, never below the floor. Discarded alternatives: claude-sonnet-5-5 (quality 0.700, quota-adjusted cost 12, per-task cost unreported, lower efficiency (quality/quota-adjusted cost trade-off)).`);
       } else assert.doesNotMatch(entry.reason, /Best capability\/cost trade-off/);
       assert.notEqual(entry.fallback?.candidateKey, entry.primary.candidateKey);
       const selected = entry.selection.evaluated.find(candidate => candidate.modelId === entry.primary.modelId);
@@ -329,13 +330,13 @@ for (const [mode, build] of Object.entries(builders)) {
 }
 
 // R-a (T12c): formation and activation agree. Nine resources, two providers, one measured terminalExecution
-// resource (gpt-6-astra) on a provider under quota pressure; the healthy provider holds every other candidate.
+// resource (gpt-6-terminal) on a provider under quota pressure; the healthy provider holds every other candidate.
 const terminalPool = () => {
   const measured = (adapterId, modelId, score, price, extra) => row(adapterId, modelId, score, price, { endToEndSeconds: 20, ...extra });
   return [measured("claude", "claude-haiku-4-5", 60, 2), measured("claude", "claude-sonnet-4-5", 72, 12),
     measured("claude", "claude-opus-4-5", 88, 30), measured("claude", "claude-sonnet-5-5", 76, 14),
     measured("codex", "gpt-5.6-mini", 55, 1.5), measured("codex", "gpt-5.6-sol", 75, 13),
-    measured("codex", "gpt-5.6-sol-x", 80, 18), measured("codex", "gpt-6-astra", 90, 40, { terminalBenchV2: 0.579 }),
+    measured("codex", "gpt-5.6-sol-x", 80, 18), measured("codex", "gpt-6-terminal", 90, 40, { terminalBenchV2: 0.579 }),
     measured("codex", "gpt-6-nova", 70, 10)];
 };
 const terminalRoles = {
@@ -350,7 +351,7 @@ for (const [mode, build] of Object.entries(builders)) {
   test(`${mode}: R-a the only measured terminal resource takes a second role under reserve pressure instead of leaving a relative gap`, () => {
     const team = build(terminalPool(), terminalRoles, { providerCapacity: pressureOnCodex });
     const deliverer = seat(team, "Deliverer");
-    assert.equal(deliverer.primary.modelId, "gpt-6-astra");
+    assert.equal(deliverer.primary.modelId, "gpt-6-terminal");
     assert.notEqual(deliverer.evidenceGap?.kind, "relative");
     assert.equal(team.filter(entry => entry.evidenceGap?.kind === "relative" && entry.evidenceGap.capability === "terminalExecution").length, 0);
     for (const entry of team) assert.ok(team.filter(peer => peer.primary.modelId === entry.primary.modelId).length <= 2);
@@ -367,21 +368,21 @@ const terminalRepairPool = () => [
   measuredRow("claude", "claude-haiku-4-5", 60, 2), measuredRow("claude", "claude-sonnet-4-5", 72, 12),
   measuredRow("claude", "claude-opus-4-5", 88, 30), measuredRow("claude", "claude-sonnet-5-5", 76, 14),
   measuredRow("codex", "gpt-5.6-mini", 55, 1.5), measuredRow("codex", "gpt-5.6-sol", 75, 13),
-  measuredRow("codex", "gpt-5.6-sol-x", 80, 18), measuredRow("codex", "gpt-6-astra", 90, 40, { terminalBenchV2: 0.579 }),
+  measuredRow("codex", "gpt-5.6-sol-x", 80, 18), measuredRow("codex", "gpt-6-terminal", 90, 40, { terminalBenchV2: 0.579 }),
   measuredRow("codex", "gpt-6-nova", 70, 10)];
 const terminalRepairRoles = {
   Builder: { required: ["coding", "agenticExecution"] }, "Technical Lead": { required: ["reasoning", "coding"] },
   Reviewer: { required: ["reasoning", "coding"] },
   Deliverer: { required: ["terminalExecution", "instructionFollowing", "responseTime"] }
 };
-const codingRepairPool = () => terminalRepairPool().map(model => model.modelId === "gpt-6-astra"
+const codingRepairPool = () => terminalRepairPool().map(model => model.modelId === "gpt-6-terminal"
   ? model : { ...model, codingIndex: null, terminalBenchV2: undefined });
 const codingRepairRoles = {
   Builder: { required: ["agenticExecution"] }, "Technical Lead": { required: ["reasoning"] },
   Reviewer: { required: ["reasoning"] }, "Quality Lead": { required: ["reasoning", "coding"] }
 };
 const noReplacementPool = () => [measuredRow("claude", "claude-haiku-4-5", 35, 2), measuredRow("claude", "claude-sonnet-4-5", 45, 12),
-  measuredRow("codex", "gpt-5.6-mini", 30, 1.5), measuredRow("codex", "gpt-6-astra", 90, 40, { terminalBenchV2: 0.579 })];
+  measuredRow("codex", "gpt-5.6-mini", 30, 1.5), measuredRow("codex", "gpt-6-terminal", 90, 40, { terminalBenchV2: 0.579 })];
 const noReplacementRoles = {
   "Technical Lead": { required: ["reasoning", "coding"] }, Reviewer: { required: ["reasoning", "coding"] },
   Deliverer: { required: ["terminalExecution", "instructionFollowing", "responseTime"] }
@@ -390,12 +391,12 @@ const noReplacementRoles = {
 for (const [mode, build] of Object.entries(builders)) {
   test(`${mode}: T12d the measured terminal resource moves to Deliverer and an earlier role takes a gap-free replacement`, () => {
     const team = build(terminalRepairPool(), terminalRepairRoles, { providerCapacity: bothHealthy });
-    assert.equal(seat(team, "Deliverer").primary.modelId, "gpt-6-astra");
+    assert.equal(seat(team, "Deliverer").primary.modelId, "gpt-6-terminal");
     assert.equal(relativeGaps(team).length, 0);
     assert.ok(holdsAtMostTwo(team));
     const builder = seat(team, "Builder").primary.adapterId;
     assert.equal(team.filter(entry => entry.role === "Reviewer" && entry.primary.adapterId === builder).length, 0);
-    const moved = ["Technical Lead", "Reviewer"].map(role => seat(team, role)).find(entry => entry.primary.modelId !== "gpt-6-astra");
+    const moved = ["Technical Lead", "Reviewer"].map(role => seat(team, role)).find(entry => entry.primary.modelId !== "gpt-6-terminal");
     assert.ok(moved, "one of the earlier roles moved off the measured resource");
     assert.match(moved.reason, /Evidence gap repair: .*Deliverer/);
     assert.match(seat(team, "Deliverer").reason, /Evidence gap repair: .*terminalExecution/);
@@ -403,7 +404,7 @@ for (const [mode, build] of Object.entries(builders)) {
 
   test(`${mode}: T12d the measured coding resource moves to Quality Lead and an earlier role takes a gap-free replacement`, () => {
     const team = build(codingRepairPool(), codingRepairRoles, { providerCapacity: bothHealthy });
-    assert.equal(seat(team, "Quality Lead").primary.modelId, "gpt-6-astra");
+    assert.equal(seat(team, "Quality Lead").primary.modelId, "gpt-6-terminal");
     assert.equal(relativeGaps(team).length, 0);
     assert.ok(holdsAtMostTwo(team));
     const builder = seat(team, "Builder").primary.adapterId;
@@ -413,8 +414,8 @@ for (const [mode, build] of Object.entries(builders)) {
 
   test(`${mode}: T12d without a gap-free replacement the gap stays and no seat moves`, () => {
     const team = build(noReplacementPool(), noReplacementRoles, { providerCapacity: bothHealthy });
-    assert.equal(seat(team, "Technical Lead").primary.modelId, "gpt-6-astra");
-    assert.equal(seat(team, "Reviewer").primary.modelId, "gpt-6-astra");
+    assert.equal(seat(team, "Technical Lead").primary.modelId, "gpt-6-terminal");
+    assert.equal(seat(team, "Reviewer").primary.modelId, "gpt-6-terminal");
     const gaps = relativeGaps(team);
     assert.deepEqual(gaps.map(entry => entry.role), ["Deliverer"]);
     assert.equal(gaps[0].evidenceGap.capability, "terminalExecution");

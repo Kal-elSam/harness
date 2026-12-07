@@ -400,7 +400,10 @@ function perturbedPool(seed) {
   return { models: out, eligibility: { claude: { ok: true }, codex: { ok: true } }, providerCapacity };
 }
 // Seeds whose strategy (six requested roles, Layered profile on odd seeds) built at commit 4ae5d4601, before the Reviewer feasibility clause.
-const BASELINE_STRATEGY_SEEDS = [1,2,5,7,10,14,19,20,21,22,25,29,31,33,34,37,38,43,46,49,51,63,64,65,66,67,69,71,75,79,80,81,89,94,95,96,97,106,107,108,109,110,111,117,118,120,122,124,125,126,129,132,134,135,137,138,139,140,141,148,149,150,151,153,158,161,163,165,168,170,176,178,182,183,186,190,193,195,196,197,199];
+// Frontier labor policy (2026-12-07): seeds 1 and 135 are pools whose only qualified Builder was a frontier (cohort-listed) model. The Builder
+// is a routine labor role, so those pools no longer build a strategy: the Quality Lead then has no Builder provider to be independent of.
+const FRONTIER_ONLY_BUILDER_SEEDS = [1, 135];
+const BASELINE_STRATEGY_SEEDS = [1, 2, 5, 7, 10, 14, 19, 20, 21, 22, 25, 29, 31, 33, 34, 37, 38, 43, 46, 49, 51, 63, 64, 65, 66, 67, 69, 71, 75, 79, 80, 81, 89, 94, 95, 96, 97, 106, 107, 108, 109, 110, 111, 117, 118, 120, 122, 124, 125, 126, 129, 132, 134, 135, 137, 138, 139, 140, 141, 148, 149, 150, 151, 153, 158, 161, 163, 165, 168, 170, 176, 178, 182, 183, 186, 190, 193, 195, 196, 197, 199].filter(seed => !FRONTIER_ONLY_BUILDER_SEEDS.includes(seed));
 const POOLS = 150;
 const seatedRoles = team => new Set(team.filter(entry => entry.primary && entry.assignmentState !== "blocked" && entry.primary.available !== false).map(entry => entry.role));
 test("F6 B1 property: over perturbed pools the clause never unseats a baseline seat, never breaks the cap or independence, and strategies still build", () => {

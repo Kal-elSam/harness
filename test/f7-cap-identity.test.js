@@ -59,14 +59,14 @@ for (const [mode, build] of Object.entries(BUILDS)) {
   });
 
   test(`${mode}: F7 different versions never share a cap bucket`, () => {
-    const models = [row("claude", "claude-opus-5", 70), row("claude", "claude-opus-5-5", 70)];
+    const models = [row("claude", "claude-opus-5", 70), row("claude", "claude-opus-5-6", 70)];
     const team = build(models);
     assert.equal(seated(team), 4);
     assert.deepEqual([...bucketCounts(team, models).values()].sort(), [2, 2]);
   });
 
   test(`${mode}: F7 codex ids (no dated forms) and the strictModelCap false legacy option keep the cap of two`, () => {
-    const models = [row("codex", "gpt-6-sol", 70), row("codex", "gpt-6.1-sol", 70)];
+    const models = [row("codex", "gpt-6-sol", 70), row("codex", "gpt-6.2-sol", 70)];
     for (const options of [{}, { strictModelCap: true }, { strictModelCap: false }]) {
       const team = build(models, ROLES, options);
       assert.equal(seated(team), 4, JSON.stringify(options));
@@ -85,7 +85,7 @@ for (const [mode, build] of Object.entries(BUILDS)) {
     const rows = team.flatMap(entry => entry.selection?.evaluated ?? []);
     const dated = rows.find(item => item.modelId === DATED);
     assert.equal(dated.capIdentity, UNDATED);
-    const plain = build([row("claude", "claude-opus-5", 70), row("claude", "claude-opus-5-5", 70)], ["Builder", "Deliverer"]);
+    const plain = build([row("claude", "claude-opus-5", 70), row("claude", "claude-opus-5-6", 70)], ["Builder", "Deliverer"]);
     for (const item of plain.flatMap(entry => entry.selection?.evaluated ?? [])) assert.equal(Object.hasOwn(item, "capIdentity"), false);
   });
 }
@@ -158,7 +158,7 @@ test("F7 property: no fixture team seats more than two roles on one cap bucket, 
 test("F7 property: generated pools with dated twins never exceed two roles per cap bucket", () => {
   let seed = 7;
   const next = () => (seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296;
-  const bases = ["claude-haiku-4-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"];
+  const bases = ["claude-haiku-4-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-haiku-5-5"];
   for (let round = 0; round < 25; round++) {
     const models = [];
     for (const base of bases) {

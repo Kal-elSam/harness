@@ -489,7 +489,9 @@ for (const name of ["quality", "efficient"]) {
     // S9: use a mid-price catalog resource for the agentic labor leader, not the provider frontier.
     const rows = correctionRows().slice(0, 3).map((row, i) => ({ ...row, agenticIndex: i === 0 ? 90 : 10, priceInputPerMTok: 1, priceOutputPerMTok: 1 }));
     const entry = correctionBuild(name, rows, { DevOps: ROLE_CAPABILITIES.DevOps })[0];
-    assert.equal(entry.primary.modelId, "gpt-6-astra");
+    // Frontier labor policy (2026-12-07): gpt-6-astra is in the frontier cohort and no longer a routine labor seat, so the agentic leader
+    // among the remaining resources takes it (its row index sits under the cutoff here). Agentic stays required and decisive.
+    assert.equal(entry.primary.modelId, "gpt-6.1-sol");
     assert.ok(Object.hasOwn(entry.decisionEvidence.coverage, "agenticExecution"));
     assert.ok(entry.selection.evaluated.find(row => row.modelId === "gpt-5.6-terra").gapValue < .55);
   });
