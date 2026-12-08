@@ -395,13 +395,15 @@ export function reviewIndependenceDecision({ reviewer, authors, risks = [], alte
  * demand does not require another provider (`sameProviderAllowed === false`: an explicit security-critical requirement on the role that carries the
  * security risk). The security risk the role carries by itself is waived by the selector's own decision (made against that demand), never by this
  * function; a risk the caller passes still reaches the ladder. A seat with no valid label returns null: the caller keeps its provider-level refusal.
- * `keyOf` is the cap identity of a model (physicalIdentityKeyOf): a dated alias or an effort variant of the Builder's model is that model.
+ * `keyOf` is the cap identity of a model over a real model list (physicalIdentityKeyOf; required, absent means null): a dated alias or an effort variant of the Builder's model is that model.
  * @returns {{level: string|null, accepted: boolean, reasonCode: string, reason: string}|null}
  */
 export function labelledSeatDecision({ seat, builders, risks = [], keyOf = null, authors = null, authorsComplete = true, sameProviderAllowed = true, requireFrozen = false } = {}) {
   const label = seat?.independence, model = seat?.model;
   if (!model?.adapterId || !model?.modelId || label?.level !== 'alternative' || label?.basis !== 'same_provider_different_model'
       || label.provider !== model.adapterId || label.modelId !== model.modelId || seat.assignmentSource === 'override') return null;
+  // Fail closed: without a cap identity over a real model list an alias or an effort variant of an author model cannot be recognised, so nothing is judged and the provider-level refusal stands.
+  if (typeof keyOf !== 'function') return null;
   // A stored team keeps the selector's own record of the seat (`recommendedAssignment`, frozen when the team was formed): the label counts only when that record carries the very same
   // label for the very same model. A label written or edited into a stored team afterwards has no such record and widens nothing.
   if (requireFrozen) {

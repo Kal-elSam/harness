@@ -284,11 +284,12 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
   // then judges it against the task's real authors (provider and model of every recorded writer). A provider accepted that way is not an S5 exclusion. Any other author
   // provider stays excluded, and without such a seat nothing changes.
   if (evidence.qualification.state === 'ok' && evidence.qualification.reviewRole === true && evidence.identity.state === 'linked' && evidence.identity.excludedProviders.length) {
-    const keyOf = physicalIdentityKeyOf(evidence.qualification.catalog ?? []);
+    // Fail closed: with no model list the cap identity of an alias cannot be established, so no provider is accepted at the alternative level.
+    const keyOf = (evidence.qualification.catalog ?? []).length ? physicalIdentityKeyOf(evidence.qualification.catalog) : null;
     // The stored explicit security-critical requirement keeps the role that carries the security risk cross-provider, whatever the seat's label says.
     const sameProviderAllowed = withRoleCatalog(evidence.catalog, () => sameProviderAllowedFor(evidence.qualification.role, evidence.qualification.demand));
     const identity = ref => ({ ...ref, modelId: ref.modelId ? keyOf({ adapterId: ref.provider, modelId: ref.modelId }) : null });
-    evidence.qualification.alternativeProviders = !sameProviderAllowed ? [] : evidence.qualification.qualified.filter(q => q.seatLabel === true && q.modelId
+    evidence.qualification.alternativeProviders = !sameProviderAllowed || !keyOf ? [] : evidence.qualification.qualified.filter(q => q.seatLabel === true && q.modelId
       && evidence.identity.excludedProviders.includes(q.provider)
       && (() => { const decision = reviewIndependenceDecision({ reviewer: identity({ provider: q.provider, modelId: q.modelId }), alternativeAllowed: true,
         authors: (evidence.identity.authors ?? []).map(author => ({ ...author, modelId: author.modelId ?? author.servedModelId ?? author.reportedModelId ?? author.requestedModelId ?? null }))

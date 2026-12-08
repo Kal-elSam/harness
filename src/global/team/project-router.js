@@ -95,22 +95,24 @@ export function officialTeamRoute({ role, selection, approval = null, seat = nul
   // ladder, not by the provider's name. The label is the one the live composition wrote for this seat (routing-input-cache.js completes the preset's label with the seat it describes);
   // it is passed on unmodified, so a label that does not describe this seat or is incomplete judges nothing and the seat keeps the provider-level exclusion. The authors are the
   // providers that wrote for the task (their Builder seats, by model), else every Builder seat; aliases and effort variants of an author model count as that model; an explicit
-  // security-critical requirement (`sameProviderAllowed: false`) refuses the seat for a task whose provider wrote. Only with several authorized providers; a single provider
+  // security-critical requirement (`sameProviderAllowed: false`) refuses the seat whether or not a task author is known; a label that is invalid or has no model list to judge it against judges nothing (fail closed). Only with several authorized providers; a single provider
   // keeps the provider-level exclusion it always had.
   const labelled = seat?.available && seat?.independence && authorizedProviderSet(teamProviders).size > 1;
   const alternativeDecision = labelled ? labelledSeatDecision({ seat: { model: { adapterId: seat.provider, modelId: seat.modelId }, independence: seat.independence },
-    keyOf: physicalIdentityKeyOf(models), sameProviderAllowed,
+    keyOf: models.length ? physicalIdentityKeyOf(models) : null, sameProviderAllowed,
     authors: excludedProviders.length ? [...excludedProviders].flatMap((name) => {
       const own = builders.filter((row) => row.provider === name);
       return own.length ? own : [{ provider: name, modelId: null }];
     }) : builders }) : null;
   const alternativeAccepted = alternativeDecision?.accepted === true && alternativeDecision.level === "alternative";
+  // A label that was judged and refused (an author's alias or model, an explicit security-critical requirement) makes the seat unroutable here whether or not an author provider is known.
+  const alternativeRefused = alternativeDecision != null && alternativeDecision.accepted !== true;
   const seatReason = !seat?.available || !seat?.provider || !seat?.modelId ? (seat?.reasonCode ?? "no_seat")
     : standingReason ? standingReason
     : !seat.nativeAgent?.agent ? "no_native_agent"
       : provider && provider !== seat.provider ? "official_team_provider_mismatch"
         : host && !hostAllowsProvider(host, seat.provider) ? "host_provider_unavailable"
-          : excludedProviders.includes(seat.provider) && !alternativeAccepted ? "independent_provider_required" : null;
+          : (excludedProviders.includes(seat.provider) && !alternativeAccepted) || alternativeRefused ? "independent_provider_required" : null;
   const launchable = authorized && !seatReason && Boolean(seat?.provider && seat?.modelId);
   const reasonCode = !selection?.team || selection?.unreadable ? "team_selection_unreadable"
     : state === "none" ? "official_team_not_approved"
@@ -773,7 +775,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     labelledSeat = null;
     if (!reviewsRole || new Set(teamProviders).size < 2) return labelledSeat;
     const builderSet = new Set(builderRefs.map(ref => ref.provider));
-    const decision = labelledSeatDecision({ seat: entry, builders: builderRefs, authors: labelledAuthors(), risks, keyOf: physicalIdentityKeyOf(catalog), authorsComplete, requireFrozen: true,
+    const decision = labelledSeatDecision({ seat: entry, builders: builderRefs, authors: labelledAuthors(), risks, keyOf: catalog.length ? physicalIdentityKeyOf(catalog) : null, authorsComplete, requireFrozen: true,
       sameProviderAllowed: sameProviderAllowedFor(role, projectDemand) });
     if (!decision?.accepted || !builderSet.has(entry.model.adapterId)) return labelledSeat;
     // Another provider that is viable now takes the review; the label describes the moment the team was formed.
