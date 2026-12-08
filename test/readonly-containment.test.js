@@ -335,7 +335,10 @@ test("e2e claude read-only: exact wrapped launch, containment args, no write fla
   const std = await e2e("claude");
   await std.service.executePlan({ cwd: std.root, taskId: "t", confirmationTarget: std.target });
   assert.equal(std.spawns[0].command, "claude");
-  assert.deepEqual(std.spawns[0].args.slice(0, 7), ["--model", "claude-sonnet-1-1", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode"]);
+  // Governed role launches add --safe-mode right after the model (fc0054c19). Its effective compatibility with
+  // `-p` stream-json is validated in the operational validation step, not here. The roleless argv without
+  // --safe-mode is pinned in claude-execution-adapter-safe-mode.test.js.
+  assert.deepEqual(std.spawns[0].args.slice(0, 8), ["--model", "claude-sonnet-1-1", "--safe-mode", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode"]);
   assert.equal(std.spawns[0].args.includes("--restricted"), false);
   await std.cleanup();
 });
