@@ -7,6 +7,7 @@ import { computeBootstrapAnalystCatalog, computeProjectTeamEditCatalog } from ".
 import { isCatalogModelExecutable } from "../src/global/team/team-exec.js";
 import { resolveProjectRoute, PROJECT_ROUTE_DECISION } from "../src/global/team/project-router.js";
 import { ENTITLEMENT } from "../src/global/observability/claude-model-entitlement.js";
+import { EVIDENCE } from "./helpers/synthetic-evidence.js";
 
 // Owner policy: "superseded" is lineage information, never a verdict of ineligibility. A newer generation
 // competes on demonstrated aptitude, availability and cost; the older one stays eligible while it is accessible.
@@ -100,11 +101,12 @@ test("Cursor: a re-exposed old Claude id is not excluded for being superseded; i
 });
 
 test("a stored approved seat whose model is superseded but allowed still routes", () => {
-  const seatModel = { candidateKey: "claude::claude-haiku-4-5", adapterId: "claude", modelId: "claude-haiku-4-5", displayName: "Haiku 4.5", accessMode: "automatic", lifecycle: "superseded" };
+  // Stage 03B: an approved seat with no scorer evidence is qualification_unknown and blocks, so the superseded seat carries benchmark evidence.
+  const seatModel = { candidateKey: "claude::claude-haiku-4-5", adapterId: "claude", modelId: "claude-haiku-4-5", displayName: "Haiku 4.5", accessMode: "automatic", lifecycle: "superseded", ...EVIDENCE.qualified };
   const route = resolveProjectRoute({
     role: "Documenter",
     strategy: { status: "active", profileFingerprint: "fp", projectTeam: [{ role: "Documenter", model: seatModel, assignmentSource: "recommended" }] },
-    eligibility: { claude: { ok: true } },
+    eligibility: { claude: { ok: true } }, models: [seatModel],
     modelEntitlement: { claude: { "claude-haiku-4-5": allowed } }
   });
   assert.equal(route.decision, PROJECT_ROUTE_DECISION.ROUTED);

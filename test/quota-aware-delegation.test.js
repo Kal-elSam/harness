@@ -88,7 +88,8 @@ test("service forwards live quota into preview explanation shown by conversation
 
 test("reroute prefers qualified known healthy quota over cheaper unknown quota", () => {
   const extra = { ...rows[1], adapterId: "opencode-go", modelId: "unknown-cheap", priceInputPerMTok: .01, priceOutputPerMTok: .01 };
-  const options = { ...args, models: [...rows, extra], eligibility: { ...args.eligibility, "opencode-go": { ok: true } }, providerCapacity: { codex: { quotaRemainingPercent: 0 }, claude: { quotaRemainingPercent: 90 } } };
+  // 03B-L1: the default team providers exclude opencode-go, so the test names it.
+  const options = { ...args, teamProviders: ["codex", "claude", "opencode-go"], models: [...rows, extra], eligibility: { ...args.eligibility, "opencode-go": { ok: true } }, providerCapacity: { codex: { quotaRemainingPercent: 0 }, claude: { quotaRemainingPercent: 90 } } };
   assert.equal(resolveProjectRoute(options).model.modelId, "claude-opus-1-3");
   assert.equal(resolveProjectRoute({ ...options, models: [rows[0], rows[2], extra] }).model.modelId, "unknown-cheap");
 });

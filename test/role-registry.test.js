@@ -162,6 +162,11 @@ test("S41 all team and strategy outputs equal the pre-refactor golden", () => {
   // were placed on Codex by the strict model cap repair and Tester is Codex's fourth technical seat in assignment order; none carried the trace
   // because the greedy pass writes it only for the seat it seats beyond the target. The composition search and the band preference did not
   // run in any golden scenario (no seat is left incomplete), so no seat moved.
+  // D3 repin (Owner decision of 2026-12-07, ratified as D3, commit 0307825f5): modelRoleCompatibility returns frontier_labor for cohort-frontier models on labor roles.
+  // Seat by seat, scenarios 0-3, quality and efficient lists: only the FALLBACK of Explorer (scenarios 0 and 3), Builder, Debugger (fix) and Test Runner (scenarios 0, 1
+  // and 3; scenario 2 seats no Test Runner fallback) moves from claude-opus-5-5 to claude-sonnet-5-5, and claude-opus-5-5 leaves those seats' evaluated pools. Every primary
+  // and every strategy seat (qualityTeam, efficientTeam, projectTeam, phase plan teams) is unchanged. The remaining leaf diffs are the additive signalSources (S15, c61d89bb1)
+  // and capIdentity, plus the reasons, retention and corroboration values that follow from the fallback change.
   const golden = JSON.parse(readFileSync(new URL("./fixtures/role-registry-golden.json", import.meta.url)));
   assert.deepEqual(snapshot(renamedGolden(golden.inputs)), renamedGolden(golden.expected));
 });

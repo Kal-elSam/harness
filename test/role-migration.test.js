@@ -6,6 +6,7 @@ import { resolveProjectRoute } from '../src/global/team/project-router.js';
 import { strategyHash } from '../src/global/team/pending-team-proposal-store.js';
 import { WORK_ROLE_ALIASES } from '../src/global/intelligence/role-catalog.js';
 import { mapGentleRolePicks } from '../src/global/intelligence/gentle-role-map.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 
 const A = { adapterId: 'claude', modelId: 'opus' };
 const B = { adapterId: 'codex', modelId: 'worker' };
@@ -60,9 +61,11 @@ test('S4 collision, different models: highest-demand pick stays, marked assignme
 });
 
 test('S4 collision, different models: the seat still runs on the pick (never blocked)', () => {
-  const priced = modelId => ({ adapterId: 'codex', modelId, priceInputPerMTok: 1, priceOutputPerMTok: 1 });
+  // 03B: an approved seat is not a qualified model; the priced rows carry benchmark evidence so the pick can route.
+  const priced = modelId => ({ adapterId: 'codex', modelId, accessMode: 'automatic', priceInputPerMTok: 1, priceOutputPerMTok: 1 });
   const route = resolveProjectRoute({
     role: 'Architect', strategy: team(['Planner', priced('small')], ['Architect', priced('big')]),
+    models: scoredModels([priced('small'), priced('big')]),
     eligibility: { codex: { ok: true } }, activeHost: 'codex'
   });
   assert.equal(route.role, 'Technical Lead');

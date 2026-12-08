@@ -127,6 +127,6 @@ test("verify-access prints the cause of an inconclusive Claude probe only when p
     await runTeamCli(options, { homeDir, resolveRoot: async cwd => cwd, getService: () => service, teamProviders: ["claude"], log: line => lines.push(line) });
   } finally { process.exitCode = before; }
   const output = lines.join("\n");
-  assert.match(output, /claude-haiku-4-1: unverified;[^\n]*\(cause: timeout\)/);
+  assert.match(output, /claude-haiku-4-1: unverified(?: \(probe_timeout\))?;.*\(cause: timeout\)/);
   assert.doesNotMatch(output.split("\n").find(line => line.includes("claude-opus-4-2:")), /cause:/);
 });

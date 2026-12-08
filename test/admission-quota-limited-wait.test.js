@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveProjectRoute } from './helpers/claude-access.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 
 const NOW = Date.parse('2026-10-26T20:00:00Z');
 const CODEX_RESET = NOW + 32 * 60000;
@@ -9,8 +10,8 @@ const model = (adapterId, modelId, utility) => ({
   candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId,
   accessMode: 'automatic', utility
 });
-const codex = model('codex', 'gpt-6-astra', 3);
-const claude = model('claude', 'claude-opus-5-5', 2.9);
+// Stage 03B: an approved seat with no scorer evidence is qualification_unknown and blocks, so the fixture models carry benchmark evidence.
+const [codex, claude] = scoredModels([model('codex', 'gpt-6-astra', 3), model('claude', 'claude-opus-5-5', 2.9)]);
 const windows = (remainingPercent, resetsAt) => [
   { kind: '5h', remainingPercent, resetsAt },
   { kind: 'weekly', remainingPercent: 80, resetsAt: NOW + 5 * 86400000 }

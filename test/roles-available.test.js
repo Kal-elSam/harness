@@ -18,6 +18,7 @@ import { shippedStandardTeam, validateStandardTeam } from '../src/global/intelli
 import { probeForRole, listRoleAptitudeProbes } from '../src/global/intelligence/role-aptitude-probes.js';
 import { aptitudeStateOf, evidenceReaderFromAttempts, APTITUDE_STATES } from '../src/global/intelligence/role-aptitude-state.js';
 import { fixture } from './team-route-fixture.test.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 import { matrixWorld } from './core-hook/helpers.js';
 
 const NEW_ROLES = ['Researcher', 'Change Verifier'];
@@ -182,7 +183,9 @@ test('once a composer seats them, the real route serves them: recommended for th
     { role: 'Change Verifier', model: f.model, assignmentSource: 'recommended' }] };
   const { writeProjectStrategy } = await import('../src/global/team/project-strategy-store.js');
   await writeProjectStrategy(f.home, f.cwd, strategy);
-  await f.cache({ roles: { Builder: { pool: [f.model, other] }, Researcher: { pool: [f.model, other] }, 'Change Verifier': { pool: [f.model, other] } } });
+  // The cached models carry benchmark evidence the scorer qualifies (03B: an approved seat is not a qualified model).
+  const scored = scoredModels([f.model, other]);
+  await f.cache({ models: scored, roles: { Builder: { pool: scored }, Researcher: { pool: scored }, 'Change Verifier': { pool: scored } } });
   const route = role => JSON.parse(f.cli('--role', role).stdout);
   const researcher = route('Researcher');
   assert.equal(researcher.decision, 'ROUTED');

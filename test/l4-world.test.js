@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
+import { EVIDENCE } from './helpers/synthetic-evidence.js';
 import { readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
 
 export const mk = (adapterId, modelId, extra = {}) => ({ candidateKey: `${adapterId}::${modelId}`, adapterId, modelId, displayName: modelId, accessMode: 'automatic',
@@ -20,7 +21,7 @@ export const base = () => ({ models: [sonnet, codexS, ...references], eligibilit
 const HOUR = 3_600_000;
 const approvedAt = '2026-11-30T10:00:00Z';
 const entry = row => ({ candidateKey: row.candidateKey, adapterId: row.adapterId, modelId: row.modelId, displayName: row.modelId, accessMode: 'automatic',
-  entitlement: row.adapterId === 'claude' ? 'allowed' : 'not_applicable', evidenceStatus: 'scored', priceInputPerMTok: 2, priceOutputPerMTok: 10, utility: 1, intelligenceIndex: 40 });
+  entitlement: row.adapterId === 'claude' ? 'allowed' : 'not_applicable', evidenceStatus: 'scored', priceInputPerMTok: 2, priceOutputPerMTok: 10, utility: 1, ...EVIDENCE.qualified }); // 03B: benchmark evidence the scorer qualifies; intelligence alone is below_role_floor, which blocks the seat
 
 export async function cacheWorld(t, { team = team_(), providers = ['codex', 'claude'] } = {}) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'kairo-l4-route-')));

@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildProjectStrategy } from "../src/global/team/project-strategy.js";
 import { resolveProjectRoute } from "./helpers/claude-access.js";
+import { scoredModels } from "./helpers/synthetic-evidence.js";
 
 const eligibility = { codex: { ok: true }, claude: { ok: true } };
 // Real registry roles: S3 gives every role a class, so ad hoc role names have none.
@@ -82,7 +83,8 @@ const team = [
   { role: "Test Runner", model: pool[3], assignmentSource: "recommended" },
   { role: "Planner", model: pool[1], assignmentSource: "recommended" }
 ];
-const routeInputs = { strategy: { status: "active", profileFingerprint: "fp", projectTeam: team }, pool, ledger: [], now: NOW,
+// Stage 03B: an approved seat with no scorer evidence is qualification_unknown and blocks, so the pool models carry benchmark evidence.
+const routeInputs = { strategy: { status: "active", profileFingerprint: "fp", projectTeam: team }, pool, models: scoredModels(pool), ledger: [], now: NOW,
   eligibility: { codex: { ok: true }, claude: { ok: true } }, providerCapacity: { codex: { quotaRemainingPercent: 50 }, claude: { quotaRemainingPercent: 50 } } };
 
 test("a tie on an empty ledger routes each role to its approved model", () => {

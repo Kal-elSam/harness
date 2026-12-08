@@ -7,6 +7,7 @@ import { mkdir, writeFile, realpath, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fixture } from './team-route-fixture.test.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
 import { admissionContractPath } from '../src/global/team/admission-contract.js';
 import { appendLaunchRecord, appendOutcomeRecord, launchLedgerPath } from '../src/global/team/launch-ledger.js';
@@ -23,7 +24,9 @@ async function world(t, { contract = null, taskId = 'task-1' } = {}) {
   const f = await fixture(t);
   const strategy = { ...f.strategy, projectTeam: [{ role: 'Builder', model: CODEX, assignmentSource: 'recommended' }, { role: 'Reviewer', model: CLAUDE, assignmentSource: 'recommended' }] };
   await writeProjectStrategy(f.home, f.cwd, strategy);
-  await f.cache({ approvedAt: strategy.approvedAt, roles: { Builder: { pool: [CODEX, CLAUDE] }, Reviewer: { pool: [CLAUDE, CODEX] } } });
+  // 03B: an approved seat is not a qualified model; the cached models carry benchmark evidence so the route reaches the independent-review decision.
+  const [codex, claude] = scoredModels([CODEX, CLAUDE]);
+  await f.cache({ approvedAt: strategy.approvedAt, models: [codex, claude], roles: { Builder: { pool: [codex, claude] }, Reviewer: { pool: [claude, codex] } } });
   const dir = join(f.cwd, '.ai', 'tasks', taskId);
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'task.md'), '# Task\n\nTask\n');

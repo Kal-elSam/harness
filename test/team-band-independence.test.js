@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveProjectRoute } from './helpers/claude-access.js';
+import { scoredModels } from './helpers/synthetic-evidence.js';
 
 const now = Date.parse('2026-10-22T12:00:00Z');
 const model = (adapterId, modelId, price, score = 100) => ({ adapterId, modelId, displayName: modelId, accessMode: 'automatic', intelligenceIndex: score, codingIndex: score, agenticIndex: score, priceInputPerMTok: price, priceOutputPerMTok: price });
@@ -12,7 +13,8 @@ const builder = fleet[1], reviewer = fleet[5];
 const strategy = { status: 'active', profileFingerprint: 'fixture', projectTeam: [
   { role: 'Builder', model: builder }, { role: 'Reviewer', model: reviewer }, { role: 'Security Reviewer', model: reviewer }, { role: 'Planner', model: reviewer }
 ] };
-const args = { strategy, eligibility, pool: [builder, reviewer], ledger: [], now,
+// Stage 03B: an approved seat with no scorer evidence is qualification_unknown and blocks, so the fleet carries benchmark evidence.
+const args = { models: scoredModels(fleet), strategy, eligibility, pool: [builder, reviewer], ledger: [], now,
   samples: [{ provider: 'claude', window: '5h', timestamp: now - 1000, remainingPercent: 0, resetsAt: reset }],
   providerCapacity: { codex: { quotaRemainingPercent: 80, quotaWindows: [{ kind: '5h', remainingPercent: 80, resetsAt: reset }, { kind: 'weekly', remainingPercent: 90, resetsAt: now + 86400000 }] }, claude: { quotaRemainingPercent: 0, quotaWindows: [{ kind: '5h', remainingPercent: 0, resetsAt: reset }, { kind: 'weekly', remainingPercent: 90, resetsAt: now + 86400000 }] } } };
 
