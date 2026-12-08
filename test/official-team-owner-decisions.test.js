@@ -195,7 +195,7 @@ test('L8 item 1: a seat whose configuration lacks its own evidence is provisiona
 });
 
 test('L8 item 1: configuration evidence counts only the signals measured at that exact configuration (same evidence policy)', () => {
-  const tbench = { source: 'tbench-leaderboard', metric: 'terminal-bench', value: 60, modelConfig: 'fixture agent, effort max.', verified: false, provenance: 'measured' };
+  const tbench = { source: 'tbench-leaderboard', metric: 'terminal-bench', benchmarkVersion: '4.1', value: 60, modelConfig: 'fixture agent, effort max.', verified: false, provenance: 'measured' };
   const aaRow = { source: 'artificial-analysis-free', metric: 'intelligenceIndex', value: 60, modelConfig: null, verified: false, provenance: 'measured' };
   const capabilities = { required: ['terminalExecution'], optional: [] };
   const { seatConfigurationEvidence } = preset;

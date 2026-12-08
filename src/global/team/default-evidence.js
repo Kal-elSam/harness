@@ -21,7 +21,7 @@
 // is the source's own independence flag, `vendorReported`/`provenance` mark vendor numbers, `metric` + `benchmarkVersion`
 // identify the benchmark. The registry keeps no accreditation field (addEvidence drops unknown keys), so own evidence read from
 // the registry is never accredited here; the classifier honours an `accreditation` object on a row when a caller supplies one.
-import { BENCHMARK_IDENTITIES, COMPOSITE_FALLBACKS } from '../intelligence/capability-scoring.js';
+import { BENCHMARK_IDENTITIES, COMPOSITE_FALLBACKS, aliasAcceptsVersion } from '../intelligence/capability-scoring.js';
 import { evidenceProvenance } from '../intelligence/benchmark-provenance.js';
 import { createCapabilityRegistry } from '../intelligence/model-capability-registry.js';
 import { ingestArtificialAnalysisEvidence, ingestOpenRouterBenchmarksEvidence } from '../intelligence/model-capability-registry-sources.js';
@@ -40,7 +40,6 @@ const CONFIDENCE_RANK = { low: 0, medium: 1, high: 2 };
 /** An OpenRouter-only capability needs this many distinct independent benchmark groups; any other independent source needs one. */
 const OPENROUTER_ONLY_MIN_GROUPS = 2;
 
-const versionMatches = (alias, version) => (alias.versions ? alias.versions.includes(version) : alias.exceptVersions ? !alias.exceptVersions.includes(version) : true);
 // The composite fallbacks of capability-scoring (reasoning -> intelligenceIndex, coding -> codingIndex) read the other way round.
 const compositeCapability = (metric) => Object.entries(COMPOSITE_FALLBACKS).find(([, composite]) => composite === metric)?.[0] ?? null;
 // An OpenRouter relay names the AA metric it copies `openrouter<Metric>` (openrouterCodingIndex): a copy of a composite collapses into that composite's group.
@@ -54,7 +53,7 @@ const relayedComposite = (metric) => {
 export function describeEvidenceRow(row) {
   for (const identity of BENCHMARK_IDENTITIES) {
     if (identity.prior) continue;
-    if (identity.metricAliases.some((alias) => alias.metric === row.metric && versionMatches(alias, row.benchmarkVersion ?? null))) {
+    if (identity.metricAliases.some((alias) => alias.metric === row.metric && aliasAcceptsVersion(alias, row.benchmarkVersion ?? null))) {
       const copied = relayedComposite(row.metric);
       return { capability: identity.capability, group: copied ? `composite:${copied}` : identity.family ?? identity.benchmarkId };
     }

@@ -11,6 +11,7 @@ import { shippedStandardTeam } from "../src/global/intelligence/standard-team.js
 import { isSeatCapabilityVerified } from "../src/global/intelligence/role-aptitude-selection.js";
 import { ingestArtificialAnalysisEvidence, ingestHuggingFaceLeaderboardEvidence } from "../src/global/intelligence/model-capability-registry-sources.js";
 import { ingestOfficialSnapshotEvidence } from "../src/global/intelligence/official-benchmark-snapshots.js";
+import { computeCapabilityPercentile, countModelBenchmarks, hasCapabilityEvidence } from "../src/global/intelligence/capability-scoring.js";
 
 // Existing cross-provider fixtures explicitly opt in their providers. Default
 // Claude/Codex restriction is exercised through public builders in role-demand-tiers.
@@ -1281,13 +1282,22 @@ test("Debugger (fix)'s terminalExecution requirement is satisfied by the real in
   // large enough to demonstrate decisive influence unambiguously.
   ingestOfficialSnapshotEvidence(registry, [{
     source: "test-official", url: "https://example.com/test-official", published: "2026-09-12",
-    benchmark: "terminal-bench", benchmarkVersion: "test", caveat: "test fixture, not a real published table",
+    benchmark: "terminal-bench", benchmarkVersion: "4.0", caveat: "test fixture, not a real published table",
     scores: [
       { adapterId: "codex", modelId: "astra-model", value: 30 },
       { adapterId: "claude", modelId: "fable-model", value: 90 },
       { adapterId: "opencode-go", modelId: "weak-model", value: 20 }
     ]
   }]);
+
+  // The terminal evidence itself must be counted, not just coincide with the winner: it carries a supported version.
+  const pool = [{ adapterId: "codex", modelId: "astra-model" }, { adapterId: "claude", modelId: "fable-model" }, { adapterId: "opencode-go", modelId: "weak-model" }];
+  for (const model of pool) {
+    assert.equal(hasCapabilityEvidence(registry, model, "terminalExecution"), true, `${model.modelId} has terminal evidence`);
+    assert.equal(countModelBenchmarks(registry, model, "terminalExecution"), 1, `${model.modelId} counts the terminal family`);
+  }
+  const terminal = computeCapabilityPercentile(registry, pool, "terminalExecution");
+  assert.deepEqual(pool.map((model) => terminal.get(`${model.adapterId}::${model.modelId}`)?.percentile), [0.5, 1, 0]);
 
   const team = buildAiTeam(scored, { codex: { ok: true }, claude: { ok: true }, "opencode-go": { ok: true } }, registry, onlyRoles("Debugger (fix)"));
   const debugger_ = team.find((t) => t.role === "Debugger (fix)");

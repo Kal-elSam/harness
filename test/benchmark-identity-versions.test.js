@@ -6,8 +6,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCapabilityRegistry } from "../src/global/intelligence/model-capability-registry.js";
 import {
-  activeBenchmarkCountForCapability, computeCapabilityGapValue, computeCapabilityPercentile, countModelBenchmarks, hasCapabilityEvidence
+  activeBenchmarkCountForCapability, benchmarkMeasurements, computeCapabilityGapValue, computeCapabilityPercentile, countModelBenchmarks, hasCapabilityEvidence
 } from "../src/global/intelligence/capability-scoring.js";
+import * as scoring from "../src/global/intelligence/capability-scoring.js";
+import { classifyRoleEvidence, collectRoleEvidence, describeEvidenceRow } from "../src/global/team/default-evidence.js";
 
 const model = (name) => ({ adapterId: "test", modelId: name });
 const keyOf = (m) => `${m.adapterId}::${m.modelId}`;
@@ -164,3 +166,122 @@ test("regression: a model with Science 0.1 and Terminal-Bench 4.0 covers one ter
   addEvidence(registry, a, "terminal-bench", 50, { benchmarkVersion: "4.0", vendorReported: true });
   assert.equal(countModelBenchmarks(registry, a, "terminalExecution"), 1);
 });
+
+// ---------------------------------------------------------------- F1: one shared version matcher
+
+const TERMINAL = { required: ["terminalExecution"], optional: [] };
+const SOFTWARE = { required: ["softwareExecution"], optional: [] };
+const rowsOf = (registry, who) => registry.getEvidence(registry.registerIdentity(who.adapterId, who.modelId, null));
+
+test("F1 the shared matcher: an explicit versions list rejects null, a name-identified alias accepts null or its own version only", () => {
+  assert.equal(typeof scoring.aliasAcceptsVersion, "function", "capability-scoring exports the one version matcher");
+  const listed = { metric: "terminal-bench", scale: "hundred", versions: ["2.0"] };
+  assert.equal(scoring.aliasAcceptsVersion(listed, "2.0"), true);
+  assert.equal(scoring.aliasAcceptsVersion(listed, null), false);
+  assert.equal(scoring.aliasAcceptsVersion(listed, undefined), false);
+  assert.equal(scoring.aliasAcceptsVersion(listed, "9.9"), false);
+  const named = { metric: "terminalBenchV2", scale: "unit", nameVersion: "2.0" };
+  assert.equal(scoring.aliasAcceptsVersion(named, null), true);
+  assert.equal(scoring.aliasAcceptsVersion(named, "2.0"), true);
+  assert.equal(scoring.aliasAcceptsVersion(named, "9.9"), false);
+  assert.equal(scoring.aliasAcceptsVersion(named, "4.0"), false);
+  assert.equal(scoring.aliasAcceptsVersion({ metric: "gpqa", scale: "unit" }, "anything"), true, "an alias with no version rule accepts every version");
+  assert.equal(scoring.aliasAcceptsVersion({ metric: "x", scale: "unit", exceptVersions: ["4.0"] }, "4.0"), false);
+  assert.equal(scoring.aliasAcceptsVersion({ metric: "x", scale: "unit", exceptVersions: ["4.0"] }, null), true);
+});
+
+test("F1 a terminalBenchV2 or terminalBenchV4 row tagged with another explicit version joins no cohort", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "terminalBenchV2", 0.99, { benchmarkVersion: "9.9" });
+  addEvidence(registry, b, "terminalBenchV2", 0.9);
+  addEvidence(registry, c, "terminalBenchV2", 0.5, { benchmarkVersion: "2.0" });
+  addEvidence(registry, d, "terminalBenchV4", 0.99, { benchmarkVersion: "2.0" });
+  addEvidence(registry, e, "terminalBenchV4", 0.6);
+  addEvidence(registry, f, "terminalBenchV4", 0.4, { benchmarkVersion: "4.0" });
+  const models = [a, b, c, d, e, f];
+  assert.deepEqual(percentilesOf(registry, models, "terminalExecution"), { [keyOf(b)]: 1, [keyOf(c)]: 0, [keyOf(e)]: 1, [keyOf(f)]: 0 });
+  const gaps = computeCapabilityGapValue(registry, models, "terminalExecution");
+  for (const rejected of [a, d]) {
+    assert.equal(countModelBenchmarks(registry, rejected, "terminalExecution"), 0, `${rejected.modelId} counts no family`);
+    assert.equal(hasCapabilityEvidence(registry, rejected, "terminalExecution"), false);
+    assert.equal(gaps.has(keyOf(rejected)), false);
+    assert.equal(benchmarkMeasurements(registry, rejected, "terminalExecution").size, 0);
+  }
+  for (const accepted of [b, c, e, f]) assert.equal(gaps.has(keyOf(accepted)), true);
+});
+
+test("F1 terminalBenchHard keeps its current pooling: no version rule, joins the 2.0 cohort whatever version it carries", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "terminalBenchHard", 0.9, { benchmarkVersion: "9.9" });
+  addEvidence(registry, b, "terminalBenchHard", 0.5);
+  assert.deepEqual(percentilesOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 1, [keyOf(b)]: 0 });
+});
+
+test("F1 default-evidence reads the same matcher: a conflicting version describes no evidence row", () => {
+  const described = (metric, benchmarkVersion) => describeEvidenceRow({ metric, benchmarkVersion });
+  assert.deepEqual(described("terminalBenchV2", null), { capability: "terminalExecution", group: "terminal-bench" });
+  assert.deepEqual(described("terminalBenchV2", "2.0"), { capability: "terminalExecution", group: "terminal-bench" });
+  assert.equal(described("terminalBenchV2", "9.9"), null);
+  assert.equal(described("terminalBenchV4", "2.0"), null);
+  assert.equal(described("terminal-bench", null), null);
+  assert.equal(described("terminal-bench", "2.0")?.capability, "terminalExecution");
+});
+
+// ---------------------------------------------------------------- F2: a lone newer version must not erase an older version's percentile
+
+test("F2 a model whose newer-version row has no cohort keeps its CursorBench 3.2.0 percentile", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "cursorbench", 80, { benchmarkVersion: "3.2.0" });
+  addEvidence(registry, b, "cursorbench", 60, { benchmarkVersion: "3.2.0" });
+  addEvidence(registry, a, "cursorbench", 95, { benchmarkVersion: "4.0" });
+  const scores = computeCapabilityPercentile(registry, [a, b], "softwareExecution");
+  assert.deepEqual([...scores].map(([key, score]) => [key, score.percentile, score.benchmarkCount]), [[keyOf(a), 1, 1], [keyOf(b), 0, 1]]);
+});
+
+test("F2 the same holds for the terminal-bench family (4.0 cohort kept when a lone 4.1 row has no cohort)", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "terminal-bench", 60, { benchmarkVersion: "4.0" });
+  addEvidence(registry, b, "terminal-bench", 50, { benchmarkVersion: "4.0" });
+  addEvidence(registry, a, "terminal-bench", 99, { benchmarkVersion: "4.1" });
+  const scores = computeCapabilityPercentile(registry, [a, b], "terminalExecution");
+  assert.deepEqual([...scores].map(([key, score]) => [key, score.percentile, score.benchmarkCount]), [[keyOf(a), 1, 1], [keyOf(b), 0, 1]]);
+});
+
+test("F2 when both versions form a cohort the newest version still decides (dual-version ranking is pinned)", () => {
+  const registry = createCapabilityRegistry();
+  // 3.2.0 says a > b; 4.0 says b > a. The newer cohort wins, and each model counts one family.
+  addEvidence(registry, a, "cursorbench", 80, { benchmarkVersion: "3.2.0" });
+  addEvidence(registry, b, "cursorbench", 60, { benchmarkVersion: "3.2.0" });
+  addEvidence(registry, a, "cursorbench", 40, { benchmarkVersion: "4.0" });
+  addEvidence(registry, b, "cursorbench", 70, { benchmarkVersion: "4.0" });
+  const scores = computeCapabilityPercentile(registry, [a, b], "softwareExecution");
+  assert.deepEqual([...scores].map(([key, score]) => [key, score.percentile, score.benchmarkCount]), [[keyOf(a), 0, 1], [keyOf(b), 1, 1]]);
+});
+
+// ---------------------------------------------------------------- F4: every public path rejects an unknown version
+
+for (const [metric, capability, required, label] of [
+  ["terminal-bench", "terminalExecution", TERMINAL, "terminal-bench"],
+  ["terminal-bench-science", "terminalExecution", TERMINAL, "terminal-bench-science"],
+  ["cursorbench", "softwareExecution", SOFTWARE, "cursorbench"]
+]) {
+  test(`F4 an unknown-version ${label} row is absent from gap values, measurements and default-preset role evidence`, () => {
+    const supported = { "terminal-bench": "4.1", "terminal-bench-science": "0.1", cursorbench: "3.2.0" }[metric];
+    const registry = createCapabilityRegistry();
+    addEvidence(registry, a, metric, 90, { benchmarkVersion: "9.9", source: "tbench-leaderboard", verified: true });
+    addEvidence(registry, b, metric, 90, { source: "tbench-leaderboard", verified: true });
+    addEvidence(registry, c, metric, 70, { benchmarkVersion: supported, source: "tbench-leaderboard", verified: true });
+    const models = [a, b, c];
+    const gaps = computeCapabilityGapValue(registry, models, capability);
+    assert.deepEqual([...gaps.keys()], [keyOf(c)], "only the supported-version row has a gap value");
+    for (const unknown of [a, b]) {
+      assert.equal(benchmarkMeasurements(registry, unknown, capability).size, 0, `${unknown.modelId} has no generation measurement`);
+      const verdict = classifyRoleEvidence({ capabilities: required, rows: rowsOf(registry, unknown) });
+      assert.equal(verdict.tier, "provisional");
+      assert.deepEqual(verdict.missing, [capability]);
+      assert.equal(collectRoleEvidence(rowsOf(registry, unknown), required).coverage.size, 0);
+    }
+    assert.equal(benchmarkMeasurements(registry, c, capability).size, 1, "the supported row is measured");
+    assert.equal(classifyRoleEvidence({ capabilities: required, rows: rowsOf(registry, c) }).tier, "recommended");
+  });
+}

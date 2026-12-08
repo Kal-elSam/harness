@@ -57,7 +57,7 @@ import { chooseComparisonVariant, classifyEffortVariant } from "./benchmark-effo
  * score, as manufacturer launch tables tend to report) — used ONLY by the
  * real-gap calculation below, never by the percentile ranking (which is
  * scale-invariant by construction).
- * @type {Array<{benchmarkId: string, family?: string, benchmarkVersion?: string, prior?: boolean, supplementary?: boolean, variantSensitive?: boolean, weight?: number, capability: Capability, metricAliases: Array<{metric: string, scale: "unit"|"hundred", versions?: string[], exceptVersions?: string[]}>}>}
+ * @type {Array<{benchmarkId: string, family?: string, benchmarkVersion?: string, prior?: boolean, supplementary?: boolean, variantSensitive?: boolean, weight?: number, capability: Capability, metricAliases: Array<{metric: string, scale: "unit"|"hundred", versions?: string[], exceptVersions?: string[], nameVersion?: string}>}>}
  */
 export const BENCHMARK_IDENTITIES = [
   { benchmarkId: "gpqa", capability: "reasoning", metricAliases: [{ metric: "gpqa", scale: "unit" }, { metric: "gpqa-diamond", scale: "hundred" }, { metric: "gpqa_diamond", scale: "unit" }] },
@@ -66,7 +66,9 @@ export const BENCHMARK_IDENTITIES = [
   { benchmarkId: "livecodebench", capability: "coding", metricAliases: [{ metric: "liveCodeBench", scale: "unit" }] },
   { benchmarkId: "scicode", capability: "coding", metricAliases: [{ metric: "sciCode", scale: "unit" }] },
   { benchmarkId: "terminal-bench", benchmarkVersion: "2.0", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
-    { metric: "terminalBenchV2", scale: "unit" }, { metric: "terminalBenchHard", scale: "unit" },
+    // The metric name already identifies version 2.0: a null version is accepted, any other explicit version is rejected.
+    // terminalBenchHard carries no version rule (unchanged pooling).
+    { metric: "terminalBenchV2", scale: "unit", nameVersion: "2.0" }, { metric: "terminalBenchHard", scale: "unit" },
     // An entry joins this cohort only when it names version 2.0; a null, unknown or other version joins no cohort.
     { metric: "terminal-bench", scale: "hundred", versions: ["2.0"] }
   ] },
@@ -77,7 +79,7 @@ export const BENCHMARK_IDENTITIES = [
   // Different versions rank in separate cohorts; either version covers
   // the same terminal-execution evidence family.
   { benchmarkId: "terminal-bench-v4", benchmarkVersion: "4.0", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
-    { metric: "terminalBenchV4", scale: "unit" },
+    { metric: "terminalBenchV4", scale: "unit", nameVersion: "4.0" },
     // S15: vendor snapshots report the version on the entry, not in the metric name.
     { metric: "terminal-bench", scale: "hundred", versions: ["4.0"] }
   ] },
@@ -121,6 +123,23 @@ export const BENCHMARK_IDENTITIES = [
 // once via its real components, once via the blended index that already
 // includes them).
 export const COMPOSITE_FALLBACKS = { reasoning: "intelligenceIndex", coding: "codingIndex" };
+
+/**
+ * The one version rule of a metric alias, shared by scoring and the default preset's evidence reader.
+ * - `versions`: only a listed version; a null or missing version is rejected.
+ * - `nameVersion`: the metric name already identifies its version; a null version or that exact version is accepted, any other explicit version rejected.
+ * - `exceptVersions`: every version but the listed ones (a null version is accepted).
+ * - none of these: every version is accepted.
+ * @param {{versions?: string[], exceptVersions?: string[], nameVersion?: string}} alias
+ * @param {string|null|undefined} version the benchmarkVersion of the evidence entry
+ */
+export function aliasAcceptsVersion(alias, version) {
+  const entryVersion = version ?? null;
+  if (alias.versions) return alias.versions.includes(entryVersion);
+  if (alias.nameVersion) return entryVersion === null || entryVersion === alias.nameVersion;
+  if (alias.exceptVersions) return !alias.exceptVersions.includes(entryVersion);
+  return true;
+}
 
 function scoringBenchmarkIdentities(capability) {
   return BENCHMARK_IDENTITIES.filter((identity) => identity.capability === capability && !identity.prior);
@@ -240,8 +259,7 @@ function bestAcrossAliases(registry, id, identity, usableOnly = false, entryFilt
       if (usableOnly && !Number.isFinite(entry.value)) continue;
       if (entry.provenance === "unknown") continue; // no defined measurement: never a value, whatever number it carries
       if (entryFilter && !entryFilter(entry)) continue;
-      if (alias.versions && !alias.versions.includes(entry.benchmarkVersion)) continue;
-      if (alias.exceptVersions?.includes(entry.benchmarkVersion)) continue;
+      if (!aliasAcceptsVersion(alias, entry.benchmarkVersion)) continue;
       // Version precedence is opt-in for family aggregation. Ordinary alias
       // selection retains verified-then-date precedence within its cohort.
       const version = alias.benchmarkVersion ?? entry.benchmarkVersion ?? "";
@@ -364,19 +382,28 @@ export function benchmarkMeasurements(registry, model, capability) {
 // one version of their family may contribute to capability aggregation.
 // Non-versioned signals that share coverage (e.g. AA agentic and tau-airline)
 // remain distinct measurements, not competing versions of a benchmark.
-function preferredFamilyBenchmarks(registry, models, identities) {
+// `eligible(modelKey, identity)` narrows a model's candidate versions: the
+// percentile path passes the versions that really produced a percentile for
+// that model, so a lone newer-version row (no cohort) never erases the valid
+// percentile of an older version. The gap path needs no cohort and passes none.
+function preferredFamilyBenchmarks(registry, models, identities, eligible = null) {
   const families = new Map();
   for (const identity of identities) {
     if (!identity.family || !identity.benchmarkVersion) continue;
     if (!families.has(identity.family)) families.set(identity.family, []);
-    families.get(identity.family).push(...identity.metricAliases.map(alias => ({
-      ...alias, benchmarkId: identity.benchmarkId, benchmarkVersion: identity.benchmarkVersion
-    })));
+    families.get(identity.family).push(identity);
   }
+  const aliasesOf = (identity) => identity.metricAliases.map(alias => ({
+    ...alias, benchmarkId: identity.benchmarkId, benchmarkVersion: identity.benchmarkVersion
+  }));
   return new Map(models.map(model => {
     const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
-    return [modelKey(model), new Map([...families].map(([family, metricAliases]) => [
-      family, bestAcrossAliases(registry, id, { metricAliases, preferNewestVersion: true })?.benchmarkId
+    return [modelKey(model), new Map([...families].map(([family, members]) => [
+      family,
+      bestAcrossAliases(registry, id, {
+        metricAliases: members.filter(identity => !eligible || eligible(modelKey(model), identity)).flatMap(aliasesOf),
+        preferNewestVersion: true
+      })?.benchmarkId
     ]))];
   }));
 }
@@ -500,13 +527,14 @@ export function computeCapabilityPercentile(registry, models, capability) {
  */
 function capabilityPercentileDetail(registry, models, capability) {
   const identities = scoringBenchmarkIdentities(capability);
-  const preferred = preferredFamilyBenchmarks(registry, models, identities);
+  const cohorts = new Map(identities.map(identity => [identity, percentileForBenchmark(registry, models, identity)]));
+  const preferred = preferredFamilyBenchmarks(registry, models, identities, (key, identity) => cohorts.get(identity).has(key));
   const perModel = new Map(models.map((m) => [modelKey(m), { percentiles: [], benchmarkCount: 0, verifiedCount: 0, metrics: [], composite: null }]));
   let anyComponentCohort = false;
   const cohortIds = [];
 
   for (const identity of identities) {
-    const percentiles = percentileForBenchmark(registry, models, identity);
+    const percentiles = cohorts.get(identity);
     if (!percentiles.size) continue;
     if (!identity.supplementary) { anyComponentCohort = true; cohortIds.push(identity.benchmarkId); }
     for (const [key, { value, verified, weight }] of percentiles) {
