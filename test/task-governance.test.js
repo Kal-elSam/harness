@@ -331,13 +331,17 @@ const CLAUDE = { adapterId: 'claude', modelId: 'claude-haiku-1-1', accessMode: '
 // A team whose Builder uses `builder` and whose Reviewer uses the other provider, plus an Architect task on disk.
 // `continuityBuilder`: the Builder seat is a standard seat (an existing continuity policy) whose model has no benchmark evidence, so it stays an unmeasured
 // candidate of the Reviewer pool as the fixture always had it; every other model carries evidence the scorer qualifies.
-async function routeWorld(t, { builder = CODEX, reviewer = CLAUDE, contract = CONTRACT, taskId = 'task-1', continuityBuilder = false } = {}) {
+// The unmeasured Builder model is stamped `evidenceStatus: 'unscored'`, as the real model catalog stamps a model without a confident benchmark match: the
+// scorer then leaves it out of the evaluated pool. Without the stamp an evidence-less row stays in the pool and, as the only other row, leaves its scored
+// peer with no comparable measurement (capability_unmeasured), which is not the scenario this fixture states. `peerEvidence` is the kind of benchmark evidence
+// (synthetic-evidence.js) the scored peers carry: 'qualified' clears the role floor, 'negative' is measured below it.
+async function routeWorld(t, { builder = CODEX, reviewer = CLAUDE, contract = CONTRACT, taskId = 'task-1', continuityBuilder = false, peerEvidence = 'qualified' } = {}) {
   const f = await routeFixture(t);
   const standard = { version: 'kairo.standard-team/v1', generatedAt: '2026-10-22T10:00:00Z' };
   const strategy = { ...f.strategy, projectTeam: [{ role: 'Builder', model: builder, assignmentSource: 'recommended', ...(continuityBuilder ? { standard } : {}) }, { role: 'Reviewer', model: reviewer, assignmentSource: 'recommended' }] };
   await writeProjectStrategy(f.home, f.cwd, strategy);
   // The cached models carry benchmark evidence the scorer qualifies: the subject is task governance, not qualification (03B: an approved seat is not a qualified model).
-  await f.cache({ approvedAt: strategy.approvedAt, models: continuityBuilder ? [CODEX, ...scoredModels([CLAUDE, reviewer])] : scoredModels([CODEX, CLAUDE, builder, reviewer]), roles: { Builder: { pool: [CODEX, CLAUDE] }, Reviewer: { pool: [reviewer, builder] } } });
+  await f.cache({ approvedAt: strategy.approvedAt, models: continuityBuilder ? [{ ...CODEX, evidenceStatus: 'unscored' }, ...scoredModels([CLAUDE, reviewer], peerEvidence)] : scoredModels([CODEX, CLAUDE, builder, reviewer]), roles: { Builder: { pool: [CODEX, CLAUDE] }, Reviewer: { pool: [reviewer, builder] } } });
   const dir = join(f.cwd, '.ai', 'tasks', taskId);
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'task.md'), '# Task\n\nTask\n');
@@ -502,6 +506,18 @@ test('route: valid-disabled, flag alone, file alone and an unlinked task all sta
   same(['--task-id', 'bad id/..', '--admission-contract', '1'], 'invalid task');
   await w.setContract(null);
   same(['--task-id', w.taskId, '--admission-contract', '1'], 'flag alone');
+});
+
+test('route: a rotation peer below the Builder floor is excluded, so distribution is not applied and the trace says why', async t => {
+  // Counterpart of the valid-disabled test above, where the same peer carries qualifying evidence and distribution is applied (H1: rotation peers must clear
+  // the role's current floor). Here the peer's measured evidence is below the Builder floor, so it is the exclusion, not a missing measurement, that applies.
+  const w = await routeWorld(t, { continuityBuilder: true, peerEvidence: 'negative' });
+  await w.wrote('codex');
+  const ran = w.route('--role', 'Builder', '--task-id', w.taskId, '--admission-contract', '1');
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.equal(ran.json.distribution.applied, false);
+  assert.deepEqual(ran.json.distribution.excludedBelowFloor, ['claude/claude-haiku-1-1']);
+  assert.match(ran.json.distribution.reason, /Excluded claude\/claude-haiku-1-1: below the role's current quality floor/);
 });
 
 test('route: a corrupt configuration keeps stdout identical, adds an explicit stderr error and gives no credit', async t => {
