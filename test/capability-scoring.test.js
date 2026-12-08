@@ -62,7 +62,7 @@ test("percentile ranking normalizes cross-scale evidence before comparing — a 
   // but a naive raw comparison (0.64 < 57.9) would rank Codex first.
   const registry = createCapabilityRegistry();
   addEvidence(registry, claude, "terminalBenchV2", 0.64);
-  addEvidence(registry, codex, "terminal-bench", 57.9);
+  addEvidence(registry, codex, "terminal-bench", 57.9, { benchmarkVersion: "2.0" });
 
   const scores = computeCapabilityPercentile(registry, [claude, codex], "terminalExecution");
   assert.equal(scores.get("claude::claude-x").percentile, 1, "0.64 (64%) is the real leader, not 57.9 raw (misread as 100x too large)");
@@ -462,10 +462,19 @@ test("S15 an official Terminal-Bench 4.0 snapshot ranks in the v4 cohort, not wi
   assert.equal(scores.has("opencode-go::go-x"), false, "a lone v2 result cannot join the v4 cohort");
 });
 
-test("S15 an unversioned terminal-bench row keeps ranking with Terminal-Bench v2", () => {
+test("an unversioned terminal-bench row joins no Terminal-Bench cohort", () => {
   const registry = createCapabilityRegistry();
   addEvidence(registry, claude, "terminalBenchV2", 0.80);
   addEvidence(registry, codex, "terminal-bench", 90, { source: "vendor" });
+  const scores = computeCapabilityPercentile(registry, [claude, codex], "terminalExecution");
+  assert.equal(scores.has("codex::codex-x"), false, "the unversioned row earns codex no terminalExecution score");
+  assert.equal(registry.getEvidence(registry.registerIdentity(codex.adapterId, codex.modelId, null), "terminal-bench").length, 1, "the row stays in the registry");
+});
+
+test("S15 a versioned vendor terminal-bench 2.0 row ranks with Terminal-Bench v2", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, claude, "terminalBenchV2", 0.80);
+  addEvidence(registry, codex, "terminal-bench", 90, { source: "vendor", benchmarkVersion: "2.0" });
   const scores = computeCapabilityPercentile(registry, [claude, codex], "terminalExecution");
   assert.equal(scores.get("codex::codex-x")?.percentile, 1);
   assert.equal(scores.get("claude::claude-x")?.percentile, 0);
@@ -496,7 +505,7 @@ test("S15 a vendor-reported value alone still scores the capability", () => {
 test("S48 disjoint software cohorts keep role coverage at one half despite priors", () => {
   const registry = createCapabilityRegistry();
   const models = [claude, codex];
-  addEvidence(registry, claude, "cursorbench", 80);
+  addEvidence(registry, claude, "cursorbench", 80, { benchmarkVersion: "3.2.0" });
   addEvidence(registry, codex, "kairo.success", 0.6);
   addEvidence(registry, claude, "gpqa", 0.9);
   addEvidence(registry, codex, "gpqa", 0.7);
@@ -517,8 +526,8 @@ test("S48 disjoint software cohorts keep role coverage at one half despite prior
 
 test("S48 cursorbench plus effort prior gives magnitude 0.68 and percentile 0.8", () => {
   const registry = createCapabilityRegistry();
-  addEvidence(registry, claude, "cursorbench", 80, { verified: true });
-  addEvidence(registry, codex, "cursorbench", 60, { verified: true });
+  addEvidence(registry, claude, "cursorbench", 80, { verified: true, benchmarkVersion: "3.2.0" });
+  addEvidence(registry, codex, "cursorbench", 60, { verified: true, benchmarkVersion: "3.2.0" });
   addEvidence(registry, claude, "effort.passRate", 0.2);
   addEvidence(registry, codex, "effort.passRate", 0.9);
   // Midpoints for weights .25 and 1 interpolate 20% toward the prior:
@@ -533,8 +542,8 @@ test("S48 cursorbench plus effort prior gives magnitude 0.68 and percentile 0.8"
 
 test("S48 prior-only models have no value and never enter the prior percentile cohort", () => {
   const registry = createCapabilityRegistry();
-  addEvidence(registry, claude, "cursorbench", 80);
-  addEvidence(registry, codex, "cursorbench", 60);
+  addEvidence(registry, claude, "cursorbench", 80, { benchmarkVersion: "3.2.0" });
+  addEvidence(registry, codex, "cursorbench", 60, { benchmarkVersion: "3.2.0" });
   addEvidence(registry, claude, "effort.passRate", 0.2);
   addEvidence(registry, codex, "effort.passRate", 0.9);
   addEvidence(registry, go, "effort.passRate", 0.1);
@@ -549,8 +558,8 @@ test("S48 prior-only models have no value and never enter the prior percentile c
 
 test("S48 priors do not change coverage, comparability, provisional status or benchmark counts", () => {
   const registry = createCapabilityRegistry();
-  addEvidence(registry, claude, "cursorbench", 80);
-  addEvidence(registry, codex, "cursorbench", 60);
+  addEvidence(registry, claude, "cursorbench", 80, { benchmarkVersion: "3.2.0" });
+  addEvidence(registry, codex, "cursorbench", 60, { benchmarkVersion: "3.2.0" });
   const models = [claude, codex];
   const before = computeRoleEvaluations(registry, models, "Builder", ["softwareExecution"]);
   const active = activeBenchmarkCountForCapability("softwareExecution");
@@ -569,9 +578,9 @@ test("S48 priors do not change coverage, comparability, provisional status or be
 
 test("S48 without effort evidence existing softwareExecution values stay identical", () => {
   const registry = createCapabilityRegistry();
-  addEvidence(registry, claude, "cursorbench", 80);
+  addEvidence(registry, claude, "cursorbench", 80, { benchmarkVersion: "3.2.0" });
   addEvidence(registry, claude, "kairo.success", 0.6);
-  addEvidence(registry, codex, "cursorbench", 60);
+  addEvidence(registry, codex, "cursorbench", 60, { benchmarkVersion: "3.2.0" });
   addEvidence(registry, codex, "kairo.success", 0.8);
   const models = [claude, codex];
   assert.deepEqual([...computeCapabilityGapValue(registry, models, "softwareExecution")], [["claude::claude-x", 0.7], ["codex::codex-x", 0.7]]);

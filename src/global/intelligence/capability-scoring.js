@@ -42,10 +42,12 @@ import { chooseComparisonVariant, classifyEffortVariant } from "./benchmark-effo
  * median. Distinct real benchmarks (GPQA vs HLE — Humanity's Last Exam is
  * a different exam, not a rename) always stay separate rows.
  *
- * terminalBenchV2/terminalBenchHard/terminal-bench/terminal-bench-science
+ * terminalBenchV2/terminalBenchHard and an explicit-2.0 terminal-bench row
  * are pooled as one identity here, inheriting the same grouping this
  * codebase's CANONICAL_CAPABILITIES table already uses elsewhere — not a
- * new decision introduced by this module.
+ * new decision introduced by this module. Terminal-Bench Science (0.1) and
+ * each CursorBench version rank in their own cohorts, and a row whose
+ * version is null or unknown joins none of these versioned cohorts.
  *
  * tauBanking is deliberately excluded from softwareExecution: it's kept
  * as a separate agentic/tool-use signal, never counted as software
@@ -65,7 +67,12 @@ export const BENCHMARK_IDENTITIES = [
   { benchmarkId: "scicode", capability: "coding", metricAliases: [{ metric: "sciCode", scale: "unit" }] },
   { benchmarkId: "terminal-bench", benchmarkVersion: "2.0", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
     { metric: "terminalBenchV2", scale: "unit" }, { metric: "terminalBenchHard", scale: "unit" },
-    { metric: "terminal-bench", scale: "hundred", exceptVersions: ["4.0", "4.1"] }, { metric: "terminal-bench-science", scale: "hundred" }
+    // An entry joins this cohort only when it names version 2.0; a null, unknown or other version joins no cohort.
+    { metric: "terminal-bench", scale: "hundred", versions: ["2.0"] }
+  ] },
+  // Terminal-Bench Science is a different task set than Terminal-Bench 2.0: its own cohort, never pooled with 2.0, 4.0 or 4.1.
+  { benchmarkId: "terminal-bench-science", benchmarkVersion: "0.1", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
+    { metric: "terminal-bench-science", scale: "hundred", versions: ["0.1"] }
   ] },
   // Different versions rank in separate cohorts; either version covers
   // the same terminal-execution evidence family.
@@ -80,7 +87,14 @@ export const BENCHMARK_IDENTITIES = [
   { benchmarkId: "terminal-bench-v4-1", benchmarkVersion: "4.1", family: "terminal-bench", capability: "terminalExecution", metricAliases: [
     { metric: "terminal-bench", scale: "hundred", versions: ["4.1"] }
   ] },
-  { benchmarkId: "cursorbench", capability: "softwareExecution", metricAliases: [{ metric: "cursorbench", scale: "hundred" }] },
+  // The vendor states CursorBench versions are not comparable, so each version ranks in its own cohort (same family, one coverage count).
+  // A row with a null, unknown or other version joins neither cohort.
+  { benchmarkId: "cursorbench", benchmarkVersion: "3.2.0", family: "cursorbench", capability: "softwareExecution", metricAliases: [
+    { metric: "cursorbench", scale: "hundred", versions: ["3.2.0"] }
+  ] },
+  { benchmarkId: "cursorbench-v4", benchmarkVersion: "4.0", family: "cursorbench", capability: "softwareExecution", metricAliases: [
+    { metric: "cursorbench", scale: "hundred", versions: ["4.0"] }
+  ] },
   { benchmarkId: "effort-outcome", capability: "softwareExecution", prior: true, metricAliases: [{ metric: "effort.passRate", scale: "unit" }] },
   { benchmarkId: "kairo-success", capability: "softwareExecution", metricAliases: [{ metric: "kairo.success", scale: "unit" }] },
   { benchmarkId: "ifbench", capability: "instructionFollowing", metricAliases: [{ metric: "ifBench", scale: "unit" }] },
