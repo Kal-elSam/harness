@@ -57,11 +57,35 @@ for (const builder of [buildAiTeam, buildEfficientTeam]) {
     const options = { ownedEvidenceStore: createRoleAptitudeEvidenceStore(), accountKey: "test-account" };
     const baseline = builder(scored, eligibility, registry);
     assert.ok(baseline.length > 0);
-    assert.deepEqual(builder(pool, eligibility, registry), baseline);
+    // S15/T17 (c61d89bb1): the catalog-only identity is an available candidate with no usable evidence, so the blocked
+    // cell-lead seats report `unmeasured` (missing evidence) where the baseline, with no such candidate, reports
+    // `no_candidate_available` (unavailability). Every other row, the seated ones included, stays identical.
+    const unmeasuredSeats = {
+      "Technical Lead": "reasoning, coding, agenticExecution",
+      "Quality Lead": "reasoning, coding",
+      "Delivery Coordinator": "reasoning, agenticExecution, instructionFollowing"
+    };
+    const withCatalogOnly = builder(pool, eligibility, registry);
+    assert.equal(withCatalogOnly.length, baseline.length);
+    for (const [index, entry] of baseline.entries()) {
+      const role = entry.role;
+      assert.equal(withCatalogOnly[index].role, role);
+      if (!(role in unmeasuredSeats)) {
+        assert.deepEqual(withCatalogOnly[index], entry, role);
+        continue;
+      }
+      assert.equal(entry.failureCode, "no_candidate_available", `${role} baseline`);
+      assert.match(entry.reason, new RegExp(`No candidate is available for ${role} `));
+      assert.deepEqual(withCatalogOnly[index], {
+        ...entry,
+        reason: `No qualified non-frontier model is available for this seat. No candidate has usable evidence for ${role}: no available candidate measures ${unmeasuredSeats[role]}. Relative volume weight 0.2; pressure shift 0.00 (no assignment).`,
+        failureCode: "unmeasured"
+      }, role);
+    }
     const withEmptyEvidence = builder === buildAiTeam
       ? builder(pool, eligibility, registry, undefined, options)
       : builder(pool, eligibility, registry, options);
-    assert.deepEqual(withEmptyEvidence, baseline);
+    assert.deepEqual(withEmptyEvidence, withCatalogOnly);
   });
 }
 
