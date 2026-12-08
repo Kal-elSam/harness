@@ -6,10 +6,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCapabilityRegistry } from "../src/global/intelligence/model-capability-registry.js";
 import {
-  activeBenchmarkCountForCapability, benchmarkMeasurements, computeCapabilityGapValue, computeCapabilityPercentile, countModelBenchmarks, hasCapabilityEvidence
+  activeBenchmarkCountForCapability, benchmarkMeasurements, computeCapabilityGapValue, computeCapabilityPercentile, computeRoleEvaluations,
+  computeRoleGapValue, countModelBenchmarks, hasCapabilityEvidence
 } from "../src/global/intelligence/capability-scoring.js";
 import * as scoring from "../src/global/intelligence/capability-scoring.js";
 import { classifyRoleEvidence, collectRoleEvidence, describeEvidenceRow } from "../src/global/team/default-evidence.js";
+import { bestEfficientModelPerRoleGlobal, scoreAvailableModels } from "../src/global/intelligence/model-intelligence.js";
 
 const model = (name) => ({ adapterId: "test", modelId: name });
 const keyOf = (m) => `${m.adapterId}::${m.modelId}`;
@@ -285,3 +287,169 @@ for (const [metric, capability, required, label] of [
     assert.equal(classifyRoleEvidence({ capabilities: required, rows: rowsOf(registry, c) }).tier, "recommended");
   });
 }
+
+// ---------------------------------------------------------------- one version choice for rank, gap, coverage and eligibility
+// The family version of a model is chosen in ONE place (preferredFamilyBenchmarks). Rank (percentile) and magnitude (gap, which the
+// selector's capability floor compares) both read it. Among versions that formed a cohort for the model the existing precedence holds
+// (verified first, then newest); a model with no cohort in any version keeps its standalone magnitude.
+
+const ranksOf = (registry, models, capability) =>
+  Object.fromEntries([...computeCapabilityPercentile(registry, models, capability)].map(([key, score]) => [key, score.percentile]));
+const gapsOf = (registry, models, capability) => Object.fromEntries(computeCapabilityGapValue(registry, models, capability));
+
+// The owner's reproduction: A = 95 and B = 60 on version 4.0, plus one extra row A = 60 on version 4.1.
+function loneNewerRow(metric, older, newer) {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, metric, 95, { benchmarkVersion: older, scale: "hundred" });
+  addEvidence(registry, b, metric, 60, { benchmarkVersion: older, scale: "hundred" });
+  addEvidence(registry, a, metric, 60, { benchmarkVersion: newer, scale: "hundred" });
+  return registry;
+}
+
+test("coherence: a lone newer Terminal-Bench 4.1 row is not the version of A, which ranks on 4.0: rank, gap, coverage and evidence agree", () => {
+  const registry = loneNewerRow("terminal-bench", "4.0", "4.1");
+  assert.deepEqual(ranksOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 1, [keyOf(b)]: 0 });
+  // At f90290570 this read { a: 0.6, b: 0.6 }: A was ranked first through 4.0 but judged by its 4.1 row.
+  assert.deepEqual(gapsOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 0.95, [keyOf(b)]: 0.6 });
+  assert.equal(countModelBenchmarks(registry, a, "terminalExecution"), 1);
+  assert.equal(hasCapabilityEvidence(registry, a, "terminalExecution"), true);
+  // benchmarkMeasurements never chooses: each version is reported under its own benchmark id and its consumer (generation competitiveness)
+  // compares a benchmark only when both generations list that same id ("a different benchmark is not comparable").
+  assert.deepEqual([...benchmarkMeasurements(registry, a, "terminalExecution")].map(([id, byVariant]) => [id, [...byVariant.values()]]),
+    [["terminal-bench-v4", [0.95]], ["terminal-bench-v4-1", [0.6]]]);
+  assert.deepEqual([...benchmarkMeasurements(registry, b, "terminalExecution")].map(([id]) => id), ["terminal-bench-v4"]);
+  const evaluations = computeRoleEvaluations(registry, [a, b], "Test Runner", ["terminalExecution"]);
+  assert.equal(evaluations.get(keyOf(a)).capabilityPercentile, 1);
+  assert.equal(evaluations.get(keyOf(a)).benchmarkCountsByCapability.terminalExecution, 1);
+  assert.deepEqual(Object.fromEntries(computeRoleGapValue(registry, [a, b], ["terminalExecution"])), { [keyOf(a)]: 0.95, [keyOf(b)]: 0.6 });
+});
+
+test("coherence: the same lone newer row for CursorBench (3.2.0 cohort, lone 4.0 row)", () => {
+  const registry = loneNewerRow("cursorbench", "3.2.0", "4.0");
+  assert.deepEqual(ranksOf(registry, [a, b], "softwareExecution"), { [keyOf(a)]: 1, [keyOf(b)]: 0 });
+  assert.deepEqual(gapsOf(registry, [a, b], "softwareExecution"), { [keyOf(a)]: 0.95, [keyOf(b)]: 0.6 });
+  assert.equal(countModelBenchmarks(registry, a, "softwareExecution"), 1);
+  assert.equal(hasCapabilityEvidence(registry, a, "softwareExecution"), true);
+});
+
+test("coherence, reverse singleton: A's verified 4.0 = 10 forms no cohort, so A ranks and is judged on its 4.1 = 95", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "terminal-bench", 10, { benchmarkVersion: "4.0", scale: "hundred", verified: true });
+  addEvidence(registry, a, "terminal-bench", 95, { benchmarkVersion: "4.1", scale: "hundred" });
+  addEvidence(registry, b, "terminal-bench", 90, { benchmarkVersion: "4.1", scale: "hundred" });
+  assert.deepEqual(ranksOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 1, [keyOf(b)]: 0 });
+  // At f90290570 A's gap stayed 0.10 (its verified 4.0 row) while its 4.1 score ranked it above B.
+  assert.deepEqual(gapsOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 0.95, [keyOf(b)]: 0.9 });
+});
+
+test("coherence, reverse singleton for CursorBench (a lone verified 3.2.0 row, a 4.0 cohort)", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "cursorbench", 10, { benchmarkVersion: "3.2.0", scale: "hundred", verified: true });
+  addEvidence(registry, a, "cursorbench", 95, { benchmarkVersion: "4.0", scale: "hundred" });
+  addEvidence(registry, b, "cursorbench", 90, { benchmarkVersion: "4.0", scale: "hundred" });
+  assert.deepEqual(ranksOf(registry, [a, b], "softwareExecution"), { [keyOf(a)]: 1, [keyOf(b)]: 0 });
+  assert.deepEqual(gapsOf(registry, [a, b], "softwareExecution"), { [keyOf(a)]: 0.95, [keyOf(b)]: 0.9 });
+});
+
+test("selector: the efficient pick at the 80% floor keeps A (gap 0.95) instead of the cheaper B (gap 0.60) once rank and gap agree", () => {
+  const aa = [
+    { slug: "model-a", name: "Model A", intelligenceIndex: 50, codingIndex: 50, mathIndex: null, priceInputPerMTok: 10, priceOutputPerMTok: 10 },
+    { slug: "model-b", name: "Model B", intelligenceIndex: 50, codingIndex: 50, mathIndex: null, priceInputPerMTok: 1, priceOutputPerMTok: 1 }
+  ];
+  const scored = scoreAvailableModels([{ adapterId: "codex", models: [{ id: "model-a" }] }, { adapterId: "claude", models: [{ id: "model-b" }] }], aa);
+  const registry = createCapabilityRegistry();
+  const seed = (adapterId, modelId, value, benchmarkVersion) => addEvidence(registry, { adapterId, modelId }, "terminal-bench", value, { benchmarkVersion, scale: "hundred" });
+  seed("codex", "model-a", 95, "4.0"); seed("claude", "model-b", 60, "4.0"); seed("codex", "model-a", 60, "4.1");
+  const roles = { "Test Runner": { required: ["terminalExecution"], optional: [] } };
+  const team = bestEfficientModelPerRoleGlobal(scored, { codex: { ok: true }, claude: { ok: true } }, registry, { capabilityFloor: 0.8, roleCapabilities: roles });
+  // fb5c1fb99: claude/model-b (A had no percentile). f90290570: claude/model-b with A as fallback (A ranked first, both gaps 0.60).
+  assert.deepEqual(team.map(entry => [entry.role, `${entry.primary.adapterId}/${entry.primary.modelId}`]), [["Test Runner", "codex/model-a"]]);
+});
+
+test("insufficient cohorts: a lone row per version gives no percentile, but each model keeps its standalone magnitude", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "terminal-bench", 80, { benchmarkVersion: "4.0", scale: "hundred" });
+  addEvidence(registry, b, "terminal-bench", 70, { benchmarkVersion: "4.1", scale: "hundred" });
+  assert.deepEqual(ranksOf(registry, [a, b], "terminalExecution"), {});
+  assert.deepEqual(gapsOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 0.8, [keyOf(b)]: 0.7 });
+});
+
+test("insufficient cohorts: a model alone in its pool ranks on the newest of its versions, and its gap reads the same version", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "terminal-bench", 80, { benchmarkVersion: "4.0", scale: "hundred" });
+  addEvidence(registry, a, "terminal-bench", 50, { benchmarkVersion: "4.1", scale: "hundred" });
+  assert.deepEqual(ranksOf(registry, [a], "terminalExecution"), { [keyOf(a)]: 1 });
+  assert.deepEqual(gapsOf(registry, [a], "terminalExecution"), { [keyOf(a)]: 0.5 });
+});
+
+test("insufficient cohorts: all models tied still form a cohort, and the lone newer row does not change the version", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "terminal-bench", 60, { benchmarkVersion: "4.0", scale: "hundred" });
+  addEvidence(registry, b, "terminal-bench", 60, { benchmarkVersion: "4.0", scale: "hundred" });
+  addEvidence(registry, a, "terminal-bench", 99, { benchmarkVersion: "4.1", scale: "hundred" });
+  assert.deepEqual(ranksOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 0, [keyOf(b)]: 0 });
+  assert.deepEqual(gapsOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 0.6, [keyOf(b)]: 0.6 });
+});
+
+test("conflicting and unknown versions never become the version of a model with a valid cohort", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "terminalBenchV2", 0.7);
+  addEvidence(registry, b, "terminalBenchV2", 0.5);
+  addEvidence(registry, a, "terminalBenchV2", 0.99, { benchmarkVersion: "9.9" });
+  addEvidence(registry, a, "terminal-bench", 99, { benchmarkVersion: "3.0", scale: "hundred" });
+  addEvidence(registry, a, "terminal-bench", 99, { scale: "hundred" });
+  assert.deepEqual(ranksOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 1, [keyOf(b)]: 0 });
+  assert.deepEqual(gapsOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 0.7, [keyOf(b)]: 0.5 });
+});
+
+test("when the newer version also forms a valid cohort, it still decides rank and gap (existing precedence)", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "terminal-bench", 95, { benchmarkVersion: "4.0", scale: "hundred" });
+  addEvidence(registry, b, "terminal-bench", 60, { benchmarkVersion: "4.0", scale: "hundred" });
+  addEvidence(registry, a, "terminal-bench", 60, { benchmarkVersion: "4.1", scale: "hundred" });
+  addEvidence(registry, b, "terminal-bench", 90, { benchmarkVersion: "4.1", scale: "hundred" });
+  assert.deepEqual(ranksOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 0, [keyOf(b)]: 1 });
+  assert.deepEqual(gapsOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 0.6, [keyOf(b)]: 0.9 });
+});
+
+test("when both versions form a valid cohort, verified evidence still outranks a newer unverified version", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "terminal-bench", 95, { benchmarkVersion: "4.0", scale: "hundred", verified: true });
+  addEvidence(registry, b, "terminal-bench", 60, { benchmarkVersion: "4.0", scale: "hundred", verified: true });
+  addEvidence(registry, a, "terminal-bench", 60, { benchmarkVersion: "4.1", scale: "hundred" });
+  addEvidence(registry, b, "terminal-bench", 90, { benchmarkVersion: "4.1", scale: "hundred" });
+  assert.deepEqual(ranksOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 1, [keyOf(b)]: 0 });
+  assert.deepEqual(gapsOf(registry, [a, b], "terminalExecution"), { [keyOf(a)]: 0.95, [keyOf(b)]: 0.6 });
+});
+
+test("regression: involved families keep their results when no model holds two versions (Terminal-Bench 2.0, Science 0.1, CursorBench 3.2.0)", () => {
+  const registry = createCapabilityRegistry();
+  addEvidence(registry, a, "terminalBenchV2", 0.8);
+  addEvidence(registry, b, "terminal-bench", 50, { benchmarkVersion: "2.0", scale: "hundred" });
+  addEvidence(registry, c, "terminal-bench-science", 40, { benchmarkVersion: "0.1", scale: "hundred" });
+  addEvidence(registry, d, "terminal-bench-science", 30, { benchmarkVersion: "0.1", scale: "hundred" });
+  assert.deepEqual(ranksOf(registry, [a, b, c, d], "terminalExecution"), { [keyOf(a)]: 1, [keyOf(b)]: 0, [keyOf(c)]: 1, [keyOf(d)]: 0 });
+  assert.deepEqual(gapsOf(registry, [a, b, c, d], "terminalExecution"), { [keyOf(a)]: 0.8, [keyOf(b)]: 0.5, [keyOf(c)]: 0.4, [keyOf(d)]: 0.3 });
+  addEvidence(registry, a, "cursorbench", 80, { benchmarkVersion: "3.2.0", scale: "hundred" });
+  addEvidence(registry, b, "cursorbench", 60, { benchmarkVersion: "3.2.0", scale: "hundred" });
+  assert.deepEqual(ranksOf(registry, [a, b], "softwareExecution"), { [keyOf(a)]: 1, [keyOf(b)]: 0 });
+  assert.deepEqual(gapsOf(registry, [a, b], "softwareExecution"), { [keyOf(a)]: 0.8, [keyOf(b)]: 0.6 });
+});
+
+test("regression: capabilities with no versioned family (reasoning, coding, agentic, instruction following, response time) are unchanged", () => {
+  const registry = createCapabilityRegistry();
+  const rows = [[a, 0.9, 0.5, 80, 0.7, 5], [b, 0.6, 0.4, 60, 0.5, 20]];
+  for (const [who, gpqa, ifbench, agentic, sciCode, seconds] of rows) {
+    addEvidence(registry, who, "gpqa", gpqa);
+    addEvidence(registry, who, "ifBench", ifbench);
+    addEvidence(registry, who, "agenticIndex", agentic, { scale: "hundred" });
+    addEvidence(registry, who, "sciCode", sciCode);
+    addEvidence(registry, who, "endToEndSeconds", seconds);
+  }
+  assert.deepEqual(ranksOf(registry, [a, b], "reasoning"), { [keyOf(a)]: 1, [keyOf(b)]: 0 });
+  assert.deepEqual(gapsOf(registry, [a, b], "reasoning"), { [keyOf(a)]: 0.9, [keyOf(b)]: 0.6 });
+  assert.deepEqual(gapsOf(registry, [a, b], "coding"), { [keyOf(a)]: 0.7, [keyOf(b)]: 0.5 });
+  assert.deepEqual(gapsOf(registry, [a, b], "instructionFollowing"), { [keyOf(a)]: 0.5, [keyOf(b)]: 0.4 });
+  assert.deepEqual(ranksOf(registry, [a, b], "agenticExecution"), { [keyOf(a)]: 1, [keyOf(b)]: 0 });
+  assert.deepEqual(ranksOf(registry, [a, b], "responseTime"), { [keyOf(a)]: 1, [keyOf(b)]: 0 });
+});

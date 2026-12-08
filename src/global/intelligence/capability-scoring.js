@@ -341,6 +341,10 @@ export function variantUnmatchedFor(registry, models, capability) {
  * two models are comparable on a benchmark only when both list it, and only at a variant class both list. A model with no
  * component benchmark of the capability falls back to the capability's composite index (id `composite:<metric>`), exactly the
  * fallback the scoring itself uses, so the composite is compared only with another composite.
+ * Version policy: this reader does not choose a family version. Each version is reported under its own benchmark id, and its consumer
+ * (generation-competitiveness) compares a benchmark only when both generations list that same id ("a different benchmark is not
+ * comparable"), so a comparison never mixes versions and needs no cohort. Rank and floor decisions read the one family choice instead
+ * (preferredFamilyBenchmarks).
  * @returns {Map<string, Map<string|null, number>>}
  */
 export function benchmarkMeasurements(registry, model, capability) {
@@ -379,14 +383,23 @@ export function benchmarkMeasurements(registry, model, capability) {
 }
 
 // Versioned cohorts remain independent for ranking. For each model, only
-// one version of their family may contribute to capability aggregation.
+// one version of their family may contribute to capability aggregation, and
+// THIS is the one place that chooses it: the percentile (rank) and the gap
+// value (magnitude, which the selector's capability floor compares) both read
+// it, so a model is ranked and judged on the same version.
+//   1. Among the versions that formed a comparable cohort for the model, the
+//      existing precedence decides (verified first, then newest, then date).
+//      A lone newer-version row with no cohort never hides a valid older one.
+//   2. A model with no cohort in any version still has a standalone magnitude
+//      (an absolute reading needs no cohort, see computeCapabilityGapValue);
+//      it is read from the best of its own versions by the same precedence.
 // Non-versioned signals that share coverage (e.g. AA agentic and tau-airline)
 // remain distinct measurements, not competing versions of a benchmark.
-// `eligible(modelKey, identity)` narrows a model's candidate versions: the
-// percentile path passes the versions that really produced a percentile for
-// that model, so a lone newer-version row (no cohort) never erases the valid
-// percentile of an older version. The gap path needs no cohort and passes none.
-function preferredFamilyBenchmarks(registry, models, identities, eligible = null) {
+// `cohortOf(identity)` is the identity's percentile map (modelKey -> rank); the
+// percentile path passes the cohorts it already computed, the gap path leaves
+// it out and the cohorts are built on demand, only for a family in which some
+// model actually holds two versions.
+function preferredFamilyBenchmarks(registry, models, identities, cohortOf = null) {
   const families = new Map();
   for (const identity of identities) {
     if (!identity.family || !identity.benchmarkVersion) continue;
@@ -396,15 +409,22 @@ function preferredFamilyBenchmarks(registry, models, identities, eligible = null
   const aliasesOf = (identity) => identity.metricAliases.map(alias => ({
     ...alias, benchmarkId: identity.benchmarkId, benchmarkVersion: identity.benchmarkVersion
   }));
+  const own = new Map();
+  const cohort = (identity) => {
+    if (cohortOf) return cohortOf(identity);
+    if (!own.has(identity)) own.set(identity, percentileForBenchmark(registry, models, identity));
+    return own.get(identity);
+  };
+  const best = (id, members) => bestAcrossAliases(registry, id, { metricAliases: members.flatMap(aliasesOf), preferNewestVersion: true })?.benchmarkId;
   return new Map(models.map(model => {
     const id = registry.registerIdentity(model.adapterId, model.modelId, model.displayName ?? null);
-    return [modelKey(model), new Map([...families].map(([family, members]) => [
-      family,
-      bestAcrossAliases(registry, id, {
-        metricAliases: members.filter(identity => !eligible || eligible(modelKey(model), identity)).flatMap(aliasesOf),
-        preferNewestVersion: true
-      })?.benchmarkId
-    ]))];
+    const key = modelKey(model);
+    return [key, new Map([...families].map(([family, members]) => {
+      const held = members.filter(identity => bestAcrossAliases(registry, id, identity));
+      if (held.length < 2) return [family, held[0]?.benchmarkId];
+      const ranked = held.filter(identity => cohort(identity).has(key));
+      return [family, best(id, ranked.length ? ranked : held)];
+    }))];
   }));
 }
 
@@ -528,7 +548,7 @@ export function computeCapabilityPercentile(registry, models, capability) {
 function capabilityPercentileDetail(registry, models, capability) {
   const identities = scoringBenchmarkIdentities(capability);
   const cohorts = new Map(identities.map(identity => [identity, percentileForBenchmark(registry, models, identity)]));
-  const preferred = preferredFamilyBenchmarks(registry, models, identities, (key, identity) => cohorts.get(identity).has(key));
+  const preferred = preferredFamilyBenchmarks(registry, models, identities, identity => cohorts.get(identity));
   const perModel = new Map(models.map((m) => [modelKey(m), { percentiles: [], benchmarkCount: 0, verifiedCount: 0, metrics: [], composite: null }]));
   let anyComponentCohort = false;
   const cohortIds = [];
@@ -643,7 +663,8 @@ export function computeCapabilityGapValue(registry, models, capability) {
     }
   }
 
-  // Unlike ranks, a real magnitude does not require a shared cohort.
+  // Unlike ranks, a real magnitude does not require a shared cohort: a model with no cohort in any version of a family keeps its
+  // standalone value (preferredFamilyBenchmarks), while a model that ranks is judged on the version it ranks on.
   const eligibleKeys = new Set([...perModel].filter(([, values]) => values.length).map(([key]) => key));
   for (const identity of BENCHMARK_IDENTITIES.filter(identity => identity.capability === capability && identity.prior)) {
     for (const model of models) {
