@@ -5,6 +5,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildAptitudePlan } from "../src/global/intelligence/role-aptitude-plan.js";
 import { buildAptitudeAuthorizationRequest } from "../src/global/intelligence/role-aptitude-run.js";
+import { withQuotaCosts } from "../src/global/intelligence/model-cost.js";
 
 const state = () => import("../src/global/intelligence/role-aptitude-state.js");
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,10 +34,18 @@ const realCandidates = real.map(([a, m, cost, i, o]) => price(a, m, cost, i, o))
 const realCapability = { Builder: new Map(real.filter(item => item[5] !== undefined).map(([a, m, , , , cap]) => [`${a}::${m}`, cap])) };
 const realCapacity = { codex: { quotaRemainingPercent: 12, quotaPaceFactor: .389 }, claude: { quotaRemainingPercent: 37, quotaPaceFactor: .694 } };
 const realArgs = { probes: [probe], candidates: realCandidates, capabilityByRole: realCapability, providerCapacity: realCapacity };
+// The same pool with a measured per-task cost for every candidate (the four null costs above are filled). When every
+// compared model carries a measured cost of one variant, the pool is ranked on those costs (docs/intelligence.md,
+// "Cost sources").
+const knownCosts = { "claude-haiku-4-5": 1.2, "claude-opus-1-1": 6, "claude-opus-1-2": 6.2, "sol-old": 4.5 };
+const realKnownCandidates = real.map(([a, m, cost, i, o]) => price(a, m, cost ?? knownCosts[m], i, o));
+const realKnownArgs = { ...realArgs, candidates: realKnownCandidates };
 
 test("valid Builder evidence is reused: no new probe for it, stage 1 chosen by criteria with a justification", async t => {
+  // The costs of every candidate are known here (realKnownArgs), so the pool ranks on measured task costs and the
+  // unknown-capability newest model is investigated first. The null-cost pool is covered by the list-price test below.
   const evidence = await reader([row("codex", "luna-current")]);
-  const plan = buildAptitudePlan({ ...realArgs, evidence });
+  const plan = buildAptitudePlan({ ...realKnownArgs, evidence });
   const role = plan.roles[0];
   const planned = [...role.stage1, ...role.stage2.map(item => item.model)].map(keyOf);
   assert.ok(!planned.includes("codex::luna-current"));
@@ -56,10 +65,34 @@ test("valid Builder evidence is reused: no new probe for it, stage 1 chosen by c
     t.diagnostic(`${picked.key}: ${picked.justification}`);
   }
   // Without any evidence input the same model is merely PENDING and is not excluded.
-  const unconsulted = buildAptitudePlan({ ...realArgs });
+  const unconsulted = buildAptitudePlan({ ...realKnownArgs });
   assert.equal(entryOf(unconsulted, "codex::luna-current").state, "PENDING_QUALIFICATION");
   assert.equal(unconsulted.roles[0].excluded.some(item => item.key === "codex::luna-current"), false);
   assert.equal(plan.planningIsNotAuthorization, true);
+});
+
+test("a pool with unknown task costs is ranked on list price: the cheaper known-capability model outranks the unknown-capability newest one", async () => {
+  // docs/intelligence.md "Cost sources": a pool where some model has no measured costPerTask is ranked on list prices
+  // (input plus output per MTok) alone, so the null costs of the observed case change the stage-1 pick.
+  const entries = realCandidates.map(model => ({ model }));
+  const costed = withQuotaCosts(entries, {});
+  assert.deepEqual([...new Set(costed.map(item => item.costBasis))], ["list_price"]);
+  assert.deepEqual([...new Set(costed.map(item => item.taskCost))], ["unknown"]);
+  const known = withQuotaCosts(realKnownCandidates.map(model => ({ model })), {});
+  assert.deepEqual([...new Set(known.map(item => item.costBasis))], ["measured_task"]);
+
+  const plan = buildAptitudePlan({ ...realArgs, evidence: await reader([row("codex", "luna-current")]) });
+  const role = plan.roles[0];
+  assert.deepEqual(role.stage1.map(keyOf), ["claude::claude-haiku-5-5", "codex::luna-old"]);
+  const luna = entryOf(plan, "codex::luna-old");
+  const sol = entryOf(plan, "codex::sol-newest");
+  assert.equal(luna.selection, "stage1");
+  assert.equal(sol.selection, "unselected");
+  assert.equal(sol.capabilityKnown, false);
+  // The cost that ranks is the list price (input + output), not the measured task cost.
+  assert.equal(luna.cost, 1.4);
+  assert.equal(sol.cost, 12);
+  assert.ok(luna.rank < sol.rank, `list price ranks luna-old (${luna.rank}) before sol-newest (${sol.rank})`);
 });
 
 test("new pending candidates are all considered with a state, a reason and a rank", async () => {
