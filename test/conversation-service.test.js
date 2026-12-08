@@ -1634,7 +1634,7 @@ test("planExecution({role}) returns MANUAL_HANDOFF for an OpenCode Go assignment
   assert.match(preview.taskPrompt, /Implement the explicitly approved architecture plan/, "must be the exact same real task text executePlan would have used for a real automatic run — never a second, invented formula");
 });
 
-test("planExecution({role}) routes to the persisted fallback when the assigned provider is temporarily unavailable — naming the replaced model, never reserving or launching from the preview", async () => {
+test("planExecution({role}) yields an unavailable approved seat to the qualified pool (tier-band) — naming the replaced model, never reserving or launching from the preview", async () => {
   const record = { status: {}, taskMarkdown: "text", planMarkdown: "# Plan" };
   const strategy = activeStrategyWithBuilder({ model: AUTOMATIC_MODEL, fallback: ALTERNATIVE_MODEL });
   let reserved = false;
@@ -1649,8 +1649,53 @@ test("planExecution({role}) routes to the persisted fallback when the assigned p
   const preview = await service.planExecution({ cwd: "/repo", taskId: "task-id", role: "Builder" });
   assert.equal(preview.decision, "ROUTED");
   assert.equal(preview.provider, "claude");
+  // With scorer evidence the service pool is non-empty and already excludes the unavailable approved seat, so the band yield answers first:
+  // the availability-fallback branch needs an empty pool or a locked seat (next test), and this path carries no blockedAssignment.
+  assert.equal(preview.assignmentSource, "tier-band");
+  assert.equal(preview.blockedAssignment, null);
+  assert.match(preview.why, /Rejected alternatives: codex\/gpt-6\.1-sol: unqualified \(Codex weekly window is limited \(2% left\)\)/);
+  assert.deepEqual(preview.confirmationTarget, {
+    role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: "claude::claude-opus-5"
+  });
+  assert.equal(reserved, false, "a preview must never reserve quota");
+  assert.equal(launched, false, "a preview must never start a run");
+});
+
+test("planExecution({role}) routes a locked seat to the persisted fallback when its provider is temporarily unavailable (availability-fallback) — blockedAssignment names the seat, never reserving or launching from the preview", async () => {
+  const record = { status: {}, taskMarkdown: "text", planMarkdown: "# Plan" };
+  // A seat the user filled by hand with an acknowledged, unscored model is locked: the pool is that seat alone, so the band yield cannot replace it
+  // and the unavailable provider reaches the availability-fallback branch.
+  const seatModel = { candidateKey: "codex::gpt-6.1-sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" };
+  const base = activeStrategyWithBuilder({ model: seatModel, fallback: ALTERNATIVE_MODEL, assignmentSource: "override" });
+  const strategy = { ...base, projectTeam: [{ ...base.projectTeam[0], overrideEvidence: {
+    capabilityAcknowledged: true, evidenceStatus: "unscored", acknowledgedModel: { role: "Builder", adapterId: "codex", modelId: "gpt-6.1-sol" }
+  } }] };
+  let reserved = false;
+  let launched = false;
+  const service = serviceWithEligibility({
+    readPlan: async () => record,
+    readProjectStrategy: async () => strategy,
+    writeExecution: async () => { reserved = true; },
+    startRun: async () => { launched = true; return { metadata: {} }; }
+  }, { codex: { ok: false, reason: "Codex weekly window is limited (2% left)" }, claude: { ok: true } });
+  // The seat model is unscored: it has no scorer row, and the snapshot lists it among the unscored models.
+  const scoredSnapshot = service.snapshot;
+  service.snapshot = async (args) => {
+    const snap = await scoredSnapshot(args);
+    return { ...snap, modelIntelligence: {
+      ...snap.modelIntelligence,
+      scoredAll: snap.modelIntelligence.scoredAll.filter(row => row.adapterId !== "codex"),
+      unscoredModels: [{ ...seatModel, evidenceStatus: "unscored" }]
+    } };
+  };
+
+  const preview = await service.planExecution({ cwd: "/repo", taskId: "task-id", role: "Builder" });
+  assert.equal(preview.decision, "ROUTED");
+  assert.equal(preview.provider, "claude");
   assert.equal(preview.assignmentSource, "availability-fallback");
   assert.equal(preview.blockedAssignment.provider, "codex");
+  assert.equal(preview.blockedAssignment.model.modelId, "gpt-6.1-sol");
+  assert.match(preview.why, /GPT-6\.1 Sol is temporarily unavailable \(Codex weekly window is limited \(2% left\)\) — Builder uses its fallback Claude Opus 5 until the team is recovered/);
   assert.deepEqual(preview.confirmationTarget, {
     role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: "claude::claude-opus-5"
   });
