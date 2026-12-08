@@ -320,6 +320,20 @@ test('(m) a strategy file that exists but does not parse refuses the Security Re
   }
 });
 
+test('(m) a real, valid project strategy declaring a low security requirement admits the Security Reviewer on a different model of the author provider', async t => {
+  // Written through the store's public writer, read back through the default reader (no injected readProjectStrategy): a valid strategy file exists and
+  // parses, so it is never "unreadable", and its requirement (3, below the explicit security-critical level 5) leaves the Security Reviewer on the alternative.
+  const w = await world(t);
+  const { writeProjectStrategy, readProjectStrategy } = await import('../src/global/team/project-strategy-store.js');
+  await writeProjectStrategy(w.home, w.root, { status: 'active', approvedAt: '2026-11-06T00:00:00.000Z', demandAssessment: { levels: { actionsAndSecurity: 3 } } });
+  const stored = await readProjectStrategy(w.home, w.root);
+  assert.equal(stored?.demandAssessment?.levels?.actionsAndSecurity, 3, 'the written strategy is valid and readable');
+  const security = await w.gate('Security Reviewer', 'codex', 'gpt-b');
+  assert.equal(security.decision, ADMISSION_DECISIONS.ADMITTED, security.reason);
+  assert.deepEqual(security.independence, ALTERNATIVE);
+  assert.deepEqual(security.excludedProviders, ['codex']);
+});
+
 // ---- (n) F3: the two authorship guards of the same-provider decision --------------------------------------------------------------------------------
 test('(n) one of several authors of the provider without a recorded model makes no same-provider independence claim', async t => {
   const w = await world(t);
