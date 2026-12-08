@@ -92,7 +92,13 @@ test('S5 incompatible cross-provider review fails with a typed reason; admission
   const rows = models.map(model => model.adapterId === 'claude'
     ? { ...model, evidenceStatus: 'unscored', intelligenceIndex: null, codingIndex: null } : model);
   const profile = { fingerprint: 't2', roleRequirements: ['Backend Builder', 'Security Reviewer'].map(role => ({ role, capabilities: ['reasoning'] })) };
-  assert.throws(() => buildProjectStrategy(profile, { scoredAll: rows, eligibility }, { model: models[0] }),
+  // CHANGED 2026-12-08 (one effective independence policy). Old pin: with the other provider unusable for the role, formation threw reviewer_independence
+  // for the Security Reviewer even though the selector had already seated a different model of the Builder's provider labelled alternative (the
+  // approval gate refused what the selector seated). New contract: that seat is formed and approvable, labelled alternative; the cross-provider
+  // refusal with its typed reason stays for the explicit security-critical requirement (assessment level 5), where acceptance stays pending.
+  const formed = buildProjectStrategy(profile, { scoredAll: rows, eligibility }, { model: models[0] });
+  assert.equal(formed.projectTeam.find(entry => entry.role === 'Security Reviewer')?.independence?.level, 'alternative');
+  assert.throws(() => buildProjectStrategy({ ...profile, demandAssessment: { categories: { actionsAndSecurity: { level: 5 } } } }, { scoredAll: rows, eligibility }, { model: models[0] }),
     error => error.code === 'reviewer_independence' && /Security Reviewer.*different provider/i.test(error.message));
   const team = [
     { role: 'Backend Builder', model: models[0] }, { role: 'Frontend Builder', model: models[3] },
@@ -501,7 +507,11 @@ test('S5 single-provider routing permits same-provider review', () => {
 });
 
 
-test('S5 two configured providers still require independence when one has no catalog models', () => {
+// CHANGED 2026-12-08 (one effective independence policy). Old pin: with two providers configured and the second one without catalog models, approval
+// (reviewer_independence) and the route (WAIT_FOR_PROJECT_TEAM) refused a same-provider Reviewer even though the selector, below, seats a different
+// model of the Builder's provider labelled alternative. New contract: the refusal stays for a seat that carries no selector label (this hand-written
+// team, an old stored team, a manual assignment); the seat the selector labelled is approved and routed (next test, same-provider-gates.test.js).
+test('S5 two configured providers still require independence for an unlabelled same-provider seat when one has no catalog models', () => {
   const rows = models.filter(model => model.adapterId === 'codex');
   const team = [{ role: 'Backend Builder', model: rows[0] }, { role: 'Reviewer', model: rows[2] }];
   assert.throws(() => assertCompatibleProjectTeam(active(team), rows, null, null, 'default', ['codex', 'claude']), error => error.code === 'reviewer_independence');
@@ -520,6 +530,36 @@ test('S5 two configured providers still require independence when one has no cat
   }
 });
 
+
+test('S5 two configured providers, the second with no catalog models: the selector\'s alternative seat is approved by the service and routed live and cached, labelled alternative', async () => {
+  const rows = models.filter(model => model.adapterId === 'codex');
+  const profile = { fingerprint: 'alt-seat', roleRequirements: ['Backend Builder', 'Reviewer'].map(role => ({ role, capabilities: ['reasoning'] })) };
+  const formed = buildProjectStrategy(profile, { scoredAll: rows, eligibility, teamProviders: ['codex', 'claude'] }, { model: rows[0] });
+  const reviewer = formed.projectTeam.find(entry => entry.role === 'Reviewer');
+  assert.equal(reviewer.independence.level, 'alternative');
+  assert.notEqual(reviewer.model.modelId, formed.projectTeam.find(entry => entry.role === 'Backend Builder').model.modelId);
+  const strategy = { ...formed, status: 'suggested' };
+  const h = await harness({ strategy, serviceDeps: { teamProviders: ['codex', 'claude'], env: {} } });
+  console.log(`scratch: ${h.root}\nscratch: ${h.home}`);
+  Object.assign(h.modelIntelligence, { scoredAll: rows, manualSelectionScoredPool: rows, eligibility });
+  const approval = await h.service.approveProjectStrategy({ cwd: h.root });
+  assert.equal(approval.ok, true, JSON.stringify(approval));
+  h.store.strategy = { ...strategy, status: 'active', approvedAt: new Date().toISOString() };
+  const live = await h.service.routeProjectExecution('Reviewer', h.root);
+  assert.equal(live.decision, 'ROUTED', JSON.stringify(live));
+  assert.equal(live.model.modelId, reviewer.model.modelId);
+  assert.equal(live.reviewIndependence?.level, 'alternative');
+  const now = Date.now();
+  const cache = { schema: ROUTING_INPUT_CACHE_SCHEMA, generatedAt: now, approvedAt: h.store.strategy.approvedAt,
+    models: rows, roles: { Reviewer: { pool: rows } }, eligibility, modelEntitlement: {}, providerCapacity: {} };
+  const cached = await readTeamRoute({ role: 'Reviewer', homeDir: h.home, cwd: h.root, activeHost: 'codex' }, {
+    now: () => now, readUsageSamples: async () => [], readManualPicks: async () => ({}),
+    snapshot: { projectRoot: h.root, strategy: h.store.strategy, cache, teamProviders: ['codex', 'claude'], records: [], launches: [] }
+  });
+  assert.equal(cached.decision, 'ROUTED', JSON.stringify(cached));
+  assert.equal(cached.model.modelId, reviewer.model.modelId);
+  assert.equal(cached.reviewIndependence?.level, 'alternative');
+});
 
 for (const teamProviders of [['codex'], ['codex', 'claude']]) {
   test(`S5 service and cached routing honor configured providers: ${teamProviders.join(',')}`, async () => {

@@ -25,7 +25,7 @@ import { resolveActiveHost, hostRouteInputs, hostAllowsProvider, hostTransport, 
 
 import { hasKnownHealthyQuota, withQuotaCosts } from "../intelligence/model-cost.js";
 import { nearEquivalenceBandFor } from "../intelligence/role-demand.js";
-import { buildAiTeam, cheapestQualifiedAlternative, roleGenerationExclusions, roleQualificationReasons } from "../intelligence/model-intelligence.js";
+import { buildAiTeam, cheapestQualifiedAlternative, roleGenerationExclusions, roleQualificationReasons, physicalIdentityKeyOf, sameProviderAllowedFor } from "../intelligence/model-intelligence.js";
 
 import { selectDistributedModel } from "../intelligence/model-distribution.js";
 import { tierBandPool, providerPriceTiers } from "../intelligence/price-tier.js";
@@ -35,7 +35,7 @@ import { requiresEntitlementProof } from "../intelligence/model-candidate-catalo
 import { catalogRowBillingGate, BILLING_BLOCKED } from "../intelligence/billing-policy.js";
 import { resolveManualModel } from "./manual-picks.js";
 import { buildEligibilityView, coverageFromDecisionEvidence, ELIGIBILITY_REASON, qualificationEvidence } from "../intelligence/eligibility-view.js";
-import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, reviewIndependenceDecision, reviewIndependenceLevel, effectiveReviewRisks, checkReviewerAvailability, CROSS_PROVIDER_REVIEW_RISKS } from "./route-substitution.js";
+import { withRouteSubstitution, unknownWriterCount, NO_INDEPENDENT_REVIEWER_REMEDY, INDEPENDENT_REVIEWER_UNAVAILABLE_REMEDY, ASSIGNMENT_HYSTERESIS, labelledSeatDecision, reviewIndependenceDecision, reviewIndependenceLevel, effectiveReviewRisks, checkReviewerAvailability, CROSS_PROVIDER_REVIEW_RISKS } from "./route-substitution.js";
 import { decideSubstitution, policyStanding, providerAuthority, authorizedProviderSet, seatStanding, seatNeedsSubstitution, capStanding, qualificationOf, QUALIFICATION, QUALIFICATION_LOST,
   QUALIFICATION_UNKNOWN, CONTINUITY_POLICY, MODEL_CAP_REASON, PROVIDER_NOT_IN_TEAM, SUBSTITUTION_RULE, REFRESH_EVIDENCE, legacyAuthorizationOf } from "./approval-authority.js";
 import { createModelCapView, modelCapMessage, MODEL_CAP_BLOCKED_REASON, MODEL_CAP_REMEDY } from "./model-cap-occupancy.js";
@@ -79,7 +79,7 @@ const OFFICIAL_TEAM_BLOCK_REASON = Object.freeze({
  * The selected official seat may route only with valid approval, a linked task and active project admission.
  * All blocked answers keep provider, model and agentName null; no project seat stands in.
  */
-export function officialTeamRoute({ role, selection, approval = null, seat = null, linked = false, admissionActive = false, provider, excludedProviders = [], host, teamProviders = null }) {
+export function officialTeamRoute({ role, selection, approval = null, seat = null, linked = false, admissionActive = false, provider, excludedProviders = [], host, teamProviders = null, builders = [] }) {
   const state = approval?.state ?? "none";
   // 03B C3b: the standing of the selected seat comes from the shared authority (approval-authority.js), the one the project router and the official approval read.
   // The qualification is what the composition recorded for the seat (tier `recommended`: the shared selector qualified it for the role, as evaluateOfficialApproval
@@ -91,12 +91,23 @@ export function officialTeamRoute({ role, selection, approval = null, seat = nul
     continuity: seat.tier === "recommended" ? null : CONTINUITY_POLICY.OFFICIAL_PROVISIONAL, requirementsMet: true }) : null;
   const standingReason = standing && !standing.eligibility.eligible ? standing.eligibility.reason : null;
   const authorized = selection?.team === "default" && !selection?.unreadable && state === "valid" && linked && admissionActive;
+  // A review seat the selector labelled `alternative` (a different model of the Builder's provider, seated because no other provider is viable and sustainable) is judged by the
+  // ladder, not by the provider's name: the provider that wrote for the task excludes the seat only when the ladder refuses it. Only with several authorized providers; a single
+  // provider keeps the provider-level exclusion it always had.
+  const alternativeLabel = seat?.available && seat?.independence?.level === "alternative" && authorizedProviderSet(teamProviders).size > 1
+    ? { level: "alternative", basis: "same_provider_different_model", provider: seat.provider, modelId: seat.modelId } : null;
+  const alternativeDecision = alternativeLabel && excludedProviders.includes(seat.provider)
+    ? labelledSeatDecision({ seat: { model: { adapterId: seat.provider, modelId: seat.modelId }, independence: alternativeLabel },
+      authors: [...excludedProviders].flatMap((name) => {
+        const own = builders.filter((row) => row.provider === name);
+        return own.length ? own : [{ provider: name, modelId: null }];
+      }) }) : null;
   const seatReason = !seat?.available || !seat?.provider || !seat?.modelId ? (seat?.reasonCode ?? "no_seat")
     : standingReason ? standingReason
     : !seat.nativeAgent?.agent ? "no_native_agent"
       : provider && provider !== seat.provider ? "official_team_provider_mismatch"
         : host && !hostAllowsProvider(host, seat.provider) ? "host_provider_unavailable"
-          : excludedProviders.includes(seat.provider) ? "independent_provider_required" : null;
+          : excludedProviders.includes(seat.provider) && !alternativeDecision?.accepted ? "independent_provider_required" : null;
   const launchable = authorized && !seatReason && Boolean(seat?.provider && seat?.modelId);
   const reasonCode = !selection?.team || selection?.unreadable ? "team_selection_unreadable"
     : state === "none" ? "official_team_not_approved"
@@ -114,6 +125,8 @@ export function officialTeamRoute({ role, selection, approval = null, seat = nul
     assignmentSource: launchable ? "officialTeam" : null, strategyFingerprint: null,
     blockedAssignment: null, suggestedAlternative: null, reasonCode, why, agentName: launchable ? seat.nativeAgent.agent : null,
     ...(launchable ? { targetAgent: seat.nativeAgent.agent, targetModel: seat.modelId, effort: seat.effort, provisional: seat.tier === "provisional" } : {}),
+    // Honest label: a seat accepted at the alternative level is never reported as provider-level independence.
+    ...(launchable && alternativeDecision?.accepted ? { reviewIndependence: { level: "alternative", basis: "same provider, different model", reasonCode: alternativeDecision.reasonCode } } : {}),
     teamSelection: selection ? { team: selection.team ?? null, scope: selection.scope ?? null, ...(selection.unreadable ? { unreadable: true } : {}) } : null,
     officialTeam: selection?.team ? {
       approval: approval ? { state, version: approval.version ?? null, approvalFingerprint: approval.approvalFingerprint ?? null,
@@ -579,7 +592,9 @@ function resolveProjectRouteOnce({ contextRemainingPercent, activeHost, ...args 
   if (routed && trace.hysteresis && route.assignmentSource === 'hysteresis') route ={ ...route, why: `${route.why} ${args.role} keeps its current assignment ${route.model.displayName ?? route.model.modelId} (${trace.hysteresis.band} price band, last assigned ${trace.hysteresis.at}): it is still valid, and peers inside a price band are equivalent, so the re-evaluated ${trace.hysteresis.reevaluated.displayName ?? trace.hysteresis.reevaluated.modelId} is no sufficient reason to change.` };
   if (routed && trace.reviewIndependence) {
     const level = reviewIndependenceLevel({ reviewer: route.model, authors: trace.reviewIndependence.levelAuthors ?? trace.reviewIndependence.authors });
-    if (level) route = { ...route, reviewIndependence: { level, authors: trace.reviewIndependence.authors, risks: trace.reviewIndependence.risks } };
+    // `seatLabel` is true only for the seat the selector labelled alternative and the ladder accepted: the one same-provider review a task author's provider does not exclude.
+    const seatLabel = level === 'alternative' && trace.labelledSeat === modelKey(route.model);
+    if (level) route = { ...route, reviewIndependence: { level, authors: trace.reviewIndependence.authors, risks: trace.reviewIndependence.risks, ...(seatLabel ? { seatLabel: true } : {}) } };
   }
   if (trace.authorship) route = { ...route, authorship: trace.authorship };
   if (trace.manualNote) route = { ...route, manualNote: trace.manualNote, why: `${route.why} ${trace.manualNote}.` };
@@ -736,11 +751,43 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // Builder seats are the composition's own authors (no change is identified yet), and the launch decision closes on the real authorship at launch.
   const criticalRisk = effectiveReviewRisks({ role, risks }).some(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
   const authorsComplete = taskAuthorship ? taskAuthorship.complete === true : excluded.size ? unknownWriterCount(unknownAuthorWriters) === 0 : true;
+  const exhausted = candidate => {
+    const capacity = providerCapacity[candidate.adapterId];
+    return capacity?.quotaRemainingPercent === 0 || capacity?.quotaWindows?.some(window => window.remainingPercent === 0)
+      || capacity?.exhaustion?.expiresAt > (now ?? Date.now());
+  };
+  // One effective independence policy (owner decision 2026-12-08). The seat the selector labelled `alternative` (a different model of the Builder's provider, seated because no other
+  // provider was viable and sustainable) is judged by the ladder, never by "another provider is configured". It stands only while no other provider is viable NOW: a qualified candidate of
+  // another provider (the pool) that is routable and has quota is preferred and used. A provider that wrote for the task excludes the seat only when the ladder refuses it. With a single
+  // authorized provider nothing here applies and every provider-level rule stays as it was.
+  const builderRefs = strategy.projectTeam.filter(row => currentRegistry()[row.role]?.builder && row.model?.adapterId).map(row => ({ provider: row.model.adapterId, modelId: row.model.modelId ?? null }));
+  const labelledAuthors = () => taskAuthorship?.authors.length ? taskAuthorship.authors
+    : excluded.size ? [...excluded].flatMap(name => builderRefs.some(ref => ref.provider === name) ? builderRefs.filter(ref => ref.provider === name) : [{ provider: name, modelId: null }])
+    : builderRefs;
+  let labelledSeat;
+  const labelledSeatDecisionNow = () => {
+    if (labelledSeat !== undefined) return labelledSeat;
+    labelledSeat = null;
+    if (!reviewsRole || new Set(teamProviders).size < 2) return labelledSeat;
+    const builderSet = new Set(builderRefs.map(ref => ref.provider));
+    const decision = labelledSeatDecision({ seat: entry, builders: builderRefs, authors: labelledAuthors(), risks, keyOf: physicalIdentityKeyOf(catalog), authorsComplete,
+      sameProviderAllowed: sameProviderAllowedFor(role, projectDemand) });
+    if (!decision?.accepted || !builderSet.has(entry.model.adapterId)) return labelledSeat;
+    // Another provider that is viable now takes the review; the label describes the moment the team was formed.
+    const outsideViable = [...(Array.isArray(pool) ? pool : []), fallback].filter(Boolean).some(candidate => !builderSet.has(candidate.adapterId) && !excluded.has(candidate.adapterId)
+      && authorizedProvider(candidate) && bandAllowedBase(candidate) && routableAlternative(candidate, eligibility, modelEntitlement) && !exhausted(candidate));
+    labelledSeat = outsideViable ? null : decision;
+    if (labelledSeat) trace.labelledSeat = modelKey(entry.model);
+    return labelledSeat;
+  };
+  const labelledSeatStands = candidate => !!candidate && isSeatModel(candidate) && labelledSeatDecisionNow()?.accepted === true;
   const reviewRefusal = candidate => {
     // With no author at all, a review is refused only for a change that is identified (an effective authorship was supplied) and a cross-provider risk: a route
     // asked with no task describes the composition, which has no change to be authored.
     if (!reviewsRole || !candidate || (!decisionAuthors.length && !(criticalRisk && taskAuthorship))) return null;
     const decision = reviewIndependenceDecision({ reviewer: candidate, authors: decisionAuthors, risks, alternativeAllowed: true, role, authorsComplete });
+    // The selector's label already weighed the role's own risk against the demand (an explicit security-critical requirement seats nobody here): the labelled seat is judged by the label.
+    if (!decision.accepted && labelledSeatStands(candidate)) return null;
     return !decision.accepted && ['self_review', 'independence_required', 'authors_incomplete', 'author_required'].includes(decision.reasonCode) ? decision : null;
   };
   if (reviewsRole && reviewAuthors.length) trace.reviewIndependence = { authors: reviewAuthors, risks, levelAuthors: decisionAuthors };
@@ -751,7 +798,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   const bandAllowedBase = candidate => {
     const evidenceModel = catalog.find(row => row.adapterId === candidate?.adapterId && row.modelId === candidate?.modelId && row.evidenceStatus) ?? candidate;
     return (!builderProvider || candidate?.adapterId === builderProvider)
-      && !excluded.has(candidate?.adapterId)
+      && (!excluded.has(candidate?.adapterId) || labelledSeatStands(candidate))
       && (isModelCompatibleWithRole(candidate, role, compatibilityCatalog) || tierGrandfathered(candidate))
       && (!seatNeedsCapabilityAcknowledgement(isSeatModel(candidate) ? entry : null, evidenceModel, role, { store: ownedEvidenceStore, accountKey: ownedEvidenceAccountKey, evidence: entry.decisionEvidence?.ownedEvidence })
         || (lockedSeat && isSeatModel(candidate)));
@@ -826,7 +873,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
   // unlinked one only prefers providers outside the Builder providers: no denial and no independence credit.
   const independent = reviewsBuilders && !contractActive;
   const preferOutside = reviewsBuilders && contractActive;
-  const independentAllowed = candidate => candidate && !builderProviders.has(candidate.adapterId);
+  const independentAllowed = candidate => candidate && (!builderProviders.has(candidate.adapterId) || labelledSeatStands(candidate));
   const outsideFirst = (rows, of = row => row) => { const outside = rows.filter(row => independentAllowed(of(row))); return outside.length ? outside : rows; };
   if (independent) trace.independence = { builderProviders, waitUntil: null };
   // `excludedProviders` is the recorded task authors; `unknownAuthorWriters` counts writers whose provider was not identified. Neither present means the
@@ -949,11 +996,6 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     accept: scored(candidate => { qualified.add(modelKey(candidate)); return false; })
   });
   trace.rejections = new Map();
-  const exhausted = candidate => {
-    const capacity = providerCapacity[candidate.adapterId];
-    return capacity?.quotaRemainingPercent === 0 || capacity?.quotaWindows?.some(window => window.remainingPercent === 0)
-      || capacity?.exhaustion?.expiresAt > (now ?? Date.now());
-  };
   // The legacy 'not entitled' label covers three different situations. A temporary limit expires by itself, an unverified or
   // missing entry is unknown (re-probe it), and only a denial (or an unrecognised status, treated conservatively) is a lasting loss.
   const entitlementCode = candidate => {

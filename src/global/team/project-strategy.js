@@ -21,8 +21,10 @@ import { ROLE_REGISTRY, withRoleCatalog, isModelCompatibleWithRole, currentRegis
 // consumes. The analyst never picks the team; it only investigates.
 
 import {
-  buildAiTeam, buildEfficientTeam, cheapestQualifiedAlternative, ensureRegistry, modelIdentityKey, rankCandidatesByRequirements, roleGenerationExclusions
+  buildAiTeam, buildEfficientTeam, cheapestQualifiedAlternative, ensureRegistry, modelIdentityKey, rankCandidatesByRequirements, roleGenerationExclusions,
+  physicalIdentityKeyOf, sameProviderAllowedFor
 } from "../intelligence/model-intelligence.js";
+import { labelledSeatDecision } from "./route-substitution.js";
 
 import { TEAM_PROVIDERS, projectDemand as deriveProjectDemand, roleTier } from "../intelligence/role-demand.js";
 import { ROLE_CAPABILITIES } from "../intelligence/role-profiles.js";
@@ -138,10 +140,14 @@ function resolveOperationalAssignment(entry) {
   let fallback = null;
   let assignmentState = "blocked";
 
+  let independence = null;
   if (isOperationallyUsable(preferredPrimary)) {
     model = projectModelRef(preferredPrimary);
     fallback = preferredFallback ? projectModelRef(preferredFallback) : null;
     assignmentState = entry?.assignmentState === "degraded" ? "degraded" : "ready";
+    // The selector's own label for this seat (same provider, different model), bound to the model it describes. Only the primary carries it:
+    // a fallback or a blocked display model was not the seat the selector judged.
+    if (entry?.independence?.level) independence = { ...entry.independence, provider: model.adapterId, modelId: model.modelId };
   } else if (isOperationallyUsable(preferredFallback)) {
     model = projectModelRef(preferredFallback);
     fallback = null;
@@ -164,7 +170,8 @@ function resolveOperationalAssignment(entry) {
     reason,
     ...(evidenceGap ? { evidenceGap } : {}),
     ...(standard ? { standard } : {}),
-    recommendedAssignment: { model, fallback, decisionEvidence, reason, assignmentState, ...(evidenceGap ? { evidenceGap } : {}), ...(standard ? { standard } : {}) }
+    ...(independence ? { independence } : {}),
+    recommendedAssignment: { model, fallback, decisionEvidence, reason, assignmentState, ...(evidenceGap ? { evidenceGap } : {}), ...(standard ? { standard } : {}), ...(independence ? { independence } : {}) }
   };
 }
 
@@ -605,6 +612,19 @@ function roleShape(role, { models, eligibility, registry, roleCapabilities, role
  * @returns {object} ProjectStrategy (status: "suggested")
  */
 /**
+ * The ladder's decision for a seat the selector labelled `alternative` (same provider, different model), or null when the seat carries no valid label.
+ * Team approval, recovery and the router all ask this one function; it reads the label the selector wrote in the same decision and copies none
+ * of the ladder's rules (route-substitution.js labelledSeatDecision). The Builders are the team's Builder seats, compared by cap identity.
+ * @returns {{level: string|null, accepted: boolean, reasonCode: string, reason: string}|null}
+ */
+export function labelledReviewSeat({ entry, projectTeam, models = [], strategy = null, registry = currentRegistry(), risks = [] }) {
+  const builders = (projectTeam ?? []).filter(row => registry[row.role]?.builder && row.model?.adapterId)
+    .map(row => ({ provider: row.model.adapterId, modelId: row.model.modelId ?? null }));
+  return labelledSeatDecision({ seat: entry, builders, risks, keyOf: physicalIdentityKeyOf(models),
+    sameProviderAllowed: sameProviderAllowedFor(entry?.role, storedProjectDemand(strategy)) });
+}
+
+/**
  * Validate the final operational assignments, including carried human overrides.
  * `options.admissionActive` (S101) is true only when the caller read an enabled admission contract file; then a split-provider
  * Builder team and a Reviewer on a Builder provider are no longer refused here, because independence is decided per task. Formation
@@ -640,7 +660,8 @@ export function assertCompatibleProjectTeam(strategy, models, roleCatalog = null
           ? `${entry.role}: capability_unverified; ${entry.evidenceGap.reason} A seat-specific acknowledgement or a validated local role probe is required before approving it.`
           : `${entry.role}: capability_unverified;${staleAcknowledgementNote(entry) || " a validated local role probe is required before approving this AA-unmatched model."}`;
       }
-      if (!contractActive && independenceRequired && currentRegistry()[entry.role]?.independentReview && builders.has(entry.model.adapterId)) {
+      if (!contractActive && independenceRequired && currentRegistry()[entry.role]?.independentReview && builders.has(entry.model.adapterId)
+          && !labelledReviewSeat({ entry, projectTeam: team, models, strategy })?.accepted) {
         code = 'reviewer_independence';
         reason = `${entry.role} needs a different provider than every Builder; no same-provider review can be activated.`;
       }
@@ -767,13 +788,14 @@ export function buildProjectStrategy(profile, { scoredAll, teamSelectionPool = s
       assignmentState: resolved.assignmentState,
       ...(resolved.evidenceGap ? { evidenceGap: resolved.evidenceGap } : {}),
       ...(resolved.standard ? { standard: resolved.standard } : {}),
+      ...(resolved.independence ? { independence: resolved.independence } : {}),
       assignmentSource: "recommended",
       recommendedAssignment: resolved.recommendedAssignment,
       overrideEvidence: null
     };
   });
 
-  assertCompatibleProjectTeam({ projectTeam }, activeProviderScored, roleCatalog, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders, { evidenceGapGate: false });
+  assertCompatibleProjectTeam({ projectTeam, demandAssessment: projectDemand?.assessment ?? null }, activeProviderScored, roleCatalog, ownedEvidenceStore, ownedEvidenceAccountKey, teamProviders, { evidenceGapGate: false });
 
   const phasePlan = buildPhasePlan({ idealTeam: projectTeam, providerCapacity, samples: quotaSamples, now,
     selectTeam: (capacity, available, phaseRoleProviderAllowed) => {
@@ -975,7 +997,8 @@ export function applyProjectTeamOverride(strategy, role, candidate) {
   }
 
   // S3: the marker described the recommended model; a manual assignment is judged by its own acknowledgement.
-  const { evidenceGap: _recommendedGap, standard: _recommendedStandard, ...withoutMarker } = entry;
+  // The independence label describes the seat the selector chose; a manual assignment is a different seat and never inherits it.
+  const { evidenceGap: _recommendedGap, standard: _recommendedStandard, independence: _recommendedIndependence, ...withoutMarker } = entry;
   const updatedEntry = {
     ...withoutMarker,
     ...(sameAsRecommended && entry.evidenceGap ? { evidenceGap: entry.evidenceGap } : {}),
@@ -1032,11 +1055,12 @@ export function resetProjectTeamAssignment(strategy, role) {
       unseatedRoles: [...unseatedRoles, { role, reason: recommendedAssignment.reason ?? UNSEATED_REASON }],
       projectTeam: strategy.projectTeam.filter((_, position) => position !== index) };
   }
-  const { evidenceGap: _currentGap, standard: _currentStandard, ...withoutMarker } = entry;
+  const { evidenceGap: _currentGap, standard: _currentStandard, independence: _currentIndependence, ...withoutMarker } = entry;
   const updatedEntry = {
     ...withoutMarker,
     ...(recommendedAssignment.evidenceGap ? { evidenceGap: recommendedAssignment.evidenceGap } : {}),
     ...(recommendedAssignment.standard ? { standard: recommendedAssignment.standard } : {}),
+    ...(recommendedAssignment.independence ? { independence: recommendedAssignment.independence } : {}),
     recommendedAssignment,
     model: recommendedAssignment.model, fallback: recommendedAssignment.fallback,
     decisionEvidence: recommendedAssignment.decisionEvidence, reason: recommendedAssignment.reason ?? null,

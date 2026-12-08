@@ -387,6 +387,32 @@ export function reviewIndependenceDecision({ reviewer, authors, risks = [], alte
 }
 
 /**
+ * The one consumer of the selector's seat label (owner decision 2026-12-08: one effective independence policy for the selector, the team
+ * approval and the launch route). The selector decides, in the same pass that seats a Reviewer, that no other provider is viable and sustainable
+ * for the review and seats a different model of the Builder's provider labelled `independence {level: 'alternative', basis: 'same_provider_different_model'}`.
+ * Approval and routing read that label here and judge the seat with `reviewIndependenceDecision` (the ladder: they copy none of its rules).
+ * The label is trusted only while it still describes the seat: it names this provider and model, the seat is not a manual assignment, and the stored
+ * demand does not require another provider (`sameProviderAllowed === false`: an explicit security-critical requirement on the role that carries the
+ * security risk). The security risk the role carries by itself is waived by the selector's own decision (made against that demand), never by this
+ * function; a risk the caller passes still reaches the ladder. A seat with no valid label returns null: the caller keeps its provider-level refusal.
+ * `keyOf` is the cap identity of a model (physicalIdentityKeyOf): a dated alias or an effort variant of the Builder's model is that model.
+ * @returns {{level: string|null, accepted: boolean, reasonCode: string, reason: string}|null}
+ */
+export function labelledSeatDecision({ seat, builders, risks = [], keyOf = null, authors = null, authorsComplete = true, sameProviderAllowed = true } = {}) {
+  const label = seat?.independence, model = seat?.model;
+  if (!model?.adapterId || !model?.modelId || label?.level !== 'alternative' || label?.basis !== 'same_provider_different_model'
+      || label.provider !== model.adapterId || label.modelId !== model.modelId || seat.assignmentSource === 'override') return null;
+  const identity = ref => {
+    const provider = ref?.provider ?? ref?.adapterId ?? null, modelId = ref?.modelId ?? null;
+    return { provider, modelId: modelId && keyOf ? keyOf({ adapterId: provider, modelId }) : modelId };
+  };
+  const writers = (Array.isArray(authors) ? authors : Array.isArray(builders) ? builders : []).filter(Boolean).map(identity);
+  if (sameProviderAllowed === false) return { level: 'alternative', accepted: false, reasonCode: 'independence_required',
+    reason: 'the stored demand explicitly requires another provider for this role (security-critical); the alternative level is not allowed.' };
+  return reviewIndependenceDecision({ reviewer: identity({ provider: model.adapterId, modelId: model.modelId }), authors: writers, risks, alternativeAllowed: true, authorsComplete });
+}
+
+/**
  * 03A L3, composition. Before critical writes are distributed, check that every candidate writer can be reviewed by an available,
  * independent reviewer: a write is critical when the task risk or the role's implicit risk requires another provider. Each candidate is
  * judged as the sole author with reviewIndependenceDecision, so the same levels and refusals apply; a reviewer with `available: false`

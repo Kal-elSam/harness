@@ -17,7 +17,8 @@ import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readExhaustionMarkers } from './launch-ledger.js';
 import { readTaskAuthorship, authorshipGaps } from './task-authorship.js';
-import { CROSS_PROVIDER_REVIEW_RISKS } from './route-substitution.js';
+import { CROSS_PROVIDER_REVIEW_RISKS, reviewIndependenceDecision } from './route-substitution.js';
+import { physicalIdentityKeyOf } from '../intelligence/model-intelligence.js';
 
 export const LAUNCH_DIRECTIVE_SCHEMA = 'kairo.launch-directive/v1';
 export const LAUNCH_ENVELOPE_SCHEMA = 'kairo.launch-envelope/v1';
@@ -161,7 +162,9 @@ async function readQualification({ scoringTarget, cwd, homeDir, activeHost, snap
       qualified: qualified.map(q => ({ provider: q.provider, modelId: q.route.model?.modelId ?? null, agent: q.route.targetAgent ?? null,
       targetModel: q.route.targetModel ?? q.route.model?.modelId ?? null, effort: q.route.effort ?? null,
       // Set by the shared route only for the seat's own model under an acknowledgement that matches its role, provider and model (isCapabilityAcknowledged).
-      unverifiedSeat: q.route.capability === 'unverified' && q.route.manualAssignment === true })),
+      unverifiedSeat: q.route.capability === 'unverified' && q.route.manualAssignment === true,
+      // The seat the selector labelled alternative and the router accepted through that label (the ladder judges it again against the task's authors below).
+      seatLabel: q.route.reviewIndependence?.seatLabel === true })),
       // The cache pool holds only models with a capability evaluation, so the user's acknowledged manual seat is never in it: its own routed model is the candidate
       // an explicit model naming it maps to (team exec always declares its model), while its capability is unverified and once owned evidence verified it.
       // Only for that seat, and only its own model.
@@ -223,7 +226,8 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
       const authorship = await read.readAuthorship(homeDir, projectRoot, facts.task.id, { now: () => at, catalog: evidence.catalog ?? undefined });
       const state = readIdentityStatus(authorship, evidence.roleFacts);
       // The directive validator accepts a task id only with a linked identity: a closed (task_unreadable) answer carries none.
-      evidence.identity = { state, taskId: state === 'linked' ? facts.task.id : null, excludedProviders: [...(authorship.excludedProviders ?? [])] };
+      evidence.identity = { state, taskId: state === 'linked' ? facts.task.id : null, excludedProviders: [...(authorship.excludedProviders ?? [])],
+        authors: (authorship.writers ?? []).map(({ provider, requestedModelId, reportedModelId, servedModelId }) => ({ provider, requestedModelId: requestedModelId ?? null, reportedModelId: reportedModelId ?? null, servedModelId: servedModelId ?? null })) };
     } catch { evidence.identity = { state: 'task_unreadable', taskId: null, excludedProviders: [] }; }
   }
 
@@ -274,6 +278,20 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
     const routed = evidence.qualification.role;
     evidence.qualification.reviewRole = typeof routed === 'string' && !isGentleOwnedActor(routed) && roleIdsOnRead(routed).some(id => evidence.catalog?.registry?.[id]?.independentReview === true);
   }
+  // One effective independence policy: a seat the selector labelled `alternative` (a different model of the Builder's provider, seated because no other provider is viable and
+  // sustainable) is judged by the ladder, never by the provider's name. The shared scorer marks the seat it routed through that label (`reviewIndependence.seatLabel`); the ladder
+  // then judges it against the task's real authors (provider and model of every recorded writer). A provider accepted that way is not an S5 exclusion. Any other author
+  // provider stays excluded, and without such a seat nothing changes.
+  if (evidence.qualification.state === 'ok' && evidence.qualification.reviewRole === true && evidence.identity.state === 'linked' && evidence.identity.excludedProviders.length) {
+    const keyOf = physicalIdentityKeyOf([]);
+    const identity = ref => ({ ...ref, modelId: ref.modelId ? keyOf({ adapterId: ref.provider, modelId: ref.modelId }) : null });
+    evidence.qualification.alternativeProviders = evidence.qualification.qualified.filter(q => q.seatLabel === true && q.modelId
+      && evidence.identity.excludedProviders.includes(q.provider)
+      && (() => { const decision = reviewIndependenceDecision({ reviewer: identity({ provider: q.provider, modelId: q.modelId }), alternativeAllowed: true,
+        authors: (evidence.identity.authors ?? []).map(author => ({ ...author, modelId: author.modelId ?? author.servedModelId ?? author.reportedModelId ?? author.requestedModelId ?? null }))
+          .map(identity), authorsComplete: true });
+      return decision.accepted && decision.level === 'alternative'; })()).map(q => q.provider);
+  }
   if (evidence.qualification.state === 'ok') {
     const sets = deriveSets(facts, evidence);
     if (sets.eligible.length) {
@@ -294,7 +312,8 @@ export function deriveSets(facts, evidence) {
   const confirmedExhausted = [...new Set(evidence.restrictions.map(r => r.provider))].sort();
   const ok = evidence.qualification.state === 'ok';
   const qualified = ok ? evidence.qualification.qualified.map(q => q.provider) : null;
-  const s5Excluded = ok && evidence.identity.state === 'linked' ? qualified.filter(p => evidence.identity.excludedProviders.includes(p)) : [];
+  const alternative = new Set(evidence.qualification.alternativeProviders ?? []);
+  const s5Excluded = ok && evidence.identity.state === 'linked' ? qualified.filter(p => evidence.identity.excludedProviders.includes(p) && !alternative.has(p)) : [];
   const eligible = ok ? qualified.filter(p => !s5Excluded.includes(p) && !confirmedExhausted.includes(p)) : null;
   return { qualified, s5Excluded, confirmedExhausted, eligible, scorerFailed: !ok };
 }

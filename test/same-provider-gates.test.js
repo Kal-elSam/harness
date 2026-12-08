@@ -1,0 +1,224 @@
+// Owner decision 2026-12-08: ONE effective independence policy for the selector, the team approval and the launch route. The selector seats a
+// different model of the Builder's provider labelled `independence {level: 'alternative'}` when no other provider is viable and sustainable
+// (for example the other one is below the aptitude floor); approval and routing consult that label through the ladder (labelledSeatDecision ->
+// reviewIndependenceDecision) instead of refusing because a second provider is merely configured. Public interfaces only: buildProjectStrategy,
+// assertCompatibleProjectTeam, resolveProjectRoute, officialTeamRoute and the launch-decision sets.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildProjectStrategy, assertCompatibleProjectTeam, qualifiedRolePool, applyProjectTeamOverride } from '../src/global/team/project-strategy.js';
+import { officialTeamRoute } from '../src/global/team/project-router.js';
+import { deriveSets } from '../src/global/team/launch-decision.js';
+import { resolveProjectRoute, seedClaudeAccess } from './helpers/claude-access.js';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { admissionContractPath } from '../src/global/team/admission-contract.js';
+import { appendLaunchRecord, appendOutcomeRecord } from '../src/global/team/launch-ledger.js';
+import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
+import { readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
+
+const eligibility = { claude: { ok: true }, codex: { ok: true } };
+const both = ['codex', 'claude'];
+const row = (adapterId, score, price, id) => ({ adapterId, modelId: id ?? `${adapterId}-${score}`, displayName: id ?? `${adapterId}-${score}`, intelligenceIndex: score / 2, codingIndex: score,
+  gpqa: score / 100, hle: score / 100, priceInputPerMTok: price, priceOutputPerMTok: price, accessMode: 'automatic', evidenceStatus: 'measured' });
+// The other provider (claude) is below the aptitude floor: not viable for the review, so the selector seats codex-75 as the Reviewer.
+const belowFloor = [row('codex', 80, .1), row('codex', 75, .2), row('claude', 40, 2, 'claude-haiku-1-0')];
+const viable = [...belowFloor, row('claude', 70, 2, 'claude-sonnet-1-2')];
+const profile = (roles, extra = {}) => ({ fingerprint: 'gates', roleRequirements: roles.map(role => ({ role, capabilities: ['reasoning'] })), ...extra });
+const form = (rows, roles = ['Backend Builder', 'Reviewer'], extra = {}, teamProviders = both) =>
+  buildProjectStrategy(profile(roles, extra), { scoredAll: rows, eligibility, teamProviders }, { model: rows[0] });
+const activate = strategy => ({ ...strategy, status: 'active' });
+const seat = (strategy, role) => strategy.projectTeam.find(entry => entry.role === role);
+const unlabelled = strategy => ({ ...strategy, projectTeam: strategy.projectTeam.map(({ independence: _label, ...rest }) => rest) });
+const poolOf = (strategy, rows, role = 'Reviewer') => qualifiedRolePool({ role, models: rows, eligibility, roleCapabilities: strategy.roleCapabilities }).pool;
+const route = (strategy, rows, extra = {}, role = 'Reviewer', teamProviders = both) =>
+  resolveProjectRoute({ role, strategy: activate(strategy), models: rows, pool: poolOf(strategy, rows, role), eligibility, teamProviders, ...extra });
+const approve = (strategy, rows, teamProviders = both) => assertCompatibleProjectTeam(activate(strategy), rows, null, null, 'default', teamProviders);
+const critical = { demandAssessment: { categories: { actionsAndSecurity: { level: 5 } } } };
+
+// ---- (a) the other provider is not viable: the selector's alternative seat is approvable and launchable ------------------------------------------
+test('(a) formation carries the selector label bound to the seat; approval and the route accept it and say alternative, never provider-level independence', () => {
+  const strategy = form(belowFloor);
+  assert.deepEqual(seat(strategy, 'Reviewer').independence, { level: 'alternative', basis: 'same_provider_different_model', provider: 'codex', modelId: 'codex-75' });
+  assert.equal(seat(strategy, 'Backend Builder').independence, undefined);
+  assert.deepEqual(seat(strategy, 'Reviewer').recommendedAssignment.independence, seat(strategy, 'Reviewer').independence);
+  assert.doesNotThrow(() => approve(strategy, belowFloor));
+  const routed = route(strategy, belowFloor);
+  assert.equal(routed.decision, 'ROUTED');
+  assert.deepEqual([routed.provider, routed.model.modelId, routed.assignmentSource], ['codex', 'codex-75', 'recommended']);
+  assert.equal(routed.reviewIndependence.level, 'alternative');
+  assert.notEqual(routed.independence, 'independent', 'a same-provider seat is never reported as cross-provider independent');
+});
+
+test('(a) a provider that wrote for the task does not exclude the labelled seat by name: the ladder accepts it at the alternative level', () => {
+  const strategy = form(belowFloor);
+  const routed = route(strategy, belowFloor, { excludedProviders: ['codex'] });
+  assert.equal(routed.decision, 'ROUTED');
+  assert.deepEqual([routed.provider, routed.model.modelId], ['codex', 'codex-75']);
+  assert.equal(routed.reviewIndependence.level, 'alternative');
+});
+
+test('(a) the label is the selector\'s: a manual assignment drops it and an unlabelled seat keeps today\'s refusal at approval and at the route', () => {
+  const strategy = form(belowFloor);
+  const manual = applyProjectTeamOverride(strategy, 'Reviewer', { candidateKey: 'codex::codex-80', adapterId: 'codex', modelId: 'codex-80', displayName: 'codex-80' });
+  assert.equal(seat(manual, 'Reviewer').independence, undefined, 'an override never inherits the label of the recommended seat');
+  assert.equal(seat(manual, 'Reviewer').recommendedAssignment.independence?.modelId, 'codex-75');
+  const old = unlabelled(strategy);
+  assert.throws(() => approve(old, belowFloor), error => error.code === 'reviewer_independence');
+  const refused = route(old, belowFloor);
+  assert.equal(refused.decision, 'WAIT_FOR_PROJECT_TEAM');
+  assert.equal(refused.model, null);
+  const forged = { ...strategy, projectTeam: strategy.projectTeam.map(entry => entry.role === 'Reviewer' ? { ...entry, independence: { ...entry.independence, modelId: 'codex-80' } } : entry) };
+  assert.throws(() => approve(forged, belowFloor), error => error.code === 'reviewer_independence', 'a label that does not describe this seat model is not trusted');
+  const overridden = { ...strategy, projectTeam: strategy.projectTeam.map(entry => entry.role === 'Reviewer' ? { ...entry, assignmentSource: 'override' } : entry) };
+  assert.throws(() => approve(overridden, belowFloor), error => error.code === 'reviewer_independence');
+});
+
+// ---- (b) another provider is viable: cross-provider stays preferred ------------------------------------------------------------------------------
+test('(b) the other provider is viable: formation seats it unlabelled and the route uses it; a label from an earlier moment yields to it', () => {
+  const fresh = form(viable);
+  assert.equal(seat(fresh, 'Reviewer').model.adapterId, 'claude');
+  assert.equal(seat(fresh, 'Reviewer').independence, undefined);
+  assert.doesNotThrow(() => approve(fresh, viable));
+  const stale = form(belowFloor);
+  const routed = route(stale, viable);
+  assert.equal(routed.decision, 'ROUTED');
+  assert.deepEqual([routed.provider, routed.model.modelId, routed.assignmentSource], ['claude', 'claude-sonnet-1-2', 'independent-review']);
+  assert.equal(routed.reviewIndependence.level, 'preferred');
+});
+
+// ---- (c) explicit security-critical requirement keeps the Security Reviewer cross-provider ------------------------------------------------------
+test('(c) explicit security-critical (level >= 5): the Security Reviewer is not seated on the Builder provider, acceptance stays pending, the Reviewer keeps its alternative', () => {
+  const roles = ['Backend Builder', 'Reviewer', 'Security Reviewer'];
+  assert.throws(() => form(belowFloor, roles, critical), error => error.code === 'reviewer_independence' && error.role === 'Security Reviewer');
+  const plain = form(belowFloor, roles);
+  assert.equal(seat(plain, 'Security Reviewer').independence?.level, 'alternative', 'without the explicit requirement the Security Reviewer takes the alternative like every review seat');
+  assert.doesNotThrow(() => approve(plain, belowFloor));
+  assert.equal(route(plain, belowFloor, {}, 'Security Reviewer').decision, 'ROUTED');
+  const stored = { ...plain, demandAssessment: { levels: { actionsAndSecurity: 5 } } };
+  assert.throws(() => approve(stored, belowFloor), error => error.code === 'reviewer_independence' && error.role === 'Security Reviewer', 'a label is not honoured against a stored explicit requirement');
+  const waiting = route(stored, belowFloor, {}, 'Security Reviewer');
+  assert.notEqual(waiting.decision, 'ROUTED');
+  assert.notEqual(waiting.provider, 'codex');
+  assert.equal(route(stored, belowFloor, {}, 'Reviewer').decision, 'ROUTED', 'only the role that carries the security risk keeps the hard gate');
+});
+
+test('(c) a per-task cross-provider risk still refuses the alternative level at the route', () => {
+  const strategy = form(belowFloor);
+  const refused = route(strategy, belowFloor, { reviewRisks: ['security'] });
+  assert.notEqual(refused.decision, 'ROUTED');
+  assert.notEqual(refused.provider, 'codex');
+});
+
+// ---- (d) insufficient: the Builder's own model, its alias or its effort variant ----------------------------------------------------------------
+test('(d) the Builder\'s own model, a dated alias of it and an effort variant never pass, even with a label', () => {
+  const strategy = form(belowFloor);
+  const label = modelId => ({ level: 'alternative', basis: 'same_provider_different_model', provider: 'codex', modelId });
+  const reseat = (modelId, rows) => ({ ...strategy, projectTeam: strategy.projectTeam.map(entry => entry.role === 'Reviewer'
+    ? { ...entry, model: { ...entry.model, modelId }, independence: label(modelId) } : entry), rows });
+  const cases = [['its own model', 'codex-80', belowFloor],
+    ['an effort variant', 'codex-80-high', [...belowFloor, row('codex', 80, .1, 'codex-80-high')]],
+    ['a dated alias', 'codex-80-20260101', [...belowFloor, row('codex', 80, .1, 'codex-80-20260101')]]];
+  for (const [name, modelId, rows] of cases) {
+    const { rows: catalog, ...team } = reseat(modelId, rows);
+    assert.throws(() => approve(team, [...rows, row('codex', 80, .1, 'codex-80')]), error => error.code === 'reviewer_independence', name);
+    const routed = route(team, [...rows, row('codex', 80, .1, 'codex-80')]);
+    assert.notEqual(routed.model?.modelId, modelId, `${name} is never routed as the Reviewer`);
+  }
+});
+
+// ---- (e) one provider keeps working exactly as before --------------------------------------------------------------------------------------------
+test('(e) one configured provider: a same-provider Reviewer is approved and routed with no label needed; the provider-level exclusion of a task author is unchanged', () => {
+  const rows = belowFloor.filter(model => model.adapterId === 'codex');
+  const strategy = form(rows, ['Backend Builder', 'Reviewer'], {}, ['codex']);
+  const plain = unlabelled(strategy);
+  assert.doesNotThrow(() => approve(plain, rows, ['codex']));
+  const routed = route(plain, rows, {}, 'Reviewer', ['codex']);
+  assert.deepEqual([routed.decision, routed.provider], ['ROUTED', 'codex']);
+  for (const team of [strategy, plain]) {
+    const excluded = route(team, rows, { excludedProviders: ['codex'] }, 'Reviewer', ['codex']);
+    assert.notEqual(excluded.decision, 'ROUTED', 'with one provider the author provider still excludes the review');
+  }
+});
+
+// ---- the official team route and the launch decision read the same label ------------------------------------------------------------------------
+const OFFICIAL = { role: 'Reviewer', available: true, tier: 'recommended', provider: 'codex', modelId: 'gpt-b', nativeAgent: { agent: 'kairo-reviewer-codex' }, effort: null };
+const ALT = { level: 'alternative', basis: 'same provider, different model' };
+const official = (over = {}) => officialTeamRoute({ role: 'Reviewer', selection: { team: 'default', scope: 'project' }, approval: { state: 'valid' }, seat: OFFICIAL, linked: true, admissionActive: true,
+  teamProviders: both, excludedProviders: ['codex'], builders: [{ provider: 'codex', modelId: 'gpt-a' }], ...over });
+
+test('official route: a seat labelled alternative is routed when the author provider wrote, and carries the alternative label', () => {
+  const routed = official({ seat: { ...OFFICIAL, independence: ALT } });
+  assert.deepEqual([routed.decision, routed.provider, routed.model.modelId], ['ROUTED', 'codex', 'gpt-b']);
+  assert.equal(routed.reviewIndependence.level, 'alternative');
+});
+
+test('official route: an unlabelled seat, the Builder\'s own model, a single provider and a viable other provider keep their answers', () => {
+  const blocked = official();
+  assert.deepEqual([blocked.decision, blocked.reasonCode], ['OFFICIAL_TEAM_BLOCKED', 'independent_provider_required']);
+  const own = official({ seat: { ...OFFICIAL, modelId: 'gpt-a', independence: ALT } });
+  assert.deepEqual([own.decision, own.reasonCode], ['OFFICIAL_TEAM_BLOCKED', 'independent_provider_required']);
+  const mono = official({ seat: { ...OFFICIAL, independence: ALT }, teamProviders: ['codex'] });
+  assert.deepEqual([mono.decision, mono.reasonCode], ['OFFICIAL_TEAM_BLOCKED', 'independent_provider_required']);
+  const other = official({ seat: { ...OFFICIAL, provider: 'claude', modelId: 'claude-sonnet-1-2' } });
+  assert.equal(other.decision, 'ROUTED');
+  assert.equal(other.reviewIndependence, undefined, 'a seat on another provider needs no alternative label');
+});
+
+test('launch decision: a provider the router accepted at the alternative level is not an S5 exclusion; any other author provider still is', () => {
+  const evidence = alternativeProviders => ({ qualification: { state: 'ok', qualified: [{ provider: 'codex' }], ...(alternativeProviders ? { alternativeProviders } : {}) },
+    identity: { state: 'linked', excludedProviders: ['codex'] }, restrictions: [] });
+  assert.deepEqual(deriveSets({}, evidence(['codex'])).s5Excluded, []);
+  assert.deepEqual(deriveSets({}, evidence(['codex'])).eligible, ['codex']);
+  assert.deepEqual(deriveSets({}, evidence()).s5Excluded, ['codex']);
+  assert.deepEqual(deriveSets({}, evidence([])).eligible, []);
+});
+
+// ---- the whole launch path: authorship, shared route, ladder, directive --------------------------------------------------------------------------
+const V1 = 'kairo.launch-directive/v1';
+const ACTIVE = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'fixture', pluginVersion: 'fixture',
+  activation: { protocolVersions: [V1], consumers: ['hook', 'team-exec', 'service-route'], activatedAt: '2026-11-06T00:00:00.000Z' } };
+
+/** A linked task written by codex (model `writerModel`), the team formed by the selector with claude below the floor, and the directive asked for the Reviewer. */
+async function launch(t, writerModel, { rows = belowFloor } = {}) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'kairo-gates-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, 'project'), home = join(base, 'home');
+  await mkdir(root); await mkdir(home); execFileSync('git', ['init', '-q', root]);
+  const dir = join(root, '.ai', 'tasks', 'task-1');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'task.md'), '# Task\n\nTask\n');
+  await writeFile(join(dir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: 'task-1', projectRoot: root, baseHead: 'a'.repeat(40), state: 'draft',
+    createdAt: new Date(Date.now() - 3600000).toISOString(), artifacts: { task: '.ai/tasks/task-1/task.md', plan: '.ai/tasks/task-1/plan.md' } }));
+  const contract = admissionContractPath(home, root);
+  await mkdir(dirname(contract), { recursive: true });
+  await writeFile(contract, JSON.stringify(ACTIVE));
+  const at = Date.now() - 1800000;
+  const rec = { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: writerModel, taskId: 'task-1', executionId: 'exec-0000-0001' };
+  await appendLaunchRecord(home, root, rec, { now: () => at });
+  await appendOutcomeRecord(home, root, { ...rec, status: 'completed' }, { now: () => at + 500 });
+  const approvedAt = '2026-10-22T10:00:00Z';
+  const strategy = { ...form(rows), status: 'active', approvedAt };
+  await writeProjectStrategy(home, root, strategy);
+  const access = await seedClaudeAccess(home, rows.filter(model => model.adapterId === 'claude').map(model => model.modelId));
+  const cachePath = routingInputCachePath(home, root);
+  await mkdir(dirname(cachePath), { recursive: true });
+  await writeFile(cachePath, JSON.stringify({ schema: ROUTING_INPUT_CACHE_SCHEMA, generatedAt: Date.now(), approvedAt, models: rows,
+    roles: { Reviewer: { pool: poolOf(strategy, rows) } }, eligibility, modelEntitlement: access, providerCapacity: {} }));
+  return readTeamRoute({ role: 'Reviewer', cwd: root, homeDir: home, launchProtocol: V1, launchFacts: JSON.stringify({ originalProvider: 'codex', task: { id: 'task-1' } }) },
+    { teamProviders: both });
+}
+
+test('launch: the Reviewer seat on the Builder provider is launchable for a task that provider wrote, when the ladder accepts it (a different model)', async t => {
+  const directive = await launch(t, 'codex-80');
+  assert.equal(directive.reasonCode, 'ROUTED_LINKED', JSON.stringify(directive).slice(0, 400));
+  assert.equal(directive.action, 'redirect');
+  assert.deepEqual(directive.qualification.candidates.map(candidate => candidate.provider), ['codex']);
+});
+
+test('launch: the same seat stays waiting when the task was written by that very model (insufficient)', async t => {
+  const directive = await launch(t, 'codex-75');
+  assert.equal(directive.reasonCode, 'WAIT_FOR_INDEPENDENT_REVIEW', JSON.stringify(directive).slice(0, 400));
+  assert.equal(directive.action, 'deny');
+});

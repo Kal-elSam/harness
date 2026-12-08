@@ -513,7 +513,10 @@ async function officialSelectionRoute({ role, selection, homeDir, host, projectR
   const held = state.preset?.seats?.find((row) => row.role === role) ?? null;
   const seat = held ? { role: held.role, available: held.available === true, tier: held.tier ?? null, provider: held.provider ?? null, modelId: held.modelId ?? null,
     physicalKey: held.available ? held.physicalKey ?? `${held.provider}::${held.modelId}` : null, configurationKey: held.configurationKey ?? null,
-    nativeAgent: held.nativeAgent ?? null, effort: held.configuration?.effort ?? null, ...(held.available ? {} : { reasonCode: held.reasonCode ?? null }) } : null;
+    nativeAgent: held.nativeAgent ?? null, effort: held.configuration?.effort ?? null, ...(held.independence ? { independence: held.independence } : {}), ...(held.available ? {} : { reasonCode: held.reasonCode ?? null }) } : null;
+  // The seated Builders (model level): the authors the ladder compares a labelled review seat with.
+  const builders = (state.preset?.seats ?? []).filter((row) => row.available && row.provider && row.modelId && catalog.registry?.[row.role]?.builder === true)
+    .map((row) => ({ provider: row.provider, modelId: row.modelId }));
   // Qualification intentionally suppresses task admission for project-team scoring. Official authorization instead reads
   // the actual project contract and canonical task identity; an occupancy-only reference is never trusted without resolving it.
   // Active admission means what it means for project routing: the project file enabled AND this caller's declaration.
@@ -529,7 +532,7 @@ async function officialSelectionRoute({ role, selection, homeDir, host, projectR
   // An inaccessible profile path, an unreadable or invalid profile and an invalid injected list reject: nothing is authorized.
   const teamProviders = await resolveOfficialRouteProviders({ homeDir, workspaceRoot: projectRoot, injected: deps.teamProviders ?? deps.snapshot?.teamProviders ?? null, preset: state.preset });
   const answer = officialTeamRoute({ role, selection, approval: state.approval, seat, linked, admissionActive, provider,
-    excludedProviders: gate?.excludedProviders ?? [], host, teamProviders });
+    excludedProviders: gate?.excludedProviders ?? [], host, teamProviders, builders });
   return { ...answer, ...hostFields(host, answer) };
 }
 

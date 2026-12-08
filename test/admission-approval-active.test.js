@@ -50,7 +50,11 @@ test('V2: a Reviewer on a Builder provider is refused today and accepted only wi
 
 test('formation keeps the same errors: buildProjectStrategy never seats a same-provider Reviewer or a split team', () => {
   const rows = models.map(model => model.adapterId === 'claude' ? { ...model, evidenceStatus: 'unscored', intelligenceIndex: null, codingIndex: null } : model);
-  const profile = { fingerprint: 'd2', roleRequirements: ['Backend Builder', 'Security Reviewer'].map(role => ({ role, capabilities: ['reasoning'] })) };
+  // CHANGED 2026-12-08 (one effective independence policy). Old pin: the Security Reviewer's same-provider alternative, which the selector seats when no other
+  // provider is viable, made formation throw because approval refused it. New contract: it is formed (labelled alternative); the typed refusal stays for the
+  // explicit security-critical requirement (assessment level 5), where acceptance stays pending.
+  const profile = { fingerprint: 'd2', roleRequirements: ['Backend Builder', 'Security Reviewer'].map(role => ({ role, capabilities: ['reasoning'] })),
+    demandAssessment: { categories: { actionsAndSecurity: { level: 5 } } } };
   assert.throws(() => buildProjectStrategy(profile, { scoredAll: rows, eligibility }, { model: models[0] }),
     error => error.code === 'reviewer_independence' && /Security Reviewer.*different provider/i.test(error.message));
 });

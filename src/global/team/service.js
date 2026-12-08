@@ -64,7 +64,7 @@ import { askProvider } from "../intelligence/quick-ask.js";
 import { resolveAssignmentAvailability } from "./assignment-availability.js";
 import { computeProjectProfile } from "./project-profile.js";
 import {
-  BLOCKED_ENTITLEMENTS, buildProjectStrategy, computeBootstrapAnalystCatalog, qualifiedRolePool, storedProjectDemand, assertCompatibleProjectTeam,
+  BLOCKED_ENTITLEMENTS, buildProjectStrategy, labelledReviewSeat, computeBootstrapAnalystCatalog, qualifiedRolePool, storedProjectDemand, assertCompatibleProjectTeam,
   isStrategyStale, computeProjectTeamEditCatalog, applyProjectTeamOverride, resetProjectTeamAssignment
 } from "./project-strategy.js";
 import { providerAuthority, splitByAuthorizedProvider } from "./approval-authority.js";
@@ -1203,7 +1203,7 @@ export function createConversationService(deps = {}) {
         && !isCapabilityAcknowledged(entry)) return "its capability acknowledgement is missing or does not match this role and model";
     const others = new Set(working.projectTeam.filter((row) => row.role !== entry.role && registry[row.role]?.builder).map((row) => row.model?.adapterId).filter(Boolean));
     if (ctx.reportConflicts && !admissionActive && new Set(teamProviders).size > 1) {
-      if (registry[entry.role]?.independentReview && others.has(adapterId)) return `${entry.role} needs a different provider than every Builder (${[...others].join(", ")})`;
+      if (registry[entry.role]?.independentReview && others.has(adapterId) && !labelledReviewSeat({ entry, projectTeam: working.projectTeam, models: tiers, strategy: working, registry })?.accepted) return `${entry.role} needs a different provider than every Builder (${[...others].join(", ")})`;
       if (registry[entry.role]?.builder && new Set(teamProviders).size === 2 && others.size > 0 && !(others.size === 1 && others.has(adapterId))) {
         return `all Builders must use one provider (${[...others].join(", ")}) so review can use the other`;
       }
@@ -2887,7 +2887,8 @@ export function createConversationService(deps = {}) {
             ? `${role}: capability_unverified; ${entry.evidenceGap.reason} A seat-specific acknowledgement (kairo team assign --role ${JSON.stringify(role)} --model ${entry.model.modelId} --yes) or a validated local role probe is required before approving it.`
             : `${role}: capability_unverified;${staleAcknowledgementNote(entry) || " a validated local role probe is required before approving this AA-unmatched model."}`);
         }
-        if (!admissionEnabled && new Set(teamProviders).size > 1 && roleCatalog.registry[role]?.independentReview && builderProviders.has(entry.model.adapterId)) {
+        if (!admissionEnabled && new Set(teamProviders).size > 1 && roleCatalog.registry[role]?.independentReview && builderProviders.has(entry.model.adapterId)
+            && !labelledReviewSeat({ entry, projectTeam: strategy.projectTeam, models: tiers, strategy, registry: roleCatalog.registry })?.accepted) {
           reasons.push(`${role}: needs a different provider than every Builder; no same-provider review can be approved.`);
         }
         const availability = resolveAssignmentAvailability(entry.model, availabilityOpts);
@@ -3233,7 +3234,8 @@ export function createConversationService(deps = {}) {
       // No candidate remains because of the exclusion (and only because of it): wait. An earlier unroutable route keeps its decision.
       const guard = (route, without) => {
         if (!excludedProviders.length || route.blockedReason === "model_cap_reached") return route;
-        if (route.provider && excludedProviders.includes(route.provider)) return waitForReview(route.strategyFingerprint);
+        // A seat the router accepted at the alternative level (the selector's label judged by the ladder) is not excluded by the provider's name.
+        if (route.provider && excludedProviders.includes(route.provider) && route.reviewIndependence?.seatLabel !== true) return waitForReview(route.strategyFingerprint);
         if (!["ROUTED", "MANUAL_HANDOFF"].includes(route.decision) && ["ROUTED", "MANUAL_HANDOFF"].includes(without().decision)) return waitForReview(route.strategyFingerprint);
         return route;
       };

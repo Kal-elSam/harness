@@ -1366,7 +1366,7 @@ function securityCriticalRequired(projectDemand) {
  * requirement keeps the cross-provider hard gate only for the role that carries the security risk itself (the registry's `implicitRisks`,
  * the Security Reviewer); the Reviewer and the Quality Lead keep the same-provider alternative even then (owner policy 2026-12-07).
  */
-const sameProviderAllowedFor = (role, projectDemand) => !(securityCriticalRequired(projectDemand) && implicitRoleRisks(role).includes("security"));
+export const sameProviderAllowedFor = (role, projectDemand) => !(securityCriticalRequired(projectDemand) && implicitRoleRisks(role).includes("security"));
 
 /** A floor-qualified cross-provider alternative may bypass near-equivalence, never provider independence (step a of the ladder). */
 function independenceLadder(role, viable, floor, builderAdapters) {
