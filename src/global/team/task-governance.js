@@ -3,8 +3,12 @@
 // it, grants no acceptance (ACCEPTED is unreachable) and writes nothing.
 import { launchLedgerPath, isOperationalLedgerRow } from './launch-ledger.js';
 import { routingTracePath, traceRowClass, traceRowDeclaresCredit } from './routing-trace.js';
-import { readTaskAuthorship, readJsonlRows, authorshipGaps } from './task-authorship.js';
-import { CROSS_PROVIDER_REVIEW_RISKS, effectiveReviewRisks } from './route-substitution.js';
+import { readTaskAuthorship, readJsonlRows, authorshipGaps, effectiveAuthors } from './task-authorship.js';
+import { CROSS_PROVIDER_REVIEW_RISKS, effectiveReviewRisks, reviewIndependenceDecision } from './route-substitution.js';
+import { readProjectStrategy } from './project-strategy-store.js';
+import { storedProjectDemand } from './project-strategy.js';
+import { physicalIdentityKeyOf, sameProviderAllowedFor } from '../intelligence/model-intelligence.js';
+import { withRoleCatalog } from '../intelligence/role-registry.js';
 import { readAdmissionContract, resolveAdmissionState } from './admission-contract.js';
 import { validExecutionId } from './task-identity.js';
 import { resolveHomeDir } from '../paths.js';
@@ -30,11 +34,49 @@ const hasIndependentReview = (catalog, role) =>
   typeof role === 'string' && !isGentleOwnedActor(role) && roleIdsOnRead(role).some(id => catalog?.registry?.[id]?.independentReview === true);
 
 /** A row's own role, or its agent's role when the row only says "task" or an unknown name. */
+const rowRoleOf = (row, catalog, byAgent) => {
+  const known = role => typeof role === 'string' && roleIdsOnRead(role).some(id => Object.hasOwn(catalog?.registry ?? {}, id));
+  return known(row.role) && row.role !== 'task' ? row.role : byAgent?.get(row.agent);
+};
 function rowIsReviewer(row, catalog, byAgent) {
   if (isGentleOwnedActor(row.role) || isGentleOwnedActor(row.agent)) return false;
-  const known = role => typeof role === 'string' && roleIdsOnRead(role).some(id => Object.hasOwn(catalog?.registry ?? {}, id));
-  const role = known(row.role) && row.role !== 'task' ? row.role : byAgent?.get(row.agent);
-  return hasIndependentReview(catalog, role);
+  return hasIndependentReview(catalog, rowRoleOf(row, catalog, byAgent));
+}
+
+/** The label a same-provider review carries when the ladder accepted it: the selector's own vocabulary, written by nobody else. */
+export const SAME_PROVIDER_INDEPENDENCE = Object.freeze({ level: 'alternative', basis: 'same_provider_different_model' });
+
+/**
+ * Owner policy (ODD L117 to L124): a Reviewer or Quality Lead of the author's provider on a different PHYSICAL model is judged by the independence ladder,
+ * not by the provider's name. This is only glue around `reviewIndependenceDecision` (no rule of the ladder is copied here): it resolves the cap identity of
+ * every model (aliases and effort variants of one model are that model), expands each author into every model its execution may have run, and keeps the
+ * explicit security-critical requirement on the Security Reviewer cross-provider (`sameProviderAllowedFor`). It fails closed: with no model, no model list,
+ * incomplete authorship or an author of the reviewer's provider with no recorded model it judges nothing (null) and the provider-level refusal stands.
+ * `models` is a model list or a reader of one (never read unless a same-provider review is actually judged).
+ * @returns {Promise<{accepted: boolean, independence?: object, reason: string}|null>}
+ */
+async function sameProviderDecision({ homeDir, projectRoot, role, provider, model, authorship, catalog, models }, deps = {}) {
+  if (!str(provider) || !str(model)) return null;
+  const { authors, complete } = effectiveAuthors(authorship);
+  if (!complete) return null;
+  const sameProvider = authors.filter(author => author.provider === provider);
+  const ids = author => [author.requestedModelId, author.reportedModelId, author.servedModelId].filter(id => typeof id === 'string' && id);
+  if (!sameProvider.length || sameProvider.some(author => !ids(author).length)) return null;
+  let list;
+  try { list = Array.isArray(models) ? models : await (typeof models === 'function' ? models() : deps.readModels?.()); } catch { list = null; }
+  if (!Array.isArray(list) || !list.length) return null;
+  let demand = null;
+  try { demand = storedProjectDemand(await (deps.readProjectStrategy ?? readProjectStrategy)(homeDir, projectRoot)); } catch { /* no stored requirement */ }
+  if (!withRoleCatalog(catalog ?? null, () => sameProviderAllowedFor(role, demand))) {
+    return { accepted: false, reason: `${role} carries an explicit security-critical requirement: it needs a provider outside every author provider (${provider} wrote for this task).` };
+  }
+  const keyOf = physicalIdentityKeyOf(list);
+  const identity = (adapterId, modelId) => ({ provider: adapterId, modelId: keyOf({ adapterId, modelId }) });
+  // The role's own implicit risk is waived by the policy above (the explicit requirement is the only one that keeps it cross-provider); the decision judges the models.
+  const decision = reviewIndependenceDecision({ reviewer: identity(provider, model), alternativeAllowed: true, authorsComplete: true,
+    authors: authors.flatMap(author => author.provider === provider ? ids(author).map(id => identity(provider, id)) : [{ provider: author.provider, modelId: null }]) });
+  if (decision.accepted && decision.level === 'alternative') return { accepted: true, independence: { ...SAME_PROVIDER_INDEPENDENCE }, reason: decision.reason };
+  return { accepted: false, reason: decision.reason };
 }
 
 /**
@@ -42,7 +84,7 @@ function rowIsReviewer(row, catalog, byAgent) {
  * linked. `declared` is the caller's capability declaration; core-owned callers (exec, verdict) pass true because
  * the file alone authorizes there. It can only deny: with a provider it refuses an excluded one.
  */
-export async function evaluateReviewAdmission({ homeDir, projectRoot, taskId, role, provider, declared = false, catalog } = {}, deps = {}) {
+export async function evaluateReviewAdmission({ homeDir, projectRoot, taskId, role, provider, model, models, declared = false, catalog } = {}, deps = {}) {
   const contract = await resolveAdmissionState(homeDir, projectRoot, { declared });
   const out = (reason, extra = {}) => ({ applicable: false, decision: ADMISSION_DECISIONS.NOT_APPLICABLE, taskId: taskId ?? null, contract, excludedProviders: [], reason, ...extra });
   if (contract.state !== 'active') return out(contract.reason);
@@ -52,7 +94,10 @@ export async function evaluateReviewAdmission({ homeDir, projectRoot, taskId, ro
   const authorship = await readTaskAuthorship(homeDir, projectRoot, taskId, { ...deps, catalog: loaded.catalog ?? undefined });
   if (authorship.taskIdStatus !== 'linked') return out(`task_${authorship.taskIdStatus}`);
   const excludedProviders = authorship.excludedProviders;
-  const refused = typeof provider === 'string' && excludedProviders.includes(provider);
+  let refused = typeof provider === 'string' && excludedProviders.includes(provider);
+  // The provider wrote for the task: with the reviewer's model the ladder judges it (a different physical model is the alternative level, never the author's own).
+  const sameProvider = refused ? await sameProviderDecision({ homeDir, projectRoot, role, provider, model, authorship, catalog: loaded.catalog, models }, deps) : null;
+  if (sameProvider?.accepted) refused = false;
   // 03A L3: a role whose registry entry declares a cross-provider risk never reviews on an authorship that is not fully recorded: the
   // caller cannot lower that risk, and no_recorded_author is not accepted for it. Any other role keeps the answer it always had.
   const implicitRisks = effectiveReviewRisks({ role }).filter(risk => CROSS_PROVIDER_REVIEW_RISKS.includes(risk));
@@ -60,13 +105,15 @@ export async function evaluateReviewAdmission({ homeDir, projectRoot, taskId, ro
   const authorRequired = !refused && implicitRisks.length > 0 && gaps.length > 0;
   return { applicable: true, decision: refused || authorRequired ? ADMISSION_DECISIONS.WAIT : ADMISSION_DECISIONS.ADMITTED, taskId, contract, excludedProviders,
     unknownProviderWriters: authorship.unknownProviderWriters, implicitRisks, authorshipGaps: gaps,
-    reason: refused ? `${provider} wrote for this task, so it cannot review it independently.`
+    ...(sameProvider?.accepted ? { independence: sameProvider.independence } : {}),
+    reason: refused ? `${provider} wrote for this task, so it cannot review it independently.${sameProvider ? ` ${sameProvider.reason}` : ''}`
       : authorRequired ? `${role} carries an implicit ${implicitRisks.join(', ')} risk and the authorship of this task is not fully recorded (${gaps.join(', ')}); no recorded author is not accepted for it.`
       : 'admitted' };
 }
 
 // The admission block stored on a verdict row: the decision recomputed at verdict time. Declaration is never evidence.
-export const admissionRecord = gate => ({ state: gate.contract.state, decision: gate.decision, reason: gate.reason, excludedProviders: gate.excludedProviders });
+export const admissionRecord = gate => ({ state: gate.contract.state, decision: gate.decision, reason: gate.reason, excludedProviders: gate.excludedProviders,
+  ...(gate.independence ? { independence: gate.independence } : {}) });
 
 /** U4 states, computed and never stored. Nothing consumes them for delivery. */
 export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) {
@@ -95,10 +142,13 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
     ...trace.rows.filter(row => ['hook', 'exec', 'architect'].includes(row.source) && row.routingDecision?.kind !== 'denied' && row.provisional === true && linkedHere(row))]
     .map(row => row.executionId));
   const provisionalReviews = new Map();
-  const note = (row, provider) => {
+  const note = (row, provider, model) => {
     const at = ms(row.at), id = row.executionId;
     const into = provisional.has(id) ? provisionalReviews : reviews;
-    const known = into.get(id) ?? { executionId: id, provider: null, providers: new Set(), startedAt: Infinity };
+    const known = into.get(id) ?? { executionId: id, provider: null, providers: new Set(), models: new Set(), roles: new Set(), startedAt: Infinity };
+    // The reviewer's model and role, kept only to judge a review of the author's provider by the ladder (never to grant credit by themselves).
+    if (str(model)) known.models.add(str(model));
+    known.roles.add(rowRoleOf(row, catalog, byAgent) ?? null);
     // Every provider any row of the execution names is kept: the first row never settles it (conflicts deny credit).
     known.provider ??= str(provider);
     if (str(provider)) known.providers.add(str(provider));
@@ -107,9 +157,9 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
   };
   // Only evidence rows can be a review (T3.3): an operational or continuity row feeds distribution and telemetry, nothing else.
   // A provisional row is operational by construction, so it is read on its own to stay visible.
-  for (const row of ledger.rows) if (row.source === 'launch' && (!isOperationalLedgerRow(row) || provisional.has(row.executionId)) && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.adapterId);
+  for (const row of ledger.rows) if (row.source === 'launch' && (!isOperationalLedgerRow(row) || provisional.has(row.executionId)) && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.adapterId, row.modelId);
   for (const row of trace.rows) {
-    if (['hook', 'exec', 'architect'].includes(row.source) && row.routingDecision?.kind !== 'denied' && traceRowClass(row) !== 'operational' && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.effectiveLaunch?.provider);
+    if (['hook', 'exec', 'architect'].includes(row.source) && row.routingDecision?.kind !== 'denied' && traceRowClass(row) !== 'operational' && linkedHere(row) && rowIsReviewer(row, catalog, byAgent)) note(row, row.effectiveLaunch?.provider, row.effectiveLaunch?.model);
   }
   const writerStarts = authorship.writers.map(writer => ms(writer.at)).filter(Number.isFinite);
   const firstWriterStart = Math.min(...writerStarts);
@@ -147,7 +197,14 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
   const reasons = [];
   if (authorship.writers.some(writer => ms(writer.at) > latest.startedAt)) reasons.push('writer_after_review_start');
   if (authorship.writers.some(writer => ms(writer.at) <= latest.startedAt && (!writer.endedAt || ms(writer.endedAt) > latest.startedAt))) reasons.push('review_before_writer_end');
-  if (!latest.providers.size || [...latest.providers].some(name => authorship.excludedProviders.includes(name))) reasons.push('review_provider_excluded');
+  // A review of the author's provider on a different physical model is judged by the ladder (the alternative level); anything the ladder cannot
+  // judge, and every other excluded provider, keeps the provider-level exclusion.
+  let independence = null;
+  if (latest.providers.size === 1 && authorship.excludedProviders.includes(latest.provider) && latest.models.size === 1 && latest.roles.size === 1) {
+    const judged = await sameProviderDecision({ homeDir, projectRoot, role: [...latest.roles][0], provider: latest.provider, model: [...latest.models][0], authorship, catalog, models: deps.models }, deps);
+    if (judged?.accepted) independence = judged.independence;
+  }
+  if (!latest.providers.size || (!independence && [...latest.providers].some(name => authorship.excludedProviders.includes(name)))) reasons.push('review_provider_excluded');
   if (latest.providers.size > 1) reasons.push('review_provider_conflict');
   if (unenforced || !routed) reasons.push('review_launch_not_enforced');
   if (mixedTrace) reasons.push('review_trace_mixed');
@@ -159,7 +216,7 @@ export async function computeTaskState(homeDir, projectRoot, taskId, deps = {}) 
   // A declaration or a stamp is never evidence of provider or authorship; it can only withhold credit.
   if (stamp !== 'active') reasons.push(`review_admission_${stamp}`);
   const review = { executionId: latest.executionId, provider: latest.provider, startedAt: new Date(latest.startedAt).toISOString(),
-    outcome: outcome?.status ?? null, verdict: verdict?.result ?? null, admissionAtLaunch: stamp };
+    outcome: outcome?.status ?? null, verdict: verdict?.result ?? null, admissionAtLaunch: stamp, ...(independence ? { independence } : {}) };
   if (reasons.length) return finish('WAIT_FOR_INDEPENDENT_REVIEW', reasons, { review, overlappingUnattributed, ...withProvisional });
   return finish('REVIEWED_PENDING_PROVENANCE', ['provisional_not_acceptance'], { review, overlappingUnattributed, ...withProvisional });
 }

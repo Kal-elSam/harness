@@ -582,7 +582,11 @@ export async function runTeamExecCli(options, deps = {}) {
       }
       if (!options.role) return;
       if (taskIdentity.taskIdStatus === 'linked') {
-        const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: taskIdentity.taskId, role: options.role, provider: options.provider, declared: true });
+        // The reviewer's model and the model list let the gate judge a review of the author's provider by the independence ladder (a different physical model,
+        // never the author's own); the list is read only when the provider wrote for the task, and an unreadable one leaves the provider-level refusal.
+        const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: taskIdentity.taskId, role: options.role, provider: options.provider, model: options.model, declared: true,
+          models: async () => buildCompleteCandidateCatalog(await (deps.readCatalogs ?? readExecutableProviderCatalogs)({ cwd: projectRoot }), [], {}) },
+        { readProjectStrategy: deps.readProjectStrategy });
         if (gate.contract.state === 'invalid' && !reportedInvalid) {
           reportedInvalid = true;
           stderr.write(`Admission contract configuration is invalid (${gate.contract.reason}); admission is inactive and earns no credit through this route.\n`);

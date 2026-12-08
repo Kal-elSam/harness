@@ -1,0 +1,190 @@
+// Owner policy (ODD L117, L119, L121, ratified L124): the acceptance gate (task admission, the exec gate and the task state) judges a Reviewer or Quality Lead
+// of the author's provider by the independence ladder, never by the provider's name. A different PHYSICAL model of the same provider is accepted at the
+// `alternative` level and labelled so; the author's own model (aliases and effort variants included), an explicit security-critical requirement on the
+// Security Reviewer and incomplete authorship keep the refusal, and only the affected acceptance stays pending. Public interfaces only:
+// evaluateReviewAdmission, computeTaskState and runTeamExecCli.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { PassThrough, Readable } from 'node:stream';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { admissionContractPath } from '../src/global/team/admission-contract.js';
+import { appendLaunchRecord, appendOutcomeRecord, launchLedgerPath, runVerdictCli } from '../src/global/team/launch-ledger.js';
+import { evaluateReviewAdmission, computeTaskState, ADMISSION_DECISIONS } from '../src/global/team/task-governance.js';
+import { runTeamExecCli } from '../src/global/team/team-exec.js';
+import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
+import { readFile } from 'node:fs/promises';
+
+const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0' };
+const ALTERNATIVE = { level: 'alternative', basis: 'same_provider_different_model' };
+const CODEX_MODELS = ['gpt-a', 'gpt-a-high', 'gpt-b'];
+const CLAUDE_MODELS = ['claude-haiku-4-5', 'claude-haiku-4-5-20251001', 'claude-sonnet-5-5'];
+const providerCatalogs = [{ adapterId: 'codex', models: CODEX_MODELS.map(id => ({ id })) }, { adapterId: 'claude', models: CLAUDE_MODELS.map(id => ({ id })) }];
+const models = providerCatalogs.flatMap(({ adapterId, models: list }) => list.map(({ id }) => ({ adapterId, modelId: id })));
+const critical = { readProjectStrategy: async () => ({ demandAssessment: { levels: { actionsAndSecurity: 5 } } }) };
+const modest = { readProjectStrategy: async () => ({ demandAssessment: { levels: { actionsAndSecurity: 3 } } }) };
+
+async function world(t, { writer = { adapterId: 'codex', modelId: 'gpt-a' } } = {}) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'kairo-same-provider-acceptance-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, 'project'), home = join(base, 'home');
+  await mkdir(root, { recursive: true }); await mkdir(home, { recursive: true });
+  execFileSync('git', ['init', '-q', root]);
+  const addTask = async id => {
+    const dir = join(root, '.ai', 'tasks', id);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'task.md'), '# Task\n');
+    await writeFile(join(dir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: id, projectRoot: root, baseHead: 'a'.repeat(40), state: 'draft',
+      createdAt: new Date(Date.now() - 7200000).toISOString(), artifacts: { task: `.ai/tasks/${id}/task.md`, plan: `.ai/tasks/${id}/plan.md` } }));
+  };
+  await addTask('task-1');
+  const path = admissionContractPath(home, root);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify(CONTRACT));
+  let n = 0;
+  const at = Date.now() - 3600000;
+  const write = async (id, by, exec = `exec-0000-${String(++n).padStart(4, '0')}`) => {
+    const record = { role: 'Builder', agent: 'Builder', adapterId: by.adapterId, modelId: by.modelId, taskId: id, executionId: exec };
+    await appendLaunchRecord(home, root, record, { now: () => at + n });
+    await appendOutcomeRecord(home, root, { ...record, status: 'completed' }, { now: () => at + n + 500 });
+  };
+  await write('task-1', writer);
+  const gate = (role, provider, model, { models: list = models, ...deps } = {}, id = 'task-1') =>
+    evaluateReviewAdmission({ homeDir: home, projectRoot: root, taskId: id, role, provider, model, models: list, declared: true }, deps);
+  const exec = async (options = {}, deps = {}) => {
+    const errors = [];
+    const launch = { provider: 'codex', model: 'gpt-b', cwd: root, role: 'Reviewer', taskId: 'task-1', ...options };
+    const code = await runTeamExecCli(launch,
+      { homeDir: home, resolveRoot: async () => root, stdin: Readable.from(['review it\n']), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) },
+        isModelExecutable: async () => true, readCatalogs: async () => providerCatalogs,
+        verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }),
+        readTeamRoute: async (args, routeDeps) => args.launchProtocol !== undefined ? readTeamRoute(args, routeDeps)
+          : { decision: 'ROUTED', role: args.role, provider: launch.provider, model: { modelId: launch.model } },
+        spawn: () => { const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+          queueMicrotask(() => { child.stdout.end('ok\n'); child.stderr.end(''); child.emit('close', 0, null); }); return child; }, ...deps });
+    return { code, errors: errors.join('') };
+  };
+  const ledger = async () => (await readFile(launchLedgerPath(home, root), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(JSON.parse);
+  return { root, home, addTask, write, gate, exec, ledger, state: (id = 'task-1', deps = {}) => computeTaskState(home, root, id, { models, ...deps }) };
+}
+
+// ---- (a) same provider, different physical model, no critical requirement: accepted and labelled alternative --------------------------------------
+test('(a) the Reviewer of the author provider on a different model is admitted at the alternative level, labelled honestly', async t => {
+  const w = await world(t);
+  for (const role of ['Reviewer', 'Quality Lead', 'Security Reviewer']) {
+    const gate = await w.gate(role, 'codex', 'gpt-b', modest);
+    assert.equal(gate.decision, ADMISSION_DECISIONS.ADMITTED, `${role}: ${gate.reason}`);
+    assert.deepEqual(gate.independence, ALTERNATIVE, role);
+    assert.deepEqual(gate.excludedProviders, ['codex']);
+  }
+});
+
+test('(a) exec launches the same-provider review on a different model and records it', async t => {
+  const w = await world(t);
+  const ran = await w.exec();
+  assert.equal(ran.code, 0, ran.errors);
+  assert.equal((await w.ledger()).filter(row => row.source === 'launch' && row.adapterId === 'codex' && row.role === 'Reviewer' && row.modelId === 'gpt-b').length, 1);
+});
+
+// ---- (b) the author's own model by physical identity: aliases and effort variants are the same model ---------------------------------------------
+test('(b) the author model, its effort variant and its dated alias stay pending (acceptance of that task only)', async t => {
+  const codex = await world(t);
+  for (const model of ['gpt-a', 'gpt-a-high']) {
+    const gate = await codex.gate('Reviewer', 'codex', model, modest);
+    assert.equal(gate.decision, ADMISSION_DECISIONS.WAIT, model);
+    assert.equal(gate.independence, undefined, model);
+  }
+  const claude = await world(t, { writer: { adapterId: 'claude', modelId: 'claude-haiku-4-5' } });
+  const alias = await claude.gate('Quality Lead', 'claude', 'claude-haiku-4-5-20251001', modest);
+  assert.equal(alias.decision, ADMISSION_DECISIONS.WAIT);
+  const ran = await codex.exec({ model: 'gpt-a-high' });
+  assert.notEqual(ran.code, 0);
+  assert.match(ran.errors, /WAIT_FOR_INDEPENDENT_REVIEW/);
+  assert.equal((await codex.ledger()).filter(row => row.source === 'launch' && row.role === 'Reviewer').length, 0, 'nothing was launched');
+});
+
+test('(b) without a model list or without the reviewer model the provider-level refusal stands (fail closed)', async t => {
+  const w = await world(t);
+  assert.equal((await w.gate('Reviewer', 'codex', 'gpt-b', { ...modest, models: [] })).decision, ADMISSION_DECISIONS.WAIT);
+  assert.equal((await w.gate('Reviewer', 'codex', undefined, modest)).decision, ADMISSION_DECISIONS.WAIT);
+  assert.equal((await w.gate('Reviewer', 'codex', 'gpt-b', { ...modest, readProjectStrategy: undefined, models: [] })).decision, ADMISSION_DECISIONS.WAIT);
+});
+
+test('(b) an author whose model is not recorded makes no same-provider independence claim', async t => {
+  const w = await world(t, { writer: { adapterId: 'codex', modelId: undefined } });
+  const gate = await w.gate('Reviewer', 'codex', 'gpt-b', modest);
+  assert.equal(gate.decision, ADMISSION_DECISIONS.WAIT);
+});
+
+// ---- (c) the Security Reviewer with an explicit security-critical requirement ---------------------------------------------------------------------
+test('(c) an explicit security-critical requirement keeps the Security Reviewer cross-provider; the Reviewer and the Quality Lead keep the alternative', async t => {
+  const w = await world(t);
+  const security = await w.gate('Security Reviewer', 'codex', 'gpt-b', critical);
+  assert.equal(security.decision, ADMISSION_DECISIONS.WAIT);
+  assert.equal(security.independence, undefined);
+  for (const role of ['Reviewer', 'Quality Lead']) {
+    const gate = await w.gate(role, 'codex', 'gpt-b', critical);
+    assert.equal(gate.decision, ADMISSION_DECISIONS.ADMITTED, role);
+    assert.deepEqual(gate.independence, ALTERNATIVE, role);
+  }
+  const ran = await w.exec({ role: 'Security Reviewer' }, critical);
+  assert.notEqual(ran.code, 0);
+  assert.match(ran.errors, /WAIT_FOR_INDEPENDENT_REVIEW/);
+});
+
+// ---- (d) a different provider is accepted as before ------------------------------------------------------------------------------------------------
+test('(d) a reviewer outside the author provider is admitted exactly as before, with or without a model', async t => {
+  const w = await world(t);
+  for (const [model, extra] of [[undefined, {}], ['claude-sonnet-5-5', modest], ['claude-sonnet-5-5', critical]]) {
+    for (const role of ['Reviewer', 'Security Reviewer']) {
+      const gate = await w.gate(role, 'claude', model, extra);
+      assert.equal(gate.decision, ADMISSION_DECISIONS.ADMITTED, `${role} ${model}`);
+      assert.equal(gate.independence, undefined);
+      assert.equal(gate.reason, 'admitted');
+      assert.deepEqual(gate.excludedProviders, ['codex']);
+    }
+  }
+  const ran = await w.exec({ provider: 'claude', model: 'claude-sonnet-5-5' });
+  assert.equal(ran.code, 0, ran.errors);
+});
+
+// ---- (e) only the affected acceptance is pending -------------------------------------------------------------------------------------------------
+test('(e) a refusal on one task leaves the other tasks of the project admitted', async t => {
+  const w = await world(t);
+  await w.addTask('task-2');
+  await w.write('task-2', { adapterId: 'claude', modelId: 'claude-sonnet-5-5' });
+  assert.equal((await w.gate('Reviewer', 'codex', 'gpt-a', modest, 'task-1')).decision, ADMISSION_DECISIONS.WAIT);
+  const other = await w.gate('Reviewer', 'codex', 'gpt-a', modest, 'task-2');
+  assert.equal(other.decision, ADMISSION_DECISIONS.ADMITTED);
+  assert.equal(other.independence, undefined);
+  const state1 = await w.state('task-1'), state2 = await w.state('task-2');
+  assert.equal(state1.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
+  assert.equal(state2.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
+  assert.deepEqual([state1.reasons, state2.reasons], [['no_review'], ['no_review']]);
+});
+
+// ---- (f) the author never accepts their own work; the task state agrees with the gate --------------------------------------------------------------
+test('(f) the task state credits a same-provider review on a different model and never the author model', async t => {
+  const verdictFor = async (w, model) => {
+    const ran = await w.exec({ model });
+    assert.equal(ran.code, 0, ran.errors);
+    const launch = (await w.ledger()).findLast(row => row.source === 'launch' && row.role === 'Reviewer');
+    await runVerdictCli({ agent: 'kairo-codex', result: 'pass', executionId: launch.executionId, cwd: w.root, json: true },
+      { homeDir: w.home, resolveRoot: async () => w.root, log() {},
+        evaluateReviewAdmission: args => evaluateReviewAdmission({ ...args, model, models }) });
+    return w.state();
+  };
+  const accepted = await verdictFor(await world(t), 'gpt-b');
+  assert.deepEqual([accepted.state, accepted.reasons], ['REVIEWED_PENDING_PROVENANCE', ['provisional_not_acceptance']], JSON.stringify(accepted));
+  assert.deepEqual(accepted.review.independence, ALTERNATIVE);
+  // Another model of the author provider, then the author's own model recorded by a review row: the state never credits it.
+  const own = await world(t);
+  await appendLaunchRecord(own.home, own.root, { role: 'Reviewer', agent: 'Reviewer', adapterId: 'codex', modelId: 'gpt-a-high', taskId: 'task-1', executionId: 'exec-0000-0090' });
+  await appendOutcomeRecord(own.home, own.root, { role: 'Reviewer', agent: 'Reviewer', adapterId: 'codex', modelId: 'gpt-a-high', status: 'completed', taskId: 'task-1', executionId: 'exec-0000-0090' });
+  const refused = await own.state();
+  assert.equal(refused.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
+  assert.ok(refused.reasons.includes('review_provider_excluded'), refused.reasons.join());
+});
