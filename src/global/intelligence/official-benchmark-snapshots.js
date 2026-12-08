@@ -20,7 +20,7 @@
 // cell is skipped, and a bare 0 is skipped too unless its row attests `measured: true`, because a zero in a
 // hand-transcribed table cannot be told apart from a missing cell parsed as 0.
 
-import { evaluationDateOrNull, evaluationTextOrNull, evaluationUrlOrNull, isBlankCell, snapshotScoreValue } from "./benchmark-provenance.js";
+import { evaluationTextOrNull, evaluationUrlOrNull, isBlankCell, snapshotScoreValue } from "./benchmark-provenance.js";
 
 /**
  * Each entry is one benchmark's real, cross-vendor comparison table as
@@ -169,8 +169,9 @@ export function validateSnapshotIntegrity(snapshots) {
  * never ingests a structurally malformed entry.
  * @param {ReturnType<import("./model-capability-registry.js").createCapabilityRegistry>} registry
  * Each row also declares the evaluation facts the snapshot states and nothing else: its source as the publisher, the benchmark
- * and its version, the citation URL and the vendor's methodology note, and the published date. The caveat is free text: no
- * effort, harness, evaluator or evaluated date is guessed from it, and `published` is a publication date, never an evaluated one.
+ * and its version, and the citation URL and the vendor's methodology note. The caveat is free text: no effort, harness or
+ * evaluator is guessed from it. No date is declared: the hand-curated `published` is not an attested timestamp (the Fable page
+ * does not state 2026-09-03), so it stays only in the legacy row `date` and every evaluation date is null.
  * @param {Array<object>} [snapshots] - defaults to OFFICIAL_BENCHMARK_SNAPSHOTS
  */
 export function ingestOfficialSnapshotEvidence(registry, snapshots = OFFICIAL_BENCHMARK_SNAPSHOTS) {
@@ -188,8 +189,7 @@ export function ingestOfficialSnapshotEvidence(registry, snapshots = OFFICIAL_BE
         evaluation: {
           publisher: evaluationTextOrNull(snapshot.source),
           benchmark: { id: evaluationTextOrNull(snapshot.benchmark), version: evaluationTextOrNull(snapshot.benchmarkVersion) },
-          methodology: { url: evaluationUrlOrNull(snapshot.url), note: evaluationTextOrNull(snapshot.caveat) },
-          dates: { published: evaluationDateOrNull(snapshot.published) }
+          methodology: { url: evaluationUrlOrNull(snapshot.url), note: evaluationTextOrNull(snapshot.caveat) }
         }
       });
     }

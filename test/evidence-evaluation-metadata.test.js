@@ -11,7 +11,9 @@ import { computeCapabilityGapValue, computeCapabilityPercentile, countModelBench
 import { OFFICIAL_BENCHMARK_SNAPSHOTS, ingestOfficialSnapshotEvidence } from "../src/global/intelligence/official-benchmark-snapshots.js";
 import { INDEPENDENT_BENCHMARK_SNAPSHOTS, ingestIndependentBenchmarkEvidence } from "../src/global/intelligence/independent-benchmark-snapshots.js";
 import { ingestArtificialAnalysisEvidence, ingestOpenRouterBenchmarksEvidence } from "../src/global/intelligence/model-capability-registry-sources.js";
-import { ROUTING_INPUT_CACHE_SCHEMA, hydrateRoutingRegistry, readRoutingInputCache, writeRoutingInputCache } from "../src/global/team/routing-input-cache.js";
+import * as effortVariant from "../src/global/intelligence/benchmark-effort-variant.js";
+import { buildDefaultEvidenceRegistry } from "../src/global/team/default-evidence.js";
+import { ROUTING_INPUT_CACHE_SCHEMA, hydrateRoutingRegistry, readLocalBootstrapEvidence, readRoutingInputCache, writeRoutingInputCache } from "../src/global/team/routing-input-cache.js";
 
 const ID = "codex:model-one";
 const registryWith = (...ids) => {
@@ -31,7 +33,6 @@ const full = () => ({
   dates: { evaluated: "2026-03-04", published: "2026-03-10", retrieved: "2026-12-08T10:00:00Z" },
   status: "current"
 });
-const keyOf = evaluation => provenance.evaluationKeyOf(ID, evaluation);
 const nullEvaluation = () => ({
   modelMaker: null, accessProvider: null, benchmarkCreator: null, evaluator: null, publisher: null,
   benchmark: { id: null, version: null, subset: null },
@@ -65,9 +66,7 @@ test("a full evaluation comes back from getEvidence unchanged and is never alias
   const copy = structuredClone(input);
   registry.addEvidence(ID, base({ evaluation: input }));
   const [stored] = registry.getEvidence(ID, "frontiercode");
-  assert.deepEqual(stored.evaluation, { ...copy, evaluationKey: keyOf(copy) });
-  assert.notEqual(typeof stored.evaluation.evaluationKey, "undefined");
-  assert.equal(typeof stored.evaluation.evaluationKey, "string");
+  assert.deepEqual(stored.evaluation, { ...copy, evaluationKey: null });
   assert.deepEqual(input, copy, "the caller's object is not touched");
   assert.notEqual(stored.evaluation, input);
   for (const group of ["benchmark", "configuration", "methodology", "dates"]) assert.notEqual(stored.evaluation[group], input[group], group);
@@ -127,6 +126,27 @@ test("an unclassifiable effort label keeps effortOriginal and a null effort, and
   assert.equal(registry.getEvidence(ID, "explicit-null")[0].evaluation.configuration.effort, null, "an explicit null is the source's own answer");
 });
 
+test("describeEffortVariant, the additive export of benchmark-effort-variant.js, returns the class and the label as the source published it", () => {
+  const described = input => effortVariant.describeEffortVariant(input);
+  assert.deepEqual(described({ name: "GPT-6 Astra (Low)", slug: "gpt-6-astra-low" }), { variantClass: "low", label: "Low" });
+  assert.deepEqual(described({ name: "Claude Opus 5.5 (Max, Default Fallback)" }), { variantClass: "max", label: "Max" });
+  assert.deepEqual(described({ name: "Reasoner X (Non-reasoning, High)" }), { variantClass: "non-reasoning+high", label: "Non-reasoning, High" });
+  assert.deepEqual(described({ name: "Reasoner X (Reasoning, High)" }), { variantClass: "high", label: "Reasoning, High" });
+  assert.deepEqual(described({ name: "Model (Thinking)" }), { variantClass: "reasoning", label: "Thinking" });
+  assert.deepEqual(described({ name: "Claude Sonnet 5.5", slug: "claude-sonnet-5-5-medium" }), { variantClass: "medium", label: "medium" });
+  assert.deepEqual(described({ slug: "Model-X-Non-Reasoning-High-Effort" }), { variantClass: "non-reasoning+high", label: "Non-Reasoning-High-Effort" });
+  assert.deepEqual(described({ variant: "High" }), { variantClass: "high", label: "High" });
+  assert.deepEqual(described({ variant: "effort-variant:low" }), { variantClass: "low", label: null });
+  for (const bare of [{ name: "GPT-6 Astra", slug: "gpt-6-astra" }, { name: "Model (Based on GLM-5.2)" }, { slug: "claude-opus-4-60" }, {}, { variant: "thinking budget 32k" }, undefined]) {
+    assert.equal(described(bare), null, JSON.stringify(bare));
+  }
+  // It agrees with the one classifier that already exists: never a second parser.
+  for (const input of [{ name: "A (Low)" }, { name: "A (Max, Default Fallback)" }, { slug: "a-xhigh" }, { variant: "Medium" }, { name: "A", slug: "a-adaptive" }, { name: "A (Non-reasoning)" },
+    { variant: "a-non-reasoning-low-effort" }, { name: "A (Dec '24)" }, { slug: "plain" }, { variant: "claude-opus-4-6", name: "Claude (Max)" }]) {
+    assert.equal(described(input)?.variantClass ?? null, effortVariant.classifyEffortVariant(input), JSON.stringify(input));
+  }
+});
+
 // ---------------------------------------------------------------- 5. five distinct actors
 
 test("maker, access provider, benchmark creator, evaluator and publisher stay five separate facts", () => {
@@ -141,94 +161,55 @@ test("maker, access provider, benchmark creator, evaluator and publisher stay fi
   assert.equal(Object.hasOwn(evaluation, "independence"), false);
 });
 
-// ---------------------------------------------------------------- 6. evaluationKey
+// ---------------------------------------------------------------- 6. no evaluationKey in M1 (owner rule 7)
+// The listed parts do not identify an effective evaluation (access provider, two runs of one day, one run under two adapter ids,
+// one instant written with two offsets, an omitted subset), so M1 derives no key: evaluationKey is in the shape and always null.
 
-test("a republication of the same evaluation yields the same key; the publisher is not part of it", () => {
+test("M1 derives no evaluationKey: it is null however complete the evaluation is, and no derivation is exported", () => {
+  assert.equal(provenance.evaluationKeyOf, undefined);
+  const registry = registryWith(ID, "codex:model-two");
+  registry.addEvidence(ID, base({ evaluation: full() }));
+  registry.addEvidence("codex:model-two", base({ evaluation: full() }));
+  for (const identity of [ID, "codex:model-two"]) assert.equal(registry.getEvidence(identity)[0].evaluation.evaluationKey, null);
+  assert.equal(Object.hasOwn(registry.getEvidence(ID)[0].evaluation, "evaluationKey"), true, "the key stays in the canonical shape");
+});
+
+test("a supplied evaluationKey is discarded, whatever its type, and never throws", () => {
+  const registry = registryWith(ID);
+  for (const [index, evaluationKey] of ["forged", "", 5, true, {}, [], null].entries()) {
+    registry.addEvidence(ID, base({ metric: `forged-${index}`, evaluation: { ...full(), evaluationKey } }));
+    assert.equal(registry.getEvidence(ID, `forged-${index}`)[0].evaluation.evaluationKey, null, JSON.stringify(evaluationKey));
+  }
+});
+
+test("a republication is two stored rows with their own publishers and null keys, scored exactly as two rows are today", () => {
+  // The same FrontierCode 1.1 result for one model, evaluated by Lab One and republished by Lab Two (fixture, not shipped data).
   const original = { ...full(), evaluator: "Lab One", publisher: "Lab One" };
   const republished = { ...full(), evaluator: "Lab One", publisher: "Lab Two", dates: { ...full().dates, published: "2026-05-01", retrieved: "2026-12-09" } };
-  const registry = registryWith(ID);
-  registry.addEvidence(ID, base({ evaluation: original, source: "lab-one-blog" }));
-  registry.addEvidence(ID, base({ evaluation: republished, source: "lab-two-digest" }));
-  const [first, second] = registry.getEvidence(ID, "frontiercode");
-  assert.equal(typeof first.evaluation.evaluationKey, "string");
-  assert.equal(first.evaluation.evaluationKey, second.evaluation.evaluationKey);
-  assert.equal(keyOf(original), keyOf(republished));
-  assert.notEqual(first.evaluation.publisher, second.evaluation.publisher);
-});
-
-test("the key changes when effort, harness, version, subset, evaluator, evaluated date, benchmark id or model identity change", () => {
-  const reference = keyOf(full());
-  assert.equal(typeof reference, "string");
-  const variants = {
-    effort: e => { e.configuration.effort = "low"; e.configuration.effortOriginal = "Low"; },
-    harness: e => { e.configuration.harness = "Other Harness"; },
-    version: e => { e.benchmark.version = "1.2"; },
-    subset: e => { e.benchmark.subset = "easy"; },
-    evaluator: e => { e.evaluator = "Lab Three"; },
-    evaluated: e => { e.dates.evaluated = "2026-03-05"; },
-    benchmarkId: e => { e.benchmark.id = "othercode"; }
+  const models = [{ adapterId: "test", modelId: "a" }, { adapterId: "test", modelId: "b" }];
+  const build = declare => {
+    const registry = createCapabilityRegistry();
+    const a = registry.registerIdentity("test", "a");
+    const b = registry.registerIdentity("test", "b");
+    const row = (source, evaluation, value) => ({ metric: "terminal-bench", value, source, scale: "hundred", benchmarkVersion: "4.1", date: "2026-03-10",
+      verified: true, provenance: "measured", ...(declare ? { evaluation } : {}) });
+    registry.addEvidence(a, row("lab-one-blog", original, 70));
+    registry.addEvidence(a, row("lab-two-digest", republished, 70));
+    registry.addEvidence(b, row("lab-one-blog", original, 50));
+    return registry;
   };
-  const seen = new Set([reference]);
-  for (const [name, change] of Object.entries(variants)) {
-    const evaluation = full();
-    change(evaluation);
-    const key = keyOf(evaluation);
-    assert.equal(typeof key, "string", name);
-    assert.ok(!seen.has(key), `${name} must change the key`);
-    seen.add(key);
-  }
-  assert.notEqual(provenance.evaluationKeyOf("codex:model-two", full()), reference, "another model identity is another evaluation");
-  for (const field of ["modelMaker", "accessProvider", "benchmarkCreator", "relationship", "status"]) {
-    const evaluation = full();
-    evaluation[field] = "changed";
-    if (field === "status") evaluation.status = "historical";
-    assert.equal(keyOf(evaluation), reference, `${field} is not part of the evaluation identity`);
-  }
-  const noise = full();
-  noise.methodology = { url: "https://example.org/x", note: "other note", margin: 9 };
-  noise.dates.published = "2027-01-01";
-  noise.dates.retrieved = "2027-01-02";
-  assert.equal(keyOf(noise), reference);
-});
-
-test("the key is null when any identifying part is unknown, and for a model plus benchmark pair alone", () => {
-  const parts = {
-    evaluator: e => { e.evaluator = null; },
-    benchmarkId: e => { e.benchmark.id = null; },
-    version: e => { e.benchmark.version = null; },
-    effort: e => { e.configuration.effort = null; e.configuration.effortOriginal = "thinking budget 32k"; },
-    harness: e => { e.configuration.harness = null; },
-    evaluated: e => { e.dates.evaluated = null; }
-  };
-  for (const [name, change] of Object.entries(parts)) {
-    const evaluation = full();
-    change(evaluation);
-    assert.equal(keyOf(evaluation), null, `${name} unknown`);
-  }
-  const unknownSubset = full();
-  unknownSubset.benchmark.subset = null;
-  assert.equal(typeof keyOf(unknownSubset), "string", "a subset is part of the key only when stated");
-  assert.notEqual(keyOf(unknownSubset), keyOf(full()));
-  assert.equal(keyOf({ benchmark: { id: "frontiercode", version: "1.1" } }), null, "model plus benchmark alone");
-  assert.equal(keyOf({ benchmark: { id: "frontiercode" } }), null);
-  assert.equal(keyOf({}), null);
-  assert.equal(provenance.evaluationKeyOf(null, full()), null, "no model identity");
-  assert.equal(provenance.evaluationKeyOf("", full()), null);
-  const registry = registryWith(ID);
-  registry.addEvidence(ID, base({ benchmarkVersion: "1.1", evaluation: { benchmark: { id: "frontiercode", version: "1.1" } } }));
-  assert.equal(registry.getEvidence(ID)[0].evaluation.evaluationKey, null);
-});
-
-test("the key is derived: a caller-supplied key is never stored, and equal evaluations of equal text normalize to one key", () => {
-  const registry = registryWith(ID);
-  registry.addEvidence(ID, base({ evaluation: { ...full(), evaluationKey: "forged" } }));
-  registry.addEvidence(ID, base({ metric: "forged-null", evaluation: { benchmark: { id: "x" }, evaluationKey: "forged" } }));
-  assert.equal(registry.getEvidence(ID, "frontiercode")[0].evaluation.evaluationKey, keyOf(full()));
-  assert.equal(registry.getEvidence(ID, "forged-null")[0].evaluation.evaluationKey, null);
-  const shouting = full();
-  shouting.evaluator = "  LAB ONE ";
-  shouting.configuration.harness = "reference harness 2";
-  assert.equal(keyOf(shouting), keyOf(full()));
+  const declared = build(true);
+  const plain = build(false);
+  const stored = declared.getEvidence("test:a", "terminal-bench");
+  assert.equal(stored.length, 2, "both rows are stored: no deduplication in M1");
+  assert.deepEqual(stored.map(row => row.evaluation.publisher), ["Lab One", "Lab Two"]);
+  assert.deepEqual(stored.map(row => row.evaluation.evaluationKey), [null, null]);
+  assert.deepEqual(stored.map(row => row.source), ["lab-one-blog", "lab-two-digest"]);
+  const withoutEvaluation = registry => registry.getEvidence("test:a").map(({ evaluation, ...rest }) => rest);
+  assert.deepEqual(withoutEvaluation(declared), withoutEvaluation(plain));
+  assert.deepEqual(computeCapabilityPercentile(declared, models, "terminalExecution"), computeCapabilityPercentile(plain, models, "terminalExecution"));
+  assert.deepEqual(computeCapabilityGapValue(declared, models, "terminalExecution"), computeCapabilityGapValue(plain, models, "terminalExecution"));
+  for (const model of models) assert.equal(countModelBenchmarks(declared, model, "terminalExecution"), countModelBenchmarks(plain, model, "terminalExecution"));
 });
 
 // ---------------------------------------------------------------- 7. a null key changes nothing downstream
@@ -287,8 +268,29 @@ test("addEvidence rejects loudly an unknown key, a non-string actor, a malformed
   for (const margin of ["2.5", NaN, Infinity, {}, true]) reject({ methodology: { margin } }, /methodology\.margin/);
   for (const evaluation of ["text", 5, true, [], [{}]]) reject(evaluation, /evaluation/);
   for (const group of ["benchmark", "configuration", "methodology", "dates"]) reject({ [group]: "x" }, new RegExp(group));
-  reject({ evaluationKey: 5 }, /evaluationKey/);
   assert.equal(registry.getEvidence(ID).length, 0, "a rejected row is never stored");
+});
+
+test("addEvidence rejects an impossible offset, a URL that is not absolute http(s), and any value that is not a plain object", () => {
+  const registry = registryWith(ID);
+  const reject = (evaluation, pattern) => assert.throws(() => registry.addEvidence(ID, base({ evaluation })), pattern);
+  for (const offset of ["+99:99", "-99:00", "+24:00", "+12:60", "+0200", "+2:00", "+02", "UTC"]) {
+    reject({ dates: { evaluated: `2026-03-04T10:00:00${offset}` } }, /dates\.evaluated/);
+  }
+  for (const url of ["https:example.com", "http:example.com", "https:/example.com", "https://", "https:///x", "https://exa mple.com", "https://example.com/a b", " https://example.com", "HTTPS", "//example.com"]) {
+    reject({ methodology: { url } }, /methodology\.url/);
+  }
+  class Declared { constructor() { this.publisher = "Lab One"; } }
+  for (const value of [new Date(), new Date(NaN), new Declared(), new Map(), new Set(), /x/, () => ({}), Object.create({ publisher: "inherited" }), [], [{}]]) {
+    reject(value, /evaluation/);
+    for (const group of ["benchmark", "configuration", "methodology", "dates"]) reject({ [group]: value }, new RegExp(group));
+  }
+  assert.equal(registry.getEvidence(ID).length, 0);
+  // Plain objects from JSON, from a null prototype and from a clone stay valid.
+  registry.addEvidence(ID, base({ metric: "json", evaluation: JSON.parse('{"publisher":"Lab One","dates":{"evaluated":"2026-03-04"}}') }));
+  registry.addEvidence(ID, base({ metric: "nullproto", evaluation: Object.assign(Object.create(null), { publisher: "Lab One" }) }));
+  registry.addEvidence(ID, base({ metric: "clone", evaluation: structuredClone(full()) }));
+  assert.equal(registry.getEvidence(ID).length, 3);
 });
 
 test("addEvidence accepts every closed effort class, every status and both date shapes", () => {
@@ -297,10 +299,10 @@ test("addEvidence accepts every closed effort class, every status and both date 
     registry.addEvidence(ID, base({ metric: effort, evaluation: { configuration: { effort } } }));
   }
   for (const status of ["current", "historical", "withdrawn"]) registry.addEvidence(ID, base({ metric: `s-${status}`, evaluation: { status } }));
-  for (const date of ["2026-03-04", "2026-03-04T10:00:00Z", "2026-03-04T10:00:00.123Z", "2026-03-04T10:00:00+02:00", "2024-02-29"]) {
+  for (const date of ["2026-03-04", "2026-03-04T10:00:00Z", "2026-03-04T10:00:00.123Z", "2026-03-04T10:00:00+02:00", "2026-03-04T10:00:00-05:30", "2026-03-04T10:00:00+14:00", "2026-03-04T10:00+00:00", "2024-02-29"]) {
     registry.addEvidence(ID, base({ metric: `d-${date}`, evaluation: { dates: { evaluated: date, published: date, retrieved: date } } }));
   }
-  assert.equal(registry.getEvidence(ID).length, 11 + 3 + 5);
+  assert.equal(registry.getEvidence(ID).length, 11 + 3 + 8);
 });
 
 // ---------------------------------------------------------------- 9. age never matters
@@ -314,7 +316,44 @@ test("an old evaluated date never rejects the row and never sets or changes a st
   assert.equal(registry.getEvidence(ID, "declared")[0].evaluation.status, "current", "age never overrides a declared status");
   assert.equal(registry.getEvidence(ID, "withdrawn")[0].evaluation.status, "withdrawn");
   assert.equal(registry.getEvidence(ID, "frontiercode")[0].evaluation.dates.evaluated, "2001-01-01");
-  assert.equal(typeof registry.getEvidence(ID, "frontiercode")[0].evaluation.evaluationKey, "string", "an old evaluation is still identified");
+});
+
+// ---------------------------------------------------------------- F5. the stored evaluation is isolated from returned records
+
+test("the stored evaluation cannot be changed through the record addEvidence returns or the records getEvidence returns", async t => {
+  const home = await scratch(t);
+  const registry = registryWith(ID);
+  const returned = registry.addEvidence(ID, base({ evaluation: full() }));
+  const [fetched] = registry.getEvidence(ID);
+  const original = structuredClone(fetched.evaluation);
+  // This module is an ES module, so every one of these runs in strict mode: a write to a frozen object throws instead of failing silently.
+  for (const [path, record] of [["returned", returned], ["fetched", fetched]]) {
+    assert.throws(() => { record.evaluation.dates.evaluated = 7; }, TypeError, `${path} dates.evaluated`);
+    assert.throws(() => { record.evaluation.evaluator = 7; }, TypeError, `${path} evaluator`);
+    assert.throws(() => { record.evaluation.benchmark.version = 7; }, TypeError, `${path} benchmark.version`);
+    assert.throws(() => { record.evaluation.configuration.effort = "nope"; }, TypeError, `${path} configuration.effort`);
+    assert.throws(() => { record.evaluation.invented = 1; }, TypeError, `${path} added key`);
+    assert.throws(() => { record.evaluation.dates.invented = 1; }, TypeError, `${path} added nested key`);
+    assert.throws(() => { delete record.evaluation.status; }, TypeError, `${path} deleted key`);
+    assert.throws(() => { record.evaluation = { dates: { evaluated: 7 } }; }, TypeError, `${path} replaced evaluation`);
+    assert.throws(() => { delete record.evaluation; }, TypeError, `${path} removed evaluation`);
+  }
+  assert.deepEqual(registry.getEvidence(ID)[0].evaluation, original, "the registry still holds the original values");
+  assert.deepEqual(registry.getEvidence(ID)[0].evaluation.dates, full().dates);
+  // Only the evaluation is isolated: the rest of the record keeps the mutability existing consumers may rely on.
+  assert.doesNotThrow(() => { fetched.verified = true; fetched.note = "x"; });
+  assert.equal(registry.getEvidence(ID)[0].verified, true);
+  // The evaluation is still an ordinary enumerable field for every serializer, and a copy of the record is a free-standing copy.
+  assert.ok(Object.keys(returned).includes("evaluation") && Object.prototype.propertyIsEnumerable.call(returned, "evaluation"));
+  assert.deepEqual(JSON.parse(JSON.stringify(returned)).evaluation, original);
+  const copy = { ...fetched, evaluation: structuredClone(fetched.evaluation) };
+  copy.evaluation.dates.evaluated = 7;
+  assert.equal(registry.getEvidence(ID)[0].evaluation.dates.evaluated, "2026-03-04");
+  // A cache write and a hydrate still work and carry the original values.
+  await writeRoutingInputCache(home, "/project/f5", { registry, generatedAt: Date.now() });
+  const stored = await readRoutingInputCache(home, "/project/f5");
+  const hydrated = hydrateRoutingRegistry(stored.registry);
+  assert.deepEqual(hydrated.getEvidence(ID)[0].evaluation, original);
 });
 
 // ---------------------------------------------------------------- 10. routing cache
@@ -325,45 +364,60 @@ const scratch = async t => {
   return dir;
 };
 
-test("the routing input cache keeps the evaluation object through write, read and hydrate, and its schema id is unchanged", async t => {
+// A cache envelope the production freshness gate accepts: a numeric generatedAt, eligibility, entitlement and capacity.
+const NOW = Date.parse("2026-12-08T12:00:00.000Z");
+const envelope = registry => ({ generatedAt: NOW - 60_000, eligibility: { codex: { ok: true } }, modelEntitlement: { codex: {} }, providerCapacity: { codex: {} }, registry });
+
+test("the routing input cache keeps the evaluation object through write, read, the route's freshness gate and hydrate, and its schema id is unchanged", async t => {
   const home = await scratch(t);
   const registry = registryWith(ID);
   registry.addEvidence(ID, base({ evaluation: full(), scale: "hundred", benchmarkVersion: "1.1" }));
   registry.addEvidence(ID, base({ metric: "plain" }));
   registry.addEvidence(ID, base({ metric: "partial", evaluation: { publisher: "Lab Two" } }));
-  await writeRoutingInputCache(home, "/project/a", { registry, generatedAt: "2026-12-08T10:00:00.000Z" });
+  await writeRoutingInputCache(home, "/project/a", envelope(registry));
   const stored = await readRoutingInputCache(home, "/project/a");
   assert.equal(stored.schema, "kairo.routing-input-cache/v2");
   assert.equal(ROUTING_INPUT_CACHE_SCHEMA, "kairo.routing-input-cache/v2");
-  const hydrated = hydrateRoutingRegistry(stored.registry);
-  assert.equal(typeof hydrated.getEvidence(ID, "frontiercode")[0].evaluation.evaluationKey, "string", "the evaluation survives the cache");
+  // The route path: the real reader accepts the document as fresh and hands back the hydrated registry.
+  const read = await readLocalBootstrapEvidence({ homeDir: home, projectRoot: "/project/a", now: NOW });
+  assert.equal(read.evidence.state, "fresh", read.stale ?? "");
+  assert.equal(read.stale, null);
+  const hydrated = read.intelligence.registry;
+  assert.equal(hydrated.getEvidence(ID, "frontiercode")[0].evaluation.publisher, "Lab One");
   assert.equal(hydrated.getEvidence(ID, "partial")[0].evaluation.publisher, "Lab Two");
   assert.deepEqual(hydrated.getEvidence(ID), registry.getEvidence(ID));
   assert.deepEqual(hydrated.getEvidence(ID, "frontiercode")[0].evaluation, registry.getEvidence(ID, "frontiercode")[0].evaluation);
   assert.equal(Object.hasOwn(hydrated.getEvidence(ID, "plain")[0], "evaluation"), false);
 });
 
-test("a cache document written before this field still hydrates to the same rows, and a stale stored key is recomputed", () => {
+test("a cache document written before this field still hydrates to the same rows, and a stored key of any build is discarded without error", async t => {
   const legacy = [{ id: ID, adapterId: "codex", modelId: "model-one", displayName: null, evidence: [
     { metric: "gpqa", value: 0.5, source: "s", benchmarkVersion: null, modelConfig: null, date: "2026-01-01", verified: false, vendorReported: false, scale: "unit" },
     { metric: "gpqa", value: 0.6, source: "s", benchmarkVersion: null, modelConfig: null, date: "2026-01-02", verified: true, vendorReported: false, scale: "unit", provenance: "measured" }
   ] }];
-  const hydrated = hydrateRoutingRegistry(structuredClone(legacy));
-  assert.deepEqual(hydrated.getEvidence(ID), legacy[0].evidence);
-  const stale = structuredClone(legacy);
-  stale[0].evidence[0].evaluation = { ...full(), evaluationKey: "an-older-key-format" };
-  const rehydrated = hydrateRoutingRegistry(stale);
-  assert.equal(rehydrated.getEvidence(ID)[0].evaluation.evaluationKey, keyOf(full()));
+  assert.deepEqual(hydrateRoutingRegistry(structuredClone(legacy)).getEvidence(ID), legacy[0].evidence);
+  // A document through the real reader, too: an older build's rows (no evaluation) are accepted as fresh.
+  const home = await scratch(t);
+  await writeRoutingInputCache(home, "/project/legacy", { ...envelope(legacy), registry: legacy });
+  const read = await readLocalBootstrapEvidence({ homeDir: home, projectRoot: "/project/legacy", now: NOW });
+  assert.equal(read.evidence.state, "fresh");
+  assert.deepEqual(read.intelligence.registry.getEvidence(ID), legacy[0].evidence);
+  for (const evaluationKey of ["an-older-key-format", "evaluation-key/v1:[]", 5, {}]) {
+    const other = structuredClone(legacy);
+    other[0].evidence[0].evaluation = { ...full(), evaluationKey };
+    const rehydrated = hydrateRoutingRegistry(other);
+    assert.equal(rehydrated.getEvidence(ID)[0].evaluation.evaluationKey, null, JSON.stringify(evaluationKey));
+    assert.equal(rehydrated.getEvidence(ID)[0].evaluation.publisher, "Lab One");
+  }
 });
 
 // ---------------------------------------------------------------- 11. ingestion: only facts the source carries
 
 const rowsOf = registry => registry.listIdentities().flatMap(identity => registry.getEvidence(identity.id).map(row => ({ identity, row })));
-const withEvaluation = rows => rows.filter(({ row }) => row.evaluation);
-// Every actor, configuration and date part that a source does not state, as one list to assert null on.
-const UNSTATED_BY_VENDOR = ["modelMaker", "accessProvider", "benchmarkCreator", "evaluator", "relationship", "status"];
+const NO_CONFIGURATION = { effortOriginal: null, effort: null, harness: null };
+const EPOCH = new Date(0).toISOString();
 
-test("official snapshot rows declare only what the snapshot states: publisher, benchmark, methodology and the published date", () => {
+test("official snapshot rows declare only what the snapshot states: publisher, benchmark and methodology, and no date", () => {
   const registry = createCapabilityRegistry();
   ingestOfficialSnapshotEvidence(registry);
   const rows = rowsOf(registry);
@@ -376,10 +430,12 @@ test("official snapshot rows declare only what the snapshot states: publisher, b
     assert.equal(evaluation.publisher, snapshot.source);
     assert.deepEqual(evaluation.benchmark, { id: snapshot.benchmark, version: snapshot.benchmarkVersion ?? null, subset: null });
     assert.deepEqual(evaluation.methodology, { url: snapshot.url, note: snapshot.caveat, margin: null });
-    assert.deepEqual(evaluation.dates, { evaluated: null, published: snapshot.published, retrieved: null });
-    assert.deepEqual(evaluation.configuration, { effortOriginal: null, effort: null, harness: null }, "the caveat is free text: no effort or harness is guessed from it");
-    for (const field of UNSTATED_BY_VENDOR) assert.equal(evaluation[field], null, field);
-    assert.equal(evaluation.evaluationKey, null);
+    // The hand-curated `published` is not an attested timestamp (the Fable page does not state 2026-09-03), so no date is declared;
+    // the legacy row `date` keeps its exact value.
+    assert.deepEqual(evaluation.dates, { evaluated: null, published: null, retrieved: null });
+    assert.equal(row.date, snapshot.published);
+    assert.deepEqual(evaluation.configuration, NO_CONFIGURATION, "the caveat is free text: no effort or harness is guessed from it");
+    for (const field of ["modelMaker", "accessProvider", "benchmarkCreator", "evaluator", "relationship", "status", "evaluationKey"]) assert.equal(evaluation[field], null, field);
     // Existing fields keep their values and meaning.
     assert.equal(row.verified, false);
     assert.equal(row.vendorReported, true);
@@ -401,47 +457,100 @@ test("independent snapshot rows declare the harness, effort, margin and retrieve
     assert.deepEqual(evaluation.configuration, { effortOriginal: score.effort, effort: score.effort, harness: score.agent });
     assert.deepEqual(evaluation.methodology, { url: snapshot.url, note: snapshot.caveat, margin: score.margin });
     // The file never documents what a score row `date` is (a submission, a run or a listing date): it stays in the row's own
-    // `date` field and no evaluated date is claimed.
+    // `date` field and no evaluated date is claimed. `retrieved` is Kairo's own record of when the leaderboard was read.
     assert.deepEqual(evaluation.dates, { evaluated: null, published: null, retrieved: snapshot.retrieved });
-    for (const field of ["modelMaker", "accessProvider", "benchmarkCreator", "evaluator", "relationship", "status"]) assert.equal(evaluation[field], null, field);
-    assert.equal(evaluation.evaluationKey, null);
+    for (const field of ["modelMaker", "accessProvider", "benchmarkCreator", "evaluator", "relationship", "status", "evaluationKey"]) assert.equal(evaluation[field], null, field);
     assert.equal(row.date, score.date, "the existing date field keeps its meaning");
     assert.equal(row.verified, true);
     assert.equal(row.modelConfig, `${score.agent}, effort ${score.effort}. ${snapshot.caveat}`);
   }
 });
 
+// Artificial Analysis publishes one row per effort variant; its own name or slug states the variant of the row it measured.
 const AA = [
-  { slug: "gpt-6-astra", name: "GPT-6 Astra", creator: null, creatorName: "OpenAI", intelligenceIndex: 52.8, gpqa: 0.9, priceInputPerMTok: 10, endToEndSeconds: 30 },
-  { slug: "gpt-6-astra-low", name: "GPT-6 Astra (Low)", creatorName: "OpenAI", endToEndSeconds: 8 },
-  { slug: "claude-opus-5-5", name: "Claude Opus 5.5 (Max)", creatorName: null, intelligenceIndex: 60 }
+  { slug: "gpt-6-astra", name: "GPT-6 Astra", creatorName: "OpenAI", intelligenceIndex: 52.8, gpqa: 0.9, priceInputPerMTok: 10, endToEndSeconds: 30 },
+  { slug: "gpt-6-astra-low", name: "GPT-6 Astra (Low)", creatorName: "Sibling Creator", endToEndSeconds: 8 },
+  { slug: "gpt-6-astra-medium", name: "GPT-6 Astra (Medium)", creatorName: null, endToEndSeconds: 15 },
+  { slug: "claude-opus-5-5", name: "Claude Opus 5.5 (Max, Default Fallback)", creatorName: "Anthropic", intelligenceIndex: 60, endToEndSeconds: 700 },
+  { slug: "claude-sonnet-5-5-medium", name: "Claude Sonnet 5.5", creatorName: "Anthropic", intelligenceIndex: 55 },
+  { slug: "reasoner-x", name: "Reasoner X (Non-reasoning, High)", intelligenceIndex: 40 }
 ];
-
-test("Artificial Analysis rows declare the creator AA published and the fetch time, and no effort, harness, evaluator or evaluated date", () => {
+const AA_CATALOGS = [{ adapterId: "codex", models: [{ id: "gpt-6-astra" }] }, { adapterId: "claude", models: [{ id: "claude-opus-5-5" }, { id: "claude-sonnet-5-5-medium" }] },
+  { adapterId: "other", models: [{ id: "reasoner-x" }] }];
+const FETCHED = { fetchedAt: "2026-12-01T00:00:00.000Z" };
+const aaRows = (options, catalogs = AA_CATALOGS, models = AA) => {
   const registry = createCapabilityRegistry();
-  ingestArtificialAnalysisEvidence(registry, [{ adapterId: "codex", models: [{ id: "gpt-6-astra" }] }, { adapterId: "claude", models: [{ id: "claude-opus-5-5" }] }], AA, { fetchedAt: "2026-12-01T00:00:00.000Z" });
-  const rows = rowsOf(registry);
-  assert.ok(rows.length >= 5);
-  for (const { identity, row } of rows) {
+  ingestArtificialAnalysisEvidence(registry, catalogs, models, options);
+  return rowsOf(registry);
+};
+
+test("Artificial Analysis rows declare the creator and the effort label their own row publishes, the fetch time, and nothing else", () => {
+  const rows = aaRows(FETCHED);
+  assert.ok(rows.length >= 9);
+  for (const { row } of rows) {
     assert.equal(row.source, "artificial-analysis-free");
     const { evaluation } = row;
     assert.equal(evaluation.publisher, "artificial-analysis-free");
-    assert.equal(evaluation.modelMaker, identity.modelId === "gpt-6-astra" ? "OpenAI" : null, "only the creator name AA published");
     assert.deepEqual(evaluation.dates, { evaluated: null, published: null, retrieved: "2026-12-01T00:00:00.000Z" });
-    assert.deepEqual(evaluation.configuration, { effortOriginal: null, effort: null, harness: null });
     assert.deepEqual(evaluation.benchmark, { id: null, version: null, subset: null });
-    for (const field of ["accessProvider", "benchmarkCreator", "evaluator", "relationship", "status"]) assert.equal(evaluation[field], null, field);
-    assert.equal(evaluation.evaluationKey, null);
+    for (const field of ["accessProvider", "benchmarkCreator", "evaluator", "relationship", "status", "evaluationKey"]) assert.equal(evaluation[field], null, field);
+    assert.equal(evaluation.configuration.harness, null);
   }
-  assert.ok(rows.some(({ row }) => row.modelConfig === "effort-variant:low"), "the effort-variant sibling row exists and keeps its tag");
+  const of = (modelId, metric, modelConfig = null) => rows.filter(({ identity, row }) => identity.modelId === modelId && row.metric === metric && row.modelConfig === modelConfig).map(({ row }) => row.evaluation);
+  // A bare slug and a name with no stated label: both stay null.
+  assert.deepEqual(of("gpt-6-astra", "intelligenceIndex")[0].configuration, NO_CONFIGURATION);
+  assert.equal(of("gpt-6-astra", "intelligenceIndex")[0].modelMaker, "OpenAI");
+  // The effort-variant sibling row: the label as AA published it in the name, its class, and the maker of that row itself.
+  const low = of("gpt-6-astra", "endToEndSeconds", "effort-variant:low");
+  assert.equal(low.length, 1);
+  assert.deepEqual(low[0].configuration, { effortOriginal: "Low", effort: "low", harness: null });
+  assert.equal(low[0].modelMaker, "Sibling Creator", "the maker comes from the measurement row, not from the matched base row");
+  const medium = of("gpt-6-astra", "endToEndSeconds", "effort-variant:medium");
+  assert.deepEqual(medium[0].configuration, { effortOriginal: "Medium", effort: "medium", harness: null });
+  assert.equal(medium[0].modelMaker, null, "a sibling that publishes no creator keeps null and never borrows the base row's");
+  // The base row states its own variant in its name or in its slug.
+  assert.deepEqual(of("claude-opus-5-5", "intelligenceIndex")[0].configuration, { effortOriginal: "Max", effort: "max", harness: null });
+  assert.deepEqual(of("claude-sonnet-5-5-medium", "intelligenceIndex")[0].configuration, { effortOriginal: "medium", effort: "medium", harness: null });
+  assert.equal(of("claude-opus-5-5", "intelligenceIndex")[0].modelMaker, "Anthropic");
+  const compound = aaRows(FETCHED, [{ adapterId: "other", models: [{ id: "reasoner-x" }] }]);
+  assert.deepEqual(compound[0].row.evaluation.configuration, { effortOriginal: "Non-reasoning, High", effort: "non-reasoning+high", harness: null });
+  // The legacy fields keep their values.
+  assert.equal(rows.find(({ row }) => row.modelConfig === "effort-variant:low").row.value, 8);
 });
 
-test("Artificial Analysis rows with an unusable fetch time carry null, never a thrown error", () => {
-  const registry = createCapabilityRegistry();
-  ingestArtificialAnalysisEvidence(registry, [{ adapterId: "codex", models: [{ id: "gpt-6-astra" }] }], AA, { fetchedAt: "not a date" });
-  const rows = rowsOf(registry);
-  assert.ok(rows.length > 0);
-  for (const { row } of rows) assert.equal(row.evaluation.dates.retrieved, null);
+test("Artificial Analysis dates.retrieved is set only from a fetch time the caller really supplied; the legacy row date keeps its value", () => {
+  const dateOf = rows => [...new Set(rows.map(({ row }) => row.date))];
+  // Supplied: both fields carry it.
+  const supplied = aaRows({ fetchedAt: "2026-12-01T00:00:00.000Z" });
+  assert.deepEqual(supplied.map(({ row }) => row.evaluation.dates.retrieved), supplied.map(() => "2026-12-01T00:00:00.000Z"));
+  assert.deepEqual(dateOf(supplied), ["2026-12-01T00:00:00.000Z"]);
+  // No fetch time supplied: the default `now` is applied to the legacy date and is not an attested read.
+  for (const options of [undefined, {}, { fetchedAt: undefined }]) {
+    const before = Date.now();
+    const rows = aaRows(options);
+    assert.ok(rows.length > 0);
+    for (const { row } of rows) {
+      assert.equal(row.evaluation.dates.retrieved, null, "the default now is not an attested read");
+      assert.ok(Date.parse(row.date) >= before - 5 && Date.parse(row.date) <= Date.now() + 5, "the legacy date still takes the default");
+    }
+  }
+  // The epoch placeholder of default-evidence.js (an undated cache) is unknown, and the legacy date keeps the placeholder as before.
+  for (const fetchedAt of [EPOCH, "1970-01-01", "1970-01-01T00:00:00+00:00"]) {
+    const rows = aaRows({ fetchedAt });
+    for (const { row } of rows) { assert.equal(row.evaluation.dates.retrieved, null, fetchedAt); assert.equal(row.date, fetchedAt); }
+  }
+  for (const fetchedAt of ["not a date", "", null, 5]) {
+    for (const { row } of aaRows({ fetchedAt })) { assert.equal(row.evaluation.dates.retrieved, null, String(fetchedAt)); assert.equal(row.date, fetchedAt); }
+  }
+  // The real caller: an undated AA cache reaches the ingester with the epoch placeholder and leaves retrieved null.
+  const catalogs = [{ adapterId: "codex", models: [{ id: "gpt-6-astra" }] }];
+  const undated = buildDefaultEvidenceRegistry({ catalogs, aaModels: AA, aaFetchedAt: null });
+  const undatedRows = rowsOf(undated).filter(({ row }) => row.source === "artificial-analysis-free");
+  assert.ok(undatedRows.length > 0);
+  for (const { row } of undatedRows) { assert.equal(row.date, EPOCH); assert.equal(row.evaluation.dates.retrieved, null); }
+  const dated = rowsOf(buildDefaultEvidenceRegistry({ catalogs, aaModels: AA, aaFetchedAt: "2026-12-01T00:00:00.000Z" })).filter(({ row }) => row.source === "artificial-analysis-free");
+  assert.ok(dated.length > 0);
+  for (const { row } of dated) assert.equal(row.evaluation.dates.retrieved, "2026-12-01T00:00:00.000Z");
 });
 
 const OPENROUTER = [
@@ -449,34 +558,76 @@ const OPENROUTER = [
   { source: "design-arena", model_permaslug: "openai/gpt-6.1-sol-20260929", arena: "models", category: "codecategories", elo: 1234, win_rate: 56.8 },
   { source: "artificial-analysis", model_permaslug: "openai/gpt-6.1-sol-20260929", display_name: "GPT 6.1 Sol", coding_index: 68, agentic_index: 74 }
 ];
-
-test("OpenRouter rows declare the relay as publisher, the origin as evaluator and nothing else the row does not state", () => {
+const OR_CATALOGS = [{ adapterId: "codex", models: [{ id: "gpt-6.1-sol" }] }];
+const openRouterRows = options => {
   const registry = createCapabilityRegistry();
-  ingestOpenRouterBenchmarksEvidence(registry, [{ adapterId: "codex", models: [{ id: "gpt-6.1-sol" }] }], OPENROUTER, { fetchedAt: "2026-12-02T00:00:00.000Z" });
-  const rows = rowsOf(registry);
+  ingestOpenRouterBenchmarksEvidence(registry, OR_CATALOGS, OPENROUTER, options);
+  return rowsOf(registry);
+};
+
+test("OpenRouter rows name the relay as publisher and an evaluator only for the rows OpenRouter itself runs", () => {
+  const rows = openRouterRows({ fetchedAt: "2026-12-02T00:00:00.000Z" });
   assert.deepEqual(rows.map(({ row }) => row.source).sort(), ["openrouter-benchmarks:artificial-analysis", "openrouter-benchmarks:artificial-analysis", "openrouter-benchmarks:design-arena", "openrouter-benchmarks:openrouter"]);
   for (const { row } of rows) {
     const origin = row.source.split(":")[1];
     const { evaluation } = row;
     assert.equal(evaluation.publisher, "openrouter-benchmarks");
-    assert.equal(evaluation.evaluator, origin, "the origin named by the row's own source field");
-    assert.deepEqual(evaluation.configuration, { effortOriginal: null, effort: null, harness: null });
+    // `source` is an aggregation origin, not a statement of who ran the evaluation: only OpenRouter's own rows ("run by OpenRouter") name one.
+    assert.equal(evaluation.evaluator, origin === "openrouter" ? "openrouter" : null, row.source);
+    assert.deepEqual(evaluation.configuration, NO_CONFIGURATION);
     // last_run_timestamp is not documented as the evaluated date of the value: it stays in the row's `date`.
     assert.deepEqual(evaluation.dates, { evaluated: null, published: null, retrieved: "2026-12-02T00:00:00.000Z" });
-    for (const field of ["modelMaker", "accessProvider", "benchmarkCreator", "relationship", "status"]) assert.equal(evaluation[field], null, field);
+    for (const field of ["modelMaker", "accessProvider", "benchmarkCreator", "relationship", "status", "evaluationKey"]) assert.equal(evaluation[field], null, field);
     assert.deepEqual(evaluation.benchmark, { id: origin === "openrouter" ? "gpqa_diamond" : null, version: null, subset: null });
-    assert.equal(evaluation.evaluationKey, null);
   }
   assert.equal(rows.find(({ row }) => row.source === "openrouter-benchmarks:openrouter").row.date, "2026-10-01T00:00:00Z");
 });
 
-test("every shipped ingestion path yields rows whose evaluationKey is null: no shipped row identifies an effective evaluation yet", () => {
+test("OpenRouter dates.retrieved is set only from a fetch time the caller supplied; an absent, epoch or malformed one leaves it null", () => {
+  for (const options of [undefined, {}, { fetchedAt: null }, { fetchedAt: EPOCH }, { fetchedAt: "1970-01-01" }, { fetchedAt: "garbage" }]) {
+    const rows = openRouterRows(options);
+    assert.equal(rows.length, 4);
+    for (const { row } of rows) assert.equal(row.evaluation.dates.retrieved, null, JSON.stringify(options));
+  }
+  for (const { row } of openRouterRows({ fetchedAt: EPOCH })) {
+    assert.equal(row.date, row.source.endsWith(":openrouter") ? "2026-10-01T00:00:00Z" : EPOCH, "the legacy date keeps its value");
+  }
+});
+
+test("every wired ingestion path attaches an evaluation object to every row it produces, and none of them has a key", () => {
+  const registries = {
+    official: createCapabilityRegistry(), independent: createCapabilityRegistry(), artificialAnalysis: createCapabilityRegistry(), openRouter: createCapabilityRegistry()
+  };
+  ingestOfficialSnapshotEvidence(registries.official);
+  ingestIndependentBenchmarkEvidence(registries.independent);
+  ingestArtificialAnalysisEvidence(registries.artificialAnalysis, AA_CATALOGS, AA, { fetchedAt: "2026-12-01T00:00:00.000Z" });
+  ingestOpenRouterBenchmarksEvidence(registries.openRouter, OR_CATALOGS, OPENROUTER, { fetchedAt: "2026-12-02T00:00:00.000Z" });
+  for (const [path, registry] of Object.entries(registries)) {
+    const rows = rowsOf(registry);
+    assert.ok(rows.length > 0, `${path} produced rows`);
+    const bare = rows.filter(({ row }) => !row.evaluation || typeof row.evaluation !== "object");
+    assert.deepEqual(bare.map(({ identity, row }) => `${identity.id}/${row.metric}`), [], `${path}: every row carries an evaluation object`);
+    assert.deepEqual(rows.filter(({ row }) => row.evaluation.evaluationKey !== null).length, 0, `${path}: M1 derives no key`);
+  }
+});
+
+test("ingestion stays lenient: a malformed optional source value becomes null and never drops a score or throws", () => {
+  const official = { source: "test-vendor", url: "https://", published: "2026-13-45", benchmark: "terminal-bench", benchmarkVersion: "4.0", caveat: "vendor table",
+    scores: [{ adapterId: "claude", modelId: "claude-sonnet-5-5", value: 50 }] };
   const registry = createCapabilityRegistry();
-  ingestOfficialSnapshotEvidence(registry);
-  ingestIndependentBenchmarkEvidence(registry);
-  ingestArtificialAnalysisEvidence(registry, [{ adapterId: "codex", models: [{ id: "gpt-6-astra" }] }], AA, { fetchedAt: "2026-12-01T00:00:00.000Z" });
-  ingestOpenRouterBenchmarksEvidence(registry, [{ adapterId: "codex", models: [{ id: "gpt-6.1-sol" }] }], OPENROUTER, { fetchedAt: "2026-12-02T00:00:00.000Z" });
-  const declared = withEvaluation(rowsOf(registry));
-  assert.ok(declared.length > 0);
-  assert.equal(declared.filter(({ row }) => row.evaluation.evaluationKey !== null).length, 0);
+  assert.doesNotThrow(() => ingestOfficialSnapshotEvidence(registry, [official]));
+  const [official1] = registry.getEvidence("claude:claude-sonnet-5-5", "terminal-bench");
+  assert.equal(official1.value, 50);
+  assert.equal(official1.date, "2026-13-45", "the legacy date keeps its value");
+  assert.deepEqual(official1.evaluation.methodology, { url: null, note: "vendor table", margin: null });
+  const independent = { source: "test-board", url: "https://example.com/board", retrieved: "2026-02-31", benchmark: "terminal-bench", benchmarkVersion: "4.1", caveat: "board",
+    scores: [{ adapterId: "claude", modelId: "claude-sonnet-5-5", value: 61, margin: "wide", agent: "Agent", effort: "thinking budget 32k", date: "2026-10-01" }] };
+  const lenient = createCapabilityRegistry();
+  assert.doesNotThrow(() => ingestIndependentBenchmarkEvidence(lenient, [independent]));
+  const [row] = lenient.getEvidence("claude:claude-sonnet-5-5", "terminal-bench");
+  assert.equal(row.value, 61);
+  assert.equal(row.date, "2026-10-01");
+  assert.deepEqual(row.evaluation.configuration, { effortOriginal: "thinking budget 32k", effort: null, harness: "Agent" });
+  assert.equal(row.evaluation.methodology.margin, null);
+  assert.equal(row.evaluation.dates.retrieved, null, "a retrieved date that is not a real day is unknown");
 });

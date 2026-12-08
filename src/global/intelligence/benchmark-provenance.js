@@ -6,8 +6,7 @@
 // A value of unknown is never turned into 0: a zero is data (a worst-case rank), unknown is the absence of data.
 //
 // The same module also holds the optional `evaluation` object of an evidence row (who made the model, who evaluated it, how and
-// when) and the one pure function that derives its evaluationKey. Both are storage only: nothing reads them to score, group,
-// admit, qualify, route or deduplicate.
+// when). It is storage only: nothing reads it to score, group, admit, qualify, route or deduplicate.
 
 import { classifyEffortVariant, VARIANT_CLASS_ORDER } from "./benchmark-effort-variant.js";
 
@@ -62,7 +61,10 @@ export function evidenceProvenance(entry) {
 //   relationship   a declared link between evaluator and maker; a fact, never an independence verdict (an admission decision)
 //   dates          { evaluated, published, retrieved }  age of the evaluation, publication date, freshness of the source read
 //   status         current | historical | withdrawn, only when the source itself declares it; never derived from age
-//   evaluationKey  derived by evaluationKeyOf, never accepted from a caller
+//   evaluationKey  always null in M1: the listed parts do not identify an effective evaluation (an access provider, two runs of one
+//                  day, one run under two adapter ids, one instant under two offsets and an omitted subset all collide or split a
+//                  republication), so no key is derived and a supplied value is discarded. A stable run identity is a precondition
+//                  for deriving one (M2).
 // ---------------------------------------------------------------------------------------------------------------------
 
 export const EVALUATION_STATUSES = Object.freeze(["current", "historical", "withdrawn"]);
@@ -77,23 +79,32 @@ const TEXT_GROUPS = Object.freeze({
 });
 const TOP_LEVEL_KEYS = new Set([...ACTORS, ...Object.keys(TEXT_GROUPS), "relationship", "status", "evaluationKey"]);
 
-const DATE_SHAPE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/;
-/** Whether a value is an ISO calendar date (YYYY-MM-DD) or an ISO date-time with a zone (YYYY-MM-DDTHH:MM[:SS[.fff]]Z|+HH:MM), and a real one. */
+const DATE_SHAPE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-](\d{2}):(\d{2})))?$/;
+/**
+ * Whether a value is an ISO calendar date (YYYY-MM-DD) or an ISO date-time with a zone (YYYY-MM-DDTHH:MM[:SS[.fff]]Z|+HH:MM), and a
+ * real one: a real day of the month, an hour below 24, minutes and seconds below 60 and a zone offset of at most 23:59.
+ */
 export function isEvaluationDate(value) {
   const match = typeof value === "string" ? DATE_SHAPE.exec(value) : null;
   if (!match) return false;
   const [year, month, day, hour = "0", minute = "0", second = "0"] = match.slice(1, 7).map(part => (part === undefined ? undefined : Number(part)));
   if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false;
+  if (match[8] !== undefined && (Number(match[8]) > 23 || Number(match[9]) > 59)) return false;
   return day >= 1 && day <= new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
-/** Whether a value is an absolute http(s) URL. */
+/** Whether a value is an absolute http(s) URL: the `scheme://` form, a host, no whitespace, and one the URL parser accepts. */
 export function isEvaluationUrl(value) {
-  if (typeof value !== "string") return false;
-  try { return ["http:", "https:"].includes(new URL(value).protocol); } catch { return false; }
+  if (typeof value !== "string" || !/^https?:\/\/[^\s/?#]/i.test(value) || /\s/.test(value)) return false;
+  try { const url = new URL(value); return ["http:", "https:"].includes(url.protocol) && url.hostname !== ""; } catch { return false; }
 }
 
-const isPlainObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+// A plain object only: not a Date, an array, a Map or an instance of a class.
+const isPlainObject = value => {
+  if (value === null || typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
 const isText = value => typeof value === "string" && value.trim() !== "";
 
 /** `value` when it is a non-blank string, else null: for an ingestion path, which never throws for a quirk of its source. */
@@ -127,9 +138,6 @@ function checkField(path, value, check, expected) {
 function canonicalEvaluation(evaluation) {
   if (!isPlainObject(evaluation)) throw new Error(`evaluation must be an object or omitted, got ${JSON.stringify(evaluation)}`);
   for (const key of Object.keys(evaluation)) if (!TOP_LEVEL_KEYS.has(key)) throw new Error(`evaluation has an unknown key "${key}"`);
-  if (evaluation.evaluationKey !== undefined && evaluation.evaluationKey !== null && typeof evaluation.evaluationKey !== "string") {
-    throw new Error(`evaluation.evaluationKey must be a string or null, got ${JSON.stringify(evaluation.evaluationKey)}`);
-  }
   const out = {};
   for (const actor of ACTORS) out[actor] = checkField(actor, evaluation[actor], isText, "a non-blank string");
   for (const [group, fields] of Object.entries(TEXT_GROUPS)) {
@@ -155,37 +163,17 @@ function canonicalEvaluation(evaluation) {
   return out;
 }
 
-const keyText = value => value.trim().toLowerCase();
-
-function deriveEvaluationKey(modelIdentity, canonical) {
-  const parts = [canonical.evaluator, canonical.benchmark.id, canonical.benchmark.version, canonical.configuration.effort,
-    canonical.configuration.harness, canonical.dates.evaluated];
-  // The subset is part of the identity only when stated; every other part must be known, as must the model identity.
-  if (!isText(modelIdentity) || parts.some(part => !isText(part))) return null;
-  const subset = canonical.benchmark.subset;
-  return `evaluation-key/v1:${JSON.stringify([modelIdentity, ...parts, subset].map(part => (part == null ? null : keyText(part))))}`;
+function deepFreeze(value) {
+  for (const child of Object.values(value)) if (child !== null && typeof child === "object") deepFreeze(child);
+  return Object.freeze(value);
 }
 
 /**
- * The key of the effective evaluation: the evaluator, the benchmark id, version and (when stated) subset, the model identity,
- * the effort class, the harness and the evaluated date. The publisher is not part of it, so a republication of one evaluation
- * has the same key. It is null when any identifying part is unknown: a model plus a benchmark alone never identifies one.
- * Pure: it reads nothing but its arguments. Text parts compare trimmed and case-insensitively.
- * @param {string|null} modelIdentity - the registry identity id of the evaluated model
- * @param {object|null} evaluation - a declared evaluation (validated here)
- * @returns {string|null}
- */
-export function evaluationKeyOf(modelIdentity, evaluation) {
-  return deriveEvaluationKey(modelIdentity, canonicalEvaluation(evaluation ?? {}));
-}
-
-/**
- * The evaluation of one evidence row as stored: a validated deep copy in one canonical shape (every unknown part null), with its
- * derived evaluationKey. A caller-supplied evaluationKey is type-checked and discarded. Throws on an invalid value.
- * @param {string} modelIdentity - the registry identity id the row belongs to
+ * The evaluation of one evidence row as stored: a validated deep copy in one canonical shape (every unknown part null), frozen all
+ * the way down so no record handed out by a registry can change it. `evaluationKey` is always null (see the header): a supplied
+ * value is discarded and never throws. Throws on any other invalid value.
  * @param {object} evaluation
  */
-export function normalizeEvaluation(modelIdentity, evaluation) {
-  const canonical = canonicalEvaluation(evaluation);
-  return { ...canonical, evaluationKey: deriveEvaluationKey(modelIdentity, canonical) };
+export function normalizeEvaluation(evaluation) {
+  return deepFreeze({ ...canonicalEvaluation(evaluation), evaluationKey: null });
 }

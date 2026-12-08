@@ -27,38 +27,55 @@ function compose(regime, effort) {
   return regime === "reasoning" ? "reasoning" : null;
 }
 
-/** The class named by a slug suffix ("claude-sonnet-5-5-medium") or a plain label ("high"); null for a bare slug. */
-function fromSlug(text) {
+/**
+ * The class named by a slug suffix ("claude-sonnet-5-5-medium") or a plain label ("high"), with the label as the text wrote it
+ * ("medium"); null for a bare slug.
+ */
+function slugMatch(text) {
   if (typeof text !== "string" || !text) return null;
-  const value = text.trim().toLowerCase();
+  const trimmed = text.trim();
+  const value = trimmed.toLowerCase();
+  // The label is cut from the text as written; a lowercase form of another length (rare Unicode) falls back to the lowercase text.
+  const labelOf = match => {
+    const start = match.index + (value[match.index] === "-" ? 1 : 0);
+    return value.length === trimmed.length ? trimmed.slice(start) : value.slice(start);
+  };
   const nonReasoningEffort = SLUG_NON_REASONING_EFFORT.exec(value);
-  if (nonReasoningEffort) return compose("non-reasoning", nonReasoningEffort[1]);
-  if (/(?:^|-)non-reasoning$/.test(value)) return "non-reasoning";
+  if (nonReasoningEffort) return { variantClass: compose("non-reasoning", nonReasoningEffort[1]), label: labelOf(nonReasoningEffort) };
+  const nonReasoning = /(?:^|-)non-reasoning$/.exec(value);
+  if (nonReasoning) return { variantClass: "non-reasoning", label: labelOf(nonReasoning) };
   const effort = SLUG_EFFORT.exec(value);
-  if (effort) return effort[1];
-  if (/(?:^|-)(?:reasoning|thinking)$/.test(value)) return "reasoning";
-  if (/(?:^|-)adaptive$/.test(value)) return "adaptive";
+  if (effort) return { variantClass: effort[1], label: labelOf(effort) };
+  const reasoning = /(?:^|-)(?:reasoning|thinking)$/.exec(value);
+  if (reasoning) return { variantClass: "reasoning", label: labelOf(reasoning) };
+  const adaptive = /(?:^|-)adaptive$/.exec(value);
+  if (adaptive) return { variantClass: "adaptive", label: labelOf(adaptive) };
   return null;
 }
+const fromSlug = text => slugMatch(text)?.variantClass ?? null;
 
 /**
- * The class named by the last parenthetical of an AA display name. Only whole comma-separated segments count, so
- * "(Max, Default Fallback)" is max while "(Based on GLM-5.2)" or "(Dec '24)" carry no effort information.
+ * The class named by the last parenthetical of an AA display name, with the label as the name wrote it: the comma-separated
+ * segments that state the regime or the effort, in their own text ("Non-reasoning, High"). Only whole segments count, so
+ * "(Max, Default Fallback)" is max (label "Max") while "(Based on GLM-5.2)" or "(Dec '24)" carry no effort information.
  */
-function fromName(name) {
+function nameMatch(name) {
   if (typeof name !== "string") return null;
   const group = /\(([^)]*)\)\s*$/.exec(name);
   if (!group) return null;
   let regime = null;
   let effort = null;
+  const stated = [];
   for (const raw of group[1].split(",")) {
     const segment = raw.trim().toLowerCase();
-    if (segment === "non-reasoning") regime = "non-reasoning";
-    else if (segment === "reasoning" || segment === "thinking") regime ??= "reasoning";
-    else if (EFFORT_SEGMENT.has(segment)) effort = segment;
+    if (segment === "non-reasoning") { regime = "non-reasoning"; stated.push(raw.trim()); }
+    else if (segment === "reasoning" || segment === "thinking") { regime ??= "reasoning"; stated.push(raw.trim()); }
+    else if (EFFORT_SEGMENT.has(segment)) { effort = segment; stated.push(raw.trim()); }
   }
-  return compose(regime, effort);
+  const variantClass = compose(regime, effort);
+  return variantClass == null ? null : { variantClass, label: stated.join(", ") };
 }
+const fromName = name => nameMatch(name)?.variantClass ?? null;
 
 const TAG_PREFIX = "effort-variant:";
 /** The `modelConfig` tag an ingestion source writes on an evidence row measured on one effort-variant class. */
@@ -96,4 +113,20 @@ export function chooseComparisonVariant(classes) {
   if (!counts.size) return null;
   const rank = value => { const index = VARIANT_CLASS_ORDER.indexOf(value); return index === -1 ? VARIANT_CLASS_ORDER.length : index; };
   return [...counts].sort((a, b) => b[1] - a[1] || rank(a[0]) - rank(b[0]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))[0][0];
+}
+
+/**
+ * The effort-variant class of one benchmark row together with the label the source published for it, by the same lookup order as
+ * classifyEffortVariant (a plain variant label or slug, then the display name, then the slug): `{ variantClass, label }`, or null
+ * when the row states no effort. `label` is the text as the source wrote it ("Low", "Non-reasoning, High", "medium"), or null when
+ * the class came from a Kairo `effort-variant:` tag, which is not a published label.
+ * @param {{variant?: string|null, name?: string|null, slug?: string|null}} row
+ * @returns {{variantClass: string, label: string|null}|null}
+ */
+export function describeEffortVariant({ variant = null, name = null, slug = null } = {}) {
+  if (typeof variant === "string" && variant.startsWith(TAG_PREFIX)) {
+    const variantClass = variant.slice(TAG_PREFIX.length);
+    return variantClass ? { variantClass, label: null } : null;
+  }
+  return slugMatch(variant) ?? nameMatch(name) ?? slugMatch(slug);
 }
