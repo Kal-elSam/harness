@@ -2733,6 +2733,36 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
   if (sameProvider) seatSameProviderReviewers();
   return { results, modelUsage, providerTechnicalUsage, standardDiagnosis, composition, substitutions: substitutionAlternatives() };
 
+  /** Sets aside every review seat the in-loop step b gave (usage released, seat empty for independence); returns what is needed to restore it. */
+  function setAsideSameProviderSeats() {
+    const aside = [];
+    for (const role of order.filter(isIndependentReview)) {
+      const held = results[role];
+      if (!held?.entry || held.independenceLevel !== "alternative") continue;
+      aside.push({ role, saved: { ...held } });
+      const model = held.entry.model;
+      const provider = model.adapterId;
+      providerRoleUsage.set(provider, (providerRoleUsage.get(provider) ?? 0) - roleWorkVolume(role, volumes));
+      modelUsage.set(capKey(model), (modelUsage.get(capKey(model)) ?? 0) - 1);
+      providerTechnicalUsage.set(provider, (providerTechnicalUsage.get(provider) ?? 0) - 1);
+      const { independenceLevel, independenceReason, selection, ...rest } = held;
+      results[role] = { ...rest, entry: null, evidenceGap: null, reasonKind: "reviewer_independence" };
+    }
+    return aside;
+  }
+
+  /** A seat set aside gets its original record back when its model is still free and is not a Builder's own; any other goes through step b again. */
+  function restoreSameProviderSeats(aside) {
+    const builderKeys = new Set(order.filter(isBuilder).map(role => results[role]?.entry && capKey(results[role].entry.model)).filter(Boolean));
+    for (const { role, saved } of aside) {
+      const model = saved.entry.model;
+      const key = capKey(model);
+      if (results[role].entry || builderKeys.has(key) || (modelUsage.get(key) ?? 0) >= HARD_MODEL_ROLE_CAP) continue;
+      results[role] = saved;
+      recordSeat(role, model, roleWorkVolume(role, volumes));
+    }
+  }
+
   /**
    * Step b of the independence ladder (owner decision 2026-12-07), applied last: after the cross-provider assignment, the Builder/Reviewer
    * feasibility clause and the repair passes had every chance to seat a review role on another provider. A review seat that is still empty
@@ -3061,6 +3091,10 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
       delete results[role].capLimit;
       delete standardDiagnosis[role];
     }
+    // The gap passes see the team as the cross-provider rules leave it: a step b review seat sits on the Builder's provider, so it would block a
+    // repair that moves a Builder onto the model it holds. Such a seat is set aside for these passes (the cap repair before them and the
+    // composition search after them still see it, so its slot is never given away) and seated again straight after.
+    const setAside = sameProvider ? setAsideSameProviderSeats() : [];
     for (let pass = 0; pass < 2; pass++) {
       let repaired = false;
       for (const gapRole of order) {
@@ -3079,6 +3113,7 @@ function assignCoordinatedTeamOnce(rolePools, makeSorter, mode, providerCapacity
       }
       if (!repaired) break;
     }
+    if (setAside.length) { restoreSameProviderSeats(setAside); seatSameProviderReviewers(); }
     return repairComposition();
 
     /**

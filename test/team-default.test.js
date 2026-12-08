@@ -367,8 +367,12 @@ test('with one qualified provider the Reviewer is never recommended on the Build
   const builder = seat(result.recommended, 'Builder');
   assert.equal(builder.provider, 'claude');
   const reviewer = allSeats(result).find((entry) => entry.role === 'Reviewer');
-  if (reviewer) assert.notEqual(reviewer.provider, builder.provider, 'any Reviewer seat is independent of the Builder');
-  assert.equal(result.recommended.some((entry) => entry.role === 'Reviewer' && entry.provider === 'claude'), false);
+  // Owner decision 2026-12-07 (independence ladder): with one qualified provider a different model of the Builder's provider reviews,
+  // labelled alternative independence; the Reviewer is never the Builder's own model.
+  assert.ok(reviewer, 'a different model of the Builder provider is seated as Reviewer');
+  assert.equal(reviewer.provider, builder.provider);
+  assert.notEqual(reviewer.modelId, builder.modelId, 'the Reviewer is never the Builder\'s own model');
+  assert.equal(seat(result.seats, 'Reviewer').independence.level, 'alternative');
 });
 
 test('a single provider with evidence never reviews itself: the standard list cannot seat a Reviewer on the Builder provider either', async (t) => {

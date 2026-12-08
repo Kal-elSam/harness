@@ -123,7 +123,14 @@ test("no eligible Builder: blocking decision with a cause code and an actionable
 test("a Reviewer with no independent provider reports human approval required, never a certified review", () => {
   const onlyCodex = [row("codex", "alpha-1", 50), row("codex", "alpha-2", 50)];
   const { bootstrap } = route("Reviewer", { models: onlyCodex });
-  assert.equal(bootstrap.team.some(seat => seat.role === "Reviewer"), false);
+  // Owner decision 2026-12-07 (independence ladder): with no other provider a different model of the Builder's provider is seated,
+  // labelled alternative independence and never the Builder's own model; it is still never a certified review.
+  const builder = bootstrap.team.find(seat => seat.role === "Builder");
+  const reviewer = bootstrap.team.find(seat => seat.role === "Reviewer");
+  assert.ok(reviewer, "a different model of the Builder's provider is seated as Reviewer");
+  assert.equal(reviewer.provider, builder.provider);
+  assert.notEqual(reviewer.modelId, builder.modelId);
+  assert.match(reviewer.reason, /Independence level: alternative/);
   assert.equal(bootstrap.reviewer.humanApprovalRequired, true);
   assert.equal(bootstrap.reviewer.certified, false);
   assert.notEqual(bootstrap.route?.independence, "independent");

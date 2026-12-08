@@ -21,11 +21,12 @@ const ref = (adapterId, modelId) => ({ adapterId, modelId });
 const list = (roles, version = "2026.11.14") => ({ schemaVersion: 1, version, generatedAt: "2026-11-14T00:00:00.000Z", source: "Kairo maintainers", roles });
 // Instruction following is measured by no source, so a role that requires only it has no evidence for any model.
 const noEvidence = (...roles) => Object.fromEntries(roles.map(role => [role, { required: ["instructionFollowing"] }]));
-// No team any test forms may hold an independent-review seat on a Builder provider.
+// No team any test forms may hold an independent-review seat on a Builder's own model. Owner decision 2026-12-07 (independence ladder):
+// another provider is preferred, but with none qualifying a different model of the Builder's provider may review.
 function assertIndependent(team) {
-  const builders = new Set(team.filter(seat => seat.primary && ROLE_REGISTRY[seat.role]?.builder).map(seat => seat.primary.adapterId));
+  const builders = team.filter(seat => seat.primary && ROLE_REGISTRY[seat.role]?.builder).map(seat => `${seat.primary.adapterId}/${seat.primary.modelId}`);
   for (const seat of team.filter(entry => entry.primary && ROLE_REGISTRY[entry.role]?.independentReview)) {
-    assert.equal(builders.has(seat.primary.adapterId), false, `${seat.role} shares the provider ${seat.primary.adapterId} with a Builder seat`);
+    assert.equal(builders.includes(`${seat.primary.adapterId}/${seat.primary.modelId}`), false, `${seat.role} is the Builder's own model ${seat.primary.modelId}`);
   }
   return team;
 }
@@ -182,10 +183,13 @@ for (const [name, build] of Object.entries(builders)) {
     const standardReviewer = list({ Reviewer: [ref("codex", "x-low")] });
     // Evidence in both primary capabilities (reasoning and coding) and a fit far below the floor: measured insufficient.
     const measured = build([...claude, scored("codex", "x-low", { codingIndex: 25, agenticIndex: 25, intelligenceIndex: 25 })], standardReviewer, roles);
-    const blocked = seatFor(measured, "Reviewer");
-    assert.equal(blocked.primary, null, "the role stays blocked");
-    assert.equal(blocked.assignmentState, "blocked");
-    assert.equal(blocked.failureCode, "reviewer_independence");
+    // Owner decision 2026-12-07 (independence ladder): the below-floor standard candidate is still never seated; a different model of the
+    // Builder's provider that clears the floor takes the Reviewer seat (alternative independence), from the evidence and not the standard list.
+    const seated = seatFor(measured, "Reviewer");
+    assert.equal(seated.primary.modelId, "claude-opus-2-4", "a different model of the Builder's provider takes the seat, never x-low");
+    assert.notEqual(seated.primary.modelId, seatFor(measured, "Builder").primary.modelId);
+    assert.match(seated.reason, /Independence level: alternative/);
+    assert.equal(Object.hasOwn(seated, "standard"), false);
     assert.match(measured.standardDiagnosis.Reviewer, /No accessible standard candidate exists for Reviewer\./);
     assert.match(measured.standardDiagnosis.Reviewer, /x-low breaks .*measured below the role floor/);
     // The same candidate without coding evidence has a gap in a primary capability: the standard team may seat it.

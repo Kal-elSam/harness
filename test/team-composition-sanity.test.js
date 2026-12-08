@@ -504,7 +504,9 @@ for (const [mode, build] of Object.entries(builders)) {
     // D1 (2026-12-07): the efficient Builder weights first seat a cheaper rival with a coding gap, so the evidence guard repairs the
     // seat onto the evidenced resource (old: seated directly under S25's quality-first weights).
     assert.equal(builderSeat.selection.reasonKind, "evidence-gap-repair");
-    // Reviewer and Quality Lead stay unseated here (reviewer independence on a single-provider pool), as before the floor.
+    // Owner decision 2026-12-07 (independence ladder): on this single-provider pool Reviewer and Quality Lead take a different model of the
+    // Builder's provider (alternative independence), never the repaired Builder's own model; they no longer stay unseated.
+    for (const role of ["Reviewer", "Quality Lead"]) assert.notEqual(seat(team, role).primary.modelId, builderSeat.primary.modelId, role);
     const seated = team.filter(entry => entry.primary);
     assert.ok(seated.every(entry => seated.filter(peer => peer.primary.modelId === entry.primary.modelId).length <= 2));
   });

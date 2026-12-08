@@ -59,7 +59,13 @@ test("S23 today: security and eligibility outrank quota (the ineligible leader i
   assert.equal(builder.primary.adapterId, "codex");
   assert.match(builder.reason, /temporarily unavailable \(not eligible\)/);
   assert.equal(builder.seat.adapterId, "claude");
-  assert.deepEqual(seatCounts(built), { claude: 5 });
+  // Owner decision 2026-12-07 (independence ladder): the only eligible provider also seats the Reviewer, on a different model than the
+  // Builder's seat (alternative independence, never the Builder's own model); it never lands on the ineligible provider.
+  assert.deepEqual(seatCounts(built), { claude: 6 });
+  const reviewer = built.find(entry => entry.role === "Reviewer");
+  assert.equal(reviewer.seat.adapterId, "claude");
+  assert.notEqual(reviewer.seat.modelId, builder.seat.modelId);
+  assert.match(reviewer.reason, /Independence level: alternative/);
 });
 
 test("S23 today: Builder-Reviewer independence outranks quota share (Reviewer lands on the lower-quota provider)", () => {
@@ -72,14 +78,20 @@ test("S23 today: quota changes and an unavailable provider are honored only by r
   const before = seatCounts(team(fairRows(), quota(90, 20)));
   const after = seatCounts(team(fairRows(), quota(20, 90)));
   assert.notDeepEqual(before, after);
-  assert.deepEqual(seatCounts(team(fairRows(), quota(90, 20), { codex: { ok: false }, claude: { ok: true } })), { claude: 5 });
+  // Owner decision 2026-12-07 (independence ladder): the sixth seat is the Reviewer, a different model of the one eligible provider.
+  assert.deepEqual(seatCounts(team(fairRows(), quota(90, 20), { codex: { ok: false }, claude: { ok: true } })), { claude: 6 });
 });
 
 test("S23 today: balancing never sacrifices a demanding floor (a weak high-quota provider gets no Reviewer)", () => {
   // L126: three qualified codex rows, so the hard cap of two roles per model leaves room for all five seats the weak provider cannot take.
   const weak = [...fairRows().slice(0, 2), fairRow("codex", "cheap-c", 50, .01), { ...fairRow("claude", "claude-haiku-6-4", 54, 10), gpqa: null, hle: null }];
   const built = team(weak, quota(20, 90));
-  assert.equal(providerOf(built, "Reviewer"), null);
+  // Owner decision 2026-12-07 (independence ladder): the weak high-quota provider still gets no Reviewer; a different model of the
+  // Builder's provider, above the floor, takes the seat (alternative independence, never the Builder's own model).
+  const reviewer = built.find(entry => entry.role === "Reviewer");
+  assert.equal(reviewer.seat.adapterId, "codex");
+  assert.notEqual(reviewer.seat.modelId, built.find(entry => entry.role === "Builder").seat.modelId);
+  assert.match(reviewer.reason, /Independence level: alternative/);
   for (const role of ["Architect", "Debugger (fix)"]) assert.equal(providerOf(built, role), "codex");
 });
 

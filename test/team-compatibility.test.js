@@ -509,7 +509,14 @@ test('S5 two configured providers still require independence when one has no cat
   assert.equal(result.decision, 'WAIT_FOR_PROJECT_TEAM');
   assert.equal(result.model, null);
   for (const mode of ['quality', 'efficient']) {
-    assert.equal(build(mode, rows, ['Backend Builder', 'Reviewer'], { teamProviders: ['codex', 'claude'] }).find(entry => entry.role === 'Reviewer')?.failureCode, 'reviewer_independence');
+    // Owner decision 2026-12-07 (independence ladder): the team builder seats a different model of the Builder's provider, labelled
+    // alternative independence and never the Builder's own model (the approval and routing gates above are unchanged).
+    const built = build(mode, rows, ['Backend Builder', 'Reviewer'], { teamProviders: ['codex', 'claude'] });
+    const reviewer = built.find(entry => entry.role === 'Reviewer');
+    const builder = built.find(entry => entry.role === 'Backend Builder');
+    assert.equal(reviewer.primary.adapterId, builder.primary.adapterId);
+    assert.notEqual(reviewer.primary.modelId, builder.primary.modelId);
+    assert.match(reviewer.reason, /Independence level: alternative/);
   }
 });
 

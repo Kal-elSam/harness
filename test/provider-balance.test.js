@@ -79,7 +79,14 @@ for (const [name, build] of Object.entries(builders)) {
     for (const role of ["Architect", "Debugger (fix)"]) {
       assert.equal(team.find(entry => entry.role === role).primary.adapterId, "codex");
     }
-    assert.equal(team.find(entry => entry.role === "Reviewer").primary, null);
+    // Owner decision 2026-12-07 (independence ladder): the weak claude row still gets no Reviewer; with no other provider qualifying, a
+    // different model of the Builder's provider above the floor takes the seat, labelled alternative independence.
+    const reviewer = team.find(entry => entry.role === "Reviewer");
+    const builder = team.find(entry => entry.role === "Builder");
+    assert.equal(reviewer.primary.adapterId, builder.primary.adapterId);
+    assert.notEqual(reviewer.primary.modelId, builder.primary.modelId);
+    assert.ok(reviewer.selection.evaluated.find(candidate => candidate.modelId === reviewer.primary.modelId).gapValue >= .60);
+    assert.match(reviewer.reason, /Independence level: alternative/);
   });
   test(`${name}: exhausted quota receives no roles when qualified alternatives exist`, () => {
     const team = build(rows, capacity(0, 90));
@@ -149,7 +156,15 @@ for (const name of ["quality", "efficient"]) {
   });
   test(`split Builders ${name}: one enabled provider retains blocked independent reviewers`, () => {
     const team = splitBuild(name, splitRoles(["Reviewer", "Security Reviewer"]), capacity(), { codex: { ok: true }, claude: { ok: false } }, splitRows.filter(row => row.adapterId === "codex"));
-    for (const role of ["Reviewer", "Security Reviewer"]) assert.equal(team.find(row => row.role === role).primary, null);
+    // Owner decision 2026-12-07 (independence ladder): with one enabled provider a different model of the Builders' provider reviews (alternative
+    // independence, never a Builder's own model); no explicit security-critical level is set, so the Security Reviewer may do the same.
+    const builderModels = ["Frontend Builder", "Backend Builder"].map(role => team.find(row => row.role === role).primary.modelId);
+    for (const role of ["Reviewer", "Security Reviewer"]) {
+      const entry = team.find(row => row.role === role);
+      assert.equal(entry.primary.adapterId, "codex");
+      assert.ok(!builderModels.includes(entry.primary.modelId), `${role} is never a Builder's own model`);
+      assert.match(entry.reason, /Independence level: alternative/);
+    }
     for (const role of ["Frontend Builder", "Backend Builder"]) assert.doesNotMatch(team.find(row => row.role === role).reason, /Builder provider reservation/);
   });
   test(`split Builders ${name}: single Builder retains its existing assignment`, () => {
