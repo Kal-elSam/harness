@@ -14,8 +14,8 @@ const row = (modelId, score, adapterId = 'codex', intelligenceIndex = Math.min(s
   intelligenceIndex, codingIndex: score, gpqa: score / 100, hle: score / 100, priceInputPerMTok: 1,
   priceOutputPerMTok: 1, accessMode: 'automatic' });
 const roles = ['Explorer', 'Architect', 'Debugger (fix)', 'Test Author', 'Docs Writer', 'Refactorer'];
-function build(models, names = roles) {
-  return buildProjectStrategy({ fingerprint: 'cap', roleRequirements: names.map(role => ({ role, capabilities: ['reasoning', 'coding'] })) },
+function build(models, names = roles, profile = {}) {
+  return buildProjectStrategy({ fingerprint: 'cap', roleRequirements: names.map(role => ({ role, capabilities: ['reasoning', 'coding'] })), ...profile },
     { roleCatalog, scoredAll: models, teamProviders: [...new Set(models.map(model => model.adapterId))], eligibility: { codex: { ok: true }, claude: { ok: true } }, orchestrator: { source: 'host', model: models[0] } },
     { model: models[0] });
 }
@@ -68,9 +68,23 @@ test('host orchestrator is neither assigned nor counted in the project cap', () 
   assert.equal(strategy.projectTeam.some(entry => entry.role === 'Orchestrator'), false);
   assert.ok(counts(strategy.projectTeam).every(count => count <= 2));
 });
-test('project cap never degrades to same-provider review when the other provider is below floor', () => {
-  assert.throws(() => build([row('builder', 80), row('reviewer', 75), row('weak', 40, 'claude')], ['Builder', 'Reviewer']),
-    error => error.code === 'reviewer_independence');
+// CHANGED 2026-12-08 (owner decision: one effective independence policy). Old pin: formation threw reviewer_independence whenever the other provider was below the
+// floor, because approval refused the same-provider Reviewer the selector had already seated (the inconsistency a422bfb8d removed). New contract, same intent: the
+// provider below the floor never seats as Reviewer, the Reviewer is a different model of the Builder's provider labelled alternative (never provider-level independence),
+// the Builder's own model never reviews, and an explicit security-critical requirement (level 5) still leaves the Security Reviewer pending.
+test('project cap never seats the below-floor provider as Reviewer: the Reviewer is a different model of the Builder provider labelled alternative', () => {
+  const rows = [row('builder', 80), row('reviewer', 75), row('weak', 40, 'claude')];
+  const team = build(rows, ['Builder', 'Reviewer']).projectTeam;
+  const builder = team.find(entry => entry.role === 'Builder'), reviewer = team.find(entry => entry.role === 'Reviewer');
+  assert.equal(reviewer.model.modelId, 'reviewer');
+  assert.notEqual(reviewer.model.adapterId, 'claude', 'the provider below the floor is never the Reviewer');
+  assert.notEqual(reviewer.model.modelId, builder.model.modelId, 'the Builder\'s own model never reviews');
+  assert.equal(reviewer.model.adapterId, builder.model.adapterId);
+  assert.equal(reviewer.independence.level, 'alternative');
+  assert.equal(builder.independence, undefined);
+  assert.throws(() => build(rows, ['Builder', 'Security Reviewer'], { demandAssessment: { categories: { actionsAndSecurity: { level: 5 } } } }),
+    error => error.code === 'reviewer_independence' && error.role === 'Security Reviewer');
+  assert.throws(() => build([row('builder', 80), row('weak', 40, 'claude')], ['Builder', 'Reviewer']), error => error.code === 'reviewer_independence', 'with no other model of the Builder provider the review stays pending');
 });
 
 test('unassignable roles without metric evidence do not inflate the cap', () => {
