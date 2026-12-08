@@ -8,6 +8,8 @@
 // Each row keeps the agent harness and reasoning effort it was measured
 // with, because the same model scores differently under another agent.
 
+import { evaluationDateOrNull, evaluationMarginOrNull, evaluationTextOrNull, evaluationUrlOrNull } from "./benchmark-provenance.js";
+
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 export const INDEPENDENT_BENCHMARK_SNAPSHOTS = [
@@ -54,16 +56,29 @@ export function validateIndependentSnapshots(snapshots) {
   });
 }
 
-/** Records each row as verified, non-vendor evidence; agent and effort ride in modelConfig. */
+/**
+ * Records each row as verified, non-vendor evidence; agent and effort ride in modelConfig. Each row also declares the evaluation
+ * facts the snapshot states: its source as the publisher, the benchmark and version, the agent as the harness, the effort label as
+ * written (its class is derived by the registry), the stated margin, the citation URL and methodology note, and the retrieved
+ * date. The file never documents what a score row `date` is (submission, run or listing), so no evaluated date is claimed: the
+ * date stays in the row's own `date` field. The evaluator is not stated either and stays null.
+ */
 export function ingestIndependentBenchmarkEvidence(registry, snapshots = INDEPENDENT_BENCHMARK_SNAPSHOTS) {
   validateIndependentSnapshots(snapshots);
   for (const snapshot of snapshots) {
-    for (const { adapterId, modelId, value, agent, effort, date } of snapshot.scores) {
+    for (const { adapterId, modelId, value, agent, effort, date, margin } of snapshot.scores) {
       const id = registry.registerIdentity(adapterId, modelId);
       registry.addEvidence(id, {
         metric: snapshot.benchmark, value, source: snapshot.source, scale: "hundred",
         benchmarkVersion: snapshot.benchmarkVersion, modelConfig: `${agent}, effort ${effort}. ${snapshot.caveat}`,
-        date: date ?? snapshot.retrieved, verified: true, vendorReported: false, provenance: "measured"
+        date: date ?? snapshot.retrieved, verified: true, vendorReported: false, provenance: "measured",
+        evaluation: {
+          publisher: evaluationTextOrNull(snapshot.source),
+          benchmark: { id: evaluationTextOrNull(snapshot.benchmark), version: evaluationTextOrNull(snapshot.benchmarkVersion) },
+          configuration: { effortOriginal: evaluationTextOrNull(effort), harness: evaluationTextOrNull(agent) },
+          methodology: { url: evaluationUrlOrNull(snapshot.url), note: evaluationTextOrNull(snapshot.caveat), margin: evaluationMarginOrNull(margin) },
+          dates: { retrieved: evaluationDateOrNull(snapshot.retrieved) }
+        }
       });
     }
   }

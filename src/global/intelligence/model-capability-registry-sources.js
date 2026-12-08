@@ -13,6 +13,7 @@ import { classifyEffortVariant, effortVariantTag, variantBaseSlug, VARIANT_CLASS
 import { AA_FIELD_MEASURES } from "../observability/artificial-analysis-models.js";
 import { LMARENA_ATTRIBUTION, LMARENA_MEASURES } from "./lmarena-models.js";
 import { EXTERNAL_NAME_SOURCES, resolveExternalModelName } from "./aa-identity.js";
+import { evaluationDateOrNull, evaluationTextOrNull } from "./benchmark-provenance.js";
 
 const AA_SOURCE_ID = "artificial-analysis-free";
 export const LMARENA_SOURCE_ID = "lmarena";
@@ -118,6 +119,11 @@ const AA_VARIANT_METRICS = ["endToEndSeconds"];
 // No capability-scoring alias reads these metric names, so they carry no weight and change no ranking; a domain index is a
 // domain-knowledge index (`domainIndex:<field>`), never a coding measurement. A field the row does not carry adds no row.
 const AA_FREE_METRICS = ["ttftSeconds", "timeToFirstAnswerTokenSeconds", "priceCacheHitPerMTok", "priceCacheWritePerMTok"];
+// The evaluation facts an Artificial Analysis row states: the creator AA published for the model, the source as the publisher, and
+// when it was read. AA states no harness, effort label, evaluator or evaluated date per value, so none is declared.
+const aaEvaluation = (match, fetchedAt) => ({
+  modelMaker: evaluationTextOrNull(match.creatorName), publisher: AA_SOURCE_ID, dates: { retrieved: evaluationDateOrNull(fetchedAt) }
+});
 const finiteValue = value => typeof value === "number" && Number.isFinite(value);
 function freeFieldEvidence(match) {
   const rows = AA_FREE_METRICS.filter(metric => finiteValue(match[metric])).map(metric => [metric, match[metric]]);
@@ -174,20 +180,21 @@ export function ingestArtificialAnalysisEvidence(registry, providerCatalogs, aaM
         registry.addEvidence(id, {
           metric, value, source: "artificial-analysis-free", scale: AA_METRIC_SCALE[metric] ?? null,
           benchmarkVersion: null, modelConfig: metric === "costPerTask" ? match.costPerTaskVariant ?? null : null, date: fetchedAt, verified: false,
-          provenance: "measured"
+          provenance: "measured", evaluation: aaEvaluation(match, fetchedAt)
         });
       }
       for (const [metric, value] of freeFieldEvidence(match)) {
         registry.addEvidence(id, {
           metric, value, source: "artificial-analysis-free", scale: null, benchmarkVersion: null, modelConfig: null, date: fetchedAt, verified: false,
-          provenance: "measured"
+          provenance: "measured", evaluation: aaEvaluation(match, fetchedAt)
         });
       }
       for (const metric of AA_VARIANT_METRICS) {
         for (const [variantClass, row] of variantSiblings(match, aaModels, metric)) {
           registry.addEvidence(id, {
             metric, value: row[metric], source: "artificial-analysis-free", scale: AA_METRIC_SCALE[metric] ?? null,
-            benchmarkVersion: null, modelConfig: effortVariantTag(variantClass), date: fetchedAt, verified: false, provenance: "measured"
+            benchmarkVersion: null, modelConfig: effortVariantTag(variantClass), date: fetchedAt, verified: false, provenance: "measured",
+            evaluation: aaEvaluation(match, fetchedAt)
           });
         }
       }
@@ -323,7 +330,14 @@ export function ingestOpenRouterBenchmarksEvidence(registry, providerCatalogs, r
           registry.addEvidence(id, {
             metric, value, scale, source: `openrouter-benchmarks:${row.source}`,
             benchmarkVersion: null, modelConfig: row.model_permaslug,
-            date: row.last_run_timestamp ?? fetchedAt, verified: false, provenance: "measured"
+            date: row.last_run_timestamp ?? fetchedAt, verified: false, provenance: "measured",
+            // The relay publishes; the origin named by the row's own `source` ran the measurement. `last_run_timestamp` is not
+            // documented as the evaluated date of the value, so it stays in `date` and no evaluated date is claimed.
+            evaluation: {
+              publisher: "openrouter-benchmarks", evaluator: evaluationTextOrNull(row.source),
+              benchmark: { id: row.source === "openrouter" ? evaluationTextOrNull(row.benchmark_type) : null },
+              dates: { retrieved: evaluationDateOrNull(fetchedAt) }
+            }
           });
         }
       }

@@ -18,6 +18,8 @@
 // "this Codex model IS this OpenCode model" needs real evidence Kairo
 // doesn't have. Each (adapterId, modelId) pair is its own identity.
 
+import { normalizeEvaluation } from "./benchmark-provenance.js";
+
 function identityKey(adapterId, modelId) {
   return `${adapterId}:${modelId}`;
 }
@@ -53,7 +55,9 @@ export function createCapabilityRegistry() {
      * measurements for the same metric (different sources, versions,
      * configs) that must stay distinguishable.
      * @param {string} id - from registerIdentity()
-     * @param {{metric: string, value: number, source: string, benchmarkVersion?: string|null, modelConfig?: string|null, date?: string|null, verified?: boolean, vendorReported?: boolean, provenance?: "measured"|"vendor_reported"|"unknown"}} entry
+     * An optional `evaluation` object (see benchmark-provenance.js) records who made, ran and published the evaluation, how and
+     * when. It is stored as a validated copy in one canonical shape and read by nothing that scores, admits or routes.
+     * @param {{metric: string, value: number, source: string, benchmarkVersion?: string|null, modelConfig?: string|null, date?: string|null, verified?: boolean, vendorReported?: boolean, provenance?: "measured"|"vendor_reported"|"unknown", evaluation?: object|null}} entry
      */
     addEvidence(id, entry) {
       if (!identities.has(id)) throw new Error(`capability-registry: unknown model identity "${id}" — call registerIdentity() first`);
@@ -65,6 +69,11 @@ export function createCapabilityRegistry() {
       }
       if (entry.provenance !== undefined && !PROVENANCE_VALUES.has(entry.provenance)) {
         throw new Error(`capability-registry: evidence for "${id}" has invalid provenance "${entry.provenance}" — must be measured, vendor_reported, unknown, or omitted`);
+      }
+      let evaluation = null;
+      if (entry.evaluation != null) {
+        try { evaluation = normalizeEvaluation(id, entry.evaluation); }
+        catch (error) { throw new Error(`capability-registry: evidence for "${id}" has an invalid evaluation: ${error.message}`); }
       }
       const record = {
         metric: entry.metric,
@@ -90,7 +99,9 @@ export function createCapabilityRegistry() {
         // never both defer to a single scale guessed from the name alone.
         scale: entry.scale ?? null,
         // Additive: present only when the ingestion source declared it, so every older record keeps its exact shape.
-        ...(entry.provenance !== undefined ? { provenance: entry.provenance } : {})
+        ...(entry.provenance !== undefined ? { provenance: entry.provenance } : {}),
+        // Additive: present only when declared. The evaluation never changes how a row is scored, admitted or routed.
+        ...(evaluation ? { evaluation } : {})
       };
       if (!evidence.has(id)) evidence.set(id, []);
       evidence.get(id).push(record);
