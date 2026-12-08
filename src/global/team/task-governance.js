@@ -11,7 +11,10 @@ import { physicalIdentityKeyOf, sameProviderAllowedFor } from '../intelligence/m
 import { withRoleCatalog } from '../intelligence/role-registry.js';
 import { readAdmissionContract, resolveAdmissionState } from './admission-contract.js';
 import { validExecutionId } from './task-identity.js';
-import { resolveHomeDir } from '../paths.js';
+import { resolveHomeDir, harnessHomePaths } from '../paths.js';
+import { projectKeyForPath } from '../next/project-key.js';
+import { access } from 'node:fs/promises';
+import { join } from 'node:path';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
 import { roleIdsOnRead } from '../intelligence/role-registry.js';
@@ -46,12 +49,19 @@ function rowIsReviewer(row, catalog, byAgent) {
 /** The label a same-provider review carries when the ladder accepted it: the selector's own vocabulary, written by nobody else. */
 export const SAME_PROVIDER_INDEPENDENCE = Object.freeze({ level: 'alternative', basis: 'same_provider_different_model' });
 
+// An unreadable strategy is read as the explicit security-critical requirement (level 5 on a Security Reviewer category) so sameProviderAllowedFor applies its own rule.
+const UNREADABLE_STRATEGY_DEMAND = Object.freeze({ assessment: Object.freeze({ levels: Object.freeze({ actionsAndSecurity: 5 }) }) });
+const strategyFileExists = (homeDir, projectRoot) =>
+  access(join(harnessHomePaths(homeDir).sessionsDir, projectKeyForPath(projectRoot), 'project-strategy.json')).then(() => true, () => false);
+
 /**
  * Owner policy (ODD L117 to L124): a Reviewer or Quality Lead of the author's provider on a different PHYSICAL model is judged by the independence ladder,
  * not by the provider's name. This is only glue around `reviewIndependenceDecision` (no rule of the ladder is copied here): it resolves the cap identity of
  * every model (aliases and effort variants of one model are that model), expands each author into every model its execution may have run, and keeps the
  * explicit security-critical requirement on the Security Reviewer cross-provider (`sameProviderAllowedFor`). It fails closed: with no model, no model list,
- * incomplete authorship or an author of the reviewer's provider with no recorded model it judges nothing (null) and the provider-level refusal stands.
+ * incomplete authorship, an author of the reviewer's provider with no recorded model, or a reviewer or author model the model list does not hold (an unknown
+ * id or an alias nothing proves to be another model) it judges nothing (null) and the provider-level refusal stands. An unreadable project strategy (present
+ * but not parsing) fails closed for the Security Reviewer, the one role the explicit security-critical requirement keeps cross-provider.
  * `models` is a model list or a reader of one (never read unless a same-provider review is actually judged).
  * @returns {Promise<{accepted: boolean, independence?: object, reason: string}|null>}
  */
@@ -65,13 +75,23 @@ async function sameProviderDecision({ homeDir, projectRoot, role, provider, mode
   let list;
   try { list = Array.isArray(models) ? models : await (typeof models === 'function' ? models() : deps.readModels?.()); } catch { list = null; }
   if (!Array.isArray(list) || !list.length) return null;
-  let demand = null;
-  try { demand = storedProjectDemand(await (deps.readProjectStrategy ?? readProjectStrategy)(homeDir, projectRoot)); } catch { /* no stored requirement */ }
+  let demand = null, strategy = null;
+  try { strategy = await (deps.readProjectStrategy ?? readProjectStrategy)(homeDir, projectRoot); demand = storedProjectDemand(strategy); } catch { /* no stored requirement */ }
+  // readProjectStrategy answers null for an absent file and for a corrupt, invalid or unusable one alike: only a file that exists tells them apart.
+  const unreadable = !strategy && await strategyFileExists(homeDir, projectRoot);
+  if (unreadable) demand = UNREADABLE_STRATEGY_DEMAND;
   if (!withRoleCatalog(catalog ?? null, () => sameProviderAllowedFor(role, demand))) {
-    return { accepted: false, reason: `${role} carries an explicit security-critical requirement: it needs a provider outside every author provider (${provider} wrote for this task).` };
+    return { accepted: false, reason: `${role} carries an explicit security-critical requirement${unreadable ? ' (the project strategy is unreadable, so none can be ruled out)' : ''}: it needs a provider outside every author provider (${provider} wrote for this task).` };
   }
   const keyOf = physicalIdentityKeyOf(list);
   const identity = (adapterId, modelId) => ({ provider: adapterId, modelId: keyOf({ adapterId, modelId }) });
+  // keyOf passes an id the list does not hold through unchanged, which the ladder would read as another physical model: the reviewer and every author model
+  // of this provider must resolve to a member of the provider's own model list (same identity helper), or nothing proves they are different models.
+  const authorIds = authors.filter(author => author.provider === provider).flatMap(ids);
+  for (const id of [model, ...authorIds]) identity(provider, id); // the resolver learns every id first, so every key below is read from the same final grouping
+  const requested = [model, ...authorIds].map(id => identity(provider, id).modelId);
+  const members = new Set(list.filter(entry => entry?.adapterId === provider && entry.modelId != null).map(entry => identity(provider, entry.modelId).modelId));
+  if (requested.some(key => !members.has(key))) return null;
   // The role's own implicit risk is waived by the policy above (the explicit requirement is the only one that keeps it cross-provider); the decision judges the models.
   const decision = reviewIndependenceDecision({ reviewer: identity(provider, model), alternativeAllowed: true, authorsComplete: true,
     authors: authors.flatMap(author => author.provider === provider ? ids(author).map(id => identity(provider, id)) : [{ provider: author.provider, modelId: null }]) });

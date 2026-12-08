@@ -16,6 +16,8 @@ import { appendLaunchRecord, appendOutcomeRecord, launchLedgerPath, runVerdictCl
 import { evaluateReviewAdmission, computeTaskState, runTaskStateCli, ADMISSION_DECISIONS } from '../src/global/team/task-governance.js';
 import { runTeamExecCli } from '../src/global/team/team-exec.js';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
+import { harnessHomePaths } from '../src/global/paths.js';
+import { projectKeyForPath } from '../src/global/next/project-key.js';
 import { readFile } from 'node:fs/promises';
 
 const CONTRACT = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: true, activatedAt: '2026-11-06T00:00:00.000Z', coreCommit: 'abc', pluginVersion: '0.8.0' };
@@ -264,4 +266,74 @@ test('(k) a cross-provider verdict is recorded exactly as before and never reads
     readCatalogs: async () => { throw new Error('model list read for a cross-provider review'); } });
   assert.deepEqual([cli.state, state.state], ['REVIEWED_PENDING_PROVENANCE', 'REVIEWED_PENDING_PROVENANCE']);
   assert.equal(cli.review.independence, undefined);
+});
+
+// ---- (l) to (o): independent review findings F1 to F3 (SHA fa82e0058): the gate fails closed ------------------------------------------------------
+// A reviewer or author model the model list does not hold is no "different physical model": nothing proves it is another model, so the refusal stands.
+const strategyFilePath = (w) => join(harnessHomePaths(w.home).sessionsDir, projectKeyForPath(w.root), 'project-strategy.json');
+
+test('(l) a reviewer model that is unknown or an alias the model list does not hold stays WAIT; a listed different model stays ADMITTED', async t => {
+  const w = await world(t, { writer: { adapterId: 'claude', modelId: 'claude-sonnet-5-5' } });
+  for (const model of ['unknown-xyz', 'sonnet', 'claude-sonnet-5-5[1m]']) {
+    const gate = await w.gate('Reviewer', 'claude', model, modest);
+    assert.equal(gate.decision, ADMISSION_DECISIONS.WAIT, `${model}: ${gate.reason}`);
+    assert.equal(gate.independence, undefined, model);
+  }
+  const listed = await w.gate('Reviewer', 'claude', 'claude-haiku-4-5', modest);
+  assert.equal(listed.decision, ADMISSION_DECISIONS.ADMITTED, listed.reason);
+  assert.deepEqual(listed.independence, ALTERNATIVE);
+  const dated = await w.gate('Reviewer', 'claude', 'claude-haiku-4-5-20251001', modest);
+  assert.equal(dated.decision, ADMISSION_DECISIONS.ADMITTED, dated.reason);
+  // An author model the list does not hold cannot be proven different from the reviewer either.
+  const unlistedAuthor = await world(t, { writer: { adapterId: 'codex', modelId: 'gpt-zzz' } });
+  assert.equal((await unlistedAuthor.gate('Reviewer', 'codex', 'gpt-b', modest)).decision, ADMISSION_DECISIONS.WAIT);
+});
+
+test('(l) a free-form launch-ledger row on an unlisted model stays WAIT through the verdict path and the task state', async t => {
+  for (const [id, model] of [['exec-0000-0093', 'unknown-xyz'], ['exec-0000-0094', 'gpt-a[1m]']]) {
+    const w = await world(t);
+    await appendLaunchRecord(w.home, w.root, { role: 'Reviewer', agent: 'kairo-codex', adapterId: 'codex', modelId: model, taskId: 'task-1', executionId: id });
+    await appendOutcomeRecord(w.home, w.root, { role: 'Reviewer', agent: 'kairo-codex', adapterId: 'codex', modelId: model, status: 'completed', taskId: 'task-1', executionId: id });
+    const { row, state } = await recordVerdict(w, { agent: 'kairo-codex', executionId: id }, modest);
+    assert.equal(row.admission.decision, ADMISSION_DECISIONS.WAIT, model);
+    assert.equal(row.admission.independence, undefined, model);
+    assert.equal(state.state, 'WAIT_FOR_INDEPENDENT_REVIEW', model);
+    assert.ok(state.reasons.includes('review_provider_excluded'), `${model}: ${state.reasons.join()}`);
+  }
+});
+
+// ---- (m) F2: an unreadable strategy fails closed for the Security Reviewer only ---------------------------------------------------------------------
+test('(m) a strategy file that exists but does not parse refuses the Security Reviewer; an absent strategy is unchanged', async t => {
+  const w = await world(t);
+  // No strategy file: no requirement is declared, as before.
+  assert.equal((await w.gate('Security Reviewer', 'codex', 'gpt-b')).decision, ADMISSION_DECISIONS.ADMITTED);
+  for (const content of ['{ not json', JSON.stringify({ schema: 'kairo.project-strategy/v0', status: 'active' })]) {
+    await mkdir(dirname(strategyFilePath(w)), { recursive: true });
+    await writeFile(strategyFilePath(w), content);
+    const security = await w.gate('Security Reviewer', 'codex', 'gpt-b');
+    assert.equal(security.decision, ADMISSION_DECISIONS.WAIT, `${content}: ${security.reason}`);
+    assert.equal(security.independence, undefined);
+    for (const role of ['Reviewer', 'Quality Lead']) {
+      const gate = await w.gate(role, 'codex', 'gpt-b');
+      assert.equal(gate.decision, ADMISSION_DECISIONS.ADMITTED, `${role}: ${gate.reason}`);
+    }
+  }
+});
+
+// ---- (n) F3: the two authorship guards of the same-provider decision --------------------------------------------------------------------------------
+test('(n) one of several authors of the provider without a recorded model makes no same-provider independence claim', async t => {
+  const w = await world(t);
+  await w.write('task-1', { adapterId: 'codex', modelId: undefined });
+  const gate = await w.gate('Reviewer', 'codex', 'gpt-b', modest);
+  assert.equal(gate.decision, ADMISSION_DECISIONS.WAIT, gate.reason);
+  assert.equal(gate.independence, undefined);
+});
+
+test('(n) incomplete authorship (a writer with no identified provider) makes no same-provider independence claim', async t => {
+  const w = await world(t);
+  await w.write('task-1', { modelId: 'gpt-x' });
+  const gate = await w.gate('Reviewer', 'codex', 'gpt-b', modest);
+  assert.equal(gate.decision, ADMISSION_DECISIONS.WAIT, gate.reason);
+  assert.equal(gate.independence, undefined);
+  assert.deepEqual(gate.authorshipGaps, ['unknown_provider_writer']);
 });
