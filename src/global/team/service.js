@@ -1653,7 +1653,7 @@ export function createConversationService(deps = {}) {
         const registry = createCapabilityRegistry();
         ingestArtificialAnalysisEvidence(
           registry, Object.keys(catalogsByAdapter).map((adapterId) => ({ adapterId, models: catalogsByAdapter[adapterId] ?? [] })),
-          aa.models, { fetchedAt: aa.fetchedAt ?? new Date().toISOString() }
+          aa.models, { fetchedAt: aa.fetchedAt ?? new Date().toISOString(), retrievedAt: aa.fetchedAt ?? null }
         );
         const hle = await readHuggingFaceLeaderboardCached("cais/hle", "cais/hle").catch(() => null);
         if (hle?.entries?.length) {

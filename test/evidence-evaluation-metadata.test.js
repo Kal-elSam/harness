@@ -13,6 +13,7 @@ import { INDEPENDENT_BENCHMARK_SNAPSHOTS, ingestIndependentBenchmarkEvidence } f
 import { ingestArtificialAnalysisEvidence, ingestOpenRouterBenchmarksEvidence } from "../src/global/intelligence/model-capability-registry-sources.js";
 import * as effortVariant from "../src/global/intelligence/benchmark-effort-variant.js";
 import { buildDefaultEvidenceRegistry } from "../src/global/team/default-evidence.js";
+import { createConversationService } from "../src/global/team/service.js";
 import { ROUTING_INPUT_CACHE_SCHEMA, hydrateRoutingRegistry, readLocalBootstrapEvidence, readRoutingInputCache, writeRoutingInputCache } from "../src/global/team/routing-input-cache.js";
 
 const ID = "codex:model-one";
@@ -126,6 +127,29 @@ test("an unclassifiable effort label keeps effortOriginal and a null effort, and
   assert.equal(registry.getEvidence(ID, "explicit-null")[0].evaluation.configuration.effort, null, "an explicit null is the source's own answer");
 });
 
+test("describeEffortVariant keeps the exact published text of the stated segments, and the display label wins for the label only", () => {
+  const described = input => effortVariant.describeEffortVariant(input);
+  // Irregular spacing and case, with the original separators: never a rebuilt string.
+  assert.deepEqual(described({ name: "Reasoner X (Non-reasoning,  High)" }), { variantClass: "non-reasoning+high", label: "Non-reasoning,  High" });
+  assert.deepEqual(described({ name: "Reasoner X (NON-REASONING ,high)" }), { variantClass: "non-reasoning+high", label: "NON-REASONING ,high" });
+  assert.deepEqual(described({ name: "Reasoner X (  Non-Reasoning ,\tHigh  )" }), { variantClass: "non-reasoning+high", label: "Non-Reasoning ,\tHigh" });
+  assert.deepEqual(described({ name: "Model ( Max , Default Fallback)" }), { variantClass: "max", label: "Max" });
+  assert.deepEqual(described({ name: "Model (xHIGH)" }), { variantClass: "xhigh", label: "xHIGH" });
+  // A cost row: the variant slug decides the class today, the display name is the published label for that measurement.
+  const cost = { variant: "gpt-6-astra-low", name: "GPT-6 Astra (Low)", slug: "gpt-6-astra-low" };
+  assert.deepEqual(described(cost), { variantClass: "low", label: "Low" });
+  assert.equal(described(cost).variantClass, effortVariant.classifyEffortVariant(cost), "the class is what classifyEffortVariant returns");
+  assert.deepEqual(described({ variant: "gpt-6-astra-low", name: "GPT-6 Astra (Non-reasoning,  Low)" }), { variantClass: "low", label: "low" }, "a display label of another class never relabels the class");
+  // The class never changes for a conflicting display name: only the label is resolved differently.
+  const conflict = { variant: "gpt-6-astra-low", name: "GPT-6 Astra (Max)" };
+  assert.deepEqual(described(conflict), { variantClass: "low", label: "low" });
+  assert.equal(described(conflict).variantClass, effortVariant.classifyEffortVariant(conflict));
+  // A tag decides the class; with a display name of the same class that name is the published label, without one there is none.
+  assert.deepEqual(described({ variant: "effort-variant:low" }), { variantClass: "low", label: null });
+  assert.deepEqual(described({ variant: "effort-variant:low", name: "GPT-6 Astra (Low)" }), { variantClass: "low", label: "Low" });
+  assert.deepEqual(described({ variant: "effort-variant:low", name: "GPT-6 Astra (High)" }), { variantClass: "low", label: null });
+});
+
 test("describeEffortVariant, the additive export of benchmark-effort-variant.js, returns the class and the label as the source published it", () => {
   const described = input => effortVariant.describeEffortVariant(input);
   assert.deepEqual(described({ name: "GPT-6 Astra (Low)", slug: "gpt-6-astra-low" }), { variantClass: "low", label: "Low" });
@@ -136,7 +160,7 @@ test("describeEffortVariant, the additive export of benchmark-effort-variant.js,
   assert.deepEqual(described({ name: "Claude Sonnet 5.5", slug: "claude-sonnet-5-5-medium" }), { variantClass: "medium", label: "medium" });
   assert.deepEqual(described({ slug: "Model-X-Non-Reasoning-High-Effort" }), { variantClass: "non-reasoning+high", label: "Non-Reasoning-High-Effort" });
   assert.deepEqual(described({ variant: "High" }), { variantClass: "high", label: "High" });
-  assert.deepEqual(described({ variant: "effort-variant:low" }), { variantClass: "low", label: null });
+  assert.deepEqual(described({ variant: "effort-variant:low" }), { variantClass: "low", label: null }, "a tag-only row has a class and no published label");
   for (const bare of [{ name: "GPT-6 Astra", slug: "gpt-6-astra" }, { name: "Model (Based on GLM-5.2)" }, { slug: "claude-opus-4-60" }, {}, { variant: "thinking budget 32k" }, undefined]) {
     assert.equal(described(bare), null, JSON.stringify(bare));
   }
@@ -277,9 +301,16 @@ test("addEvidence rejects an impossible offset, a URL that is not absolute http(
   for (const offset of ["+99:99", "-99:00", "+24:00", "+12:60", "+0200", "+2:00", "+02", "UTC"]) {
     reject({ dates: { evaluated: `2026-03-04T10:00:00${offset}` } }, /dates\.evaluated/);
   }
-  for (const url of ["https:example.com", "http:example.com", "https:/example.com", "https://", "https:///x", "https://exa mple.com", "https://example.com/a b", " https://example.com", "HTTPS", "//example.com"]) {
+  for (const url of ["https:example.com", "http:example.com", "https:/example.com", "https://", "https:///x", "https://exa mple.com", "https://example.com/a b", " https://example.com", "HTTPS", "//example.com",
+    "https://\\example.com", "https://example.com\\path", "https:\\\\example.com", "https://:80/x", "https://user@/x", "https://?q=1", "https://#x", "https://@example.com",
+    "https://example.com/\u0000", "https://example.com/\u007f", "https://exa\tmple.com", "https://example.com/\n", "https://example.com:port/", "https://exa[mple.com"]) {
     reject({ methodology: { url } }, /methodology\.url/);
   }
+  const accepting = registryWith(ID);
+  for (const [index, url] of ["https://example.com", "https://example.com:8080/a?b=1#c", "http://user@example.com/", "https://[::1]:8443/x", "https://sub.example.co.uk/path%20x"].entries()) {
+    accepting.addEvidence(ID, base({ metric: `url-${index}`, evaluation: { methodology: { url } } }));
+  }
+  assert.equal(accepting.getEvidence(ID).length, 5, "well-formed absolute http(s) URLs are accepted");
   class Declared { constructor() { this.publisher = "Lab One"; } }
   for (const value of [new Date(), new Date(NaN), new Declared(), new Map(), new Set(), /x/, () => ({}), Object.create({ publisher: "inherited" }), [], [{}]]) {
     reject(value, /evaluation/);
@@ -611,8 +642,81 @@ test("every wired ingestion path attaches an evaluation object to every row it p
   }
 });
 
+test("an Artificial Analysis cost row takes the display label as effortOriginal, not the slug, and keeps the class classifyEffortVariant gives", () => {
+  const models = [
+    { slug: "gpt-6-astra-low", name: "GPT-6 Astra (Low)", creatorName: "OpenAI", costPerTask: 0.5, costPerTaskVariant: "gpt-6-astra-low", intelligenceIndex: 40 },
+    { slug: "reasoner-y", name: "Reasoner Y (Non-reasoning,  High)", costPerTask: 1, costPerTaskVariant: "reasoner-y", intelligenceIndex: 10 }
+  ];
+  const rows = aaRows(FETCHED, [{ adapterId: "codex", models: [{ id: "gpt-6-astra-low" }] }, { adapterId: "other", models: [{ id: "reasoner-y" }] }], models);
+  const configurationOf = (modelId, metric) => rows.find(({ identity, row }) => identity.modelId === modelId && row.metric === metric).row.evaluation.configuration;
+  for (const metric of ["costPerTask", "intelligenceIndex"]) {
+    assert.deepEqual(configurationOf("gpt-6-astra-low", metric), { effortOriginal: "Low", effort: "low", harness: null }, metric);
+    assert.deepEqual(configurationOf("reasoner-y", metric), { effortOriginal: "Non-reasoning,  High", effort: "non-reasoning+high", harness: null }, metric);
+  }
+  assert.equal(rows.find(({ row }) => row.metric === "costPerTask" && row.value === 0.5).row.modelConfig, "gpt-6-astra-low", "the legacy modelConfig keeps its value");
+});
+
+// R2: the service's own call. Registry capture rides on the OpenRouter ingestion hook, which receives the same registry right after Artificial Analysis.
+const serviceRegistry = async (aa) => {
+  let captured = null;
+  const service = createConversationService({
+    homeDir: await mkdtemp(join(tmpdir(), "kairo-m1-service-")), env: {}, resolveRoot: async () => "/repo", enableProviderProbes: true,
+    listPlans: async () => [], listRunRecords: async () => [], recoverRuns: async () => {}, readProjectStrategy: async () => null, readTeamReform: async () => null,
+    inspectExecutionAdapters: () => [], inspectEngramIntegration: () => ({ status: "unconfigured" }),
+    readCodexUsage: async () => null, readClaudeUsage: async () => null, readOpenCodeUsage: async () => null,
+    appendUsageSamples: async () => {}, readAgentSessionTelemetry: async () => ({ records: [] }),
+    readCodexModels: async () => ({ models: [{ id: "gpt-6-astra" }] }), readClaudeModels: () => ({ models: [] }),
+    readOpenCodeModels: async () => ({ models: [] }), readCursorModels: async () => ({ models: [] }),
+    readClaudeEntitlementCache: async () => null, verifyClaudeSubscriptionAuth: async () => null,
+    readArtificialAnalysisModels: async () => ({ status: "ok", source: "fixture", age: null, models: AA, ...aa }),
+    readHuggingFaceLeaderboard: async () => ({ entries: [] }),
+    readOpenRouterBenchmarks: async () => ({ rows: [{ source: "openrouter", model_permaslug: "openai/gpt-6", benchmark_type: "gpqa_diamond", accuracy: 0.9 }], fetchedAt: "2026-11-14T00:00:00.000Z" }),
+    ingestOpenRouterBenchmarksEvidence: registry => { captured = registry; }
+  });
+  await service.snapshot({ cwd: "/repo" });
+  return captured;
+};
+
+test("the service passes the legacy fallback as the row date and no retrieved date when Artificial Analysis states no fetch time", async () => {
+  const before = Date.now();
+  const registry = await serviceRegistry({ fetchedAt: undefined });
+  const rows = rowsOf(registry).filter(({ row }) => row.source === "artificial-analysis-free");
+  assert.ok(rows.length > 0, "the service ingested Artificial Analysis rows");
+  for (const { row } of rows) {
+    assert.equal(row.evaluation.dates.retrieved, null, "a synthetic now is not an attested read");
+    assert.ok(Date.parse(row.date) >= before - 5 && Date.parse(row.date) <= Date.now() + 5, "the legacy date still takes the fallback now");
+  }
+  const dated = await serviceRegistry({ fetchedAt: "2026-12-03T00:00:00.000Z" });
+  const datedRows = rowsOf(dated).filter(({ row }) => row.source === "artificial-analysis-free");
+  assert.ok(datedRows.length > 0);
+  for (const { row } of datedRows) { assert.equal(row.date, "2026-12-03T00:00:00.000Z"); assert.equal(row.evaluation.dates.retrieved, "2026-12-03T00:00:00.000Z"); }
+});
+
+test("ingestArtificialAnalysisEvidence takes the attested read time separately from the legacy fallback", () => {
+  // The exact arguments the service passes when aa.fetchedAt is missing.
+  const missing = undefined;
+  const registry = createCapabilityRegistry();
+  ingestArtificialAnalysisEvidence(registry, AA_CATALOGS, AA, { fetchedAt: missing ?? "2026-12-04T00:00:00.000Z", retrievedAt: missing ?? null });
+  for (const { row } of rowsOf(registry)) { assert.equal(row.date, "2026-12-04T00:00:00.000Z"); assert.equal(row.evaluation.dates.retrieved, null); }
+  const real = createCapabilityRegistry();
+  ingestArtificialAnalysisEvidence(real, AA_CATALOGS, AA, { fetchedAt: "2026-12-05T00:00:00.000Z", retrievedAt: "2026-12-05T00:00:00.000Z" });
+  for (const { row } of rowsOf(real)) { assert.equal(row.date, "2026-12-05T00:00:00.000Z"); assert.equal(row.evaluation.dates.retrieved, "2026-12-05T00:00:00.000Z"); }
+  // An explicit attested time wins over the legacy one, and an epoch or malformed one is unknown; absent, the legacy rule applies.
+  const split = createCapabilityRegistry();
+  ingestArtificialAnalysisEvidence(split, AA_CATALOGS, AA, { fetchedAt: "2026-12-06T00:00:00.000Z", retrievedAt: "2026-12-01T00:00:00.000Z" });
+  for (const { row } of rowsOf(split)) { assert.equal(row.date, "2026-12-06T00:00:00.000Z"); assert.equal(row.evaluation.dates.retrieved, "2026-12-01T00:00:00.000Z"); }
+  for (const retrievedAt of [EPOCH, "garbage", 5, null]) {
+    const other = createCapabilityRegistry();
+    ingestArtificialAnalysisEvidence(other, AA_CATALOGS, AA, { fetchedAt: "2026-12-06T00:00:00.000Z", retrievedAt });
+    for (const { row } of rowsOf(other)) assert.equal(row.evaluation.dates.retrieved, null, String(retrievedAt));
+  }
+  const legacy = createCapabilityRegistry();
+  ingestArtificialAnalysisEvidence(legacy, AA_CATALOGS, AA, { fetchedAt: "2026-12-06T00:00:00.000Z" });
+  for (const { row } of rowsOf(legacy)) assert.equal(row.evaluation.dates.retrieved, "2026-12-06T00:00:00.000Z");
+});
+
 test("ingestion stays lenient: a malformed optional source value becomes null and never drops a score or throws", () => {
-  const official = { source: "test-vendor", url: "https://", published: "2026-13-45", benchmark: "terminal-bench", benchmarkVersion: "4.0", caveat: "vendor table",
+  const official = { source: "test-vendor", url: "https://\\example.com", published: "2026-13-45", benchmark: "terminal-bench", benchmarkVersion: "4.0", caveat: "vendor table",
     scores: [{ adapterId: "claude", modelId: "claude-sonnet-5-5", value: 50 }] };
   const registry = createCapabilityRegistry();
   assert.doesNotThrow(() => ingestOfficialSnapshotEvidence(registry, [official]));

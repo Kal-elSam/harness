@@ -55,9 +55,10 @@ function slugMatch(text) {
 const fromSlug = text => slugMatch(text)?.variantClass ?? null;
 
 /**
- * The class named by the last parenthetical of an AA display name, with the label as the name wrote it: the comma-separated
- * segments that state the regime or the effort, in their own text ("Non-reasoning, High"). Only whole segments count, so
- * "(Max, Default Fallback)" is max (label "Max") while "(Based on GLM-5.2)" or "(Dec '24)" carry no effort information.
+ * The class named by the last parenthetical of an AA display name, with the label as the name wrote it: the exact published text
+ * from the first to the last comma-separated segment that states the regime or the effort, original case, spacing and separators
+ * included ("Non-reasoning,  High"), never a rebuilt string. Only whole segments count, so "(Max, Default Fallback)" is max
+ * (label "Max") while "(Based on GLM-5.2)" or "(Dec '24)" carry no effort information.
  */
 function nameMatch(name) {
   if (typeof name !== "string") return null;
@@ -65,15 +66,24 @@ function nameMatch(name) {
   if (!group) return null;
   let regime = null;
   let effort = null;
-  const stated = [];
+  let first = -1;
+  let last = -1;
+  let position = 0;
   for (const raw of group[1].split(",")) {
     const segment = raw.trim().toLowerCase();
-    if (segment === "non-reasoning") { regime = "non-reasoning"; stated.push(raw.trim()); }
-    else if (segment === "reasoning" || segment === "thinking") { regime ??= "reasoning"; stated.push(raw.trim()); }
-    else if (EFFORT_SEGMENT.has(segment)) { effort = segment; stated.push(raw.trim()); }
+    const start = position + raw.length - raw.trimStart().length;
+    position += raw.length + 1;
+    let stated = true;
+    if (segment === "non-reasoning") regime = "non-reasoning";
+    else if (segment === "reasoning" || segment === "thinking") regime ??= "reasoning";
+    else if (EFFORT_SEGMENT.has(segment)) effort = segment;
+    else stated = false;
+    if (!stated) continue;
+    if (first < 0) first = start;
+    last = start + raw.trim().length;
   }
   const variantClass = compose(regime, effort);
-  return variantClass == null ? null : { variantClass, label: stated.join(", ") };
+  return variantClass == null ? null : { variantClass, label: group[1].slice(first, last) };
 }
 const fromName = name => nameMatch(name)?.variantClass ?? null;
 
@@ -116,17 +126,23 @@ export function chooseComparisonVariant(classes) {
 }
 
 /**
- * The effort-variant class of one benchmark row together with the label the source published for it, by the same lookup order as
- * classifyEffortVariant (a plain variant label or slug, then the display name, then the slug): `{ variantClass, label }`, or null
- * when the row states no effort. `label` is the text as the source wrote it ("Low", "Non-reasoning, High", "medium"), or null when
- * the class came from a Kairo `effort-variant:` tag, which is not a published label.
+ * The effort-variant class of one benchmark row together with the label the source published for it: `{ variantClass, label }`, or
+ * null when the row states no effort. The class is exactly what classifyEffortVariant returns for the same row (the lookup order is
+ * not changed: a plain variant label or slug, then the display name, then the slug). Only the label is resolved on its own: when the
+ * row's display name states the same class, the display label is the published label of that measurement and wins over a slug
+ * ("Low" over "gpt-6-astra-low"); otherwise it is the label of the source that decided the class. `label` is the text as written
+ * ("Low", "Non-reasoning,  High", "medium"), or null when the class came from a Kairo `effort-variant:` tag and no display name
+ * states it, because a tag is not a published label.
  * @param {{variant?: string|null, name?: string|null, slug?: string|null}} row
  * @returns {{variantClass: string, label: string|null}|null}
  */
 export function describeEffortVariant({ variant = null, name = null, slug = null } = {}) {
+  let decided;
   if (typeof variant === "string" && variant.startsWith(TAG_PREFIX)) {
     const variantClass = variant.slice(TAG_PREFIX.length);
-    return variantClass ? { variantClass, label: null } : null;
-  }
-  return slugMatch(variant) ?? nameMatch(name) ?? slugMatch(slug);
+    decided = variantClass ? { variantClass, label: null } : null;
+  } else decided = slugMatch(variant) ?? nameMatch(name) ?? slugMatch(slug);
+  if (!decided) return null;
+  const display = nameMatch(name);
+  return display && display.variantClass === decided.variantClass ? { variantClass: decided.variantClass, label: display.label } : decided;
 }

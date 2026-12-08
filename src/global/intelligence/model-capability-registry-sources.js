@@ -177,12 +177,14 @@ function variantSiblings(match, aaModels, metric) {
  * @param {ReturnType<import("./capability-registry.js").createCapabilityRegistry>} registry
  * @param {Array<{adapterId: string, models: Array<object|string>}>} providerCatalogs
  * @param {Array<object>} aaModels
- * @param {{fetchedAt?: string}} [options]
+ * @param {{fetchedAt?: string, retrievedAt?: string|null}} [options] - `fetchedAt` is the legacy row date; `retrievedAt` the attested read time
  */
 export function ingestArtificialAnalysisEvidence(registry, providerCatalogs, aaModels, options = {}) {
-  // The legacy row `date` keeps taking the default `now`; `retrieved` is declared only for a fetch time the caller really supplied.
+  // The legacy row `date` keeps taking the default `now`. `retrieved` is declared only for a fetch time the caller really attests:
+  // `retrievedAt` when the caller states it (a caller whose `fetchedAt` is itself a fallback passes null or the real time), else the
+  // supplied `fetchedAt`. The default `now` and the epoch placeholder are never attested.
   const fetchedAt = options.fetchedAt === undefined ? new Date().toISOString() : options.fetchedAt;
-  const retrieved = attestedFetchTime(options.fetchedAt);
+  const retrieved = attestedFetchTime(options.retrievedAt !== undefined ? options.retrievedAt : options.fetchedAt);
   const catalogIds = [...catalogOwners(providerCatalogs).keys()];
   // L8: the same alias map as the scoring (carried by the catalogs, else the documented fallback), so evidence and score agree.
   const aliasEquivalence = aliasEquivalenceOf(providerCatalogs);
