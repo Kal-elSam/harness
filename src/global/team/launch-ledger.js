@@ -660,7 +660,10 @@ export async function runVerdictCli(options, deps = {}) {
       try {
         const governance = await (deps.loadGovernance ?? (() => import('./task-governance.js')))();
         const gate = await (deps.evaluateReviewAdmission ?? governance.evaluateReviewAdmission)({ homeDir, projectRoot, taskId: task.taskId ?? undefined,
-          role: outcome.role, provider: outcome.adapterId, declared: true });
+          role: outcome.role, provider: outcome.adapterId, model: outcome.modelId, declared: true,
+          // The same lazy reader as the exec gate; it is read only when the reviewer wrote for the task's own provider.
+          models: async () => (await import('./team-exec.js')).readReviewerModelList({ cwd: projectRoot, readCatalogs: deps.readCatalogs }) },
+        { readProjectStrategy: deps.readProjectStrategy });
         admission = governance.admissionRecord(gate);
         if (gate.contract.state === 'invalid') (deps.error ?? console.error)(`Admission contract configuration is invalid (${gate.contract.reason}); admission is inactive and earns no credit through this route.`);
       } catch {

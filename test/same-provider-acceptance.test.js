@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { admissionContractPath } from '../src/global/team/admission-contract.js';
 import { appendLaunchRecord, appendOutcomeRecord, launchLedgerPath, runVerdictCli } from '../src/global/team/launch-ledger.js';
-import { evaluateReviewAdmission, computeTaskState, ADMISSION_DECISIONS } from '../src/global/team/task-governance.js';
+import { evaluateReviewAdmission, computeTaskState, runTaskStateCli, ADMISSION_DECISIONS } from '../src/global/team/task-governance.js';
 import { runTeamExecCli } from '../src/global/team/team-exec.js';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 import { readFile } from 'node:fs/promises';
@@ -187,4 +187,81 @@ test('(f) the task state credits a same-provider review on a different model and
   const refused = await own.state();
   assert.equal(refused.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
   assert.ok(refused.reasons.includes('review_provider_excluded'), refused.reasons.join());
+});
+
+// ---- (g) to (k): the real verdict path (launch-ledger) and the task-state CLI judge by the ladder, not by the provider's name ---------------------------
+// No evaluateReviewAdmission wrapper here (test (f) simulates the ledger that way): the ledger calls the gate itself and reads the model list on its own.
+const verdictThrough = async (w, { provider = 'codex', model, role = 'Reviewer', extra = {} } = {}) => {
+  const ran = await w.exec({ provider, model, role }, extra);
+  const launch = (await w.ledger()).findLast(row => row.source === 'launch' && row.role === role);
+  return { ran, launch };
+};
+const recordVerdict = async (w, launch, deps = {}) => {
+  const row = await runVerdictCli({ agent: launch.agent, result: 'pass', executionId: launch.executionId, cwd: w.root, json: true },
+    { homeDir: w.home, resolveRoot: async () => w.root, log() {}, readCatalogs: async () => providerCatalogs, ...deps });
+  return { row, state: await w.state('task-1') };
+};
+
+test('(g) a same-provider review on a different physical model, recorded through launch-ledger, is admitted and labelled alternative', async t => {
+  const w = await world(t);
+  const { ran, launch } = await verdictThrough(w, { model: 'gpt-b' });
+  assert.equal(ran.code, 0, ran.errors);
+  const { row, state } = await recordVerdict(w, launch, modest);
+  assert.equal(row.admission.decision, ADMISSION_DECISIONS.ADMITTED, JSON.stringify(row.admission));
+  assert.deepEqual(row.admission.independence, ALTERNATIVE);
+  assert.deepEqual([state.state, state.reasons], ['REVIEWED_PENDING_PROVENANCE', ['provisional_not_acceptance']], JSON.stringify(state));
+});
+
+test('(h) the alias or effort variant of the author model recorded through launch-ledger stays WAIT', async t => {
+  const w = await world(t);
+  // The exec gate refuses the author's model, so the launch is recorded as a row a caller outside the gate could have written.
+  await appendLaunchRecord(w.home, w.root, { role: 'Reviewer', agent: 'kairo-codex', adapterId: 'codex', modelId: 'gpt-a-high', taskId: 'task-1', executionId: 'exec-0000-0091' });
+  await appendOutcomeRecord(w.home, w.root, { role: 'Reviewer', agent: 'kairo-codex', adapterId: 'codex', modelId: 'gpt-a-high', status: 'completed', taskId: 'task-1', executionId: 'exec-0000-0091' });
+  const { row, state } = await recordVerdict(w, { agent: 'kairo-codex', executionId: 'exec-0000-0091' }, modest);
+  assert.equal(row.admission.decision, ADMISSION_DECISIONS.WAIT);
+  assert.equal(row.admission.independence, undefined);
+  assert.equal(state.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
+});
+
+test('(i) the Security Reviewer with an explicit security-critical requirement stays WAIT through launch-ledger', async t => {
+  const w = await world(t);
+  await appendLaunchRecord(w.home, w.root, { role: 'Security Reviewer', agent: 'kairo-codex', adapterId: 'codex', modelId: 'gpt-b', taskId: 'task-1', executionId: 'exec-0000-0092' });
+  await appendOutcomeRecord(w.home, w.root, { role: 'Security Reviewer', agent: 'kairo-codex', adapterId: 'codex', modelId: 'gpt-b', status: 'completed', taskId: 'task-1', executionId: 'exec-0000-0092' });
+  const { row, state } = await recordVerdict(w, { agent: 'kairo-codex', executionId: 'exec-0000-0092' }, critical);
+  assert.equal(row.admission.decision, ADMISSION_DECISIONS.WAIT);
+  assert.equal(row.admission.independence, undefined);
+  assert.equal(state.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
+});
+
+test('(j) the task-state CLI credits a same-provider different-model review and stays denied without a model list', async t => {
+  const w = await world(t);
+  const { ran, launch } = await verdictThrough(w, { model: 'gpt-b' });
+  assert.equal(ran.code, 0, ran.errors);
+  await recordVerdict(w, launch, modest);
+  const cli = async deps => {
+    const out = [];
+    const result = await runTaskStateCli({ taskId: 'task-1', cwd: w.root, json: true }, { homeDir: w.home, resolveRoot: async () => w.root, log: x => out.push(x), error() {}, ...deps });
+    return { result, out };
+  };
+  const accepted = await cli({ readCatalogs: async () => providerCatalogs, ...modest });
+  assert.equal(accepted.result.state, 'REVIEWED_PENDING_PROVENANCE', JSON.stringify(accepted.result));
+  assert.deepEqual(accepted.result.review.independence, ALTERNATIVE);
+  const denied = await cli({ readCatalogs: async () => [], ...modest });
+  assert.equal(denied.result.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
+  assert.ok(denied.result.reasons.includes('review_provider_excluded'), denied.result.reasons.join());
+  const unreadable = await cli({ readCatalogs: async () => { throw new Error('no catalog'); }, ...modest });
+  assert.equal(unreadable.result.state, 'WAIT_FOR_INDEPENDENT_REVIEW');
+});
+
+test('(k) a cross-provider verdict is recorded exactly as before and never reads a model list', async t => {
+  const w = await world(t);
+  const { ran, launch } = await verdictThrough(w, { provider: 'claude', model: 'claude-sonnet-5-5' });
+  assert.equal(ran.code, 0, ran.errors);
+  const { row, state } = await recordVerdict(w, launch, { readCatalogs: async () => { throw new Error('model list read for a cross-provider review'); } });
+  assert.deepEqual(row.admission, { state: 'active', decision: ADMISSION_DECISIONS.ADMITTED, reason: 'admitted', excludedProviders: ['codex'] });
+  const out = [];
+  const cli = await runTaskStateCli({ taskId: 'task-1', cwd: w.root, json: true }, { homeDir: w.home, resolveRoot: async () => w.root, log: x => out.push(x), error() {},
+    readCatalogs: async () => { throw new Error('model list read for a cross-provider review'); } });
+  assert.deepEqual([cli.state, state.state], ['REVIEWED_PENDING_PROVENANCE', 'REVIEWED_PENDING_PROVENANCE']);
+  assert.equal(cli.review.independence, undefined);
 });

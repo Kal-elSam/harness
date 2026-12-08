@@ -64,6 +64,14 @@ export async function readExecutableProviderCatalogs({ cwd } = {}) {
 }
 
 /**
+ * The single reader of the model list that lets the gates judge a review of the author's provider by the independence ladder (the exec gate, the verdict
+ * admission and the task state all call it). It returns the complete candidate catalog; it is only ever called lazily, when a same-provider review is judged.
+ */
+export async function readReviewerModelList({ cwd, readCatalogs = readExecutableProviderCatalogs } = {}) {
+  return buildCompleteCandidateCatalog(await readCatalogs({ cwd }), [], {});
+}
+
+/**
  * Executability from the same complete candidate catalog routing uses, with no
  * approved team required. Automatic access and allowed/not_applicable entitlement
  * only; unknown ids fail closed, a superseded generation is lineage information and
@@ -585,7 +593,7 @@ export async function runTeamExecCli(options, deps = {}) {
         // The reviewer's model and the model list let the gate judge a review of the author's provider by the independence ladder (a different physical model,
         // never the author's own); the list is read only when the provider wrote for the task, and an unreadable one leaves the provider-level refusal.
         const gate = await (deps.evaluateReviewAdmission ?? evaluateReviewAdmission)({ homeDir, projectRoot, taskId: taskIdentity.taskId, role: options.role, provider: options.provider, model: options.model, declared: true,
-          models: async () => buildCompleteCandidateCatalog(await (deps.readCatalogs ?? readExecutableProviderCatalogs)({ cwd: projectRoot }), [], {}) },
+          models: () => readReviewerModelList({ cwd: projectRoot, readCatalogs: deps.readCatalogs }) },
         { readProjectStrategy: deps.readProjectStrategy });
         if (gate.contract.state === 'invalid' && !reportedInvalid) {
           reportedInvalid = true;

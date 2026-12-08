@@ -227,7 +227,9 @@ export async function runTaskStateCli(options, deps = {}) {
   try {
     if (typeof options.taskId !== 'string' || !options.taskId.trim()) throw new Error('Missing --task-id. Use kairo team task-state --task-id ID [--json].');
     const projectRoot = await (deps.resolveRoot ?? resolveProjectRoot)(options.cwd);
-    const result = await computeTaskState(deps.homeDir ?? resolveHomeDir(), projectRoot, options.taskId, deps);
+    // The model list is the one the exec gate reads, and only a same-provider review ever reads it; without one the review stays denied.
+    const models = deps.models ?? (async () => (await import('./team-exec.js')).readReviewerModelList({ cwd: projectRoot, readCatalogs: deps.readCatalogs }));
+    const result = await computeTaskState(deps.homeDir ?? resolveHomeDir(), projectRoot, options.taskId, { ...deps, models });
     if (result.admissionContract.state === 'invalid') (deps.error ?? console.error)(`Admission contract configuration is invalid (${result.admissionContract.reason}); admission is inactive and earns no credit through this route.`);
     log(options.json ? JSON.stringify(result) : [`${result.taskId}: ${result.state}`, `Reasons: ${result.reasons.join(', ')}`,
       'Provisional only: this is not acceptance and authorizes no delivery.'].join('\n'));
