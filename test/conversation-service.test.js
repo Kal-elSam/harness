@@ -1,5 +1,6 @@
 import test from "node:test";
 import { claudeAccessFor } from "./helpers/claude-access.js";
+import { EVIDENCE, scoredSeats, withEvidence } from "./helpers/synthetic-evidence.js";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1506,7 +1507,8 @@ test("snapshot deduplicates in-flight Codex usage probes and honors its TTL", as
 // `modelIntelligence.eligibility` without driving the real provider-probe
 // pipeline.
 
-const AUTOMATIC_MODEL = { candidateKey: "codex::gpt-6.1-sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" };
+// The constant carries its own scorer evidence so a test asserting reference equality on the routed model sees the same object the strategy holds.
+const AUTOMATIC_MODEL = withEvidence({ candidateKey: "codex::gpt-6.1-sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" });
 const MANUAL_MODEL = { candidateKey: "opencode-go::go-model", adapterId: "opencode-go", modelId: "go-model", displayName: "GLM Go Model", accessMode: "manual" };
 const ALTERNATIVE_MODEL = { candidateKey: "claude::claude-opus-5", adapterId: "claude", modelId: "claude-opus-5", displayName: "Claude Opus 5", accessMode: "automatic" };
 
@@ -1524,9 +1526,19 @@ function refusingLegacyRouter() {
   return () => { throw new Error("the legacy text-classification router must never be called on the role-based path"); };
 }
 
+// Scorer evidence for every seat model. A model constant that already carries the qualified evidence keeps its own identity, so a test asserting
+// reference equality on the routed model sees the strategy's object, not a copy.
+function scoredSeatsKeepingOwnRows(strategy) {
+  const own = new Map((strategy?.projectTeam ?? []).flatMap(seat => [seat?.model, seat?.fallback]).filter(row => row?.modelId).map(row => [`${row.adapterId}::${row.modelId}`, row]));
+  return scoredSeats(strategy).map(row => {
+    const mine = own.get(`${row.adapterId}::${row.modelId}`);
+    return mine && Object.keys(EVIDENCE.qualified).every(key => mine[key] === row[key]) ? mine : row;
+  });
+}
+
 function serviceWithEligibility(overrides, eligibility, modelEntitlement = null) {
   const service = createConversationService({
-    resolveRoot: async () => "/repo", homeDir: "/home/test",
+    resolveRoot: async () => "/repo", homeDir: "/home/test", teamProviders: ["claude", "codex", "cursor", "opencode-go"],
     selectExecutionProvider: refusingLegacyRouter(),
     ...overrides
   });
@@ -1537,7 +1549,7 @@ function serviceWithEligibility(overrides, eligibility, modelEntitlement = null)
     const strategy = await overrides.readProjectStrategy?.();
     const claude = { ...claudeAccessFor(strategy), ...snap.modelIntelligence?.modelEntitlement?.claude, ...modelEntitlement?.claude };
     const entitlement = { modelEntitlement: { ...snap.modelIntelligence?.modelEntitlement, ...modelEntitlement, claude } };
-    return { ...snap, modelIntelligence: { ...snap.modelIntelligence, eligibility, ...entitlement } };
+    return { ...snap, modelIntelligence: { ...snap.modelIntelligence, scoredAll: scoredSeatsKeepingOwnRows(strategy), eligibility, ...entitlement } };
   };
   return service;
 }

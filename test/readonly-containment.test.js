@@ -19,6 +19,7 @@ import { startRun } from "../src/global/runtime/run-manager.js";
 import { createConversationService } from "../src/global/team/service.js";
 import { seedClaudeAccess } from "./helpers/claude-access.js";
 import { billingWorld } from "./helpers/billing-world.js";
+import { withEvidence } from "./helpers/synthetic-evidence.js";
 
 // Billing (L8): every Codex launch passes its validated model explicitly. This file's launches read a scratch Kairo home whose account
 // catalog lists the models they use, and an empty Codex home (no config model), so a model-less launch runs the catalog default.
@@ -291,7 +292,7 @@ async function e2e(adapterId, { preflightHooks = null } = {}) {
     return child;
   };
   const service = createConversationService({
-    resolveRoot: async () => root, homeDir,
+    resolveRoot: async () => root, homeDir, teamProviders: ["claude", "codex", "cursor"],
     selectExecutionProvider: () => { throw new Error("legacy router must not be used"); },
     readPlan: async () => RECORD, verifyExecution: async () => RECORD,
     createRunId: () => `run_${adapterId}_${spawns.length}`,
@@ -310,7 +311,7 @@ async function e2e(adapterId, { preflightHooks = null } = {}) {
   const realSnapshot = service.snapshot.bind(service);
   service.snapshot = async (args) => {
     const snap = await realSnapshot(args);
-    return { ...snap, modelIntelligence: { ...snap.modelIntelligence, eligibility: { [adapterId]: { ok: true } }, modelEntitlement: access } };
+    return { ...snap, modelIntelligence: { ...snap.modelIntelligence, scoredAll: [withEvidence(model)], eligibility: { [adapterId]: { ok: true } }, modelEntitlement: access } };
   };
   const target = { role: "Builder", selection: "assigned", strategyFingerprint: "fp-1", candidateKey: model.candidateKey };
   const cleanup = async () => { await rm(root, { recursive: true, force: true }); await rm(homeDir, { recursive: true, force: true }); };

@@ -219,7 +219,7 @@ test("run supervisor strips billing variables from a raw adapter launch env at t
   await mkdir(homeDir, { recursive: true });
   const captured = [];
   const base = resolveExecutionAdapter("claude");
-  const rawAdapter = { ...base, preflight: async () => ({ ok: true }),
+  const rawAdapter = { ...base, availability: () => ({ available: true, compatible: true, launchable: true, reason: null }), preflight: async () => ({ ok: true }),
     buildLaunch: () => ({ command: "claude", args: ["x"], cwd: f.root, env: { ...f.env } }) };
   const { completion } = await startRun({ homeDir, agentId: "claude", task: "t", cwd: f.root, cliVersion: "0.0.0", resolveAdapterImpl: () => rawAdapter,
     spawnImpl: (command, args, options) => { captured.push(options.env); return fakeChild(0); } });
@@ -237,7 +237,7 @@ test("run supervisor refuses an adapter whose id is not a known provider and spa
   await mkdir(homeDir, { recursive: true });
   let spawned = 0;
   const base = resolveExecutionAdapter("claude");
-  const unknown = { ...base, id: "mystery-cli", preflight: async () => ({ ok: true }), buildLaunch: () => ({ command: "claude", args: [], cwd: f.root, env: { ...f.env } }) };
+  const unknown = { ...base, id: "mystery-cli", availability: () => ({ available: true, compatible: true, launchable: true, reason: null }), preflight: async () => ({ ok: true }), buildLaunch: () => ({ command: "claude", args: [], cwd: f.root, env: { ...f.env } }) };
   const { completion } = await startRun({ homeDir, agentId: "claude", task: "t", cwd: f.root, cliVersion: "0.0.0", resolveAdapterImpl: () => unknown,
     spawnImpl: () => { spawned += 1; return fakeChild(0); } });
   await completion.then(() => assert.fail("expected a refusal"), (error) => assert.ok(!String(error.message).includes(CANARY)));

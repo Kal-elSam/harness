@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createConversationService } from "../src/global/team/service.js";
 import { createConversationOperations } from "../src/global/team/operations.js";
 import { ADAPTER_PERMISSION_MODES } from "../src/global/runtime/run-permissions.js";
+import { scoredSeats } from "./helpers/synthetic-evidence.js";
 
 // Permission-mode tests need a non-frontier Builder under the shipped price reference.
 const MODEL = { candidateKey: "codex::gpt-6.1-sol", adapterId: "codex", modelId: "gpt-6.1-sol", displayName: "GPT-6.1 Sol", accessMode: "automatic" };
@@ -23,7 +24,7 @@ function harness({ authorize, adapterId = "codex" } = {}) {
   const calls = { launches: [], reserved: 0 };
   let link = null;
   const deps = {
-    resolveRoot: async () => "/repo", homeDir: "/home/test",
+    resolveRoot: async () => "/repo", homeDir: "/home/test", teamProviders: ["codex", "cursor"],
     selectExecutionProvider: () => { throw new Error("legacy router must not be used"); },
     readPlan: async () => RECORD, verifyExecution: async () => RECORD,
     createRunId: () => "run_fixed",
@@ -41,7 +42,7 @@ function harness({ authorize, adapterId = "codex" } = {}) {
   const realSnapshot = service.snapshot.bind(service);
   service.snapshot = async (args) => {
     const snap = await realSnapshot(args);
-    return { ...snap, modelIntelligence: { ...snap.modelIntelligence, eligibility: { [adapterId]: { ok: true } } } };
+    return { ...snap, modelIntelligence: { ...snap.modelIntelligence, scoredAll: scoredSeats(strategy), eligibility: { [adapterId]: { ok: true } } } };
   };
   return { service, calls, getLink: () => link };
 }
