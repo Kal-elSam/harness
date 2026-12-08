@@ -11,6 +11,7 @@ const catalog = [
 ];
 const eligibility = { codex: { ok: true }, claude: { ok: true }, "opencode-go": { ok: true } };
 const providerCapacity = { codex: { quotaRemainingPercent: 50 }, claude: { quotaRemainingPercent: 30 }, "opencode-go": { quotaRemainingPercent: 20 } };
+const teamProviders = ["claude", "codex", "opencode-go"];
 const strategy = {
   status: "active", profileFingerprint: "fp", roleCapabilities: { Explorer: { required: ["reasoning"] } },
   projectTeam: [{ role: "Explorer", model: catalog[0], assignmentSource: "quality" }]
@@ -18,7 +19,7 @@ const strategy = {
 
 function setup({ models = catalog, runs = [], extra = {} } = {}) {
   const service = createConversationService({
-    homeDir: "/unused", resolveRoot: async () => "/repo", now: () => NOW,
+    homeDir: "/unused", resolveRoot: async () => "/repo", now: () => NOW, teamProviders,
     readProjectStrategy: async () => strategy, listRunRecords: async () => runs, ...extra
   });
   service.snapshot = async () => ({ modelIntelligence: { eligibility, scoredAll: models, providerCapacity, modelEntitlement: { claude: Object.fromEntries(models.filter(m => m.adapterId === 'claude').map(m => [m.modelId, { status: 'allowed', reason: null }])) } } }); // access policy: an absent Claude entry is no evidence
@@ -46,7 +47,7 @@ test("service spreads tasks over every qualified model by capacity, never the on
 test("a model added to the catalog joins the pool on the next routing call", async () => {
   let models = catalog.slice(0, 2);
   const service = createConversationService({
-    homeDir: "/unused", resolveRoot: async () => "/repo", now: () => NOW,
+    homeDir: "/unused", resolveRoot: async () => "/repo", now: () => NOW, teamProviders,
     readProjectStrategy: async () => strategy, listRunRecords: async () => []
   });
   service.snapshot = async () => ({ modelIntelligence: { eligibility, scoredAll: models, providerCapacity, modelEntitlement: { claude: Object.fromEntries(models.filter(m => m.adapterId === 'claude').map(m => [m.modelId, { status: 'allowed', reason: null }])) } } }); // access policy: an absent Claude entry is no evidence
