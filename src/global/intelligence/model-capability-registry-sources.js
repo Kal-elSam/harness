@@ -307,9 +307,11 @@ export function ingestHuggingFaceLeaderboardEvidence(registry, providerCatalogs,
  * @param {ReturnType<import("./model-capability-registry.js").createCapabilityRegistry>} registry
  * @param {Array<{adapterId: string, models: Array<object|string>}>} providerCatalogs
  * @param {Array<object>} rows
- * @param {{fetchedAt?: string}} options
+ * @param {{fetchedAt?: string|null, retrievedAt?: string|null}} options - `fetchedAt` is the legacy row date; `retrievedAt`, when stated
+ *   (null included), alone decides the attested read time, and when absent `fetchedAt` is used as before
  */
-export function ingestOpenRouterBenchmarksEvidence(registry, providerCatalogs, rows, { fetchedAt = null } = {}) {
+export function ingestOpenRouterBenchmarksEvidence(registry, providerCatalogs, rows, { fetchedAt = null, retrievedAt } = {}) {
+  const retrieved = attestedFetchTime(retrievedAt !== undefined ? retrievedAt : fetchedAt);
   const entries = (Array.isArray(rows) ? rows : [])
     .filter(row => row && typeof row === "object" && !Array.isArray(row) && typeof row.model_permaslug === "string")
     .map(row => ({ ...row, modelId: row.model_permaslug }));
@@ -358,7 +360,7 @@ export function ingestOpenRouterBenchmarksEvidence(registry, providerCatalogs, r
             evaluation: {
               publisher: "openrouter-benchmarks", evaluator: row.source === "openrouter" ? "openrouter" : null,
               benchmark: { id: row.source === "openrouter" ? evaluationTextOrNull(row.benchmark_type) : null },
-              dates: { retrieved: attestedFetchTime(fetchedAt) }
+              dates: { retrieved }
             }
           });
         }

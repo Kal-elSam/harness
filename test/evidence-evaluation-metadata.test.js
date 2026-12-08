@@ -735,3 +735,57 @@ test("ingestion stays lenient: a malformed optional source value becomes null an
   assert.equal(row.evaluation.methodology.margin, null);
   assert.equal(row.evaluation.dates.retrieved, null, "a retrieved date that is not a real day is unknown");
 });
+
+test("describeEffortVariant keeps the written case of a slug label when lowercasing changes the text length", () => {
+  const described = input => effortVariant.describeEffortVariant(input);
+  // U+0130 (capital I with dot) lowercases to two characters, so the lowercase text is longer than the text as written.
+  assert.notEqual("İ-LOW".toLowerCase().length, "İ-LOW".length);
+  assert.deepEqual(described({ slug: "İ-LOW" }), { variantClass: "low", label: "LOW" });
+  assert.deepEqual(described({ slug: "İ-Non-Reasoning-HIGH-Effort" }), { variantClass: "non-reasoning+high", label: "Non-Reasoning-HIGH-Effort" });
+  assert.deepEqual(described({ slug: "  İ-Non-Reasoning  " }), { variantClass: "non-reasoning", label: "Non-Reasoning" });
+  assert.deepEqual(described({ variant: "İ-MeDiUm" }), { variantClass: "medium", label: "MeDiUm" });
+  assert.deepEqual(described({ slug: "İ-THINKING" }), { variantClass: "reasoning", label: "THINKING" });
+  for (const input of [{ slug: "İ-LOW" }, { slug: "İ-Non-Reasoning-HIGH-Effort" }, { slug: "  İ-Non-Reasoning  " }, { variant: "İ-MeDiUm" }, { slug: "İ-THINKING" }]) {
+    assert.equal(described(input).variantClass, effortVariant.classifyEffortVariant(input), JSON.stringify(input));
+  }
+});
+
+test("a URL with any whitespace anywhere is rejected, including the no-break and other Unicode spaces", () => {
+  const registry = registryWith(ID);
+  for (const space of [" ", " ", "　", "﻿"]) {
+    for (const url of [`https://example.com/a${space}b`, `https://exa${space}mple.com`, `https://example.com${space}`, `${space}https://example.com`, `https://example.com/?q=${space}`]) {
+      assert.equal(provenance.isEvaluationUrl(url), false, JSON.stringify(url));
+      assert.throws(() => registry.addEvidence(ID, base({ evaluation: { methodology: { url } } })), /methodology\.url/, JSON.stringify(url));
+    }
+  }
+  for (const url of ["https://example.com/a%20b", "https://example.com/a%C2%A0b", "https://example.com/path?q=a%20b#c%20d"]) assert.equal(provenance.isEvaluationUrl(url), true, url);
+  registry.addEvidence(ID, base({ evaluation: { methodology: { url: "https://example.com/a%20b" } } }));
+  assert.equal(registry.getEvidence(ID).length, 1);
+  // Ingestion stays lenient: a bad source URL becomes null, the score is kept and nothing throws.
+  const official = { source: "test-vendor", url: "https://example.com/a b", published: "2026-10-01", benchmark: "terminal-bench", benchmarkVersion: "4.0", caveat: "vendor table",
+    scores: [{ adapterId: "claude", modelId: "claude-sonnet-5-5", value: 50 }] };
+  const lenient = createCapabilityRegistry();
+  assert.doesNotThrow(() => ingestOfficialSnapshotEvidence(lenient, [official]));
+  const [row] = lenient.getEvidence("claude:claude-sonnet-5-5", "terminal-bench");
+  assert.equal(row.value, 50);
+  assert.equal(row.evaluation.methodology.url, null);
+});
+
+test("ingestOpenRouterBenchmarksEvidence with fetchedAt only behaves exactly as before, and a stated retrievedAt alone decides retrieved", () => {
+  const catalogs = [{ adapterId: "codex", models: [{ id: "model-one" }] }];
+  const rows = [{ model_permaslug: "model-one", source: "openrouter", benchmark_type: "gpqa_diamond", accuracy: 0.5 }];
+  const retrievedOf = options => {
+    const registry = createCapabilityRegistry();
+    ingestOpenRouterBenchmarksEvidence(registry, catalogs, rows, options);
+    const [row] = registry.getEvidence("codex:model-one");
+    return { date: row.date, retrieved: row.evaluation.dates.retrieved };
+  };
+  assert.deepEqual(retrievedOf({ fetchedAt: "2026-11-14T10:00:00.000Z" }), { date: "2026-11-14T10:00:00.000Z", retrieved: "2026-11-14T10:00:00.000Z" });
+  assert.deepEqual(retrievedOf({}), { date: null, retrieved: null });
+  assert.deepEqual(retrievedOf(), { date: null, retrieved: null });
+  assert.deepEqual(retrievedOf({ fetchedAt: "1970-01-01T00:00:00.000Z" }), { date: "1970-01-01T00:00:00.000Z", retrieved: null });
+  assert.deepEqual(retrievedOf({ fetchedAt: "2026-12-01T00:00:00.000Z", retrievedAt: undefined }), { date: "2026-12-01T00:00:00.000Z", retrieved: "2026-12-01T00:00:00.000Z" });
+  assert.deepEqual(retrievedOf({ fetchedAt: "2026-12-01T00:00:00.000Z", retrievedAt: "2026-11-20T08:00:00.000Z" }), { date: "2026-12-01T00:00:00.000Z", retrieved: "2026-11-20T08:00:00.000Z" });
+  assert.deepEqual(retrievedOf({ fetchedAt: "2026-12-01T00:00:00.000Z", retrievedAt: null }), { date: "2026-12-01T00:00:00.000Z", retrieved: null });
+  assert.deepEqual(retrievedOf({ fetchedAt: "2026-12-01T00:00:00.000Z", retrievedAt: "not a date" }), { date: "2026-12-01T00:00:00.000Z", retrieved: null });
+});

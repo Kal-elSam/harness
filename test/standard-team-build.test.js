@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildStandardTeam, openRouterRows, orderRole } from "../scripts/build-standard-team.mjs";
+import { buildStandardTeam, openRouterFetchedAt, openRouterRows, orderRole } from "../scripts/build-standard-team.mjs";
 import { validateStandardTeam, standardTeamRoleIds, shippedStandardTeam, STANDARD_TEAM_FILE } from "../src/global/intelligence/standard-team.js";
 import { createHash } from "node:crypto";
 import { ROLE_REGISTRY, isModelCompatibleWithRole } from "../src/global/intelligence/role-registry.js";
@@ -228,4 +228,71 @@ test('class-only regeneration rejects evidence-build flags before writing anythi
     assert.throws(() => execFileSync(process.execPath, ['scripts/build-standard-team.mjs', '--reclassify', source, flag, 'unused', '--write'],
       { cwd: root, encoding: 'utf8', stdio: 'pipe' }), /cannot be combined/);
   }
+});
+
+// ---- evaluation metadata: what the script passes to each source (M1) ---------------------------------------------------------
+// The registry the build fills is internal; `audit.registry` exposes it (the one additive seam) so the rows can be inspected.
+const evaluationRows = (options = {}) => {
+  const aaSnapshot = { ...JSON.parse(readFileSync(fixture("aa.json"), "utf8")), ...(options.aaFetchedAt === undefined ? {} : { fetchedAt: options.aaFetchedAt }) };
+  if (options.aaFetchedAt === null) delete aaSnapshot.fetchedAt;
+  const rows = [
+    { model_permaslug: "fx-claude-mid", source: "openrouter", benchmark_type: "gpqa_diamond", accuracy: 0.7 },
+    { model_permaslug: "fx-codex-mid", source: "design-arena", arena: "models", category: "codecategories", win_rate: 61 }
+  ];
+  const audit = {};
+  buildStandardTeam({ aaSnapshot, openRouterRows: rows, catalog: JSON.parse(readFileSync(fixture("catalog.json"), "utf8")),
+    generatedAt: options.generatedAt ?? null, ...(options.openRouterFetchedAt === undefined ? {} : { openRouterFetchedAt: options.openRouterFetchedAt }), audit });
+  const collect = source => {
+    const found = [];
+    for (const identity of audit.registry.listIdentities?.() ?? []) {
+      for (const row of audit.registry.getEvidence(identity.id)) if (row.source === source) found.push(row);
+    }
+    return found;
+  };
+  return { aa: collect("artificial-analysis-free"), openrouter: collect("openrouter-benchmarks:openrouter"), arena: collect("openrouter-benchmarks:design-arena") };
+};
+
+test("the script gives Artificial Analysis rows the snapshot's own read time as retrieved, never the generation date", () => {
+  const { aa } = evaluationRows({ generatedAt: "2026-12-01T00:00:00.000Z" });
+  assert.ok(aa.length > 0, "Artificial Analysis rows exist");
+  for (const row of aa) {
+    assert.equal(row.date, "2026-12-01T00:00:00.000Z", "the legacy row date is the stamp, as before");
+    assert.equal(row.evaluation.dates.retrieved, "2026-11-14T10:00:00.000Z");
+  }
+  const defaulted = evaluationRows({}).aa;
+  for (const row of defaulted) { assert.equal(row.date, "2026-11-14T10:00:00.000Z"); assert.equal(row.evaluation.dates.retrieved, "2026-11-14T10:00:00.000Z"); }
+});
+
+test("a snapshot without fetchedAt and a generation date leaves the Artificial Analysis retrieved date null", () => {
+  const { aa } = evaluationRows({ aaFetchedAt: null, generatedAt: "2026-12-01T00:00:00.000Z" });
+  assert.ok(aa.length > 0);
+  for (const row of aa) {
+    assert.equal(row.date, "2026-12-01T00:00:00.000Z");
+    assert.equal(row.evaluation.dates.retrieved, null);
+  }
+});
+
+test("the script gives OpenRouter rows their own read time as retrieved, null without one, never the generation or the Artificial Analysis time", () => {
+  const supplied = evaluationRows({ generatedAt: "2026-12-01T00:00:00.000Z", openRouterFetchedAt: "2026-11-20T08:00:00.000Z" });
+  const none = evaluationRows({ generatedAt: "2026-12-01T00:00:00.000Z" });
+  for (const [kind, expected] of [[supplied, "2026-11-20T08:00:00.000Z"], [none, null]]) {
+    const rows = [...kind.openrouter, ...kind.arena];
+    assert.equal(rows.length, 2, "one row per OpenRouter source");
+    for (const row of rows) {
+      assert.equal(row.date, "2026-12-01T00:00:00.000Z", "the legacy row date is the stamp, as before");
+      assert.equal(row.evaluation.dates.retrieved, expected);
+    }
+  }
+});
+
+test("the script reads the OpenRouter read time from the stored snapshot's own fetchedAt and the standard team document is unchanged", () => {
+  const snapshotPath = join(mkdtempSync(join(tmpdir(), "standard-team-openrouter-")), "snapshot.json");
+  try {
+    const raw = JSON.parse(readFileSync(fixture("openrouter.json"), "utf8"));
+    writeFileSync(snapshotPath, JSON.stringify({ fetchedAt: "2026-11-20T08:00:00.000Z", rows: raw.data }));
+    const withSnapshot = execFileSync(process.execPath, ["scripts/build-standard-team.mjs", "--aa", fixture("aa.json"), "--openrouter", snapshotPath, "--catalog", fixture("catalog.json")], { cwd: root, encoding: "utf8" });
+    assert.equal(withSnapshot, run([]), "the document does not depend on the read time");
+    assert.equal(openRouterFetchedAt({ fetchedAt: "2026-11-20T08:00:00.000Z", rows: raw.data }), "2026-11-20T08:00:00.000Z");
+    for (const document of [raw, { rows: raw.data }, { fetchedAt: 5, rows: [] }, { fetchedAt: "", rows: [] }, null, undefined]) assert.equal(openRouterFetchedAt(document), null);
+  } finally { rmSync(dirname(snapshotPath), { recursive: true, force: true }); }
 });

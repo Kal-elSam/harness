@@ -59,6 +59,11 @@ export function openRouterRows(document) {
   throw new Error("The OpenRouter benchmarks file needs a `data` array (raw response) or a `rows` array (stored snapshot).");
 }
 
+/** The read time an OpenRouter stored snapshot states for itself (`fetchedAt`), else null: a raw response carries none. */
+export function openRouterFetchedAt(document) {
+  return typeof document?.fetchedAt === "string" && document.fetchedAt ? document.fetchedAt : null;
+}
+
 function normalizeCatalog(catalog) {
   const entries = Object.entries(catalog ?? {});
   if (!entries.length) throw new Error("The catalog needs at least one provider with models.");
@@ -71,18 +76,23 @@ function normalizeCatalog(catalog) {
 /**
  * Builds the standard team document from an Artificial Analysis snapshot, OpenRouter benchmark rows and a catalog.
  * Pure: the same inputs always give the same document.
- * An optional `audit` object receives, per role, the ordered `{ modelId, tier, fit, cost, index }` rows so the order can be inspected.
+ * An optional `audit` object receives, per role, the ordered `{ modelId, tier, fit, cost, index }` rows so the order can be inspected,
+ * and under `registry` the evidence registry the build filled (so the rows each source stored can be inspected).
+ * `generatedAt` stamps the list and the legacy row dates; it is never a retrieval date. Each source's own read time is its attested
+ * `retrieved` date: the Artificial Analysis snapshot's `fetchedAt`, and `openRouterFetchedAt` (null when the input states none).
  * @returns {{ schemaVersion: number, version: string, generatedAt: string, source: string, roles: Record<string, Array<{adapterId: string, modelId: string}>> }}
  */
-export function buildStandardTeam({ aaSnapshot, openRouterRows: rows, catalog = DEFAULT_CATALOG, version = null, generatedAt = null, audit = null }) {
+export function buildStandardTeam({ aaSnapshot, openRouterRows: rows, catalog = DEFAULT_CATALOG, version = null, generatedAt = null, openRouterFetchedAt: openRouterReadAt = null, audit = null }) {
   const aaModels = aaSnapshot?.models;
   if (!Array.isArray(aaModels)) throw new Error("The Artificial Analysis snapshot needs a `models` array.");
   const stamp = generatedAt ?? aaSnapshot.fetchedAt;
   if (typeof stamp !== "string" || Number.isNaN(Date.parse(stamp))) throw new Error("A generated date is needed: pass --generated-at or use a snapshot with fetchedAt.");
   const providerCatalogs = normalizeCatalog(catalog);
   const registry = createCapabilityRegistry();
-  ingestArtificialAnalysisEvidence(registry, providerCatalogs, aaModels, { fetchedAt: stamp });
-  ingestOpenRouterBenchmarksEvidence(registry, providerCatalogs, rows, { fetchedAt: stamp });
+  // `fetchedAt` stays the legacy row date (the stamp); `retrievedAt` is the read time each input really states, else null.
+  ingestArtificialAnalysisEvidence(registry, providerCatalogs, aaModels, { fetchedAt: stamp, retrievedAt: aaSnapshot.fetchedAt ?? null });
+  ingestOpenRouterBenchmarksEvidence(registry, providerCatalogs, rows, { fetchedAt: stamp, retrievedAt: openRouterReadAt ?? null });
+  if (audit) audit.registry = registry;
 
   const scored = new Map(scoreAvailableModels(providerCatalogs, aaModels).map(model => [keyOf(model), model]));
   const candidates = [];
@@ -183,10 +193,13 @@ export function main(argv, { log = text => process.stdout.write(`${text}\n`) } =
     ...reclassifyStandardTeam(readJson(options.reclassify)),
     ...(options.version ? { version: options.version } : {}),
     ...(options.generatedAt ? { generatedAt: options.generatedAt } : {})
-  }) : buildStandardTeam({
-    aaSnapshot: readJson(options.aa), openRouterRows: openRouterRows(readJson(options.openrouter)),
-    catalog: options.catalog ? readJson(options.catalog) : DEFAULT_CATALOG, version: options.version ?? null, generatedAt: options.generatedAt ?? null
-  });
+  }) : (() => {
+    const openRouterDocument = readJson(options.openrouter);
+    return buildStandardTeam({
+      aaSnapshot: readJson(options.aa), openRouterRows: openRouterRows(openRouterDocument), openRouterFetchedAt: openRouterFetchedAt(openRouterDocument),
+      catalog: options.catalog ? readJson(options.catalog) : DEFAULT_CATALOG, version: options.version ?? null, generatedAt: options.generatedAt ?? null
+    });
+  })();
   const text = `${JSON.stringify(document, null, 2)}\n`;
   if (options.write) {
     writeFileSync(resolve(options.out ?? DEFAULT_OUTPUT), text);

@@ -35,10 +35,11 @@ function slugMatch(text) {
   if (typeof text !== "string" || !text) return null;
   const trimmed = text.trim();
   const value = trimmed.toLowerCase();
-  // The label is cut from the text as written; a lowercase form of another length (rare Unicode) falls back to the lowercase text.
+  // The label is cut from the text as written. Every pattern is anchored at the end of the text and its match is ASCII, so the label
+  // is the last characters of the trimmed text, counted from the end: a lowercase form of another length (rare Unicode) cannot shift it.
   const labelOf = match => {
     const start = match.index + (value[match.index] === "-" ? 1 : 0);
-    return value.length === trimmed.length ? trimmed.slice(start) : value.slice(start);
+    return trimmed.slice(trimmed.length - (value.length - start));
   };
   const nonReasoningEffort = SLUG_NON_REASONING_EFFORT.exec(value);
   if (nonReasoningEffort) return { variantClass: compose("non-reasoning", nonReasoningEffort[1]), label: labelOf(nonReasoningEffort) };

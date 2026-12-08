@@ -96,11 +96,11 @@ export function isEvaluationDate(value) {
 // The authority of an absolute URL: optional userinfo, a non-empty host (a name or a bracketed IPv6 address) and an optional numeric port.
 const URL_AUTHORITY = /^(?:[^@]+@)?(?:[^\s\\/?#@:[\]]+|\[[0-9a-fA-F:.]+\])(?::\d*)?$/;
 /**
- * Whether a value is an absolute http(s) URL in the plain `scheme://authority` form: no backslash, whitespace or control
+ * Whether a value is an absolute http(s) URL in the plain `scheme://authority` form: no backslash, whitespace (any Unicode space, as `\s`) or control
  * character anywhere (the URL parser would repair or strip them), a non-empty well-formed authority, and one the parser accepts.
  */
 export function isEvaluationUrl(value) {
-  if (typeof value !== "string" || /[\u0000-\u0020\u007f-\u009f\\]/.test(value)) return false;
+  if (typeof value !== "string" || /[\u0000-\u0020\u007f-\u009f\\\s]/.test(value)) return false;
   const match = /^https?:\/\/([^/?#]*)/i.exec(value);
   if (!match || !URL_AUTHORITY.test(match[1])) return false;
   try { const url = new URL(value); return ["http:", "https:"].includes(url.protocol) && url.hostname !== ""; } catch { return false; }
