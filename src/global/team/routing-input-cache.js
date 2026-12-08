@@ -34,6 +34,7 @@ import { providerAuthority, PROVIDER_NOT_IN_TEAM } from './approval-authority.js
 import { readManualPicks, manualPickForRole } from './manual-picks.js';
 import { builderQuotaPool } from '../intelligence/price-tier.js';
 import { withRoleCatalog, currentRegistry } from '../intelligence/role-registry.js';
+import { sameProviderAllowedFor } from '../intelligence/model-intelligence.js';
 import { providersWithUnusedQuota } from '../intelligence/quota-pacing.js';
 import { evaluateReviewAdmission } from './task-governance.js';
 import { declaresAdmission, readAdmissionContract, readEffectiveActivation, resolveAdmissionState } from './admission-contract.js';
@@ -251,7 +252,7 @@ export async function readLaunchDirective({ role, agent, cwd, activeHost, homeDi
       const roles = Object.fromEntries((officialTeamState.preset?.seats ?? []).map(seat => [seat.role, {
         pool: seat.available ? [{ adapterId: seat.provider, modelId: seat.modelId }] : []
       }]));
-      return { ...snapshot, cache: { ...snapshot.cache, roles } };
+      return { ...snapshot, cache: { ...snapshot.cache, roles }, launchCatalog: [...(snapshot.cache?.models ?? []), ...officialCatalog(officialTeamState.preset)] };
     } });
   // A successful negotiated answer is fresh core evidence: bring the known-reviewer snapshot (S114) in line when its content would
   // change. Short lock wait (the hook gives the route two seconds) and never an effect on the answer. Not for an unsupported protocol.
@@ -502,6 +503,10 @@ export async function readTeamRoute({ role, agent, provider, cwd, activeHost, ho
     ...(names ? { targetAgent: hostTargetAgent(names.byRole.get(role)?.get(route.provider), host, { homeDir, projectRoot }), targetModel: route.model?.modelId ?? null } : {}) };
 }
 
+/** The physical models of the official composition (candidates and seats), the catalog the cap identity of an alias or effort variant is judged against. */
+const officialCatalog = preset => [...(preset?.candidates ?? []).map(row => ({ adapterId: row.provider, modelId: row.modelId })), ...(preset?.seats ?? []).filter(row => row.available).map(row => ({ adapterId: row.provider, modelId: row.modelId }))]
+  .filter(row => row.adapterId && row.modelId);
+
 /**
  * The route while the official team is selected (G5, governed first run S6). The approval state and the official seat come from the same
  * read-only composition `kairo team default` runs (persisted evidence only); `deps.officialTeamState` (one read for many roles) or
@@ -511,9 +516,13 @@ async function officialSelectionRoute({ role, selection, homeDir, host, projectR
   if (!selection.team || selection.unreadable) { const answer = officialTeamRoute({ role, selection }); return { ...answer, ...hostFields(host, answer) }; }
   const state = deps.officialTeamState ?? await readOfficialTeamState({ homeDir, env: deps.env ?? process.env, now: deps.now, activeHost: host.id ? host : null }, deps);
   const held = state.preset?.seats?.find((row) => row.role === role) ?? null;
+  // The preset's label (its own wording) is what the live composition decided for this seat; it is completed here, where the seat is read, with the provider and model it describes,
+  // in the shape the ladder consumer checks. officialTeamRoute never builds one.
+  const presetLabel = held?.available && held.independence?.level === 'alternative' && held.independence.basis === 'same provider, different model'
+    ? { level: 'alternative', basis: 'same_provider_different_model', provider: held.provider, modelId: held.modelId } : null;
   const seat = held ? { role: held.role, available: held.available === true, tier: held.tier ?? null, provider: held.provider ?? null, modelId: held.modelId ?? null,
     physicalKey: held.available ? held.physicalKey ?? `${held.provider}::${held.modelId}` : null, configurationKey: held.configurationKey ?? null,
-    nativeAgent: held.nativeAgent ?? null, effort: held.configuration?.effort ?? null, ...(held.independence ? { independence: held.independence } : {}), ...(held.available ? {} : { reasonCode: held.reasonCode ?? null }) } : null;
+    nativeAgent: held.nativeAgent ?? null, effort: held.configuration?.effort ?? null, ...(presetLabel ? { independence: presetLabel } : {}), ...(held.available ? {} : { reasonCode: held.reasonCode ?? null }) } : null;
   // The seated Builders (model level): the authors the ladder compares a labelled review seat with.
   const builders = (state.preset?.seats ?? []).filter((row) => row.available && row.provider && row.modelId && catalog.registry?.[row.role]?.builder === true)
     .map((row) => ({ provider: row.provider, modelId: row.modelId }));
@@ -531,8 +540,15 @@ async function officialSelectionRoute({ role, selection, homeDir, host, projectR
   // restriction subordinate to those: it can only narrow, never replace or widen them. An empty limit or intersection authorizes nothing; the router is never left to its default.
   // An inaccessible profile path, an unreadable or invalid profile and an invalid injected list reject: nothing is authorized.
   const teamProviders = await resolveOfficialRouteProviders({ homeDir, workspaceRoot: projectRoot, injected: deps.teamProviders ?? deps.snapshot?.teamProviders ?? null, preset: state.preset });
+  // The stored explicit security-critical requirement of the project (its demand assessment), read only for a labelled seat: it keeps the role that carries the security risk cross-provider.
+  let sameProviderAllowed = true;
+  if (presetLabel) {
+    let demand = null;
+    try { demand = storedProjectDemand(await (deps.readProjectStrategy ?? readProjectStrategy)(homeDir, projectRoot)); } catch { /* no stored demand */ }
+    sameProviderAllowed = withRoleCatalog(catalog, () => sameProviderAllowedFor(role, demand));
+  }
   const answer = officialTeamRoute({ role, selection, approval: state.approval, seat, linked, admissionActive, provider,
-    excludedProviders: gate?.excludedProviders ?? [], host, teamProviders, builders });
+    excludedProviders: gate?.excludedProviders ?? [], host, teamProviders, builders, models: officialCatalog(state.preset), sameProviderAllowed });
   return { ...answer, ...hostFields(host, answer) };
 }
 

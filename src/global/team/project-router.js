@@ -79,7 +79,7 @@ const OFFICIAL_TEAM_BLOCK_REASON = Object.freeze({
  * The selected official seat may route only with valid approval, a linked task and active project admission.
  * All blocked answers keep provider, model and agentName null; no project seat stands in.
  */
-export function officialTeamRoute({ role, selection, approval = null, seat = null, linked = false, admissionActive = false, provider, excludedProviders = [], host, teamProviders = null, builders = [] }) {
+export function officialTeamRoute({ role, selection, approval = null, seat = null, linked = false, admissionActive = false, provider, excludedProviders = [], host, teamProviders = null, builders = [], models = [], sameProviderAllowed = true }) {
   const state = approval?.state ?? "none";
   // 03B C3b: the standing of the selected seat comes from the shared authority (approval-authority.js), the one the project router and the official approval read.
   // The qualification is what the composition recorded for the seat (tier `recommended`: the shared selector qualified it for the role, as evaluateOfficialApproval
@@ -92,22 +92,25 @@ export function officialTeamRoute({ role, selection, approval = null, seat = nul
   const standingReason = standing && !standing.eligibility.eligible ? standing.eligibility.reason : null;
   const authorized = selection?.team === "default" && !selection?.unreadable && state === "valid" && linked && admissionActive;
   // A review seat the selector labelled `alternative` (a different model of the Builder's provider, seated because no other provider is viable and sustainable) is judged by the
-  // ladder, not by the provider's name: the provider that wrote for the task excludes the seat only when the ladder refuses it. Only with several authorized providers; a single
-  // provider keeps the provider-level exclusion it always had.
-  const alternativeLabel = seat?.available && seat?.independence?.level === "alternative" && authorizedProviderSet(teamProviders).size > 1
-    ? { level: "alternative", basis: "same_provider_different_model", provider: seat.provider, modelId: seat.modelId } : null;
-  const alternativeDecision = alternativeLabel && excludedProviders.includes(seat.provider)
-    ? labelledSeatDecision({ seat: { model: { adapterId: seat.provider, modelId: seat.modelId }, independence: alternativeLabel },
-      authors: [...excludedProviders].flatMap((name) => {
-        const own = builders.filter((row) => row.provider === name);
-        return own.length ? own : [{ provider: name, modelId: null }];
-      }) }) : null;
+  // ladder, not by the provider's name. The label is the one the live composition wrote for this seat (routing-input-cache.js completes the preset's label with the seat it describes);
+  // it is passed on unmodified, so a label that does not describe this seat or is incomplete judges nothing and the seat keeps the provider-level exclusion. The authors are the
+  // providers that wrote for the task (their Builder seats, by model), else every Builder seat; aliases and effort variants of an author model count as that model; an explicit
+  // security-critical requirement (`sameProviderAllowed: false`) refuses the seat for a task whose provider wrote. Only with several authorized providers; a single provider
+  // keeps the provider-level exclusion it always had.
+  const labelled = seat?.available && seat?.independence && authorizedProviderSet(teamProviders).size > 1;
+  const alternativeDecision = labelled ? labelledSeatDecision({ seat: { model: { adapterId: seat.provider, modelId: seat.modelId }, independence: seat.independence },
+    keyOf: physicalIdentityKeyOf(models), sameProviderAllowed,
+    authors: excludedProviders.length ? [...excludedProviders].flatMap((name) => {
+      const own = builders.filter((row) => row.provider === name);
+      return own.length ? own : [{ provider: name, modelId: null }];
+    }) : builders }) : null;
+  const alternativeAccepted = alternativeDecision?.accepted === true && alternativeDecision.level === "alternative";
   const seatReason = !seat?.available || !seat?.provider || !seat?.modelId ? (seat?.reasonCode ?? "no_seat")
     : standingReason ? standingReason
     : !seat.nativeAgent?.agent ? "no_native_agent"
       : provider && provider !== seat.provider ? "official_team_provider_mismatch"
         : host && !hostAllowsProvider(host, seat.provider) ? "host_provider_unavailable"
-          : excludedProviders.includes(seat.provider) && !alternativeDecision?.accepted ? "independent_provider_required" : null;
+          : excludedProviders.includes(seat.provider) && !alternativeAccepted ? "independent_provider_required" : null;
   const launchable = authorized && !seatReason && Boolean(seat?.provider && seat?.modelId);
   const reasonCode = !selection?.team || selection?.unreadable ? "team_selection_unreadable"
     : state === "none" ? "official_team_not_approved"
@@ -126,7 +129,7 @@ export function officialTeamRoute({ role, selection, approval = null, seat = nul
     blockedAssignment: null, suggestedAlternative: null, reasonCode, why, agentName: launchable ? seat.nativeAgent.agent : null,
     ...(launchable ? { targetAgent: seat.nativeAgent.agent, targetModel: seat.modelId, effort: seat.effort, provisional: seat.tier === "provisional" } : {}),
     // Honest label: a seat accepted at the alternative level is never reported as provider-level independence.
-    ...(launchable && alternativeDecision?.accepted ? { reviewIndependence: { level: "alternative", basis: "same provider, different model", reasonCode: alternativeDecision.reasonCode } } : {}),
+    ...(launchable && alternativeAccepted ? { reviewIndependence: { level: "alternative", basis: "same provider, different model", reasonCode: alternativeDecision.reasonCode, seatLabel: true } } : {}),
     teamSelection: selection ? { team: selection.team ?? null, scope: selection.scope ?? null, ...(selection.unreadable ? { unreadable: true } : {}) } : null,
     officialTeam: selection?.team ? {
       approval: approval ? { state, version: approval.version ?? null, approvalFingerprint: approval.approvalFingerprint ?? null,
@@ -770,7 +773,7 @@ function resolveRoute({ unscoredModels, ownedEvidenceStore = null, ownedEvidence
     labelledSeat = null;
     if (!reviewsRole || new Set(teamProviders).size < 2) return labelledSeat;
     const builderSet = new Set(builderRefs.map(ref => ref.provider));
-    const decision = labelledSeatDecision({ seat: entry, builders: builderRefs, authors: labelledAuthors(), risks, keyOf: physicalIdentityKeyOf(catalog), authorsComplete,
+    const decision = labelledSeatDecision({ seat: entry, builders: builderRefs, authors: labelledAuthors(), risks, keyOf: physicalIdentityKeyOf(catalog), authorsComplete, requireFrozen: true,
       sameProviderAllowed: sameProviderAllowedFor(role, projectDemand) });
     if (!decision?.accepted || !builderSet.has(entry.model.adapterId)) return labelledSeat;
     // Another provider that is viable now takes the review; the label describes the moment the team was formed.

@@ -16,6 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { admissionContractPath } from '../src/global/team/admission-contract.js';
 import { appendLaunchRecord, appendOutcomeRecord } from '../src/global/team/launch-ledger.js';
 import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
+import { writeTeamSelection } from '../src/global/team/team-selection.js';
 import { readTeamRoute, routingInputCachePath, ROUTING_INPUT_CACHE_SCHEMA } from '../src/global/team/routing-input-cache.js';
 
 const eligibility = { claude: { ok: true }, codex: { ok: true } };
@@ -142,26 +143,54 @@ test('(e) one configured provider: a same-provider Reviewer is approved and rout
   }
 });
 
-// ---- the official team route and the launch decision read the same label ------------------------------------------------------------------------
-const OFFICIAL = { role: 'Reviewer', available: true, tier: 'recommended', provider: 'codex', modelId: 'gpt-b', nativeAgent: { agent: 'kairo-reviewer-codex' }, effort: null };
-const ALT = { level: 'alternative', basis: 'same provider, different model' };
+// ---- the official team route reads the seat's label as the live composition wrote it ---------------------------------------------------------
+// The official seat's label comes from the live preset (the selector's decision), completed with the seat it describes where the preset is read
+// (routing-input-cache.js). officialTeamRoute never rebuilds it: a label that does not describe the seat, or is incomplete, is not trusted.
+const labelOf = (provider, modelId) => ({ level: 'alternative', basis: 'same_provider_different_model', provider, modelId });
+const OFFICIAL = { role: 'Reviewer', available: true, tier: 'recommended', provider: 'codex', modelId: 'gpt-b', nativeAgent: { agent: 'kairo-reviewer-codex' }, effort: null, independence: labelOf('codex', 'gpt-b') };
+const CATALOG = ['gpt-a', 'gpt-a-20260101', 'gpt-a-high', 'gpt-b'].map(modelId => ({ adapterId: 'codex', modelId }));
 const official = (over = {}) => officialTeamRoute({ role: 'Reviewer', selection: { team: 'default', scope: 'project' }, approval: { state: 'valid' }, seat: OFFICIAL, linked: true, admissionActive: true,
-  teamProviders: both, excludedProviders: ['codex'], builders: [{ provider: 'codex', modelId: 'gpt-a' }], ...over });
+  teamProviders: both, excludedProviders: ['codex'], builders: [{ provider: 'codex', modelId: 'gpt-a' }], models: CATALOG, ...over });
+const blocked = route => [route.decision, route.reasonCode];
+const BLOCKED = ['OFFICIAL_TEAM_BLOCKED', 'independent_provider_required'];
 
 test('official route: a seat labelled alternative is routed when the author provider wrote, and carries the alternative label', () => {
-  const routed = official({ seat: { ...OFFICIAL, independence: ALT } });
+  const routed = official();
   assert.deepEqual([routed.decision, routed.provider, routed.model.modelId], ['ROUTED', 'codex', 'gpt-b']);
   assert.equal(routed.reviewIndependence.level, 'alternative');
+  assert.equal(routed.reviewIndependence.seatLabel, true);
+});
+
+test('official route (G1): a forged or incomplete label is never completed from the seat: a different model, a missing basis, provider or model, a wrong basis', () => {
+  const { basis: _basis, ...noBasis } = OFFICIAL.independence;
+  const { provider: _provider, ...noProvider } = OFFICIAL.independence;
+  const { modelId: _modelId, ...noModel } = OFFICIAL.independence;
+  for (const [name, independence] of [['another model', labelOf('codex', 'gpt-c')], ['another provider', labelOf('claude', 'gpt-b')], ['no basis', noBasis], ['no provider', noProvider],
+    ['no model', noModel], ['preset wording', { level: 'alternative', basis: 'same provider, different model' }], ['level only', { level: 'alternative' }]]) {
+    assert.deepEqual(blocked(official({ seat: { ...OFFICIAL, independence } })), BLOCKED, name);
+  }
+});
+
+test('official route (G1): an alias or an effort variant of an author model is that model, never an alternative', () => {
+  for (const modelId of ['gpt-a', 'gpt-a-20260101', 'gpt-a-high']) {
+    assert.deepEqual(blocked(official({ seat: { ...OFFICIAL, modelId, independence: labelOf('codex', modelId) } })), BLOCKED, modelId);
+  }
+});
+
+test('official route (G2): an explicit security-critical requirement keeps the Security Reviewer cross-provider for a task its provider wrote', () => {
+  const security = { ...OFFICIAL, role: 'Security Reviewer', nativeAgent: { agent: 'kairo-security-codex' } };
+  const refused = official({ role: 'Security Reviewer', seat: security, sameProviderAllowed: false });
+  assert.deepEqual(blocked(refused), BLOCKED);
+  assert.equal(refused.provider, null);
+  assert.equal(official({ role: 'Security Reviewer', seat: security }).decision, 'ROUTED', 'without the requirement the Security Reviewer takes the alternative like every review seat');
 });
 
 test('official route: an unlabelled seat, the Builder\'s own model, a single provider and a viable other provider keep their answers', () => {
-  const blocked = official();
-  assert.deepEqual([blocked.decision, blocked.reasonCode], ['OFFICIAL_TEAM_BLOCKED', 'independent_provider_required']);
-  const own = official({ seat: { ...OFFICIAL, modelId: 'gpt-a', independence: ALT } });
-  assert.deepEqual([own.decision, own.reasonCode], ['OFFICIAL_TEAM_BLOCKED', 'independent_provider_required']);
-  const mono = official({ seat: { ...OFFICIAL, independence: ALT }, teamProviders: ['codex'] });
-  assert.deepEqual([mono.decision, mono.reasonCode], ['OFFICIAL_TEAM_BLOCKED', 'independent_provider_required']);
-  const other = official({ seat: { ...OFFICIAL, provider: 'claude', modelId: 'claude-sonnet-1-2' } });
+  const { independence: _label, ...plain } = OFFICIAL;
+  assert.deepEqual(blocked(official({ seat: plain })), BLOCKED);
+  assert.deepEqual(blocked(official({ seat: { ...OFFICIAL, modelId: 'gpt-a', independence: labelOf('codex', 'gpt-a') } })), BLOCKED);
+  assert.deepEqual(blocked(official({ teamProviders: ['codex'] })), BLOCKED);
+  const other = official({ seat: { ...plain, provider: 'claude', modelId: 'claude-sonnet-1-2' } });
   assert.equal(other.decision, 'ROUTED');
   assert.equal(other.reviewIndependence, undefined, 'a seat on another provider needs no alternative label');
 });
@@ -221,4 +250,83 @@ test('launch: the same seat stays waiting when the task was written by that very
   const directive = await launch(t, 'codex-75');
   assert.equal(directive.reasonCode, 'WAIT_FOR_INDEPENDENT_REVIEW', JSON.stringify(directive).slice(0, 400));
   assert.equal(directive.action, 'deny');
+});
+
+// ---- G1/G2/G5 on the project path: a stored label the selector did not write for that seat widens nothing ------------------------------------
+test('(5) a hand-edited label on a stored team with no selector record for the seat is not trusted at approval, route or launch', () => {
+  const strategy = form(belowFloor);
+  const handEdited = { ...strategy, projectTeam: strategy.projectTeam.map(({ recommendedAssignment: _frozen, ...entry }) => entry) };
+  assert.equal(seat(handEdited, 'Reviewer').independence.level, 'alternative');
+  assert.throws(() => approve(handEdited, belowFloor), error => error.code === 'reviewer_independence');
+  assert.equal(route(handEdited, belowFloor).decision, 'WAIT_FOR_PROJECT_TEAM');
+  const noRecord = { ...strategy, projectTeam: strategy.projectTeam.map(entry => entry.role === 'Reviewer' ? { ...entry, recommendedAssignment: { ...entry.recommendedAssignment, independence: undefined } } : entry) };
+  assert.throws(() => approve(noRecord, belowFloor), error => error.code === 'reviewer_independence');
+  const swapped = { ...strategy, projectTeam: strategy.projectTeam.map(entry => entry.role === 'Reviewer' ? { ...entry, recommendedAssignment: { ...entry.recommendedAssignment, model: { ...entry.model, modelId: 'codex-80' } } } : entry) };
+  assert.throws(() => approve(swapped, belowFloor), error => error.code === 'reviewer_independence');
+});
+
+// ---- the official team on the launch path ---------------------------------------------------------------------------------------------------
+async function officialLaunch(t, { writerModel = 'gpt-a', reviewerModel = 'gpt-b', role = 'Reviewer', label = true, demand = null, extraModels = [] } = {}) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'kairo-gates-off-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, 'project'), home = join(base, 'home');
+  await mkdir(root); await mkdir(home); execFileSync('git', ['init', '-q', root]);
+  const dir = join(root, '.ai', 'tasks', 'task-1');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'task.md'), '# Task\n\nTask\n');
+  await writeFile(join(dir, 'status.json'), JSON.stringify({ schema: 'kairo.architect-task/v1', taskId: 'task-1', projectRoot: root, baseHead: 'a'.repeat(40), state: 'draft',
+    createdAt: new Date(Date.now() - 3600000).toISOString(), artifacts: { task: '.ai/tasks/task-1/task.md', plan: '.ai/tasks/task-1/plan.md' } }));
+  const contract = admissionContractPath(home, root);
+  await mkdir(dirname(contract), { recursive: true });
+  await writeFile(contract, JSON.stringify(ACTIVE));
+  const at = Date.now() - 1800000;
+  const rec = { role: 'Builder', agent: 'Builder', adapterId: 'codex', modelId: writerModel, taskId: 'task-1', executionId: 'exec-0000-0001' };
+  await appendLaunchRecord(home, root, rec, { now: () => at });
+  await appendOutcomeRecord(home, root, { ...rec, status: 'completed' }, { now: () => at + 500 });
+  await writeTeamSelection({ homeDir: home, projectRoot: root, scope: 'project', team: 'default' });
+  // The project's stored demand (what an explicit security-critical requirement is read from); the team itself is the official one.
+  await writeProjectStrategy(home, root, { status: 'active', approvedAt: '2026-10-22T10:00:00Z', profileFingerprint: 'fp', projectTeam: [], ...(demand ? { demandAssessment: demand } : {}) });
+  const seatRow = (seatRole, modelId, extra = {}) => ({ role: seatRole, available: true, tier: 'recommended', provider: 'codex', modelId, physicalKey: `codex::${modelId}`,
+    nativeAgent: { agent: `kairo-${seatRole.toLowerCase().replace(/\W+/g, '-')}-codex` }, configuration: { effort: 'medium' }, ...extra });
+  const preset = { seats: [seatRow('Builder', 'gpt-a'), seatRow(role, reviewerModel, label ? { independence: { level: 'alternative', basis: 'same provider, different model' } } : {})],
+    candidates: ['gpt-a', reviewerModel, ...extraModels].map(modelId => ({ provider: 'codex', modelId })) };
+  return readTeamRoute({ role, cwd: root, homeDir: home, launchProtocol: V1, launchFacts: JSON.stringify({ originalProvider: 'codex', task: { id: 'task-1' } }) },
+    { teamProviders: both, officialTeamState: { approval: { state: 'valid', approvalFingerprint: 'fixture' }, preset }, env: { HOME: home } });
+}
+
+test('official launch: the live preset\'s alternative Reviewer is launchable for a task its provider wrote, when the ladder accepts it', async t => {
+  const directive = await officialLaunch(t);
+  assert.equal(directive.reasonCode, 'ROUTED_LINKED', JSON.stringify(directive).slice(0, 500));
+  assert.deepEqual(directive.qualification.candidates.map(candidate => [candidate.provider, candidate.model]), [['codex', 'gpt-b']]);
+});
+
+// Acceptance stays pending: a deny with no eligible provider (the official scorer already applies the task's author exclusion, so it answers either as the review wait or as no eligible route).
+const assertPending = (directive, why) => {
+  assert.equal(directive.action, 'deny', `${why}: ${JSON.stringify(directive).slice(0, 300)}`);
+  assert.ok(['WAIT_FOR_INDEPENDENT_REVIEW', 'ELIGIBILITY_FAILURE'].includes(directive.reasonCode), why);
+  assert.deepEqual(directive.qualification.eligible, [], why);
+};
+
+test('official launch (G1): the Builder\'s own model, its dated alias and its effort variant wait for an independent review', async t => {
+  for (const reviewerModel of ['gpt-a', 'gpt-a-20260101', 'gpt-a-high']) {
+    const directive = await officialLaunch(t, { reviewerModel, extraModels: ['gpt-a-20260101'] });
+    assertPending(directive, reviewerModel);
+  }
+  const writtenByTheSeat = await officialLaunch(t, { writerModel: 'gpt-b' });
+  assertPending(writtenByTheSeat, 'the model that wrote the task never reviews it');
+});
+
+test('official launch (G2): a stored explicit security-critical requirement leaves the Security Reviewer waiting; the same seat without it is launchable', async t => {
+  const stored = { levels: { actionsAndSecurity: 5 } };
+  const waiting = await officialLaunch(t, { role: 'Security Reviewer', demand: stored });
+  assertPending(waiting, 'security level 5');
+  for (const category of ['money', 'personalData']) {
+    assertPending(await officialLaunch(t, { role: 'Security Reviewer', demand: { levels: { [category]: 5 } } }), category);
+  }
+  assert.equal((await officialLaunch(t, { role: 'Security Reviewer', demand: { levels: { actionsAndSecurity: 4 } } })).reasonCode, 'ROUTED_LINKED');
+  assert.equal((await officialLaunch(t, { role: 'Security Reviewer' })).reasonCode, 'ROUTED_LINKED');
+});
+
+test('official launch: an unlabelled seat on the author provider keeps waiting', async t => {
+  assertPending(await officialLaunch(t, { label: false }), 'unlabelled');
 });

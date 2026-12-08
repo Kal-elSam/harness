@@ -398,10 +398,16 @@ export function reviewIndependenceDecision({ reviewer, authors, risks = [], alte
  * `keyOf` is the cap identity of a model (physicalIdentityKeyOf): a dated alias or an effort variant of the Builder's model is that model.
  * @returns {{level: string|null, accepted: boolean, reasonCode: string, reason: string}|null}
  */
-export function labelledSeatDecision({ seat, builders, risks = [], keyOf = null, authors = null, authorsComplete = true, sameProviderAllowed = true } = {}) {
+export function labelledSeatDecision({ seat, builders, risks = [], keyOf = null, authors = null, authorsComplete = true, sameProviderAllowed = true, requireFrozen = false } = {}) {
   const label = seat?.independence, model = seat?.model;
   if (!model?.adapterId || !model?.modelId || label?.level !== 'alternative' || label?.basis !== 'same_provider_different_model'
       || label.provider !== model.adapterId || label.modelId !== model.modelId || seat.assignmentSource === 'override') return null;
+  // A stored team keeps the selector's own record of the seat (`recommendedAssignment`, frozen when the team was formed): the label counts only when that record carries the very same
+  // label for the very same model. A label written or edited into a stored team afterwards has no such record and widens nothing.
+  if (requireFrozen) {
+    const frozen = seat.recommendedAssignment, same = (a, b) => a?.level === b.level && a?.basis === b.basis && a?.provider === b.provider && a?.modelId === b.modelId;
+    if (frozen?.model?.adapterId !== model.adapterId || frozen?.model?.modelId !== model.modelId || !same(frozen?.independence, label)) return null;
+  }
   const identity = ref => {
     const provider = ref?.provider ?? ref?.adapterId ?? null, modelId = ref?.modelId ?? null;
     return { provider, modelId: modelId && keyOf ? keyOf({ adapterId: provider, modelId }) : modelId };

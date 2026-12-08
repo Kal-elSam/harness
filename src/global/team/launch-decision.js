@@ -11,14 +11,15 @@
 import { createHash } from 'node:crypto';
 import { projectKeyForPath } from '../next/project-key.js';
 import { isGentleOwnedActor, loadProjectRoleCatalog, agentNameToRole } from '../intelligence/role-catalog.js';
-import { roleIdsOnRead, implicitRoleRisks } from '../intelligence/role-registry.js';
+import { roleIdsOnRead, implicitRoleRisks, withRoleCatalog } from '../intelligence/role-registry.js';
 import { readAdmissionContractWithActivation, pendingConsumers, admissionContractPath } from './admission-contract.js';
 import { resolveHomeDir } from '../paths.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { readExhaustionMarkers } from './launch-ledger.js';
 import { readTaskAuthorship, authorshipGaps } from './task-authorship.js';
 import { CROSS_PROVIDER_REVIEW_RISKS, reviewIndependenceDecision } from './route-substitution.js';
-import { physicalIdentityKeyOf } from '../intelligence/model-intelligence.js';
+import { physicalIdentityKeyOf, sameProviderAllowedFor } from '../intelligence/model-intelligence.js';
+import { storedProjectDemand } from './project-strategy.js';
 
 export const LAUNCH_DIRECTIVE_SCHEMA = 'kairo.launch-directive/v1';
 export const LAUNCH_ENVELOPE_SCHEMA = 'kairo.launch-envelope/v1';
@@ -158,7 +159,7 @@ async function readQualification({ scoringTarget, cwd, homeDir, activeHost, snap
       try { const r = await call(provider); if (r?.decision === 'ROUTED' && r.provider === provider) qualified.push({ provider, route: r }); } catch { /* not qualified */ }
     }
     // officialTeam: the routed answer came from the selected official team (G5, S6). Read from the same answer, never a second selection read.
-    return { state: 'ok', role, officialTeam: base.teamSelection?.team === 'default' && base.assignmentSource === 'officialTeam',
+    return { state: 'ok', role, demand: storedProjectDemand(snapshot.strategy), catalog: snapshot.launchCatalog ?? snapshot.cache?.models ?? [], officialTeam: base.teamSelection?.team === 'default' && base.assignmentSource === 'officialTeam',
       qualified: qualified.map(q => ({ provider: q.provider, modelId: q.route.model?.modelId ?? null, agent: q.route.targetAgent ?? null,
       targetModel: q.route.targetModel ?? q.route.model?.modelId ?? null, effort: q.route.effort ?? null,
       // Set by the shared route only for the seat's own model under an acknowledgement that matches its role, provider and model (isCapabilityAcknowledged).
@@ -283,9 +284,11 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
   // then judges it against the task's real authors (provider and model of every recorded writer). A provider accepted that way is not an S5 exclusion. Any other author
   // provider stays excluded, and without such a seat nothing changes.
   if (evidence.qualification.state === 'ok' && evidence.qualification.reviewRole === true && evidence.identity.state === 'linked' && evidence.identity.excludedProviders.length) {
-    const keyOf = physicalIdentityKeyOf([]);
+    const keyOf = physicalIdentityKeyOf(evidence.qualification.catalog ?? []);
+    // The stored explicit security-critical requirement keeps the role that carries the security risk cross-provider, whatever the seat's label says.
+    const sameProviderAllowed = withRoleCatalog(evidence.catalog, () => sameProviderAllowedFor(evidence.qualification.role, evidence.qualification.demand));
     const identity = ref => ({ ...ref, modelId: ref.modelId ? keyOf({ adapterId: ref.provider, modelId: ref.modelId }) : null });
-    evidence.qualification.alternativeProviders = evidence.qualification.qualified.filter(q => q.seatLabel === true && q.modelId
+    evidence.qualification.alternativeProviders = !sameProviderAllowed ? [] : evidence.qualification.qualified.filter(q => q.seatLabel === true && q.modelId
       && evidence.identity.excludedProviders.includes(q.provider)
       && (() => { const decision = reviewIndependenceDecision({ reviewer: identity({ provider: q.provider, modelId: q.modelId }), alternativeAllowed: true,
         authors: (evidence.identity.authors ?? []).map(author => ({ ...author, modelId: author.modelId ?? author.servedModelId ?? author.reportedModelId ?? author.requestedModelId ?? null }))

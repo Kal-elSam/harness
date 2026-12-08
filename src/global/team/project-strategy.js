@@ -620,7 +620,7 @@ function roleShape(role, { models, eligibility, registry, roleCapabilities, role
 export function labelledReviewSeat({ entry, projectTeam, models = [], strategy = null, registry = currentRegistry(), risks = [] }) {
   const builders = (projectTeam ?? []).filter(row => registry[row.role]?.builder && row.model?.adapterId)
     .map(row => ({ provider: row.model.adapterId, modelId: row.model.modelId ?? null }));
-  return labelledSeatDecision({ seat: entry, builders, risks, keyOf: physicalIdentityKeyOf(models),
+  return labelledSeatDecision({ seat: entry, builders, risks, keyOf: physicalIdentityKeyOf(models), requireFrozen: true,
     sameProviderAllowed: sameProviderAllowedFor(entry?.role, storedProjectDemand(strategy)) });
 }
 
