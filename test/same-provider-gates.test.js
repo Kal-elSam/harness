@@ -117,7 +117,9 @@ test('(d) the Builder\'s own model, a dated alias of it and an effort variant ne
   const strategy = form(belowFloor);
   const label = modelId => ({ level: 'alternative', basis: 'same_provider_different_model', provider: 'codex', modelId });
   const reseat = (modelId, rows) => ({ ...strategy, projectTeam: strategy.projectTeam.map(entry => entry.role === 'Reviewer'
-    ? { ...entry, model: { ...entry.model, modelId }, independence: label(modelId) } : entry), rows });
+    ? { ...entry, model: { ...entry.model, modelId }, independence: label(modelId),
+      // the selector's frozen record is kept consistent with the seat, so the model identity is the only obstacle under test
+      recommendedAssignment: { ...entry.recommendedAssignment, model: { ...entry.model, modelId }, independence: label(modelId) } } : entry), rows });
   const cases = [['its own model', 'codex-80', belowFloor],
     ['an effort variant', 'codex-80-high', [...belowFloor, row('codex', 80, .1, 'codex-80-high')]],
     ['a dated alias', 'codex-80-20260101', [...belowFloor, row('codex', 80, .1, 'codex-80-20260101')]]];
@@ -125,7 +127,7 @@ test('(d) the Builder\'s own model, a dated alias of it and an effort variant ne
     const { rows: catalog, ...team } = reseat(modelId, rows);
     assert.throws(() => approve(team, [...rows, row('codex', 80, .1, 'codex-80')]), error => error.code === 'reviewer_independence', name);
     const routed = route(team, [...rows, row('codex', 80, .1, 'codex-80')]);
-    assert.notEqual(routed.model?.modelId, modelId, `${name} is never routed as the Reviewer`);
+    assert.deepEqual([routed.decision, routed.blockedReason, routed.provider, routed.model], ['WAIT_FOR_PROJECT_TEAM', 'no_independent_reviewer', null, null], `${name} is never routed as the Reviewer`);
   }
 });
 
@@ -359,8 +361,8 @@ test('project route (G2): under an active admission contract a stored explicit s
   const stored = { ...plain, demandAssessment: { levels: { actionsAndSecurity: 5 } } };
   for (const admissionActive of [false, true]) {
     const waiting = route(stored, belowFloor, { admissionActive }, 'Security Reviewer');
-    assert.notEqual(waiting.provider, 'codex', `contract active: ${admissionActive}`);
-    assert.notEqual(waiting.decision, 'ROUTED', `contract active: ${admissionActive}`);
+    // The route's own answer for a review no provider can serve independently: the team waits, nothing is routed and no provider or model is named.
+    assert.deepEqual([waiting.decision, waiting.blockedReason, waiting.provider, waiting.model], ['WAIT_FOR_PROJECT_TEAM', 'no_independent_reviewer', null, null], `contract active: ${admissionActive}`);
   }
   assert.equal(route(plain, belowFloor, { admissionActive: true }, 'Security Reviewer').decision, 'ROUTED', 'without the requirement the labelled seat is routable under the contract');
 });
