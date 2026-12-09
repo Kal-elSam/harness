@@ -92,16 +92,33 @@ test('R4: the hook denies before any route read or ledger write, names the agent
   assert.equal(factsOf(negotiated(out)[0]).task.id, 'task-1');
 });
 
-test('R5: contract inactive: the launch goes on unchanged with no credit, and the no-route notice reaches the session once per agent name', async () => {
+test('R5: contract inactive: a wrapper launch goes on unchanged with no credit and the no-route notice reaches the session once per agent name', async () => {
   const w = await matrixWorld('unrouted-r5');
   const { ACTIVE } = await import('./helpers.js');
   await w.setContract({ ...ACTIVE, enabled: false });
-  await w.registerAgents('kairo-builder'); // both launches are expected to reach the host
-  const a = agentEvent('team-builder'), b = agentEvent('kairo-builder');
+  await w.registerAgents(['kairo-codex', 'kairo-opencode']); // both wrapper launches are expected to reach the host
+  const a = agentEvent('kairo-codex'), b = agentEvent('kairo-opencode');
   const out = drive(w, { events: [a, a, b, b] });
   for (const index of [0, 1, 2, 3]) assertLaunchedUnchanged(out, index, [a, a, b, b][index], `launch ${index}:`);
   assert.ok(out.traces.every(t => !t.credit), 'no trace row declares credit');
-  const notices = out.toasts.filter(text => /Unknown role/.test(text));
+  // A wrapper is not a role of the catalog, so the legacy route answers `unknown_agent` (a native agent such as `kairo-builder` answers `unknown_role`).
+  const notices = out.toasts.filter(text => /Unknown agent/.test(text));
   assert.equal(notices.length, 2, `one notice per distinct agent name: ${JSON.stringify(out.toasts)}`);
   assert.ok(notices.every(text => text.includes('launching unchanged')));
+});
+
+// L10 ("Enforce now"): a native Claude subagent whose legacy route is unusable is never launched unchanged; the hook denies it through X7.
+test('R5 native: contract inactive and an unusable legacy route: a native Claude subagent is denied through X7, with no credit and nothing on the host', async () => {
+  const w = await matrixWorld('unrouted-r5-native');
+  const { ACTIVE } = await import('./helpers.js');
+  await w.setContract({ ...ACTIVE, enabled: false });
+  await w.registerAgents('kairo-builder');
+  const out = drive(w, { events: [agentEvent('team-builder'), agentEvent('kairo-builder')] });
+  const [first, second] = out.outcomes.filter(o => !o.op);
+  for (const outcome of [first, second]) {
+    assert.equal(outcome.launchedOnHost, 0);
+    assert.match(outcome.denied ?? '', /^Kairo admission denied this launch \(CONTAINMENT_UNVERIFIED, X7\): .*\[legacy_route_failed: .*unknown_role/s);
+  }
+  assert.deepEqual(out.launches, []);
+  assert.ok(out.traces.every(t => !t.credit), 'no trace row declares credit');
 });
