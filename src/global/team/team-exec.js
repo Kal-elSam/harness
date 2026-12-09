@@ -35,6 +35,7 @@ import { resolveOfficialRouteProviders } from './official-team-approval.js';
 import { ADAPTER_PERMISSION_MODES } from '../runtime/run-permissions.js';
 import { SANDBOX_EXEC_PATH, isReadOnlyPermissions, verifyClaudeReadOnlySandbox, verifyCodexReadOnlySandbox } from '../runtime/readonly-containment.js';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
+import { EXECUTION_ID_ENV, SCRATCH_DIR_ENV, createScratchRoot, removeScratchRoot } from './scratch-root.js';
 import { listRunRecords } from '../runtime/run-store.js';
 import { resolveActiveHost, hostTransport, HOST_TRANSPORTS, GOVERNED_EXEC_PROVIDERS } from '../hosts/active-host.js';
 import { kitAgentForRole } from '../hosts/claude-kit.js';
@@ -379,6 +380,16 @@ function roleRequiresReadOnly(role) {
   const wanted = role.trim().toLowerCase();
   const entry = Object.entries(ROLE_REGISTRY).find(([name]) => name.toLowerCase() === wanted)?.[1];
   return Boolean(entry && entry.permission === 'read-only' && entry.independentReview && entry.class === 'analysis');
+}
+
+/**
+ * Scratch-only roles (the role registry's permission) get a private per-execution scratch root (scratch-root.js). No other role, and no launch
+ * without a role, is touched: they keep their previous environment and create nothing.
+ */
+function roleIsScratchOnly(role) {
+  if (typeof role !== 'string' || role.trim() === '') return false;
+  const wanted = role.trim().toLowerCase();
+  return Object.entries(ROLE_REGISTRY).find(([name]) => name.toLowerCase() === wanted)?.[1]?.permission === 'scratch-only';
 }
 
 /** The transports whose adapters carry a real read-only restriction (ADAPTER_PERMISSION_MODES: the adapter adds containment, never a prompt alone). */
@@ -772,19 +783,38 @@ export async function runTeamExecCli(options, deps = {}) {
       }
       const modelAt = launch.args.indexOf('--model');
       if (modelAt >= 0 && typeof launch.args[modelAt + 1] === 'string') launchIdentity = { ...launchIdentity, dispatchedModel: launch.args[modelAt + 1] };
+      // Scratch-only roles: the private scratch root of THIS execution, created under the execution id the ledger rows above already carry, after
+      // the launch row and the grant and before the spawn. A refusal (the root already exists, an unusable home) is a launch error: nothing is
+      // spawned and the recorded launch is closed as failed by the catch below. The supervisor hands the identity to the child through the
+      // environment; the guard of the host reads it there and resolves the root from it (scratch-root.js, "Trust").
+      const scratchRoot = roleIsScratchOnly(options.role) ? createScratchRoot({ homeDir, executionId }) : null;
       launchAttempted = true;
       startedAt = Date.now();
       const stderrRelay = createStderrRelay(options.provider, chunk => stderr.write(chunk));
+      let superviseFailed = false;
       try {
         childResult = await superviseChild({ spawn: deps.spawn ?? spawn, provider: adapter.id, command: launch.command, args: launch.args,
+          ...(scratchRoot ? { extraEnv: { [EXECUTION_ID_ENV]: executionId, [SCRATCH_DIR_ENV]: scratchRoot } } : {}),
           spawnOptions: { cwd: launch.cwd, env: launch.env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] }, timeoutMs, graceMs: killGraceMs, signals: deps.signals ?? process,
           // Codex emits raw JSONL; buffer it and return the final assistant message instead.
           onStdout: chunk => { if (options.provider !== 'codex') (deps.stdout ?? process.stdout).write(chunk); }, onStderr: chunk => stderrRelay.push(chunk) });
       } catch (error) {
         // The launch boundary refused the provider environment: nothing was spawned, so this is a launch error, not a provider error.
         if (error?.name === 'ProviderEnvPolicyError') launchAttempted = false;
+        superviseFailed = true;
         throw error;
-      } finally { stderrRelay.flush(); }
+      } finally {
+        // The cleanup runs whatever the relay does; a flush failure never replaces the error that is already the outcome.
+        let flushError = null;
+        try { stderrRelay.flush(); } catch (error) { flushError = error; }
+        // The child (and its process group after a timeout or cancellation) is gone: remove its private root, best effort.
+        // Whatever the cleanup leaves in place (never deleted recursively) is reported, not hidden.
+        if (scratchRoot) {
+          const { leftovers } = removeScratchRoot({ homeDir, executionId });
+          for (const left of leftovers) { try { stderr.write(`kairo: scratch root left in place (not removed): ${left}\n`); } catch { /* reporting is best effort */ } }
+        }
+        if (flushError && !superviseFailed) throw flushError;
+      }
       launchAttempted = false;
       const providerSession = options.provider === 'claude' ? claudeSessionFromJsonl(childResult.stdout) : childResult.providerSession;
       // Client-reported only (never the confirmed model): Claude names its model in the stream; Codex exec output names none.

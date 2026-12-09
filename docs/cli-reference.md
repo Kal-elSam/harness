@@ -521,7 +521,15 @@ explicit activation. Uninstall removes only Kairo-owned entries; other
 
 Registry permissions govern writes: Builder `scoped-write`, Documenter
 `docs-only` (`docs/` and root README/CHANGELOG/CONTRIBUTING/LICENSE files),
-Test Repro Runner `scratch-only` (`/tmp/`, `/private/tmp/`, `/dev/null`).
+Test Repro Runner `scratch-only` (writes only inside the private per-execution
+scratch root `<home>/.harness/scratch/<executionId>` that `kairo team exec`
+creates for that run with mode 0700, plus `/dev/null`; outside `team exec`
+there is no root and every scratch-only write except `/dev/null` is denied,
+fail closed). This is a pre-check, defense in depth, not a containment
+boundary: processes of the same user, including child hooks and other Kairo
+agents, can bypass it, and the root is removed best effort without recursive
+deletion (an entry that is not the one created is left in place and reported).
+Real containment is pending OS sandbox work.
 Deliverer's `authorized-delivery` permits `git push`, `gh pr
 create|edit|merge|ready|comment`, and `gh release create`, not source edits.
 Read-only roles, including the orchestrator and Execution Coordinator, may

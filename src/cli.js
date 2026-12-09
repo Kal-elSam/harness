@@ -154,7 +154,10 @@ export async function runCli(argv) {
     if (!decision) {
       let homeDir = null;
       try { homeDir = resolveHomeDir(process.env); } catch { homeDir = null; }
-      decision = await guardDecision(input, { homeDir, cwd: process.cwd() });
+      // The execution identity comes from this process's own environment, which the supervisor of `kairo team exec` gave the host process
+      // that spawned the hook (scratch-root.js, "Trust"); it is never read from the tool call on stdin.
+      const { EXECUTION_ID_ENV } = await import("./global/team/scratch-root.js");
+      decision = await guardDecision(input, { homeDir, cwd: process.cwd(), executionId: process.env[EXECUTION_ID_ENV] });
     }
     console.log(JSON.stringify(decision));
     if (!decision.allow) process.exitCode = 1;

@@ -6,9 +6,10 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createFakeRunner } from './helpers/fake-connection-runner.js';
 import { createProviderConnections } from '../src/global/provider-connections/service.js';
 import { runGlobalSetup } from '../src/global/global-cli.js';
@@ -39,6 +40,7 @@ scratch.push(base);
 const stubBin = join(base, 'bin');
 await mkdir(stubBin, { recursive: true });
 const git = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+const mkfifo = spawnSync('which', ['mkfifo'], { encoding: 'utf8' }).stdout.trim();
 await writeFile(join(stubBin, 'git'), `#!/bin/sh\nexec '${git}' "$@"\n`);
 await chmod(join(stubBin, 'git'), 0o755);
 process.env.PATH = stubBin;
@@ -720,8 +722,6 @@ test('D12 kairo upgrade and sync report the same conflict for a linked component
 
 // ------------------------------------------------------------------ E: second correction (adoption, late parent swap, preview)
 
-const tempNameIn = async dir => (await readdir(dir)).find(name => name.includes('.kairo-tmp-'));
-
 test('E1 a forged receipt that claims a foreign file as applied does not make Kairo adopt it: the bytes survive the retry and a further run', { skip: skipWindows }, async () => {
   const w = await world();
   const foreign = skillFile(w, 'sdd-init');
@@ -790,16 +790,15 @@ test('E4 the parent directory replaced after the last check: the rename failure 
   assert.deepEqual(await readdir(f.dir), [], 'nothing was written into the replacement and no temporary file is left there');
 });
 
-test('E5 the temporary file moved out and the parent replaced by a link before the last check: conflict, the outside directory is as it was', { skip: skipWindows }, async () => {
+test('E5 the staging directory moved out and the parent replaced by a link before the last check: conflict, the outside directory is as it was', { skip: skipWindows }, async () => {
   const f = await raceWorld();
   const outsideDir = join(f.w.extra, 'outside');
   await mkdir(outsideDir);
   await writeFile(join(outsideDir, 'orchestrator.md'), f.outsideText);
   let fired = false;
-  setHooks({ beforeFinalCheck: async () => {
+  setHooks({ beforeFinalCheck: async ({ stage }) => {
     fired = true;
-    const name = await tempNameIn(f.dir);
-    await rename(join(f.dir, name), join(outsideDir, name));
+    await rename(stage, join(outsideDir, basename(stage)));
     await rm(f.dir, { recursive: true });
     await symlink(outsideDir, f.dir);
   } });
@@ -811,14 +810,350 @@ test('E5 the temporary file moved out and the parent replaced by a link before t
   assert.equal(await readFile(join(outsideDir, 'orchestrator.md'), 'utf8'), f.outsideText);
 });
 
-test('E6 the temporary file replaced by another file before the last check is a conflict', { skip: skipWindows }, async () => {
+test('E6 the temporary file replaced by another file before the last check is a conflict, and that file is never unlinked', { skip: skipWindows }, async () => {
   const f = await raceWorld();
-  setHooks({ beforeFinalCheck: async () => { const path = join(f.dir, await tempNameIn(f.dir)); await rm(path); await writeFile(path, 'planted\n'); } });
+  let planted;
+  setHooks({ beforeFinalCheck: async ({ temp }) => { planted = temp; await rm(temp); await writeFile(temp, 'planted\n'); } });
   const conflicts = [];
   try { await installOne(f.paths, conflicts); } finally { setHooks(null); }
   assert.equal(conflicts.length, 1);
   assert.equal(await readFile(f.asset, 'utf8'), 'old regular file at check time\n');
-  assert.deepEqual(await readdir(f.dir), ['orchestrator.md']);
+  assert.equal(await readFile(planted, 'utf8'), 'planted\n', 'the entry that does not match the created file is left in place');
+  assert.deepEqual(await siblingNames(f.dir), [basename(dirname(planted)), 'orchestrator.md'].sort(), 'only the staging directory holding that entry remains');
+});
+
+test('F1 a staging directory replaced before cleanup is never removed: the replacement and its sentinel file survive', { skip: skipWindows }, async () => {
+  const f = await raceWorld();
+  let stage;
+  setHooks({ beforeFinalCheck: async (where) => {
+    stage = where.stage;
+    await rename(stage, `${stage}.moved`);
+    await mkdir(stage, { mode: 0o700 });
+    await writeFile(join(stage, 'sentinel.txt'), 'mine\n');
+  } });
+  const conflicts = [];
+  try { await installOne(f.paths, conflicts); } finally { setHooks(null); }
+  assert.equal(conflicts.length, 1);
+  assert.equal(await readFile(f.asset, 'utf8'), 'old regular file at check time\n');
+  assert.equal(await readFile(join(stage, 'sentinel.txt'), 'utf8'), 'mine\n', 'the sentinel survives: nothing is removed recursively');
+  assert.ok(existsSync(join(`${stage}.moved`, 'orchestrator.md')), 'the original staging directory is not touched by the cleanup of its replacement');
+});
+
+/** Hooks of the write path receive the staging paths: `stage` is the private directory, `temp` the file inside it. */
+const siblingNames = async dir => (await readdir(dir)).sort();
+/** Names next to the destination other than the component file itself: a staging directory left in place. */
+const stagingLeftovers = async dir => (await siblingNames(dir)).filter(name => name !== 'orchestrator.md');
+
+test('E6a the temporary file edited in place (same inode, different bytes) before the last check is a conflict and nothing is installed', { skip: skipWindows }, async () => {
+  const f = await raceWorld();
+  let before;
+  let after;
+  setHooks({ beforeFinalCheck: async ({ temp }) => {
+    before = await lstat(temp);
+    await writeFile(temp, 'planted\n');
+    after = await lstat(temp);
+  } });
+  const conflicts = [];
+  try { await installOne(f.paths, conflicts); } finally { setHooks(null); }
+  assert.equal(after.ino, before.ino, 'the edit kept the same inode: only the bytes differ');
+  assert.equal(conflicts.length, 1);
+  assert.equal(await readFile(f.asset, 'utf8'), 'old regular file at check time\n', 'the destination keeps its old content');
+  assert.deepEqual(await siblingNames(f.dir), ['orchestrator.md'], 'the staging directory was removed');
+});
+
+test('E6b the temporary file replaced by different bytes under the same device and inode (a hard link kept the original inode alive) before the last check is a conflict', { skip: skipWindows }, async () => {
+  const f = await raceWorld();
+  let before;
+  let after;
+  setHooks({ beforeFinalCheck: async ({ temp }) => {
+    const held = join(f.w.dir, 'held-temp');
+    before = await lstat(temp);
+    await link(temp, held);
+    await rm(temp);
+    await writeFile(held, 'planted\n');
+    await rename(held, temp);
+    after = await lstat(temp);
+  } });
+  const conflicts = [];
+  try { await installOne(f.paths, conflicts); } finally { setHooks(null); }
+  assert.equal(after.dev, before.dev);
+  assert.equal(after.ino, before.ino, 'the path holds the same inode the installer created, with other bytes');
+  assert.equal(conflicts.length, 1);
+  assert.equal(await readFile(f.asset, 'utf8'), 'old regular file at check time\n', 'the destination keeps its old content');
+  assert.deepEqual(await siblingNames(f.dir), ['orchestrator.md'], 'the staging directory was removed');
+});
+
+// E6c-E6h plant their case at the beforeRename seam, after the last lstat check: only the read-back can catch them.
+async function plantAtRename(f, plant) {
+  let fired = false;
+  setHooks({ beforeRename: async ctx => { fired = true; await plant(ctx.temp, ctx); } });
+  const conflicts = [];
+  try { await installOne(f.paths, conflicts); } finally { setHooks(null); }
+  assert.equal(fired, true, 'the race window was exercised');
+  return conflicts;
+}
+
+test('E6c a link planted at the temporary path after the last check, to a file holding the very bytes being installed, is a conflict and its target is never written', { skip: skipWindows }, async () => {
+  const f = await raceWorld();
+  const twin = join(f.w.extra, 'twin.md');
+  let twinText;
+  await chmod(f.asset, 0o640);
+  const conflicts = await plantAtRename(f, async temp => {
+    twinText = await readFile(temp);
+    await writeFile(twin, twinText);
+    await chmod(twin, 0o600);
+    await rm(temp);
+    await symlink(twin, temp);
+  });
+  assert.equal(conflicts.length, 1);
+  assert.deepEqual(await readFile(twin), twinText, 'the link target is untouched');
+  assert.equal((await lstat(twin)).mode & 0o777, 0o600, 'the link target keeps its permissions');
+  assert.ok((await lstat(f.asset)).isFile(), 'the destination is still a regular file, not the planted link');
+  assert.equal(await readFile(f.asset, 'utf8'), 'old regular file at check time\n', 'the destination keeps its old content');
+  const leftovers = await stagingLeftovers(f.dir);
+  assert.equal(leftovers.length, 1, 'the staging directory is left in place: it holds an entry that does not match what was created');
+  assert.ok((await lstat(join(f.dir, leftovers[0], 'orchestrator.md'))).isSymbolicLink(), 'the planted link is not removed');
+});
+
+/** Runs the installer in a child process under a hard deadline, with a FIFO planted at the temporary path. */
+const FIFO_CHILD = `
+import { rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+const { installComponentAssets, setComponentWriteHooksForTests } = await import(process.env.FIFO_INSTALLER);
+const { root, repo, mkfifo } = JSON.parse(process.env.FIFO_CASE);
+setComponentWriteHooksForTests({ beforeRename: async ({ temp }) => { await rm(temp); execFileSync(mkfifo, [temp]); } });
+const conflicts = [];
+await installComponentAssets({ packageRoot: repo, paths: { root }, components: [{ id: 'orchestrator', assetFiles: ['orchestrator.md'] }], conflicts });
+console.log(JSON.stringify({ conflicts }));
+`;
+
+test('E6d a FIFO planted at the temporary path after the last check is a conflict and does not block the installer (child process under a hard deadline)', { skip: skipWindows || (mkfifo ? false : 'mkfifo is not available') }, async () => {
+  const f = await raceWorld();
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', FIFO_CHILD], {
+    encoding: 'utf8',
+    timeout: 20_000,
+    killSignal: 'SIGKILL',
+    env: {
+      PATH: stubBin,
+      HOME: f.w.home,
+      FIFO_INSTALLER: pathToFileURL(join(repo, 'src/global/component-installer.js')).href,
+      FIFO_CASE: JSON.stringify({ root: f.paths.root, repo, mkfifo })
+    }
+  });
+  assert.equal(run.error, undefined, `the installer child did not finish before its deadline: ${run.error}`);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout.trim().split('\n').pop()).conflicts.length, 1);
+  assert.ok((await lstat(f.asset)).isFile(), 'the destination is still a regular file, not the planted FIFO');
+  assert.equal(await readFile(f.asset, 'utf8'), 'old regular file at check time\n', 'the destination keeps its old content');
+  const leftovers = await stagingLeftovers(f.dir);
+  assert.equal(leftovers.length, 1, 'the staging directory is left in place: it holds an entry that does not match what was created');
+  assert.ok((await lstat(join(f.dir, leftovers[0], 'orchestrator.md'))).isFIFO(), 'the planted FIFO is not removed');
+});
+
+test('E6e a temporary file of the same length and different bytes written in place at the last window is a conflict', { skip: skipWindows }, async () => {
+  const f = await raceWorld();
+  let before;
+  let after;
+  let original;
+  let planted;
+  const conflicts = await plantAtRename(f, async temp => {
+    original = await readFile(temp);
+    planted = Buffer.from(original.map(byte => byte ^ 0x01));
+    before = await lstat(temp);
+    await writeFile(temp, planted);
+    after = await lstat(temp);
+  });
+  assert.equal(planted.length, original.length);
+  assert.notDeepEqual(planted, original);
+  assert.equal(after.ino, before.ino, 'the same inode: only the byte comparison can tell');
+  assert.equal(after.size, before.size, 'the same length: only the byte comparison can tell');
+  assert.equal(conflicts.length, 1);
+  assert.equal(await readFile(f.asset, 'utf8'), 'old regular file at check time\n', 'the destination keeps its old content');
+  assert.deepEqual(await siblingNames(f.dir), ['orchestrator.md'], 'no staging directory remains');
+});
+
+/** A package with one 8 MiB component file, and an old regular file of the same name in the Kairo home. */
+async function bigWorld() {
+  const w = await world();
+  const packageRoot = join(w.dir, 'package');
+  const templateDir = join(packageRoot, 'global-template/components/orchestrator');
+  const size = 8 * 1024 * 1024;
+  const content = Buffer.alloc(size, 0x61);
+  await mkdir(templateDir, { recursive: true });
+  await writeFile(join(templateDir, 'big.md'), content);
+  const paths = harnessHomePaths(w.home);
+  const dir = join(paths.root, 'components/orchestrator');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'big.md'), 'old regular file at check time\n');
+  const install = conflicts => installComponentAssets({ packageRoot, paths, components: [{ id: 'orchestrator', assetFiles: ['big.md'] }], conflicts });
+  return { w, size, content, dir, install };
+}
+
+test('E6f an 8 MiB temporary file whose last byte is flipped in place at the last window is a conflict', { skip: skipWindows }, async () => {
+  const b = await bigWorld();
+  let before;
+  let after;
+  let fired = false;
+  setHooks({ beforeRename: async ({ temp }) => {
+    fired = true;
+    before = await lstat(temp);
+    assert.equal(before.size, b.size);
+    const handle = await open(temp, 'r+');
+    try { await handle.write(Buffer.from([0x62]), 0, 1, b.size - 1); } finally { await handle.close(); }
+    after = await lstat(temp);
+  } });
+  const conflicts = [];
+  try { await b.install(conflicts); } finally { setHooks(null); }
+  assert.equal(fired, true, 'the race window was exercised');
+  assert.equal(after.ino, before.ino, 'the same inode: only the byte comparison can tell');
+  assert.equal(after.size, before.size, 'the same length: only the byte comparison can tell');
+  assert.equal(conflicts.length, 1);
+  assert.equal(await readFile(join(b.dir, 'big.md'), 'utf8'), 'old regular file at check time\n', 'the destination keeps its old content');
+  assert.deepEqual(await siblingNames(b.dir), ['big.md'], 'no staging directory remains');
+});
+
+test('E6k an unmodified 8 MiB component file installs: the read-back reads all of it and reports no conflict', { skip: skipWindows }, async () => {
+  const b = await bigWorld();
+  const conflicts = [];
+  await b.install(conflicts);
+  assert.deepEqual(conflicts, []);
+  assert.ok((await readFile(join(b.dir, 'big.md'))).equals(b.content), 'the destination holds exactly the 8 MiB written');
+  assert.deepEqual(await siblingNames(b.dir), ['big.md'], 'no staging directory remains');
+});
+
+test('E6g the temporary file edited in place (same inode, different bytes) at the last window is a conflict and nothing is installed', { skip: skipWindows }, async () => {
+  const f = await raceWorld();
+  let before;
+  let after;
+  const conflicts = await plantAtRename(f, async temp => {
+    before = await lstat(temp);
+    await writeFile(temp, 'planted\n');
+    after = await lstat(temp);
+  });
+  assert.equal(after.ino, before.ino, 'the edit kept the same inode: only the bytes differ');
+  assert.equal(conflicts.length, 1);
+  assert.equal(await readFile(f.asset, 'utf8'), 'old regular file at check time\n', 'the destination keeps its old content');
+  assert.deepEqual(await siblingNames(f.dir), ['orchestrator.md'], 'the staging directory was removed');
+});
+
+test('E6h a link planted at the temporary path after the read-back never changes the permissions of its target; the substituted file is reported, not hidden', { skip: skipWindows }, async () => {
+  // What remains, and is not claimed away: a process of the same user that reaches the private staging directory in this
+  // window makes the rename install what it planted. It must not also reach the permissions of an unrelated file.
+  const f = await raceWorld();
+  await chmod(f.asset, 0o640);
+  const twin = join(f.w.extra, 'twin.md');
+  await writeFile(twin, 'twin\n');
+  await chmod(twin, 0o600);
+  let fired = false;
+  setHooks({ afterValidation: async ({ temp }) => { fired = true; await rm(temp); await symlink(twin, temp); } });
+  const conflicts = [];
+  try { await installOne(f.paths, conflicts); } finally { setHooks(null); }
+  assert.equal(fired, true, 'the race window was exercised');
+  assert.equal((await lstat(twin)).mode & 0o777, 0o600, 'the permissions of the link target did not change');
+  assert.equal(await readFile(twin, 'utf8'), 'twin\n', 'the bytes of the link target did not change');
+  assert.equal(conflicts.length, 1, 'the substituted destination is reported as a conflict');
+  assert.deepEqual(await siblingNames(f.dir), ['orchestrator.md'], 'no staging directory remains');
+});
+
+test('E6j the install stages in a private 0700 directory inside the component directory, keeps the destination mode and leaves nothing behind', { skip: skipWindows }, async () => {
+  const f = await raceWorld();
+  await chmod(f.asset, 0o640);
+  let seen;
+  setHooks({ beforeFinalCheck: async ({ stage, temp }) => {
+    seen = { stage, temp, mode: (await lstat(stage)).mode & 0o777, tempParent: dirname(temp), stageParent: dirname(stage) };
+  } });
+  const conflicts = [];
+  try { await installOne(f.paths, conflicts); } finally { setHooks(null); }
+  assert.deepEqual(conflicts, []);
+  assert.equal(seen.mode, 0o700, 'the staging directory is private to the owner');
+  assert.equal(seen.tempParent, seen.stage, 'the temporary file lives in the staging directory');
+  assert.equal(seen.stageParent, f.dir, 'the staging directory is in the component directory, on the destination filesystem');
+  assert.equal((await lstat(f.asset)).mode & 0o777, 0o640, 'the destination keeps its mode');
+  assert.deepEqual(await siblingNames(f.dir), ['orchestrator.md'], 'no staging directory remains');
+  assert.equal(await readFile(f.asset, 'utf8') === 'old regular file at check time\n', false, 'the new content was installed');
+});
+
+// mkdtemp applies the umask: 0277 gives the staging directory 0500 and 0477 gives 0300 (not 0700). Such a staging directory
+// is refused before any write: no chmod is attempted, the destination is untouched and the empty directory is removed.
+for (const mask of [0o277, 0o477]) {
+  const oct = mask.toString(8).padStart(4, '0');
+  test(`E6i under umask ${oct} the staging directory is not mode 0700: a clean refusal (ComponentLinkConflict), nothing written, no false success`, { skip: skipWindows }, async () => {
+    const f = await raceWorld();
+    await chmod(f.asset, 0o640);
+    let reached = false;
+    const previous = process.umask(mask);
+    const conflicts = [];
+    try {
+      setHooks({ beforeFinalCheck: () => { reached = true; } });
+      await installOne(f.paths, conflicts);
+    } finally { process.umask(previous); setHooks(null); }
+    assert.equal(conflicts.length, 1, 'the refusal is reported as a conflict');
+    assert.equal(conflicts[0].path, f.dir);
+    assert.equal(reached, false, 'nothing is written past the refusal');
+    assert.equal((await lstat(f.asset)).mode & 0o777, 0o640, 'the destination keeps its mode');
+    assert.equal(await readFile(f.asset, 'utf8'), 'old regular file at check time\n', 'the destination keeps its content');
+    assert.deepEqual(await siblingNames(f.dir), ['orchestrator.md'], 'the empty staging directory is removed by its identity');
+  });
+}
+
+// A staging directory with special bits (setgid 02700, sticky 01700) is not "exactly 0700": the check reads the full mode
+// (0o7777), so it is refused like a umask-narrowed one. The bits are set through the afterStageCreated seam.
+for (const bits of [0o2700, 0o1700]) {
+  const oct = bits.toString(8).padStart(4, '0');
+  test(`E6n a staging directory with special bits (mode ${oct}) is refused: a clean conflict, nothing written, nothing left behind`, { skip: skipWindows }, async () => {
+    const f = await raceWorld();
+    await chmod(f.asset, 0o640);
+    let reached = false;
+    const conflicts = [];
+    try {
+      setHooks({
+        afterStageCreated: async ({ stage }) => { await chmod(stage, bits); },
+        beforeFinalCheck: () => { reached = true; },
+      });
+      await installOne(f.paths, conflicts);
+    } finally { setHooks(null); }
+    assert.equal(conflicts.length, 1, 'the refusal is reported as a conflict');
+    assert.equal(conflicts[0].path, f.dir);
+    assert.equal(reached, false, 'nothing is written past the refusal');
+    assert.equal(await readFile(f.asset, 'utf8'), 'old regular file at check time\n', 'the destination keeps its content');
+    assert.deepEqual(await siblingNames(f.dir), ['orchestrator.md'], 'the staging directory is removed by its identity');
+  });
+}
+
+test('E6l under umask 0477 the staging directory cannot be private (0300): the existing file keeps its mode and bytes, no false success', { skip: skipWindows }, async () => {
+  const f = await raceWorld();
+  await chmod(f.asset, 0o640);
+  const previous = process.umask(0o477);
+  const conflicts = [];
+  try { await installOne(f.paths, conflicts); } finally { process.umask(previous); }
+  assert.equal(conflicts.length, 1);
+  assert.equal((await lstat(f.asset)).mode & 0o777, 0o640);
+  assert.equal(await readFile(f.asset, 'utf8'), 'old regular file at check time\n');
+  assert.deepEqual(await siblingNames(f.dir), ['orchestrator.md']);
+});
+
+test('E6m an existing file keeps its mode under umask 0077 (the staging directory stays 0700): no false conflict', { skip: skipWindows }, async () => {
+  const f = await raceWorld();
+  const template = await readFile(join(repo, 'global-template/components/orchestrator/orchestrator.md'));
+  await chmod(f.asset, 0o640);
+  const previous = process.umask(0o077);
+  const conflicts = [];
+  try { await installOne(f.paths, conflicts); } finally { process.umask(previous); }
+  assert.deepEqual(conflicts, []);
+  assert.equal((await lstat(f.asset)).mode & 0o777, 0o640);
+  assert.ok((await readFile(f.asset)).equals(template), 'the template bytes are installed');
+  assert.deepEqual(await siblingNames(f.dir), ['orchestrator.md']);
+});
+
+test('F3 an unmodified install under umask 0022 succeeds: no conflict, template bytes installed, nothing left behind', { skip: skipWindows }, async () => {
+  const f = await raceWorld();
+  const template = await readFile(join(repo, 'global-template/components/orchestrator/orchestrator.md'));
+  const previous = process.umask(0o022);
+  const conflicts = [];
+  try { await installOne(f.paths, conflicts); } finally { process.umask(previous); }
+  assert.deepEqual(conflicts, []);
+  assert.ok((await readFile(f.asset)).equals(template), 'the template bytes are installed');
+  assert.deepEqual(await siblingNames(f.dir), ['orchestrator.md']);
 });
 
 /** Output of an in-process run of the plain setup with explicit adapters and an injected confirmation prompt. */
