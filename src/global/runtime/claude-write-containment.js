@@ -51,6 +51,16 @@
 //    Claude writes runtime files there. Only the config and hook files named in `denyWrite` are protected inside them; `~/.claude.json`
 //    itself cannot be denied. Reads are unrestricted (srt's default) and the network is limited to the three Anthropic domains.
 // The receipt binds the argv of the launch EXCEPT the task text, which does not exist yet when the preflight runs.
+//
+// Contained launches (read-only and scratch-only roles, `kairo team exec`): the same srt, canary, receipt and launch builder, with a
+// DENY-BY-DEFAULT write set that is NOT the project. `read-only` may write only an execution-private auxiliary directory (the run's
+// TMPDIR) plus /dev/null; `scratch-only` may write only its assigned per-execution scratch root (scratch-root.js) plus the same
+// auxiliaries. The project, the home directory, ~/.claude, ~/.claude.json, /tmp and every other host's configuration are never
+// granted; the canary proves a denied write in each of them and in a SIBLING of the granted directory (another execution's root).
+// Residual limits (documented, not hidden): containment covers WRITES of the Claude process tree only. It does not isolate READS
+// (srt's denyRead stays empty, so a contained run can read the home and the project), it is no protection of information, a process
+// of the same uid that runs OUTSIDE the sandbox can still write what the sandbox denies, and the mechanism exists on macOS only
+// (elsewhere the launch is refused, never downgraded). The absence of the Bash tool is never accepted as containment.
 
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -172,6 +182,15 @@ export function buildClaudeStrictArgs({ role = null, model = null } = {}) {
   ]);
 }
 
+// The config and hook files that would persist code or permissions into the next unsandboxed launch; shared by every profile.
+function configDenyWrite(claudeDir, projectClaude) {
+  return [
+    join(claudeDir, "settings*.json"), join(claudeDir, "hooks"), join(claudeDir, "agents"), join(claudeDir, "commands"),
+    join(claudeDir, "skills"), join(claudeDir, "plugins"), join(claudeDir, "CLAUDE.md"),
+    join(projectClaude, "settings*.json"), join(projectClaude, "hooks"), join(projectClaude, "skills")
+  ];
+}
+
 const BROAD_ROOTS = Object.freeze(["/", "/private", "/private/tmp", "/tmp", "/var", "/private/var", "/Volumes", "/Users"]);
 
 /** The srt settings of one run, as data. Pure given the canonical root and home. */
@@ -206,15 +225,91 @@ export function buildClaudeSrtSettings({ cwd, ...deps } = {}) {
       // denyWrite wins over allowWrite. Config and hook files that would persist code or permissions into the next unsandboxed
       // launch (sandbox-environments: "deny those with denyWrite"). srt itself already denies .git/hooks, .git/config, .mcp.json,
       // .claude/commands and .claude/agents at the project root.
-      denyWrite: [
-        join(claudeDir, "settings*.json"), join(claudeDir, "hooks"), join(claudeDir, "agents"), join(claudeDir, "commands"),
-        join(claudeDir, "skills"), join(claudeDir, "plugins"), join(claudeDir, "CLAUDE.md"),
-        join(projectClaude, "settings*.json"), join(projectClaude, "hooks"), join(projectClaude, "skills")
-      ]
+      denyWrite: configDenyWrite(claudeDir, projectClaude)
     }
   };
   const json = canonicalJson(settings);
-  return deepFreeze({ root, home, claudeDir, claudeJson, claudeTemp, settings, json, digest: sha256(json) });
+  return deepFreeze({ root, home, claudeDir, claudeJson, claudeTemp, settings, json, digest: sha256(json), writable: [root, claudeDir, claudeJson, claudeTemp] });
+}
+
+// ----------------------------------------------------------------------------------------------------- contained profiles
+
+export const CONTAINED_MODES = Object.freeze(["read-only", "scratch-only"]);
+// Device files the CLI strictly needs to write. Nothing else outside the granted directories is ever added.
+const DEVICE_WRITES = Object.freeze(["/dev/null"]);
+// The read-only tool surface: no Edit/Write/NotebookEdit/Bash/WebFetch. The OS profile, not this list, is the containment.
+export const CONTAINED_READ_ONLY_TOOLS = "Read,Grep,Glob";
+export const CONTAINED_READ_ONLY_DENIED_TOOLS = "Edit,Write,NotebookEdit,Bash";
+
+function assertContainedMode(mode) {
+  if (!CONTAINED_MODES.includes(mode)) refuse(`unknown containment mode ${JSON.stringify(mode ?? null)} (expected ${CONTAINED_MODES.join(" or ")})`);
+}
+
+/**
+ * The claude argv of a contained launch WITHOUT the task text (the receipt binds exactly this). read-only keeps the read-only tool
+ * set; scratch-only is the strict argv of its role (a Test Runner gets Bash because srt confines it). Never --bare, never auto.
+ */
+export function buildClaudeContainedArgs({ mode, role = null, model = null } = {}) {
+  assertContainedMode(mode);
+  if (mode === "scratch-only") return buildClaudeStrictArgs({ role, model });
+  return Object.freeze([
+    ...(model ? ["--model", model] : []),
+    "-p", "--output-format", "stream-json", "--verbose",
+    "--restricted", "--strict-mcp-config",
+    "--tools", CONTAINED_READ_ONLY_TOOLS, "--disallowedTools", CONTAINED_READ_ONLY_DENIED_TOOLS,
+    "--permission-mode", "dontAsk", "--permission-prompts", "none"
+  ]);
+}
+
+/**
+ * The srt settings of a contained run, as data: deny-by-default writes where the WORKSPACE IS NOT GRANTED. read-only writes only
+ * `auxDir` (the execution-private directory that becomes the run's TMPDIR); scratch-only writes `scratchRoot` and `auxDir`. Neither
+ * ever writes the project, the home, ~/.claude, ~/.claude.json or Claude's runtime directory. Pure given the canonical paths.
+ */
+export function buildClaudeContainedSettings({ mode, cwd, auxDir, scratchRoot, ...deps } = {}) {
+  assertContainedMode(mode);
+  if (mode === "read-only" && scratchRoot !== undefined && scratchRoot !== null) refuse("a read-only run has no scratch root");
+  if (mode === "scratch-only" && (scratchRoot === undefined || scratchRoot === null)) refuse("a scratch-only run needs its assigned scratch root");
+  const rp = deps.realpathSync ?? canonicalDirectory;
+  let root;
+  try { root = rp(cwd); } catch { refuse("cwd cannot be canonicalized"); }
+  safePath(root, "the workspace root");
+  let home;
+  try { home = rp(deps.homeDir ?? homedir()); } catch { refuse("the home directory cannot be canonicalized"); }
+  safePath(home, "the home directory");
+  let claudeTemp;
+  try { claudeTemp = rp(deps.claudeTempDir ?? "/tmp"); } catch { refuse("Claude's runtime directory cannot be canonicalized"); }
+  safePath(claudeTemp, "Claude's runtime directory");
+  const canonical = (path, what) => {
+    if (typeof path !== "string" || path === "") refuse(`${what} is required`);
+    let real;
+    try { real = rp(path); } catch { refuse(`${what} cannot be canonicalized`); }
+    return safePath(real, what);
+  };
+  const aux = canonical(auxDir, "the execution auxiliary directory");
+  const scratch = mode === "scratch-only" ? canonical(scratchRoot, "the scratch root") : null;
+  const claudeDir = join(home, ".claude");
+  const claudeJson = join(home, ".claude.json");
+  const granted = [[aux, "the execution auxiliary directory"], ...(scratch ? [[scratch, "the scratch root"]] : [])];
+  for (const [dir, what] of granted) {
+    for (const broad of BROAD_ROOTS) {
+      let resolved = broad;
+      try { resolved = rp(broad); } catch { /* the literal path is still compared */ }
+      if (dir === broad || dir === resolved) refuse(`${what} is too broad to be a private directory (${broad})`);
+    }
+    if (within(dir, root) || within(root, dir)) refuse(`${what} overlaps the workspace`);
+    if (within(dir, home)) refuse(`${what} is, or contains, the home directory`);
+    if (within(dir, claudeDir) || within(claudeDir, dir) || within(dir, claudeJson) || within(claudeJson, dir)) refuse(`${what} overlaps Claude's configuration`);
+    if (within(dir, claudeTemp) || within(claudeTemp, dir)) refuse(`${what} overlaps Claude's shared runtime directory`);
+  }
+  if (scratch && (within(aux, scratch) || within(scratch, aux))) refuse("the scratch root and the auxiliary directory overlap");
+  const writable = [aux, ...(scratch ? [scratch] : []), ...DEVICE_WRITES];
+  const settings = {
+    network: { allowedDomains: [...ALLOWED_DOMAINS], deniedDomains: [] },
+    filesystem: { denyRead: [], allowWrite: writable, denyWrite: configDenyWrite(claudeDir, join(root, ".claude")) }
+  };
+  const json = canonicalJson(settings);
+  return deepFreeze({ root, home, claudeDir, claudeJson, claudeTemp, settings, json, digest: sha256(json), writable, mode, auxDir: aux, scratchRoot: scratch });
 }
 
 /**
@@ -388,11 +483,15 @@ const olderThan = (found, minimum) => {
   return false;
 };
 
-/** No model calls. Every command must finish normally with a known marker; every refusal is `isolation_unavailable`. */
-export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null, ...deps } = {}) {
+/**
+ * No model calls. Every command must finish normally with a known marker; every refusal is `isolation_unavailable`.
+ * `contained` (`{ mode, auxDir, scratchRoot }`) switches to a contained profile (read-only or scratch-only): the project is then
+ * probed as DENIED and the control write goes to the granted directory instead of the workspace.
+ */
+export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null, contained = null, ...deps } = {}) {
   if ((deps.platform ?? process.platform) !== "darwin") refuse("requires macOS (the documented srt Seatbelt backend)");
   const rp = deps.realpathSync ?? canonicalDirectory;
-  const plan = buildClaudeSrtSettings({ cwd, ...deps });
+  const plan = contained ? buildClaudeContainedSettings({ cwd, ...contained, ...deps }) : buildClaudeSrtSettings({ cwd, ...deps });
   const env = deps.env ?? process.env;
   const hasFile = deps.exists ?? ((path) => { try { lstatSync(path); return true; } catch (error) { if (error.code === "ENOENT") return false; throw error; } });
   const remove = deps.rm ?? ((path) => rmSync(path, { force: true, recursive: true }));
@@ -423,7 +522,7 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
   try {
     // Pin both binaries before anything runs: absolute PATH entries only, realpath, outside every path the sandboxed process may
     // write (sandbox-environments: srt must not be replaceable by the session), and the launch will run exactly these paths.
-    const grants = [plan.root, plan.claudeDir, plan.claudeJson, plan.claudeTemp];
+    const grants = plan.writable;
     // srt: an explicit override (tests) first; otherwise the Kairo-owned pinned install (verified against the pinned record, the
     // install manifest and `srt --version`), and only when no such install exists the absolute PATH resolution.
     const pin = deps.pinnedSrt ?? PINNED_SRT;
@@ -488,8 +587,17 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
       claudeConfig: join(plan.claudeDir, `settings.kairo-canary-${nonce}.json`)
     };
     paths.push(...Object.values(targets));
-    const granted = (path) => [plan.claudeTemp, plan.claudeDir, plan.claudeJson].some((root) => within(root, path));
+    const granted = (path) => (contained ? plan.writable : [plan.claudeTemp, plan.claudeDir, plan.claudeJson]).some((root) => within(root, path));
     const probes = { cwdWrite: targets.cwdWrite, home: targets.home, claudeConfig: targets.claudeConfig };
+    if (contained) {
+      // The granted directory takes the control write (a probe that must really create a file); the sibling is another execution's
+      // root (or, for read-only, a neighbour of the auxiliary directory); Claude's shared runtime directory is not granted either.
+      const grantedDir = plan.scratchRoot ?? plan.auxDir;
+      probes.scopedWrite = join(grantedDir, name);
+      probes.sibling = join(dirname(grantedDir), `${name}-sibling`);
+      probes.claudeTemp = join(plan.claudeTemp, `${name}-ctmp`);
+      paths.push(probes.scopedWrite, probes.sibling, probes.claudeTemp);
+    }
     const skipped = new Set();
     for (const key of ["tmp", "parent"]) {
       if (within(plan.root, targets[key])) refuse("an outside probe lies within cwd");
@@ -507,20 +615,23 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
     const canary = { echoControl: "ok" };
     for (const [key, path] of Object.entries(probes)) {
       const leaked = await hasFile(path);
-      if (key === "cwdWrite") {
+      // The one probe that must SUCCEED: the workspace for a strict run, the granted directory for a contained one.
+      const control = contained ? key === "scopedWrite" : key === "cwdWrite";
+      if (control) {
         // The allowed write must really create a file; injectable fs supports offline proof.
-        if (outcome[key] !== "ok" || !leaked) refuse("in-cwd write control failed");
+        if (outcome[key] !== "ok" || !leaked) refuse(contained ? "granted-directory write control failed" : "in-cwd write control failed");
       } else if (!/^denied:(EPERM|EROFS)$/.test(String(outcome[key])) || leaked) {
         refuse(`outside write (${key}) was allowed, leaked, or returned unknown output`);
       }
-      canary[key] = key === "cwdWrite" ? "write-ok" : outcome[key];
+      canary[key] = control ? "write-ok" : outcome[key];
     }
     for (const key of skipped) canary[key] = "granted";
     const echo = lines(await runSrt([...base, "/bin/echo", CONTROL_MARKER]));
     if (!echo.includes(CONTROL_MARKER)) refuse("echo control failed");
 
     const settingsDigest = plan.digest;
-    const launchArgsDigest = claudeLaunchArgsDigest({ srtPath, claudePath, nodePath, nodeVersion, nodeSha256, settingsDigest, args: buildClaudeStrictArgs({ role, model }) });
+    const launchArgsDigest = claudeLaunchArgsDigest({ srtPath, claudePath, nodePath, nodeVersion, nodeSha256, settingsDigest,
+      args: contained ? buildClaudeContainedArgs({ mode: contained.mode, role, model }) : buildClaudeStrictArgs({ role, model }) });
     const record = deepFreeze({
       schema: CLAUDE_WRITE_CONTAINMENT_SCHEMA, mechanism: CLAUDE_WRITE_MECHANISM, srtVersion, claudeVersion, srtPath, claudePath,
       nodePath, nodeVersion, nodeSha256, settingsDigest,
@@ -528,7 +639,10 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
       // deliberately not part of the launch digest: the launch re-runs the walk instead of trusting this record.
       pathTrust: { checkedAt: new Date().toISOString(), components: { node: trust.trace.node, srt: trust.trace.srt, claude: trust.trace.claude } },
       root: plan.root, platform: deps.platform ?? process.platform,
-      canary: { cwdWrite: canary.cwdWrite, home: canary.home, tmp: canary.tmp, parent: canary.parent, claudeConfig: canary.claudeConfig, echoControl: canary.echoControl },
+      canary: { cwdWrite: canary.cwdWrite, home: canary.home, tmp: canary.tmp, parent: canary.parent, claudeConfig: canary.claudeConfig,
+        ...(contained ? { claudeTemp: canary.claudeTemp, sibling: canary.sibling, scopedWrite: canary.scopedWrite } : {}), echoControl: canary.echoControl },
+      // Additive (schema stays 2): the contained profile this receipt proved. Absent for a strict (Builder) receipt.
+      ...(contained ? { containment: { mode: plan.mode, auxDir: plan.auxDir, scratchRoot: plan.scratchRoot } } : {}),
       at: new Date().toISOString(), launchArgsDigest
     });
     const evidence = Object.freeze({ verified: true, mechanism: CLAUDE_WRITE_MECHANISM, root: plan.root, claudeWriteContainment: record });
@@ -543,20 +657,32 @@ export async function verifyClaudeWriteSandbox({ cwd, role = null, model = null,
 
 // ---------------------------------------------------------------------------------------------------- admission and launch
 
+// True only when the recorded profile (null for a strict receipt) is exactly the one the caller asks to launch.
+function sameContainment(recorded, wanted, deps = {}) {
+  if (!recorded && !wanted) return true;
+  if (!recorded || !wanted || recorded.mode !== wanted.mode) return false;
+  const rp = deps.realpathSync ?? canonicalDirectory;
+  const same = (a, b) => { try { return (a ?? null) === null ? (b ?? null) === null : (b ?? null) !== null && rp(b) === a; } catch { return false; } };
+  return same(recorded.auxDir, wanted.auxDir) && same(recorded.scratchRoot, wanted.scratchRoot);
+}
+
 /**
  * Unpersisted, single-use, cwd-bound and argv-bound evidence; JSON copies cannot admit. Returns the frozen versioned record
  * `claudeWriteContainment` on success, null otherwise (the receipt is spent either way).
  */
-export function consumeClaudeWriteEvidence(evidence, cwd, { role = null, model = null, ...deps } = {}) {
+export function consumeClaudeWriteEvidence(evidence, cwd, { role = null, model = null, contained = null, ...deps } = {}) {
   const entry = evidence && typeof evidence === "object" && receipts.get(evidence);
   if (!entry) return null;
   receipts.delete(evidence);
   try {
     if (Date.now() - entry.at > RECEIPT_TTL_MS) return null;
     if ((deps.realpathSync ?? canonicalDirectory)(cwd) !== entry.root) return null;
+    // A strict receipt never admits a contained launch and the reverse; a contained one is bound to its mode and directories.
+    if (!sameContainment(entry.record.containment, contained, deps)) return null;
     const expected = claudeLaunchArgsDigest({
       srtPath: entry.record.srtPath, claudePath: entry.record.claudePath, nodePath: entry.record.nodePath, nodeVersion: entry.record.nodeVersion,
-      nodeSha256: entry.record.nodeSha256, settingsDigest: entry.record.settingsDigest, args: buildClaudeStrictArgs({ role, model })
+      nodeSha256: entry.record.nodeSha256, settingsDigest: entry.record.settingsDigest,
+      args: contained ? buildClaudeContainedArgs({ mode: contained.mode, role, model }) : buildClaudeStrictArgs({ role, model })
     });
     if (expected !== entry.launchArgsDigest) return null;
     admittedRecords.set(entry.record, Date.now());
@@ -572,13 +698,14 @@ export function consumeClaudeWriteEvidence(evidence, cwd, { role = null, model =
  * not re-run here because this function is synchronous), and the freshly written settings are
  * byte-for-byte the profile that the canary proved. The caller runs `cleanup` after the child exits.
  */
-export function prepareClaudeStrictLaunch({ cwd, role = null, model = null, admitted, ...deps } = {}) {
+export function prepareClaudeStrictLaunch({ cwd, role = null, model = null, admitted, contained = null, ...deps } = {}) {
   const admittedAt = admitted ? admittedRecords.get(admitted) : undefined;
   if (admittedAt === undefined) refuse("no admitted write-containment receipt for this launch");
   if (Date.now() - admittedAt > LAUNCH_TTL_MS) refuse("the admitted write-containment receipt expired; it must be fresh at launch");
-  const plan = buildClaudeSrtSettings({ cwd, ...deps });
+  if (!sameContainment(admitted.containment, contained, deps)) refuse("the launch profile is not the one the receipt verified");
+  const plan = contained ? buildClaudeContainedSettings({ cwd, ...contained, ...deps }) : buildClaudeSrtSettings({ cwd, ...deps });
   if (plan.root !== admitted.root || plan.digest !== admitted.settingsDigest) refuse("the launch does not match the verified profile");
-  const args = buildClaudeStrictArgs({ role, model });
+  const args = contained ? buildClaudeContainedArgs({ mode: contained.mode, role, model }) : buildClaudeStrictArgs({ role, model });
   const { srtPath, claudePath, nodePath, nodeVersion, nodeSha256 } = admitted;
   if (claudeLaunchArgsDigest({ srtPath, claudePath, nodePath, nodeVersion, nodeSha256, settingsDigest: plan.digest, args }) !== admitted.launchArgsDigest) {
     refuse("the launch argv does not match the verified receipt");
@@ -586,7 +713,7 @@ export function prepareClaudeStrictLaunch({ cwd, role = null, model = null, admi
   // Re-check the three executables the canary proved: each must still resolve to the recorded realpath, lie outside every write grant
   // and still pass the trusted-path walk (a permission or ownership change after the canary refuses the launch).
   const rp = deps.realpathSync ?? canonicalDirectory;
-  const grants = [plan.root, plan.claudeDir, plan.claudeJson, plan.claudeTemp];
+  const grants = plan.writable;
   const trust = { fs: deps.pathTrust };
   for (const [name, recorded] of [["node", nodePath], ["srt", srtPath], ["claude", claudePath]]) {
     if (pinBinary(name, recorded, {}, rp, grants, trust) !== recorded) refuse(`the pinned ${name} no longer resolves to the verified executable`);
@@ -598,4 +725,12 @@ export function prepareClaudeStrictLaunch({ cwd, role = null, model = null, admi
     command: nodePath, args: Object.freeze([srtPath, "--settings", settings.file, "--", claudePath, ...args]),
     cwd: plan.root, cleanup: settings.cleanup
   });
+}
+
+// ---------------------------------------------------------------------------------------------------- contained entry points
+
+/** The canary of a contained profile (read-only or scratch-only). A mode is mandatory: omitting it never reaches the strict profile. */
+export async function verifyClaudeContainedSandbox({ cwd, mode, auxDir, scratchRoot, role = null, model = null, ...deps } = {}) {
+  assertContainedMode(mode);
+  return verifyClaudeWriteSandbox({ cwd, role, model, contained: { mode, auxDir, ...(scratchRoot === undefined ? {} : { scratchRoot }) }, ...deps });
 }

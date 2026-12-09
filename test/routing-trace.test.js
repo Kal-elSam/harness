@@ -612,3 +612,99 @@ test('record-trace persists the effective-launch record next to the unchanged id
   assert.equal(lines[0], legacy);
   assert.deepEqual(JSON.parse(lines[1]).launchRecord, row.launchRecord);
 });
+
+// ---- L1: a containment redirect is traced as such, never as an acknowledged-seat override ----
+const traceRowOf = directive => {
+  const home = mkdtempSync(join(tmpdir(), 'routing-trace-contain-'));
+  const project = mkdtempSync(join(tmpdir(), 'routing-trace-contain-project-'));
+  spawnSync('git', ['init', '-q', project]);
+  const payload = { source: 'hook', agent: 'team-explorer', role: 'Explorer', routingDecision: { kind: 'operational', code: 'ROUTED_UNVERIFIED_OVERRIDE', reason: 'directive P12u' },
+    selectedProvider: 'claude', selectedModel: 'sonnet', effectiveLaunch: { provider: 'claude', model: 'sonnet', agent: 'kairo-claude', evidence: 'unknown' }, directive };
+  const result = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'team', 'record-trace', '--payload', JSON.stringify(payload), '--cwd', project], { env: { ...process.env, HOME: home, HARNESS_HOME: home }, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]);
+  return JSON.parse(readFileSync(walk(home).find(p => p.endsWith('/routing-trace.jsonl')), 'utf8').split('\n').filter(Boolean)[0]);
+};
+const p12u = extra => ({ row: 'P12u', action: 'redirect', reasonCode: 'ROUTED_UNVERIFIED_OVERRIDE', traceClass: 'operational', credit: { selection: 'none', independence: 'none' }, ...extra });
+
+for (const mode of ['read-only', 'scratch-only']) test(`a ${mode} containment redirect (P12u) is traced with its containment and without override or capabilityUsed`, () => {
+  const row = traceRowOf(p12u({ containment: mode }));
+  assert.equal(row.directive.row, 'P12u');
+  assert.equal(row.directive.consistent, true);
+  assert.equal(row.directive.credit, 'none');
+  assert.equal(row.directive.containment, mode);
+  assert.notEqual(row.override, true, 'not an acknowledged-seat override');
+  assert.notEqual(row.capabilityUsed, 'unverified', 'no capability claim');
+  assert.equal(row.routingClass, 'operational');
+});
+
+test('the admission-bound P12u keeps its override and unverified-capability labels, and an unknown containment word is dropped', () => {
+  const seat = traceRowOf(p12u());
+  assert.equal(seat.override, true);
+  assert.equal(seat.capabilityUsed, 'unverified');
+  assert.equal('containment' in seat.directive, false);
+  const forged = traceRowOf(p12u({ containment: 'write-anything' }));
+  assert.equal('containment' in forged.directive, false, 'only the closed vocabulary is persisted');
+  assert.equal(forged.override, true, 'a forged word cannot switch the seat label off');
+});
+
+// ---- L6: containment says how a launch runs, never whether it is an acknowledged seat ----
+test('an admission-bound P12u that also carries a containment keeps every seat label and its containment; a containment-only redirect has no seat label', () => {
+  const seat = traceRowOf(p12u({ containment: 'read-only', admissionBound: true, identityState: 'linked' }));
+  assert.equal(seat.directive.row, 'P12u');
+  assert.equal(seat.directive.containment, 'read-only', 'the seat stays contained');
+  assert.equal(seat.override, true);
+  assert.equal(seat.capabilityUsed, 'unverified');
+  assert.equal(seat.routingClass, 'operational');
+  assert.equal(traceRowOf(p12u({ containment: 'read-only', admissionBound: true })).override, true, 'the admission fact alone decides, not the identity word');
+  const redirectOnly = traceRowOf(p12u({ containment: 'read-only', identityState: 'unlinked' }));
+  assert.equal(redirectOnly.directive.containment, 'read-only');
+  assert.notEqual(redirectOnly.override, true);
+  assert.notEqual(redirectOnly.capabilityUsed, 'unverified');
+  assert.equal(redirectOnly.routingClass, 'operational');
+  const forged = traceRowOf(p12u({ containment: 'read-only', admissionBound: 'yes' }));
+  assert.notEqual(forged.override, true, 'only a strict true admission fact counts');
+});
+
+// ---- L7 F3: identity is not admission. The seat labels come only from the admission fact the core carries (identity.admissionBound), never from identityState ----
+// A real acknowledged seat sits in the project's approved team (Explorer on claude/sonnet, capability unverified), so the seat read can find it. The payload
+// is the shape the hook sends: the directive block with its identityState; a bound launch also carries the admission fact.
+import { realpathSync } from 'node:fs';
+import { writeProjectStrategy } from '../src/global/team/project-strategy-store.js';
+const SEAT = { adapterId: 'claude', modelId: 'sonnet', displayName: 'sonnet', accessMode: 'automatic', evidenceStatus: 'unscored', utility: 1 };
+function seatedTraceRow(directive) {
+  const home = mkdtempSync(join(tmpdir(), 'routing-trace-seat-')), project = realpathSync(mkdtempSync(join(tmpdir(), 'routing-trace-seat-project-')));
+  spawnSync('git', ['init', '-q', project]);
+  return writeProjectStrategy(home, project, { status: 'active', approvedAt: '2026-10-22T10:00:00Z', profileFingerprint: 'fp',
+    projectTeam: [{ role: 'Explorer', model: SEAT, assignmentSource: 'override', overrideEvidence: { capabilityAcknowledged: true, acknowledgedModel: { role: 'Explorer', adapterId: 'claude', modelId: 'sonnet' } } }] }).then(() => {
+    const payload = { source: 'hook', agent: 'team-explorer', role: 'Explorer', routingDecision: { kind: 'operational', code: 'ROUTED_UNVERIFIED_OVERRIDE', reason: 'directive P12u' },
+      selectedProvider: 'claude', selectedModel: 'sonnet', effectiveLaunch: { provider: 'claude', model: 'sonnet', agent: 'kairo-claude', evidence: 'unknown' }, directive };
+    const result = spawnSync(process.execPath, [resolve('bin/kairo.js'), 'team', 'record-trace', '--payload', JSON.stringify(payload), '--cwd', project], { env: { ...process.env, HOME: home, HARNESS_HOME: home }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]);
+    return JSON.parse(readFileSync(walk(home).find(p => p.endsWith('/routing-trace.jsonl')), 'utf8').split('\n').filter(Boolean)[0]);
+  });
+}
+
+test('F3: a linked identity that is not admission-bound (a contained non-review role) gets the containment label and no seat label, even on an acknowledged seat', async () => {
+  for (const identityState of ['linked', 'task_unreadable']) {
+    const row = await seatedTraceRow(p12u({ containment: 'read-only', identityState, admissionBound: false }));
+    assert.equal(row.directive.containment, 'read-only', identityState);
+    assert.notEqual(row.override, true, `${identityState}: identity alone never makes an acknowledged-seat launch`);
+    assert.notEqual(row.capabilityUsed, 'unverified', identityState);
+    assert.equal('admissionBound' in row.directive, false, 'only a strict true is recorded');
+  }
+  const missing = await seatedTraceRow(p12u({ containment: 'read-only', identityState: 'linked' }));
+  assert.notEqual(missing.override, true, 'a payload that does not carry the admission fact is not read as bound');
+});
+
+test('F3: an admission-bound launch keeps the seat labels from the admission fact, and a non-strict value never counts', async () => {
+  const bound = await seatedTraceRow(p12u({ containment: 'read-only', identityState: 'linked', admissionBound: true }));
+  assert.equal(bound.directive.admissionBound, true);
+  assert.equal(bound.override, true);
+  assert.equal(bound.capabilityUsed, 'unverified');
+  for (const value of ['true', 1, 'yes', null]) {
+    const row = await seatedTraceRow(p12u({ containment: 'read-only', identityState: 'linked', admissionBound: value }));
+    assert.notEqual(row.override, true, JSON.stringify(value));
+  }
+});

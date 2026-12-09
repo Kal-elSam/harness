@@ -6,11 +6,12 @@ import { mkdtemp, realpath, rm, symlink, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import claude from "../src/global/runtime/execution-adapters/claude.js";
+import { buildClaudeContainedArgs } from "../src/global/runtime/claude-write-containment.js";
 import codex from "../src/global/runtime/execution-adapters/codex.js";
 import cursor from "../src/global/runtime/execution-adapters/cursor.js";
 import {
-  ReadOnlyIsolationError, SANDBOX_EXEC_PATH, buildReadOnlyWriteProfile,
-  verifyClaudeReadOnlySandbox, verifyCodexReadOnlySandbox
+  ReadOnlyIsolationError,
+  verifyClaudeContainment, verifyClaudeReadOnlySandbox, verifyCodexReadOnlySandbox
 } from "../src/global/runtime/readonly-containment.js";
 import {
   ADAPTER_PERMISSION_MODES, authorizeRunPermissions
@@ -63,23 +64,18 @@ test("codex read-only argv: --sandbox read-only, no approve-for-me, no dangerous
   for (const flag of WRITE_FLAGS) assert.equal(launch.args.includes(flag), false, flag);
 });
 
-test("claude read-only argv: restricted, read-only allow-list, write tools denied, dontAsk, wrapped in sandbox-exec", async () => {
+test("claude read-only argv: a launch with no contained profile is refused (no sandbox-exec wrapper); the contained argv is restricted, read-only allow-list, write tools denied, dontAsk", async () => {
   const root = await tempRoot();
-  const launch = claude.buildLaunch({ task: TASK, cwd: root, model: "haiku", permissions: ["read-only"], env: { PATH: "/usr/bin", SECRET: "x" } });
-  assert.equal(launch.command, SANDBOX_EXEC_PATH);
-  assert.equal(launch.cwd, root);
-  assert.equal(launch.args[0], "-p");
-  assert.equal(launch.args[1], buildReadOnlyWriteProfile(root));
-  assert.deepEqual(launch.args.slice(2), [
-    "claude", "--model", "haiku", "-p", "--output-format", "stream-json", "--verbose",
-    "--restricted", "--tools", "Read,Grep,Glob",
+  assert.throws(() => claude.buildLaunch({ task: TASK, cwd: root, model: "haiku", permissions: ["read-only"], env: { PATH: "/usr/bin", SECRET: "x" } }),
+    (error) => error instanceof ReadOnlyIsolationError && error.code === "isolation_unavailable");
+  const contained = buildClaudeContainedArgs({ mode: "read-only", role: "Explorer", model: "haiku" });
+  assert.deepEqual([...contained], [
+    "--model", "haiku", "-p", "--output-format", "stream-json", "--verbose",
+    "--restricted", "--strict-mcp-config", "--tools", "Read,Grep,Glob",
     "--disallowedTools", "Edit,Write,NotebookEdit,Bash",
-    "--permission-mode", "dontAsk", "--permission-prompts", "none", TASK
+    "--permission-mode", "dontAsk", "--permission-prompts", "none"
   ]);
-  const inner = launch.args.slice(3);
-  for (const flag of WRITE_FLAGS) assert.equal(inner.includes(flag), false, flag);
-  assert.equal(launch.env.SECRET, undefined, "env scrubbing is preserved");
-  assert.equal(launch.env.PATH, "/usr/bin");
+  for (const flag of WRITE_FLAGS) assert.equal(contained.includes(flag), false, flag);
   await rm(root, { recursive: true, force: true });
 });
 
@@ -88,37 +84,6 @@ test("read-only cannot be combined with unsafe permissions in either builder", (
     assert.throws(() => claude.buildLaunch({ task: TASK, cwd: "/repo", model: "haiku", permissions: perms }), { code: "read_only_incompatible" });
     assert.throws(() => codex.buildLaunch({ task: TASK, cwd: "/repo", permissions: perms }), { code: "read_only_incompatible" });
   }
-});
-
-test("claude read-only launch fails closed when the root cannot be resolved", () => {
-  assert.throws(
-    () => claude.buildLaunch({ task: TASK, cwd: "/definitely/not/here", model: "haiku", permissions: ["read-only"] }),
-    { code: "isolation_unavailable" }
-  );
-});
-
-// ---- sandbox profile -----------------------------------------------------
-
-test("profile denies writes under the real root only and rejects unsafe path characters", async () => {
-  const root = await tempRoot();
-  assert.equal(
-    buildReadOnlyWriteProfile(root),
-    `(version 1)(allow default)(deny file-write* (subpath "${root}"))`
-  );
-  for (const bad of ['/tmp/a"b', "/tmp/a\nb", "/tmp/a\\b", "/tmp/a\rb", "/tmp/a\0b", "relative/path", ""]) {
-    assert.throws(() => buildReadOnlyWriteProfile(bad), ReadOnlyIsolationError, JSON.stringify(bad));
-  }
-  await rm(root, { recursive: true, force: true });
-});
-
-test("a symlinked root is resolved to its real path in the profile", async () => {
-  const root = await tempRoot();
-  const link = `${root}-link`;
-  await symlink(root, link);
-  const launch = claude.buildLaunch({ task: TASK, cwd: link, model: "haiku", permissions: ["read-only"] });
-  assert.equal(launch.args[1], buildReadOnlyWriteProfile(root));
-  await rm(link, { force: true });
-  await rm(root, { recursive: true, force: true });
 });
 
 // ---- permissions authority ----------------------------------------------
@@ -168,46 +133,6 @@ function fakeRunner({ denyInside = true, allowOutside = true, createInside = fal
   return { run, calls, platform };
 }
 
-test("claude canary: refuses on non-darwin, missing sandbox-exec, runner failure, applied-nothing and block-everything", async () => {
-  const root = await tempRoot();
-  const base = { cwd: root, platform: "darwin", accessExecutable: async () => {} };
-  await assert.rejects(() => verifyClaudeReadOnlySandbox({ ...base, platform: "linux", run: () => ({ status: 0 }) }), { code: "isolation_unavailable" });
-  await assert.rejects(() => verifyClaudeReadOnlySandbox({ ...base, accessExecutable: async () => { throw new Error("ENOENT"); }, run: () => ({ status: 0 }) }), { code: "isolation_unavailable" });
-  await assert.rejects(() => verifyClaudeReadOnlySandbox({ ...base, run: () => ({ status: null, error: new Error("spawn") }) }), { code: "isolation_unavailable" });
-  // writes inside the root are NOT denied (profile not applied)
-  await assert.rejects(() => verifyClaudeReadOnlySandbox({ ...base, run: fakeRunner({ denyInside: false }).run }), { code: "isolation_unavailable" });
-  // writes outside the root are denied too (profile blocks everything)
-  await assert.rejects(() => verifyClaudeReadOnlySandbox({ ...base, run: fakeRunner({ allowOutside: false }).run }), { code: "isolation_unavailable" });
-  const ok = fakeRunner();
-  const result = await verifyClaudeReadOnlySandbox({ ...base, run: ok.run });
-  assert.equal(result.verified, true);
-  assert.equal(ok.calls.length, 2);
-  assert.equal(ok.calls[0].args[1], buildReadOnlyWriteProfile(root), "canary uses the exact same profile as the launch");
-  await rm(root, { recursive: true, force: true });
-});
-
-test("claude canary removes a leaked canary file and fails closed", async () => {
-  const root = await tempRoot();
-  let leaked = null;
-  const run = (command, args) => {
-    const target = args[args.length - 1];
-    if (target.includes(".kairo-readonly-canary")) {
-      leaked = target;
-      // simulate a profile that was NOT enforced although the exit status says failure
-      writeFileSync(target, "x");
-      return { status: 1, error: null };
-    }
-    return { status: 0, error: null };
-  };
-  await assert.rejects(
-    () => verifyClaudeReadOnlySandbox({ cwd: root, platform: "darwin", accessExecutable: async () => {}, run }),
-    { code: "isolation_unavailable" }
-  );
-  assert.ok(leaked);
-  await assert.rejects(() => access(leaked), "leaked canary must be removed");
-  await rm(root, { recursive: true, force: true });
-});
-
 test("codex canary: read-only profile must deny writes and still run a harmless command", async () => {
   const root = await tempRoot();
   const calls = [];
@@ -225,7 +150,7 @@ test("codex canary: read-only profile must deny writes and still run a harmless 
   await rm(root, { recursive: true, force: true });
 });
 
-test("adapter preflight runs the containment canary only for read-only runs", async () => {
+test("adapter preflight: codex runs its canary for read-only runs only; claude read-only without a contained profile is refused before auth", async () => {
   const seen = [];
   const hooks = {
     verifyAuth: async () => ({ mode: "subscription" }),
@@ -233,13 +158,10 @@ test("adapter preflight runs the containment canary only for read-only runs", as
   };
   await claude.preflight({ cwd: "/r", permissions: [], ...hooks });
   assert.deepEqual(seen, []);
-  await claude.preflight({ cwd: "/r", permissions: ["read-only"], ...hooks });
   await codex.preflight({ cwd: "/r2", permissions: ["read-only"], ...hooks });
-  assert.deepEqual(seen, ["/r", "/r2"]);
-  await assert.rejects(
-    () => claude.preflight({ cwd: "/r", permissions: ["read-only"], verifyAuth: async () => ({}), verifyReadOnlySandbox: async () => { throw new ReadOnlyIsolationError("no"); } }),
-    { code: "isolation_unavailable" }
-  );
+  assert.deepEqual(seen, ["/r2"]);
+  await assert.rejects(() => claude.preflight({ cwd: "/r", permissions: ["read-only"], ...hooks }), { code: "isolation_unavailable" });
+  assert.deepEqual(seen, ["/r2"], "the legacy canary hook is never consulted for claude");
 });
 
 test("cursor read-only stays unsupported at the adapter level too", () => {
@@ -318,17 +240,14 @@ async function e2e(adapterId, { preflightHooks = null } = {}) {
   return { service, spawns, getLink: () => link, root, target, cleanup };
 }
 
-test("e2e claude read-only: exact wrapped launch, containment args, no write flags; standard launch unchanged", async () => {
+test("e2e claude read-only: refused on the direct run path (no sandbox-exec launch, zero spawns); the standard launch is unchanged", async () => {
   const ro = await e2e("claude");
-  await ro.service.executePlan({ cwd: ro.root, taskId: "t", confirmationTarget: { ...ro.target, mode: "read-only" } });
-  assert.equal(ro.spawns.length, 1);
-  const { command, args, options } = ro.spawns[0];
-  assert.equal(command, SANDBOX_EXEC_PATH);
-  assert.equal(args[1], buildReadOnlyWriteProfile(ro.root));
-  assert.equal(args[2], "claude");
-  for (const need of ["--restricted", "--tools", "Read,Grep,Glob", "--disallowedTools", "dontAsk"]) assert.ok(args.includes(need), need);
-  for (const flag of WRITE_FLAGS) assert.equal(args.slice(2).includes(flag), false, flag);
-  assert.equal(options.cwd, ro.root);
+  await assert.rejects(
+    () => ro.service.executePlan({ cwd: ro.root, taskId: "t", confirmationTarget: { ...ro.target, mode: "read-only" } }),
+    (error) => error.code === "isolation_unavailable" && /kairo team exec/.test(error.message)
+  );
+  assert.equal(ro.spawns.length, 0, "nothing was spawned: no read-only Claude launch keeps general write access");
+  assert.equal(ro.getLink().state, "failed");
   assert.equal(ro.getLink().mode, "read-only");
   await ro.cleanup();
 
@@ -406,4 +325,56 @@ test("e2e: cursor read-only is refused before any launch", async () => {
   assert.equal(h.spawns.length, 0);
   assert.equal(h.getLink(), null);
   await h.cleanup();
+});
+
+// ---- Contained Claude profile (L1): the preflight `kairo team exec` runs before a read-only or scratch-only Claude launch ----
+
+test("verifyClaudeContainment refuses a platform without verified containment, never downgrades, and leaves no probe directory", async () => {
+  const area = await tempRoot();
+  try {
+    for (const mode of ["read-only", "scratch-only"]) {
+      await assert.rejects(
+        () => verifyClaudeContainment({ cwd: area, mode, tempDir: area, containedDeps: { platform: "linux", homeDir: area } }),
+        (error) => error instanceof ReadOnlyIsolationError && error.code === "isolation_unavailable" && /macOS/.test(error.message),
+        mode
+      );
+    }
+    assert.deepEqual(await (await import("node:fs/promises")).readdir(area), [], "the throwaway directories are removed");
+  } finally { await rm(area, { recursive: true, force: true }); }
+});
+
+test("verifyClaudeContainment refuses an unknown mode and does not accept a Bash-less profile as containment", async () => {
+  for (const mode of [undefined, "workspace-write", "scratch", ""]) {
+    await assert.rejects(() => verifyClaudeContainment({ cwd: "/repo", mode }), (error) => error.code === "isolation_unavailable" && error.details?.reason === "unknown_mode", String(mode));
+  }
+});
+
+test("verifyClaudeContainment verifies the exact contained profile against throwaway directories it removes (read-only: aux only; scratch-only: aux and scratch)", async () => {
+  const area = await tempRoot();
+  const fs = await import("node:fs/promises");
+  try {
+    for (const mode of ["read-only", "scratch-only"]) {
+      const calls = [];
+      const result = await verifyClaudeContainment({
+        cwd: area, mode, tempDir: area,
+        verifyContained: async (input) => { calls.push({ ...input, auxExists: await fs.stat(input.auxDir).then(() => true, () => false) }); return { mechanism: "srt-whole-process", root: area }; }
+      });
+      assert.equal(result.verified, true);
+      assert.equal(result.mode, mode);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].mode, mode);
+      assert.equal(calls[0].auxExists, true, "the auxiliary directory exists while the canary runs");
+      assert.equal("scratchRoot" in calls[0], mode === "scratch-only");
+      assert.equal(calls[0].cwd, area, "the canary runs in the project root of the launch");
+      assert.deepEqual(await fs.readdir(area), [], `${mode}: throwaway directories removed`);
+    }
+    // A failing canary is an isolation error and still removes them.
+    await assert.rejects(() => verifyClaudeContainment({ cwd: area, mode: "read-only", tempDir: area, verifyContained: async () => { throw Object.assign(new Error("denied write leaked"), { code: "isolation_unavailable" }); } }),
+      (error) => error instanceof ReadOnlyIsolationError && /leaked/.test(error.message));
+    assert.deepEqual(await fs.readdir(area), []);
+  } finally { await rm(area, { recursive: true, force: true }); }
+});
+
+test("the historical read-only canary name runs the contained canary and refuses a platform without verified containment", async () => {
+  await assert.rejects(() => verifyClaudeReadOnlySandbox({ cwd: "/repo", platform: "linux" }), (error) => error.code === "isolation_unavailable" && /macOS/.test(error.message));
 });

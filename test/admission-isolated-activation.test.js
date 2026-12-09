@@ -110,9 +110,12 @@ test('activate-isolated on an isolated home connects admission and the launch au
   assert.equal(await readLaunchAuthorityActive(f.isolated, f.root), true);
   assert.deepEqual(await launchAuthorityRequirement({ homeDir: f.isolated, projectRoot: f.root, decided: { kind: 'proceed' } }), { required: true, reason: 'authority_active' });
   // The marked home is the one the Claude adapter isolates children in.
-  const launch = buildClaudeLaunch({ task: 't', cwd: f.root, model: 'claude-sonnet-1-2', permissions: ['read-only'], env: { HOME: f.realHome, PATH: '/usr/bin', HARNESS_HOME: f.isolated },
-    isolationDeps: { scopeOptions: { realHome: f.realHome } } });
+  const launchOptions = { task: 't', cwd: f.root, model: 'claude-sonnet-1-2', env: { HOME: f.realHome, PATH: '/usr/bin', HARNESS_HOME: f.isolated },
+    isolationDeps: { scopeOptions: { realHome: f.realHome } } };
+  const launch = buildClaudeLaunch({ ...launchOptions, permissions: [] });
   assert.ok(launch.args.includes('--setting-sources'));
+  // A read-only launch has no allow-default profile any more: with no contained srt profile it is refused (nothing built), never launched uncontained.
+  assert.throws(() => buildClaudeLaunch({ ...launchOptions, permissions: ['read-only'] }), error => error.code === 'isolation_unavailable');
   assert.deepEqual(listFiles(f.realHome), before, 'the real home stand-in is untouched');
   // Idempotent: running it again keeps the same records.
   const again = await f.run({ yes: true, hookProtocol: DIRECTIVE, json: true });

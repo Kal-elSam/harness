@@ -16,6 +16,8 @@ const DISABLED = { schema: 'kairo.admission-contract/v1', contract: 1, enabled: 
 const reviewer = agentEvent('review-risk', { prompt: reviewPrompt() });
 const builder = agentEvent('team-builder');
 const builderCodex = agentEvent('team-builder-codex');
+// L1: row X7 fails closed for a native Claude subagent (see x7-fail-closed.test.js): with no directive it is denied, never launched unchanged.
+const assertX7Denied = (out, index, message = '') => assertDenied(out, index, 'CONTAINMENT_UNVERIFIED', 'X7', message);
 const noLegacyRoute = out => assert.equal(routeArgvs(out).length, negotiated(out).length, 'no legacy route read happened');
 
 // ---- X1 to X7, one file/cache/channel situation each
@@ -27,11 +29,28 @@ test('X1: a disabled contract keeps the legacy launch for a task-marked reviewer
   assert.ok(ran(out, 'admission').length >= 1, 'stage 1 read the contract state');
 });
 
-test('X1 precedes X6: a valid, current disablement drops a cached restriction', async () => {
+// L7 (F2): X1 is the legacy route for a wrapper or a gentle-ai actor. A native Claude subagent never takes it: with a failed channel next to a disabled contract it meets the closed
+// rows, so the cached restriction is kept (X6) instead of being dropped by the disablement.
+test('X1 precedes X6 for a wrapper: a valid, current disablement drops a cached restriction', async () => {
   const w = await matrixWorld('x1-k', { team: BUILDER_TEAM });
+  await w.registerAgents('kairo-codex');
+  await w.exhaust('codex', 'sol');
+  const wrapper = agentEvent('kairo-codex');
+  const out = drive(w, { events: [wrapper, { op: 'write', path: w.contractPath, content: DISABLED }, wrapper], faults: timeoutOn(2) });
+  const launches = out.outcomes.filter(o => !o.op);
+  assertDenied(out, 0, 'WAIT_FOR_AVAILABLE_PROVIDER', 'P16', 'the first launch had a directive: the exhausted provider has no alternative for the wrapper itself');
+  assert.equal(launches[1].denied, null, 'the second launch is not denied by the cached restriction');
+  assert.equal(launches[1].launchedOnHost, 1, 'the wrapper is launched through the legacy route');
+});
+
+test('X1 does not drop a cached restriction for a native Claude subagent: the second launch is denied (X6), never launched on the legacy route', async () => {
+  const w = await matrixWorld('x1-k-native', { team: BUILDER_TEAM });
   await w.exhaust('codex', 'sol');
   const out = drive(w, { events: [builderCodex, { op: 'write', path: w.contractPath, content: DISABLED }, builderCodex], faults: timeoutOn(2) });
-  assert.equal(out.outcomes.filter(o => !o.op).every(o => o.denied === null), true, 'the second launch is not denied by the cached restriction');
+  const launches = out.outcomes.filter(o => !o.op);
+  assert.equal(launches[0].denied, null, 'the first launch had a valid directive');
+  assertDenied(out, 1, 'WAIT_FOR_AVAILABLE_PROVIDER', 'X6');
+  noLegacyRoute(out);
 });
 
 test('X2: task-marked reviewer, contract effective, no directive: denied ADMISSION_UNAVAILABLE, never claiming the core evaluated the task', async () => {
@@ -47,7 +66,7 @@ test('X3: task-marked reviewer and a corrupt contract file: denied ADMISSION_STA
   await w.setContract('{broken');
   const out = drive(w, { events: [reviewer, builder] });
   assertDenied(out, 0, 'ADMISSION_STATE_UNKNOWN', 'X3');
-  assertLaunchedUnchanged(out, 1, builder, 'a Builder (not task-marked reviewer) in a corrupt state:');
+  assertX7Denied(out, 1, 'a native Builder (not task-marked reviewer) in a corrupt state fails closed:');
   assert.equal(directivesOf(out)[0].state, 'contract_corrupt');
 });
 
@@ -74,12 +93,12 @@ test('X6: a known confirmed restriction on the original provider denies and neve
   assert.ok(!out.launches.some(l => /kairo-model: sol/.test(l.prompt ?? '')), 'codex was never launched');
 });
 
-test('X7: Builder, effective contract, no directive: launched unchanged, no accounting, reason reported', async () => {
+test('X7: a native Builder, effective contract, no directive: denied (fails closed), no accounting, reason reported', async () => {
   const w = await matrixWorld('x7', { team: BUILDER_TEAM });
   const out = drive(w, { events: [builder], faults: TIMEOUT });
-  assertLaunchedUnchanged(out, 0, builder);
+  assertX7Denied(out, 0);
+  assert.match(out.outcomes[0].denied, /cannot be shown to keep the restrictions of its role/);
   assertNoAccounting(out);
-  assert.ok(out.toasts.some(text => /X7/.test(text)));
   noLegacyRoute(out);
 });
 
@@ -100,14 +119,14 @@ test('a cached restriction from another session never restricts', async () => {
   const w = await matrixWorld('cache-session', { team: BUILDER_TEAM });
   await w.exhaust('codex', 'sol');
   const out = drive(w, { events: [builderCodex, { op: 'session' }, builderCodex], faults: timeoutOn(2) });
-  assertLaunchedUnchanged(out, 1, builderCodex, 'new session:');
+  assertX7Denied(out, 1, 'new session (not the cached restriction, X6):');
 });
 
 test('an expired cached restriction and an expired cached directive restrict nothing', async () => {
   const w = await matrixWorld('cache-expired', { team: BUILDER_TEAM });
   await w.exhaust('codex', 'sol');
   const k = drive(w, { events: [builderCodex, { op: 'clock', offsetMs: 6 * 3600_000 }, builderCodex], faults: timeoutOn(2) });
-  assertLaunchedUnchanged(k, 1, builderCodex, 'cached restriction past its own expiry:');
+  assertX7Denied(k, 1, 'cached restriction past its own expiry (X7, not X6):');
   const w2 = await matrixWorld('cache-expired-s5');
   const s5 = drive(w2, { events: [reviewer, { op: 'write', path: w2.contractPath, content: ENABLED_NO_RECORD }, { op: 'clock', offsetMs: 6 * 60_000 }, reviewer], faults: timeoutOn(2) });
   assertLaunchedUnchanged(s5, 1, reviewer, 'cached directive past the expiry the core stamped (S5, not S4):');
@@ -142,14 +161,14 @@ const MUTATIONS = [
   ['crash (no reply)', { mode: 'crash' }],
 ];
 for (const [name, fault] of MUTATIONS) {
-  test(`bad answer, ${name}: a Builder launches unchanged with no accounting, a task-marked reviewer is denied; neither is permission`, async () => {
+  test(`bad answer, ${name}: a native Builder is denied (X7) with no accounting, a task-marked reviewer is denied (X2); neither is permission`, async () => {
     const w = await matrixWorld('bad-answer', { team: BUILDER_TEAM });
     const out = drive(w, { events: [builder, reviewer], faults: [{ sub: 'route', nth: 1, ...fault }, { sub: 'route', nth: 2, ...fault }] });
-    assertLaunchedUnchanged(out, 0, builder, 'Builder:');
+    assertX7Denied(out, 0, 'Builder:');
     assertDenied(out, 1, 'ADMISSION_UNAVAILABLE', 'X2', 'task-marked reviewer:');
     assertNoAccounting(out);
     noLegacyRoute(out);
-    assert.equal(out.launches.length, 1);
+    assert.equal(out.launches.length, 0);
   });
 }
 
@@ -159,16 +178,23 @@ test('an envelope that names no negotiated version (H4) or answers another attem
     await w.setContract(ENABLED_NO_RECORD); // the real answer is a contract_inactive envelope
     const out = drive(w, { events: [builder], faults: [{ sub: 'route', nth: 1, mode: 'mutate', name }] });
     assert.equal(directivesOf(out)[0].state, 'contract_inactive', 'the real answer was an inactive envelope');
-    assertLaunchedUnchanged(out, 0, builder, name);
+    assertX7Denied(out, 0, name);
     noLegacyRoute(out);
   }
 });
 
-test('H3, an envelope stating protocol_unsupported: older-core compatibility, the legacy launch', async () => {
+test('H3, an envelope stating protocol_unsupported: older-core compatibility keeps the legacy launch for a wrapper; a native Claude subagent is denied (L7 F2)', async () => {
   const w = await matrixWorld('h3-envelope', { team: BUILDER_TEAM });
-  const out = drive(w, { events: [builder], faults: [{ sub: 'route', nth: 1, mode: 'raw', name: 'unsupported-envelope' }] });
-  assert.equal(routeArgvs(out).length, 2, 'one negotiated read, then the legacy route read');
-  assert.ok(routeArgvs(out)[1].includes('--admission-contract') && !routeArgvs(out)[1].includes('--launch-protocol'));
+  await w.registerAgents('kairo-claude');
+  const wrapper = agentEvent('kairo-claude');
+  const legacy = drive(w, { events: [wrapper], faults: [{ sub: 'route', nth: 1, mode: 'raw', name: 'unsupported-envelope' }] });
+  assert.equal(routeArgvs(legacy).length, 2, 'one negotiated read, then the legacy route read');
+  assert.ok(routeArgvs(legacy)[1].includes('--admission-contract') && !routeArgvs(legacy)[1].includes('--launch-protocol'));
+  assert.equal(legacy.outcomes[0].denied, null);
+  assert.equal(legacy.outcomes[0].launchedOnHost, 1);
+  const native = drive(await matrixWorld('h3-envelope-native', { team: BUILDER_TEAM }), { events: [builder], faults: [{ sub: 'route', nth: 1, mode: 'raw', name: 'unsupported-envelope' }] });
+  assertX7Denied(native, 0, 'protocol_unsupported:');
+  noLegacyRoute(native);
 });
 
 test('H6, a real contract_inactive envelope: the legacy route read runs and decides the launch', async () => {

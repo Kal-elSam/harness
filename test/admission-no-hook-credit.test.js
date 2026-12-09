@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { containmentFake } from './helpers/containment-fake.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
@@ -45,7 +46,7 @@ async function world(t, { contract = CONTRACT } = {}) {
     const launch = { provider: 'claude', model: 'sonnet', cwd: root, role: 'Reviewer', taskId: TASK, ...options };
     const code = await runTeamExecCli(launch,
       { homeDir: home, resolveRoot: async () => root, stdin: Readable.from(['review it\n']), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) },
-        isModelExecutable: async () => true, readCatalogs: async () => [], verifyClaudeReadOnlySandbox: containment,
+        isModelExecutable: async () => true, readCatalogs: async () => [], containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: containment,
         // Governed first run, step 1: a legacy role launch needs a ROUTED seat; the launched provider and model are the role's routed seat here.
         // A negotiated read (launchProtocol set) still reaches the real core.
         readTeamRoute: async (args, deps) => args.launchProtocol !== undefined ? readTeamRoute(args, deps)

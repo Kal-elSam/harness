@@ -1,9 +1,11 @@
 import { readTeamSelection, TEAM_SELECTION } from './team-selection.js';
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { resolveTaskIdentity, extractTaskMarker } from './task-identity.js';
 import { spawn } from 'node:child_process';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdtemp, readFile, realpath, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { resolveExecutionAdapter } from '../runtime/execution-adapters/index.js';
 import { claudeReportedModels } from '../runtime/execution-adapters/claude.js';
 import gemini from '../runtime/execution-adapters/gemini.js';
@@ -33,7 +35,8 @@ import { resolveTeamProviders } from '../profile.js';
 import { providerAuthority } from './approval-authority.js';
 import { resolveOfficialRouteProviders } from './official-team-approval.js';
 import { ADAPTER_PERMISSION_MODES } from '../runtime/run-permissions.js';
-import { SANDBOX_EXEC_PATH, isReadOnlyPermissions, verifyClaudeReadOnlySandbox, verifyCodexReadOnlySandbox } from '../runtime/readonly-containment.js';
+import { isReadOnlyPermissions, verifyClaudeContainment, verifyCodexReadOnlySandbox } from '../runtime/readonly-containment.js';
+import { consumeClaudeWriteEvidence, verifyClaudeContainedSandbox } from '../runtime/claude-write-containment.js';
 import { ROLE_REGISTRY } from '../intelligence/role-registry.js';
 import { EXECUTION_ID_ENV, SCRATCH_DIR_ENV, createScratchRoot, removeScratchRoot } from './scratch-root.js';
 import { listRunRecords } from '../runtime/run-store.js';
@@ -392,6 +395,19 @@ function roleIsScratchOnly(role) {
   return Object.entries(ROLE_REGISTRY).find(([name]) => name.toLowerCase() === wanted)?.[1]?.permission === 'scratch-only';
 }
 
+/**
+ * The OS containment a Claude execution of `role` needs: 'read-only' or 'scratch-only' (the role registry's permission), else null (scoped-write
+ * roles, unknown roles and launches without a role keep their previous path). Both modes run the whole Claude process under srt with
+ * deny-by-default writes (claude-write-containment.js): read-only may write only an execution-private auxiliary directory, scratch-only only
+ * its scratch root and that directory. The project, the home and other hosts' configuration are never writable.
+ */
+function claudeContainmentMode(role) {
+  if (typeof role !== 'string' || role.trim() === '') return null;
+  const wanted = role.trim().toLowerCase();
+  const permission = Object.entries(ROLE_REGISTRY).find(([name]) => name.toLowerCase() === wanted)?.[1]?.permission;
+  return permission === 'read-only' || permission === 'scratch-only' ? permission : null;
+}
+
 /** The transports whose adapters carry a real read-only restriction (ADAPTER_PERMISSION_MODES: the adapter adds containment, never a prompt alone). */
 const READ_ONLY_TRANSPORTS = Object.entries(ADAPTER_PERMISSION_MODES).filter(([, modes]) => modes.includes('read-only')).map(([id]) => id);
 
@@ -418,9 +434,21 @@ function effectivePermissions(options) {
  * The canaries are injectable through deps (a test seam, never passed in production).
  */
 async function readOnlyIsolationRefusal({ role, provider, cwd, deps }) {
+  // Claude: every read-only and scratch-only role needs the verified srt containment of its mode; the absence of Bash is never containment.
+  const mode = provider === 'claude' ? claudeContainmentMode(role) : null;
+  if (mode) {
+    const oneLine = error => String(error?.message ?? error).replace(/[\r\n]+/g, ' ');
+    // Compatibility seam (B2): an injected legacy read-only canary stays an ADDITIONAL gate for a read-only role (its failure refuses with the
+    // message it always had); it is never a substitute for the contained verification below, and none runs when it is not injected.
+    if (deps.verifyClaudeReadOnlySandbox && roleRequiresReadOnly(role)) {
+      try { await deps.verifyClaudeReadOnlySandbox({ cwd }); } catch (error) { return `read-only isolation cannot be guaranteed (${oneLine(error)})`; }
+    }
+    const verifyContainment = deps.verifyClaudeContainment ?? verifyClaudeContainment;
+    try { await verifyContainment({ cwd, mode, ...(deps.containmentDeps ? { containedDeps: deps.containmentDeps } : {}) }); return null; }
+    catch (error) { return `${mode === 'read-only' ? 'read-only isolation cannot be guaranteed (read-only containment' : `${mode} containment`} cannot be verified: ${oneLine(error)}${mode === 'read-only' ? ')' : ''}`; }
+  }
   if (!roleRequiresReadOnly(role)) return null;
-  const verify = provider === 'claude' ? (deps.verifyClaudeReadOnlySandbox ?? verifyClaudeReadOnlySandbox)
-    : provider === 'codex' ? (deps.verifyCodexReadOnlySandbox ?? verifyCodexReadOnlySandbox) : null;
+  const verify = provider === 'codex' ? (deps.verifyCodexReadOnlySandbox ?? verifyCodexReadOnlySandbox) : null;
   if (!verify) return `read-only isolation cannot be guaranteed (no read-only canary exists for the ${provider} transport)`;
   try { await verify({ cwd }); return null; }
   catch (error) { return `read-only isolation cannot be guaranteed (${String(error?.message ?? error).replace(/[\r\n]+/g, ' ')})`; }
@@ -441,6 +469,20 @@ export async function runTeamExecCli(options, deps = {}) {
     }
   };
   let sessionLink = null;
+  // The private directories and the per-run srt settings of the CONTAINED Claude launch of the current attempt (read-only or scratch-only
+  // role). Released exactly once: after the child exits, or by the failure path below when the launch never reached the spawn.
+  let containedHold = null;
+  const releaseContained = () => {
+    const held = containedHold;
+    containedHold = null;
+    if (!held) return;
+    try { held.cleanup?.(); } catch { /* the settings file is outside the project and 0600 */ }
+    try { rmSync(held.auxDir, { recursive: true, force: true }); } catch { /* a private directory in the temp area; reported by nothing else */ }
+    if (held.scratchRoot) {
+      const { leftovers } = removeScratchRoot({ homeDir: held.homeDir, executionId: held.executionId });
+      for (const left of leftovers) { try { stderr.write(`kairo: scratch root left in place (not removed): ${left}\n`); } catch { /* reporting is best effort */ } }
+    }
+  };
   // Stage 02 S5: the host that launches (session evidence only; ambiguous markers leave it unknown) and the facts of this launch that
   // keep the requested, authorized, dispatched and client-reported model apart. Only facts that happened are written.
   let launchHost = null;
@@ -586,7 +628,10 @@ export async function runTeamExecCli(options, deps = {}) {
           // Stage 02 Unit 6: the admitted decision the launch authority binds its grant to (the directive id is the strategy fingerprint).
           admittedDecision = decided;
           // P12u (MA30-A): an acknowledged manual seat with capability unverified. It runs, and is recorded in the operational class with no credit.
-          unverified = decided.answer?.row === 'P12u' ? decided.answer : null;
+          // L1/L6: a P12u whose target names a containment and is not admission-bound is the contained Claude redirect, not an acknowledged seat: it
+          // carries no seat marker. An admission-bound one (the linked review of an acknowledged seat) keeps its seat markers and stays contained:
+          // the containment is applied from the role's permission below, never from this marker.
+          unverified = decided.answer?.row === 'P12u' && (decided.answer.target?.containment === undefined || decided.answer.identity?.admissionBound === true) ? decided.answer : null;
           if (decided.target && (decided.target.provider !== options.provider || decided.target.model !== options.model)) {
             options = { ...options, provider: decided.target.provider, model: decided.target.model, effort: decided.target.effort ?? undefined };
             adapter = resolveExecutionAdapter(options.provider);
@@ -696,12 +741,35 @@ export async function runTeamExecCli(options, deps = {}) {
       // The effective permissions come from ONE helper shared with the grant binding below; the adapter takes them only when they are read-only (the
       // other values never changed its argv).
       const launchPermissions = effectivePermissions(options);
+      // A Claude execution of a read-only or scratch-only role runs CONTAINED: the srt canary of exactly its profile must pass and its receipt
+      // admit the launch, or nothing is spawned. Never the allow-default sandbox-exec profile, never "no Bash" as containment.
+      const containedMode = options.provider === 'claude' ? claudeContainmentMode(options.role) : null;
+      let containedLaunch = null;
+      if (containedMode) {
+        const auxDir = await mkdtemp(join(await realpath(tmpdir()), 'kairo-aux-'));
+        const hold = { auxDir, homeDir, executionId, scratchRoot: null, cleanup: null };
+        containedHold = hold;
+        try {
+          if (containedMode === 'scratch-only') hold.scratchRoot = createScratchRoot({ homeDir, executionId });
+          const contained = { mode: containedMode, auxDir, ...(hold.scratchRoot ? { scratchRoot: hold.scratchRoot } : {}) };
+          // `deps.containmentDeps` is a test seam (fake srt/claude/node, home, trust walk); production never passes it.
+          const receipt = await (deps.verifyClaudeContainedSandbox ?? verifyClaudeContainedSandbox)({ ...contained, cwd: projectRoot, role: options.role, model: options.model, ...(deps.containmentDeps ?? {}) });
+          const admittedWrite = consumeClaudeWriteEvidence(receipt, projectRoot, { role: options.role, model: options.model, contained, ...(deps.containmentDeps ?? {}) });
+          if (!admittedWrite) throw new Error('the containment receipt does not admit this launch');
+          containedLaunch = { contained, admittedWrite };
+        } catch (error) {
+          releaseContained();
+          throw new Error(`Launch refused (role "${options.role}" on provider claude: ${containedMode} containment cannot be verified: ${oneLine(error?.message)}). Nothing was launched.`);
+        }
+      }
       const launch = adapter.buildLaunch({ task, cwd: projectRoot, model: options.model, env: deps.env ?? process.env, catalogAdmittedModel: options.model, role: options.role,
         ...(isReadOnlyPermissions(launchPermissions) ? { permissions: launchPermissions } : {}),
+        ...(containedLaunch ? { contained: containedLaunch.contained, admittedWrite: containedLaunch.admittedWrite, containmentDeps: deps.containmentDeps ?? {} } : {}),
         ...(options.provider === 'codex' ? {
           ...(options.outputFile !== undefined ? { outputFile: options.outputFile } : {}),
           ...(options.search === true ? { search: true } : {}),
         } : {}) });
+      if (containedHold) containedHold.cleanup = launch.cleanup ?? null;
       sessionState = session;
       // The authorized model: what the route (legacy seat check) or the admitted directive allowed for this role launch; a launch without
       // a role or an admission records none. The dispatched model is read back from the argv about to be spawned.
@@ -712,7 +780,8 @@ export async function runTeamExecCli(options, deps = {}) {
       if (options.effort !== undefined && !verifying) {
         if (options.provider === 'codex') launch.args.unshift('-c', `model_reasoning_effort=${JSON.stringify(options.effort)}`);
         // A read-only Claude launch runs under the write-denying sandbox wrapper: the effort belongs to the wrapped claude argv, after the wrapper's own words (-p, the profile and the claude command).
-        else if (options.provider === 'claude') launch.args.splice(launch.command === SANDBOX_EXEC_PATH ? 3 : 0, 0, '--effort', options.effort);
+        // A contained launch is `<node> <srt> --settings <file> -- <claude> ...`: the effort belongs after the claude path (index 5), outside the receipt-bound argv.
+        else if (options.provider === 'claude') launch.args.splice(containedLaunch ? 5 : 0, 0, '--effort', options.effort);
         else launch.args[launch.args.indexOf('--model') + 1] = `${options.model}#${options.effort}`;
       }
       // Opt-in evidence only: the verified launch swaps command and env, never argv; a failed preflight still launches.
@@ -769,7 +838,8 @@ export async function runTeamExecCli(options, deps = {}) {
         routingDecision: degraded ? { kind: 'continuity', code: degraded.row, reason: `degraded continuity (${degraded.state}); no admission, no credit` }
           : unverified ? { kind: unverified.traceClass, code: unverified.reasonCode, reason: `directive ${unverified.row}: manual seat with unverified capability; recorded, no credit` } : { kind: 'caller_selected' },
         ...(unverified ? { directive: { id: unverified.id, protocolVersion: unverified.stamps.protocolVersion, row: unverified.row, action: unverified.action, reasonCode: unverified.reasonCode,
-          traceClass: unverified.traceClass, credit: unverified.credit, attemptId: unverified.stamps.attemptId, identityState: unverified.identity.state, activation: unverified.activation } } : {}),
+          traceClass: unverified.traceClass, credit: unverified.credit, attemptId: unverified.stamps.attemptId, identityState: unverified.identity.state, activation: unverified.activation,
+          ...(unverified.identity.admissionBound === true ? { admissionBound: true } : {}), ...(unverified.target?.containment ? { containment: unverified.target.containment } : {}) } } : {}),
         selectionReason: switchReason, attempts: attempt + 1, ...(sessionState ? { session: sessionState } : {}),
         effectiveLaunch: { agent: `kairo-${options.provider}`, provider: options.provider, model: options.model },
       };
@@ -787,7 +857,8 @@ export async function runTeamExecCli(options, deps = {}) {
       // the launch row and the grant and before the spawn. A refusal (the root already exists, an unusable home) is a launch error: nothing is
       // spawned and the recorded launch is closed as failed by the catch below. The supervisor hands the identity to the child through the
       // environment; the guard of the host reads it there and resolves the root from it (scratch-root.js, "Trust").
-      const scratchRoot = roleIsScratchOnly(options.role) ? createScratchRoot({ homeDir, executionId }) : null;
+      // A contained Claude launch of a scratch-only role already created its root (the srt profile names it); it is not created twice.
+      const scratchRoot = containedHold?.scratchRoot ?? (roleIsScratchOnly(options.role) ? createScratchRoot({ homeDir, executionId }) : null);
       // Everything after the root exists runs inside the try, so the finally removes it (and closes its held descriptor) whatever throws.
       let stderrRelay = null;
       let superviseFailed = false;
@@ -811,7 +882,8 @@ export async function runTeamExecCli(options, deps = {}) {
         try { stderrRelay?.flush(); } catch (error) { flushError = error; }
         // The child (and its process group after a timeout or cancellation) is gone: remove its private root, best effort.
         // Whatever the cleanup leaves in place (never deleted recursively) is reported, not hidden.
-        if (scratchRoot) {
+        if (containedHold) releaseContained();
+        else if (scratchRoot) {
           const { leftovers } = removeScratchRoot({ homeDir, executionId });
           for (const left of leftovers) { try { stderr.write(`kairo: scratch root left in place (not removed): ${left}\n`); } catch { /* reporting is best effort */ } }
         }
@@ -933,6 +1005,8 @@ export async function runTeamExecCli(options, deps = {}) {
     }
     return finalCode;
   } catch (error) {
+    // A contained launch that never reached the spawn leaves no private directory behind.
+    releaseContained();
     // A consumed grant is never left open by a failure after the consume: it is settled as failed (the launch did not complete).
     await settleAuthority({ status: 'failed', reason: oneLine(error?.message).slice(0, 200) || 'launch error' });
     if (launchAttempted) await writeTrace('requested', 'failed');

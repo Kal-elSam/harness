@@ -28,6 +28,7 @@ import { admissionContractPath } from '../src/global/team/admission-contract.js'
 import { getGlobalProfilePath, getProjectProfilePath } from '../src/global/profile.js';
 import { fixture } from './team-route-fixture.test.js';
 import { withEvidence } from './helpers/synthetic-evidence.js';
+import { containedClaudeArgv, containmentFake } from './helpers/containment-fake.mjs';
 import { ReadOnlyIsolationError } from '../src/global/runtime/readonly-containment.js';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 import { readAuthorityState } from '../src/global/team/launch-authority.js';
@@ -40,12 +41,15 @@ const CAPACITY = 'ERROR: Selected model is at capacity. Please try a different m
 const rowsOf = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line));
 /** The no-model canaries are injected (a test seam, never passed in production): no test runs a real sandbox or `codex sandbox`. Every call is logged. */
 const canaries = (log = [], { claude, codex } = {}) => ({
+  // L1: a Claude Reviewer runs CONTAINED (srt, deny-by-default writes); the fake srt/claude/node world stands in for the macOS backend on every platform.
+  containmentDeps: containmentFake(),
   verifyClaudeReadOnlySandbox: async args => { log.push(['canary', 'claude', args.cwd]); if (claude) throw claude; return { verified: true }; },
   verifyCodexReadOnlySandbox: async args => { log.push(['canary', 'codex', args.cwd]); if (codex) throw codex; return { verified: true }; },
 });
 const isolationLost = message => new ReadOnlyIsolationError(message);
 const readOnlyPair = args => args.some((arg, i) => arg === '--sandbox' && args[i + 1] === 'read-only');
-const claudeReadOnly = ({ command, args }) => command === '/usr/bin/sandbox-exec' && ['--restricted', '--tools', '--disallowedTools'].every(flag => args.includes(flag));
+// A contained Claude launch (node runs the pinned srt, which runs the pinned claude after `--`) carrying the read-only tool surface; never sandbox-exec.
+const claudeReadOnly = call => { const argv = containedClaudeArgv(call); return argv !== null && call.command !== '/usr/bin/sandbox-exec' && ['--restricted', '--tools', '--disallowedTools'].every(flag => argv.includes(flag)); };
 
 /** A fake spawn: records command and argv; `plan(callNumber)` says what the fake child does. */
 function fakeSpawn(calls, plan = () => ({ code: 0, stdout: 'ok\n', stderr: '' })) {
@@ -194,10 +198,10 @@ test('B1 direct Reviewer launch on Claude (a transport that carries read-only) r
   assert.equal(ran.code, 0, ran.errors);
   assert.equal(ran.calls.length, 1);
   assert.ok(claudeReadOnly(ran.calls[0]), JSON.stringify(ran.calls[0]));
-  const inner = ran.calls[0].args.slice(ran.calls[0].args.indexOf('claude'));
-  assert.deepEqual(inner.slice(0, 3), ['claude', '--model', 'claude-sonnet-5-5']);
+  const inner = containedClaudeArgv(ran.calls[0]);
+  assert.deepEqual(inner.slice(0, 2), ['--model', 'claude-sonnet-5-5']);
   assert.deepEqual(inner.slice(inner.indexOf('--tools'), inner.indexOf('--tools') + 4), ['--tools', 'Read,Grep,Glob', '--disallowedTools', 'Edit,Write,NotebookEdit,Bash']);
-  assert.equal(inner.at(-1), TASK);
+  assert.deepEqual(inner.slice(-2), ['--', TASK], 'the task is the last argument, after the terminator of the contained launch');
   assert.deepEqual(ran.ledger.map(row => [row.source, row.role, row.adapterId, row.status ?? null]), [['launch', 'Reviewer', 'claude', null], ['outcome', 'Reviewer', 'claude', 'completed']]);
 });
 
@@ -208,15 +212,15 @@ test('B1 direct Security Reviewer launch on Claude keeps the same read-only surf
   assert.ok(claudeReadOnly(ran.calls[0]), JSON.stringify(ran.calls[0]));
 });
 
-test('B1 an explicit effort on a read-only Claude Reviewer lands on the Claude argv, inside the sandbox wrapper', async t => {
+test('B1 an explicit effort on a read-only Claude Reviewer lands on the Claude argv, inside the contained srt launch', async t => {
   const w = await scratch(t);
   const ran = await exec(w, { provider: 'claude', model: 'claude-sonnet-5-5', role: 'Reviewer', effort: 'low' },
     { readTeamRoute: routedAs('claude', 'claude-sonnet-5-5'), readDeclaredEfforts: async () => ['low', 'medium', 'high'] });
   assert.equal(ran.code, 0, ran.errors);
-  assert.equal(ran.calls[0].command, '/usr/bin/sandbox-exec');
-  assert.equal(ran.calls[0].args[0], '-p', 'the wrapper keeps its own leading flags');
-  const inner = ran.calls[0].args.slice(ran.calls[0].args.indexOf('claude'));
-  assert.deepEqual(inner.slice(0, 4), ['claude', '--effort', 'low', '--model']);
+  assert.notEqual(ran.calls[0].command, '/usr/bin/sandbox-exec');
+  const inner = containedClaudeArgv(ran.calls[0]);
+  assert.ok(inner, 'a contained Claude launch (node runs the pinned srt, which runs the pinned claude)');
+  assert.deepEqual(inner.slice(0, 3), ['--effort', 'low', '--model']);
   assert.ok(claudeReadOnly(ran.calls[0]));
 });
 
@@ -558,10 +562,10 @@ test('B7 a read-only transport with no canary (pi) cannot be proven isolated: th
 test('B7 the canary runs once, with the project root, strictly before the spawn; a Builder launch never runs a canary', async t => {
   const w = await scratch(t);
   const events = [], base = [];
-  const spawn = (command, args) => { events.push(['spawn', command]); return fakeSpawn(base)(command, args); };
+  const spawn = (command, args) => { events.push(['spawn', containedClaudeArgv({ args }) ? 'contained claude (srt)' : command]); return fakeSpawn(base)(command, args); };
   const ran = await exec(w, reviewerOn('claude', 'claude-sonnet-5-5'), { readTeamRoute: routedAs('claude', 'claude-sonnet-5-5'), spawn, ...canaries(events) });
   assert.equal(ran.code, 0, ran.errors);
-  assert.deepEqual(events, [['canary', 'claude', w.root], ['spawn', '/usr/bin/sandbox-exec']]);
+  assert.deepEqual(events, [['canary', 'claude', w.root], ['spawn', 'contained claude (srt)']]);
   const builderEvents = [];
   const builder = await exec(w, { provider: 'claude', model: 'claude-sonnet-5-5', role: 'Builder' }, { readTeamRoute: routedAs('claude', 'claude-sonnet-5-5'), ...canaries(builderEvents) });
   assert.equal(builder.code, 0, builder.errors);
@@ -692,7 +696,8 @@ test('D1 initial redirect: a redirect target on a transport that cannot carry re
   const forged = async (args, deps) => {
     const answer = await readTeamRoute(args, deps);
     if (answer?.action !== 'redirect') return answer;
-    return { ...answer, target: { ...answer.target, provider: 'opencode', model: 'vendor/test', agent: null, effort: null },
+    // The forged target is on another transport, so it carries no Claude containment word (the directive validator accepts that word for a Claude target only).
+    return { ...answer, target: { ...answer.target, provider: 'opencode', model: 'vendor/test', agent: null, effort: null, containment: undefined },
       qualification: { ...answer.qualification, qualified: ['opencode'], s5Excluded: [], eligible: ['opencode'], candidates: [{ provider: 'opencode', model: 'vendor/test', agent: null, effort: null }] } };
   };
   const ran = await negotiated(w, reviewerOn('codex', 'sol'), { readTeamRoute: forged });

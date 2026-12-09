@@ -38,7 +38,7 @@ import { sameProviderAllowedFor } from '../intelligence/model-intelligence.js';
 import { providersWithUnusedQuota } from '../intelligence/quota-pacing.js';
 import { evaluateReviewAdmission } from './task-governance.js';
 import { declaresAdmission, readAdmissionContract, readEffectiveActivation, resolveAdmissionState } from './admission-contract.js';
-import { decideLaunchDirective } from './launch-decision.js';
+import { decideLaunchDirective, roleContainment, containmentUnknown } from './launch-decision.js';
 import { refreshReviewerSnapshot } from './reviewer-snapshot.js';
 import { catalogNoticeLine, readCatalogNotice } from '../catalog/report.js';
 
@@ -271,7 +271,34 @@ function hostFields(host, route) {
   return { host, transport: route?.provider ? hostTransport(host, route.provider) : null };
 }
 
-export async function readTeamRoute({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts, occupancyTaskId, bootstrap = false, localOnly = false, reviewRisks }, deps = {}) {
+/**
+ * The legacy route answer. L11 (N1): for a role whose permission requires containment (read-only or scratch-only) a routed answer also carries that containment word, an additive optional field,
+ * so the hook redirects a Claude launch through the contained kairo-claude transport instead of launching it natively (also when it switches the route to Claude for an explicit model).
+ * A route of a role that needs none states `containment: null`. The field is ALWAYS derived here from the role registry (roleContainment) and overwrites any value the upstream reader carried; an unregistered role
+ * whose registry read succeeded needs none (null), and a failed registry read leaves the field absent. The fact is the one the launch directive uses (roleContainment).
+ */
+export async function readTeamRoute(args, deps = {}) {
+  const route = await (deps.readTeamRouteDecided ?? readTeamRouteDecided)(args, deps);
+  if (args.launchProtocol !== undefined || route?.decision !== 'ROUTED') return route;
+  try {
+    const projectRoot = deps.snapshot?.projectRoot ?? await (deps.resolveRoot ?? resolveProjectRoot)(args.cwd);
+    const catalog = loadProjectRoleCatalog({ projectRoot });
+    // L14 (R2): the catalog never throws; a roles file that exists but could not be read, parsed or validated comes back as `source` plus warnings, with the built-in roles only. A custom role's
+    // permission is then unknown, so its containment is unknown (absent), never `null`. A successful read (no warnings) keeps null for an unregistered role.
+    let role = route.role ?? args.role;
+    if (args.agent) { try { role = agentNameToRole(catalog).byAgent.get(args.agent) ?? role; } catch { /* the route's role stays */ } }
+    if (containmentUnknown(role, catalog)) throw new Error(`the containment of role ${role} is unknown: ${catalog.warnings[0]}`);
+    const containment = roleContainment(role, catalog.registry);
+    // null: the core read the role registry and the role needs no containment. An answer without the field is unverified (an older core, a failed read), and the hook fails closed on it.
+    return { ...route, containment: containment ?? null };
+  } catch {
+    // L13 (R2): the registry could not be read, so the role's containment is unknown: the field is absent (never a value the upstream reader may have left), and the hook fails closed on it.
+    const { containment: _unverified, ...unstated } = route;
+    return unstated;
+  }
+}
+
+async function readTeamRouteDecided({ role, agent, provider, cwd, activeHost, homeDir = resolveHomeDir(), taskId, admissionContract, launchProtocol, launchFacts, occupancyTaskId, bootstrap = false, localOnly = false, reviewRisks }, deps = {}) {
   if (launchProtocol !== undefined) return readLaunchDirective({ role, agent, cwd, activeHost, homeDir, launchProtocol, launchFacts }, deps);
   role = roleIdsOnRead(role)[0];
   // Return before reading strategy/cache: even unconfigured projects must leave

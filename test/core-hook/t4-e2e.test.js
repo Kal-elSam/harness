@@ -78,7 +78,8 @@ test('row 3: an UNLINKED Reviewer keeps operational routing with no credit and n
   await w.registerAgents('kairo-reviewer');
   const o = await observe(w, { events: [agentEvent('kairo-reviewer')] });
   const [d] = directivesOf(o.out);
-  assert.ok(['P14', 'P15', 'P7', 'P13'].includes(d.row), d.row);
+  // L1: an unlinked Reviewer on Claude is a CONTAINED operational redirect (P12u, read-only, through kairo-claude); the other rows keep their operational or continuity class.
+  assert.ok(['P14', 'P15', 'P7', 'P13', 'P12u'].includes(d.row), d.row);
   assert.equal(d.credit.selection, 'none');
   assert.equal(o.out.outcomes[0].denied, null);
   assert.equal(o.out.outcomes[0].launchedOnHost, 1);

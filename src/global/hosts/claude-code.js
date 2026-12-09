@@ -5,9 +5,19 @@ import { catalogRowBillingGate } from "../intelligence/billing-policy.js";
 
 export const WRAPPER_COMMANDS = Object.freeze({ codex: ["codex"], opencode: ["opencode"], "opencode-go": ["opencode"], "opencode-zen": ["opencode"], cursor: ["cursor-agent"], gemini: ["gemini"] });
 
+/**
+ * The wrapper of a CONTAINED Claude launch (L1): `kairo-claude` runs the delegated task through `kairo team exec --provider claude`, which
+ * runs a read-only or scratch-only role under srt with deny-by-default writes. It is rendered by the same renderWrapperAgent, but it is
+ * deliberately NOT in WRAPPER_COMMANDS: that table drives renderWrapperAgents (the agent files a sync installs), and activating the
+ * contained path globally is a separate, explicitly authorized step. Nothing here installs a file.
+ */
+export const CONTAINED_WRAPPER_COMMANDS = Object.freeze({ claude: ["claude"] });
+/** Every provider that has a kairo-PROVIDER transport wrapper: the installed ones plus the contained Claude one. */
+export const WRAPPER_PROVIDERS = Object.freeze([...Object.keys(WRAPPER_COMMANDS), ...Object.keys(CONTAINED_WRAPPER_COMMANDS)]);
+
 /** Render a provider bridge, never a fixed provider-model assignment. */
 export function renderWrapperAgent(provider) {
-  if (!Object.hasOwn(WRAPPER_COMMANDS, provider)) throw new Error(`Unsupported wrapper provider "${provider}".`);
+  if (!WRAPPER_PROVIDERS.includes(provider)) throw new Error(`Unsupported wrapper provider "${provider}".`);
   const name = `kairo-${provider}`;
   const content = [
     "---", `name: ${name}`, `description: Runs the delegated task on ${provider} models through Kairo.`,

@@ -6,6 +6,7 @@
 // pins that gate), so every role launch here reads a route whose seat is the launched model; a governed role launch adds
 // --ignore-user-config and a review role is read-only by itself, so the expected argv of role launches follows the base adapter.
 import test from 'node:test';
+import { containedClaudeArgv, containmentFake } from './helpers/containment-fake.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
@@ -40,7 +41,7 @@ async function exec(w, options, { task = 'do the work\n', deps = {}, root = w.ro
     { homeDir: w.home, env: w.env, stdin: Readable.from([task]), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) },
       readTeamRoute: async args => ({ decision: 'ROUTED', role: args.role, provider: launched.provider, model: { modelId: launched.model } }),
       isModelExecutable: async () => true, readCatalogs: async () => [], requireSubscriptionSession: false,
-     verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
+     containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
       appendRoutingTrace: async (home, projectRoot, entry) => { traces.push({ projectRoot, entry }); },
       spawn: (command, args, spawnOptions) => { spawns.push({ command, args, options: spawnOptions }); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
         queueMicrotask(() => { child.stdout.end('ok\n'); child.stderr.end(''); child.emit('close', 0, null); }); return child; }, ...deps });
@@ -464,10 +465,12 @@ test('S9 without any new option the existing capacity switch to another provider
   const ran = await exec(w, { role: 'Reviewer' }, { deps: { spawn: capacityThenOk(spawns),
     nextExecRoute: async () => ({ provider: 'claude', model: { modelId: 'claude-sonnet-5-5' } }) } });
   assert.equal(spawns.length, 2);
-  // The role is a Reviewer, which is read-only (03B B2): the replacement Claude launch runs under the write-denying sandbox wrapper, so the spawned command is
-  // sandbox-exec and the claude command is its wrapped argument. The switch itself (provider, model, message) is what this test pins.
-  assert.equal(spawns[1].command, '/usr/bin/sandbox-exec');
-  assert.equal(spawns[1].args[spawns[1].args.indexOf('--model') + 1], 'claude-sonnet-5-5');
+  // The role is a Reviewer, which is read-only (03B B2): the replacement Claude launch runs CONTAINED (L1, srt with deny-by-default writes), so the spawned command is
+  // node running the pinned srt and the claude argv follows it. The switch itself (provider, model, message) is what this test pins.
+  assert.ok(containedClaudeArgv(spawns[1]), 'the replacement is a contained Claude launch');
+  assert.notEqual(spawns[1].command, '/usr/bin/sandbox-exec');
+  const claudeArgv = containedClaudeArgv(spawns[1]);
+  assert.equal(claudeArgv[claudeArgv.indexOf('--model') + 1], 'claude-sonnet-5-5');
   assert.match(ran.errors, /Switched codex\/gpt-any -> claude\/claude-sonnet-5-5/);
 });
 

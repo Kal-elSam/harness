@@ -11,7 +11,7 @@ import { harnessHomePaths, resolveHomeDir } from '../paths.js';
 import { projectKeyForPath } from '../next/project-key.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { loadProjectRoleCatalog, agentNameToRole, WORK_ROLE_ALIASES } from '../intelligence/role-catalog.js';
-import { WRAPPER_COMMANDS } from '../hosts/claude-code.js';
+import { WRAPPER_PROVIDERS } from '../hosts/claude-code.js';
 import { slugRole } from '../hosts/render.js';
 import { agentLaunchBilling } from '../intelligence/effective-model.js';
 import { validExecutionId } from './task-identity.js';
@@ -39,7 +39,7 @@ export function evaluateAgentLaunch(subagentType, catalog, userAgents = new Set(
   const { byAgent } = agentNameToRole(catalog);
   const registered = Object.values(catalog.registry).some(entry => (entry.agents ?? [])
     .some(agent => (typeof agent === 'string' ? agent : agent.name) === name));
-  const wrapper = name.startsWith('kairo-') && Object.hasOwn(WRAPPER_COMMANDS, name.slice('kairo-'.length));
+  const wrapper = name.startsWith('kairo-') && WRAPPER_PROVIDERS.includes(name.slice('kairo-'.length));
   if (name.startsWith('kairo-') && !registered && !wrapper && !name.includes(':') && !userAgents.has(name)) {
     const role = byAgent.get(name) ?? name;
     const targets = [
@@ -228,7 +228,7 @@ export async function runTeamCheckAgentCli(options, deps = {}) {
   return verdict;
 }
 
-const isBridge = name => name.startsWith('kairo-') && Object.hasOwn(WRAPPER_COMMANDS, name.slice('kairo-'.length));
+const isBridge = name => name.startsWith('kairo-') && WRAPPER_PROVIDERS.includes(name.slice('kairo-'.length));
 
 /**
  * kairo team grant-agent --agent NAME --adapter PROVIDER --model MODEL --execution-id ID [--task-id ID] [--cwd PATH] [--json]: the launch

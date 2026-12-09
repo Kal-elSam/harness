@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import claude from "../src/global/runtime/execution-adapters/claude.js";
+import { buildClaudeContainedArgs } from "../src/global/runtime/claude-write-containment.js";
 import { supervisePreparedRun } from "../src/global/runtime/run-supervisor.js";
 import { writeRunHandoff } from "../src/global/runtime/run-handoff.js";
 import { readRunState, writeRunState } from "../src/global/runtime/run-store.js";
@@ -19,6 +20,13 @@ async function runFake(t, { effective = "default", permissions = [], model = "cl
   await writeRunState(homeDir, createRunMetadata({ ...handoff, runId, provider: "claude" }));
   await writeRunHandoff(homeDir, runId, handoff);
   const adapter = { ...claude, preflight: async () => ({ ok: true }) };
+  // The allow-default read-only profile is retired: the supervisor passes no contained profile, so the real adapter refuses a read-only launch (checked below).
+  // A read-only run is therefore launched with the argv of the contained srt profile (`kairo team exec`), which carries the same --permission-mode dontAsk.
+  if (permissions.includes("read-only")) {
+    adapter.buildLaunch = ({ task, cwd, model: launchModel }) => ({
+      command: "claude", args: [...buildClaudeContainedArgs({ mode: "read-only", model: launchModel }), "--", task], cwd, env: {}
+    });
+  }
   if (withoutHook) delete adapter.checkLaunchEvent;
   let child;
   let launch;
@@ -94,4 +102,9 @@ test("mismatch without init model names the launched model", async (t) => {
   const { state } = await runFake(t, { initModel: null, model: "claude-sonnet-1-3" });
   assert.equal(state.state, RUN_STATES.FAILED);
   assert.match(state.error, /claude-sonnet-1-3/);
+});
+
+test("a read-only Claude run without a contained srt profile is refused with isolation_unavailable and never launched", () => {
+  assert.throws(() => claude.buildLaunch({ task: "Implement", cwd: tmpdir(), model: "claude-haiku-4-5", permissions: ["read-only"] }),
+    (error) => error.code === "isolation_unavailable");
 });

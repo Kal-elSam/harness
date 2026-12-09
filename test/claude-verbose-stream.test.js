@@ -9,7 +9,7 @@ import claude from "../src/global/runtime/execution-adapters/claude.js";
 import { startRun } from "../src/global/runtime/run-manager.js";
 import { readRunEvents } from "../src/global/runtime/run-store.js";
 import { normalizeRunResult } from "../src/global/kernel/run-result-normalizer.js";
-import { SANDBOX_EXEC_PATH } from "../src/global/runtime/readonly-containment.js";
+import { buildClaudeContainedArgs } from "../src/global/runtime/claude-write-containment.js";
 import { withStubExecutables } from "./helpers/stub-executables.js";
 
 // Claude Code 2.1.292 rejects `-p --output-format stream-json` without
@@ -26,7 +26,7 @@ const modes = {
 };
 
 function innerArgs(launch) {
-  return launch.command === SANDBOX_EXEC_PATH ? launch.args.slice(3) : launch.args;
+  return launch.args;
 }
 
 for (const [name, permissions] of Object.entries(modes)) {
@@ -35,6 +35,17 @@ for (const [name, permissions] of Object.entries(modes)) {
       // Slice 1: a launch without an explicit model would inherit the host default model, so billing refuses it before any argv exists.
       if (!model) {
         assert.throws(() => buildClaudeLaunch({ task: TASK, cwd: REAL_CWD, model, permissions }), /blocked by billing \(unknown\)/);
+        return;
+      }
+      if (name === "read-only") {
+        // The allow-default sandbox-exec wrapper is retired: a read-only launch with no contained profile is refused, and the contained argv
+        // (what `kairo team exec` runs under srt) keeps the same stream shape.
+        assert.throws(() => buildClaudeLaunch({ task: TASK, cwd: REAL_CWD, model, permissions }), (error) => error.code === "isolation_unavailable");
+        const contained = buildClaudeContainedArgs({ mode: "read-only", role: "Explorer", model });
+        assert.equal(contained.filter((a) => a === "--verbose").length, 1);
+        const at = contained.indexOf("stream-json");
+        assert.equal(contained[at - 1], "--output-format");
+        assert.equal(contained[at + 1], "--verbose");
         return;
       }
       const launch = buildClaudeLaunch({ task: TASK, cwd: REAL_CWD, model, permissions });

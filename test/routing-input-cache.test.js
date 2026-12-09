@@ -158,3 +158,85 @@ test('a route query writes nothing to the launch authority: no ledger, no key, a
   assert.deepEqual(await readFile(authorityKeyPath(f.home)), key);
   assert.equal(existsSync(`${accountLedgerPath(f.home)}.lock`), false);
 });
+
+// ---- L11 (N1): the legacy route answer carries the containment word of a role whose permission requires containment ----
+async function claudeRoleFixture(t, role) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'kairo-contained-route-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, 'project'), home = join(base, 'home');
+  await mkdir(root); await mkdir(home);
+  execFileSync('git', ['init', '-q', root]);
+  const claudeSeat = model('claude', 'sonnet');
+  await writeProjectStrategy(home, root, { status: 'active', approvedAt, profileFingerprint: 'fp', projectTeam: [{ role, model: claudeSeat, assignmentSource: 'recommended' }] });
+  const path = routingInputCachePath(home, root);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify({ schema: ROUTING_INPUT_CACHE_SCHEMA, generatedAt: Date.now(), approvedAt, models: [claudeSeat],
+    roles: { [role]: { pool: [claudeSeat] } }, eligibility: { claude: { ok: true } }, modelEntitlement: { claude: { sonnet: { status: 'allowed', probedAt: new Date().toISOString() } } }, providerCapacity: { claude: {} } }));
+  return { root, home, route: (extra = {}, deps = {}) => readTeamRoute({ role, cwd: root, homeDir: home, ...extra }, { teamProviders: ['claude'], now: () => Date.now(), ...deps }) };
+}
+
+for (const [role, expected] of [['Explorer', 'read-only'], ['Test Repro Runner', 'scratch-only'], ['Builder', null]]) test(`L11 N1: a legacy Claude route for ${role} states containment ${expected === null ? 'null (none needed)' : expected}`, async t => {
+  const f = await claudeRoleFixture(t, role);
+  const route = await f.route();
+  assert.equal(route.decision, 'ROUTED', route.why);
+  assert.equal(route.provider, 'claude');
+  assert.equal(route.containment, expected);
+  // Additive: the existing fields of the route are untouched.
+  assert.equal(route.model.modelId, 'sonnet', 'the route keeps its own fields');
+});
+
+test('L11 N1: the negotiated launch protocol answer is untouched (the directive carries its own containment)', async t => {
+  const f = await claudeRoleFixture(t, 'Explorer');
+  const answer = await readTeamRoute({ role: 'Explorer', cwd: f.root, homeDir: f.home, launchProtocol: 'kairo.launch-directive/v1', launchFacts: '{}' }, { teamProviders: ['claude'] }).catch(() => ({}));
+  assert.equal(Object.hasOwn(answer, 'containment'), false);
+});
+
+// ---- L13 R2 (a, b): the containment word is ALWAYS derived from the role registry; an upstream or stale value never survives ----
+for (const [role, stale, expected] of [['Explorer', null, 'read-only'], ['Explorer', 'scratch-only', 'read-only'], ['Builder', 'read-only', null], ['Test Repro Runner', null, 'scratch-only']]) test(`L13 R2 probe 4: ${role} with an upstream containment ${JSON.stringify(stale)} is overwritten with ${JSON.stringify(expected)}`, async t => {
+  const f = await claudeRoleFixture(t, role);
+  // The upstream reader answers a ROUTED route that already carries a (stale or forged) containment: the wrapper overwrites it from the registry, it never preserves it.
+  const route = await f.route({}, { readTeamRouteDecided: async () => ({ decision: 'ROUTED', role, provider: 'claude', model: { modelId: 'sonnet' }, containment: stale }) });
+  assert.equal(route.decision, 'ROUTED');
+  assert.equal(route.containment, expected);
+  assert.equal(route.model.modelId, 'sonnet', 'the route keeps its own fields');
+});
+
+test('L13 R2 (b): a failed registry read leaves the containment field absent (never an upstream value), so the hook fails closed; an unregistered role whose read succeeded states null', async t => {
+  const f = await claudeRoleFixture(t, 'Explorer');
+  const stub = async () => ({ decision: 'ROUTED', role: 'Explorer', provider: 'claude', model: { modelId: 'sonnet' }, containment: 'read-only' });
+  const failed = await f.route({}, { readTeamRouteDecided: stub, resolveRoot: async () => { throw new Error('registry unreadable'); } });
+  assert.equal(Object.hasOwn(failed, 'containment'), false);
+  assert.equal(failed.model.modelId, 'sonnet');
+  const unregistered = await f.route({}, { readTeamRouteDecided: async () => ({ decision: 'ROUTED', role: 'Unregistered Role', provider: 'claude', model: { modelId: 'sonnet' }, containment: 'read-only' }) });
+  assert.equal(unregistered.containment, null);
+});
+
+// ---- L14 R2: the catalog's own failure shape (a roles file that exists but cannot be read, parsed or validated) means the containment of a custom role is UNKNOWN ----
+async function customRolesFile(f, text) {
+  const { mkdir: mk, writeFile: wf } = await import('node:fs/promises');
+  await mk(join(f.root, '.kairo'), { recursive: true });
+  await wf(join(f.root, '.kairo', 'roles.json'), text);
+}
+const customStub = role => async () => ({ decision: 'ROUTED', role, provider: 'claude', model: { modelId: 'sonnet' } });
+
+test('L14 R2: an unreadable roles file leaves containment absent for a custom read-only role', async t => {
+  const f = await claudeRoleFixture(t, 'Explorer');
+  await customRolesFile(f, '{ this is not json');
+  const route = await f.route({}, { readTeamRouteDecided: customStub('Custom Reader') });
+  assert.equal(route.decision, 'ROUTED');
+  assert.equal(Object.hasOwn(route, 'containment'), false, 'unknown containment is never stated as none');
+  assert.equal(route.model.modelId, 'sonnet');
+  // A roles file that parses but fails validation is the same failure: the whole file is ignored.
+  await customRolesFile(f, JSON.stringify({ roles: [{ id: 'Custom Reader', extends: 'No Such Role' }] }));
+  const invalid = await f.route({}, { readTeamRouteDecided: customStub('Custom Reader') });
+  assert.equal(Object.hasOwn(invalid, 'containment'), false);
+});
+
+test('L14 R2: a readable roles file states the containment of a custom role from its base, and an unregistered role still states null', async t => {
+  const f = await claudeRoleFixture(t, 'Explorer');
+  await customRolesFile(f, JSON.stringify({ roles: [{ id: 'Custom Reader', extends: 'Explorer', description: 'A reader of the code.', capabilities: ['reasoning'] }] }));
+  const custom = await f.route({}, { readTeamRouteDecided: customStub('Custom Reader') });
+  assert.equal(custom.containment, 'read-only');
+  const unregistered = await f.route({}, { readTeamRouteDecided: customStub('Unregistered Role') });
+  assert.equal(unregistered.containment, null);
+});

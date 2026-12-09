@@ -120,6 +120,21 @@ test('operational authorization is unchanged: a registered agent with no authori
   assertNoAccounting(out);
 });
 
+// L7: the containment guard only converts what would have been a keep. An unlaunchable (unregistered) native agent keeps its specific name-enforcement denial, and a REGISTERED
+// contained role with no authorized route is now denied with the P17 text instead of being launched unsandboxed.
+test('L7: a contained role with no route in the approved team: unregistered keeps the name-enforcement denial; registered is denied by P17 and never launched', async () => {
+  const w = await matrixWorld('lc-l7-contained');
+  const unregistered = drive(w, { events: [agentEvent('kairo-quality-lead')] });
+  assert.equal(unregistered.launches.length, 0);
+  assert.match(denialOf(unregistered), /Quality Lead: no native agent is registered for 'kairo-quality-lead'/, 'the specific name-enforcement text is kept');
+  assert.doesNotMatch(denialOf(unregistered), /P17/);
+  await w.registerAgents('kairo-quality-lead');
+  const registered = drive(w, { events: [agentEvent('kairo-quality-lead')] });
+  assertDenied(registered, 0, 'NO_AUTHORIZED_ROUTE', 'P17');
+  assert.equal(registered.launches.length, 0, 'nothing is launched unsandboxed');
+  assertNoAccounting(registered);
+});
+
 // ---- Delivery permissions are untouched by agent registration -------------------------------------------------------------------------
 /** The real `kairo team guard --json` with a JSON tool call on stdin, under the given scratch HOME. */
 function guard(dirs, call) {

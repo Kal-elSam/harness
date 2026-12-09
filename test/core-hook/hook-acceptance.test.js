@@ -37,15 +37,15 @@ test('valid current directive: applied exactly once, with one negotiated query a
   assert.ok(ran(out, 'record-launch')[0].includes(facts.attemptId));
 });
 
-test('a directive is never reused: replaying the first answer for a second launch authorizes nothing and the launch stays unchanged', async () => {
+test('a directive is never reused: replaying the first answer for a second launch authorizes nothing and the native launch is the X7 denial', async () => {
   const w = await matrixWorld('acc-replay', { team: BUILDER_TEAM });
   const event = agentEvent('team-builder');
   const out = drive(w, { events: [event, event], faults: [{ sub: 'route', nth: 2, mode: 'replay', of: 1 }] });
   assert.equal(out.launches[0].subagent_type, 'kairo-codex', 'the first launch applied its directive');
-  assertLaunchedUnchanged(out, 1, event, 'second launch:');
+  assertDenied(out, 1, 'CONTAINMENT_UNVERIFIED', 'X7', 'second launch (a replayed answer is no directive, and a native subagent without one fails closed):');
   const facts = negotiated(out).map(factsOf);
   assert.notEqual(facts[0].attemptId, facts[1].attemptId, 'every launch declares a new attempt');
-  assert.ok(out.toasts.some(text => /another attempt/.test(text)), `the reason is reported: ${out.toasts}`);
+  assert.match(out.outcomes[1].denied ?? '', /another attempt/, 'the reason the directive was refused is reported in the denial');
 });
 
 test('legacy decision sites do not run with a valid directive: no model verdict, no pacing downgrade, no excluded or exhausted rejection', async () => {
@@ -69,8 +69,11 @@ test('reviewer UNLINKED and qualified: redirected operationally, without credit'
   assert.equal(directive.identity.state, 'unlinked');
   assert.equal(out.launches.length, 1);
   assert.deepEqual({ provider: directive.target.provider, model: directive.target.model, agent: directive.target.agent }, { provider: 'claude', model: 'sonnet', agent: null });
-  assert.equal(out.launches[0].subagent_type, 'team-reviewer-codex', 'no catalog agent is named: the launched agent stays and only the model alias is set');
-  assert.equal(out.launches[0].model, 'sonnet', 'effective launch is the core target');
+  // L1: the read-only Reviewer on Claude is contained, so it runs through kairo-claude (team exec under srt) instead of a native subagent.
+  assert.equal(directive.target.containment, 'read-only');
+  assert.equal(out.launches[0].subagent_type, 'kairo-claude', 'a contained redirect: the wrapper runs team exec under srt');
+  assert.match(out.launches[0].prompt, /^kairo-model: sonnet$/m, 'effective launch is the core target');
+  assert.equal('model' in out.launches[0], false);
 });
 
 test('linked Reviewer with the contract active: redirected to the independent provider with provisional credit only', async () => {
@@ -81,7 +84,11 @@ test('linked Reviewer with the contract active: redirected to the independent pr
   assert.equal(directive.row, 'P12');
   assert.equal(directive.credit.selection, 'provisional');
   assert.equal(out.launches.length, 1);
-  assert.equal(out.launches[0].model, 'sonnet', 'effective launch is the core target');
+  // L1: the linked Reviewer on Claude is contained too (admission, credit and independence unchanged): it runs through kairo-claude under srt.
+  assert.equal(directive.target.containment, 'read-only');
+  assert.equal(out.launches[0].subagent_type, 'kairo-claude');
+  assert.match(out.launches[0].prompt, /^kairo-model: sonnet$/m, 'effective launch is the core target');
+  assert.match(out.launches[0].prompt, /^Kairo-Task-Id: /m, 'the task identity travels with the contained launch');
   assert.equal(ran(out, 'record-launch').length, 1);
 });
 
@@ -190,12 +197,12 @@ test('Reviewer with the contract active and the core unreachable: OD-C1 denies, 
   }
 });
 
-test('Reviewer named outside the gentle-ai set has no task-marked reviewer fact in the hook: with no directive it launches unchanged and earns nothing', async () => {
+test('Reviewer named outside the gentle-ai set has no task-marked reviewer fact in the hook: with no directive it is not X2-denied (that is for task-marked reviewers) but, as a native subagent, fails closed in X7 and earns nothing', async () => {
   const w = await matrixWorld('acc-nonrr');
   await w.writer('codex', 'sol');
   const event = agentEvent('team-reviewer-codex', { prompt: reviewPrompt() });
   const out = drive(w, { events: [event], faults: [{ sub: 'route', nth: 1, mode: 'timeout' }] });
-  assertLaunchedUnchanged(out, 0, event);
+  assertDenied(out, 0, 'CONTAINMENT_UNVERIFIED', 'X7');
   assertNoAccounting(out);
 });
 

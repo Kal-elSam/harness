@@ -507,7 +507,7 @@ test('roles: the running list holds one entry per live launch and none after it 
       const facts = JSON.parse(argv[argv.indexOf('--launch-facts') + 1] ?? '{}')
       return reply({ schema: 'kairo.launch-envelope/v1', state: 'contract_inactive', protocolVersion: 'kairo.launch-directive/v1', detail: 'disabled', sessionId: facts.sessionId ?? null, attemptId: facts.attemptId ?? null })
     }
-    return reply(argv[2] === 'route' ? { decision: 'ROUTED', role: 'Builder', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' } : argv[2] === 'check-agent' ? { allowed: true } : argv[2] === 'detect-exhaustion' ? null : [])
+    return reply(argv[2] === 'route' ? { decision: 'ROUTED', role: 'Builder', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet', containment: null } : argv[2] === 'check-agent' ? { allowed: true } : argv[2] === 'detect-exhaustion' ? null : [])
   })
   on('tool.call', async () => { if (++live === 2) bothStarted(); await wait; return { result: {} } })
   const ui = await $.ui.mount(pane)

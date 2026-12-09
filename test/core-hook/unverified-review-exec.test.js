@@ -2,6 +2,7 @@
 // the launch again with its own facts. These tests run the real core, the real hook and the real exec code over scratch state; the child
 // process is a stub, so no model runs.
 import test from 'node:test';
+import { containmentFake } from '../helpers/containment-fake.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
@@ -49,7 +50,7 @@ const UNSUPPORTED_PLATFORM = options => verifyClaudeReadOnlySandbox({ ...options
 /** The wrapper's invocation: provider and model from the redirect, the delegated role, the task text with its markers, no record (the hook owns the ledger). */
 function exec(w, { task = TASK, noRecord = true, role = ROLE, provider = 'codex', model = 'ql-unscored', answers = [], containment = VERIFIED_CONTAINMENT } = {}) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ verifyClaudeReadOnlySandbox: containment, stdin: [Buffer.from(task)],
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: containment, stdin: [Buffer.from(task)],
     stderr: { write: chunk => { err.push(String(chunk)); } }, stdout: { write() {} },
     readTeamRoute: async args => { const answer = await readTeamRoute(args); answers.push({ args, answer }); return answer; },
     spawn: (command, args) => {

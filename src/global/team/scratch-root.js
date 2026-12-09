@@ -27,6 +27,15 @@
 // re-verifies the directory. A host that does not hand the identity to its hook (or a role launched outside `kairo team exec`) has no identity,
 // and the guard then denies every scratch-only write except /dev/null.
 //
+// OS containment (Claude, L1). For a scratch-only Claude execution the guard below is no longer alone: `kairo team exec` runs the whole
+// Claude process under srt with deny-by-default writes (runtime/claude-write-containment.js, "contained launches") whose ONLY writable
+// directories are this execution's root and its private auxiliary directory. Another execution's root (a sibling under the scratch
+// parent), the scratch parent, the project, the home and every host configuration are denied by the OS profile, and the canary proves it
+// on disposable files before the launch. Residual limits, stated plainly: that containment covers WRITES of the Claude process tree on
+// macOS only; READS are not isolated (a contained run can read any file its uid can); it is not protection of information; and a process
+// of the same uid that runs outside the sandbox (another Kairo agent, a hook outside the srt tree) can still write what the sandbox
+// denies. Codex and OpenCode scratch-only executions still have only the guard below.
+//
 // Limit. This is defense in depth, a pre-check, not a containment boundary or a sandbox. It cannot stop a later swap of a path component between
 // the check and the write, and it does not contain concurrent processes of the same uid (Kairo's own agents included) or hooks that run as
 // children of the provider. The private 0700 directory only narrows the window for other users. Real containment of a scratch-only role is the

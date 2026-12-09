@@ -529,7 +529,8 @@ fail closed). This is a pre-check, defense in depth, not a containment
 boundary: processes of the same user, including child hooks and other Kairo
 agents, can bypass it, and the root is removed best effort without recursive
 deletion (an entry that is not the one created is left in place and reported).
-Real containment is pending OS sandbox work.
+Real containment of Claude read-only and scratch-only roles is `kairo team exec` under
+`srt` (see "Contained Claude launches"); the pre-check above stays defense in depth.
 Deliverer's `authorized-delivery` permits `git push`, `gh pr
 create|edit|merge|ready|comment`, and `gh release create`, not source edits.
 Read-only roles, including the orchestrator and Execution Coordinator, may
@@ -1567,6 +1568,29 @@ declare the row, such as an older plugin, gets the existing `P9` denial with the
 `capability_unverified`. `kairo team exec`, the run launch gate and the service route declare it, so a review wrapped for
 another provider also runs; `team exec` records it in the operational class with `override: true` and
 `capabilityUsed: "unverified"`.
+
+**Contained Claude launches (L1).** A native Claude launch of a role whose registry permission is
+`read-only` or `scratch-only` (for example `team-explorer`, `team-test-runner`) is decided as a `P12u`
+redirect whose target carries `containment: "read-only" | "scratch-only"`, for a caller that declares
+`rows: ["P12u"]`. The transport is a function of the permission and the original provider only; the
+hook launches `kairo-claude`, whose `kairo team exec --provider claude` decides the launch again and runs
+the role under `srt` with deny-by-default writes: a read-only role may write only its execution-private
+auxiliary directory (`TMPDIR`) and `/dev/null`, a scratch-only role also its assigned scratch root
+`<home>/.harness/scratch/<executionId>`; never the home directory, the project, `~/.claude`, `~/.codex`
+or another host's configuration. `team exec` refuses the launch, spawning nothing and substituting no
+provider, when containment cannot be verified (non-macOS, `srt` missing or unpinned, a canary that finds a
+denied write allowed); a timeout is final and keeps the profile. The absence of the Bash tool is never
+accepted as containment. A linked (admission-bound) Reviewer redirected to Claude (`P12`) is contained the
+same way: its credit, independence exclusion and task identity are unchanged, only the transport carries
+`containment: "read-only"`. A direct `kairo run` of a read-only Claude no longer has the allow-default
+`sandbox-exec` profile: it is refused with a pointer to `kairo team exec`. The admission-bound `P12u` of an
+acknowledged seat keeps its labels, and scoped-write roles, `kairo-*` wrappers and gentle-ai actors keep
+their previous launch. Residual limits: the sandbox contains writes,
+not reads; processes of the same user outside the sandbox are not constrained; live containment is macOS
+only. With no valid directive the hook (row `X7`) now denies a native Claude subagent
+(`CONTAINMENT_UNVERIFIED`, with the remedy to launch it through its `kairo-*` wrapper or restore the
+core) instead of launching it unchanged; wrappers, gentle-ai actors, `X1` and the other rows keep their
+behavior, and a missing, invalid or expired reviewer snapshot never authorizes a launch.
 
 A gentle-ai actor name launched through the hook keeps its unchanged pass-through
 and writes one trace row with `nameClaim: unauthenticated` and governance

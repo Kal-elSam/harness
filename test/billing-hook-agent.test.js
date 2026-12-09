@@ -52,12 +52,28 @@ test('hook: an agent whose own definition names Fable is denied when the launch 
 });
 
 // L12 changed this expectation: the model-less launch used to keep the fail-open legacy path; the owner closed it ("Kairo no disponible:
-// Bloquear"), so both launches are now denied, with an availability diagnostic instead of the former billing wording.
-test('hook: with the core gate unavailable, a launch that names a model and a model-less one are both denied (fail closed)', async () => {
+// Bloquear"), so both launches are denied. L10 ("Enforce now") then moved a native Claude subagent to the X7 contract (an admission denial
+// that is not a billing decision); a kairo-* wrapper keeps the availability diagnostic of check-agent.
+test('hook: with the core gate unavailable, a native launch that names a model and a model-less one are both denied through X7 (fail closed)', async () => {
   const w = await world('bh-unavailable');
   const core = join(w.dirs.root, 'failing-core.mjs');
   await writeFile(core, 'process.exit(1);\n');
   const out = drive(w, { kairoBin: core, events: [agentEvent('kairo-builder', { model: 'sonnet' }), agentEvent('kairo-builder')] });
+  const [named, bare] = out.outcomes.filter(o => !o.op);
+  for (const outcome of [named, bare]) {
+    assert.equal(outcome.launchedOnHost, 0);
+    assert.match(outcome.denied ?? '', /^Kairo admission denied this launch \(CONTAINMENT_UNVERIFIED, X7\): .*\[transport_error: route exited 1\]$/s);
+    assert.doesNotMatch(outcome.denied ?? '', /billing/i, 'an availability denial is not a billing decision');
+  }
+  assert.deepEqual(out.launches, []);
+});
+
+test('hook: with the core gate unavailable, a kairo-* wrapper launch that names a model and a model-less one are both denied with the availability diagnostic (fail closed)', async () => {
+  const w = await world('bh-unavailable-wrapper');
+  await w.registerAgents('kairo-codex');
+  const core = join(w.dirs.root, 'failing-core.mjs');
+  await writeFile(core, 'process.exit(1);\n');
+  const out = drive(w, { kairoBin: core, events: [agentEvent('kairo-codex', { model: 'sonnet' }), agentEvent('kairo-codex')] });
   const [named, bare] = out.outcomes.filter(o => !o.op);
   for (const outcome of [named, bare]) {
     assert.equal(outcome.launchedOnHost, 0);

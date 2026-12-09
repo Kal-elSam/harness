@@ -13,6 +13,7 @@ import { runContinue } from "../src/global/session/continue.js";
 import { askProvider } from "../src/global/intelligence/quick-ask.js";
 import codexAdapter from "../src/global/runtime/execution-adapters/codex.js";
 import claudeAdapter from "../src/global/runtime/execution-adapters/claude.js";
+import { buildClaudeContainedArgs } from "../src/global/runtime/claude-write-containment.js";
 import { runArchitectCodex } from "../src/global/architect/architect-codex.js";
 import { runCodexReview } from "../src/global/runtime/review/review-codex.js";
 
@@ -256,11 +257,12 @@ test("architect and review Codex runs resolve the model (catalog default under -
 // input stays unused until one exists. A host session started by the user with --settings cannot be seen (documented).
 test("no claude argv Kairo builds carries --settings", async (t) => {
   const w = worldFor(t, { claudeSettings: { model: "sonnet" } });
-  for (const permissions of [[], ["read-only"]]) {
-    const launch = claudeAdapter.buildLaunch({ task: "t", cwd: w.project, model: "claude-sonnet-5-5", permissions, env: w.env });
-    const claudeArgs = launch.args.slice(Math.max(0, launch.args.indexOf("claude") + 1));
-    assert.equal(claudeArgs.includes("--settings"), false, permissions.join(","));
-  }
+  const launch = claudeAdapter.buildLaunch({ task: "t", cwd: w.project, model: "claude-sonnet-5-5", permissions: [], env: w.env });
+  const claudeArgs = launch.args.slice(Math.max(0, launch.args.indexOf("claude") + 1));
+  assert.equal(claudeArgs.includes("--settings"), false);
+  // A read-only launch is refused without a contained srt profile (nothing is built); the claude argv of the contained profile carries no --settings either.
+  assert.throws(() => claudeAdapter.buildLaunch({ task: "t", cwd: w.project, model: "claude-sonnet-5-5", permissions: ["read-only"], env: w.env }), (error) => error.code === "isolation_unavailable");
+  assert.equal(buildClaudeContainedArgs({ mode: "read-only", model: "claude-sonnet-5-5" }).includes("--settings"), false);
   const asked = [];
   await askProvider({ provider: "claude", question: "q", model: "claude-sonnet-5-5", cwd: w.project, sourceEnv: w.env,
     spawn: (command, args) => { asked.push(args); throw new Error("stop after recording"); } });

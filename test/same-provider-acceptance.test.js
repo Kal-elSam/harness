@@ -4,6 +4,7 @@
 // Security Reviewer and incomplete authorship keep the refusal, and only the affected acceptance stays pending. Public interfaces only:
 // evaluateReviewAdmission, computeTaskState and runTeamExecCli.
 import test from 'node:test';
+import { containmentFake } from './helpers/containment-fake.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
@@ -62,7 +63,7 @@ async function world(t, { writer = { adapterId: 'codex', modelId: 'gpt-a' } } = 
     const code = await runTeamExecCli(launch,
       { homeDir: home, resolveRoot: async () => root, stdin: Readable.from(['review it\n']), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) },
         isModelExecutable: async () => true, readCatalogs: async () => providerCatalogs,
-        verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }),
+        containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }),
         readTeamRoute: async (args, routeDeps) => args.launchProtocol !== undefined ? readTeamRoute(args, routeDeps)
           : { decision: 'ROUTED', role: args.role, provider: launch.provider, model: { modelId: launch.model } },
         spawn: () => { const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();

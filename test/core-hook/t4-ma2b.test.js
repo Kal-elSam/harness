@@ -2,6 +2,7 @@
 // preparation step (launch-record persistence); (B2) a reusable directive is not reused while the current contract is corrupt. Public paths only:
 // real runTeamExecCli, startRun and admitRunLaunch, stub spawn, real core directives. Scratch only; no model runs.
 import test from 'node:test';
+import { containmentFake } from '../helpers/containment-fake.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, symlinkSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
@@ -68,7 +69,7 @@ const directiveFor = (w, role, attemptId, facts = {}) => runCore(w.dirs, ['team'
   '--launch-facts', JSON.stringify({ role, originalProvider: 'claude', model: 'sonnet', attemptId, ...facts })]).json;
 function exec(w, extra, depsExtra = {}) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('work')], verifyClaudeReadOnlySandbox: VERIFIED_CONTAINMENT,
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('work')], containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: VERIFIED_CONTAINMENT,
     stderr: { write: c => { err.push(String(c)); } }, stdout: { write: () => {} },
     spawn: (command, args) => { spawns.push({ command, args }); const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       setImmediate(() => { child.stdout.emit('data', Buffer.from('ok')); child.emit('close', 0, null); }); return child; }, ...depsExtra };

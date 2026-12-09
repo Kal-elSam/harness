@@ -27,6 +27,14 @@ export const SUPPORTED_PROTOCOLS = Object.freeze([LAUNCH_DIRECTIVE_SCHEMA]);
 export const DIRECTIVE_TTL_MS = 5 * 60_000;
 /** The extra rows a caller can declare it is able to apply. Only P12u exists; any other declared value is ignored. */
 export const DECLARABLE_ROWS = Object.freeze(['P12u']);
+/**
+ * L7: the qualification reason of a P17 that converts what would have been a keep for a contained role (see enforceContainment). The hook applies such a deny where the keep would
+ * have launched (after name enforcement and billing), so a more specific denial that already applied to the launch keeps its own code and text.
+ */
+export const CONTAINED_ROUTE_UNAVAILABLE = 'contained_route_unavailable';
+const QUALIFICATION_REASONS = Object.freeze(['capability_unverified', CONTAINED_ROUTE_UNAVAILABLE]);
+/** The OS containment a redirect can carry (L1): the permissions of a role that must not write the project. */
+export const CONTAINMENT_MODES = Object.freeze(['read-only', 'scratch-only']);
 export const ATTEMPT_KINDS = Object.freeze(['initial', 'handover', 'fallback', 'retry']);
 const MAX_MARKER_WINDOW_MS = 5 * 3600000;
 const CAPACITY_FAILURES = new Set(['capacity', 'rate_limit', 'quota', 'exhausted']);
@@ -177,6 +185,25 @@ async function readQualification({ scoringTarget, cwd, homeDir, activeHost, snap
   } catch (error) { return { state: 'failed', reason: error?.code ?? 'scorer_error' }; }
 }
 
+/**
+ * L1: the containment a role's permission requires (read-only or scratch-only), from the registry the catalog carries; null for a role without a registry entry, a
+ * scoped-write role and a gentle-ai actor. The ONE source of this fact: the launch directive and the legacy route answer (readTeamRoute) both read it here.
+ */
+export function roleContainment(role, registry) {
+  return typeof role === 'string' && !isGentleOwnedActor(role)
+    ? roleIdsOnRead(role).map(id => registry?.[id]?.permission).find(permission => CONTAINMENT_MODES.includes(permission)) ?? null : null;
+}
+
+/**
+ * L14/L15 (R2): the catalog never throws. A roles file that exists but could not be read, parsed or validated comes back as `source` plus warnings with the built-in roles only, so a role
+ * the registry does not carry may be a custom role whose permission is unknown. The ONE predicate for that: the launch directive (enforceContainment) and the legacy route answer
+ * (readTeamRoute) both ask it. A successful read with an unregistered role is NOT unknown (it needs no containment, as before).
+ */
+export function containmentUnknown(role, catalog) {
+  const failed = Boolean(catalog?.source) && Array.isArray(catalog.warnings) && catalog.warnings.length > 0;
+  return failed && typeof role === 'string' && !isGentleOwnedActor(role) && !roleIdsOnRead(role).some(id => catalog.registry?.[id]);
+}
+
 function roleFacts(facts, catalog) {
   let role = facts.role;
   if (facts.agent && catalog) { try { role = agentNameToRole(catalog).byAgent.get(facts.agent) ?? role; } catch { /* declared role stays */ } }
@@ -185,7 +212,10 @@ function roleFacts(facts, catalog) {
   const reviewerRole = Object.keys(registry).find(id => !isGentleOwnedActor(id) && registry[id]?.independentReview === true) ?? null;
   // 03A L3: the risk the role declares in the registry (a cross-provider risk makes the authorship of the task mandatory for this launch).
   const implicitRisks = typeof role === 'string' && !isGentleOwnedActor(role) ? [...implicitRoleRisks(role, registry)] : [];
-  return { role, independentReview, reviewerRole, implicitRisks };
+  // L1: the containment the role's permission requires (read-only or scratch-only), from the registry the catalog carries. A role without a registry
+  // entry, a scoped-write role and a gentle-ai actor have none: they keep the launch they always had.
+  const containment = roleContainment(role, registry);
+  return { role, independentReview, reviewerRole, implicitRisks, containment, containmentUnknown: containment === null && containmentUnknown(role, catalog) };
 }
 
 function readIdentityStatus(authorship, roleFacts) {
@@ -210,7 +240,7 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
   let contract, activation;
   try { ({ contract, activation } = await read.readContract(homeDir, projectRoot)); } catch { contract = { state: 'invalid', reason: 'unreadable' }; activation = null; }
   const evidence = { at, projectKey, contract: { ...contract, activation }, exhaustion: { state: 'unreadable', markers: {} }, identity: { state: 'none', taskId: null, excludedProviders: [] },
-    catalog: null, roleFacts: { role: facts.role, independentReview: false, reviewerRole: null, implicitRisks: [] }, qualification: { state: 'failed', reason: 'not_read', qualified: [], poolModels: [] },
+    catalog: null, roleFacts: { role: facts.role, independentReview: false, reviewerRole: null, implicitRisks: [], containment: null }, qualification: { state: 'failed', reason: 'not_read', qualified: [], poolModels: [] },
     restrictions: [], ignoredRestrictions: [], top: null, sets: null };
   // Only an effective, valid contract needs the rest of the snapshot. Anything else is the envelope path and reads nothing more.
   const effective = contract.state === 'active' && activation?.protocolVersions?.includes(LAUNCH_DIRECTIVE_SCHEMA) && activation.consumers?.includes('hook');
@@ -340,6 +370,10 @@ export function deriveLaunchClass(facts, evidence) {
  * and P2 exists only on the hook side. Returns the first matching row with the sets that decided it.
  */
 export function decideLaunch(facts, evidence) {
+  return enforceContainment(facts, evidence, pickRow(facts, evidence));
+}
+
+function pickRow(facts, evidence) {
   const cls = deriveLaunchClass(facts, evidence);
   const sets = deriveSets(facts, evidence);
   const original = facts.originalProvider;
@@ -375,11 +409,42 @@ export function decideLaunch(facts, evidence) {
   // MA31: a task that requires governance is one with a linked identity (the identity every linked Reviewer denial P9 to P11 needs). A
   // non-Reviewer launch of it with no authorized route is denied, never kept: a keep would run it outside governance and unannounced.
   if (cls.identity === 'linked' && evidence.qualification.state === 'failed' && NO_ROUTE_REASONS.has(evidence.qualification.reason)) return pick('P17');
+  // L1 (containment): a NATIVE Claude launch of a role whose permission is read-only or scratch-only is redirected, deterministically, to
+  // kairo-claude, whose `kairo team exec` runs it under srt with deny-by-default writes. The transport is a function of the role's permission
+  // and of the original provider alone (no inference), so it uses the P12u redirect shape: an operational row with no credit, whose target is
+  // the same Claude pair the route already chose, carrying `containment`. It needs a caller that declared P12u (it must be able to apply a
+  // wrapper), a route that resolved Claude for the role, and is independent of the exhaustion read (an unreadable marker source never drops
+  // the restriction). Admission-bound launches decided above (P5 to P12g, P12u for an acknowledged seat) are untouched. This is the preferred route only:
+  // L7's enforceContainment (decideLaunch) is the final invariant over whatever row this function picked.
+  if (evidence.roleFacts.containment && original === 'claude' && facts.rows?.includes('P12u') && evidence.top?.provider === 'claude' && sets.eligible?.includes('claude')) {
+    return pick('P12u', { containment: evidence.roleFacts.containment });
+  }
   if (unreadable && originalExhausted) return pick('P13a');
   if (unreadable) return pick('P13');
   if (sets.eligible && sets.eligible.length > 0) return pick('P14');
   if (!originalExhausted) return pick('P15');
   return pick('P16');
+}
+
+/**
+ * L7 (F1): the one final invariant over the row the matrix picked, for a role whose permission requires containment (read-only or scratch-only).
+ * A NATIVE Claude launch (the original provider is Claude) of it never ends as a keep: a keep runs it unsandboxed, whatever row produced it (P7 for a model
+ * outside the pool, P13 with an unreadable exhaustion read, P15 continuity, a failed or unavailable qualification). It is denied with the existing P17
+ * (NO_AUTHORIZED_ROUTE): no other model is substituted for convenience and nothing launches unsandboxed. A redirect that lands on Claude carries the containment
+ * whatever row picked it (P12, P12u, P14), so it runs through the contained transport (kairo-claude, team exec under srt). A deny, a target on another
+ * provider (the Codex path), a role without a containment, a gentle-ai actor (it has none) and a non-Claude original keep the decision they always had.
+ */
+function enforceContainment(facts, evidence, decision) {
+  const containment = evidence.roleFacts.containment;
+  // L15 (R2): an unknown containment (an unusable roles file and a role the registry does not carry) is treated as containment-requiring for a native Claude launch, but no containment word is known,
+  // so a Claude launch of it can only be denied: never kept, never redirected natively.
+  const unknown = evidence.roleFacts.containmentUnknown === true;
+  if ((!containment && !unknown) || decision.action === 'deny') return decision;
+  if (decision.action === 'redirect') {
+    if (evidence.top?.provider !== 'claude' || decision.containment) return decision;
+    return containment ? { ...decision, containment } : { row: 'P17', ...MATRIX.P17, cls: decision.cls, sets: decision.sets, noContainedRoute: true };
+  }
+  return facts.originalProvider === 'claude' ? { row: 'P17', ...MATRIX.P17, cls: decision.cls, sets: decision.sets, noContainedRoute: true } : decision;
 }
 
 // ---- Directive --------------------------------------------------------------------------------------------------------
@@ -396,7 +461,8 @@ export function buildDirective(facts, evidence, decision) {
   const redirect = decision.action === 'redirect';
   // role: the role the core resolved for this launch. It travels with the launch to the transport wrapper, whose team exec decides again.
   const target = redirect && evidence.top ? { provider: evidence.top.provider, model: evidence.top.targetModel ?? evidence.top.modelId, agent: evidence.top.agent, effort: evidence.top.effort,
-    ...(typeof evidence.qualification.role === 'string' && evidence.qualification.role ? { role: evidence.qualification.role } : {}) } : null;
+    ...(typeof evidence.qualification.role === 'string' && evidence.qualification.role ? { role: evidence.qualification.role } : {}),
+    ...(decision.containment ? { containment: decision.containment } : {}) } : null;
   const handoverBlocked = facts.attemptKind === 'handover' && (cls.admissionBound || evidence.roleFacts.independentReview);
   const body = {
     schema: LAUNCH_DIRECTIVE_SCHEMA,
@@ -407,8 +473,8 @@ export function buildDirective(facts, evidence, decision) {
     identity: { state: cls.identity, taskId: evidence.identity.taskId, admissionBound: cls.admissionBound },
     qualification: decision.capabilityUnverified
       ? { state: 'scorer_failed', reason: 'capability_unverified', qualified: [], s5Excluded: [], eligible: [], candidates: [] }
-      // L13 item 3: the requested model has no route in the selected official team, so this launch has no qualified candidate; the same
-      // shape every P17 carries (the hook's row rule requires it), as before T6 when the official team never qualified.
+      // L13 item 3: the requested model has no route in the selected official team, so this launch has no qualified candidate; the same shape every P17 carries (the hook's row rule requires it), as before T6 when the official team never qualified.
+      : decision.noContainedRoute ? { state: 'scorer_failed', reason: CONTAINED_ROUTE_UNAVAILABLE, qualified: [], s5Excluded: [], eligible: [], candidates: [] }
       : decision.outsideOfficialPool ? { state: 'scorer_failed', qualified: [], s5Excluded: [], eligible: [], candidates: [] }
       : { state: evidence.qualification.state === 'ok' ? 'ok' : 'scorer_failed', qualified: sets.qualified ?? [], s5Excluded: sets.s5Excluded, eligible: sets.eligible ?? [],
       // The scored candidate of every qualified provider: the evidence a redirect target must match exactly (a consistency check, never a recalculation).
@@ -455,6 +521,10 @@ const isObject = v => v && typeof v === 'object' && !Array.isArray(v);
 const strings = v => Array.isArray(v) && v.every(x => typeof x === 'string');
 const subset = (a, b) => a.every(x => b.includes(x));
 
+// The contained redirect (L1): Claude to Claude, the route's own qualified candidate, an eligible provider; never an unverified seat.
+const containedRedirect = d => d.target?.provider === 'claude' && CONTAINMENT_MODES.includes(d.target.containment) && d.qualification.state === 'ok'
+  && d.qualification.eligible.includes('claude') && d.qualification.candidates.some(c => c.provider === 'claude' && c.model === (d.target.model ?? null) && c.capability === undefined);
+
 // Per-row invariants beyond the ledger, trace, credit and reason columns of MATRIX: what the snapshot must show for the row to exist.
 const ROW_RULES = Object.freeze({
   P3: d => d.restrictions.confirmed.length > 0,
@@ -470,10 +540,14 @@ const ROW_RULES = Object.freeze({
     && d.qualification.eligible.includes(d.target?.provider),
   P13a: d => d.restrictions.exhaustionRead === 'unreadable' && d.restrictions.confirmed.length > 0,
   P13: d => d.restrictions.exhaustionRead === 'unreadable',
-  P12u: d => d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok'
-    && d.qualification.eligible.includes(d.target?.provider) && d.qualification.candidates.some(c => c.provider === d.target?.provider && c.model === (d.target?.model ?? null) && c.capability === 'unverified'),
+  // L1: a target that names a containment is the contained Claude redirect (a read-only or scratch-only role, no admission binding, no unverified seat);
+  // every other P12u is the acknowledged manual seat exactly as before.
+  P12u: d => (d.target?.containment !== undefined && containedRedirect(d))
+    || (d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok'
+      && d.qualification.eligible.includes(d.target?.provider) && d.qualification.candidates.some(c => c.provider === d.target?.provider && c.model === (d.target?.model ?? null) && c.capability === 'unverified')),
   P14: d => d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
-  P17: d => d.identity.state === 'linked' && !d.identity.admissionBound && d.qualification.state === 'scorer_failed',
+  // L7: P17 is also the deny of a contained role that has no verified contained route (any identity), so it needs no linked identity: it is a deny and only restricts.
+  P17: d => !d.identity.admissionBound && d.qualification.state === 'scorer_failed',
 });
 
 /** Deep schema check plus the closed combination list and the per-row invariants. Returns { valid, errors }. */
@@ -495,13 +569,16 @@ export function validateLaunchDirective(value) {
   }
   const hasTarget = value.target !== undefined;
   if (hasTarget !== (value.action === 'redirect')) fail('target only on redirect');
-  if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160) && (value.target.role === undefined || token(value.target.role)))) fail('target shape');
+  if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160) && (value.target.role === undefined || token(value.target.role))
+    && (value.target.containment === undefined || (CONTAINMENT_MODES.includes(value.target.containment) && value.target.provider === 'claude')))) fail('target shape');
   for (const key of ['identity', 'qualification', 'restrictions', 'credit', 'routing', 'attempt', 'activation', 'stamps']) if (!isObject(value[key])) fail(key);
   if (errors.length) return { valid: false, errors };
   const { identity, qualification, restrictions, attempt, activation } = value;
   if (!IDENTITY_STATES.includes(identity.state) || !(identity.taskId === null || token(identity.taskId, 128)) || typeof identity.admissionBound !== 'boolean') fail('identity');
   if (identity.state !== 'linked' && identity.taskId !== null) fail('identity task id without a linked identity');
-  if (qualification.reason !== undefined && qualification.reason !== 'capability_unverified') fail('qualification reason');
+  if (qualification.reason !== undefined && !QUALIFICATION_REASONS.includes(qualification.reason)) fail('qualification reason');
+  // L11: the marker only describes the guard's own P17 (a deny); on any other row it would let a deny be applied out of order, so it is not a valid combination.
+  if (qualification.reason === CONTAINED_ROUTE_UNAVAILABLE && (value.row !== 'P17' || value.action !== 'deny')) fail('qualification reason is only valid on the converted P17');
   if (!['ok', 'scorer_failed'].includes(qualification.state) || !Array.isArray(qualification.candidates) || !qualification.candidates.every(c => isObject(c) && token(c.provider, 40)) || !strings(qualification.qualified) || !strings(qualification.s5Excluded) || !strings(qualification.eligible)) fail('qualification');
   else {
     if (!subset(qualification.s5Excluded, qualification.qualified) || !subset(qualification.eligible, qualification.qualified)) fail('qualification sets are not subsets of qualified');

@@ -45,17 +45,18 @@ const traceReasons = out => out.traces.map(t => t.routingDecision?.reason ?? '')
 const incompleteWhy = out => out.traces.map(t => t.coverage?.code === COVERAGE ? t.coverage.reason : undefined).find(Boolean);
 const noLegacyRoute = out => assert.equal(routeArgvs(out).length, negotiated(out).length, 'no legacy route read happened');
 
-/** A launch in X7: nothing reached the orchestrator as a denial, one host launch with the unchanged input, no ledger rows. */
+/**
+ * A native Claude subagent launch in X7 (L1): the snapshot never authorizes it, so it is denied (fails closed) instead of launched unchanged. Nothing
+ * reached the host, no ledger rows, and the denial trace row still carries WHY the snapshot could not cover the launch as a structured field.
+ */
 function assertX7(out, event, why, message = '') {
-  assertLaunchedUnchanged(out, 0, event, message);
+  assertDenied(out, 0, 'CONTAINMENT_UNVERIFIED', 'X7', message);
+  assert.equal(out.launches.length, 0, `${message} the host launch never happened`);
   assertNoAccounting(out, message);
   noLegacyRoute(out);
-  assert.ok(out.toasts.some(text => /X7/.test(text)), `${message} the X7 outcome was reported`);
-  if (why) {
-    assert.equal(incompleteWhy(out), why, `${message} incomplete coverage recorded with its cause`);
-    assert.ok(out.toasts.some(text => text.includes(COVERAGE)), `${message} the toast says the coverage was incomplete`);
-  } else assert.equal(incompleteWhy(out), undefined, `${message} complete coverage: nothing recorded as incomplete`);
-  assert.ok(!traceReasons(out).some(r => /denied/.test(r) && r.includes(COVERAGE)), `${message} an incomplete-coverage case is never presented as a denial`);
+  if (why) assert.equal(incompleteWhy(out), why, `${message} incomplete coverage recorded with its cause`);
+  else assert.equal(incompleteWhy(out), undefined, `${message} complete coverage: nothing recorded as incomplete`);
+  assert.ok(!traceReasons(out).some(r => r.includes(COVERAGE)), `${message} the snapshot is never named as what protected or denied the launch`);
 }
 
 test('first launch, core unreachable, known Reviewer with a current effective snapshot: denied, nothing launched', async () => {
@@ -70,7 +71,7 @@ test('first launch, core unreachable, known Reviewer with a current effective sn
   assert.ok(out.traces.some(t => t.routingDecision?.kind === 'denied' && t.routingDecision?.code === 'ADMISSION_STATE_UNKNOWN'), 'a denied trace was recorded');
 });
 
-test('with the core unreachable and no snapshot at all the same launch is X7 with incomplete coverage, never a denial', async () => {
+test('with the core unreachable and no snapshot at all the same launch is the X7 denial with incomplete coverage recorded: a missing snapshot authorizes nothing', async () => {
   const w = await matrixWorld('snaphook-absent');
   const out = drive(w, { events: [known], faults: DOWN });
   assertX7(out, known, 'unreadable');
@@ -86,7 +87,7 @@ test('review-* with a task marker keeps the existing deny (X3), snapshot or not'
   }
 });
 
-test('Builder keeps continuity without credit: launched unchanged, no accounting, coverage complete when the snapshot says it is no Reviewer', async () => {
+test('a native Builder is denied in X7 with no accounting, whatever the snapshot says; coverage is complete when the snapshot says it is no Reviewer', async () => {
   const w = await matrixWorld('snaphook-builder');
   seed(w);
   assertX7(drive(w, { events: [builder], faults: DOWN }), builder, null, 'Builder with a current snapshot:');
@@ -94,22 +95,21 @@ test('Builder keeps continuity without credit: launched unchanged, no accounting
   assertX7(drive(w2, { events: [builder], faults: DOWN }), builder, 'unreadable', 'Builder without a snapshot:');
 });
 
-test('unknown role: X7 launch, no credit, never denied by the snapshot', async () => {
+test('unknown role: the X7 denial comes from the missing proof of containment, never from the snapshot', async () => {
   const w = await matrixWorld('snaphook-unknown-role');
   seed(w);
   assertX7(drive(w, { events: [unknownRole], faults: DOWN }), unknownRole, null);
 });
 
-test('without a task marker a known Reviewer is not admission-bound: launched unchanged, nothing recorded as incomplete', async () => {
+test('without a task marker a known Reviewer is not admission-bound: the snapshot is not consulted (nothing recorded as incomplete); as a native subagent it is still denied in X7', async () => {
   const w = await matrixWorld('snaphook-nomarker');
   seed(w);
   const event = agentEvent('team-reviewer-codex');
   const out = drive(w, { events: [event], faults: DOWN });
-  assertLaunchedUnchanged(out, 0, event);
-  assert.equal(incompleteWhy(out), undefined);
+  assertX7(out, event, null);
 });
 
-test('a snapshot of another project never denies: X7 with incomplete coverage', async () => {
+test('a snapshot of another project never denies as XS: X7 denial with incomplete coverage', async () => {
   const w = await matrixWorld('snaphook-other');
   seed(w);
   await edit(w, (doc, entry) => { delete doc.entries[w.projectKey]; doc.entries.f00dfeedf00dfeed = { ...entry, projectKey: 'f00dfeedf00dfeed', roots: ['/somewhere/else/repo'] }; });
@@ -135,15 +135,16 @@ test('a subdirectory of a root matches at a directory boundary and is denied', a
   assertDenied(out, 0, 'ADMISSION_STATE_UNKNOWN', 'XS');
 });
 
-test('expired: still a denial inside the 24 hours, X7 after; the hook never renews the validity', async () => {
+test('expired: still an XS denial inside the 24 hours, the X7 denial after (incomplete coverage); the hook never renews the validity', async () => {
   const w = await matrixWorld('snaphook-expiry');
   seed(w);
   assertDenied(drive(w, { events: [known], faults: DOWN }), 0, 'ADMISSION_STATE_UNKNOWN', 'XS', 'fresh:');
   const near = drive(w, { events: [{ op: 'clock', offsetMs: 23 * HOUR }, known], faults: DOWN });
   assert.match(near.outcomes[1].denied ?? '', /XS/, 'inside the window it still denies');
   const late = drive(w, { events: [{ op: 'clock', offsetMs: 24 * HOUR + 60_000 }, known], faults: DOWN });
-  assert.equal(late.outcomes[1].denied, null);
-  assert.equal(late.outcomes[1].launchedOnHost, 1);
+  // Past the window the snapshot is only incomplete coverage: it denies nothing as XS and authorizes nothing, so the native subagent is the X7 denial.
+  assert.match(late.outcomes[1].denied ?? '', /\(CONTAINMENT_UNVERIFIED, X7\)/);
+  assert.equal(late.outcomes[1].launchedOnHost, 0);
   assert.equal(incompleteWhy(late), 'expired');
   const entry = JSON.parse(await readFile(file(w), 'utf8')).entries[w.projectKey];
   assert.equal(Date.parse(entry.expiresAt) - Date.parse(entry.issuedAt), 24 * HOUR, 'the file was never touched by the hook');
@@ -166,7 +167,7 @@ test('entries the hook cannot trust never deny: window over 24 hours, issued in 
   }
 });
 
-test('corrupt, unreadable, wrong-schema and non-object files never deny: X7 with incomplete coverage', async () => {
+test('corrupt, unreadable, wrong-schema and non-object files never deny: X7 (denied, incomplete coverage recorded)', async () => {
   const bodies = { 'not JSON': '{broken', 'wrong file schema': JSON.stringify({ schema: 'kairo.reviewer-snapshot/v9', entries: {} }), 'entries is a list': JSON.stringify({ schema: 'kairo.reviewer-snapshot/v1', entries: [] }), 'a list': '[]', empty: '' };
   for (const [name, body] of Object.entries(bodies)) {
     const w = await matrixWorld('snaphook-corrupt');
@@ -196,7 +197,7 @@ test('a broken entry that claims this directory makes the case incomplete instea
   assertX7(drive(w, { events: [known], faults: DOWN }), known, 'ambiguous_roots');
 });
 
-test('admissionEffective false (disabled, or enabled without an activation record): X7 with incomplete coverage', async () => {
+test('admissionEffective false (disabled, or enabled without an activation record): X7 denial with incomplete coverage', async () => {
   const w = await matrixWorld('snaphook-notfx');
   seed(w);
   await w.setContract(DISABLED_CONTRACT);
@@ -205,14 +206,19 @@ test('admissionEffective false (disabled, or enabled without an activation recor
   assertX7(drive(w, { events: [known], faults: DOWN }), known, 'admission_not_effective');
 });
 
-test('explicit valid disablement keeps legacy (S107 C1) over a snapshot that still says effective', async () => {
+test('explicit valid disablement keeps legacy (S107 C1) for a gentle-ai actor over a snapshot that still says effective; a native Claude subagent is denied by X7 (L7 F2)', async () => {
   const w = await matrixWorld('snaphook-legacy');
   seed(w);
   await w.setContract(DISABLED_CONTRACT); // not refreshed: the stale snapshot still says effective
-  const out = drive(w, { events: [known], faults: [{ sub: 'route', mode: 'down' }] });
-  assertLaunchedUnchanged(out, 0, known);
+  const out = drive(w, { events: [gentle], faults: [{ sub: 'route', mode: 'down' }] });
+  assertLaunchedUnchanged(out, 0, gentle);
   assert.ok(ran(out, 'admission').length >= 1, 'stage 1 read the contract state from the core');
   assert.equal(incompleteWhy(out), undefined, 'the snapshot was not consulted: the core answered the status query');
+  // A native Claude subagent (even a known Reviewer) has no legacy route on a failed channel: the closed X7 decides it, never the snapshot and never a launch.
+  const native = drive(w, { events: [known], faults: [{ sub: 'route', mode: 'down' }] });
+  assertDenied(native, 0, 'CONTAINMENT_UNVERIFIED', 'X7');
+  assert.equal(native.launches.length, 0);
+  assert.equal(incompleteWhy(native), undefined, 'the snapshot was not consulted: the core answered the status query');
 });
 
 test('the snapshot is not consulted while the core answers: a reachable core decides, nothing is denied by the snapshot', async () => {
@@ -223,15 +229,12 @@ test('the snapshot is not consulted while the core answers: a reachable core dec
   assert.equal(negotiated(out).length, 1);
 });
 
-test('unknown worktree: launched unchanged with REVIEWER_SNAPSHOT_COVERAGE_INCOMPLETE, no credit; once the core lists it, it is covered', async () => {
+test('unknown worktree: the X7 denial records REVIEWER_SNAPSHOT_COVERAGE_INCOMPLETE, no credit; once the core lists it, it is covered (XS)', async () => {
   const w = await matrixWorld('snaphook-worktree');
   seed(w);
   const linked = addWorktree(w.dirs.project, join(w.dirs.root, 'linked-wt'), 'feature-y');
   const out = drive(w, { events: [known], faults: DOWN, project: linked });
-  assertLaunchedUnchanged(out, 0, known);
-  assertNoAccounting(out);
-  assert.equal(incompleteWhy(out), 'no_match');
-  assert.ok(out.toasts.some(text => text.includes(COVERAGE)));
+  assertX7(out, known, 'no_match');
   // The next successful core answer (from any worktree of the project) lists the new root.
   const refreshed = await mod.refreshReviewerSnapshot(w.dirs.harness, linked, { trigger: 'route' });
   assert.equal(refreshed.action, 'written');

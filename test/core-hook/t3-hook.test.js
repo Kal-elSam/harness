@@ -115,8 +115,9 @@ test('T3.4 a launch the snapshot could not cover carries the coverage as a struc
   assert.deepEqual(trace.coverage, { code: 'REVIEWER_SNAPSHOT_COVERAGE_INCOMPLETE', reason: 'no_match' });
   assert.ok(!/REVIEWER_SNAPSHOT_COVERAGE_INCOMPLETE/.test(trace.routingDecision.reason ?? ''), 'the free-text prefix is gone');
   assert.deepEqual(trace.application, { result: 'transport', row: 'X7' });
-  assert.notEqual(trace.routingDecision.kind, 'denied');
-  assert.ok(out.toasts.some(text => text.includes('REVIEWER_SNAPSHOT_COVERAGE_INCOMPLETE (no_match)')), 'the toast still tells the user');
+  // L1: the snapshot never authorizes, so the native subagent is the X7 denial; the structured coverage field still says why the snapshot could not cover it.
+  assert.equal(trace.routingDecision.kind, 'denied');
+  assert.equal(out.launches.length, 0);
 });
 
 test('invariant D: after a trace write fails the hook reports the loss on the next row it sends', async () => {

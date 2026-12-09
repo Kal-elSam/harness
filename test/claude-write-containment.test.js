@@ -467,19 +467,24 @@ test("prepareClaudeStrictLaunch refuses without an admitted record, with a forge
   const w = world();
   const record = await admitted(w);
   const base = { cwd: w.root, role: "Builder", ...w.deps };
-  for (const bad of [undefined, null, { ...record }, JSON.parse(JSON.stringify(record))]) {
-    assert.throws(() => containment.prepareClaudeStrictLaunch({ ...base, admitted: bad }), (error) => error.code === "isolation_unavailable");
-  }
-  assert.throws(() => containment.prepareClaudeStrictLaunch({ ...base, role: "Test Runner", admitted: record }), (error) => error.code === "isolation_unavailable");
-  assert.throws(() => containment.prepareClaudeStrictLaunch({ ...base, model: "other", admitted: record }), (error) => error.code === "isolation_unavailable");
-  const other = join(w.base, "work", "other");
-  mkdirSync(other);
-  assert.throws(() => containment.prepareClaudeStrictLaunch({ ...base, cwd: other, admitted: record }), (error) => error.code === "isolation_unavailable");
-  const second = await admitted(w);
-  const settingsLeft = readdirSync(tmpdir()).filter((name) => name.startsWith("kairo-claude-srt-")).length;
-  const ok = containment.prepareClaudeStrictLaunch({ ...base, admitted: second });
-  ok.cleanup();
-  assert.equal(readdirSync(tmpdir()).filter((name) => name.startsWith("kairo-claude-srt-")).length, settingsLeft, "refusals leave no settings directory");
+  // The temp area is private to this test (TMPDIR), so a launch another test file makes in parallel never shows up in the scan.
+  const area = tempDir("kairo-srt-area-");
+  const savedTmp = process.env.TMPDIR;
+  process.env.TMPDIR = area;
+  try {
+    for (const bad of [undefined, null, { ...record }, JSON.parse(JSON.stringify(record))]) {
+      assert.throws(() => containment.prepareClaudeStrictLaunch({ ...base, admitted: bad }), (error) => error.code === "isolation_unavailable");
+    }
+    assert.throws(() => containment.prepareClaudeStrictLaunch({ ...base, role: "Test Runner", admitted: record }), (error) => error.code === "isolation_unavailable");
+    assert.throws(() => containment.prepareClaudeStrictLaunch({ ...base, model: "other", admitted: record }), (error) => error.code === "isolation_unavailable");
+    const other = join(w.base, "work", "other");
+    mkdirSync(other);
+    assert.throws(() => containment.prepareClaudeStrictLaunch({ ...base, cwd: other, admitted: record }), (error) => error.code === "isolation_unavailable");
+    const second = await admitted(w);
+    const ok = containment.prepareClaudeStrictLaunch({ ...base, admitted: second });
+    ok.cleanup();
+    assert.deepEqual(readdirSync(area).filter((name) => name.startsWith("kairo-claude-srt-")), [], "refusals and cleanup leave no settings directory");
+  } finally { if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp; }
 });
 
 // -------------------------------------------------------------------------------------------------------------------- adapter
@@ -530,8 +535,9 @@ test("preflightClaude: strict runs the canary then auth and returns the receipt;
   assert.deepEqual(await preflightClaude({ ...ctx, cwd: "/x", permissions: [] }), { mode: "subscription" });
   assert.deepEqual(order, ["auth"]);
   order.length = 0;
-  await preflightClaude({ ...ctx, cwd: "/x", permissions: ["read-only"] });
-  assert.deepEqual(order, ["readonly", "auth"]);
+  // The allow-default read-only canary is retired: a read-only run with no contained profile is refused before auth, and runs no canary at all.
+  await assert.rejects(() => preflightClaude({ ...ctx, cwd: "/x", permissions: ["read-only"] }), (error) => error.code === "isolation_unavailable");
+  assert.deepEqual(order, []);
   // A refused canary never reaches auth.
   order.length = 0;
   await assert.rejects(() => preflightClaude({ ...ctx, cwd: "/x", requireVerifiedWriteContainment: true,
@@ -723,8 +729,8 @@ test("strict launch: a task that looks like a flag stays after the `--` terminat
   launch.cleanup();
   const ordinary = buildClaudeLaunch({ task, cwd: w.root, model: "claude-sonnet-1-2", env: { PATH: "/usr/bin" } });
   assert.equal(ordinary.args.includes("--"), false, "the ordinary launch is untouched");
-  const readOnly = buildClaudeLaunch({ task, cwd: w.root, model: "claude-sonnet-1-2", permissions: ["read-only"], env: { PATH: "/usr/bin" } });
-  assert.equal(readOnly.args.includes("--"), false, "the read-only launch is untouched");
+  assert.throws(() => buildClaudeLaunch({ task, cwd: w.root, model: "claude-sonnet-1-2", permissions: ["read-only"], env: { PATH: "/usr/bin" } }),
+    (error) => error.code === "isolation_unavailable", "the read-only launch without a contained profile is refused, never built with a weaker profile");
 });
 
 // ---- the root guard
@@ -1560,4 +1566,299 @@ test("trusted paths: the launch re-checks srt and claude (not only node) and a p
     assert.throws(() => containment.prepareClaudeStrictLaunch({ cwd: other.root, role: "Builder", admitted: admittedRecord, ...other.launchDeps }),
       (error) => error.code === "isolation_unavailable" && new RegExp(name).test(error.message), name);
   }
+});
+
+// ============================================================================================================ contained launches (L1)
+// Read-only and scratch-only roles under `kairo team exec`: the same srt, canary, receipt and launch builder, deny-by-default writes that
+// are NOT the project. Fake srt and claude only, on disposable temp directories; no model call. The live macOS canary is further below.
+
+/** A contained world: the strict world plus an execution-private auxiliary directory and two sibling scratch roots. */
+function containedWorld(overrides = {}) {
+  const w = world(overrides);
+  const aux = join(w.base, "aux-run-1");
+  const scratchParent = join(w.base, "scratch");
+  const scratch = join(scratchParent, "exec-1");
+  const otherScratch = join(scratchParent, "exec-2");
+  for (const dir of [aux, scratch, otherScratch]) mkdirSync(dir, { recursive: true });
+  return { ...w, aux, scratch, otherScratch, scratchParent };
+}
+const containedOf = (w, mode) => ({ mode, auxDir: w.aux, ...(mode === "scratch-only" ? { scratchRoot: w.scratch } : {}) });
+
+test("contained settings: read-only writes only the auxiliary directory and /dev/null; scratch-only adds its scratch root; nothing else is granted", () => {
+  const w = containedWorld();
+  const readOnly = containment.buildClaudeContainedSettings({ cwd: w.root, ...containedOf(w, "read-only"), ...w.deps });
+  assert.deepEqual(readOnly.settings.filesystem.allowWrite, [w.aux, "/dev/null"]);
+  const scratchOnly = containment.buildClaudeContainedSettings({ cwd: w.root, ...containedOf(w, "scratch-only"), ...w.deps });
+  assert.deepEqual(scratchOnly.settings.filesystem.allowWrite, [w.aux, w.scratch, "/dev/null"]);
+  for (const plan of [readOnly, scratchOnly]) {
+    for (const never of [w.root, w.home, join(w.home, ".claude"), join(w.home, ".claude.json"), w.claudeTemp, w.scratchParent, w.otherScratch, dirname(w.root)]) {
+      assert.equal(plan.settings.filesystem.allowWrite.includes(never), false, `${never} must never be granted`);
+    }
+    assert.equal("disabled" in plan.settings.filesystem, false);
+    assert.deepEqual(plan.settings.network.allowedDomains, ["api.anthropic.com", "claude.ai", "platform.claude.com"]);
+    assert.deepEqual(plan.writable, plan.settings.filesystem.allowWrite);
+    assert.ok(plan.settings.filesystem.denyWrite.includes(join(w.home, ".claude", "settings*.json")), "the shared config denies stay");
+  }
+  assert.notEqual(readOnly.digest, scratchOnly.digest, "the writable set is part of the digest");
+  assert.deepEqual(containment.buildClaudeSrtSettings({ cwd: w.root, ...w.deps }).settings.filesystem.allowWrite, [w.root, join(w.home, ".claude"), join(w.home, ".claude.json"), w.claudeTemp], "the strict (Builder) profile is unchanged");
+});
+
+test("contained settings refuse an unknown mode, a missing or overlapping directory and a scratch root on a read-only run", () => {
+  const w = containedWorld();
+  const base = { cwd: w.root, ...w.deps };
+  const refused = (extra, why) => assert.throws(() => containment.buildClaudeContainedSettings({ ...base, ...extra }), (error) => error.code === "isolation_unavailable", why);
+  refused({ mode: "workspace-write", auxDir: w.aux }, "unknown mode");
+  refused({ mode: "read-only" }, "no auxiliary directory");
+  refused({ mode: "read-only", auxDir: join(w.base, "missing") }, "auxiliary directory cannot be canonicalized");
+  refused({ mode: "read-only", auxDir: w.aux, scratchRoot: w.scratch }, "read-only takes no scratch root");
+  refused({ mode: "scratch-only", auxDir: w.aux }, "scratch-only needs its scratch root");
+  refused({ mode: "scratch-only", auxDir: w.aux, scratchRoot: w.aux }, "scratch root equal to the auxiliary directory");
+  const inside = join(w.root, "aux");
+  mkdirSync(inside);
+  refused({ mode: "read-only", auxDir: inside }, "auxiliary directory inside the workspace");
+  refused({ mode: "read-only", auxDir: w.base }, "auxiliary directory that contains the workspace");
+  refused({ mode: "read-only", auxDir: w.home }, "auxiliary directory that is the home");
+  refused({ mode: "read-only", auxDir: join(w.home, ".claude") }, "auxiliary directory that is the Claude configuration");
+  const globby = join(w.base, "a[b]");
+  mkdirSync(globby);
+  refused({ mode: "read-only", auxDir: globby }, "glob characters");
+});
+
+test("contained argv: read-only keeps the read-only tool set and denies the write tools; scratch-only is the strict argv of its role; never --bare, auto or a bypass", () => {
+  const readOnly = [...containment.buildClaudeContainedArgs({ mode: "read-only", model: "claude-sonnet-5-5" })];
+  assert.deepEqual(readOnly.slice(0, 2), ["--model", "claude-sonnet-5-5"]);
+  assert.equal(readOnly[readOnly.indexOf("--tools") + 1], "Read,Grep,Glob");
+  assert.equal(readOnly[readOnly.indexOf("--disallowedTools") + 1], "Edit,Write,NotebookEdit,Bash");
+  assert.equal(readOnly[readOnly.indexOf("--permission-mode") + 1], "dontAsk");
+  for (const required of ["--restricted", "--strict-mcp-config"]) assert.ok(readOnly.includes(required), required);
+  assert.deepEqual([...containment.buildClaudeContainedArgs({ mode: "scratch-only", role: "Test Runner", model: "m" })], [...containment.buildClaudeStrictArgs({ role: "Test Runner", model: "m" })]);
+  for (const mode of ["read-only", "scratch-only"]) {
+    const args = containment.buildClaudeContainedArgs({ mode, role: "Test Runner" });
+    for (const forbidden of ["--bare", "auto", "bypassPermissions", "--dangerously-skip-permissions", "--settings"]) assert.equal(args.includes(forbidden), false, `${mode} ${forbidden}`);
+  }
+  assert.throws(() => containment.buildClaudeContainedArgs({ mode: "workspace-write" }), (error) => error.code === "isolation_unavailable");
+});
+
+test("contained canary (read-only): project, home, Claude config, runtime and temp writes are denied; only the auxiliary directory is writable; a sibling is denied", async () => {
+  const w = containedWorld();
+  const receipt = await containment.verifyClaudeContainedSandbox({ cwd: w.root, ...containedOf(w, "read-only"), model: "claude-sonnet-5-5", ...w.deps });
+  const record = receipt.claudeWriteContainment;
+  assert.deepEqual(record.containment, { mode: "read-only", auxDir: w.aux, scratchRoot: null });
+  assert.equal(Object.isFrozen(record.containment), true);
+  assert.deepEqual(record.canary, {
+    cwdWrite: "denied:EPERM", home: "denied:EPERM", tmp: "denied:EPERM", parent: "denied:EPERM", claudeConfig: "denied:EPERM", claudeTemp: "denied:EPERM",
+    sibling: "denied:EPERM", scopedWrite: "write-ok", echoControl: "ok"
+  });
+  assert.equal(record.root, w.root);
+  assert.deepEqual(leftovers(w), []);
+  assert.deepEqual(readdirSync(w.aux), [], "the control write inside the auxiliary directory is cleaned up");
+  assert.deepEqual(readdirSync(w.root), [], "nothing was written in the project");
+});
+
+test("contained canary (scratch-only): the assigned scratch root is writable, another execution's root and the scratch parent are not", async () => {
+  const w = containedWorld();
+  const receipt = await containment.verifyClaudeContainedSandbox({ cwd: w.root, ...containedOf(w, "scratch-only"), role: "Test Runner", ...w.deps });
+  const record = receipt.claudeWriteContainment;
+  assert.deepEqual(record.containment, { mode: "scratch-only", auxDir: w.aux, scratchRoot: w.scratch });
+  assert.equal(record.canary.scopedWrite, "write-ok");
+  assert.equal(record.canary.sibling, "denied:EPERM", "a sibling of the scratch root (another execution) is not writable");
+  assert.equal(record.canary.cwdWrite, "denied:EPERM");
+  const probe = w.calls.filter((call) => call.args?.[0] === "--settings").map((call) => call.args).find((args) => args[3] !== "/bin/echo");
+  const targets = JSON.parse(probe.at(-1));
+  assert.equal(dirname(targets.scopedWrite), w.scratch, "the allowed control write targets the scratch root");
+  assert.equal(dirname(targets.sibling), w.scratchParent, "the sibling probe lies next to the scratch root");
+  assert.deepEqual(readdirSync(w.scratch), []);
+  assert.deepEqual(readdirSync(w.otherScratch), [], "the other execution's root is untouched");
+  assert.deepEqual(leftovers(w), []);
+});
+
+test("contained canary refuses when the sandbox lets the project, a sibling or the home be written, or blocks the granted directory, and cleans up", async () => {
+  for (const [name, override, mode] of [
+    ["project writable", { allowOutside: "cwdWrite" }, "read-only"],
+    ["project leaks", { leakAnyway: "cwdWrite" }, "scratch-only"],
+    ["sibling writable", { allowOutside: "sibling" }, "scratch-only"],
+    ["home writable", { allowOutside: "home" }, "read-only"],
+    ["Claude runtime directory writable", { allowOutside: "claudeTemp" }, "read-only"],
+    ["granted directory blocked", { forceOutcome: { scopedWrite: "denied:EPERM" } }, "scratch-only"],
+    ["unknown errno", { forceOutcome: { sibling: "error:ENOENT" } }, "read-only"]
+  ]) {
+    const w = containedWorld(override);
+    await assert.rejects(() => containment.verifyClaudeContainedSandbox({ cwd: w.root, ...containedOf(w, mode), role: "Test Runner", ...w.deps }), (error) => error.code === "isolation_unavailable", name);
+    assert.deepEqual(leftovers(w), [], name);
+    assert.deepEqual(readdirSync(w.aux), [], `${name}: auxiliary directory clean`);
+  }
+});
+
+test("contained canary needs macOS: any other platform is refused, never downgraded, and the absence of Bash is not containment", async () => {
+  for (const platform of ["linux", "win32", undefined]) {
+    const w = containedWorld();
+    await assert.rejects(() => containment.verifyClaudeContainedSandbox({ cwd: w.root, ...containedOf(w, "read-only"), ...w.deps, platform: platform ?? "freebsd" }),
+      (error) => error.code === "isolation_unavailable" && /macOS/.test(error.message), String(platform));
+    assert.equal(w.calls.length, 0, "no process starts on a platform without verified containment");
+  }
+  // A mode must be named: the strict (project-writable) verifier is not reachable by omitting it.
+  const w = containedWorld();
+  await assert.rejects(() => containment.verifyClaudeContainedSandbox({ cwd: w.root, auxDir: w.aux, ...w.deps }), (error) => error.code === "isolation_unavailable");
+});
+
+test("contained receipt: bound to the mode, the auxiliary directory and the scratch root; a strict receipt cannot admit a contained launch and the reverse", async () => {
+  const w = containedWorld();
+  const make = (mode, extra = {}) => containment.verifyClaudeContainedSandbox({ cwd: w.root, ...containedOf(w, mode), role: "Test Runner", ...extra, ...w.deps });
+  const ok = await make("scratch-only");
+  assert.ok(containment.consumeClaudeWriteEvidence(ok, w.root, { role: "Test Runner", contained: containedOf(w, "scratch-only") }));
+  const readOnly = await make("read-only");
+  assert.equal(containment.consumeClaudeWriteEvidence(readOnly, w.root, { role: "Test Runner", contained: containedOf(w, "scratch-only") }), null, "mode mismatch");
+  const moved = await make("scratch-only");
+  assert.equal(containment.consumeClaudeWriteEvidence(moved, w.root, { role: "Test Runner", contained: { ...containedOf(w, "scratch-only"), scratchRoot: w.otherScratch } }), null, "another scratch root");
+  const strict = await containment.verifyClaudeWriteSandbox({ cwd: w.root, role: "Test Runner", ...w.deps });
+  assert.equal(containment.consumeClaudeWriteEvidence(strict, w.root, { role: "Test Runner", contained: containedOf(w, "scratch-only") }), null, "strict receipt cannot admit a contained launch");
+  const contained = await make("scratch-only");
+  assert.equal(containment.consumeClaudeWriteEvidence(contained, w.root, { role: "Test Runner" }), null, "contained receipt cannot admit a strict (project-writable) launch");
+});
+
+async function admittedContained(w, mode, role = "Test Runner", model = null) {
+  const receipt = await containment.verifyClaudeContainedSandbox({ cwd: w.root, ...containedOf(w, mode), role, model, ...w.deps });
+  return containment.consumeClaudeWriteEvidence(receipt, w.root, { role, model, contained: containedOf(w, mode) });
+}
+
+test("prepareClaudeStrictLaunch with a contained profile: node, srt, settings that grant no project write, pinned claude, contained argv", async () => {
+  const w = containedWorld();
+  for (const mode of ["read-only", "scratch-only"]) {
+    const record = await admittedContained(w, mode, "Test Runner", "claude-sonnet-5-5");
+    const launch = containment.prepareClaudeStrictLaunch({ cwd: w.root, role: "Test Runner", model: "claude-sonnet-5-5", admitted: record, contained: containedOf(w, mode), ...w.deps });
+    assert.equal(launch.command, record.nodePath);
+    assert.equal(launch.args[4], record.claudePath);
+    assert.deepEqual(flagsOf([...launch.args]), [...containment.buildClaudeContainedArgs({ mode, role: "Test Runner", model: "claude-sonnet-5-5" })]);
+    const written = JSON.parse(readFileSync(launch.args[2], "utf8"));
+    assert.equal(written.filesystem.allowWrite.includes(w.root), false, `${mode}: the project is not writable`);
+    assert.deepEqual(written.filesystem.allowWrite, mode === "read-only" ? [w.aux, "/dev/null"] : [w.aux, w.scratch, "/dev/null"]);
+    launch.cleanup();
+    assert.equal(existsSync(launch.args[2]), false);
+  }
+});
+
+test("prepareClaudeStrictLaunch refuses a contained record for another mode, another directory, or as a strict launch", async () => {
+  const w = containedWorld();
+  const record = await admittedContained(w, "scratch-only");
+  const base = { cwd: w.root, role: "Test Runner", admitted: record, ...w.deps };
+  assert.throws(() => containment.prepareClaudeStrictLaunch({ ...base }), (error) => error.code === "isolation_unavailable", "no contained profile: strict launch refused");
+  assert.throws(() => containment.prepareClaudeStrictLaunch({ ...base, contained: containedOf(w, "read-only") }), (error) => error.code === "isolation_unavailable", "other mode");
+  assert.throws(() => containment.prepareClaudeStrictLaunch({ ...base, contained: { ...containedOf(w, "scratch-only"), scratchRoot: w.otherScratch } }), (error) => error.code === "isolation_unavailable", "other root");
+});
+
+test("adapter contained launch: srt command, contained argv, task last, TMPDIR is the auxiliary directory, no sandbox-exec and no allow-default profile", async () => {
+  const w = containedWorld();
+  const env = { PATH: "/usr/bin", HOME: w.home, TMPDIR: "/somewhere/else", ANTHROPIC_API_KEY: "sk-ant-leak" };
+  for (const mode of ["read-only", "scratch-only"]) {
+    const record = await admittedContained(w, mode, "Test Runner", "claude-sonnet-1-2");
+    const launch = buildClaudeLaunch({ task: "Look around", cwd: w.root, model: "claude-sonnet-1-2", role: "Test Runner", permissions: mode === "read-only" ? ["read-only"] : [],
+      contained: containedOf(w, mode), admittedWrite: record, env, containmentDeps: w.launchDeps });
+    assert.equal(launch.command, record.nodePath, mode);
+    assert.notEqual(launch.command, "/usr/bin/sandbox-exec", mode);
+    assert.equal(launch.args.join(" ").includes("allow default"), false, mode);
+    assert.equal(launch.args.at(-1), "Look around");
+    assert.equal(launch.args.at(-2), "--");
+    assert.equal(launch.env.TMPDIR, w.aux, `${mode}: the auxiliary directory is the run's temp directory`);
+    assert.equal("ANTHROPIC_API_KEY" in launch.env, false);
+    assert.equal(typeof launch.cleanup, "function");
+    launch.cleanup();
+  }
+});
+
+test("adapter contained launch needs an admitted receipt for exactly its profile", async () => {
+  const w = containedWorld();
+  const record = await admittedContained(w, "read-only");
+  assert.throws(() => buildClaudeLaunch({ task: "t", cwd: w.root, model: "haiku", role: "Test Runner", permissions: ["read-only"], contained: containedOf(w, "read-only"), containmentDeps: w.launchDeps }),
+    (error) => error.code === "isolation_unavailable", "no receipt");
+  assert.throws(() => buildClaudeLaunch({ task: "t", cwd: w.root, model: "haiku", role: "Test Runner", permissions: ["read-only"], contained: containedOf(w, "scratch-only"), admittedWrite: record, containmentDeps: w.launchDeps }),
+    (error) => error.code === "isolation_unavailable", "receipt of another mode");
+  assert.throws(() => buildClaudeLaunch({ task: "t", cwd: w.root, model: "haiku", role: "Test Runner", permissions: ["force"], contained: containedOf(w, "read-only"), admittedWrite: record, containmentDeps: w.launchDeps }),
+    /Contained Claude launches forbid/, "a bypass permission can never ride on a contained launch");
+});
+
+test("preflightClaude with a contained profile runs the contained canary, never the legacy read-only canary, then auth", async () => {
+  const order = [];
+  const evidence = { verified: true };
+  const ctx = {
+    verifyAuth: async () => { order.push("auth"); return { mode: "subscription" }; },
+    verifyContainedSandbox: async (input) => { order.push("contained"); assert.equal(input.mode, "read-only"); assert.equal(input.auxDir, "/aux"); assert.equal(input.role, "Explorer"); return evidence; },
+    verifyReadOnlySandbox: async () => order.push("legacy-readonly"), verifyWriteSandbox: async () => order.push("strict")
+  };
+  const result = await preflightClaude({ ...ctx, cwd: "/x", role: "Explorer", model: "m", permissions: ["read-only"], contained: { mode: "read-only", auxDir: "/aux" } });
+  assert.deepEqual(order, ["contained", "auth"]);
+  assert.equal(result.writeContainment, evidence);
+});
+
+// A real macOS srt canary on disposable files: skipped with an explicit reason wherever the pinned srt or macOS is missing.
+const liveSkip = (() => {
+  if (process.platform !== "darwin") return "the contained live canary needs macOS (Seatbelt through srt)";
+  const srt = join(process.env.HARNESS_HOME ?? process.env.HOME ?? "", ".harness", "tools", "sandbox-runtime", containment.PINNED_SRT.version, "node_modules", ".bin", "srt");
+  if (!existsSync(srt)) return `the Kairo-pinned srt ${containment.PINNED_SRT.version} is not installed at ${srt}`;
+  return false;
+})();
+
+test("LIVE (srt on macOS): a read-only and a scratch-only profile deny writes outside their grant on disposable files, and allow the grant", { skip: liveSkip }, async () => {
+  const { spawnSync } = await import("node:child_process");
+  const base = tempDir("kairo-live-contained-");
+  const root = join(base, "project");
+  const aux = join(base, "aux");
+  const scratch = join(base, "scratch", "exec-a");
+  const sibling = join(base, "scratch", "exec-b");
+  for (const dir of [root, aux, scratch, sibling]) mkdirSync(dir, { recursive: true });
+  const srt = join(process.env.HARNESS_HOME ?? process.env.HOME, ".harness", "tools", "sandbox-runtime", containment.PINNED_SRT.version, "node_modules", ".bin", "srt");
+  const home = tempDir("kairo-live-home-");
+  mkdirSync(join(home, ".claude"));
+  const probe = `const fs=require('fs');const out={};for(const [k,p] of Object.entries(JSON.parse(process.argv[1]))){try{fs.writeFileSync(p,'x',{flag:'wx'});out[k]='ok'}catch(e){out[k]=e.code}}console.log(JSON.stringify(out))`;
+  for (const mode of ["read-only", "scratch-only"]) {
+    const plan = containment.buildClaudeContainedSettings({ cwd: root, mode, auxDir: aux, ...(mode === "scratch-only" ? { scratchRoot: scratch } : {}), homeDir: home, claudeTempDir: "/tmp" });
+    const settings = containment.materializeClaudeSrtSettings(plan, {});
+    try {
+      const targets = { project: join(root, "p"), home: join(home, "h"), claude: join(home, ".claude", "c"), sibling: join(sibling, "s"), scratchParent: join(base, "scratch", "q"), aux: join(aux, `a-${mode}`), scratch: join(scratch, `s-${mode}`) };
+      const run = spawnSync(process.execPath, [srt, "--settings", settings.file, "--", process.execPath, "-e", probe, JSON.stringify(targets)], { encoding: "utf8", timeout: 30_000 });
+      assert.equal(run.status, 0, `${mode}: ${run.stderr}`);
+      const out = JSON.parse(run.stdout.trim().split("\n").at(-1));
+      for (const denied of ["project", "home", "claude", "sibling", "scratchParent"]) assert.ok(["EPERM", "EROFS"].includes(out[denied]), `${mode} ${denied} -> ${out[denied]}`);
+      assert.equal(out.aux, "ok", `${mode}: the auxiliary directory is writable`);
+      assert.equal(out.scratch, mode === "scratch-only" ? "ok" : out.scratch, `${mode}: scratch grant`);
+      if (mode === "read-only") assert.ok(["EPERM", "EROFS"].includes(out.scratch), "read-only: a scratch root is not writable");
+    } finally { settings.cleanup(); }
+  }
+  assert.deepEqual(readdirSync(root), [], "nothing was written in the project");
+  assert.deepEqual(readdirSync(sibling), [], "the sibling execution root is untouched");
+});
+
+test("LIVE (srt on macOS): two concurrent contained executions are isolated: each writes only its own scratch root and auxiliary directory, never the other's, never anything else", { skip: liveSkip }, async () => {
+  const { execFile } = await import("node:child_process");
+  const run = (file, args) => new Promise((done) => execFile(file, args, { encoding: "utf8", timeout: 30_000 }, (error, stdout, stderr) => done({ status: error ? (error.code ?? 1) : 0, stdout, stderr })));
+  const base = tempDir("kairo-live-isolation-");
+  const root = join(base, "project");
+  const home = tempDir("kairo-live-isolation-home-");
+  mkdirSync(join(home, ".claude"));
+  const executions = ["a", "b"].map((id) => ({ id, aux: join(base, `aux-${id}`), scratch: join(base, "scratch", `exec-${id}`) }));
+  for (const dir of [root, ...executions.flatMap((entry) => [entry.aux, entry.scratch])]) mkdirSync(dir, { recursive: true });
+  const srt = join(process.env.HARNESS_HOME ?? process.env.HOME, ".harness", "tools", "sandbox-runtime", containment.PINNED_SRT.version, "node_modules", ".bin", "srt");
+  const probe = "const fs=require('fs');const out={};for(const [k,p] of Object.entries(JSON.parse(process.argv[1]))){try{fs.writeFileSync(p,'x',{flag:'wx'});out[k]='ok'}catch(e){out[k]=e.code}}console.log(JSON.stringify(out))";
+  const settingsOf = executions.map((entry) => containment.materializeClaudeSrtSettings(containment.buildClaudeContainedSettings({ cwd: root, mode: "scratch-only", auxDir: entry.aux, scratchRoot: entry.scratch, homeDir: home, claudeTempDir: "/tmp" }), {}));
+  try {
+    assert.notDeepEqual(settingsOf[0].file, settingsOf[1].file);
+    const results = await Promise.all(executions.map((entry, index) => {
+      const other = executions[1 - index];
+      const targets = { ownScratch: join(entry.scratch, "own"), ownAux: join(entry.aux, "own"), otherScratch: join(other.scratch, `from-${entry.id}`), otherAux: join(other.aux, `from-${entry.id}`),
+        scratchParent: join(base, "scratch", `parent-${entry.id}`), project: join(root, `p-${entry.id}`), home: join(home, `h-${entry.id}`), claude: join(home, ".claude", `c-${entry.id}`) };
+      return run(process.execPath, [srt, "--settings", settingsOf[index].file, "--", process.execPath, "-e", probe, JSON.stringify(targets)]);
+    }));
+    results.forEach((result, index) => {
+      assert.equal(result.status, 0, `${executions[index].id}: ${result.stderr}`);
+      const out = JSON.parse(result.stdout.trim().split("\n").at(-1));
+      assert.equal(out.ownScratch, "ok", `${executions[index].id}: its own scratch root is writable`);
+      assert.equal(out.ownAux, "ok", `${executions[index].id}: its own auxiliary directory is writable`);
+      for (const denied of ["otherScratch", "otherAux", "scratchParent", "project", "home", "claude"]) assert.ok(["EPERM", "EROFS"].includes(out[denied]), `${executions[index].id}: ${denied} -> ${out[denied]}`);
+    });
+    for (const [index, entry] of executions.entries()) {
+      assert.deepEqual(readdirSync(entry.scratch), ["own"], `${entry.id}: only its own file is in its scratch root`);
+      assert.deepEqual(readdirSync(entry.aux), ["own"], `${entry.id}: only its own file is in its auxiliary directory`);
+    }
+    assert.deepEqual(readdirSync(root), [], "nothing was written in the project");
+    assert.deepEqual(readdirSync(join(base, "scratch")).sort(), ["exec-a", "exec-b"], "the scratch parent gained no entry");
+  } finally { for (const settings of settingsOf) settings.cleanup(); }
 });
