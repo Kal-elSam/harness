@@ -211,6 +211,27 @@ test('L13 R2 (b): a failed registry read leaves the containment field absent (ne
   assert.equal(unregistered.containment, null);
 });
 
+// ---- L2 U2 F3: the route carries the canonical role-agent name (roleAgentName), so a plugin never derives it ----
+for (const [role, expected] of [['Explorer', 'kairo-explorer'], ['Deliverer', 'kairo-deliverer'], ['Custom Reader', 'kairo-custom-reader'], ['Claude', null], ['Codex', null]]) test(`L2 U2 F3: a ROUTED route for ${role} carries roleAgentName ${JSON.stringify(expected)}`, async t => {
+  const f = await claudeRoleFixture(t, 'Explorer');
+  const route = await f.route({}, { readTeamRouteDecided: customStub(role) });
+  assert.equal(route.decision, 'ROUTED');
+  assert.equal(Object.hasOwn(route, 'roleAgentName'), true);
+  assert.equal(route.roleAgentName, expected);
+  assert.equal(route.model.modelId, 'sonnet', 'the route keeps its own fields');
+  assert.equal(route.containment === undefined, false, 'containment is untouched');
+});
+
+test('L2 U2 F3: the real route of a built-in role carries roleAgentName beside its existing fields; a failed registry read still states it', async t => {
+  const f = await claudeRoleFixture(t, 'Explorer');
+  const route = await f.route();
+  assert.equal(route.roleAgentName, 'kairo-explorer');
+  assert.equal(route.containment, 'read-only');
+  const failed = await f.route({}, { readTeamRouteDecided: customStub('Explorer'), resolveRoot: async () => { throw new Error('registry unreadable'); } });
+  assert.equal(failed.roleAgentName, 'kairo-explorer', 'a pure derivation of the role, independent of the registry read');
+  assert.equal(Object.hasOwn(failed, 'containment'), false, 'previous behavior: containment stays absent');
+});
+
 // ---- L14 R2: the catalog's own failure shape (a roles file that exists but cannot be read, parsed or validated) means the containment of a custom role is UNKNOWN ----
 async function customRolesFile(f, text) {
   const { mkdir: mk, writeFile: wf } = await import('node:fs/promises');

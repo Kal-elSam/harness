@@ -24,9 +24,10 @@ for (const mode of ['fresh', 'pressured']) test(`CLI ${mode} cache equals T3 and
   assert.equal(result.status, 0, result.stderr);
   const actual = JSON.parse(result.stdout);
   const expected = resolveProjectRoute({ role: 'Builder', strategy: f.strategy, ...scoredInputs(f), pool: scoredInputs(f).roles.Builder.pool, ledger: [], capacity: f.inputs.providerCapacity, now: Date.now() });
-  const { effort, effortReason, containment, ...routed } = actual; // effort is layered on the resolver output (S16); containment is the role's containment word (L11, null for Builder)
+  const { effort, effortReason, containment, roleAgentName, ...routed } = actual; // effort is layered on the resolver output (S16); containment is the role's containment word (L11, null for Builder)
   assert.equal(effort, 'medium');
   assert.equal(containment, null);
+  assert.equal(roleAgentName, 'kairo-builder'); // L2 U2 F3: the canonical role-agent name rides on the route
   assert.deepEqual(routed, { ...expected, agentName: 'team-builder-' + expected.provider });
   assert.deepEqual(await tree(f.home), before);
 });
@@ -121,9 +122,10 @@ test('fresh CLI route uses live run-store ledger without recovering dead runs', 
   assert.equal(r.status, 0, r.stderr);
   const expected = resolveProjectRoute({ role: 'Builder', strategy: f.strategy, ...scoredInputs(f), pool: scoredInputs(f).roles.Builder.pool, ledger: runRecordsToLedger(records, { projectRoot: f.cwd, role: 'Builder' }), capacity: f.inputs.providerCapacity, now: Date.now() });
   assert.equal(expected.provider, 'claude');
-  const { effort, effortReason, containment, ...routed } = JSON.parse(r.stdout); // effort is layered on the resolver output (S16); containment is the role's containment word (L11, null for Builder)
+  const { effort, effortReason, containment, roleAgentName, ...routed } = JSON.parse(r.stdout); // effort is layered on the resolver output (S16); containment is the role's containment word (L11, null for Builder)
   assert.ok(effort && effortReason);
   assert.equal(containment, null);
+  assert.equal(roleAgentName, 'kairo-builder'); // L2 U2 F3: the canonical role-agent name rides on the route
   assert.deepEqual(routed, { ...expected, agentName: 'team-builder-claude' });
   assert.deepEqual(await tree(f.home), before);
 });

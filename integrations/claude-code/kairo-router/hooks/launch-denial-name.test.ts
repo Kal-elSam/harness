@@ -1,18 +1,10 @@
 import { expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { roleAgentName } from './register'
 
-// L2 U2 correction F3: the launch-denial check evaluates the route's targetAgent, else the role's canonical agent name. A role whose name
-// would collide with a transport (a custom role "Claude" would derive kairo-claude) has no role agent and is never evaluated as that
-// transport. The plugin may import only its own files, so register.ts mirrors roleAgentName (src/global/intelligence/role-catalog.js);
-// the fixtures below are the one reference set test/l2-u2-name-derivation.test.js compares with the core function.
-const nameFixtures = /* role-agent-name-fixtures:start */
-[["Explorer", "kairo-explorer"], ["Backend Builder", "kairo-backend-builder"], [" ODD Verify ", "kairo-odd-verify"], ["Deliverer", "kairo-deliverer"],
- ["", null], ["---", null], ["Claude", null], ["Codex", null], ["OpenCode Go", null], ["opencode_zen", null], ["Cursor", null], ["Gemini", null], ["OpenCode", null]]
-/* role-agent-name-fixtures:end */
-test('the mirrored role-agent name derivation gives the reference names, null for a transport', () => {
-  for (const [role, expected] of nameFixtures) expect(roleAgentName(role)).toBe(expected)
-})
+// L2 U2 correction F3: the launch-denial check evaluates the route's targetAgent, else the canonical role-agent name the core's route carries
+// (`roleAgentName`, the core's ONE derivation, src/global/intelligence/role-catalog.js). The plugin never derives it. A route without a usable
+// name (null: a role named like a transport; absent: a route from an older CLI) has no native role agent: the row is unlaunchable and nothing is
+// evaluated as that agent or as a transport.
 const planFor = (role: string, provider: string) => ({
   fingerprint: `denial-${role}`,
   orchestrator: { role: 'orchestrator', model: 'Opus 5.5', permission: 'default' },
@@ -20,6 +12,7 @@ const planFor = (role: string, provider: string) => ({
 })
 function world(on: On, role: string, provider: string, route: Record<string, unknown>) {
   const argvs: string[][] = []
+  const prompts: Array<Record<string, unknown>> = []
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
   on('fs.read', (_, e) => {
     if (String(e.path).endsWith('/.claude-plugin/plugin.json')) return { value: JSON.stringify({ name: 'kairo-router', version: '0.2.1' }) }
@@ -38,28 +31,53 @@ function world(on: On, role: string, provider: string, route: Record<string, unk
   })
   on('ui.status', () => ({ value: undefined }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
-  return { checked: () => argvs.filter(argv => argv[2] === 'check-agent').map(argv => argv[argv.indexOf('--agent') + 1]) }
+  on('prompt.submit', (_, e) => { prompts.push({ ...e }); return { text: e.text } })
+  return { context: () => prompts.flatMap(p => (p.context as string[] | undefined) ?? []).join('\n'),
+    checked: () => argvs.filter(argv => argv[2] === 'check-agent').map(argv => argv[argv.indexOf('--agent') + 1]) }
 }
 
-test('F3: a role named like a transport is never evaluated as that transport', async ($, on) => {
-  const w = world(on, 'Claude', 'claude', {})
+const planContext = async ($: any) => {
   await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
   await $.prompt.submit({ text: 'continue' })
-  expect(w.checked()).not.toContain('kairo-claude')
-  expect(w.checked()).toEqual([])
+}
+
+test('F3 (b): the role-agent name of the route is the one evaluated, whatever a local derivation would give', async ($, on) => {
+  const w = world(on, 'Builder', 'claude', { roleAgentName: 'kairo-route-says-so' })
+  await planContext($)
+  expect(w.checked()).toEqual(['kairo-route-says-so'])
 })
 
-test('F3 previous behavior: the agent the core route names is the one evaluated', async ($, on) => {
-  const w = world(on, 'Builder', 'claude', { targetAgent: 'team-builder' })
-  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
-  await $.prompt.submit({ text: 'continue' })
+test('F3 (c): a Claude route with no roleAgentName (an older CLI) is unlaunchable and nothing is evaluated', async ($, on) => {
+  const w = world(on, 'Deliverer', 'claude', {})
+  await planContext($)
+  expect(w.checked()).toEqual([])
+  expect(w.context()).toContain('unlaunchable: Deliverer: no native agent is registered')
+  expect(w.context()).not.toContain('| routed')
+})
+
+test('F3 (c): a null roleAgentName (a role named like a transport) is never evaluated as that transport and is unlaunchable', async ($, on) => {
+  const w = world(on, 'Claude', 'claude', { roleAgentName: null })
+  await planContext($)
+  expect(w.checked()).not.toContain('kairo-claude')
+  expect(w.checked()).toEqual([])
+  expect(w.context()).toContain('unlaunchable: Claude: no native agent is registered')
+})
+
+for (const value of ['', '   ', 7, {}]) test(`F3 (c): a roleAgentName of ${JSON.stringify(value)} counts as absent`, async ($, on) => {
+  const w = world(on, 'Builder', 'claude', { roleAgentName: value })
+  await planContext($)
+  expect(w.checked()).toEqual([])
+  expect(w.context()).toContain('unlaunchable: Builder: no native agent is registered')
+})
+
+test('F3 previous behavior: the agent the core route names is the one evaluated, ahead of roleAgentName', async ($, on) => {
+  const w = world(on, 'Builder', 'claude', { targetAgent: 'team-builder', roleAgentName: 'kairo-builder' })
+  await planContext($)
   expect(w.checked()).toEqual(['team-builder'])
 })
 
 test('F3 previous behavior: a non-Claude provider still evaluates its kairo-<provider> wrapper', async ($, on) => {
   const w = world(on, 'Builder', 'codex', {})
-  await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
-  await $.prompt.submit({ text: 'continue' })
+  await planContext($)
   expect(w.checked()).toEqual(['kairo-codex'])
 })

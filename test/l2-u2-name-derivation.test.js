@@ -160,16 +160,7 @@ test('F1: a canonical name registered to another role launches that role, never 
   assert.equal(resolveRoleLaunch({ role: 'Explorer', catalog, known: new Set(['kairo-explorer', 'team-explorer']) }), 'team-explorer', 'another accepted name of the requested role still launches');
 });
 
-// F3: the plugin mirrors roleAgentName because it may import only its own files; the mirror is pinned here, not re-derived.
-test('F3: the router plugin mirror of roleAgentName and the transport list equal the core derivation', async () => {
-  const source = await readFile(new URL('../integrations/claude-code/kairo-router/hooks/register.ts', import.meta.url), 'utf8');
-  const mirrored = JSON.parse(source.match(/\/\* transport-providers:start \*\/([\s\S]*?)\/\* transport-providers:end \*\//)[1]);
-  assert.deepEqual([...mirrored].sort(), [...TRANSPORT_PROVIDERS].sort(), 'the plugin lists the same transports as the registry');
-  const tests = await readFile(new URL('../integrations/claude-code/kairo-router/hooks/launch-denial-name.test.ts', import.meta.url), 'utf8');
-  const fixtures = JSON.parse(tests.match(/\/\* role-agent-name-fixtures:start \*\/([\s\S]*?)\/\* role-agent-name-fixtures:end \*\//)[1]);
-  assert.ok(fixtures.length >= 10);
-  for (const [role, expected] of fixtures) assert.equal(roleAgentName(role), expected, JSON.stringify(role));
-});
+// F3: the router plugin never derives the name: the route carries it (`roleAgentName`, tested in test/routing-input-cache.test.js and the plugin's launch-denial-name.test.ts).
 
 // F2: a registered canonical name with no installed file is not launchable; the row keeps its reason.
 const presetRow = (role, roleCatalog, userAgents) => {

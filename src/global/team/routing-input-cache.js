@@ -20,7 +20,7 @@ import { listRunRecords, runRecordsToLedger } from '../runtime/run-store.js';
 import { resolveProjectRoot } from '../architect/architect-store.js';
 import { resolveTeamProviders } from '../profile.js';
 import { createCapabilityRegistry } from '../intelligence/model-capability-registry.js';
-import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor } from '../intelligence/role-catalog.js';
+import { loadProjectRoleCatalog, agentNameToRole, isGentleOwnedActor, roleAgentName } from '../intelligence/role-catalog.js';
 import { resolveProjectRoute, PROJECT_ROUTE_DECISION, officialTeamRoute } from './project-router.js';
 import { readTeamSelection, TEAM_SELECTION } from './team-selection.js';
 import { readOfficialTeamState, resolveOfficialRouteProviders } from './official-team-approval.js';
@@ -280,6 +280,9 @@ function hostFields(host, route) {
 export async function readTeamRoute(args, deps = {}) {
   const route = await (deps.readTeamRouteDecided ?? readTeamRouteDecided)(args, deps);
   if (args.launchProtocol !== undefined || route?.decision !== 'ROUTED') return route;
+  // L2 U2 F3: the canonical agent name of the routed role (roleAgentName: the ONE derivation), an additive optional field, so a consumer never derives it
+  // itself. null: the role has no role agent (its name would collide with a transport wrapper). A pure derivation of the role: it does not depend on the registry read below.
+  const roleAgent = roleAgentName(route.role ?? args.role);
   try {
     const projectRoot = deps.snapshot?.projectRoot ?? await (deps.resolveRoot ?? resolveProjectRoot)(args.cwd);
     const catalog = loadProjectRoleCatalog({ projectRoot });
@@ -290,11 +293,11 @@ export async function readTeamRoute(args, deps = {}) {
     if (containmentUnknown(role, catalog)) throw new Error(`the containment of role ${role} is unknown: ${catalog.warnings[0]}`);
     const containment = roleContainment(role, catalog.registry);
     // null: the core read the role registry and the role needs no containment. An answer without the field is unverified (an older core, a failed read), and the hook fails closed on it.
-    return { ...route, containment: containment ?? null };
+    return { ...route, containment: containment ?? null, roleAgentName: roleAgent };
   } catch {
     // L13 (R2): the registry could not be read, so the role's containment is unknown: the field is absent (never a value the upstream reader may have left), and the hook fails closed on it.
     const { containment: _unverified, ...unstated } = route;
-    return unstated;
+    return { ...unstated, roleAgentName: roleAgent };
   }
 }
 

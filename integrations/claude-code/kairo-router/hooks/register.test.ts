@@ -1522,7 +1522,7 @@ for (const target of [
   const reason = "Deliverer: no native agent is registered for 'kairo-deliverer'. Run kairo team roles sync."
   const w = hookWorld(on, {
     routes: () => ok({ fingerprint: 'delivery', rows: [{ role: 'Deliverer', provider: target.provider, modelId: 'model', displayName: 'Model', decision: 'ROUTED' }] }),
-    route: () => ok({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent, targetModel: 'model' }),
+    route: () => ok({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent, roleAgentName: 'kairo-deliverer', targetModel: 'model' }),
     'check-agent': () => ok(target.allowed ? { allowed: true } : { allowed: false, reason }),
     verdict: () => ok([]), pacing: () => ok(null),
   })

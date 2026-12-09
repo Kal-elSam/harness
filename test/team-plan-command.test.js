@@ -120,10 +120,11 @@ test('team route output is unchanged by the shared-read refactor', async t => {
   const expected = resolveProjectRoute({ role: 'Builder', strategy: f.strategy, ...f.inputs, models: scoredModels(f.inputs.models), pool: scoredModels(f.inputs.roles.Builder.pool), ledger: [], capacity: f.inputs.providerCapacity, now: Date.now() });
   // S16: team route output now carries effort and effortReason; every other field must stay byte-identical to the resolver.
   // L11: it also carries the role's containment word, additive (null for Builder, a scoped-write role).
-  const { effort, effortReason, containment, ...output } = JSON.parse(lines[0]);
+  const { effort, effortReason, containment, roleAgentName, ...output } = JSON.parse(lines[0]);
   assert.equal(typeof effort, 'string');
   assert.equal(typeof effortReason, 'string');
   assert.equal(containment, null);
+  assert.equal(roleAgentName, 'kairo-builder'); // L2 U2 F3: the canonical role-agent name rides on the route
   assert.deepEqual(output, { ...expected, agentName: 'team-builder-' + expected.provider });
 });
 
