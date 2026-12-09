@@ -206,14 +206,19 @@ test('admissionEffective false (disabled, or enabled without an activation recor
   assertX7(drive(w, { events: [known], faults: DOWN }), known, 'admission_not_effective');
 });
 
-test('explicit valid disablement keeps legacy (S107 C1) over a snapshot that still says effective', async () => {
+test('explicit valid disablement keeps legacy (S107 C1) for a gentle-ai actor over a snapshot that still says effective; a native Claude subagent is denied by X7 (L7 F2)', async () => {
   const w = await matrixWorld('snaphook-legacy');
   seed(w);
   await w.setContract(DISABLED_CONTRACT); // not refreshed: the stale snapshot still says effective
-  const out = drive(w, { events: [known], faults: [{ sub: 'route', mode: 'down' }] });
-  assertLaunchedUnchanged(out, 0, known);
+  const out = drive(w, { events: [gentle], faults: [{ sub: 'route', mode: 'down' }] });
+  assertLaunchedUnchanged(out, 0, gentle);
   assert.ok(ran(out, 'admission').length >= 1, 'stage 1 read the contract state from the core');
   assert.equal(incompleteWhy(out), undefined, 'the snapshot was not consulted: the core answered the status query');
+  // A native Claude subagent (even a known Reviewer) has no legacy route on a failed channel: the closed X7 decides it, never the snapshot and never a launch.
+  const native = drive(w, { events: [known], faults: [{ sub: 'route', mode: 'down' }] });
+  assertDenied(native, 0, 'CONTAINMENT_UNVERIFIED', 'X7');
+  assert.equal(native.launches.length, 0);
+  assert.equal(incompleteWhy(native), undefined, 'the snapshot was not consulted: the core answered the status query');
 });
 
 test('the snapshot is not consulted while the core answers: a reachable core decides, nothing is denied by the snapshot', async () => {

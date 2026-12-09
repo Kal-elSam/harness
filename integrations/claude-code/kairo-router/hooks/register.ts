@@ -1,10 +1,10 @@
 import type { Register, EngineInterface } from 'claude-code'
 import { PANE, registerPane, setPane } from './pane'
 import { COVERAGE_INCOMPLETE, judgeSnapshot, snapshotPath } from './reviewer-snapshot'
-import { LAUNCH_DIRECTIVE_V1, bridgeMetadata, isNativeClaudeSubagent, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, statusAnswered, transportDenial } from './launch-protocol'
+import { LAUNCH_DIRECTIVE_V1, CONTAINED_ROUTE_UNAVAILABLE, bridgeMetadata, isNativeClaudeSubagent, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, statusAnswered, transportDenial } from './launch-protocol'
 import type { Classified, Directive, Reply, SessionState, Target } from './launch-protocol'
 
-type Route = { containment?: string, effort?: string, forwardRole?: string, excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
+type Route = { containment?: string | null, effort?: string, forwardRole?: string, excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
 
 type ProviderPacing = { tier: string | null, expectedDeadTimeMs: number | null, windows: Array<{ name?: string, remainingPercent?: number, resetsAt?: string | null, tier?: string, expectedDeadTimeMs?: number }> }
 type Pacing = { stale?: boolean, generatedAt?: string, quotaObservedAt?: string | null, providers: Record<string, ProviderPacing>, preferredProvider?: string | null, nextWriter: string | null, writerCounts?: { claude: number, codex: number } }
@@ -1275,7 +1275,15 @@ export const register: Register = (on, options = {}) => {
       const known = restrictionKnown(protocol, agentProvider(e.subagent_type), now)
       const row = stage2(state, reviewer, known)
       if (row.action === 'deny') return { kind: 'deny', code: row.code as string, text: transportDenial(row), row: row.row }
-      if (row.row === 'X1' || olderCore) return { kind: 'legacy' }
+      // L7 (F2): the legacy route is for a wrapper and a gentle-ai actor here. A native Claude subagent reaches this point only without a valid directive and without a
+      // valid contract_inactive envelope (an older core, a disabled contract next to a failed route, an incompatible negotiation): the same fail-closed row as X7 decides it,
+      // so no legacy fallback launches it unverified.
+      const native = isNativeClaudeSubagent(e.subagent_type, gentleName)
+      if ((row.row === 'X1' || olderCore) && !native) return { kind: 'legacy' }
+      if (native && (row.row === 'X1' || olderCore)) {
+        const closed = stage2(state, reviewer, known, true)
+        return { kind: 'deny', code: closed.code as string, text: `${transportDenial(closed)} [${classified.state}: ${classified.detail}]`, row: closed.row }
+      }
       // Known-reviewer snapshot (S114): consulted only when nothing else decided, a task marker is present and the core could not even
       // answer the status query. It can only deny a known Reviewer; any doubt is X7, recorded as incomplete coverage and never as a denial.
       let coverage: string | undefined
@@ -1290,7 +1298,7 @@ export const register: Register = (on, options = {}) => {
       // L1: X7 fails closed for a native Claude subagent. The snapshot above can only add a denial (XS); nothing here, and no snapshot, authorizes
       // the launch: offline the hook cannot prove the subagent keeps the restrictions of its role. Wrappers and gentle-ai actors keep X7.
       if (row.row === 'X7') {
-        const closed = stage2(state, reviewer, known, isNativeClaudeSubagent(e.subagent_type, gentleName))
+        const closed = stage2(state, reviewer, known, native)
         if (closed.action === 'deny') return { kind: 'deny', code: closed.code as string, text: `${transportDenial(closed)} [${classified.state}: ${classified.detail}]`, row: closed.row, ...(coverage ? { coverage } : {}) }
       }
       // The coverage reason travels as a structured field (T3.4), not as a prefix of the free-text detail.
@@ -1316,7 +1324,9 @@ export const register: Register = (on, options = {}) => {
     // T3.1: the facts of the directive and what became of it, as explicit fields. They are declarations, never proof of enforcement.
     const directiveBlock = (): Record<string, unknown> => proto?.kind === 'directive' ? { directive: { id: proto.directive.id, protocolVersion: proto.directive.stamps.protocolVersion, row: proto.directive.row,
       action: proto.directive.action, reasonCode: proto.directive.reasonCode, traceClass: proto.directive.traceClass, credit: proto.directive.credit, attemptId: proto.directive.stamps.attemptId,
-      identityState: proto.directive.identity.state, activation: proto.directive.activation,
+      identityState: proto.directive.identity.state,
+      // L7 (F3): the admission fact travels explicitly, from the core's own directive; the trace never infers it from identityState.
+      admissionBound: proto.directive.identity.admissionBound === true, activation: proto.directive.activation,
       ...(proto.directive.qualification.reason ? { qualificationReason: proto.directive.qualification.reason } : {}),
       ...(proto.directive.row === 'P12u' && proto.directive.target?.containment ? { containment: proto.directive.target.containment } : {}) } } : {}
     type Application = { result: 'applied' | 'denied_by_host' | 'refused_invalid' | 'transport', row?: string, reason?: string }
@@ -1324,7 +1334,11 @@ export const register: Register = (on, options = {}) => {
     const denyTrace = (code: string, text: string, applied?: Application, coverage?: string) => trace(() => ({ source: 'hook', agent: e.subagent_type, taskId, admissionContract: 1, routingDecision: { kind: 'denied', code, reason: text },
       effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing, ...directiveBlock(), ...(applied ? { application: applied } : {}), ...(coverage ? { coverage: { code: COVERAGE_INCOMPLETE, reason: coverage } } : {}) }))
     if (proto?.kind === 'deny') { denyTrace(proto.code, proto.text, { result: 'transport', row: proto.row }, proto.coverage); return { deny: proto.text } }
-    if (proto?.kind === 'directive' && proto.directive.action === 'deny') {
+    // L7: a P17 that converts what would have been a keep for a contained role is applied where that keep would have launched (below, after name enforcement and billing), so a
+    // more specific denial that already applied to this launch keeps its own code and text. Every other directive denial is applied here, first, as before.
+    // Only for a launch that reaches the apply block below: a gentle-ai actor passes through earlier, so its denial is always applied here.
+    const convertedKeep = proto?.kind === 'directive' && proto.directive.row === 'P17' && proto.directive.qualification.reason === CONTAINED_ROUTE_UNAVAILABLE && !gentleName
+    if (proto?.kind === 'directive' && proto.directive.action === 'deny' && !convertedKeep) {
       const applied = applyDirective(proto.directive, e, () => undefined)
       if (applied.action === 'deny') { denyTrace(applied.code, applied.text, { result: 'denied_by_host', row: proto.directive.row }); return { deny: applied.text } }
     }
@@ -1571,6 +1585,7 @@ export const register: Register = (on, options = {}) => {
       }
       if (!selected) selected = await readRoute()
       if (!canLaunch(selected)) throw new Error('route has no launchable provider model')
+      if (selected.provider === 'claude' && selected.containment === undefined && isNativeClaudeSubagent(e.subagent_type, gentleName)) throw new Error('the route does not state the containment of its role')
       if (gentleActors.has(selected.targetAgent ?? '')) throw new Error('gentle-ai actor is not a work route')
       // A route that lists its own provider as excluded or confirmed exhausted is inconsistent: never launch it (S100).
       intended = selected.provider
@@ -1588,6 +1603,15 @@ export const register: Register = (on, options = {}) => {
         trace(() => ({ source: 'hook', role: reply.body?.role, agent: e.subagent_type, taskId, admissionContract: 1, routingDecision: { kind: 'denied', code: refusal.code, reason: refusal.text },
           effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing }))
         return { deny: refusal.text }
+      }
+      // L13 (R1, owner decision L10 "Enforce now"): the legacy route is the only evidence left for a launch with no directive. For a native Claude subagent every outcome that is not a valid ROUTED
+      // answer establishing an applicable launch (an error or WAIT decision, a nonzero exit, a timeout, a malformed target, a route that states no containment) fails closed exactly like X7: it is
+      // never launched unchanged. Wrappers and gentle-ai actors are never affected.
+      if (isNativeClaudeSubagent(e.subagent_type, gentleName)) {
+        const closed = stage2('S1', false, false, true)
+        const text = `${transportDenial(closed)} [legacy_route_failed: ${oneLineReason(routeError)}]`
+        denyTrace(closed.code as string, text, { result: 'transport', row: closed.row })
+        return { deny: text }
       }
       const noticeKey = e.subagent_type ?? ''
       if (!unroutedNoticed.has(noticeKey)) {
@@ -1790,7 +1814,8 @@ export const register: Register = (on, options = {}) => {
     const stopped = exhausted ?? { provider: route.provider, reason: providerFailure! }
     const verb = exhausted ? 'stopped on quota' : 'failed with a provider error'
     // A replacement never reaches a provider that either route excludes for this task (S100).
-    const forbidden = (candidate: Route) => [...(route!.excludedProviders ?? []), ...(candidate.excludedProviders ?? []), ...(route!.exhaustedProviders ?? []), ...(candidate.exhaustedProviders ?? [])].includes(candidate.provider)
+    // L13 (R2): a Claude replacement that does not state the containment of its role is unverified, so it is never a replacement either.
+    const forbidden = (candidate: Route) => (candidate.provider === 'claude' && candidate.containment === undefined) || [...(route!.excludedProviders ?? []), ...(candidate.excludedProviders ?? []), ...(route!.exhaustedProviders ?? []), ...(candidate.exhaustedProviders ?? [])].includes(candidate.provider)
     // Different provider first, then a different model on the same provider.
     const nextCandidate = async (): Promise<Route> => {
       const deficits = route!.distribution?.deficits ?? {}

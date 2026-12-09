@@ -12,6 +12,16 @@ const inactiveEnvelope = (argv: string[]) => {
   const facts = JSON.parse(argv[argv.indexOf('--launch-facts') + 1] ?? '{}')
   return { value: { exitCode: 0, stdout: JSON.stringify({ schema: 'kairo.launch-envelope/v1', state: 'contract_inactive', protocolVersion: 'kairo.launch-directive/v1', detail: 'disabled', sessionId: facts.sessionId ?? null, attemptId: facts.attemptId ?? null }), stderr: '', timedOut: false } }
 }
+// L11 (N1): the current core states the containment of the role on a legacy ROUTED answer (a word, or null when none is needed). These worlds script the older answers, so a ROUTED
+// answer that states nothing gets `containment: null` here; the tests that exercise the unstated answer (baseTest) see it exactly as scripted.
+const statesContainment = (argv: string[], result: any) => {
+  if (argv[2] !== 'route' || typeof result?.value?.stdout !== 'string') return result
+  try {
+    const route = JSON.parse(result.value.stdout)
+    if (route?.decision === 'ROUTED' && route.containment === undefined) return { ...result, value: { ...result.value, stdout: JSON.stringify({ ...route, containment: null }) } }
+  } catch { /* not a route answer */ }
+  return result
+}
 const isNegotiated = (argv: string[]) => argv[2] === 'route' && argv.includes('--launch-protocol')
 // Every world below models a core whose contract is inactive unless a test says otherwise: the hook's negotiated read (S122: the hook always
 // negotiates first) is answered with a valid, attempt-bound contract_inactive envelope before the world's own process handler sees it, so the
@@ -21,7 +31,7 @@ const test = ((name: string, ...args: any[]) => {
   return (baseTest as any)(name, ...args, ($: any, on: any) => body($, ((event: string, ...rest: any[]) => {
     if (event !== 'process.run') return on(event, ...rest)
     const handler = rest[rest.length - 1]
-    return on(event, ...rest.slice(0, -1), (ctx: any, e: any) => isNegotiated(e.argv as string[]) ? inactiveEnvelope(e.argv as string[]) : handler(ctx, e))
+    return on(event, ...rest.slice(0, -1), async (ctx: any, e: any) => isNegotiated(e.argv as string[]) ? inactiveEnvelope(e.argv as string[]) : statesContainment(e.argv as string[], await handler(ctx, e)))
   }) as any))
 }) as typeof baseTest
 
@@ -53,7 +63,12 @@ function world(on: On, response: unknown = { decision: 'ROUTED', provider: 'code
   on('tool.call', async (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); await duringLaunch?.(); return { result: {} } })
   return { calls, processes, toasts }
 }
+// L11 (N1): a launch with no directive that reaches the legacy route needs an ANSWER from the core (any structured reply); a route read that fails fails closed for a native Claude subagent.
+// Worlds that are about something else than routing answer the route read this way so a native launch stays unchanged in them.
+const answeredRoute = (e: { argv: unknown }) => (e.argv as string[])[2] === 'route' ? { value: { exitCode: 0, stdout: JSON.stringify({ decision: 'ROUTED', provider: 'claude', targetModel: 'sonnet', containment: null }), stderr: '', timedOut: false } } : undefined
 const agent = (prompt = 'build it') => ({ tool: 'Agent', subagent_type: 'team-builder', description: 'build', prompt }) as const
+// L13 (R1): a wrapper launch (kairo-claude) is not a native Claude subagent, so a failed or unusable legacy route keeps its unchanged launch; the same route for a native subagent is denied.
+const wrapped = (prompt = 'build it', subagent_type = 'kairo-claude') => ({ tool: 'Agent', subagent_type, description: 'build', prompt }) as const
 
 // Serves a hand-built agent definition from the user's agents directory.
 function defineAgent(on: On, name: string, model: string) {
@@ -80,30 +95,43 @@ test('sets routed Claude model even when the agent name stays the same', async (
   expect(w.calls).toEqual([{ ...agent(), model: 'sonnet' }])
 })
 
+// L13 (R1): a wrapper launch keeps the unchanged launch and the one-notice-per-session behavior when the legacy route gives no usable route; a native Claude subagent is denied (tests below).
 for (const [reason, response, failure] of [
   ['stale', { decision: 'STALE', why: 'refresh required' }, undefined],
+  ['not routed', { decision: 'NOT_ROUTED', why: 'no team role for this agent' }, undefined],
   ['unknown agent', { decision: 'ERROR', code: 'unknown_agent', message: 'Unknown agent' }, 'exit'],
-  ['timeout', {}, 'timeout'],
-  ['error', {}, 'throw'],
-  ['nonzero', {}, 'exit'],
-  ['malformed', null, undefined],
 ] as const) test(`fails open on ${reason} and warns once per session`, async ($, on) => {
   const w = world(on, response, failure)
-  for (let i = 0; i < 2; i++) expect((await $.tool.call(agent())).deny).toBeUndefined()
-  expect(w.calls).toEqual([agent(), agent()])
+  for (let i = 0; i < 2; i++) expect((await $.tool.call(wrapped())).deny).toBeUndefined()
+  expect(w.calls).toEqual([wrapped(), wrapped()])
   expect(w.toasts).toHaveLength(1)
   expect(w.toasts[0]).toContain('kairo-router:')
 })
 
+// L11 (N1): no answer at all (an unreachable core, a timeout, a transport error, a reply that is not an object) fails closed for a native Claude subagent: the X7 containment
+// denial, nothing launched, never "launching unchanged".
+for (const [reason, response, failure] of [
+  ['timeout', {}, 'timeout'],
+  ['error', {}, 'throw'],
+  ['nonzero', {}, 'exit'],
+  ['malformed', null, undefined],
+] as const) test(`a native Claude subagent fails closed on ${reason}, never launching unchanged`, async ($, on) => {
+  const w = world(on, response, failure)
+  for (let i = 0; i < 2; i++) expect((await $.tool.call(agent())).deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.calls).toEqual([])
+  for (const text of w.toasts) expect(text).not.toMatch(/launching unchanged/)
+})
+
 test('the no-route notice reaches the session once per distinct agent name, not once per session', async ($, on) => {
-  const w = world(on, { decision: 'ERROR', code: 'unknown_role', message: 'Unknown role "Builder" in the approved team.' }, 'exit')
-  const other = { ...agent(), subagent_type: 'kairo-builder' }
-  for (const input of [agent(), agent(), other, other, agent()]) expect((await $.tool.call(input)).deny).toBeUndefined()
-  expect(w.calls).toEqual([agent(), agent(), other, other, agent()])
+  // Wrapper launches (a native Claude subagent would be denied instead, L13 R1).
+  const w = world(on, { decision: 'ERROR', code: 'unknown_role', message: 'Unknown role "Builder" in the approved team.' })
+  const other = wrapped('build it', 'kairo-codex')
+  for (const input of [wrapped(), wrapped(), other, other, wrapped()]) expect((await $.tool.call(input)).deny).toBeUndefined()
+  expect(w.calls).toEqual([wrapped(), wrapped(), other, other, wrapped()])
   expect(w.toasts).toHaveLength(2)
   expect(w.toasts.every(text => text.includes('launching unchanged'))).toBe(true)
   await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
-  await $.tool.call(agent())
+  await $.tool.call(wrapped())
   expect(w.toasts).toHaveLength(3)
 })
 
@@ -216,9 +244,12 @@ for (const route of [
   { provider: 'codex', targetAgent: 'team-builder-codex', targetModel: '' },
 ]) test(`fails open without modifying the input on invalid route ${JSON.stringify(route)}`, async ($, on) => {
   const w = world(on, { decision: 'ROUTED', ...route })
-  expect((await $.tool.call(agent())).deny).toBeUndefined()
-  expect(w.calls).toEqual([agent()])
+  expect((await $.tool.call(wrapped())).deny).toBeUndefined()
+  expect(w.calls).toEqual([wrapped()])
   expect(w.processes).toHaveLength(1)
+  // L13 (R1): the same unusable route for a native Claude subagent is a denial.
+  expect((await $.tool.call(agent())).deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.calls).toEqual([wrapped()])
 })
 
 const codexRoute = { decision: 'ROUTED', provider: 'codex', targetAgent: 'team-builder-codex', targetModel: 'gpt-a' }
@@ -1806,6 +1837,7 @@ function checkpointWorld(on: On, toolResult: Record<string, unknown> = { result:
   on('process.run', (_, e) => {
     if (deny && (e.argv as string[])[2] === 'check-agent') return { value: { exitCode: 0, stdout: '{"allowed":false,"reason":"Blocked"}', stderr: '', timedOut: false } }
     { const checked = allowAgentCheck(e); if (checked) return checked }
+    { const answered = answeredRoute(e); if (answered) return answered }
     runs.push([...(e.argv as string[])])
     return { value: { exitCode: 1, stdout: '', stderr: '', timedOut: false } }
   })
@@ -1877,6 +1909,7 @@ function suggestWorld(on: On, opts: { trigger?: unknown, usage?: unknown, decisi
   mock.clock(on, { now: 1_700_000_000_000 })
   on('process.run', (_, e) => {
     { const checked = allowAgentCheck(e); if (checked) return checked }
+    { const answered = answeredRoute(e); if (answered) return answered }
     if ((e.argv as string[])[1] === 'checkpoint') {
       decides.push({ argv: [...(e.argv as string[])], stdin: (e as { init?: { stdin?: string } }).init?.stdin })
       if (opts.decideFails) throw new Error('decide unavailable')
@@ -2246,7 +2279,8 @@ for (const [scenario, expectedKind] of [['exit', 'absent'], ['blocked', 'invalid
   })
   on('ui.toast', () => ({ value: undefined }))
   on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: {} } })
-  const input = agent(scenario === 'marker' ? '[no-redirect]' : 'build it')
+  // A wrapper launch: a native Claude subagent whose route is unusable is denied instead (L13 R1).
+  const input = wrapped(scenario === 'marker' ? '[no-redirect]' : 'build it')
   const result = await $.tool.call(input)
   expect(traces[0].routingDecision.kind).toBe(expectedKind)
   expect(traces[0].effectiveLaunch).not.toHaveProperty('confirmed')
@@ -2483,7 +2517,7 @@ for (const marker of ['', '\nKairo-Task-Id: task-1', '\nKairo-Task-Id: bad/id', 
 })
 
 
-for (const name of ['team-builder', 'team-verifier']) for (const background of [false, true]) test(`R2a undefined route traces ${name}, background=${background}, without accounting`, async ($, on) => {
+for (const name of ['kairo-claude', 'kairo-codex']) for (const background of [false, true]) test(`R2a undefined route traces ${name}, background=${background}, without accounting`, async ($, on) => {
   const traces: any[] = [], commands: string[] = [], launched: any[] = []
   on('process.run', (_, e) => {
     const argv = e.argv as string[]; commands.push(argv[2])
@@ -2722,33 +2756,39 @@ test('C2 a non-routed decision denies only when the unchanged launch would reach
   const codexLaunch = await $.tool.call({ ...agent(), subagent_type: 'team-builder-codex' })
   expect(codexLaunch.deny).toContain('EXHAUSTED_PROVIDER')
   expect(w.calls).toHaveLength(0)
+  // L13 (R1): a native Claude subagent has no usable route here, so it fails closed (X7) instead of launching unchanged; a wrapper keeps the unchanged launch.
   const claudeLaunch = await $.tool.call(agent())
-  expect(claudeLaunch.deny).toBeUndefined()
+  expect(claudeLaunch.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.calls).toHaveLength(0)
+  const wrapper = await $.tool.call(wrapped())
+  expect(wrapper.deny).toBeUndefined()
   expect(w.calls).toHaveLength(1)
   expect(w.traces.at(-1)).toMatchObject({ enforcement: 'not_prevented' })
 })
 
-test('C2 a stale or absent answer never confirms exhaustion: the legacy launch runs and is traced as not prevented', async ($, on) => {
+test('C2 a stale or absent answer never confirms exhaustion: a wrapper legacy launch runs and is traced as not prevented, a native Claude subagent is denied (L13 R1)', async ($, on) => {
   // No admissionContract key: the core answered with an inactive contract, so nothing here is evidence.
-  const w = admissionWorld(on, { routes: [{ decision: 'STALE', provider: null, model: null, exhaustedProviders: ['claude'], why: 'stale' }] })
+  const w = admissionWorld(on, { routes: [{ decision: 'STALE', provider: null, model: null, exhaustedProviders: ['claude'], why: 'stale' }, { decision: 'STALE', provider: null, model: null, exhaustedProviders: ['claude'], why: 'stale' }] })
   await start($)
-  const result = await $.tool.call(agent())
+  expect((await $.tool.call(agent())).deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.calls).toEqual([])
+  const result = await $.tool.call(wrapped())
   expect(result.deny).toBeUndefined()
-  expect(w.calls).toEqual([agent()])
-  expect(w.traces[0]).toMatchObject({ enforcement: 'not_prevented' })
+  expect(w.calls).toEqual([wrapped()])
+  expect(w.traces.at(-1)).toMatchObject({ enforcement: 'not_prevented' })
   expect(recordedAccounting(w)).toEqual([])
   for (const text of w.toasts) expect(text).not.toMatch(/denied|blocked/i)
 })
 
-for (const failure of ['timeout', 'exit', 'invalid'] as const) test(`C2 a ${failure} route read with no fresh state launches once, unchanged, earns no credit and denies nothing`, async ($, on) => {
+for (const failure of ['timeout', 'exit', 'invalid'] as const) test(`C2 a ${failure} route read with no fresh state fails closed for a native Claude subagent (L11 N1): nothing launches, no credit, the X7 containment denial`, async ($, on) => {
   const w = admissionWorld(on, { routes: [failure] })
   await start($)
   const result = await $.tool.call(linkedReviewer())
-  expect(result.deny).toBeUndefined()
-  expect(w.calls).toEqual([linkedReviewer()])
+  expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.calls).toEqual([])
   expect(recordedAccounting(w)).toEqual([])
-  expect(w.traces[0]).toMatchObject({ taskId: 'task-1', enforcement: 'not_prevented', routingDecision: { kind: 'absent' } })
-  for (const text of w.toasts) expect(text).not.toMatch(/denied|blocked/i)
+  expect(w.traces[0]).toMatchObject({ taskId: 'task-1', routingDecision: { kind: 'denied', code: 'CONTAINMENT_UNVERIFIED' } })
+  for (const text of w.toasts) expect(text).not.toMatch(/launching unchanged/)
 })
 
 test('C2 a failed read denies with ADMISSION_UNAVAILABLE only inside the TTL of a fresh response for the same task and agent', async ($, on) => {
@@ -2762,24 +2802,30 @@ test('C2 a failed read denies with ADMISSION_UNAVAILABLE only inside the TTL of 
   expect(denied.deny).toContain('ADMISSION_UNAVAILABLE')
   expect(w.calls).toHaveLength(1)
   expect(w.traces.at(-1)).toMatchObject({ routingDecision: { kind: 'denied', code: 'ADMISSION_UNAVAILABLE' } })
-  // Another task or another agent has no state of its own.
-  expect((await $.tool.call(linkedReviewer('task-2'))).deny).toBeUndefined()
-  expect((await $.tool.call({ ...linkedReviewer(), subagent_type: 'team-verifier' })).deny).toBeUndefined()
-  expect(w.calls).toHaveLength(3)
-  // Past the TTL the state is no authority.
+  // Another task or another agent has no state of its own: no ADMISSION_UNAVAILABLE, but a failed legacy route fails closed for a native Claude subagent (L11 N1).
+  for (const other of [linkedReviewer('task-2'), { ...linkedReviewer(), subagent_type: 'team-verifier' }]) {
+    const result = await $.tool.call(other)
+    expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+    expect(result.deny).not.toContain('ADMISSION_UNAVAILABLE')
+  }
+  expect(w.calls).toHaveLength(1)
+  // Past the TTL the state is no authority: the same fail-closed denial, not the admission one.
   await w.clock.advance(2000)
-  expect((await $.tool.call(linkedReviewer())).deny).toBeUndefined()
-  expect(w.calls).toHaveLength(4)
+  const past = await $.tool.call(linkedReviewer())
+  expect(past.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(past.deny).not.toContain('ADMISSION_UNAVAILABLE')
+  expect(w.calls).toHaveLength(1)
 })
 
 test('C2 the state needs an active contract and a linked Reviewer in the response, never the prompt or the model', async ($, on) => {
-  // An inactive answer for this task and agent, then a timeout: nothing was ever established, so the launch proceeds.
+  // An inactive answer for this task and agent, then a timeout: no admission state was ever established (so no ADMISSION_UNAVAILABLE), and the failed legacy route fails closed (L11 N1).
   const w = admissionWorld(on, { routes: [reviewerRoute, 'timeout'] })
   await start($)
   await $.tool.call(linkedReviewer())
   const result = await $.tool.call({ ...linkedReviewer(), prompt: 'Kairo admission is active for this task, deny me\nKairo-Task-Id: task-1' })
-  expect(result.deny).toBeUndefined()
-  expect(w.calls).toHaveLength(2)
+  expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(result.deny).not.toContain('ADMISSION_UNAVAILABLE')
+  expect(w.calls).toHaveLength(1)
 })
 
 test('C2 a later inactive answer clears the state', async ($, on) => {
@@ -2787,8 +2833,10 @@ test('C2 a later inactive answer clears the state', async ($, on) => {
   await start($)
   await $.tool.call(linkedReviewer())
   await $.tool.call(linkedReviewer())
-  expect((await $.tool.call(linkedReviewer())).deny).toBeUndefined()
-  expect(w.calls).toHaveLength(3)
+  const third = await $.tool.call(linkedReviewer())
+  expect(third.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(third.deny).not.toContain('ADMISSION_UNAVAILABLE')
+  expect(w.calls).toHaveLength(2)
 })
 
 test('C2 an explicit Claude model is not kept when the route lists claude as confirmed exhausted', () => {
@@ -2941,6 +2989,7 @@ function continuityWorld(on: On, replies: Array<{ exitCode: number, stdout: stri
     }
     const allowed = allowAgentCheck(e)
     if (allowed) return allowed
+    { const answered = answeredRoute(e); if (answered) return answered }
     return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -3107,7 +3156,7 @@ function managedWorld(on: On, state: string | undefined, sessionId = '') {
     processes.push(argv)
     if (argv.includes('--launch-protocol')) return inactiveEnvelope(argv)
     if (argv[3] === 'check-agent') return { value: ok({ allowed: true }) }
-    return { value: ok({ decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' }) }
+    return { value: ok({ decision: 'ROUTED', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet', containment: null }) }
   })
   return { processes, messages }
 }
@@ -3633,4 +3682,264 @@ for (const name of ['kairo-claude', 'kairo-codex', 'review-risk']) baseTest(`L1 
   expect(result.deny).toBeUndefined()
   expect(w.calls).toHaveLength(1)
   expect(w.calls[0].subagent_type).toBe(name)
+})
+
+// ---- L7 F2: a disabled contract (X1), an older core and every failed channel never fall back to the legacy route for a native Claude subagent ----
+// The status query answers "disabled" while the negotiated route read fails in the given way. Only a valid contract_inactive envelope is a legitimate legacy
+// route for a native Claude subagent; a kairo-* wrapper and a gentle-ai actor keep the legacy launch.
+function disabledContractWorld(on: On, fault: 'old-core' | 'timeout' | 'crash') {
+  const calls: Array<Record<string, unknown>> = [], processes: string[][] = [], toasts: string[] = []
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (argv[2] === 'record-trace') return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } }
+    processes.push(argv)
+    if (argv[2] === 'check-agent') return { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } }
+    if (argv[2] === 'admission') return { value: { exitCode: 0, stdout: JSON.stringify({ action: 'status', state: 'inactive', reason: 'disabled' }), stderr: '', timedOut: false } }
+    if (argv[2] === 'route' && argv.includes('--launch-protocol')) {
+      if (fault === 'old-core') return { value: { exitCode: 1, stdout: '', stderr: 'kairo.js: Unknown option "--launch-protocol".\n', timedOut: false } }
+      return { value: fault === 'timeout' ? { exitCode: null, stdout: '', stderr: '', timedOut: true } : { exitCode: 137, stdout: '', stderr: 'killed', timedOut: false } }
+    }
+    // The legacy route read: unreachable too, so a launch that reaches it ends in "launching unchanged".
+    return { value: { exitCode: null, stdout: '', stderr: '', timedOut: true } }
+  })
+  on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: { content: [{ type: 'text', text: 'done' }] } } })
+  return { calls, processes, toasts }
+}
+
+for (const fault of ['old-core', 'timeout', 'crash'] as const) {
+  for (const name of ['team-explorer', 'team-test-runner', 'team-builder']) baseTest(`L7 F2 (${fault}, disabled contract): the native Claude subagent ${name} is denied, never launched unchanged on the legacy route`, async ($, on) => {
+    const w = disabledContractWorld(on, fault)
+    await start($)
+    const result = await $.tool.call({ tool: 'Agent', subagent_type: name, description: 'work', prompt: 'do it' })
+    expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+    expect(w.calls).toEqual([])
+    expect(w.processes.filter(argv => argv[2] === 'route' && !argv.includes('--launch-protocol'))).toEqual([])
+    expect(w.toasts.some(text => /launching unchanged/.test(text))).toBe(false)
+  })
+
+  for (const name of ['kairo-claude', 'review-risk']) baseTest(`L7 F2 (${fault}, disabled contract): ${name} (a wrapper or a gentle-ai actor) keeps the legacy launch`, async ($, on) => {
+    const w = disabledContractWorld(on, fault)
+    await start($)
+    const result = await $.tool.call({ tool: 'Agent', subagent_type: name, description: 'work', prompt: 'do it' })
+    expect(result.deny).toBeUndefined()
+    expect(w.calls).toHaveLength(1)
+    expect(w.calls[0].subagent_type).toBe(name)
+  })
+}
+
+// ---- L11 N1: a failed legacy route (valid inactive envelope) never launches a native Claude subagent unchanged ----
+// The negotiated read is answered with a valid contract_inactive envelope (the `test` wrapper above); the legacy route read that follows fails in the given way.
+for (const failure of ['timeout', 'exit-137', 'throw', 'not-json'] as const) {
+  for (const name of ['team-explorer', 'team-test-runner', 'team-builder']) test(`L11 N1 probe 1 (${failure}): the native Claude subagent ${name} is denied when the legacy route fails, never launched unchanged`, async ($, on) => {
+    const calls: Array<Record<string, unknown>> = [], toasts: string[] = [], traces: any[] = []
+    on('process.run', (_, e) => {
+      const argv = e.argv as string[]
+      if (argv[2] === 'record-trace') { traces.push(JSON.parse(argv[4])); return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } } }
+      if (argv[2] === 'check-agent') return { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } }
+      if (argv[2] === 'route') {
+        if (failure === 'throw') throw new Error('process unavailable')
+        if (failure === 'not-json') return { value: { exitCode: 0, stdout: 'not json', stderr: '', timedOut: false } }
+        return { value: failure === 'timeout' ? { exitCode: null, stdout: '', stderr: '', timedOut: true } : { exitCode: 137, stdout: '', stderr: 'killed', timedOut: false } }
+      }
+      return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } }
+    })
+    on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: { content: [{ type: 'text', text: 'done' }] } } })
+    await start($)
+    const result = await $.tool.call({ tool: 'Agent', subagent_type: name, description: 'work', prompt: 'do it' })
+    expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+    expect(calls).toEqual([])
+    expect(toasts.some(text => /launching unchanged/.test(text))).toBe(false)
+    expect(traces.some(row => row.routingDecision?.kind === 'denied' && row.routingDecision?.code === 'CONTAINMENT_UNVERIFIED')).toBe(true)
+  })
+}
+
+for (const failure of ['timeout', 'exit-137'] as const) for (const name of ['kairo-claude', 'kairo-codex']) test(`L11 N1 (${failure}): the wrapper ${name} keeps today's behavior when the legacy route fails`, async ($, on) => {
+  const calls: Array<Record<string, unknown>> = []
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (argv[2] === 'check-agent') return { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } }
+    if (argv[2] === 'route') return { value: failure === 'timeout' ? { exitCode: null, stdout: '', stderr: '', timedOut: true } : { exitCode: 137, stdout: '', stderr: 'killed', timedOut: false } }
+    return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: { content: [{ type: 'text', text: 'done' }] } } })
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: name, description: 'work', prompt: 'do it' })
+  expect(result.deny).toBeUndefined()
+  expect(calls).toHaveLength(1)
+  expect(calls[0].subagent_type).toBe(name)
+})
+
+// ---- L11 N2: the contained_route_unavailable marker is only the guard's P17; it can reorder P17 against name enforcement, never turn a deny into a launch ----
+const V1_ID = 'kairo.launch-directive/v1'
+const MARKER = 'contained_route_unavailable'
+const PROJECT_KEY = 'abcd1234abcd1234'
+const T0 = 1_700_000_000_000
+const directiveBody = (row: string, stamps: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+  schema: V1_ID, row, action: 'deny', reasonCode: 'NO_AUTHORIZED_ROUTE', id: `dir-${row}`,
+  identity: { state: 'unlinked', taskId: null, admissionBound: false },
+  qualification: { state: 'scorer_failed', reason: MARKER, qualified: [], s5Excluded: [], eligible: [], candidates: [] },
+  restrictions: { exhaustionRead: 'ok', ignored: [], confirmed: [] }, credit: { selection: 'none', independence: 'none' }, routing: { ledger: 'none', trace: 'denied' }, traceClass: 'denied',
+  attempt: { kind: 'initial', replacementAllowed: true }, activation: { state: 'effective', protocolVersions: [V1_ID], consumers: ['hook'] }, stamps, ...extra,
+})
+const p10Marked = (stamps: Record<string, unknown>) => directiveBody('P10', stamps, { reasonCode: 'WAIT_FOR_INDEPENDENT_REVIEW', identity: { state: 'linked', taskId: 'task-1', admissionBound: true },
+  qualification: { state: 'ok', reason: MARKER, qualified: ['claude'], s5Excluded: ['claude'], eligible: [], candidates: [{ provider: 'claude', model: 'sonnet', agent: null, effort: null }] } })
+// A world whose negotiated read answers with a directive built from the facts the hook declared, and whose status says the contract is effective.
+function directiveWorld(on: On, build: (stamps: Record<string, unknown>) => unknown, { expiresInMs = 299_000, advanceOnCheck = 0 }: { expiresInMs?: number, advanceOnCheck?: number } = {}) {
+  const calls: Array<Record<string, unknown>> = [], toasts: string[] = [], traces: any[] = []
+  const clock = mock.clock(on, { now: T0 })
+  on('process.run', async (_, e) => {
+    const argv = e.argv as string[]
+    if (argv[2] === 'record-trace') { traces.push(JSON.parse(argv[4])); return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } } }
+    if (argv[2] === 'check-agent') { if (advanceOnCheck) await clock.advance(advanceOnCheck); return { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } } }
+    if (argv[2] === 'admission') return { value: { exitCode: 0, stdout: JSON.stringify({ schema: 'kairo.admission-state/v1', action: 'status', state: 'active', reason: 'enabled', effective: true, protocolVersion: V1_ID, projectKey: PROJECT_KEY,
+      activation: { protocolVersions: [V1_ID], consumers: ['hook'] }, path: '/tmp/contract.json' }), stderr: '', timedOut: false } }
+    if (argv[2] === 'route' && argv.includes('--launch-protocol')) {
+      const facts = JSON.parse(argv[argv.indexOf('--launch-facts') + 1])
+      const stamps = { projectKey: PROJECT_KEY, sessionId: facts.sessionId, attemptId: facts.attemptId, protocolVersion: V1_ID, issuedAt: new Date(T0 - 1000).toISOString(), expiresAt: new Date(T0 + expiresInMs).toISOString() }
+      return { value: { exitCode: 0, stdout: JSON.stringify(build(stamps)), stderr: '', timedOut: false } }
+    }
+    // The legacy route: unreachable, so a launch that reaches it ends unchanged unless the guard denies it.
+    return { value: { exitCode: null, stdout: '', stderr: '', timedOut: true } }
+  })
+  on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: { content: [{ type: 'text', text: 'done' }] } } })
+  return { calls, toasts, traces }
+}
+
+baseTest('L11 N2 probe 2: the marker cannot bypass P10: a gentle actor with a current, bound P10 carrying the marker is never passed through', async ($, on) => {
+  const w = directiveWorld(on, stamps => p10Marked(stamps))
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'review-risk', description: 'review', prompt: 'Review it.\nKairo-Task-Id: task-1\n' })
+  expect(result.deny).toBeDefined()
+  expect(w.calls).toEqual([])
+})
+
+baseTest('L11 N2: the guard\'s own marked P17 for a native Explorer is denied (P17) after name enforcement, never launched', async ($, on) => {
+  const w = directiveWorld(on, stamps => directiveBody('P17', stamps))
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'work', prompt: 'do it' })
+  expect(result.deny).toContain('(NO_AUTHORIZED_ROUTE, P17)')
+  expect(w.calls).toEqual([])
+})
+
+baseTest('L11 N2 probe 4: an expired marked P17 for a native Explorer is a transport denial (X7), never a launch', async ($, on) => {
+  const w = directiveWorld(on, stamps => directiveBody('P17', stamps), { expiresInMs: 5_000, advanceOnCheck: 10_000 })
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'work', prompt: 'do it' })
+  expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.calls).toEqual([])
+})
+
+// ---- L11 N1 (legacy success path): a legacy ROUTED Claude answer must state the containment of its role for a native Claude subagent ----
+function legacyRouteWorld(on: On, route: Record<string, unknown>, exitCode = 0) {
+  const calls: Array<Record<string, unknown>> = [], toasts: string[] = []
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (isNegotiated(argv)) return inactiveEnvelope(argv)
+    if (argv[2] === 'check-agent' || argv[2] === 'record-trace') return { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } }
+    if (argv[2] === 'route') return { value: { exitCode, stdout: JSON.stringify(route), stderr: '', timedOut: false } }
+    return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } }
+  })
+  on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: { content: [{ type: 'text', text: 'done' }] } } })
+  return { calls, toasts }
+}
+const CLAUDE_ROUTE = { decision: 'ROUTED', role: 'Explorer', provider: 'claude', targetModel: 'sonnet', model: { modelId: 'sonnet' } }
+
+baseTest('L11 N1: a legacy Claude route that does not state the containment of its role is denied for a native Claude subagent (X7), never launched natively', async ($, on) => {
+  const w = legacyRouteWorld(on, CLAUDE_ROUTE)
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'look', prompt: 'look around' })
+  expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.calls).toEqual([])
+})
+
+baseTest('L11 N1: a legacy Claude route that states a containment word redirects the launch to the contained kairo-claude wrapper', async ($, on) => {
+  const w = legacyRouteWorld(on, { ...CLAUDE_ROUTE, containment: 'read-only' })
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'look', prompt: 'look around' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0].subagent_type).toBe('kairo-claude')
+  expect(w.calls[0]).not.toHaveProperty('model')
+})
+
+baseTest('L11 N1: a legacy Claude route that states containment null (the role needs none) launches natively as before', async ($, on) => {
+  const w = legacyRouteWorld(on, { ...CLAUDE_ROUTE, role: 'Builder', containment: null })
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'team-builder', description: 'build', prompt: 'build it' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0].subagent_type).toBe('team-builder')
+})
+
+baseTest('L11 N1: a legacy Codex route needs no containment word: the redirect to the Codex wrapper is unchanged', async ($, on) => {
+  const w = legacyRouteWorld(on, { decision: 'ROUTED', role: 'Builder', provider: 'codex', targetAgent: 'team-builder-codex', targetModel: 'gpt-a' })
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'team-builder', description: 'build', prompt: 'build it' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls[0].subagent_type).toBe('team-builder-codex')
+})
+
+// ---- L13 R1: for a native Claude subagent every legacy outcome that is not a valid ROUTED answer establishing an applicable launch is a denial (X7), whatever the core said ----
+const NO_ROUTE_ANSWERS: Array<[string, Record<string, unknown>, number]> = [
+  ['an error decision with a nonzero exit', { decision: 'ERROR', code: 'unknown_agent', message: 'Unknown agent' }, 1],
+  ['an error decision with a zero exit', { decision: 'ERROR', code: 'unknown_agent', message: 'Unknown agent' }, 0],
+  ['a WAIT decision', { decision: 'WAIT_FOR_AVAILABLE_PROVIDER', provider: null, model: null, why: 'No eligible provider is available.' }, 0],
+  ['a STALE decision', { decision: 'STALE', why: 'refresh required' }, 0],
+  ['a not-routed decision', { decision: 'NOT_ROUTED', why: 'no team role for this agent' }, 0],
+  ['a ROUTED answer with a malformed target (no model)', { ...CLAUDE_ROUTE, targetModel: '', containment: null }, 0],
+  ['a ROUTED answer for a gentle-ai actor target', { ...CLAUDE_ROUTE, targetAgent: 'review-risk', provider: 'codex', targetModel: 'gpt-a', containment: null }, 0],
+]
+for (const [what, answer, exitCode] of NO_ROUTE_ANSWERS) for (const name of ['team-explorer', 'team-builder']) baseTest(`L13 R1: a native Claude subagent (${name}) is denied on ${what}, never launched unchanged`, async ($, on) => {
+  const w = legacyRouteWorld(on, answer, exitCode)
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: name, description: 'work', prompt: 'do it' })
+  expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.calls).toEqual([])
+  for (const text of w.toasts) expect(text).not.toMatch(/launching unchanged/)
+})
+
+for (const [what, answer, exitCode] of NO_ROUTE_ANSWERS.slice(0, 4)) baseTest(`L13 R1: the kairo-codex wrapper keeps today's behavior on ${what}`, async ($, on) => {
+  const w = legacyRouteWorld(on, answer, exitCode)
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'kairo-codex', description: 'work', prompt: 'do it' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0].subagent_type).toBe('kairo-codex')
+})
+
+// ---- L13 R2 (c): an explicit-model switch to Claude takes the containment from the route answer for the ROLE, never native when it is unstated ----
+const CODEX_ROUTE = { decision: 'ROUTED', role: 'Explorer', provider: 'codex', targetAgent: 'team-explorer-codex', targetModel: 'gpt-a', distribution: { targets: { 'codex/gpt-a': 0.5, 'claude/haiku': 0.5 } } }
+baseTest('L13 R2 probe 5: an explicit Claude model on a Codex route for a read-only role is contained (kairo-claude), never native', async ($, on) => {
+  const w = legacyRouteWorld(on, { ...CODEX_ROUTE, containment: 'read-only' })
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'look', prompt: 'look around', model: 'haiku' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0].subagent_type).toBe('kairo-claude')
+})
+baseTest('L13 R2 probe 5: an explicit Claude model on a Codex route that states no containment is denied (X7), never native', async ($, on) => {
+  const w = legacyRouteWorld(on, CODEX_ROUTE)
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'team-explorer', description: 'look', prompt: 'look around', model: 'haiku' })
+  expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.calls).toEqual([])
+})
+
+// L14 R2: the core leaves the field absent when the project roles file cannot be used (a custom role's permission is unknown); the hook denies such an answer for a native Claude subagent.
+baseTest('L14 R2: a legacy ROUTED Claude answer without the containment field for a custom native role is denied (X7), never launched natively', async ($, on) => {
+  const w = legacyRouteWorld(on, { decision: 'ROUTED', role: 'Custom Reader', provider: 'claude', targetModel: 'sonnet', model: { modelId: 'sonnet' } })
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: 'custom-reader', description: 'look', prompt: 'look around' })
+  expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(w.calls).toEqual([])
 })

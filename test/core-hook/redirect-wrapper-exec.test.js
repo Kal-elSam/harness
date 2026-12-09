@@ -315,3 +315,194 @@ test('containment: core and hook reject a containment on a non-Claude target the
   assert.equal(core.validateLaunchDirective(forged).valid, false);
   assert.equal(hook.validateDirective(forged).valid, false);
 });
+
+// ---- L7 F1: no final decision for a native Claude launch of a containment-requiring role is a keep -------------------------------------------------
+// One invariant over the picked row (decideLaunch), tested over synthetic evidence so every row that can keep is reached: P7, P13, P15 (continuity),
+// a failed or unavailable qualification, and the rows that already deny or redirect. A containment-requiring role is denied (P17, no model substitution)
+// or redirected to the contained Claude transport; a role without containment and a provider other than Claude keep the decision they always had.
+const CLAUDE_Q = { provider: 'claude', modelId: 'sonnet', agent: null, targetModel: 'sonnet', effort: null, unverifiedSeat: false, seatLabel: false };
+const CODEX_Q = { provider: 'codex', modelId: 'sol', agent: 'team-builder-codex', targetModel: 'sol', effort: 'medium', unverifiedSeat: false, seatLabel: false };
+const okQualification = (qualified, extra = {}) => ({ state: 'ok', role: 'Explorer', qualified, poolModels: qualified.map(q => q.modelId), reviewRole: false, officialTeam: false, catalog: [], ...extra });
+const failedQualification = { state: 'failed', reason: 'scorer_error', qualified: [], poolModels: [] };
+const evidenceOf = ({ containment = 'read-only', containmentUnknown = false, qualification = okQualification([CLAUDE_Q]), exhaustion = { state: 'ok', markers: {} }, identity = { state: 'unlinked', taskId: null, excludedProviders: [] },
+  restrictions = [], top = qualification.qualified?.[0] ?? null } = {}) => ({ at: Date.now(), projectKey: 'k'.repeat(16),
+  contract: { state: 'active', activation: { protocolVersions: ['kairo.launch-directive/v1'], consumers: ['hook'] } },
+  exhaustion, identity, catalog: null, roleFacts: { role: 'Explorer', independentReview: false, reviewerRole: null, implicitRisks: [], containment, containmentUnknown },
+  qualification, restrictions, ignoredRestrictions: [], top, sets: null });
+const factsOf = (extra = {}) => ({ role: null, agent: 'team-explorer', originalProvider: 'claude', model: null, sessionId: 's', attemptId: 'a', task: null, attemptKind: 'initial',
+  handover: null, rows: ['P12u'], cachedRestrictions: [], ...extra });
+const exhaustedCodex = [{ provider: 'codex', source: 'marker', verified: true, expiresAt: '2099-01-01T00:00:00.000Z' }];
+const exhaustedClaude = [{ provider: 'claude', source: 'marker', verified: true, expiresAt: '2099-01-01T00:00:00.000Z' }];
+const UNREADABLE = { state: 'unreadable', markers: {} };
+const linked = { state: 'linked', taskId: 'task-1', excludedProviders: [], authors: [] };
+
+const I1_CASES = [
+  // [name, facts, evidence, expected]; expected 'deny' = the launch is refused, 'contained' = redirected to Claude naming the containment, 'other' = redirected to another provider
+  ['P7: an unrepresentable model (project team)', { model: 'gpt-zz' }, {}, 'deny'],
+  ['P7: an unrepresentable model with the contained redirect otherwise possible and a task marker', { model: 'gpt-zz', task: { id: 'task-1' } }, { identity: linked }, 'deny'],
+  ['P17: a linked unrepresentable model in the official team', { model: 'gpt-zz', task: { id: 'task-1' } }, { identity: linked, qualification: okQualification([CLAUDE_Q], { officialTeam: true }) }, 'deny'],
+  ['normal route: eligible Claude and the caller declared P12u', {}, {}, 'contained'],
+  ['normal route with an unreadable exhaustion read: the restriction is not dropped', {}, { exhaustion: UNREADABLE }, 'contained'],
+  ['normal route: a caller that did not declare P12u still gets the containment', { rows: [] }, {}, 'contained'],
+  ['P13: exhaustion unreadable and the route is not Claude', {}, { exhaustion: UNREADABLE, qualification: okQualification([CODEX_Q]) }, 'deny'],
+  ['P13: exhaustion unreadable and a caller without P12u on a Claude route', { rows: [] }, { exhaustion: UNREADABLE }, 'deny'],
+  ['P13a: exhaustion unreadable and the original provider exhausted', {}, { exhaustion: UNREADABLE, restrictions: exhaustedClaude }, 'deny'],
+  ['P14: eligible provider other than Claude keeps the Codex path', {}, { qualification: okQualification([CODEX_Q]) }, 'other'],
+  ['P15 (continuity): no eligible provider and the original not exhausted', {}, { qualification: okQualification([CODEX_Q]), restrictions: exhaustedCodex }, 'deny'],
+  ['P16: the original provider is exhausted', {}, { restrictions: exhaustedClaude }, 'deny'],
+  ['qualification failed (not qualified)', {}, { qualification: failedQualification, top: null }, 'deny'],
+  ['qualification failed and the exhaustion read unavailable', {}, { qualification: failedQualification, top: null, exhaustion: UNREADABLE }, 'deny'],
+  ['qualification failed for a linked, non-review task', { task: { id: 'task-1' } }, { qualification: failedQualification, top: null, identity: linked }, 'deny'],
+  ['an unrepresentable model after a handover attempt (continuity)', { model: 'gpt-zz', attemptKind: 'handover' }, {}, 'deny'],
+];
+
+for (const containment of ['read-only', 'scratch-only']) for (const [name, facts, evidence, expected] of I1_CASES) {
+  test(`I1 (${containment}): ${name}: never a keep for a native Claude launch`, () => {
+    const f = factsOf(facts), e = evidenceOf({ ...evidence, containment });
+    const decision = core.decideLaunch(f, e);
+    assert.notEqual(decision.action, 'keep', `${decision.row} keeps a contained role unsandboxed`);
+    const d = core.buildDirective(f, e, decision);
+    assert.equal(core.validateLaunchDirective(d).valid, true, JSON.stringify(core.validateLaunchDirective(d).errors));
+    assert.equal(hook.validateDirective(d).valid, true, JSON.stringify(hook.validateDirective(d).errors));
+    if (expected === 'deny') assert.equal(d.action, 'deny');
+    if (expected === 'contained') { assert.equal(d.action, 'redirect'); assert.deepEqual([d.target.provider, d.target.containment], ['claude', containment]); }
+    if (expected === 'other') { assert.equal(d.action, 'redirect'); assert.equal(d.target.provider, 'codex'); assert.equal(d.target.containment, undefined); }
+  });
+}
+
+test('I1: an unrepresentable model is refused, never launched with another model for convenience and never kept (reuses the P17 deny and its code)', () => {
+  const f = factsOf({ model: 'gpt-zz' }), e = evidenceOf();
+  const decision = core.decideLaunch(f, e);
+  assert.deepEqual([decision.row, decision.action, decision.reasonCode], ['P17', 'deny', 'NO_AUTHORIZED_ROUTE']);
+  // The deny that converts a keep says so (the hook applies it where the keep would have launched); a P17 that already existed (the official team) does not.
+  assert.equal(core.buildDirective(f, e, decision).qualification.reason, 'contained_route_unavailable');
+  const official = factsOf({ model: 'gpt-zz', task: { id: 'task-1' } }), officialEvidence = evidenceOf({ identity: linked, qualification: okQualification([CLAUDE_Q], { officialTeam: true }) });
+  assert.equal(core.buildDirective(official, officialEvidence, core.decideLaunch(official, officialEvidence)).qualification.reason, undefined);
+  for (const reason of ['contained_route_unavailable', 'capability_unverified', 'other']) {
+    const candidate = structuredClone(core.buildDirective(f, e, decision)); candidate.qualification.reason = reason;
+    assert.equal(hook.validateDirective(candidate).valid, core.validateLaunchDirective(candidate).valid, reason);
+  }
+});
+
+// L15 (R2): an unusable roles file leaves the containment of a role the registry does not carry UNKNOWN. The guard treats it as containment-requiring for a native Claude launch: no keep, no native
+// redirect (no containment word is known), only the existing P17 deny with the marker. A readable file with an unregistered role is unchanged (no containment).
+const UNKNOWN_CASES = [
+  ['a normal route with the caller declaring P12u', {}, {}],
+  ['continuity (handover)', { attemptKind: 'handover' }, {}],
+  ['qualification failed (the matrix keeps)', {}, { qualification: failedQualification, top: null }],
+  ['no eligible provider and the original not exhausted (the matrix keeps)', {}, { qualification: okQualification([CODEX_Q]), restrictions: exhaustedCodex }],
+];
+for (const [name, facts, evidence] of UNKNOWN_CASES) test(`L15 R2: an unreadable roles file makes the guard deny a native Claude launch of a custom read-only role: ${name}`, () => {
+  const f = factsOf(facts), e = evidenceOf({ ...evidence, containment: null, containmentUnknown: true });
+  const decision = core.decideLaunch(f, e);
+  assert.equal(decision.action, 'deny');
+  assert.equal(decision.row, 'P17');
+  const d = core.buildDirective(f, e, decision);
+  assert.equal(d.qualification.reason, 'contained_route_unavailable');
+  assert.equal(core.validateLaunchDirective(d).valid, true, JSON.stringify(core.validateLaunchDirective(d).errors));
+  assert.equal(hook.validateDirective(d).valid, true, JSON.stringify(hook.validateDirective(d).errors));
+});
+
+test('L15 R2 pin: a readable roles file with an unregistered role is unchanged (no containment, the decision the matrix always gave), and a Codex original is never touched', () => {
+  for (const [facts, evidence] of [[{}, {}], [{}, { qualification: failedQualification, top: null }], [{ model: 'gpt-zz' }, {}]]) {
+    const unchanged = core.decideLaunch(factsOf(facts), evidenceOf({ ...evidence, containment: null }));
+    const known = core.decideLaunch(factsOf(facts), evidenceOf({ ...evidence, containment: null, containmentUnknown: false }));
+    assert.deepEqual([known.row, known.action], [unchanged.row, unchanged.action]);
+    assert.notEqual(known.noContainedRoute, true);
+  }
+  const codex = core.decideLaunch(factsOf({ originalProvider: 'codex', agent: 'team-explorer-codex' }), evidenceOf({ qualification: failedQualification, top: null, containment: null, containmentUnknown: true }));
+  assert.notEqual(codex.row === 'P17' && codex.noContainedRoute, true, 'the Codex original path is unchanged');
+});
+
+test('L15 R2: the one predicate asks the real catalog: an unusable roles file makes an unregistered role unknown, a built-in role and a readable file never', async () => {
+  const { mkdtemp: mk, writeFile: wf, mkdir: md, rm: rmdir } = await import('node:fs/promises');
+  const root = await mk(join(tmpdir(), 'kairo-roles-unknown-'));
+  try {
+    const { loadProjectRoleCatalog } = await import('../../src/global/intelligence/role-catalog.js');
+    await md(join(root, '.kairo'), { recursive: true });
+    await wf(join(root, '.kairo', 'roles.json'), '{ not json');
+    const broken = loadProjectRoleCatalog({ projectRoot: root });
+    assert.equal(core.containmentUnknown('Custom Reader', broken), true);
+    assert.equal(core.containmentUnknown('Explorer', broken), false, 'a built-in role keeps its known permission');
+    assert.equal(core.containmentUnknown('review-risk', broken), false, 'a gentle-ai actor has none');
+    await wf(join(root, '.kairo', 'roles.json'), JSON.stringify({ roles: [{ id: 'Custom Reader', extends: 'Explorer', description: 'A reader.', capabilities: ['reasoning'] }] }));
+    const readable = loadProjectRoleCatalog({ projectRoot: root });
+    assert.equal(core.containmentUnknown('Custom Reader', readable), false);
+    assert.equal(core.containmentUnknown('Unregistered Role', readable), false, 'a successful read with an unregistered role needs no containment');
+    assert.equal(core.roleContainment('Custom Reader', readable.registry), 'read-only');
+  } finally { await rmdir(root, { recursive: true, force: true }); }
+});
+
+// L11 (N2): the marker only describes the guard's own P17 deny. On any other row it would let a deny be applied out of order, so both validators refuse the combination.
+test('L11 N2: the contained_route_unavailable marker is valid only on the converted P17 deny, in the core validator and in the hook validator alike', () => {
+  const f = factsOf({ model: 'gpt-zz' }), e = evidenceOf();
+  const guard = core.buildDirective(f, e, core.decideLaunch(f, e));
+  assert.equal(guard.row, 'P17'); assert.equal(guard.qualification.reason, 'contained_route_unavailable');
+  assert.equal(core.validateLaunchDirective(guard).valid, true);
+  assert.equal(hook.validateDirective(guard).valid, true);
+  // The same marker on a P14 redirect and a P15 keep (contained role off, so the matrix keeps): both validators refuse it, while the unmarked directive is valid in both.
+  const plain = evidenceOf({ containment: null }), failedPlain = evidenceOf({ containment: null, qualification: failedQualification, top: null });
+  const p15Facts = factsOf({ agent: 'team-builder' });
+  const rows = [['P14', factsOf({}), plain], ['P15', p15Facts, failedPlain]];
+  for (const [name, facts, evidence] of rows) {
+    const directive = core.buildDirective(facts, evidence, core.decideLaunch(facts, evidence));
+    assert.equal(directive.row, name);
+    assert.equal(core.validateLaunchDirective(directive).valid, true, `${name} without the marker`);
+    const marked = structuredClone(directive); marked.qualification.reason = 'contained_route_unavailable';
+    assert.equal(core.validateLaunchDirective(marked).valid, false, `core: ${name} with the marker`);
+    assert.equal(hook.validateDirective(marked).valid, false, `hook: ${name} with the marker`);
+  }
+  // A P17 with the marker but a qualified candidate list, or an admission-bound identity, is not the guard's shape either.
+  const forged = structuredClone(guard); forged.identity = { state: 'linked', taskId: 'task-1', admissionBound: true };
+  assert.equal(core.validateLaunchDirective(forged).valid, false);
+  assert.equal(hook.validateDirective(forged).valid, false);
+});
+
+test('I1 preservation: a scoped-write role (Builder), a gentle-ai actor and a provider other than Claude keep exactly the decision they always had', () => {
+  const builder = evidenceOf({ containment: null });
+  assert.equal(core.decideLaunch(factsOf({ agent: 'team-builder', model: 'gpt-zz' }), builder).row, 'P7');
+  assert.equal(core.decideLaunch(factsOf({ agent: 'team-builder' }), evidenceOf({ containment: null, qualification: failedQualification, top: null })).row, 'P15');
+  assert.equal(core.decideLaunch(factsOf({ agent: 'team-builder', originalProvider: 'codex', model: 'gpt-zz' }), evidenceOf({ containment: 'read-only' })).row, 'P7', 'the Codex original path is unchanged');
+  assert.equal(core.decideLaunch(factsOf({ agent: 'team-explorer-codex', originalProvider: 'codex' }), evidenceOf({ containment: 'read-only', qualification: failedQualification, top: null })).row, 'P15');
+  assert.equal(core.decideLaunch(factsOf({ agent: 'review-risk' }), evidenceOf({ containment: null })).row, 'P4', 'a gentle-ai actor keeps its pass-through');
+});
+
+test('I1 through the real core: an unrepresentable model and a role the team has no route for are refused for a contained Explorer (never a keep); the Builder keeps', async () => {
+  const w = await containedWorld('rw-i1-real', 'Explorer');
+  const model = w.directive('team-explorer', { ...FACTS, model: 'gpt-zz' }).json;
+  assert.deepEqual([model.row, model.action], ['P17', 'deny']);
+  assert.equal(core.validateLaunchDirective(model).valid, true);
+  assert.equal(hook.validateDirective(model).valid, true);
+  const builderOnly = await matrixWorld('rw-i1-noroute', { team: BUILDER_TEAM });
+  const noRoute = builderOnly.directive('team-explorer', FACTS).json;
+  assert.equal(noRoute.action, 'deny', `${noRoute.row}: a contained role with no qualified route is never launched unsandboxed`);
+  const builder = builderOnly.directive('team-builder', { ...FACTS, originalProvider: 'codex', model: 'gpt-zz' }).json;
+  assert.equal(builder.row, 'P7', 'the Builder keeps its continuity row');
+});
+
+// ---- L7 F3 through the hook: the directive block carries the core's admission fact explicitly (identity is not admission) ----
+test('F3: a LINKED non-review contained Explorer is a P12u containment redirect whose hook trace carries admissionBound false and no seat labels', async () => {
+  const w = await containedWorld('rw-f3-linked', 'Explorer');
+  const out = drive(w, { events: [agentEvent('team-explorer', { prompt: PROMPT })] });
+  const directive = directivesOf(out)[0];
+  assert.equal(directive.row, 'P12u');
+  assert.equal(directive.identity.state, 'linked', 'the task marker links the identity');
+  assert.equal(directive.identity.admissionBound, false, 'an Explorer is not a review: a linked identity is not admission');
+  assert.equal(out.launches[0].subagent_type, 'kairo-claude');
+  const sent = out.traces.find(row => row.source === 'hook' && row.directive);
+  assert.equal(sent.directive.identityState, 'linked');
+  assert.equal(sent.directive.admissionBound, false, 'the hook transports the admission fact explicitly');
+  assert.equal(sent.directive.containment, 'read-only');
+  const stored = (await rows(routingTracePath(w.dirs.harness, w.dirs.project))).filter(r => r.source === 'hook');
+  assert.ok(stored.length >= 1);
+  for (const row of stored) { assert.equal(row.directive.containment, 'read-only'); assert.notEqual(row.override, true); assert.notEqual(row.capabilityUsed, 'unverified'); }
+});
+
+test('F3: a linked Reviewer redirected to the contained transport (admission-bound) is traced with admissionBound true', async () => {
+  const w = await reviewerWorld('rw-f3-bound');
+  await w.writer('codex', 'sol');
+  const out = drive(w, { events: [agentEvent('kairo-reviewer', { prompt: REVIEW_PROMPT })] });
+  assert.equal(directivesOf(out)[0].identity.admissionBound, true);
+  const sent = out.traces.find(row => row.source === 'hook' && row.directive);
+  assert.equal(sent.directive.admissionBound, true);
+});

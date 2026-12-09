@@ -29,11 +29,28 @@ test('X1: a disabled contract keeps the legacy launch for a task-marked reviewer
   assert.ok(ran(out, 'admission').length >= 1, 'stage 1 read the contract state');
 });
 
-test('X1 precedes X6: a valid, current disablement drops a cached restriction', async () => {
+// L7 (F2): X1 is the legacy route for a wrapper or a gentle-ai actor. A native Claude subagent never takes it: with a failed channel next to a disabled contract it meets the closed
+// rows, so the cached restriction is kept (X6) instead of being dropped by the disablement.
+test('X1 precedes X6 for a wrapper: a valid, current disablement drops a cached restriction', async () => {
   const w = await matrixWorld('x1-k', { team: BUILDER_TEAM });
+  await w.registerAgents('kairo-codex');
+  await w.exhaust('codex', 'sol');
+  const wrapper = agentEvent('kairo-codex');
+  const out = drive(w, { events: [wrapper, { op: 'write', path: w.contractPath, content: DISABLED }, wrapper], faults: timeoutOn(2) });
+  const launches = out.outcomes.filter(o => !o.op);
+  assertDenied(out, 0, 'WAIT_FOR_AVAILABLE_PROVIDER', 'P16', 'the first launch had a directive: the exhausted provider has no alternative for the wrapper itself');
+  assert.equal(launches[1].denied, null, 'the second launch is not denied by the cached restriction');
+  assert.equal(launches[1].launchedOnHost, 1, 'the wrapper is launched through the legacy route');
+});
+
+test('X1 does not drop a cached restriction for a native Claude subagent: the second launch is denied (X6), never launched on the legacy route', async () => {
+  const w = await matrixWorld('x1-k-native', { team: BUILDER_TEAM });
   await w.exhaust('codex', 'sol');
   const out = drive(w, { events: [builderCodex, { op: 'write', path: w.contractPath, content: DISABLED }, builderCodex], faults: timeoutOn(2) });
-  assert.equal(out.outcomes.filter(o => !o.op).every(o => o.denied === null), true, 'the second launch is not denied by the cached restriction');
+  const launches = out.outcomes.filter(o => !o.op);
+  assert.equal(launches[0].denied, null, 'the first launch had a valid directive');
+  assertDenied(out, 1, 'WAIT_FOR_AVAILABLE_PROVIDER', 'X6');
+  noLegacyRoute(out);
 });
 
 test('X2: task-marked reviewer, contract effective, no directive: denied ADMISSION_UNAVAILABLE, never claiming the core evaluated the task', async () => {
@@ -166,11 +183,18 @@ test('an envelope that names no negotiated version (H4) or answers another attem
   }
 });
 
-test('H3, an envelope stating protocol_unsupported: older-core compatibility, the legacy launch', async () => {
+test('H3, an envelope stating protocol_unsupported: older-core compatibility keeps the legacy launch for a wrapper; a native Claude subagent is denied (L7 F2)', async () => {
   const w = await matrixWorld('h3-envelope', { team: BUILDER_TEAM });
-  const out = drive(w, { events: [builder], faults: [{ sub: 'route', nth: 1, mode: 'raw', name: 'unsupported-envelope' }] });
-  assert.equal(routeArgvs(out).length, 2, 'one negotiated read, then the legacy route read');
-  assert.ok(routeArgvs(out)[1].includes('--admission-contract') && !routeArgvs(out)[1].includes('--launch-protocol'));
+  await w.registerAgents('kairo-claude');
+  const wrapper = agentEvent('kairo-claude');
+  const legacy = drive(w, { events: [wrapper], faults: [{ sub: 'route', nth: 1, mode: 'raw', name: 'unsupported-envelope' }] });
+  assert.equal(routeArgvs(legacy).length, 2, 'one negotiated read, then the legacy route read');
+  assert.ok(routeArgvs(legacy)[1].includes('--admission-contract') && !routeArgvs(legacy)[1].includes('--launch-protocol'));
+  assert.equal(legacy.outcomes[0].denied, null);
+  assert.equal(legacy.outcomes[0].launchedOnHost, 1);
+  const native = drive(await matrixWorld('h3-envelope-native', { team: BUILDER_TEAM }), { events: [builder], faults: [{ sub: 'route', nth: 1, mode: 'raw', name: 'unsupported-envelope' }] });
+  assertX7Denied(native, 0, 'protocol_unsupported:');
+  noLegacyRoute(native);
 });
 
 test('H6, a real contract_inactive envelope: the legacy route read runs and decides the launch', async () => {

@@ -34,7 +34,7 @@ const TRANSPORT = [
   ['old core (protocol_unsupported envelope)', { sub: 'route', nth: 1, mode: 'raw', name: 'unsupported-envelope' }],
 ];
 for (const [label, fault] of TRANSPORT) {
-  test(`transport ${label}: a task-marked Reviewer is denied (X2) before any host launch; a native Builder is denied (X7), or launches legacy on an older core; neither earns credit`, async () => {
+  test(`transport ${label}: a task-marked Reviewer is denied (X2) before any host launch; a native Builder is denied (X7), also on an older core; a wrapper launches legacy there; none earns credit`, async () => {
     const w = await effective(`t4-tr-${label.split(' ')[0]}`);
     await w.writer('codex', 'sol');
     const reviewerRun = drive(w, { events: [gentleReviewer()], faults: [fault] });
@@ -51,14 +51,16 @@ for (const [label, fault] of TRANSPORT) {
     await stateOf(w);
     const b = await effective(`t4-trb-${label.split(' ')[0]}`, { team: BUILDER_TEAM });
     const builderRun = drive(b, { events: [agentEvent('team-builder')], faults: [fault] });
-    if (!label.startsWith('old core')) {
-      // L1: a native Builder with no valid directive fails closed (X7); no ledger row claims a launch the core never decided.
-      assertDenied(builderRun, 0, 'CONTAINMENT_UNVERIFIED', 'X7', label);
-      assert.equal(builderRun.launches.length, 0, 'nothing reached the host');
-      assert.equal(ran(builderRun, 'record-launch').length, 0, 'no ledger row claims a launch the core never decided');
-    } else {
-      assert.equal(builderRun.outcomes[0].launchedOnHost, 1);
-      assert.equal(negotiatedAnswers(builderRun), 1, 'an older core is the legacy hook behavior (the legacy route decides the launch)');
+    // L1 and L7 (F2): a native Builder with no valid directive fails closed (X7), also against an older core (no legacy route for it); no ledger row claims a launch the core never decided.
+    assertDenied(builderRun, 0, 'CONTAINMENT_UNVERIFIED', 'X7', label);
+    assert.equal(builderRun.launches.length, 0, 'nothing reached the host');
+    assert.equal(ran(builderRun, 'record-launch').length, 0, 'no ledger row claims a launch the core never decided');
+    if (label.startsWith('old core')) {
+      // A kairo-* wrapper keeps the older-core legacy hook behavior: the legacy route decides the launch.
+      await b.registerAgents('kairo-claude');
+      const wrapperRun = drive(b, { events: [agentEvent('kairo-claude')], faults: [fault] });
+      assert.equal(wrapperRun.outcomes[0].launchedOnHost, 1);
+      assert.equal(negotiatedAnswers(wrapperRun), 1, 'an older core is the legacy hook behavior for a wrapper (the legacy route decides the launch)');
     }
     await stateOf(b);
   });

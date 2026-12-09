@@ -48,7 +48,7 @@ test('pane refreshes when a delegation finishes', async ($, on) => {
       return { value: { exitCode: 0, stdout: JSON.stringify({ schema: 'kairo.launch-envelope/v1', state: 'contract_inactive', protocolVersion: 'kairo.launch-directive/v1', detail: 'disabled', sessionId: facts.sessionId ?? null, attemptId: facts.attemptId ?? null }), stderr: '', timedOut: false } }
     }
     const value = command === 'check-agent' ? { allowed: true } : command === 'route'
-      ? { decision: 'ROUTED', role: 'Builder', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet' }
+      ? { decision: 'ROUTED', role: 'Builder', provider: 'claude', targetAgent: 'team-builder', targetModel: 'sonnet', containment: null }
       : command === 'detect-exhaustion' ? null : []
     return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '', timedOut: false } }
   })

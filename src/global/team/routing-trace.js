@@ -340,14 +340,10 @@ async function appendRoutingTraceUnchecked(home, root, input, deps = {}) {
       const first = priorRows.find(prior => prior.override === true && prior.capabilityUsed === 'unverified');
       if (first) seatLaunch = { hostPickIgnored: first.hostPickIgnored ?? null };
     } else if (row.directive?.consistent === true && row.directive.row === 'P12u' && row.directive.containment) {
-      // L1/L6: containment says how the launch runs, never whether it is an acknowledged seat. Only an admission-bound identity (the contract's
-      // own fact, or the linked identity the directive names) can make it one, and then the seat is read from the approved team when it can be
-      // (a declared admission binding keeps the seat labels as for any other P12u); a containment-only redirect carries no seat label.
-      const admissionBound = row.directive.admissionBound === true || ['linked', 'task_unreadable'].includes(row.directive.identityState);
-      if (admissionBound) {
-        const seat = await launchedThroughAcknowledgedSeat(home, root, row, catalog);
-        seatLaunch = seat ?? (row.directive.admissionBound === true ? { hostPickIgnored: null } : null);
-      }
+      // L1/L6/L7: containment says how the launch runs, never whether it is an acknowledged seat, and identity (identityState) is not admission. Only the
+      // admission contract's own fact (identity.admissionBound of the directive, strictly true) can make it one, and then the seat is read from the approved
+      // team when it can be; a containment-only redirect (even for a linked identity) carries no seat label.
+      if (row.directive.admissionBound === true) seatLaunch = (await launchedThroughAcknowledgedSeat(home, root, row, catalog)) ?? { hostPickIgnored: null };
     } else if (row.directive?.consistent === true && row.directive.row === 'P12u') seatLaunch = (await launchedThroughAcknowledgedSeat(home, root, row, catalog)) ?? { hostPickIgnored: null };
     else if (!(row.directive?.consistent === true && ['P12', 'P12g'].includes(row.directive.row))) seatLaunch = await launchedThroughAcknowledgedSeat(home, root, row, catalog);
     if (seatLaunch) Object.assign(row, { override: true, capabilityUsed: 'unverified', ...(seatLaunch.hostPickIgnored ? { hostPickIgnored: seatLaunch.hostPickIgnored } : {}) });

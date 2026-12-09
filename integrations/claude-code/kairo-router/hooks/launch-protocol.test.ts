@@ -90,6 +90,17 @@ test('stage 1 and stage 2: every input reaches exactly one state and one row, an
   expect(combinations).toBe(5 * 5 * 2 * 2 * 2)
 })
 
+// L7 (F2): X1 is the legacy route for a wrapper or a gentle-ai actor; a native Claude subagent in S1 (a disabled contract next to a failed channel) meets the closed X7.
+test('stage2: a native Claude subagent never takes X1; every other launch keeps it', () => {
+  expect(stage2('S1', false, false)).toMatchObject({ row: 'X1', action: 'keep' })
+  expect(stage2('S1', true, true)).toMatchObject({ row: 'X1', action: 'keep' })
+  expect(stage2('S1', false, false, true)).toMatchObject({ row: 'X7', action: 'deny', code: 'CONTAINMENT_UNVERIFIED' })
+  expect(stage2('S1', false, true, true)).toMatchObject({ row: 'X6', action: 'deny', code: 'WAIT_FOR_AVAILABLE_PROVIDER' })
+  expect(isNativeClaudeSubagent('team-explorer', false)).toBe(true)
+  expect(isNativeClaudeSubagent('kairo-claude', false)).toBe(false)
+  expect(isNativeClaudeSubagent('review-risk', true)).toBe(false)
+})
+
 test('stage tables: the exact S1 to S7 and X1 to X7 cells', () => {
   expect(stage1('transport_error', 'disabled', false)).toBe('S1')
   expect(stage1('envelope_corrupt', 'disabled', false)).toBe('S2')
@@ -164,11 +175,12 @@ test('applyDirective: deny denies, keep returns the input, redirect rewrites exa
 const p17 = (extra: Record<string, unknown> = {}): Directive => ({ ...p14(), row: 'P17', action: 'deny', reasonCode: 'NO_AUTHORIZED_ROUTE', routing: { ledger: 'none', trace: 'denied' }, traceClass: 'denied', target: undefined,
   identity: { state: 'linked', taskId: 'task-1', admissionBound: false }, qualification: { state: 'scorer_failed', qualified: [], s5Excluded: [], eligible: [], candidates: [] }, ...extra }) as Directive
 
-test('P17: the no-authorized-route denial is a known row, valid only for a linked, non-reviewer identity with a failed qualification', () => {
+test('P17: the no-authorized-route denial is a known row, valid only for a non-admission-bound identity with a failed qualification (L7: also the deny of a contained role with no contained route, linked or not)', () => {
   expect(MATRIX.P17).toEqual({ action: 'deny', reasonCode: 'NO_AUTHORIZED_ROUTE', ledger: 'none', trace: 'denied', credit: 'none' })
   expect(validateDirective(p17()).valid).toBe(true)
   expect(classify(stdout(p17())).state).toBe('valid_directive')
-  for (const change of [{ identity: { state: 'unlinked', taskId: null, admissionBound: false } }, { identity: { state: 'linked', taskId: 'task-1', admissionBound: true } }, { action: 'keep' },
+  for (const identity of [{ state: 'unlinked', taskId: null, admissionBound: false }, { state: 'none', taskId: null, admissionBound: false }]) expect(validateDirective(p17({ identity })).valid).toBe(true)
+  for (const change of [{ identity: { state: 'linked', taskId: 'task-1', admissionBound: true } }, { action: 'keep' },
     { reasonCode: 'CONTINUITY_KEEP' }, { credit: { selection: 'provisional', independence: 'provisional' } }, { qualification: { ...p14().qualification } }]) {
     expect(validateDirective(p17(change)).valid).toBe(false)
   }
@@ -277,7 +289,27 @@ test('X7 keeps for a wrapper or a gentle-ai actor and denies, with a remedy, for
   const denied = stage2('S5', false, false, true)
   expect(denied).toMatchObject({ row: 'X7', action: 'deny', code: 'CONTAINMENT_UNVERIFIED' })
   expect(denied.detail).toContain('Fix: launch it through its kairo-* wrapper')
-  for (const [state, tr, k] of [['S1', true, true], ['S3', true, false], ['S2', true, false], ['S3', false, true], ['S5', true, true]] as const) expect(stage2(state, tr, k, true)).toEqual(stage2(state, tr, k))
+  // S1 (X1) is no longer unchanged for a native launch (L7 F2, covered by its own test above).
+  for (const [state, tr, k] of [['S3', true, false], ['S2', true, false], ['S3', false, true], ['S5', true, true]] as const) expect(stage2(state, tr, k, true)).toEqual(stage2(state, tr, k))
   for (const [name, gentle, native] of [['team-builder', false, true], ['kairo-explorer', false, true], ['team-reviewer-codex', false, true], ['general-purpose', false, true], ['kairo-claude', false, false],
     ['kairo-codex', false, false], ['kairo-opencode-go', false, false], ['review-risk', true, false], ['', false, false], [undefined, false, false]] as const) expect(isNativeClaudeSubagent(name, gentle)).toBe(native)
+})
+
+// ---- L11 N2: the contained_route_unavailable marker is valid only on the guard's own P17 shape ----
+const marked = (d: Directive): Directive => ({ ...d, qualification: { ...d.qualification, reason: 'contained_route_unavailable' } }) as Directive
+test('L11 N2 probe 3: the contained_route_unavailable marker is valid only on the converted P17; a P9, P10, P13 or P14 carrying it is invalid', () => {
+  expect(validateDirective(marked(p17({ identity: { state: 'unlinked', taskId: null, admissionBound: false } }))).valid).toBe(true)
+  expect(validateDirective(marked(p17())).valid).toBe(true)
+  const p9 = { ...p14(), row: 'P9', action: 'deny', reasonCode: 'ELIGIBILITY_FAILURE', routing: { ledger: 'none', trace: 'denied' }, traceClass: 'denied', target: undefined,
+    identity: { state: 'linked', taskId: 'task-1', admissionBound: true }, qualification: { state: 'scorer_failed', qualified: [], s5Excluded: [], eligible: [], candidates: [] } } as unknown as Directive
+  const p10 = { ...p14(), row: 'P10', action: 'deny', reasonCode: 'WAIT_FOR_INDEPENDENT_REVIEW', routing: { ledger: 'none', trace: 'denied' }, traceClass: 'denied', target: undefined,
+    identity: { state: 'linked', taskId: 'task-1', admissionBound: true }, qualification: { ...p14().qualification, s5Excluded: ['codex'], eligible: ['claude'] } } as unknown as Directive
+  const p13 = { ...keep(), row: 'P13', reasonCode: 'EXHAUSTION_UNKNOWN', restrictions: { exhaustionRead: 'unreadable', ignored: [], confirmed: [] } } as unknown as Directive
+  for (const [name, directive] of [['P9', p9], ['P10', p10], ['P13', p13], ['P14', p14()], ['P15', keep()]] as const) {
+    expect(validateDirective(directive).valid, `${name} without the marker`).toBe(true)
+    expect(validateDirective(marked(directive)).valid, `${name} with the marker`).toBe(false)
+  }
+  // The marker never lets a denial carry anything but the closed P17 shape: no target and no qualified candidates.
+  expect(validateDirective(marked(p17({ qualification: { state: 'ok', qualified: ['claude'], s5Excluded: [], eligible: ['claude'], candidates: [{ provider: 'claude', model: 'sonnet', agent: null, effort: null }] } }))).valid).toBe(false)
+  expect(validateDirective(marked(p17({ identity: { state: 'linked', taskId: 'task-1', admissionBound: true } }))).valid).toBe(false)
 })

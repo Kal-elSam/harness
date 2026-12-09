@@ -57,11 +57,11 @@ const view = (w, out, legacyRoutesOnly = false) => normalized(JSON.parse(JSON.st
 const CASES = [
   ['contract disabled (inactive envelope), Builder team', BUILDER_TEAM, DISABLED, false],
   ['contract enabled without activation record (configured, not effective)', BUILDER_TEAM, ENABLED_NO_RECORD, false],
-  ['no contract file, Reviewer team', undefined, 'rm', false],
+  ['no contract file, Reviewer team', undefined, 'rm', false, true],
   ['contract disabled while a provider is exhausted', BUILDER_TEAM, DISABLED, true],
 ];
 
-for (const [name, team, contract, exhaust] of CASES) test(`legacy differential, current core: ${name}`, { skip }, async () => {
+for (const [name, team, contract, exhaust, containsReadOnly] of CASES) test(`legacy differential, current core: ${name}`, { skip }, async () => {
   const { oldRegister } = await extract();
   const build = async label => { const w = await side(label, team, contract === 'rm' ? undefined : contract, exhaust); if (contract === 'rm') rmSync(w.contractPath, { force: true }); return w; };
   const wOld = await build('diff-old-hook'), wNew = await build('diff-new-hook');
@@ -73,11 +73,36 @@ for (const [name, team, contract, exhaust] of CASES) test(`legacy differential, 
   const after = drive(wNew, { events: EVENTS(), ...subagentEnv(wNew) });
   assert.ok(negotiated(after).length >= 1 && negotiated(before).length === 0, 'the new hook negotiated, the old one never did');
   assert.ok(before.launches.length >= 4, 'the comparison covers real launches');
-  assert.deepEqual(view(wNew, after), { ...view(wOld, before), routes: view(wNew, after).routes }, 'the effective launches and denials are identical');
+  const viewNew = view(wNew, after), viewOld = view(wOld, before);
+  const events = EVENTS();
+  const native = event => !/^(kairo-|review-|jd-)/.test(event.subagent_type);
+  // The old hook launches every event (nothing is denied), so its launch list is aligned with the events. The new hook's launches are the events it did not deny, in order.
+  assert.equal(viewOld.launches.length, events.length, 'the old hook launched every event');
+  const keptEvents = events.map((_, i) => i).filter(i => viewNew.denied[i] === null);
+  assert.equal(viewNew.launches.length, keptEvents.length);
+  const expectedLaunches = keptEvents.map(i => viewOld.launches[i]);
+  const expectedDenied = viewOld.denied.map((old, i) => viewNew.denied[i] === null ? old : viewNew.denied[i]);
+  // L13 (R1, owner decision L10): a native Claude subagent (not a wrapper, not a gentle-ai actor) whose legacy route is not a valid ROUTED answer is denied by the closed X7 instead of
+  // launching unchanged. Those events are the only denials: each must be such a native subagent.
+  events.forEach((event, i) => {
+    if (viewNew.denied[i] === null) return;
+    assert.match(viewNew.denied[i], /\(CONTAINMENT_UNVERIFIED, X7\)/, `${event.subagent_type}: the denial is the closed X7`);
+    assert.ok(native(event), `${event.subagent_type}: only a native Claude subagent is denied here`);
+  });
+  if (containsReadOnly) {
+    // L11 (N1): the legacy route answer carries the containment of a read-only role, so the Reviewer launch the old hook made natively runs through the contained kairo-claude wrapper.
+    // That one launch is the only other difference; every other launch is identical.
+    const index = viewNew.launches.findIndex((launch, j) => launch.subagent_type === 'kairo-claude' && expectedLaunches[j].subagent_type !== 'kairo-claude');
+    assert.ok(index >= 0, 'a read-only role is launched through the contained wrapper');
+    assert.match(viewNew.launches[index].prompt, /^kairo-model: sonnet\nKairo-Execution-Id: <id>\n/);
+    assert.ok(viewNew.launches[index].prompt.endsWith(expectedLaunches[index].prompt), 'the wrapper carries the unchanged task prompt');
+    expectedLaunches[index] = viewNew.launches[index];
+  }
+  assert.deepEqual(viewNew, { ...viewOld, launches: expectedLaunches, denied: expectedDenied, routes: viewNew.routes }, 'the effective launches and denials are identical');
   assert.deepEqual(view(wNew, after, true).routes, view(wOld, before).routes, 'the legacy route reads (argv) are identical, one per launch that makes one');
 });
 
-test('legacy differential, older core (62a9dd6f8): negotiation is rejected as an unknown option and every launch is an availability denial (L12)', { skip }, async () => {
+test('legacy differential, older core (62a9dd6f8): negotiation is rejected as an unknown option; a native Claude subagent fails closed (L7 F2) and a gentle-ai actor is an availability denial (L12)', { skip }, async () => {
   const { oldRegister, oldBin } = await extract();
   const build = label => side(label, BUILDER_TEAM, ENABLED_NO_RECORD, false);
   const wOld = await build('diff-oldcore-old-hook'), wNew = await build('diff-oldcore-new-hook');
@@ -90,7 +115,15 @@ test('legacy differential, older core (62a9dd6f8): negotiation is rejected as an
   // every Agent launch with an incompatible-core diagnostic. The old hook against the older core is unchanged.
   assert.ok(before.launches.length >= 4, 'the old hook still launches against the older core');
   assert.deepEqual(after.launches, [], 'nothing reaches the host through the new hook');
-  for (const outcome of after.outcomes) assert.match(outcome.denied ?? '', /^Kairo is unavailable, so this Agent launch was blocked \(not a billing decision\): kairo team check-agent does not support the option --session-id: the installed Kairo core is older than this kairo-router plugin\..*Fix: update the Kairo core/);
+  // L7 (F2): an older core is no legacy route for a native Claude subagent: it is denied by the closed X7 before the billing check is even asked, and nothing was recorded as a launch.
+  // A gentle-ai actor is not a native subagent and keeps the L12 availability denial.
+  const events = EVENTS();
+  assert.equal(after.outcomes.length, events.length);
+  events.forEach((event, index) => {
+    const denied = after.outcomes[index].denied ?? '';
+    if (['review-risk', 'jd-judge-a'].includes(event.subagent_type)) assert.match(denied, /^Kairo is unavailable, so this Agent launch was blocked \(not a billing decision\): kairo team check-agent does not support the option --session-id: the installed Kairo core is older than this kairo-router plugin\..*Fix: update the Kairo core/, event.subagent_type);
+    else assert.match(denied, /\(CONTAINMENT_UNVERIFIED, X7\)/, `${event.subagent_type}: a native Claude subagent is denied, never launched on the legacy route`);
+  });
 });
 
 test('older core with a task-marked reviewer and an enabled file (S5): the launch is an availability denial (L12), never an unverified launch', { skip }, async () => {

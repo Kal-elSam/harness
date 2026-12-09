@@ -14,6 +14,8 @@ export const MAX_DIRECTIVE_WINDOW_MS = 5 * 60_000
 /** The longest window a core exhaustion marker can have; a cached restriction never lives longer than this from now. */
 export const MAX_RESTRICTION_WINDOW_MS = 5 * 3600_000
 
+/** L7: the qualification reason of a P17 that converts what would have been a keep for a contained role; the hook applies it where the keep would have launched. */
+export const CONTAINED_ROUTE_UNAVAILABLE = 'contained_route_unavailable'
 /** The OS containment a redirect carries (L1): the permission of a role that must not write the project (read-only or scratch-only). */
 export const CONTAINMENT_MODES = ['read-only', 'scratch-only']
 export type Target = { provider: string, model?: string | null, agent?: string | null, effort?: string | null, role?: string, containment?: string }
@@ -94,7 +96,8 @@ const ROW_RULES: Record<string, (d: any) => boolean> = {
     || (d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider)
       && d.qualification.candidates.some((c: any) => c.provider === d.target?.provider && c.model === (d.target?.model ?? null) && c.capability === 'unverified')),
   P14: d => d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
-  P17: d => d.identity.state === 'linked' && !d.identity.admissionBound && d.qualification.state === 'scorer_failed',
+  // L7: P17 is also the deny of a contained role that has no verified contained route (any identity), so it needs no linked identity: it is a deny and only restricts.
+  P17: d => !d.identity.admissionBound && d.qualification.state === 'scorer_failed',
 }
 
 /** Deep schema check, the closed combination list and the per-row invariants. A failure is an invalid directive, never permission. */
@@ -123,7 +126,9 @@ export function validateDirective(value: unknown): { valid: boolean, errors: str
   const { identity, qualification, restrictions, attempt, activation } = value
   if (!['linked', 'task_unreadable', 'unlinked', 'none'].includes(identity.state) || !(identity.taskId === null || token(identity.taskId, 128)) || typeof identity.admissionBound !== 'boolean') fail('identity')
   if (identity.state !== 'linked' && identity.taskId !== null) fail('identity task id without a linked identity')
-  if (qualification.reason !== undefined && qualification.reason !== 'capability_unverified') fail('qualification reason')
+  if (qualification.reason !== undefined && !['capability_unverified', CONTAINED_ROUTE_UNAVAILABLE].includes(qualification.reason)) fail('qualification reason')
+  // L11: the marker only describes the guard's own P17 (a deny); on any other row it would let a deny be applied out of order, so it is not a valid combination.
+  if (qualification.reason === CONTAINED_ROUTE_UNAVAILABLE && (value.row !== 'P17' || value.action !== 'deny')) fail('qualification reason is only valid on the converted P17')
   if (!['ok', 'scorer_failed'].includes(qualification.state) || !Array.isArray(qualification.candidates) || !qualification.candidates.every((c: any) => isObject(c) && token(c.provider, 40)) || !strings(qualification.qualified) || !strings(qualification.s5Excluded) || !strings(qualification.eligible)) fail('qualification')
   else {
     if (!subset(qualification.s5Excluded, qualification.qualified) || !subset(qualification.eligible, qualification.qualified)) fail('qualification sets are not subsets of qualified')
@@ -300,7 +305,9 @@ export const isNativeClaudeSubagent = (name: string | undefined, gentle: boolean
 
 /** TR is a task-marked reviewer by the facts the hook has; K is a known confirmed restriction on the original provider; N is a native Claude subagent. First match wins. */
 export function stage2(state: Stage1, tr: boolean, k: boolean, native = false): Transport {
-  if (state === 'S1') return { row: 'X1', action: 'keep', detail: 'the contract is disabled: legacy launch' }
+  // L7 (F2): X1 is the legacy route for a wrapper or a gentle-ai actor. A native Claude subagent never reaches it: with no valid directive (a failed channel next
+  // to a disabled contract) it falls through to the closed X7 below, because only a valid contract_inactive envelope is a legitimate legacy route for it.
+  if (state === 'S1' && !native) return { row: 'X1', action: 'keep', detail: 'the contract is disabled: legacy launch' }
   if (tr && state === 'S3') return { row: 'X2', action: 'deny', code: 'ADMISSION_UNAVAILABLE', detail: 'admission is active but the Router gave no decision for this launch; it was not evaluated' }
   if (tr && state === 'S2') return { row: 'X3', action: 'deny', code: 'ADMISSION_STATE_UNKNOWN', detail: 'the admission contract is corrupt or unreadable; this launch was not evaluated' }
   if (tr && state === 'S6') return { row: 'X4', action: 'deny', code: 'ADMISSION_STATE_UNKNOWN', detail: 'admission was active recently but its state cannot be read now; this launch was not evaluated' }

@@ -229,3 +229,19 @@ test('R1 on the real state through team exec: after the evidence an explicit mod
   assert.notEqual(ran.code, 0);
   assert.match(ran.errs.join(''), /P6|MODEL_UNREPRESENTABLE/, JSON.stringify(ran));
 });
+
+// ---- L7 F3: the hook carries the core's admission fact (identity.admissionBound) explicitly; the trace never infers it from identityState ----
+test('F3 through the plugin: the admission-bound seat review keeps its seat labels and the hook sends admissionBound true', async t => {
+  const w = await realFlowWorld(t, { assignments: ASSIGN });
+  await registerAgents(w.dirs, 'kairo-quality-lead');
+  await w.writer('codex', 'cx-lead');
+  const out = drive(w, { events: [agentEvent('kairo-quality-lead', { prompt: 'Review it.\nKairo-Task-Id: task-1\n' })] });
+  assert.equal(directivesOf(out)[0].row, 'P12u');
+  assert.equal(directivesOf(out)[0].identity.admissionBound, true);
+  const sent = out.traces.find(row => row.source === 'hook' && row.directive);
+  assert.equal(sent.directive.admissionBound, true);
+  for (const row of (await rowsOf(routingTracePath(w.h.home, w.h.root))).filter(r => r.source === 'hook')) {
+    assert.deepEqual(markers(row), MARKED);
+    assert.equal(row.directive.admissionBound, true);
+  }
+});
