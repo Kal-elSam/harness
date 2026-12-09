@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, MATRIX, applyDirective, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, launchFacts, HOOK_ROWS, newSessionState, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
+import { LAUNCH_DIRECTIVE_V1, LAUNCH_ENVELOPE_V1, MATRIX, applyDirective, CONTAINMENT_MODES, isNativeClaudeSubagent, bindingError, cachedDirectiveCurrent, cachedRestrictions, classifyReply, fileStateFromStatus, learnDirective, launchFacts, HOOK_ROWS, newSessionState, restrictionKnown, stage1, stage2, validateDirective } from './launch-protocol'
 import type { ChannelState, Directive, FileState } from './launch-protocol'
 
 const NOW = Date.parse('2026-11-09T12:00:00.000Z')
@@ -229,4 +229,55 @@ test('a redirect target may name the role the core resolved: a well formed one i
   expect(validateDirective(target('Builder')).valid).toBe(true)
   expect(validateDirective(p14()).valid).toBe(true)
   for (const role of ['', 5, 'x'.repeat(81), 'a\u0000b']) expect(validateDirective(target(role)).valid).toBe(false)
+})
+
+// ---- L1: the contained Claude redirect (P12u that names a containment) and X7 failing closed for a native Claude subagent ----
+const contained = (mode: string = 'read-only', extra: Record<string, unknown> = {}): Directive => ({ ...p12u(), identity: { state: 'unlinked', taskId: null, admissionBound: false },
+  target: { provider: 'claude', model: 'sonnet', agent: null, effort: 'low', role: 'Explorer', containment: mode },
+  qualification: { state: 'ok', qualified: ['claude'], s5Excluded: [], eligible: ['claude'], candidates: [{ provider: 'claude', model: 'sonnet', agent: null, effort: 'low' }] }, ...extra }) as Directive
+
+test('the contained Claude redirect is a valid P12u only for a Claude target with a legal containment and a plain qualified candidate', () => {
+  expect(CONTAINMENT_MODES).toEqual(['read-only', 'scratch-only'])
+  for (const mode of CONTAINMENT_MODES) {
+    expect(validateDirective(contained(mode)).valid).toBe(true)
+    expect(classify(stdout(contained(mode))).state).toBe('valid_directive')
+  }
+  const target = (change: Record<string, unknown>) => ({ ...contained().target, ...change })
+  for (const change of [{ target: target({ containment: 'write' }) }, { target: target({ containment: '' }) }, { target: target({ containment: 5 }) }, { target: target({ provider: 'codex' }) },
+    { credit: { selection: 'provisional', independence: 'provisional' } }, { routing: { ledger: 'linked', trace: 'governed-provisional' } }, { action: 'keep', target: undefined }, { reasonCode: 'ROUTED_OPERATIONAL' },
+    { qualification: { ...contained().qualification, eligible: [], qualified: ['claude'] } }, { qualification: { ...contained().qualification, candidates: [{ provider: 'claude', model: 'sonnet', agent: null, effort: 'low', capability: 'unverified' }] } }]) {
+    expect(validateDirective(contained('read-only', change as Record<string, unknown>)).valid).toBe(false)
+  }
+})
+
+// The admission-bound (linked) Reviewer on Claude is contained too: P12 keeps its credit, ledger and identity rules, and only gains the containment word.
+const p12linked = (target: Record<string, any>): Directive => ({ ...p14(), row: 'P12', reasonCode: 'ROUTED_LINKED', credit: { selection: 'provisional', independence: 'provisional' },
+  routing: { ledger: 'linked', trace: 'governed-provisional' }, traceClass: 'governed-provisional', identity: { state: 'linked', taskId: 'task-1', admissionBound: true }, target,
+  qualification: { state: 'ok', qualified: [target.provider], s5Excluded: [], eligible: [target.provider], candidates: [{ provider: target.provider, model: target.model, agent: null, effort: target.effort }] } }) as Directive
+
+test('a linked Reviewer (P12) on Claude may carry the read-only containment, keeps its credit and identity rules, and never on another provider', () => {
+  const claudeTarget = { provider: 'claude', model: 'sonnet', agent: null, effort: 'low', role: 'Reviewer' }
+  expect(validateDirective(p12linked(claudeTarget)).valid).toBe(true)
+  expect(validateDirective(p12linked({ ...claudeTarget, containment: 'read-only' })).valid).toBe(true)
+  expect(classify(stdout(p12linked({ ...claudeTarget, containment: 'read-only' }))).state).toBe('valid_directive')
+  expect(validateDirective(p12linked({ ...claudeTarget, containment: 'write' })).valid).toBe(false)
+  const codex = { provider: 'codex', model: 'sol', agent: null, effort: null, role: 'Reviewer' }
+  expect(validateDirective(p12linked(codex)).valid).toBe(true)
+  expect(validateDirective(p12linked({ ...codex, containment: 'read-only' })).valid).toBe(false)
+})
+
+test('the P12u of an acknowledged seat is unchanged by the containment rule: it still needs the admission binding and an unverified candidate', () => {
+  expect(validateDirective(p12u()).valid).toBe(true)
+  expect(validateDirective(p12u({ identity: { state: 'linked', taskId: 'task-1', admissionBound: false } })).valid).toBe(false)
+})
+
+test('X7 keeps for a wrapper or a gentle-ai actor and denies, with a remedy, for a native Claude subagent; no other row changes', () => {
+  expect(stage2('S5', false, false)).toMatchObject({ row: 'X7', action: 'keep' })
+  expect(stage2('S5', false, false, false)).toMatchObject({ row: 'X7', action: 'keep' })
+  const denied = stage2('S5', false, false, true)
+  expect(denied).toMatchObject({ row: 'X7', action: 'deny', code: 'CONTAINMENT_UNVERIFIED' })
+  expect(denied.detail).toContain('Fix: launch it through its kairo-* wrapper')
+  for (const [state, tr, k] of [['S1', true, true], ['S3', true, false], ['S2', true, false], ['S3', false, true], ['S5', true, true]] as const) expect(stage2(state, tr, k, true)).toEqual(stage2(state, tr, k))
+  for (const [name, gentle, native] of [['team-builder', false, true], ['kairo-explorer', false, true], ['team-reviewer-codex', false, true], ['general-purpose', false, true], ['kairo-claude', false, false],
+    ['kairo-codex', false, false], ['kairo-opencode-go', false, false], ['review-risk', true, false], ['', false, false], [undefined, false, false]] as const) expect(isNativeClaudeSubagent(name, gentle)).toBe(native)
 })

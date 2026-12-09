@@ -1,6 +1,7 @@
 // MA30-A (L57): every execution through a seat the user assigned by hand and acknowledged as capability unverified is recorded with
 // `override: true` and `capabilityUsed: "unverified"` in the trace AND the ledger, with or without an admission contract. Provenance only: no credit
 // changes. Real hook, real core, real exec code, scratch state; no model runs.
+import { containmentFake } from '../helpers/containment-fake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -65,7 +66,7 @@ test('R1: the outcome row inherits the launch row\'s markers even after the seat
 test('R1: team exec on the legacy path (no contract) records its launch row and trace row through the acknowledged seat with the markers', async () => {
   const w = await explorerWorld('msl-exec', { seat: acknowledged() });
   const spawns = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('Map the code.')], stderr: { write() {} }, stdout: { write() {} },
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, containmentDeps: containmentFake(), stdin: [Buffer.from('Map the code.')], stderr: { write() {} }, stdout: { write() {} },
     spawn: (command, args) => { spawns.push(command); const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); setImmediate(() => c.emit('close', 0, null)); return c; } };
   const code = await runTeamExecCli({ provider: 'claude', model: 'claude-haiku-5-5', role: 'Explorer', cwd: w.dirs.project }, deps);
   assert.equal(code, 0);

@@ -165,3 +165,153 @@ test('the redirect target names the role the core resolved, and core and hook va
   }
   assert.equal(core.validateLaunchDirective({ ...d, target: { ...d.target, role: '' } }).valid, false);
 });
+
+// ---- L1: a native Claude launch of a read-only or scratch-only role is redirected, deterministically, to kairo-claude (team exec under srt) ----------
+import { SONNET } from './helpers.js';
+const containedWorld = (label, role) => matrixWorld(label, { team: [[role, SONNET]], pools: { [role]: [SONNET] } });
+const FACTS = { originalProvider: 'claude', sessionId: 's', attemptId: 'a', rows: ['P12u'] };
+
+for (const [agent, role, mode] of [['team-explorer', 'Explorer', 'read-only'], ['team-test-runner', 'Test Repro Runner', 'scratch-only']]) {
+  test(`containment: ${agent} (${role}, ${mode}) is decided as a P12u redirect to claude that names the containment, with no credit`, async () => {
+    const w = await containedWorld(`rw-contain-${mode}`, role);
+    const d = w.directive(agent, FACTS).json;
+    assert.equal(d.row, 'P12u');
+    assert.equal(d.action, 'redirect');
+    assert.equal(d.reasonCode, 'ROUTED_UNVERIFIED_OVERRIDE');
+    assert.deepEqual([d.target.provider, d.target.role, d.target.containment], ['claude', role, mode]);
+    assert.deepEqual(d.credit, { selection: 'none', independence: 'none' });
+    assert.equal(d.identity.admissionBound, false, 'it needs no admission binding');
+    assert.equal(core.validateLaunchDirective(d).valid, true);
+    assert.equal(hook.validateDirective(d).valid, true);
+    // Deterministic: the same facts decide the same row and target again.
+    const again = w.directive(agent, FACTS).json;
+    assert.deepEqual([again.row, again.target], [d.row, d.target]);
+  });
+
+  test(`containment: the hook launches ${agent} through kairo-claude carrying its role, model and execution id (the wrapper runs team exec)`, async () => {
+    const w = await containedWorld(`rw-contain-hook-${mode}`, role);
+    const out = drive(w, { events: [agentEvent(agent)] });
+    assert.equal(directivesOf(out)[0].row, 'P12u');
+    const launched = out.launches[0];
+    assert.equal(out.outcomes[0].denied, null);
+    assert.equal(launched.subagent_type, 'kairo-claude');
+    assert.match(launched.prompt, new RegExp(`^kairo-model: sonnet\\nkairo-provider: claude\\n`));
+    assert.match(launched.prompt, new RegExp(`^kairo-role: ${role}$`, 'm'));
+    assert.match(launched.prompt, /^Kairo-Execution-Id: [0-9a-f-]{36}$/m);
+    assert.equal('model' in launched, false, 'the wrapper gets no model alias of the work');
+    assert.match(launched.prompt, /Do the work\.$/);
+  });
+}
+
+test('containment: a caller that did not declare P12u is not redirected (the previous decision is kept), and a scoped-write role (Builder) never is', async () => {
+  const w = await containedWorld('rw-contain-norows', 'Explorer');
+  const noRows = w.directive('team-explorer', { originalProvider: 'claude', sessionId: 's', attemptId: 'a' }).json;
+  assert.notEqual(noRows.row, 'P12u', 'a caller that cannot apply P12u never gets the contained P12u row');
+  const b = await containedWorld('rw-contain-builder', 'Builder');
+  const builder = b.directive('team-builder', FACTS).json;
+  assert.equal(builder.row, 'P14');
+  assert.equal(builder.target.containment, undefined);
+  const out = drive(b, { events: [agentEvent('team-builder')] });
+  assert.equal(out.launches[0].subagent_type, 'team-builder', 'the Builder is launched as before, not through kairo-claude');
+});
+
+test('containment: the admission-bound P12u (acknowledged seat) keeps its shape: no containment in its target', async () => {
+  const w = await acknowledgedSeatWorld('rw-contain-seat');
+  const d = w.directive('kairo-quality-lead', { originalProvider: 'claude', sessionId: 's', attemptId: 'a', rows: ['P12u'], task: { id: 'task-1' } }).json;
+  assert.equal(d.row, 'P12u');
+  assert.equal(d.identity.admissionBound, true);
+  assert.equal(d.target.containment, undefined);
+});
+
+test('containment: core and hook validate the containment field identically, and a contained P12u is valid only for a Claude target with a legal mode', async () => {
+  const w = await containedWorld('rw-contain-validators', 'Explorer');
+  const d = w.directive('team-explorer', FACTS).json;
+  assert.equal(d.target.containment, 'read-only');
+  const variants = [['read-only', 'claude'], ['scratch-only', 'claude'], ['write', 'claude'], ['', 'claude'], [5, 'claude'], [undefined, 'claude'], ['read-only', 'codex']];
+  for (const [containment, provider] of variants) {
+    const candidate = structuredClone(d);
+    candidate.target.provider = provider;
+    if (provider !== 'claude') candidate.qualification.candidates = candidate.qualification.candidates.map(c => ({ ...c, provider }));
+    if (containment === undefined) delete candidate.target.containment; else candidate.target.containment = containment;
+    const coreValid = core.validateLaunchDirective(candidate).valid, hookValid = hook.validateDirective(candidate).valid;
+    assert.equal(hookValid, coreValid, JSON.stringify([containment, provider]));
+  }
+  for (const bad of ['write', '', 5]) {
+    const candidate = structuredClone(d); candidate.target.containment = bad;
+    assert.equal(core.validateLaunchDirective(candidate).valid, false, JSON.stringify(bad));
+    assert.equal(hook.validateDirective(candidate).valid, false, JSON.stringify(bad));
+  }
+  const toCodex = structuredClone(d); toCodex.target.provider = 'codex';
+  assert.equal(core.validateLaunchDirective(toCodex).valid, false, 'a contained redirect never leaves Claude');
+});
+
+// ---- L1: kairo-claude is renderable, routed through team exec, and not part of what a sync installs ----------------------------------------------
+import host, { WRAPPER_COMMANDS, WRAPPER_PROVIDERS, CONTAINED_WRAPPER_COMMANDS } from '../../src/global/hosts/claude-code.js';
+test('renderWrapperAgent("claude") renders kairo-claude through `kairo team exec --provider claude`; it is rendering only, never part of the installed wrapper set', () => {
+  const { path, content } = renderWrapperAgent('claude');
+  assert.equal(path, '.claude/agents/kairo-claude.md');
+  assert.match(content, /^name: kairo-claude$/m);
+  assert.match(content, /kairo team exec --provider claude --model "\$model" --no-record \$\{effort:\+--effort "\$effort"\} \$\{role:\+--role "\$role"\}/);
+  assert.match(content, /<!-- kairo-role: v1 host=claude-code role=kairo-claude -->/);
+  assert.equal(renderWrapperAgent('codex').content.replaceAll('codex', 'claude'), content, 'same structure as every other transport wrapper: only the provider differs');
+  assert.deepEqual(Object.keys(CONTAINED_WRAPPER_COMMANDS), ['claude']);
+  assert.equal(Object.hasOwn(WRAPPER_COMMANDS, 'claude'), false, 'the installed set is unchanged: activating the contained wrapper is a separate, explicit step');
+  assert.deepEqual(WRAPPER_PROVIDERS, [...Object.keys(WRAPPER_COMMANDS), 'claude']);
+  assert.equal(host.renderWrapperAgents({ env: {} }).some(entry => entry.path.endsWith('kairo-claude.md')), false, 'a sync does not install kairo-claude');
+  assert.throws(() => renderWrapperAgent('nope'), /Unsupported wrapper provider/);
+});
+
+// ---- L1: a linked (admission-bound) Reviewer that lands on Claude is contained too; admission, independence and task identity are decided as before ----
+const REVIEW_PROMPT = 'Review it.\nKairo-Task-Id: task-1\n';
+const reviewerWorld = async (label, pools) => {
+  const w = await matrixWorld(label, pools ? { pools: { Reviewer: pools } } : {});
+  await w.registerAgents('kairo-reviewer');
+  return w;
+};
+
+test('containment: a linked Reviewer routed to Claude (another provider wrote for the task) is a P12 redirect that names the containment and runs through kairo-claude with the task marker kept', async () => {
+  const w = await reviewerWorld('rw-contain-linked');
+  await w.writer('codex', 'sol');
+  const d = w.directive('kairo-reviewer', { ...FACTS, task: { id: 'task-1' } }).json;
+  assert.equal(d.row, 'P12');
+  assert.equal(d.identity.admissionBound, true);
+  assert.deepEqual([d.target.provider, d.target.containment, d.target.role], ['claude', 'read-only', 'Reviewer']);
+  assert.deepEqual(d.credit, { selection: 'provisional', independence: 'provisional' }, 'the governed credit of P12 is unchanged');
+  assert.equal(core.validateLaunchDirective(d).valid, true);
+  assert.equal(hook.validateDirective(d).valid, true);
+  const out = drive(w, { events: [agentEvent('kairo-reviewer', { prompt: REVIEW_PROMPT })] });
+  assert.equal(directivesOf(out)[0].row, 'P12');
+  assert.equal(out.outcomes[0].denied, null);
+  assert.equal(out.launches[0].subagent_type, 'kairo-claude');
+  assert.match(out.launches[0].prompt, /^kairo-role: Reviewer$/m);
+  assert.match(out.launches[0].prompt, /^Kairo-Task-Id: task-1$/m, 'the task identity travels with the launch');
+});
+
+test('containment: independence is unchanged: when Claude wrote for the task and is the only reviewer provider, the Reviewer is still refused (P10) and nothing is launched', async () => {
+  const w = await reviewerWorld('rw-contain-independence', [SONNET]);
+  await w.writer('claude', 'sonnet');
+  const out = drive(w, { events: [agentEvent('kairo-reviewer', { prompt: REVIEW_PROMPT })] });
+  assert.equal(out.launches.length, 0);
+  assert.match(out.outcomes[0].denied ?? '', /WAIT_FOR_INDEPENDENT_REVIEW, P10/);
+});
+
+test('containment: the Codex reviewer path is unchanged: a Reviewer that lands on Codex carries no containment and still launches kairo-codex', async () => {
+  const w = await reviewerWorld('rw-contain-codex');
+  await w.writer('claude', 'sonnet');
+  const d = w.directive('team-reviewer-codex', { ...FACTS, task: { id: 'task-1' } }).json;
+  assert.equal(d.row, 'P12');
+  assert.equal(d.target.provider, 'codex');
+  assert.equal(d.target.containment, undefined);
+  const out = drive(w, { events: [agentEvent('team-reviewer-codex', { prompt: REVIEW_PROMPT })] });
+  assert.equal(out.launches[0].subagent_type, 'kairo-codex');
+});
+
+test('containment: core and hook reject a containment on a non-Claude target the same way', async () => {
+  const w = await reviewerWorld('rw-contain-codex-shape');
+  await w.writer('claude', 'sonnet');
+  const d = w.directive('team-reviewer-codex', { ...FACTS, task: { id: 'task-1' } }).json;
+  assert.equal(d.target.provider, 'codex');
+  const forged = structuredClone(d); forged.target.containment = 'read-only';
+  assert.equal(core.validateLaunchDirective(forged).valid, false);
+  assert.equal(hook.validateDirective(forged).valid, false);
+});

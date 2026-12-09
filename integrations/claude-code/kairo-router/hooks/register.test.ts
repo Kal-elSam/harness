@@ -3144,7 +3144,9 @@ for (const [state, text, reason] of [
   await $.session.start({ cwd: '/tmp/project', surface: null, isInteractive: false })
   const result = await $.tool.call(agent())
   expect(w.processes).toEqual([])
-  expect(result.deny).toContain('Kairo is unavailable')
+  // The core cannot be reached, so the native launch has no directive: it is denied either by the billing check ("Kairo is unavailable") or, since L1,
+  // by X7 failing closed for a native Claude subagent. Either way nothing is launched and nothing falls back to a kairo on PATH.
+  expect(result.deny).toMatch(/Kairo is unavailable|CONTAINMENT_UNVERIFIED, X7/)
   expect(w.messages.some(message => message.startsWith(`Kairo managed runtime ${state}: `) && message.includes(reason)
     && message.includes('does not fall back to a kairo on PATH'))).toBe(true)
 })
@@ -3594,4 +3596,41 @@ test('D10 a subagent write keeps its behavior in every mode: it passes, the regi
   expect((await $.tool.call({ ...(editInput('NotebookEdit', registryFile) as object), agentId: 'sub' } as never)).deny).toBeUndefined()
   expect(routesReads(w)).toBe(0)
   expect(w.calls).toHaveLength(editTools.length + 1)
+})
+
+// ---- L1: X7 fails closed for a native Claude subagent; the kairo-* wrappers and gentle-ai actors keep the unchanged launch ----
+// Exercised through the hook itself with a core whose negotiated read and status query both fail (no directive, no snapshot): the transport row is X7.
+function x7World(on: On) {
+  const calls: Array<Record<string, unknown>> = [], processes: string[][] = [], traces: any[] = []
+  on('process.run', (_, e) => {
+    const argv = e.argv as string[]
+    if (argv[2] === 'record-trace') { traces.push(JSON.parse(argv[4])); return { value: { exitCode: 0, stdout: '', stderr: '', timedOut: false } } }
+    processes.push(argv)
+    if (argv[2] === 'check-agent') return { value: { exitCode: 0, stdout: '{"allowed":true}', stderr: '', timedOut: false } }
+    // Negotiated route, admission status and the legacy route: all unreachable.
+    return { value: { exitCode: null, stdout: '', stderr: '', timedOut: true } }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('tool.call', (_, e) => { const { tool_use_id, ...input } = e; calls.push(input); return { result: { content: [{ type: 'text', text: 'done' }] } } })
+  return { calls, processes, traces }
+}
+
+for (const name of ['team-builder', 'team-explorer', 'kairo-explorer', 'team-reviewer-codex']) baseTest(`L1 X7: the native Claude subagent ${name} is denied with a remedy when the core gives no directive`, async ($, on) => {
+  const w = x7World(on)
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: name, description: 'work', prompt: 'do it' })
+  expect(result.deny).toContain('(CONTAINMENT_UNVERIFIED, X7)')
+  expect(result.deny).toContain('Fix: launch it through its kairo-* wrapper (kairo-claude runs `kairo team exec` under srt)')
+  expect(w.calls).toEqual([])
+  expect(w.traces.some(row => row.routingDecision?.kind === 'denied' && row.routingDecision?.code === 'CONTAINMENT_UNVERIFIED')).toBe(true)
+})
+
+for (const name of ['kairo-claude', 'kairo-codex', 'review-risk']) baseTest(`L1 X7: ${name} (a kairo-* wrapper or a gentle-ai actor) keeps the unchanged launch`, async ($, on) => {
+  const w = x7World(on)
+  await start($)
+  const result = await $.tool.call({ tool: 'Agent', subagent_type: name, description: 'work', prompt: 'do it' })
+  expect(result.deny).toBeUndefined()
+  expect(w.calls).toHaveLength(1)
+  expect(w.calls[0].subagent_type).toBe(name)
 })

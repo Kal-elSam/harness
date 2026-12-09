@@ -27,6 +27,8 @@ export const SUPPORTED_PROTOCOLS = Object.freeze([LAUNCH_DIRECTIVE_SCHEMA]);
 export const DIRECTIVE_TTL_MS = 5 * 60_000;
 /** The extra rows a caller can declare it is able to apply. Only P12u exists; any other declared value is ignored. */
 export const DECLARABLE_ROWS = Object.freeze(['P12u']);
+/** The OS containment a redirect can carry (L1): the permissions of a role that must not write the project. */
+export const CONTAINMENT_MODES = Object.freeze(['read-only', 'scratch-only']);
 export const ATTEMPT_KINDS = Object.freeze(['initial', 'handover', 'fallback', 'retry']);
 const MAX_MARKER_WINDOW_MS = 5 * 3600000;
 const CAPACITY_FAILURES = new Set(['capacity', 'rate_limit', 'quota', 'exhausted']);
@@ -185,7 +187,11 @@ function roleFacts(facts, catalog) {
   const reviewerRole = Object.keys(registry).find(id => !isGentleOwnedActor(id) && registry[id]?.independentReview === true) ?? null;
   // 03A L3: the risk the role declares in the registry (a cross-provider risk makes the authorship of the task mandatory for this launch).
   const implicitRisks = typeof role === 'string' && !isGentleOwnedActor(role) ? [...implicitRoleRisks(role, registry)] : [];
-  return { role, independentReview, reviewerRole, implicitRisks };
+  // L1: the containment the role's permission requires (read-only or scratch-only), from the registry the catalog carries. A role without a registry
+  // entry, a scoped-write role and a gentle-ai actor have none: they keep the launch they always had.
+  const containment = typeof role === 'string' && !isGentleOwnedActor(role)
+    ? roleIdsOnRead(role).map(id => registry[id]?.permission).find(permission => CONTAINMENT_MODES.includes(permission)) ?? null : null;
+  return { role, independentReview, reviewerRole, implicitRisks, containment };
 }
 
 function readIdentityStatus(authorship, roleFacts) {
@@ -210,7 +216,7 @@ export async function collectLaunchEvidence({ facts, cwd, homeDir, projectRoot, 
   let contract, activation;
   try { ({ contract, activation } = await read.readContract(homeDir, projectRoot)); } catch { contract = { state: 'invalid', reason: 'unreadable' }; activation = null; }
   const evidence = { at, projectKey, contract: { ...contract, activation }, exhaustion: { state: 'unreadable', markers: {} }, identity: { state: 'none', taskId: null, excludedProviders: [] },
-    catalog: null, roleFacts: { role: facts.role, independentReview: false, reviewerRole: null, implicitRisks: [] }, qualification: { state: 'failed', reason: 'not_read', qualified: [], poolModels: [] },
+    catalog: null, roleFacts: { role: facts.role, independentReview: false, reviewerRole: null, implicitRisks: [], containment: null }, qualification: { state: 'failed', reason: 'not_read', qualified: [], poolModels: [] },
     restrictions: [], ignoredRestrictions: [], top: null, sets: null };
   // Only an effective, valid contract needs the rest of the snapshot. Anything else is the envelope path and reads nothing more.
   const effective = contract.state === 'active' && activation?.protocolVersions?.includes(LAUNCH_DIRECTIVE_SCHEMA) && activation.consumers?.includes('hook');
@@ -375,6 +381,15 @@ export function decideLaunch(facts, evidence) {
   // MA31: a task that requires governance is one with a linked identity (the identity every linked Reviewer denial P9 to P11 needs). A
   // non-Reviewer launch of it with no authorized route is denied, never kept: a keep would run it outside governance and unannounced.
   if (cls.identity === 'linked' && evidence.qualification.state === 'failed' && NO_ROUTE_REASONS.has(evidence.qualification.reason)) return pick('P17');
+  // L1 (containment): a NATIVE Claude launch of a role whose permission is read-only or scratch-only is redirected, deterministically, to
+  // kairo-claude, whose `kairo team exec` runs it under srt with deny-by-default writes. The transport is a function of the role's permission
+  // and of the original provider alone (no inference), so it uses the P12u redirect shape: an operational row with no credit, whose target is
+  // the same Claude pair the route already chose, carrying `containment`. It needs a caller that declared P12u (it must be able to apply a
+  // wrapper), a route that resolved Claude for the role, and is independent of the exhaustion read (an unreadable marker source never drops
+  // the restriction). Admission-bound launches decided above (P5 to P12g, P12u for an acknowledged seat) are untouched.
+  if (evidence.roleFacts.containment && original === 'claude' && facts.rows?.includes('P12u') && evidence.top?.provider === 'claude' && sets.eligible?.includes('claude')) {
+    return pick('P12u', { containment: evidence.roleFacts.containment });
+  }
   if (unreadable && originalExhausted) return pick('P13a');
   if (unreadable) return pick('P13');
   if (sets.eligible && sets.eligible.length > 0) return pick('P14');
@@ -391,12 +406,22 @@ const iso = ms => new Date(ms).toISOString();
  * resolved project root), sessionId and attemptId (echoed from the declared facts), protocolVersion, issuedAt and expiresAt.
  * A directive therefore names the one project, session and attempt it was issued for; the caller rejects any other.
  */
+/**
+ * L1: the containment a redirect target carries. A contained role (read-only or scratch-only permission) whose redirect lands on Claude runs through
+ * kairo-claude whatever the row that decided it: the contained P12u, an admission-bound P12 or the seat's P12u (their admission, independence and task
+ * identity are decided exactly as before; team exec decides again with the task) and an unlinked P14. A target on another provider carries none.
+ */
+const CONTAINED_ROWS = Object.freeze(['P12', 'P12u', 'P14']);
+const containmentOf = (decision, evidence) => decision.containment
+  ?? (CONTAINED_ROWS.includes(decision.row) && evidence.top?.provider === 'claude' ? evidence.roleFacts.containment ?? undefined : undefined);
+
 export function buildDirective(facts, evidence, decision) {
   const { cls, sets } = decision;
   const redirect = decision.action === 'redirect';
   // role: the role the core resolved for this launch. It travels with the launch to the transport wrapper, whose team exec decides again.
   const target = redirect && evidence.top ? { provider: evidence.top.provider, model: evidence.top.targetModel ?? evidence.top.modelId, agent: evidence.top.agent, effort: evidence.top.effort,
-    ...(typeof evidence.qualification.role === 'string' && evidence.qualification.role ? { role: evidence.qualification.role } : {}) } : null;
+    ...(typeof evidence.qualification.role === 'string' && evidence.qualification.role ? { role: evidence.qualification.role } : {}),
+    ...(containmentOf(decision, evidence) ? { containment: containmentOf(decision, evidence) } : {}) } : null;
   const handoverBlocked = facts.attemptKind === 'handover' && (cls.admissionBound || evidence.roleFacts.independentReview);
   const body = {
     schema: LAUNCH_DIRECTIVE_SCHEMA,
@@ -455,6 +480,10 @@ const isObject = v => v && typeof v === 'object' && !Array.isArray(v);
 const strings = v => Array.isArray(v) && v.every(x => typeof x === 'string');
 const subset = (a, b) => a.every(x => b.includes(x));
 
+// The contained redirect (L1): Claude to Claude, the route's own qualified candidate, an eligible provider; never an unverified seat.
+const containedRedirect = d => d.target?.provider === 'claude' && CONTAINMENT_MODES.includes(d.target.containment) && d.qualification.state === 'ok'
+  && d.qualification.eligible.includes('claude') && d.qualification.candidates.some(c => c.provider === 'claude' && c.model === (d.target.model ?? null) && c.capability === undefined);
+
 // Per-row invariants beyond the ledger, trace, credit and reason columns of MATRIX: what the snapshot must show for the row to exist.
 const ROW_RULES = Object.freeze({
   P3: d => d.restrictions.confirmed.length > 0,
@@ -470,8 +499,11 @@ const ROW_RULES = Object.freeze({
     && d.qualification.eligible.includes(d.target?.provider),
   P13a: d => d.restrictions.exhaustionRead === 'unreadable' && d.restrictions.confirmed.length > 0,
   P13: d => d.restrictions.exhaustionRead === 'unreadable',
-  P12u: d => d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok'
-    && d.qualification.eligible.includes(d.target?.provider) && d.qualification.candidates.some(c => c.provider === d.target?.provider && c.model === (d.target?.model ?? null) && c.capability === 'unverified'),
+  // L1: a target that names a containment is the contained Claude redirect (a read-only or scratch-only role, no admission binding, no unverified seat);
+  // every other P12u is the acknowledged manual seat exactly as before.
+  P12u: d => (d.target?.containment !== undefined && containedRedirect(d))
+    || (d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok'
+      && d.qualification.eligible.includes(d.target?.provider) && d.qualification.candidates.some(c => c.provider === d.target?.provider && c.model === (d.target?.model ?? null) && c.capability === 'unverified')),
   P14: d => d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
   P17: d => d.identity.state === 'linked' && !d.identity.admissionBound && d.qualification.state === 'scorer_failed',
 });
@@ -495,7 +527,8 @@ export function validateLaunchDirective(value) {
   }
   const hasTarget = value.target !== undefined;
   if (hasTarget !== (value.action === 'redirect')) fail('target only on redirect');
-  if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160) && (value.target.role === undefined || token(value.target.role)))) fail('target shape');
+  if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160) && (value.target.role === undefined || token(value.target.role))
+    && (value.target.containment === undefined || (CONTAINMENT_MODES.includes(value.target.containment) && value.target.provider === 'claude')))) fail('target shape');
   for (const key of ['identity', 'qualification', 'restrictions', 'credit', 'routing', 'attempt', 'activation', 'stamps']) if (!isObject(value[key])) fail(key);
   if (errors.length) return { valid: false, errors };
   const { identity, qualification, restrictions, attempt, activation } = value;

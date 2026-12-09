@@ -1,10 +1,10 @@
 import type { Register, EngineInterface } from 'claude-code'
 import { PANE, registerPane, setPane } from './pane'
 import { COVERAGE_INCOMPLETE, judgeSnapshot, snapshotPath } from './reviewer-snapshot'
-import { LAUNCH_DIRECTIVE_V1, bridgeMetadata, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, statusAnswered, transportDenial } from './launch-protocol'
+import { LAUNCH_DIRECTIVE_V1, bridgeMetadata, isNativeClaudeSubagent, admissionRemembered, applyDirective, cachedDirectiveCurrent, claimsDirective, projectKeyFromStatus, rememberAdmission, cachedRestrictions, classifyReply, fileStateFromStatus, launchFacts, learnDirective, newSessionState, restrictionKnown, stage1, stage2, statusAnswered, transportDenial } from './launch-protocol'
 import type { Classified, Directive, Reply, SessionState, Target } from './launch-protocol'
 
-type Route = { effort?: string, forwardRole?: string, excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
+type Route = { containment?: string, effort?: string, forwardRole?: string, excludedProviders?: string[], exhaustedProviders?: string[], admissionContract?: string, taskId?: string, priceBandExclusions?: Array<{ provider: string, modelId: string }>, role?: string, decision: string, provider: string, targetAgent?: string, targetModel: string, displayName?: string, distribution?: { targets?: Record<string, number>, deficits?: Record<string, number>, excludedForPressure?: string[] }, admission?: { candidates?: Array<{ provider?: string, modelId?: string, admitted?: boolean }> } }
 
 type ProviderPacing = { tier: string | null, expectedDeadTimeMs: number | null, windows: Array<{ name?: string, remainingPercent?: number, resetsAt?: string | null, tier?: string, expectedDeadTimeMs?: number }> }
 type Pacing = { stale?: boolean, generatedAt?: string, quotaObservedAt?: string | null, providers: Record<string, ProviderPacing>, preferredProvider?: string | null, nextWriter: string | null, writerCounts?: { claude: number, codex: number } }
@@ -27,7 +27,7 @@ function taskMarker(prompt: string | undefined): string | undefined {
   return markers.size > 1 ? 'invalid:multiple-task-markers' : markers.values().next().value
 }
 /** The provider an agent launch reaches when nothing rewrites it: a transport wrapper names its own provider, any other agent its vendor. */
-const agentProvider = (name: string | undefined) => /^kairo-(codex|opencode|opencode-go|opencode-zen|cursor|gemini)$/.exec(name ?? '')?.[1] ?? vendor(name ?? '')
+const agentProvider = (name: string | undefined) => /^kairo-(claude|codex|opencode|opencode-go|opencode-zen|cursor|gemini)$/.exec(name ?? '')?.[1] ?? vendor(name ?? '')
 /**
  * How long a route response keeps a linked Reviewer's admission state usable when a later route read fails (S100).
  * Short on purpose: the state is hook memory of one response, never authority beyond a retry of the same launch.
@@ -1234,7 +1234,7 @@ export const register: Register = (on, options = {}) => {
     const gentleName = gentleActors.has(e.subagent_type ?? '')
     const admissionKey = taskId === undefined || !e.subagent_type ? undefined : `${taskId}\u0000${e.subagent_type}`
     // ---- Negotiated path (core-hook protocol). Declares facts, receives one directive, classifies, binds, never decides. ----
-    type Negotiated = { kind: 'legacy' } | { kind: 'directive', directive: Directive } | { kind: 'deny', code: string, text: string, row: string } | { kind: 'unchanged', row: string, detail: string, coverage?: string }
+    type Negotiated = { kind: 'legacy' } | { kind: 'directive', directive: Directive } | { kind: 'deny', code: string, text: string, row: string, coverage?: string } | { kind: 'unchanged', row: string, detail: string, coverage?: string }
     const askCore = async (attemptKind: 'initial' | 'handover', attemptId: string, extra: { model?: string, handover?: { priorProvider: string, priorModel?: string, failureCategory: string, attempt: number, budget: number } } = {}): Promise<{ classified: Classified, now: number }> => {
       const now = await clockNow()
       const facts = launchFacts({ agent: e.subagent_type as string, originalProvider: agentProvider(e.subagent_type), model: extra.model, sessionId: protocol.sessionId, attemptId, taskId, attemptKind,
@@ -1272,7 +1272,8 @@ export const register: Register = (on, options = {}) => {
       const state = stage1(classified.state, fileStateFromStatus(status, !olderCore), cachedDirectiveCurrent(protocol, now))
       // A launch the core already classified admission-bound for this task and agent stays a task-marked reviewer while that directive is current (it can only restrict).
       const reviewer = taskId !== undefined && ((e.subagent_type ?? '').startsWith('review-') || admissionRemembered(protocol, admissionKey, now))
-      const row = stage2(state, reviewer, restrictionKnown(protocol, agentProvider(e.subagent_type), now))
+      const known = restrictionKnown(protocol, agentProvider(e.subagent_type), now)
+      const row = stage2(state, reviewer, known)
       if (row.action === 'deny') return { kind: 'deny', code: row.code as string, text: transportDenial(row), row: row.row }
       if (row.row === 'X1' || olderCore) return { kind: 'legacy' }
       // Known-reviewer snapshot (S114): consulted only when nothing else decided, a task marker is present and the core could not even
@@ -1285,6 +1286,12 @@ export const register: Register = (on, options = {}) => {
           return { kind: 'deny', code: snap.code, text: transportDenial(snap), row: snap.row }
         }
         if (verdict.kind === 'incomplete') coverage = verdict.why
+      }
+      // L1: X7 fails closed for a native Claude subagent. The snapshot above can only add a denial (XS); nothing here, and no snapshot, authorizes
+      // the launch: offline the hook cannot prove the subagent keeps the restrictions of its role. Wrappers and gentle-ai actors keep X7.
+      if (row.row === 'X7') {
+        const closed = stage2(state, reviewer, known, isNativeClaudeSubagent(e.subagent_type, gentleName))
+        if (closed.action === 'deny') return { kind: 'deny', code: closed.code as string, text: `${transportDenial(closed)} [${classified.state}: ${classified.detail}]`, row: closed.row, ...(coverage ? { coverage } : {}) }
       }
       // The coverage reason travels as a structured field (T3.4), not as a prefix of the free-text detail.
       return { kind: 'unchanged', row: row.row, detail: `${classified.state} (${classified.detail}); ${row.detail}`, ...(coverage ? { coverage } : {}) }
@@ -1310,12 +1317,13 @@ export const register: Register = (on, options = {}) => {
     const directiveBlock = (): Record<string, unknown> => proto?.kind === 'directive' ? { directive: { id: proto.directive.id, protocolVersion: proto.directive.stamps.protocolVersion, row: proto.directive.row,
       action: proto.directive.action, reasonCode: proto.directive.reasonCode, traceClass: proto.directive.traceClass, credit: proto.directive.credit, attemptId: proto.directive.stamps.attemptId,
       identityState: proto.directive.identity.state, activation: proto.directive.activation,
-      ...(proto.directive.qualification.reason ? { qualificationReason: proto.directive.qualification.reason } : {}) } } : {}
+      ...(proto.directive.qualification.reason ? { qualificationReason: proto.directive.qualification.reason } : {}),
+      ...(proto.directive.row === 'P12u' && proto.directive.target?.containment ? { containment: proto.directive.target.containment } : {}) } } : {}
     type Application = { result: 'applied' | 'denied_by_host' | 'refused_invalid' | 'transport', row?: string, reason?: string }
     let application: Application | undefined
-    const denyTrace = (code: string, text: string, applied?: Application) => trace(() => ({ source: 'hook', agent: e.subagent_type, taskId, admissionContract: 1, routingDecision: { kind: 'denied', code, reason: text },
-      effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing, ...directiveBlock(), ...(applied ? { application: applied } : {}) }))
-    if (proto?.kind === 'deny') { denyTrace(proto.code, proto.text, { result: 'transport', row: proto.row }); return { deny: proto.text } }
+    const denyTrace = (code: string, text: string, applied?: Application, coverage?: string) => trace(() => ({ source: 'hook', agent: e.subagent_type, taskId, admissionContract: 1, routingDecision: { kind: 'denied', code, reason: text },
+      effectiveLaunch: { evidence: 'unknown' }, quotaSnapshot: pacing, ...directiveBlock(), ...(applied ? { application: applied } : {}), ...(coverage ? { coverage: { code: COVERAGE_INCOMPLETE, reason: coverage } } : {}) }))
+    if (proto?.kind === 'deny') { denyTrace(proto.code, proto.text, { result: 'transport', row: proto.row }, proto.coverage); return { deny: proto.text } }
     if (proto?.kind === 'directive' && proto.directive.action === 'deny') {
       const applied = applyDirective(proto.directive, e, () => undefined)
       if (applied.action === 'deny') { denyTrace(applied.code, applied.text, { result: 'denied_by_host', row: proto.directive.row }); return { deny: applied.text } }
@@ -1413,8 +1421,11 @@ export const register: Register = (on, options = {}) => {
     const keepsAgent = (_route: Route, _launched = e.subagent_type) => false
     let aliasWarned = false
     const routedInput = (route: Route, executionId: string, prompt = e.prompt, launched = e.subagent_type) => {
-      const claudeAlias = route.provider === 'claude' ? claudeModelAlias(route.targetModel) : undefined
-      if (route.provider === 'claude' && !claudeAlias && !aliasWarned) {
+      // L1: a contained Claude redirect runs through the kairo-claude wrapper (team exec under srt), so the wrapper carries the model in its metadata
+      // and the Agent tool gets no model alias of its own.
+      const contained = route.provider === 'claude' && typeof route.containment === 'string' && route.containment.length > 0
+      const claudeAlias = route.provider === 'claude' && !contained ? claudeModelAlias(route.targetModel) : undefined
+      if (route.provider === 'claude' && !contained && !claudeAlias && !aliasWarned) {
         aliasWarned = true
         toast(`routed model ${route.targetModel} has no Agent-tool alias; keeping the agent's own model`)
       }
@@ -1422,10 +1433,10 @@ export const register: Register = (on, options = {}) => {
       const mappedAgent = typeof route.targetAgent === 'string' && route.targetAgent.length > 0
       // A route whose mapped agent is the governed transport bridge itself (an official seat on Codex) is a wrapper launch like any unmapped one.
       const bridgeTarget = mappedAgent && /^kairo-(codex|opencode|opencode-go|opencode-zen|cursor|gemini)$/.test(route.targetAgent as string)
-      const wrapper = route.provider !== 'claude' && (bridgeTarget || (!mappedAgent && !keepsAgent(route, launched)))
+      const wrapper = contained || (route.provider !== 'claude' && (bridgeTarget || (!mappedAgent && !keepsAgent(route, launched))))
       return {
         ...(route.provider === 'claude' ? rest : e),
-        ...(mappedAgent ? { subagent_type: route.targetAgent } : wrapper ? { subagent_type: `kairo-${route.provider}` } : {}),
+        ...(contained ? { subagent_type: 'kairo-claude' } : mappedAgent ? { subagent_type: route.targetAgent } : wrapper ? { subagent_type: `kairo-${route.provider}` } : {}),
         // A directive redirect for a task-marked launch also names the role the core resolved: team exec decides this launch again and needs it.
         // G1: the governed identity of the launch travels as metadata lines the transport wrapper reads, never as a default of its own: the model,
         // the provider that wrapper serves, the effort the route chose (only a valid token, only when the route names one), the role the route
@@ -1517,7 +1528,7 @@ export const register: Register = (on, options = {}) => {
     // The provider the launch would reach when the route attempt fails after naming one.
     let intended: string | undefined
     // A launch target from a directive. The route-shaped record only feeds the shared launch plumbing (wrapper, alias, accounting).
-    const routeOf = (target: Target): Route => ({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent ?? undefined, targetModel: target.model ?? '', ...(typeof target.effort === 'string' && target.effort ? { effort: target.effort } : {}), ...(target.role ? { forwardRole: target.role } : {}) })
+    const routeOf = (target: Target): Route => ({ decision: 'ROUTED', provider: target.provider, targetAgent: target.agent ?? undefined, targetModel: target.model ?? '', ...(typeof target.effort === 'string' && target.effort ? { effort: target.effort } : {}), ...(target.role ? { forwardRole: target.role } : {}), ...(target.containment ? { containment: target.containment } : {}) })
     // The launch that realizes EXACTLY the target provider and model, or undefined: no other model runs for convenience.
     const directiveInput = (target: Target, executionId: string, prompt = e.prompt) => {
       const wanted = routeOf(target)

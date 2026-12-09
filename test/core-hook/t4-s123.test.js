@@ -160,7 +160,10 @@ test('5a. role-aptitude-invoke: a directive that would change the measured provi
     limits: { absoluteTimeoutMs: 5000 }, workspaceRoot: same.dirs.project, signal: new AbortController().signal }));
   // The stub CLI has no login, so the run ends at Claude's own auth preflight: that is the requested provider being attempted, and no other.
   assert.doesNotMatch(ok.error ?? '', /Launch (denied|refused)|incompatib/i);
-  assert.match(ok.error ?? '', /Claude auth status/, 'the requested provider (claude) was the one attempted');
+  // L1: a read-only Claude run on the direct run path has no allow-default sandbox-exec profile any more: it is refused before auth, with the contained-profile
+  // message. The requested provider is still the one attempted (never a substituted run, never a directive-chosen one).
+  assert.match(ok.error ?? '', /Read-only Claude launches need the contained srt profile/, 'the requested provider (claude) was the one attempted, and stopped at the contained-profile refusal');
+  assert.doesNotMatch(ok.error ?? '', /Claude auth status/, 'the refusal comes before the provider auth preflight');
 });
 
 test('5a-fail-closed. role-aptitude-invoke: a read-only probe without verified write containment is refused before auth, with nothing launched', async () => {
@@ -169,7 +172,7 @@ test('5a-fail-closed. role-aptitude-invoke: a read-only probe without verified w
   const invoke = typeof adapter === 'function' ? adapter : adapter.invoke;
   const result = await NO_CLI(() => invoke({ probe: { probeId: 'p5a3', role: 'Builder', prompt: 'x', editablePaths: [] }, identity: { adapterId: 'claude', modelId: 'sonnet' },
     limits: { absoluteTimeoutMs: 5000 }, workspaceRoot: same.dirs.project, signal: new AbortController().signal }));
-  assert.match(result.error ?? '', /no verified write containment/, JSON.stringify(result).slice(0, 300));
+  assert.match(result.error ?? '', /Read-only Claude launches need the contained srt profile/, JSON.stringify(result).slice(0, 300));
   assert.doesNotMatch(result.error ?? '', /Claude auth status/, 'the refusal comes before the provider auth preflight');
 });
 

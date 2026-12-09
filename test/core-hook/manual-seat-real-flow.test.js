@@ -1,6 +1,7 @@
 // MA30-A on the state a user really has: no evaluation data, models with verified access, `assign --yes`, `approve --yes`, and the real routing refresh
 // that writes the routing input cache (which holds no unscored model). Nothing is written by hand: no seat, no route, no evidence status. The route
 // answer, the launch decision and the verification evidence are read the way `kairo team route` and the launch decision read them.
+import { containmentFake } from '../helpers/containment-fake.mjs';
 import { confirmedIdentity } from '../helpers/confirmed-identity.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -125,7 +126,7 @@ test('R3 pilot on the real state: no contract, the generated agent explorer on t
 async function execQualityLead(w, model = 'claude-haiku-5-5') {
   const { runTeamExecCli } = await import('../../src/global/team/team-exec.js');
   const spawns = [], errs = [], answers = [];
-  const deps = { homeDir: w.h.home, readTeamRoute: async args => { const answer = await readTeamRoute(args); answers.push(answer); return answer; }, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, stdin: [Buffer.from('Review it.\nKairo-Task-Id: task-1\n')], stderr: { write: m => errs.push(String(m)) }, stdout: { write() {} },
+  const deps = { homeDir: w.h.home, readTeamRoute: async args => { const answer = await readTeamRoute(args); answers.push(answer); return answer; }, env: { PATH: process.env.PATH }, isModelExecutable: async () => true, containmentDeps: containmentFake(), stdin: [Buffer.from('Review it.\nKairo-Task-Id: task-1\n')], stderr: { write: m => errs.push(String(m)) }, stdout: { write() {} },
     spawn: (command) => { spawns.push(command); const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); setImmediate(() => c.emit('close', 0, null)); return c; } };
   const code = await runTeamExecCli({ provider: 'claude', model, role: 'Quality Lead', cwd: w.h.root }, deps);
   return { code, spawns: spawns.length, answers, ...(code ? { errs } : {}) };

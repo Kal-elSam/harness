@@ -34,7 +34,13 @@ test('Claude wrappers render fixed provider execution with managed ownership', (
     assert.match(rendered.content, /return its output unchanged/i);
     assert.equal(getHost('claude-code').renderWrapperAgent(provider).content, rendered.content);
   }
-  assert.throws(() => claude.renderWrapperAgent('claude'), /Unsupported wrapper provider/);
+  // L1: kairo-claude (the contained Claude transport) renders through the same function and runs `kairo team exec --provider claude`; it is rendering only,
+  // never part of the wrapper set a sync installs (see redirect-wrapper-exec.test.js).
+  const contained = claude.renderWrapperAgent('claude');
+  assert.equal(contained.path, '.claude/agents/kairo-claude.md');
+  assert.match(contained.content, /^name: kairo-claude$/m);
+  assert.ok(contained.content.includes('kairo team exec --provider claude --model "$model"'));
+  assert.equal(getHost('claude-code').renderWrapperAgent('claude').content, contained.content);
   assert.throws(() => claude.renderWrapperAgent('codex; touch bad'), /Unsupported wrapper provider/);
 });
 

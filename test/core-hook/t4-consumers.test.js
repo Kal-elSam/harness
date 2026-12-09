@@ -17,6 +17,8 @@ process.on("exit", () => hermeticRm(hermeticCodexHome, { recursive: true, force:
 
 guardActiveCheckouts();
 
+import { containmentFake } from '../helpers/containment-fake.mjs';
+
 const { runTeamExecCli } = await import(new URL('../../src/global/team/team-exec.js', import.meta.url).href);
 const { createConversationService } = await import(new URL('../../src/global/team/service.js', import.meta.url).href);
 
@@ -28,9 +30,10 @@ async function effective(label, options) {
   assert.equal(r.status, 0, r.stderr);
   return w;
 }
+
 function execFor(w, extra) {
   const spawns = [], err = [];
-  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), /* B2 test seam: no real sandbox canary */ stdin: [Buffer.from('work')],
+  const deps = { homeDir: w.dirs.harness, env: { PATH: process.env.PATH, CODEX_HOME: hermeticCodexHome }, isModelExecutable: async () => true, codexLoginStatus: async () => ({ state: 'chatgpt' }), /* fake status: never run the real codex */ containmentDeps: containmentFake(), verifyCodexReadOnlySandbox: async () => ({ verified: true }), /* B2 test seam: no real sandbox canary */ stdin: [Buffer.from('work')],
     stderr: { write: c => { err.push(String(c)); } }, stdout: { write: () => {} },
     spawn: (command, args) => { spawns.push({ command, args }); const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       setImmediate(() => { child.stdout.emit('data', Buffer.from('ok')); child.emit('close', 0, null); }); return child; } };
@@ -119,9 +122,9 @@ test('consumers agree: a linked Reviewer on the other provider is admitted by al
   assert.ok(r.exec.provider && r.service.provider, JSON.stringify(r));
   assert.notEqual(r.exec.provider, 'codex');
   assert.notEqual(r.service.provider, 'codex');
-  // A Reviewer runs read-only, so a Claude launch is wrapped by sandbox-exec: the effective provider is the wrapped command's inner provider.
+  // A Reviewer runs read-only, so a Claude launch is CONTAINED: node runs the pinned srt, which runs the pinned claude (never the bare `claude`).
   const spawned = c.exec.spawns[0];
-  const effectiveProvider = providerOfSpawn(spawned.command === '/usr/bin/sandbox-exec' ? { command: spawned.args.find(arg => arg === 'claude' || arg === 'codex') } : spawned);
+  const effectiveProvider = providerOfSpawn(spawned.args.some(arg => String(arg).endsWith('/claude')) ? { command: 'claude' } : spawned);
   assert.equal(effectiveProvider, r.service.provider);
 });
 

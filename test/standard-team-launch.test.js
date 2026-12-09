@@ -1,6 +1,7 @@
 // B4: a standard seat keeps its qualification from the real formation through approval, the routing cache, cached routing and the
 // launch decision to a recorded ledger row. State is the one a user has with no evaluation data: models with verified access, no
 // scored model. Nothing is written by hand: no seat, no route, no evidence status. No model is called, nothing is networked.
+import { containmentFake } from './helpers/containment-fake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rm, mkdir, writeFile, readFile, realpath } from 'node:fs/promises';
@@ -88,7 +89,7 @@ test('B4 a standard seat formed from unscored models is approved, routed, admitt
   const spawns = [];
   const errors = [];
   const code = await runTeamExecCli({ provider: 'claude', model: 'claude-haiku-5-5', role: 'Quality Lead', cwd: w.h.root }, { homeDir: w.h.home, readTeamRoute, env: { PATH: process.env.PATH },
-    isModelExecutable: async () => true, stdin: [Buffer.from('Review it.\nKairo-Task-Id: task-1\n')], stderr: { write: text => errors.push(String(text)) }, stdout: { write() {} },
+    isModelExecutable: async () => true, containmentDeps: containmentFake(), stdin: [Buffer.from('Review it.\nKairo-Task-Id: task-1\n')], stderr: { write: text => errors.push(String(text)) }, stdout: { write() {} },
     spawn: command => { spawns.push(command); const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); setImmediate(() => child.emit('close', 0, null)); return child; } });
   assert.equal(code, 0, errors.join(''));
   assert.equal(spawns.length, 1);

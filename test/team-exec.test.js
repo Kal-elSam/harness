@@ -11,6 +11,7 @@ import { launchLedgerPath } from '../src/global/team/launch-ledger.js';
 import { readTeamRoute } from '../src/global/team/routing-input-cache.js';
 import { launchBillingGate } from '../src/global/intelligence/billing-policy.js';
 import { withEvidence } from './helpers/synthetic-evidence.js';
+import { containedClaudeArgv, containmentFake } from './helpers/containment-fake.mjs';
 
 const prompt = 'Keep `code`, $HOME and <tag> intact.\n';
 // Governed first run, step 1: a legacy (non-negotiated) role launch needs a ROUTED route on its own provider and model
@@ -32,7 +33,7 @@ async function setup(t, result = {}) {
     isModelExecutable: async () => true,
     readCatalogs: async () => [],
     requireSubscriptionSession: false, // fake binaries and temp CODEX_HOME carry no ChatGPT session; the session check has its own tests (exec-credential-isolation)
-    verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
+    containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
     spawn: (command, args, options) => {
       calls.push({ command, args, options });
       const child = new EventEmitter();
@@ -952,7 +953,7 @@ async function reviewerWorld(t, { alternatives, writer = null } = {}) {
     const code = await runExec({ provider: 'codex', model: 'gpt-a', cwd: f.cwd, role: 'Reviewer', ...(writer ? { taskId: 'task-1' } : {}) }, {
       homeDir: f.home, env: { PATH: process.env.PATH, CODEX_HOME: join(f.home, 'codex-home-trust') }, stdin: Readable.from([prompt]), stdout: { write() {} },
       stderr: { write: x => errors.push(String(x)) }, isModelExecutable: async () => true, readCatalogs: async () => [], requireSubscriptionSession: false,
-     verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
+     containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
       spawn: (command, args) => {
         calls.push({ command, args, model: args[args.indexOf('--model') + 1] });
         const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
@@ -1025,15 +1026,14 @@ test('CHARACTERIZATION C7r, superseded by B2 (SIMULATED providers): a Reviewer c
   const w = await reviewerWorld(t, { alternatives: [['claude', 'claude-sonnet-5-5']] });
   const ran = await w.run();
   assert.equal(ran.code, 0, ran.errors);
-  // The replacement runs under the write-denying sandbox wrapper: the spawned command is sandbox-exec and the claude argv follows its profile.
-  const claudeAt = ran.calls[1].args.indexOf('claude');
-  assert.deepEqual(ran.calls.map(call => [call.command, call.args[call.args.indexOf('--model') + 1]]), [['codex', 'gpt-a'], ['/usr/bin/sandbox-exec', 'claude-sonnet-5-5']]);
+  // The replacement runs CONTAINED (L1): the spawned command is node running the pinned srt, which runs the pinned claude with the read-only argv; never sandbox-exec.
+  const claudeArgs = containedClaudeArgv(ran.calls[1]);
+  assert.ok(claudeArgs, 'the replacement is a contained Claude launch');
+  assert.deepEqual(ran.calls.map(call => [containedClaudeArgv(call) ? 'claude (contained)' : call.command, (containedClaudeArgv(call) ?? call.args)[(containedClaudeArgv(call) ?? call.args).indexOf('--model') + 1]]), [['codex', 'gpt-a'], ['claude (contained)', 'claude-sonnet-5-5']]);
+  assert.notEqual(ran.calls[1].command, '/usr/bin/sandbox-exec');
   assert.ok(readOnlyPair(ran.calls[0].args), 'the first attempt (Codex) runs read-only');
-  assert.equal(ran.calls[1].args[0], '-p');
-  assert.ok(claudeAt > 0, 'the claude command is wrapped');
-  const claudeArgs = ran.calls[1].args.slice(claudeAt + 1);
   assert.ok(!claudeArgs.includes('--safe-mode'), 'the read-only launch replaces the governed safe-mode launch');
-  assert.deepEqual(claudeArgs.slice(claudeArgs.indexOf('--restricted')), ['--restricted', '--tools', 'Read,Grep,Glob', '--disallowedTools', 'Edit,Write,NotebookEdit,Bash', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', prompt]);
+  assert.deepEqual(claudeArgs.slice(claudeArgs.indexOf('--restricted')), ['--restricted', '--strict-mcp-config', '--tools', 'Read,Grep,Glob', '--disallowedTools', 'Edit,Write,NotebookEdit,Bash', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--', prompt]);
   assert.deepEqual(ran.ledger.map(row => [row.source, row.role, row.adapterId, row.status ?? null]), [['launch', 'Reviewer', 'codex', null], ['outcome', 'Reviewer', 'codex', 'failed'], ['launch', 'Reviewer', 'claude', null], ['outcome', 'Reviewer', 'claude', 'completed']]);
   assert.deepEqual(ran.ledger[2].switchedFrom, { adapterId: 'codex', modelId: 'gpt-a' });
   assert.deepEqual(ran.trace.map(row => [row.role, row.parentExecutionId === null, row.effectiveLaunch.provider]), [['Reviewer', true, 'codex'], ['Reviewer', false, 'claude']]);

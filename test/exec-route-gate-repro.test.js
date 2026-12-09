@@ -5,6 +5,7 @@
 // behavior this step leaves unchanged. Every provider process is an injected fake, isModelExecutable is a stub, and home, project and ledger
 // live in a scratch directory outside the worktree. No model is called, nothing is networked.
 import test from 'node:test';
+import { containmentFake } from './helpers/containment-fake.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
@@ -96,7 +97,7 @@ async function exec(w, options, { task = 'do the work\n', deps = {} } = {}) {
   const code = await runTeamExecCli({ provider: 'codex', model: 'gpt-any', cwd: w.root, ...options },
     { homeDir: w.home, env: { PATH: process.env.PATH }, stdin: Readable.from([task]), stdout: { write() {} }, stderr: { write: x => errors.push(String(x)) },
       isModelExecutable: async () => true, readCatalogs: async () => [], requireSubscriptionSession: false,
-     verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
+     containmentDeps: containmentFake(), verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }), // B2 test seam: a Reviewer launch never runs a real sandbox canary here (the canary has its own tests)
       spawn: (command, args) => { spawns.push({ command, args }); const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
         queueMicrotask(() => { child.stdout.end('ok\n'); child.stderr.end(''); child.emit('close', 0, null); }); return child; }, ...deps });
   process.exitCode = saved;

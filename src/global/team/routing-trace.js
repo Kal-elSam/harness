@@ -56,6 +56,7 @@ function providerEvidence(input) {
 
 // ---- T3 (S116): facts about the core-hook decision, persisted as explicit fields. The trace records facts and grants nothing. ----
 const DIRECTIVE_PROTOCOL = 'kairo.launch-directive/v1';
+const CONTAINMENT_TRACE = Object.freeze(['read-only', 'scratch-only']);
 /** The kinds the trace may carry. operational and continuity are launch rows that never count as governed evidence. */
 export const TRACE_KINDS = Object.freeze(['valid', 'invalid', 'absent', 'denied', 'caller_selected', 'operational', 'continuity']);
 /** Structured coverage code of the known-reviewer snapshot (S115): a launch it could not cover. Never a denial, never protection. */
@@ -88,6 +89,12 @@ function directiveFacts(input) {
     credit: rule?.credit ?? 'none', consistent,
     // Why a qualification failed when the core names a cause (a fixed word, never free text).
     ...(input.qualificationReason === 'capability_unverified' ? { qualificationReason: 'capability_unverified' } : {}),
+    // L1: a P12u that redirects a read-only or scratch-only role to the contained transport (a closed vocabulary, never free text). It is not an
+    // acknowledged manual seat, so it never carries the seat labels below.
+    ...(CONTAINMENT_TRACE.includes(input.containment) ? { containment: input.containment } : {}),
+    // The admission contract's own fact (identity.admissionBound of the directive), kept apart from containment: it says whether the launch is an
+    // acknowledged seat. Only a strict true is recorded; a missing or other value says nothing.
+    ...(input.admissionBound === true ? { admissionBound: true } : {}),
     attemptId: token(input.attemptId), identityState: ['linked', 'task_unreadable', 'unlinked', 'none'].includes(input.identityState) ? input.identityState : null,
     activation,
   };
@@ -332,6 +339,15 @@ async function appendRoutingTraceUnchecked(home, root, input, deps = {}) {
     if (priorRows.length) {
       const first = priorRows.find(prior => prior.override === true && prior.capabilityUsed === 'unverified');
       if (first) seatLaunch = { hostPickIgnored: first.hostPickIgnored ?? null };
+    } else if (row.directive?.consistent === true && row.directive.row === 'P12u' && row.directive.containment) {
+      // L1/L6: containment says how the launch runs, never whether it is an acknowledged seat. Only an admission-bound identity (the contract's
+      // own fact, or the linked identity the directive names) can make it one, and then the seat is read from the approved team when it can be
+      // (a declared admission binding keeps the seat labels as for any other P12u); a containment-only redirect carries no seat label.
+      const admissionBound = row.directive.admissionBound === true || ['linked', 'task_unreadable'].includes(row.directive.identityState);
+      if (admissionBound) {
+        const seat = await launchedThroughAcknowledgedSeat(home, root, row, catalog);
+        seatLaunch = seat ?? (row.directive.admissionBound === true ? { hostPickIgnored: null } : null);
+      }
     } else if (row.directive?.consistent === true && row.directive.row === 'P12u') seatLaunch = (await launchedThroughAcknowledgedSeat(home, root, row, catalog)) ?? { hostPickIgnored: null };
     else if (!(row.directive?.consistent === true && ['P12', 'P12g'].includes(row.directive.row))) seatLaunch = await launchedThroughAcknowledgedSeat(home, root, row, catalog);
     if (seatLaunch) Object.assign(row, { override: true, capabilityUsed: 'unverified', ...(seatLaunch.hostPickIgnored ? { hostPickIgnored: seatLaunch.hostPickIgnored } : {}) });

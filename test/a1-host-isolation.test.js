@@ -181,7 +181,11 @@ test("a Claude child launched under an isolated home loads no user settings, hoo
   const w = world();
   const before = listFiles(w.realHome);
   const env = { HOME: w.realHome, PATH: [w.installedBin, "/usr/bin", "/bin"].join(delimiter), HARNESS_HOME: w.isolated, CLAUDE_CONFIG_DIR: join(w.realHome, ".claude") };
-  for (const permissions of [["read-only"], []]) {
+  // L6: a direct read-only Claude launch is refused (it must run contained, through `kairo team exec`); the isolated-home shape is asserted on the
+  // launches the contract still allows.
+  assert.throws(() => buildClaudeLaunch({ task: "Review the diff", cwd: w.cwd, model: "claude-sonnet-1-2", permissions: ["read-only"], env, isolationDeps: { scopeOptions: scopeOptions(w) } }),
+    /Read-only Claude launches need the contained srt profile.*`kairo team exec`/);
+  for (const permissions of [[]]) {
     const launch = buildClaudeLaunch({ task: "Review the diff", cwd: w.cwd, model: "claude-sonnet-1-2", permissions, env, isolationDeps: { scopeOptions: scopeOptions(w) } });
     const args = launch.args;
     // The isolation flags, once, before the task (the last argument).
@@ -230,7 +234,9 @@ test("outside a marked isolated home the Claude launch keeps its previous shape 
   const path = [w.installedBin, "/usr/bin"].join(delimiter);
   for (const HARNESS_HOME of [undefined, w.realHome, join(w.realHome, ".harness"), unmarked.isolated]) {
     const env = { HOME: w.realHome, PATH: path, ...(HARNESS_HOME ? { HARNESS_HOME } : {}) };
-    for (const permissions of [["read-only"], []]) {
+    // L6: the read-only shape is refused whatever the home is; only the shapes the contract allows keep their previous launch.
+    assert.throws(() => buildClaudeLaunch({ task: "t", cwd: w.cwd, model: "claude-sonnet-1-2", permissions: ["read-only"], env, isolationDeps: { scopeOptions: scopeOptions(w) } }), /`kairo team exec`/);
+    for (const permissions of [[]]) {
       const launch = buildClaudeLaunch({ task: "t", cwd: w.cwd, model: "claude-sonnet-1-2", permissions, env, isolationDeps: { scopeOptions: scopeOptions(w) } });
       assert.equal(launch.args.includes("--setting-sources"), false);
       assert.equal(launch.args.includes("--strict-mcp-config"), false);
@@ -239,10 +245,9 @@ test("outside a marked isolated home the Claude launch keeps its previous shape 
   }
   assert.equal(existsSync(join(w.realHome, ".harness", "candidate-bin")), false, "no shim is ever written into the real ~/.harness");
   assert.deepEqual(listFiles(unmarked.isolated), [], "an unmarked temporary home (a relocated HARNESS_HOME, a test home) gets nothing");
-  // The exact previous argv of the read-only and default shapes.
-  const readOnly = buildClaudeLaunch({ task: "t", cwd: w.cwd, model: "claude-sonnet-1-2", permissions: ["read-only"], env: { HOME: w.realHome, PATH: path } });
-  assert.deepEqual(readOnly.args.slice(-16), ["--model", "claude-sonnet-1-2", "-p", "--output-format", "stream-json", "--verbose", "--restricted", "--tools", "Read,Grep,Glob",
-    "--disallowedTools", "Edit,Write,NotebookEdit,Bash", "--permission-mode", "dontAsk", "--permission-prompts", "none", "t"].slice(-16));
+  // The read-only shape has no direct argv any more (L6): the launch is refused and points to the contained path.
+  assert.throws(() => buildClaudeLaunch({ task: "t", cwd: w.cwd, model: "claude-sonnet-1-2", permissions: ["read-only"], env: { HOME: w.realHome, PATH: path } }), /`kairo team exec`/);
+  // The exact previous argv of the default shape.
   const ordinary = buildClaudeLaunch({ task: "t", cwd: w.cwd, model: "claude-sonnet-1-2", env: { HOME: w.realHome, PATH: path } });
   assert.deepEqual(ordinary.args, ["--model", "claude-sonnet-1-2", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--permission-prompts", "none", "t"]);
 });

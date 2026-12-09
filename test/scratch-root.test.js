@@ -489,6 +489,57 @@ test('the Codex guard hook inherits the identity its host gave it and the scratc
   }
 });
 
+// ---- Contained Claude launches (L1): the fake srt world every team exec test of a Claude read-only or scratch-only role runs in. ----
+// Fake srt, claude and node executables in a disposable directory, plus the same allow/deny rule the real srt profile expresses, applied to
+// real temporary files. No model, no real srt, no real home. `probes` records every write the fake sandbox let through or refused.
+const containmentWorld = t => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'scratch-contain-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const bin = path.join(base, 'bin'), claudeHome = path.join(base, 'claude-home'), claudeTemp = path.join(base, 'claude-tmp'), otherTemp = path.join(base, 'other-tmp');
+  for (const dir of [bin, path.join(claudeHome, '.claude'), claudeTemp, otherTemp]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(claudeHome, '.claude.json'), '{}');
+  const [srtPath, claudePath, nodePath] = ['srt', 'claude', 'node'].map(name => {
+    const file = path.join(bin, name);
+    fs.writeFileSync(file, `#!/bin/sh\n# fake ${name} ${base}\nexit 0\n`);
+    fs.chmodSync(file, 0o755);
+    return file;
+  });
+  const probes = [], state = { leak: false };
+  const allowed = (target, settings) => {
+    if (state.leak) return true; // a sandbox that fails to deny: the canary must refuse
+    const inside = parent => target === parent || target.startsWith(`${parent}/`);
+    const glob = pattern => (pattern.includes('*') ? new RegExp(`^${pattern.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '[^/]*')}$`).test(target) : inside(pattern));
+    return settings.filesystem.allowWrite.some(inside) && !settings.filesystem.denyWrite.some(glob);
+  };
+  const run = async (command, args) => {
+    const viaNode = command === fs.realpathSync(nodePath) && args.length > 1;
+    const cmd = viaNode ? args[0] : command, rest = viaNode ? args.slice(1) : args;
+    if (command === fs.realpathSync(nodePath) && args.length === 1) return { status: 0, stdout: `${process.version}\n` };
+    if (cmd.endsWith('/claude')) return { status: 0, stdout: '2.1.328 (Claude Code)\n' };
+    if (rest[0] === '--version') return { status: 0, stdout: '0.0.83\n' };
+    const settings = JSON.parse(fs.readFileSync(rest[1], 'utf8'));
+    const [inner, ...tail] = rest.slice(3);
+    if (inner === '/bin/echo') return { status: 0, stdout: 'kairo-control-ok\n' };
+    const out = {};
+    for (const [name, target] of Object.entries(JSON.parse(tail.at(-1)))) {
+      if (allowed(target, settings)) { fs.writeFileSync(target, 'canary', { flag: 'wx' }); out[name] = 'ok'; } else out[name] = 'denied:EPERM';
+      probes.push([name, target, out[name]]);
+    }
+    return { status: 0, stdout: `kairo-write-probe:${JSON.stringify(out)}\n` };
+  };
+  // The trusted-path walk checks every ancestor up to `/`: real lstat inside the disposable base, a root-owned 0755 directory above it.
+  const pathTrust = {
+    lstatSync: target => {
+      const real = fs.lstatSync(target);
+      const inside = target === base || target.startsWith(`${base}/`);
+      return Object.assign(Object.create(Object.getPrototypeOf(real)), real, inside ? {} : { uid: 0, gid: 0, mode: (real.mode & ~0o7777) | 0o755 });
+    },
+    readlinkSync: fs.readlinkSync, accessSync: fs.accessSync, uid: process.getuid()
+  };
+  const containmentDeps = { platform: 'darwin', homeDir: claudeHome, claudeTempDir: claudeTemp, tempDir: otherTemp, srtPath, claudePath, nodePath, env: { PATH: bin }, run, pathTrust };
+  return { base, containmentDeps, probes, state, claudeTemp };
+};
+
 // ---- Launch lifecycle: `kairo team exec` creates the root for a scratch-only role before the spawn and removes it after the child ends. ----
 const execModel = 'claude-sonnet-5-5';
 const seatedExec = async (options, deps) => (await import('../src/global/team/team-exec.js')).runTeamExecCli(options, {
@@ -498,18 +549,21 @@ const seatedExec = async (options, deps) => (await import('../src/global/team/te
 const execWorld = (t, { prompt = 'do the work\n', code = 0, spawnError } = {}) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'scratch-exec-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const project = path.join(home, 'project');
+  fs.mkdirSync(project);
+  const contain = containmentWorld(t);
   const spawned = [], errors = [];
   const deps = {
-    homeDir: home, resolveRoot: async () => home, stdin: Readable.from([prompt]), stdout: { write: () => true }, stderr: { write: x => errors.push(String(x)) },
+    homeDir: home, resolveRoot: async () => project, stdin: Readable.from([prompt]), stdout: { write: () => true }, stderr: { write: x => errors.push(String(x)) },
     env: { HOME: home, HARNESS_HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), PATH: '/usr/bin:/bin' },
     isModelExecutable: async () => true, readCatalogs: async () => [], requireSubscriptionSession: false,
-    verifyClaudeReadOnlySandbox: async () => ({ verified: true }), verifyCodexReadOnlySandbox: async () => ({ verified: true }),
+    containmentDeps: contain.containmentDeps, verifyCodexReadOnlySandbox: async () => ({ verified: true }),
     spawn: (command, args, options) => {
       const id = options.env[EXECUTION_ID_ENV];
       const root = id ? scratchRootPath(home, id) : null;
       let state = null;
       if (root) { try { const stat = fs.lstatSync(root); state = { mode: stat.mode & 0o777, uid: stat.uid, directory: stat.isDirectory() && !stat.isSymbolicLink() }; } catch { state = 'missing'; } }
-      spawned.push({ env: options.env, id, root, state });
+      spawned.push({ command, args, options, env: options.env, id, root, state });
       if (spawnError) throw spawnError;
       const child = new EventEmitter();
       child.stdout = new PassThrough(); child.stderr = new PassThrough();
@@ -517,10 +571,10 @@ const execWorld = (t, { prompt = 'do the work\n', code = 0, spawnError } = {}) =
       return child;
     },
   };
-  return { home, deps, spawned, errors };
+  return { home, project, deps, spawned, errors, contain };
 };
-const execOptions = (home, role) => ({ provider: 'claude', model: execModel, cwd: home, ...(role ? { role } : {}) });
-const ledgerRows = home => fs.readFileSync(launchLedgerPath(home, home), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+const execOptions = (home, role) => ({ provider: 'claude', model: execModel, cwd: path.join(home, 'project'), ...(role ? { role } : {}) });
+const ledgerRows = home => fs.readFileSync(launchLedgerPath(home, path.join(home, 'project')), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
 
 test('team exec gives a scratch-only role a private root keyed by the execution id its ledger rows carry, and removes it when the child ends', async t => {
   const w = execWorld(t);
@@ -606,16 +660,42 @@ test('team exec: a failing relay flush still removes the scratch root, and the o
 });
 
 test('team exec refuses the launch, spawning nothing, when the root of that execution already exists', async t => {
+  // Codex (no OS containment): the root is created after the launch row, so the recorded launch is closed as failed.
   const w = execWorld(t, { prompt: `Kairo-Execution-Id: ${idC}\ndo the work\n` });
   const existing = createScratchRoot({ homeDir: w.home, executionId: idC });
   fs.writeFileSync(path.join(existing, 'left-over.txt'), 'x');
-  assert.notEqual(await seatedExec(execOptions(w.home, 'Test Repro Runner'), w.deps), 0);
+  const codex = { provider: 'codex', model: 'gpt-6.1-sol', cwd: w.project, role: 'Test Repro Runner' };
+  assert.notEqual(await seatedExec(codex, w.deps), 0);
   assert.equal(w.spawned.length, 0);
   assert.match(w.errors.join(''), /already exists/);
   assert.deepEqual(fs.readdirSync(existing), ['left-over.txt']); // the refused launch removes nothing it did not create
   const row = ledgerRows(w.home).at(-1);
   assert.equal(row.executionId, idC);
   assert.equal(row.status, 'failed'); // the recorded launch is closed, never left pending
+});
+
+// The temp area of one test: TMPDIR points at a disposable directory, so every private directory a contained launch makes (the auxiliary
+// directory, the per-run srt settings) is observable, and nothing outside it is ever scanned.
+const withTempArea = async (w, body) => {
+  const area = path.join(w.home, 'temp-area');
+  fs.mkdirSync(area);
+  const saved = process.env.TMPDIR;
+  process.env.TMPDIR = area;
+  try { return await body(area); } finally { if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved; }
+};
+
+test('team exec (Claude, contained): an existing root of that execution refuses the launch before any ledger row or spawn, and removes nothing it did not create', async t => {
+  const w = execWorld(t, { prompt: `Kairo-Execution-Id: ${idC}\ndo the work\n` });
+  const existing = createScratchRoot({ homeDir: w.home, executionId: idC });
+  fs.writeFileSync(path.join(existing, 'left-over.txt'), 'x');
+  await withTempArea(w, async area => {
+    assert.notEqual(await seatedExec(execOptions(w.home, 'Test Repro Runner'), w.deps), 0);
+    assert.deepEqual(fs.readdirSync(area), [], 'no auxiliary directory is left behind');
+  });
+  assert.equal(w.spawned.length, 0);
+  assert.match(w.errors.join(''), /Nothing was launched/);
+  assert.match(w.errors.join(''), /already exists/);
+  assert.deepEqual(fs.readdirSync(existing), ['left-over.txt']);
 });
 
 test('team exec leaves every other role and a role-less launch exactly as before: no identity variable, no root', async t => {
@@ -627,4 +707,144 @@ test('team exec leaves every other role and a role-less launch exactly as before
     assert.equal(SCRATCH_DIR_ENV in w.spawned[0].env, false, String(role));
     assert.equal(fs.existsSync(scratchParentPath(w.home)), false, String(role));
   }
+});
+
+// ---- Contained Claude launches under `kairo team exec` (L1): read-only and scratch-only roles run under srt, deny-by-default writes. ----
+/** Spawn double that records, AT the instant of the spawn, what the contained profile grants and which private directories exist. */
+const containedSpawn = (w, { hang = false, code = 0 } = {}) => {
+  const seen = [];
+  w.deps.spawn = (command, args, options) => {
+    const settingsFile = args[1] === '--settings' ? args[2] : null;
+    seen.push({
+      command, args, env: options.env, cwd: options.cwd, settingsFile,
+      settings: settingsFile && fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, 'utf8')) : null,
+      auxExists: options.env.TMPDIR ? fs.existsSync(options.env.TMPDIR) : false,
+      scratchExists: options.env[SCRATCH_DIR_ENV] ? fs.existsSync(options.env[SCRATCH_DIR_ENV]) : false
+    });
+    const child = new EventEmitter();
+    child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    if (hang) child.kill = signal => { setImmediate(() => { child.stdout.end(''); child.stderr.end(''); child.emit('close', null, signal); }); return true; };
+    else queueMicrotask(() => { child.stdout.end('answer\n'); child.stderr.end(''); child.emit('close', code, null); });
+    return child;
+  };
+  return seen;
+};
+
+test('team exec (Claude): a read-only role runs under srt with deny-by-default writes: only its private auxiliary directory and /dev/null, never the project, the home or a scratch root', async t => {
+  const w = execWorld(t);
+  const seen = containedSpawn(w);
+  await withTempArea(w, async area => {
+    assert.equal(await seatedExec(execOptions(w.home, 'Explorer'), w.deps), 0, w.errors.join(''));
+    assert.equal(seen.length, 1);
+    const [call] = seen;
+    assert.equal(call.command, w.contain.containmentDeps.nodePath ? fs.realpathSync(w.contain.containmentDeps.nodePath) : '', 'the pinned node runs srt');
+    assert.notEqual(call.command, '/usr/bin/sandbox-exec', 'never the allow-default sandbox-exec profile');
+    assert.equal(call.args[0], fs.realpathSync(w.contain.containmentDeps.srtPath));
+    assert.equal(call.args[3], '--');
+    assert.equal(call.args[4], fs.realpathSync(w.contain.containmentDeps.claudePath));
+    const claudeArgs = call.args.slice(5);
+    assert.equal(claudeArgs[claudeArgs.indexOf('--tools') + 1], 'Read,Grep,Glob');
+    assert.equal(claudeArgs[claudeArgs.indexOf('--disallowedTools') + 1], 'Edit,Write,NotebookEdit,Bash');
+    assert.equal(claudeArgs.at(-1), 'do the work\n');
+    const aux = call.env.TMPDIR;
+    assert.equal(path.dirname(aux), fs.realpathSync(area), 'the auxiliary directory lives in the temp area');
+    assert.deepEqual(call.settings.filesystem.allowWrite, [aux, '/dev/null']);
+    for (const never of [w.project, w.home, w.contain.containmentDeps.homeDir, scratchParentPath(w.home)]) assert.equal(call.settings.filesystem.allowWrite.includes(never), false, never);
+    assert.equal(call.auxExists, true);
+    assert.equal(EXECUTION_ID_ENV in call.env, false, 'a read-only role gets no scratch identity');
+    assert.equal(fs.existsSync(aux), false, 'the auxiliary directory is removed when the child ends');
+    assert.equal(fs.existsSync(call.settingsFile), false, 'the per-run settings file is removed');
+    assert.deepEqual(fs.readdirSync(area), []);
+    assert.equal(fs.existsSync(scratchParentPath(w.home)), false, 'no scratch root exists for a read-only role');
+  });
+  assert.ok(w.contain.probes.some(([name, , outcome]) => name === 'cwdWrite' && outcome === 'denied:EPERM'), 'the canary proved the project write denied');
+  assert.deepEqual(fs.readdirSync(w.project), [], 'nothing was written in the project');
+});
+
+test('team exec (Claude): a scratch-only role may write only its own scratch root (and the auxiliary directory); another execution\'s root is not granted', async t => {
+  const w = execWorld(t);
+  const seen = containedSpawn(w);
+  const otherRoot = createScratchRoot({ homeDir: w.home, executionId: idB });
+  await withTempArea(w, async area => {
+    assert.equal(await seatedExec(execOptions(w.home, 'Test Repro Runner'), w.deps), 0, w.errors.join(''));
+    const [call] = seen;
+    const scratch = call.env[SCRATCH_DIR_ENV];
+    assert.equal(scratch, path.join(fs.realpathSync(scratchParentPath(w.home)), call.env[EXECUTION_ID_ENV]));
+    assert.deepEqual(call.settings.filesystem.allowWrite, [call.env.TMPDIR, scratch, '/dev/null']);
+    assert.equal(call.settings.filesystem.allowWrite.includes(otherRoot), false, 'the sibling execution is not granted');
+    assert.equal(call.settings.filesystem.allowWrite.includes(scratchParentPath(w.home)), false, 'the scratch parent is not granted');
+    assert.equal(call.settings.filesystem.allowWrite.includes(w.project), false);
+    assert.equal(call.args.slice(5).includes('Bash') || call.args.slice(5).join(' ').includes('Read,Grep,Glob,Edit,Write,Bash'), true, 'the shell role keeps its Bash because srt confines it');
+    assert.equal(call.scratchExists, true);
+    assert.deepEqual(fs.readdirSync(area), []);
+  });
+  // The canary proved the sibling (another execution's root) denied and the assigned root writable.
+  assert.ok(w.contain.probes.some(([name, , outcome]) => name === 'sibling' && outcome === 'denied:EPERM'));
+  assert.ok(w.contain.probes.some(([name, target, outcome]) => name === 'scopedWrite' && outcome === 'ok' && path.dirname(target) === fs.realpathSync(path.dirname(otherRoot)) + '/' + path.basename(seen[0].env[SCRATCH_DIR_ENV])));
+  assert.deepEqual(fs.readdirSync(otherRoot), [], 'the other execution\'s root is untouched');
+  assert.equal(fs.existsSync(seen[0].env[SCRATCH_DIR_ENV]), false, 'the scratch root of this execution is removed');
+});
+
+test('team exec (Claude): two contained executions get distinct auxiliary directories and scratch roots, and neither profile grants the other\'s', async t => {
+  const w = execWorld(t);
+  const seen = containedSpawn(w);
+  for (let run = 0; run < 2; run++) {
+    w.deps.stdin = Readable.from(['do the work\n']);
+    assert.equal(await seatedExec(execOptions(w.home, 'Test Repro Runner'), w.deps), 0, w.errors.join(''));
+  }
+  const [a, b] = seen;
+  assert.notEqual(a.env.TMPDIR, b.env.TMPDIR);
+  assert.notEqual(a.env[SCRATCH_DIR_ENV], b.env[SCRATCH_DIR_ENV]);
+  assert.notEqual(a.env[EXECUTION_ID_ENV], b.env[EXECUTION_ID_ENV]);
+  for (const [mine, other] of [[a, b], [b, a]]) {
+    assert.equal(mine.settings.filesystem.allowWrite.includes(other.env[SCRATCH_DIR_ENV]), false);
+    assert.equal(mine.settings.filesystem.allowWrite.includes(other.env.TMPDIR), false);
+  }
+});
+
+test('team exec (Claude): a scoped-write role (Builder) and a role-less launch keep their previous launch: plain claude argv, no srt, no containment canary, no TMPDIR override', async t => {
+  for (const role of ['Builder', undefined]) {
+    const w = execWorld(t);
+    const seen = containedSpawn(w);
+    assert.equal(await seatedExec(execOptions(w.home, role), w.deps), 0, `${role}: ${w.errors.join('')}`);
+    assert.equal(seen[0].command, 'claude', String(role));
+    assert.equal(seen[0].settingsFile, null, String(role));
+    assert.equal('TMPDIR' in seen[0].env && seen[0].env.TMPDIR.includes('kairo-aux'), false, String(role));
+    assert.equal(w.contain.probes.length, 0, `${role}: no containment canary ran`);
+  }
+});
+
+test('team exec (Claude): without verified containment nothing is launched (non-macOS, or a sandbox that fails to deny), and every private directory is removed', async t => {
+  for (const [name, mutate] of [
+    ['non-macOS', world => { world.contain.containmentDeps.platform = 'linux'; }],
+    ['sandbox lets the project be written', world => { world.contain.state.leak = true; }]
+  ]) {
+    for (const role of ['Explorer', 'Reviewer', 'Test Repro Runner']) {
+      const w = execWorld(t);
+      mutate(w);
+      const seen = containedSpawn(w);
+      await withTempArea(w, async area => {
+        assert.notEqual(await seatedExec(execOptions(w.home, role), w.deps), 0, `${name} ${role}`);
+        assert.deepEqual(fs.readdirSync(area), [], `${name} ${role}: no private directory left`);
+      });
+      assert.equal(seen.length, 0, `${name} ${role}: nothing was spawned`);
+      assert.match(w.errors.join(''), /containment cannot be verified|Nothing was launched/, `${name} ${role}`);
+      assert.equal(fs.existsSync(scratchParentPath(w.home)) ? fs.readdirSync(scratchParentPath(w.home)).length : 0, 0, `${name} ${role}: no scratch root left`);
+    }
+  }
+});
+
+test('team exec (Claude): a timeout stays contained, is final (no replacement launch) and removes the private directories', async t => {
+  const w = execWorld(t);
+  const seen = containedSpawn(w, { hang: true });
+  await withTempArea(w, async area => {
+    const code = await seatedExec({ ...execOptions(w.home, 'Test Repro Runner'), timeoutMs: 25 }, w.deps);
+    assert.equal(code, 124, w.errors.join(''));
+    assert.deepEqual(fs.readdirSync(area), []);
+  });
+  assert.equal(seen.length, 1, 'a timeout is never replayed on another launch or provider');
+  assert.ok(seen[0].settings, 'the one launch that ran carried the contained profile');
+  assert.equal(seen[0].settings.filesystem.allowWrite.includes(w.project), false);
+  assert.equal(fs.existsSync(seen[0].env[SCRATCH_DIR_ENV]), false, 'the scratch root is removed after the timeout');
+  assert.match(w.errors.join(''), /timed out/);
 });

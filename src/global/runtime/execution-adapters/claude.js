@@ -2,12 +2,14 @@ import { createExecutionAdapter, parseNdjsonLine, buildPermissionsArgs } from ".
 import { assertReadOnlyExclusive, normalizePermissions } from "../run-permissions.js";
 import { assertProviderEnv, buildProviderEnv } from "../provider-env.js";
 import {
-  isReadOnlyPermissions, verifyClaudeReadOnlySandbox, wrapWithWriteSandbox
+  ReadOnlyIsolationError, isReadOnlyPermissions
 } from "../readonly-containment.js";
 import {
   ReviewExecError, assertBoundedProcessOk, runBoundedProcess
 } from "../review/review-exec.js";
-import { prepareClaudeStrictLaunch, verifyClaudeWriteSandbox } from "../claude-write-containment.js";
+import {
+  CONTAINED_READ_ONLY_DENIED_TOOLS, CONTAINED_READ_ONLY_TOOLS, prepareClaudeStrictLaunch, verifyClaudeContainedSandbox, verifyClaudeWriteSandbox
+} from "../claude-write-containment.js";
 import { claudeLaunchBillingGate } from "../../intelligence/effective-model.js";
 import { isolatedHostScope, writeFileInScope } from "../../team/isolated-scope.js";
 import { lstatSync, readFileSync } from "node:fs";
@@ -145,24 +147,36 @@ function isolatedEnv(childEnv, isolation) {
 
 // Read-only tool surface: no Edit/Write/NotebookEdit/Bash/WebFetch. `--restricted`
 // also drops code-running tools and ignores user/project settings files.
-const READ_ONLY_TOOLS = "Read,Grep,Glob";
-const READ_ONLY_DENIED_TOOLS = "Edit,Write,NotebookEdit,Bash";
+const READ_ONLY_REFUSAL = "Read-only Claude launches need the contained srt profile (deny-by-default writes); the allow-default sandbox-exec profile was retired. Run it through `kairo team exec`.";
 // Claude Code rejects `-p --output-format stream-json` without `--verbose`.
 const STREAM_ARGS = Object.freeze(["-p", "--output-format", "stream-json", "--verbose"]);
 
 // `containmentDeps` is a test seam for the srt profile (home, Claude's runtime directory); production never passes it.
+// `contained` ({ mode: "read-only" | "scratch-only", auxDir, scratchRoot? }) is the contained launch of `kairo team exec` for a role that
+// must not write the project: the whole Claude process runs under srt with deny-by-default writes (claude-write-containment.js), its
+// TMPDIR is the execution-private auxiliary directory, and only the receipt the admission returned for exactly this profile can build it.
 export function buildClaudeLaunch({
   task, cwd, model, permissions = [], env = process.env,
-  requireVerifiedWriteContainment = false, role = null, admittedWrite = null, containmentDeps = {}, isolationDeps = {}
+  requireVerifiedWriteContainment = false, role = null, admittedWrite = null, containmentDeps = {}, isolationDeps = {}, contained = null
 }) {
   // Host isolation (A1): decided once from the launch environment; null outside a valid isolated Kairo home.
   const isolation = claudeHostIsolation(env, isolationDeps);
-  const isolationArgs = isolation && !requireVerifiedWriteContainment ? isolation.args : [];
+  const isolationArgs = isolation && !requireVerifiedWriteContainment && !contained ? isolation.args : [];
   // Billing (slice 1, correction batch L8), before every launch shape, on the identity the child would really run (an alias remapped by
   // the environment or the Claude settings, background and subagent models included): a model billing does not admit, or no explicit
   // model (the launch would inherit the host default, whose billing is unknown), is refused; nothing is built, so nothing can be spawned.
   const billing = claudeLaunchBillingGate({ model, env, cwd, ...(isolationArgs.length ? { settingsFlag: isolationArgs[isolationArgs.indexOf("--settings") + 1] } : {}) });
   if (billing) throw new Error(`Launch refused: ${billing.message} Nothing was launched.`);
+  if (contained) {
+    // Contained launch (read-only or scratch-only role). Never the allow-default sandbox-exec profile: srt, deny-by-default writes, receipt
+    // bound to this exact profile. A bypass permission can never ride on it and the absence of Bash is not what contains it.
+    if (requireVerifiedWriteContainment || normalizePermissions(permissions).some((p) => ["force", "yolo"].includes(p))) {
+      throw new Error("Contained Claude launches forbid bypass permissions and the strict write floor.");
+    }
+    const prepared = prepareClaudeStrictLaunch({ cwd, role, model, admitted: admittedWrite, contained, ...containmentDeps });
+    const childEnv = { ...buildClaudeExecutionEnv(env), TMPDIR: contained.auxDir };
+    return { command: prepared.command, args: [...prepared.args, "--", task], cwd: prepared.cwd, env: isolatedEnv(childEnv, isolation), cleanup: prepared.cleanup };
+  }
   if (requireVerifiedWriteContainment) {
     // Strict write launch: the whole Claude process runs under srt (claude-write-containment.js). Only the record that the admission
     // gate returned for this exact cwd and argv (role tool set, model) can build it; the task text is the one thing the receipt
@@ -177,17 +191,10 @@ export function buildClaudeLaunch({
     return { command: strict.command, args: [...strict.args, "--", task], cwd: strict.cwd, env: isolatedEnv(buildClaudeExecutionEnv(env), isolation), cleanup: strict.cleanup };
   }
   if (isReadOnlyPermissions(permissions)) {
+    // The allow-default sandbox-exec profile is retired: a read-only Claude launch that carries no contained profile is refused, never run with
+    // general write access to the home or to another host's configuration.
     assertReadOnlyExclusive(permissions);
-    const readOnlyArgs = [
-      ...STREAM_ARGS, ...isolationArgs,
-      "--restricted", "--tools", READ_ONLY_TOOLS, "--disallowedTools", READ_ONLY_DENIED_TOOLS,
-      "--permission-mode", "dontAsk", "--permission-prompts", "none", task
-    ];
-    if (model) readOnlyArgs.unshift("--model", model);
-    return wrapWithWriteSandbox(
-      { command: EXECUTABLE, args: readOnlyArgs, cwd, env: isolatedEnv(buildClaudeExecutionEnv(env), isolation) },
-      { cwd }
-    );
+    throw new ReadOnlyIsolationError(READ_ONLY_REFUSAL, { details: { reason: "read_only_needs_contained_profile" } });
   }
   const unsafeArgs = buildPermissionsArgs(permissions);
   const permissionArgs = unsafeArgs.length > 0
@@ -243,11 +250,17 @@ function checkClaudeLaunchEvent(event, launch) {
 
 export async function preflightClaude(context = {}) {
   const {
-    verifyAuth = verifyClaudeSubscriptionAuth, verifyReadOnlySandbox = verifyClaudeReadOnlySandbox,
-    verifyWriteSandbox = verifyClaudeWriteSandbox
+    verifyAuth = verifyClaudeSubscriptionAuth,
+    verifyWriteSandbox = verifyClaudeWriteSandbox, verifyContainedSandbox = verifyClaudeContainedSandbox
   } = context;
-  // Containment first: a read-only run without verified write containment never reaches auth or launch.
-  if (isReadOnlyPermissions(context.permissions)) await verifyReadOnlySandbox({ cwd: context.cwd });
+  // A contained profile (read-only or scratch-only under `kairo team exec`) is proven by the srt canary of exactly that profile; a refused
+  // canary never reaches auth. There is no other read-only profile: the allow-default sandbox-exec one was retired.
+  if (context.contained) {
+    const writeContainment = await verifyContainedSandbox({ cwd: context.cwd, ...context.contained, role: context.role ?? null, model: context.model ?? null });
+    return { ...(await verifyAuth()), writeContainment };
+  }
+  // A read-only run with no contained profile never reaches auth or launch (the sandbox-exec profile is retired).
+  if (isReadOnlyPermissions(context.permissions)) throw new ReadOnlyIsolationError(READ_ONLY_REFUSAL, { details: { reason: "read_only_needs_contained_profile" } });
   // A write-capable run under the strict floor needs the srt canary. It runs before auth (a refused canary never contacts
   // Anthropic) and its receipt stays valid long enough to cover the auth status that follows.
   if (context.requireVerifiedWriteContainment && !isReadOnlyPermissions(context.permissions)) {

@@ -34,7 +34,7 @@ const TRANSPORT = [
   ['old core (protocol_unsupported envelope)', { sub: 'route', nth: 1, mode: 'raw', name: 'unsupported-envelope' }],
 ];
 for (const [label, fault] of TRANSPORT) {
-  test(`transport ${label}: a task-marked Reviewer is denied before any host launch; a Builder launches unchanged; neither earns credit`, async () => {
+  test(`transport ${label}: a task-marked Reviewer is denied (X2) before any host launch; a native Builder is denied (X7), or launches legacy on an older core; neither earns credit`, async () => {
     const w = await effective(`t4-tr-${label.split(' ')[0]}`);
     await w.writer('codex', 'sol');
     const reviewerRun = drive(w, { events: [gentleReviewer()], faults: [fault] });
@@ -51,11 +51,15 @@ for (const [label, fault] of TRANSPORT) {
     await stateOf(w);
     const b = await effective(`t4-trb-${label.split(' ')[0]}`, { team: BUILDER_TEAM });
     const builderRun = drive(b, { events: [agentEvent('team-builder')], faults: [fault] });
-    assert.equal(builderRun.outcomes[0].launchedOnHost, 1);
     if (!label.startsWith('old core')) {
-      assert.equal(builderRun.launches[0].subagent_type, 'team-builder', 'unchanged');
+      // L1: a native Builder with no valid directive fails closed (X7); no ledger row claims a launch the core never decided.
+      assertDenied(builderRun, 0, 'CONTAINMENT_UNVERIFIED', 'X7', label);
+      assert.equal(builderRun.launches.length, 0, 'nothing reached the host');
       assert.equal(ran(builderRun, 'record-launch').length, 0, 'no ledger row claims a launch the core never decided');
-    } else assert.equal(negotiatedAnswers(builderRun), 1, 'an older core is the legacy hook behavior (the legacy route decides the launch)');
+    } else {
+      assert.equal(builderRun.outcomes[0].launchedOnHost, 1);
+      assert.equal(negotiatedAnswers(builderRun), 1, 'an older core is the legacy hook behavior (the legacy route decides the launch)');
+    }
     await stateOf(b);
   });
 }

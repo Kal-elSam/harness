@@ -14,7 +14,9 @@ export const MAX_DIRECTIVE_WINDOW_MS = 5 * 60_000
 /** The longest window a core exhaustion marker can have; a cached restriction never lives longer than this from now. */
 export const MAX_RESTRICTION_WINDOW_MS = 5 * 3600_000
 
-export type Target = { provider: string, model?: string | null, agent?: string | null, effort?: string | null, role?: string }
+/** The OS containment a redirect carries (L1): the permission of a role that must not write the project (read-only or scratch-only). */
+export const CONTAINMENT_MODES = ['read-only', 'scratch-only']
+export type Target = { provider: string, model?: string | null, agent?: string | null, effort?: string | null, role?: string, containment?: string }
 
 /**
  * G1: the governed identity of one launch through a transport wrapper, as the metadata lines the wrapper reads before the task. The wrapper
@@ -69,6 +71,10 @@ const isObject = (value: unknown): value is Record<string, any> => !!value && ty
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string')
 const subset = (a: string[], b: string[]) => a.every(item => b.includes(item))
 
+// The contained redirect: Claude to Claude, the route's own qualified candidate, an eligible provider; never an unverified seat.
+const containedRedirect = (d: any) => d.target?.provider === 'claude' && CONTAINMENT_MODES.includes(d.target.containment) && d.qualification.state === 'ok'
+  && d.qualification.eligible.includes('claude') && d.qualification.candidates.some((c: any) => c.provider === 'claude' && c.model === (d.target.model ?? null) && c.capability === undefined)
+
 const ROW_RULES: Record<string, (d: any) => boolean> = {
   P3: d => d.restrictions.confirmed.length > 0,
   P5: d => d.identity.state === 'task_unreadable' && d.identity.admissionBound,
@@ -82,8 +88,11 @@ const ROW_RULES: Record<string, (d: any) => boolean> = {
   P12: d => d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
   P13a: d => d.restrictions.exhaustionRead === 'unreadable' && d.restrictions.confirmed.length > 0,
   P13: d => d.restrictions.exhaustionRead === 'unreadable',
-  P12u: d => d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider)
-    && d.qualification.candidates.some((c: any) => c.provider === d.target?.provider && c.model === (d.target?.model ?? null) && c.capability === 'unverified'),
+  // L1: a target that names a containment is the contained Claude redirect (a read-only or scratch-only role, no admission binding, no unverified seat);
+  // every other P12u is the acknowledged manual seat exactly as before.
+  P12u: d => (d.target?.containment !== undefined && containedRedirect(d))
+    || (d.identity.state === 'linked' && d.identity.admissionBound && d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider)
+      && d.qualification.candidates.some((c: any) => c.provider === d.target?.provider && c.model === (d.target?.model ?? null) && c.capability === 'unverified')),
   P14: d => d.qualification.state === 'ok' && d.restrictions.exhaustionRead === 'ok' && d.qualification.eligible.includes(d.target?.provider),
   P17: d => d.identity.state === 'linked' && !d.identity.admissionBound && d.qualification.state === 'scorer_failed',
 }
@@ -107,7 +116,8 @@ export function validateDirective(value: unknown): { valid: boolean, errors: str
   }
   const hasTarget = value.target !== undefined
   if (hasTarget !== (value.action === 'redirect')) fail('target only on redirect')
-  if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160) && (value.target.role === undefined || token(value.target.role)))) fail('target shape')
+  if (hasTarget && !(isObject(value.target) && token(value.target.provider, 40) && token(value.target.model ?? '', 160) && (value.target.role === undefined || token(value.target.role))
+    && (value.target.containment === undefined || (CONTAINMENT_MODES.includes(value.target.containment) && value.target.provider === 'claude')))) fail('target shape')
   for (const key of ['identity', 'qualification', 'restrictions', 'credit', 'routing', 'attempt', 'activation', 'stamps']) if (!isObject(value[key])) fail(key)
   if (errors.length) return { valid: false, errors }
   const { identity, qualification, restrictions, attempt, activation } = value
@@ -278,14 +288,25 @@ export function stage1(channel: ChannelState, file: FileState, cachedCurrent: bo
 // 'XS' is the one row added by the known-reviewer snapshot (S114): a conservative denial of a known Reviewer, only while the core is unreachable.
 export type Transport = { row: 'X1' | 'X2' | 'X3' | 'X4' | 'X5' | 'X6' | 'X7' | 'XS', action: 'keep' | 'deny', code?: string, detail: string }
 
-/** TR is a task-marked reviewer by the facts the hook has; K is a known confirmed restriction on the original provider. First match wins. */
-export function stage2(state: Stage1, tr: boolean, k: boolean): Transport {
+/**
+ * L1: the transports that run a role under OS containment are the kairo-* wrappers (kairo-claude runs `kairo team exec` under srt). A native Claude
+ * subagent is every other Agent launch that is not a gentle-ai actor (a team-*-codex agent is a Claude subagent that shells out to Codex: it is
+ * native too). Offline the hook cannot prove it keeps the restrictions of its role, so with no directive it is never launched on the strength of
+ * "nothing restricts it".
+ */
+export const WRAPPER_NAME = /^kairo-(claude|codex|opencode|opencode-go|opencode-zen|cursor|gemini)$/
+export const isNativeClaudeSubagent = (name: string | undefined, gentle: boolean): boolean =>
+  typeof name === 'string' && name.length > 0 && !gentle && !WRAPPER_NAME.test(name)
+
+/** TR is a task-marked reviewer by the facts the hook has; K is a known confirmed restriction on the original provider; N is a native Claude subagent. First match wins. */
+export function stage2(state: Stage1, tr: boolean, k: boolean, native = false): Transport {
   if (state === 'S1') return { row: 'X1', action: 'keep', detail: 'the contract is disabled: legacy launch' }
   if (tr && state === 'S3') return { row: 'X2', action: 'deny', code: 'ADMISSION_UNAVAILABLE', detail: 'admission is active but the Router gave no decision for this launch; it was not evaluated' }
   if (tr && state === 'S2') return { row: 'X3', action: 'deny', code: 'ADMISSION_STATE_UNKNOWN', detail: 'the admission contract is corrupt or unreadable; this launch was not evaluated' }
   if (tr && state === 'S6') return { row: 'X4', action: 'deny', code: 'ADMISSION_STATE_UNKNOWN', detail: 'admission was active recently but its state cannot be read now; this launch was not evaluated' }
   if (tr && state === 'S4') return { row: 'X5', action: 'deny', code: 'ADMISSION_STATE_UNKNOWN', detail: 'admission evidence conflicts (recent active directive, contract not effective); this launch was not evaluated' }
   if (k) return { row: 'X6', action: 'deny', code: 'WAIT_FOR_AVAILABLE_PROVIDER', detail: 'the original provider has a confirmed restriction and the Router gave no decision; waiting' }
+  if (native) return { row: 'X7', action: 'deny', code: 'CONTAINMENT_UNVERIFIED', detail: 'no valid directive: this native Claude subagent cannot be shown to keep the restrictions of its role (write containment, independence, permissions), and a missing, invalid or stale snapshot never authorizes it. Nothing was launched. Fix: launch it through its kairo-* wrapper (kairo-claude runs `kairo team exec` under srt), or restore the Kairo core (run `kairo doctor`) and retry' }
   return { row: 'X7', action: 'keep', detail: 'no valid directive and nothing restricts this launch: launched unchanged, no credit' }
 }
 
